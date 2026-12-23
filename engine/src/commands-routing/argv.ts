@@ -40,7 +40,8 @@ export function parseFlags(spec: Spec, argv: readonly string[]): Flags {
     if (value === undefined || value.startsWith("-")) deferNow("flag value needs argparse");
     const choices = spec.valued[name] ?? null;
     if (choices === "coordination") {
-      if (!digits.test(value)) deferNow("integer text");
+      // `int()` rejects more than 4300 digits, leading zeros included.
+      if (!digits.test(value) || value.length > 4300) deferNow("integer text");
       const shown = BigInt(value).toString();
       if (!["0", "1", "2"].includes(shown))
         usageError(spec, `argument ${name}: invalid choice: ${shown}; valid values: 0|1|2`);

@@ -1,4 +1,5 @@
-// `select` over `assets-shape.ts` state: only a tier-meeting dispatch (reviewer: another family).
+// `select` over `assets-shape.ts` state: the offers that meet a tier, and the implementer or
+// reviewer dispatch (reviewer: another family). `ladder.ts` answers the orchestrator.
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,7 +38,7 @@ export type Selection = {
   pairs: readonly string[];
 };
 
-type Context = {
+export type Context = {
   assets: YamlMap;
   now: { ms: number; offsetMinutes: number };
   resolve: models.Resolve;
@@ -46,18 +47,22 @@ type Context = {
   author?: Model | undefined;
   floor: number;
   paced: boolean;
+  /** The orchestrator's `max_effort`; set only for its ladder, which also excludes coordinators. */
+  ladderCap?: string;
 };
 
-type Row = {
+export type Row = {
   pair: string;
   provider: string;
   model: Model;
   id: string;
   effort: string;
+  /** Rated efforts the pool offers up to the cap, lowest effort first. */
+  rated: [string, number][];
   key: number[];
 };
 
-type Scan = { rows: Row[]; notes: [string, string][] };
+export type Scan = { rows: Row[]; notes: [string, string][] };
 
 function independent(author: Model, model: Model): boolean {
   const [mine, theirs] = [models.family(author), models.family(model)];
@@ -76,7 +81,13 @@ function independent(author: Model, model: Model): boolean {
   return touch ? deferNow("model identity needs Python") : true;
 }
 
-function bestEffort(model: Model, blocked: ReadonlySet<string | null>, floor: number) {
+function bestEffort(
+  model: Model,
+  blocked: ReadonlySet<string | null>,
+  floor: number,
+  cap: string | undefined,
+) {
+  const last = cap === undefined ? EFFORTS.length - 1 : EFFORTS.indexOf(cap);
   models.hasEffort(model, 0, blocked);
   const scores = model.get("scores");
   const known: YamlMap = scores instanceof Map ? scores : new Map();
@@ -84,19 +95,25 @@ function bestEffort(model: Model, blocked: ReadonlySet<string | null>, floor: nu
   for (const [effort, score] of known) {
     if (!EFFORTS.includes(effort)) deferNow("unknown effort in scores");
     if (typeof score === "number" && Math.abs(score) > 2147483647) deferNow("inexact score");
-    if (typeof score === "number" && !blocked.has(effort)) rows.push([effort, score]);
+    const offered = !blocked.has(effort) && EFFORTS.indexOf(effort) <= last;
+    if (typeof score === "number" && offered) rows.push([effort, score]);
   }
   rows.sort((a, b) => EFFORTS.indexOf(a[0]) - EFFORTS.indexOf(b[0]));
   const at = rows.findIndex((row) => row[1] >= floor);
   const found = rows[at];
   const below = rows[at - 1];
   const pick = found && below && found[1] - below[1] < 3 && below[1] >= floor ? below : found;
-  if (pick) return { effort: pick[0], score: pick[1], top: Math.max(...rows.map((row) => row[1])) };
+  if (pick) {
+    const top = Math.max(...rows.map((row) => row[1]));
+    return { effort: pick[0], score: pick[1], top, rated: rows };
+  }
   const above = EFFORTS.indexOf(rows.at(-1)?.[0] ?? "");
-  const missing = EFFORTS.slice(above + 1).filter((e) => !blocked.has(e) && !known.has(e));
+  const unused = (e: string) => !blocked.has(e) && !known.has(e);
+  const missing = EFFORTS.slice(above + 1, last + 1).filter(unused);
+  const capped = cap === undefined ? "" : ` (<= ${cap})`;
   return missing.length > 0
-    ? `no rated non-emergency effort reaches ${floor} (unrated efforts: ${missing.join(",")} -> research once)`
-    : `no non-emergency effort reaches ${floor}`;
+    ? `no rated non-emergency effort${capped} reaches ${floor} (unrated efforts: ${missing.join(",")} -> research once)`
+    : `no non-emergency effort${capped} reaches ${floor}`;
 }
 
 function quota(
@@ -129,10 +146,12 @@ function quota(
   return { pool, group, state: state.status };
 }
 
-function catalogSkip(found: Model | undefined): string | undefined {
+function catalogSkip(found: Model | undefined, ladder: boolean): string | undefined {
   if (found === undefined)
     return "not in catalog -> research once (references/research-unrated.md)";
   if (found.get("cost") === "emergency") return "emergency, skipped";
+  if (ladder && found.get("coordinator") === true)
+    return "coordinator mode excluded: adds a second coordinator under yours";
   if (found.get("rating") === "unrated")
     return "unrated -> research once (references/research-unrated.md)";
   return undefined;
@@ -151,12 +170,12 @@ function consider(context: Context, scan: Scan, pair: string): void {
   const offer = quota(context, pair, found, note);
   if (offer === undefined) return;
   const { pool, group, state } = offer;
-  const skipped = catalogSkip(found);
+  const skipped = catalogSkip(found, context.ladderCap !== undefined);
   if (found === undefined || skipped !== undefined) return note(skipped ?? "");
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");
   const blocked = models.instanceBlocked(pool, context.emergency, mid, found, context.resolve);
-  const best = bestEffort(found, blocked, context.floor);
+  const best = bestEffort(found, blocked, context.floor, context.ladderCap);
   if (typeof best === "string") return note(best);
   const strictness = POLICIES.indexOf(models.modelPolicy(pool, mid, found, group, context.avoid));
   const weak = context.paced && (found.get("confidence") === "low" || best.top < context.floor + 3);
@@ -173,7 +192,7 @@ function consider(context: Context, scan: Scan, pair: string): void {
   ];
   key.push(EFFORTS.indexOf(best.effort), 0, 0, best.score);
   const id = found.get("id") as string;
-  scan.rows.push({ pair, provider, model: found, id, effort: best.effort, key });
+  scan.rows.push({ pair, provider, model: found, id, effort: best.effort, rated: best.rated, key });
 }
 
 const before = (a: readonly number[], b: readonly number[]): number => {
@@ -181,7 +200,7 @@ const before = (a: readonly number[], b: readonly number[]): number => {
   return at < 0 ? 0 : (a[at] ?? 0) - (b[at] ?? 0);
 };
 
-function rank(context: Context, pairs: readonly string[]): Scan {
+export function rank(context: Context, pairs: readonly string[]): Scan {
   const scan: Scan = { rows: [], notes: [] };
   for (const pair of pairs) consider(context, scan, pair);
   const routes = scan.rows.map((row) => `${row.provider}\n${row.id}`);
@@ -190,7 +209,7 @@ function rank(context: Context, pairs: readonly string[]): Scan {
   return scan;
 }
 
-function noteLines(notes: Scan["notes"]): string[] {
+export function noteLines(notes: Scan["notes"]): string[] {
   const groups = new Map<string, Map<string, number>>();
   for (const [offered, why] of notes) {
     // Python splits the joined note at its first ": ", which an offer may itself contain.
@@ -208,46 +227,70 @@ function noteLines(notes: Scan["notes"]): string[] {
   });
 }
 
-function dispatchRef(row: Row): string {
-  const mid = strip(row.pair.slice(row.pair.indexOf(":") + 1));
+const harnessMid = (row: Row): string => strip(row.pair.slice(row.pair.indexOf(":") + 1));
+
+/** `_cand_ref`: the offered route at an effort. */
+export function candRef(row: Row, effort: string = row.effort): string {
+  const mid = harnessMid(row);
   const separator = row.provider.includes("/") || mid.includes(":") ? ":" : "/";
+  return `${row.provider}${separator}${mid} @ ${effort}`;
+}
+
+export function dispatchRef(row: Row): string {
+  const mid = harnessMid(row);
   const same = mid.toLowerCase().replaceAll(".", "-") === row.id.toLowerCase().replaceAll(".", "-");
   const catalogId = same ? "" : `, catalog_id=${row.id}`;
-  return `${row.provider}${separator}${mid} @ ${row.effort} (service_tier=default${catalogId})`;
+  return `${candRef(row)} (service_tier=default${catalogId})`;
 }
 
 /** `rank_candidates`' first offer; a reserve pick can add pace advice, which stays Python's. */
-function pickable(scan: Scan): Row {
+export function pickable(scan: Scan): Row {
   const row = scan.rows[0] ?? deferNow("no offer meets the tier");
   return row.key[4] === POLICIES.indexOf("preserve") ? deferNow("a reserve pick") : row;
 }
 
-export function selectRanked(given: Selection, env: RoutingEnv): RoutingResult {
+type Ranking = {
+  context: (floor: number, extra?: Pick<Context, "author" | "ladderCap">) => Context;
+  floors: ReturnType<typeof models.tierFloors>;
+  catalog: models.Catalog;
+};
+
+/** Runs a ranking over the loaded state; whatever Python would read differently defers. */
+export function ranking(env: RoutingEnv, run: (state: Ranking) => RoutingResult): RoutingResult {
   try {
     const assets = rankingAssets(env);
     models.checkView(assets);
     const catalog = models.loadCatalog(fileURLToPath(CATALOG), resolve(env.cwd, env.assetsPath));
     const match = models.resolver(catalog);
-    const author =
-      given.role === "reviewer"
-        ? (models.resolveImplementer(catalog, given.implementer) ?? deferNow("unknown implementer"))
-        : undefined;
     const floors = models.tierFloors(assets);
-    const bump = given.risk === "high" ? 1 : 0;
-    const base = Math.min(4, COMPLEXITY.indexOf(given.complexity) + 1 + bump);
-    const tier = author ? Math.min(4, base + bump) : base;
-    const floor = Number(floors.get(`T${tier}`));
-    const context: Context = {
+    const context: Ranking["context"] = (floor, extra) => ({
+      ...extra,
       assets,
-      author,
       floor,
       paced: floor >= Number(floors.get("T3")),
       resolve: match,
       now: { ms: Date.now(), offsetMinutes: 0 },
       emergency: models.emergencyEfforts(catalog),
       avoid: models.avoidMatch(assets, match),
-    };
-    const scan = rank(context, given.pairs);
+    });
+    return run({ context, floors, catalog });
+  } catch (error) {
+    if (error instanceof models.Defer) return deferNow(error.message);
+    if (error instanceof Error && "code" in error) return deferNow("state Python cannot read");
+    throw error;
+  }
+}
+
+export function selectRanked(given: Selection, env: RoutingEnv): RoutingResult {
+  return ranking(env, ({ context, floors, catalog }) => {
+    const author =
+      given.role === "reviewer"
+        ? (models.resolveImplementer(catalog, given.implementer) ?? deferNow("unknown implementer"))
+        : undefined;
+    const bump = given.risk === "high" ? 1 : 0;
+    const base = Math.min(4, COMPLEXITY.indexOf(given.complexity) + 1 + bump);
+    const tier = author ? Math.min(4, base + bump) : base;
+    const scan = rank(context(Number(floors.get(`T${tier}`)), { author }), given.pairs);
     const pick = pickable(scan);
     const lines = author
       ? [action(`dispatch reviewer ${dispatchRef(pick)} now`)]
@@ -257,9 +300,5 @@ export function selectRanked(given: Selection, env: RoutingEnv): RoutingResult {
         ];
     const contract = author && given.explicit ? REPORT_CONTRACT : [];
     return handled(0, [...contract, ...lines]);
-  } catch (error) {
-    if (error instanceof models.Defer) return deferNow(error.message);
-    if (error instanceof Error && "code" in error) return deferNow("state Python cannot read");
-    throw error;
-  }
+  });
 }
