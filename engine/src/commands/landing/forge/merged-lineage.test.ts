@@ -202,6 +202,25 @@ void test("a hostile thrown value is the stage's fixed note, never a throw (#160
   assert.deepEqual(rows(path), []);
 });
 
+void test("a closing whose fields throw is a fixed note before the store opens (#1604 R4)", (t) => {
+  const path = storePath(t);
+  for (const hostile of [
+    new Proxy({ ...CLOSING }, { get: boom }),
+    {
+      ...CLOSING,
+      get head(): string {
+        return boom();
+      },
+    },
+  ]) {
+    const run = ports(path);
+    const note = mergedLineage(run.ports).record(hostile as MergedClosing);
+    assert.equal(note, NOTE("the merged closing cannot be read"));
+    assert.deepEqual([run.seen.opened, run.seen.metrics], [0, []]);
+  }
+  assert.deepEqual(rows(path), []);
+});
+
 void test("a store that fails to close after the write keeps the recorded lineage", (t) => {
   const path = storePath(t);
   const writer = (): LineageWriter => {
