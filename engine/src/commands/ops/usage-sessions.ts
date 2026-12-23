@@ -202,9 +202,11 @@ export function sessionsRoot(given: string | undefined, ctx: OpsContext): string
   let root = given;
   if (root === undefined) {
     const home = ctx.env.CLAUDE_CONFIG_DIR ?? "";
-    const base = home === "" ? join(ctx.env.HOME ?? deferNow("home directory"), ".claude") : home;
-    if (base.startsWith("~")) deferNow("the sessions path needs Python");
-    root = join(base, "projects");
+    const raw = home === "" ? (ctx.env.HOME ?? deferNow("home directory")) : home;
+    // `join` would drop a `..` before the system follows the link in front of it.
+    if (raw.startsWith("~") || raw.split("/").includes(".."))
+      deferNow("the sessions path needs Python");
+    root = join(raw, home === "" ? ".claude/projects" : "projects");
   } else if (root.startsWith("~") || root.endsWith("/") || root.split("/").includes(".."))
     deferNow("the sessions path form needs Python");
   const path = fromCwd(ctx.cwd, root);

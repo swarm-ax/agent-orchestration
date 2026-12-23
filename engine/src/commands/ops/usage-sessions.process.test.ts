@@ -439,3 +439,39 @@ process.stdout.write(runOpsCommand("usage", args, { cwd, env }).status);`;
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Python follows `link` before the `..` after it; `join` would not.
+const climbing: Scenario[] = [
+  {
+    name: "CLAUDE_CONFIG_DIR",
+    files: { ...session(request("a")), "work/projects/notes.txt": "x" },
+    links: { "work/link": "../home/.claude/projects" },
+    env: { CLAUDE_CONFIG_DIR: "link/.." },
+  },
+  {
+    name: "HOME",
+    files: {
+      ...session(request("a")),
+      "work/.claude/projects/notes.txt": "x",
+    },
+    links: { "work/link": "../home/.claude" },
+    // A relative HOME defers on the host id file by itself.
+    env: { HOME: "link/..", AO_HOST_ID: "abc123" },
+    args: [...BASE, "--assets", `../${CFG}assets.yaml`],
+  },
+];
+
+for (const spec of climbing)
+  await test(`defers a .. in ${spec.name}, where Python captures the session`, () => {
+    const dir = sandbox(spec);
+    try {
+      const args = spec.args ?? BASE;
+      const before = snapshot(dir);
+      assert.equal(port(dir, spec, args).status, "defer");
+      assert.deepEqual(snapshot(dir), before);
+      const fallback = python(dir, spec, args);
+      assert.ok(fallback.status === "handled" && fallback.stdout.includes("1 recorded"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
