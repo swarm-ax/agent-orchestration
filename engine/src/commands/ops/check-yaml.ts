@@ -1,4 +1,4 @@
-// Only YAML shapes on which Python records no diagnostic; everything else defers.
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,7 @@ const marker = pythonRegex(String.raw`^[&!*>|%@?"']`);
 const opener = pythonRegex(String.raw`^[\[{]`);
 const flow = pythonRegex(String.raw`^(?:\[.*\]|\{.*\})$`);
 const anchor = pythonRegex(String.raw`[&!*]`);
+const inexact = pythonRegex(String.raw`[0-9]{15}|[0-9]\.0+(?![0-9])`);
 const SPACES = ["\t", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"];
 
 function balanced(value: string): boolean {
@@ -88,13 +89,17 @@ function plainYaml(text: string): boolean {
   const levels: Level[] = [];
   let opened = false;
   for (const source of text.split("\n")) {
-    const parts = source.split(quoted).map((part, at) => {
+    const pieces = source.split(quoted);
+    if (pieces.some((part, at) => at % 2 === 0 && at > 0 && part.trimStart().startsWith(":")))
+      return false;
+    const parts = pieces.map((part, at) => {
       if (at % 2 === 0) return part;
       if (!names.includes(part)) names.push(part);
       return `q${names.indexOf(part)}`;
     });
     const bare = parts.join("").replace(comment, "").trimEnd();
     if (bare === "") continue;
+    if (inexact.test(bare)) return false;
     const entry = entryOf(bare);
     if (entry === undefined || !plainValue(entry.value) || !place(levels, entry, opened))
       return false;
@@ -103,13 +108,17 @@ function plainYaml(text: string): boolean {
   return true;
 }
 
-export const shipped = (name: string): string =>
-  fileURLToPath(new URL(`../../../../skills/agent-orchestration/${name}`, import.meta.url));
-
 export function mapping(path: string, absent: string, max: number): YamlMap {
   const text = readIfPresent(path, max) ?? deferNow(absent);
   const parsed = plainYaml(text) ? parseYaml(text) : undefined;
   return parsed instanceof Map ? parsed : deferNow("YAML needs Python");
+}
+
+export function pinned(name: string, sha256: string, max: number): YamlMap {
+  const url = new URL(`../../../../skills/agent-orchestration/${name}`, import.meta.url);
+  const text = readIfPresent(fileURLToPath(url), max) ?? "";
+  if (createHash("sha256").update(text).digest("hex") !== sha256) deferNow(`${name} is not pinned`);
+  return parseYaml(text) as YamlMap;
 }
 
 export const hasLocalCatalog = (assets: string): boolean =>

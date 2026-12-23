@@ -2,15 +2,9 @@ import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, type Parsed, type Spec } from "./argv.ts";
-import { freshCatalog, plainAssets } from "./check-data.ts";
-import {
-  currentGh,
-  plainAccounts,
-  plainPolicy,
-  plainRuntime,
-  recentInstall,
-} from "./check-host.ts";
-import { hasLocalCatalog, mapping, shipped } from "./check-yaml.ts";
+import { plainAssets } from "./check-data.ts";
+import { currentGh, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
+import { hasLocalCatalog, mapping, pinned } from "./check-yaml.ts";
 import { assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 
@@ -22,6 +16,10 @@ const SPEC: Spec = {
   paths: words("--assets --catalog --lockfile --previous-discovery"),
 };
 const MAX_LIST = 1 << 20;
+// Update with the files; the date is the oldest catalog index plus the days before it draws a note.
+const CATALOG_SHA = "82e0c58e3ac6274372b791fc672017bd47925f5fd754a3d979f05dfd7d96184c";
+const EXAMPLE_SHA = "5787000acea8ba81711b880b952b27e5c8339c716ac25e6e381a2818e8898eea";
+const FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 86_400_000;
 const PRINTABLE = pythonRegex(String.raw`^[ -~]*\Z`);
 
 function rejected(flag: string, bad: string): SelectionResult {
@@ -43,12 +41,13 @@ function cleanCheck({ flags }: Parsed, ctx: OpsContext): SelectionResult {
   const full = fromCwd(ctx.cwd, assetsFile(ctx, flags.get("--assets")));
   const assets = mapping(full, "catalog and assets checks need Python", MAX_LIST);
   if (hasLocalCatalog(full)) deferNow("catalog.local.yaml needs Python");
-  const catalog = mapping(shipped("catalog.yaml"), "the bundled catalog is absent", MAX_LIST);
-  const example = mapping(shipped("assets/assets.example.yaml"), "the example is absent", MAX_LIST);
+  const catalog = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
+  const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
   if (!plainAssets(assets, example, catalog)) deferNow("the assets file needs the full check");
-  if (!freshCatalog(catalog, now)) deferNow("a catalog index is stale");
+  if (now >= FRESH_UNTIL) deferNow("a catalog index is stale");
   const quiet =
-    plainRuntime(ctx.env) &&
+    ["", "python"].includes(ctx.env.AO_ENGINE ?? "") &&
+    (ctx.env.AO_NATIVE ?? "") === "" &&
     plainPolicy(ctx) &&
     plainAccounts(ctx, assets.get("providers") ?? []) &&
     recentInstall(ctx, flags.get("--lockfile"), now) &&

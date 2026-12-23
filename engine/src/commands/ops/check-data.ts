@@ -16,7 +16,7 @@ const list =
   (item: Rule): Rule =>
   (value) =>
     Array.isArray(value) && value.length > 0 && value.every(item);
-const amount: Rule = (value) => typeof value === "number" && value >= 0;
+const amount: Rule = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const positive: Rule = (value) => Number.isInteger(value) && Number(value) >= 1;
 const status = oneOf("ok low exhausted");
 const policy = oneOf("ending spend-first normal preserve avoid");
@@ -45,7 +45,7 @@ const PROVIDER: Record<string, Rule> = {
   manual_reset: (value) => typeof value === "boolean",
   service_tier: oneOf("default"),
   pay_per_use: (value) => typeof value === "boolean",
-  budget_usd: (value) => typeof value === "number" && value > 0,
+  budget_usd: (value) => amount(value) && value !== 0,
   budget_window: oneOf("monthly 5h 7d"),
   spent_usd: amount,
   observed_at: scalar,
@@ -118,14 +118,4 @@ export function plainAssets(assets: YamlMap, example: YamlMap, catalog: YamlMap)
   if (!Array.isArray(providers)) return false;
   const ids = providers.map((row) => (row instanceof Map ? slug(row.get("id") ?? "") : ""));
   return new Set(ids).size === ids.length && providers.every((row) => plainProvider(row, catalog));
-}
-
-export function freshCatalog(catalog: YamlMap, now: number): boolean {
-  const versions = catalog.get("index_versions");
-  if (!(versions instanceof Map)) return false;
-  return [...versions.values()].every((version) => {
-    const retrieved = version instanceof Map ? str(version.get("retrieved")) : "";
-    // One day of margin covers the host's time zone.
-    return (now - Date.parse(`${retrieved}T00:00:00Z`)) / 86_400_000 < 89;
-  });
 }

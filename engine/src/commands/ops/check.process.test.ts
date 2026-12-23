@@ -2,11 +2,23 @@
 // handles must match byte for byte, and everything with something to report must defer.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { parseYaml, type YamlMap } from "../../core/entry.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { plainAssets } from "./check-data.ts";
 import { runOpsCommand } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -38,11 +50,11 @@ const host = (files: Record<string, string>, over: Partial<Case> = {}): Partial<
 });
 const handled = (name: string, extra: Partial<Case>): Case => ({ name, ...extra });
 const deferred = (name: string, extra: Partial<Case>): Case => ({ name, ...extra, defers: true });
-const lock = (updatedAt: string): Record<string, string> => ({
-  "home/.agents/.skill-lock.json": JSON.stringify({
-    skills: { "agent-orchestration": { updatedAt } },
-  }),
+const record = (value: unknown): Record<string, string> => ({
+  "home/.agents/.skill-lock.json": JSON.stringify(value),
 });
+const lock = (updatedAt: string): Record<string, string> =>
+  record({ skills: { "agent-orchestration": { updatedAt } } });
 
 const cases: Case[] = [
   handled("example from the repository root, as CI runs it", {
@@ -99,6 +111,26 @@ const cases: Case[] = [
     "unknown policy key",
     host({ "work/AGENTS.md": '## Orchestration\n\n- Retro: {"nope": 1}\n' }),
   ),
+  deferred("F1 float where an integer is required", providers("{id: a, max_concurrent: 1.0}")),
+  deferred(
+    "F1 integer rule past double precision",
+    providers("{id: a, tpm_limit: 1.0000000000000000001}"),
+  ),
+  deferred("F1 overflowing budget", providers(`{id: a, budget_usd: ${"9".repeat(320)}.0}`)),
+  deferred("F1 float preference", prefs("escalation: {max: 2.0}")),
+  deferred("F2 quoted flow key", providers("{id: a, 'id': b}")),
+  deferred("F2 quoted block key", prefs("report_acks: nope\n  'report_acks': true")),
+  deferred("F3 malformed lockfile", host(record({ skills: "broken" }))),
+  deferred("F3 impossible date", host(lock("2027-02-29T00:00:00Z"))),
+  deferred(
+    "F4 nested fastMode",
+    host({ "home/.claude/settings.json": '{"fastMode":true,"nested":{"fastMode":false}}' }),
+  ),
+  deferred("F4 unparseable settings", host({ "home/.claude/settings.json": "{" })),
+  deferred(
+    "F5 nested policy map",
+    host({ "work/AGENTS.md": '## Orchestration\n\n- Priority: {"thresholds":{"nope":999}}\n' }),
+  ),
 ];
 
 function lay(dir: string, spec: Case): Record<string, string> {
@@ -146,3 +178,98 @@ for (const spec of cases) {
     }
   });
 }
+
+await test("F1 every numeric rule requires a finite value", () => {
+  const read = (path: string): YamlMap => parseYaml(readFileSync(path, "utf8")) as YamlMap;
+  const catalog = read(join(root, "skills/agent-orchestration/catalog.yaml"));
+  for (const key of ["used_percent", "budget_usd", "spent_usd"]) {
+    const provider = new Map<string, string | number>([["id", "a"]]).set(key, Infinity);
+    assert.equal(plainAssets(new Map([["providers", [provider]]]), read(example), catalog), false);
+  }
+});
+
+// The handler reads the distributed files beside itself, so tampering needs a copy of the tree.
+for (const file of [undefined, "catalog.yaml", "assets/assets.example.yaml"]) {
+  await test(`F6 a distributed ${file ?? "tree left intact"} is pinned`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "check-pin-"));
+    try {
+      for (const path of ["engine/src", "engine/package.json", "skills/agent-orchestration"])
+        cpSync(join(root, path), join(dir, path), { recursive: true });
+      if (file === "catalog.yaml")
+        writeFileSync(
+          join(dir, "skills/agent-orchestration", file),
+          readFileSync(join(root, "skills/agent-orchestration", file), "utf8").replace(
+            pythonRegex(String.raw`^models:.*`, "ms"),
+            "models: [{id: review-probe, pay_per_use: true}]\n",
+          ),
+        );
+      else if (file !== undefined)
+        appendFileSync(join(dir, "skills/agent-orchestration", file), "# edited\n");
+      const entry = join(dir, "engine/src/commands/ops/entry.ts");
+      const { runOpsCommand: copied } = (await import(entry)) as typeof import("./entry.ts");
+      const env = { HOME: dir, PATH: process.env.PATH ?? "" };
+      const port = copied("check", ["--assets", example], { cwd: dir, env });
+      assert.equal(port.status, file === undefined ? "handled" : "defer", JSON.stringify(port));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+await test("F6 the pinned freshness date follows the oldest catalog index", () => {
+  const catalog = readFileSync(join(root, "skills/agent-orchestration/catalog.yaml"), "utf8");
+  const retrieved = catalog
+    .split("retrieved: ")
+    .slice(1)
+    .map((part) => part.slice(0, 10))
+    .toSorted((a, b) => a.localeCompare(b));
+  const [oldest] = retrieved;
+  const dir = mkdtempSync(join(tmpdir(), "check-fresh-"));
+  try {
+    for (const [days, status] of [
+      [88, "handled"],
+      [89, "defer"],
+    ] as const) {
+      const now = () => Date.parse(`${oldest}T00:00:00Z`) + days * 86_400_000;
+      const env = { HOME: dir, PATH: process.env.PATH ?? "" };
+      const port = runOpsCommand("check", ["--assets", example], { cwd: dir, env, now });
+      assert.equal(port.status, status);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// F7: the public entry point. The router takes the engine from the default assets file, which
+// opts in to hybrid, while `--assets` names the file under check. An empty PATH holds no
+// Python, so a bridged run would fail instead of printing the oracle's bytes.
+await test("check through cli.ts answers for a hybrid host", () => {
+  const dir = mkdtempSync(join(tmpdir(), "check-cli-"));
+  try {
+    lay(dir, {
+      name: "cli",
+      files: {
+        "home/.config/agent-orchestration/assets.yaml":
+          "preferences:\n  runtime:\n    engine: hybrid\n",
+      },
+    });
+    const args = ["check", "--assets", example];
+    const options = { cwd: join(dir, "work"), encoding: "utf8", timeout: 60_000 } as const;
+    const home = join(dir, "home");
+    const python = spawnSync("python3", ["-I", orch, ...args], {
+      ...options,
+      env: { HOME: home, PATH: process.env.PATH ?? "" },
+    });
+    const cli = spawnSync(process.execPath, [join(root, "engine/src/cli.ts"), ...args], {
+      ...options,
+      env: { HOME: home, PATH: "" },
+    });
+    assert.deepEqual(
+      [cli.status, cli.stdout, cli.stderr],
+      [python.status, python.stdout, python.stderr],
+    );
+    assert.equal(cli.stdout, "ok: catalog and assets valid\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
