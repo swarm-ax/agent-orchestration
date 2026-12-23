@@ -327,7 +327,7 @@ const cases: Case[] = [
     home: { blocker: "not a directory\n" },
     assetsAt: "blocker/assets.yaml",
   }),
-  d("complete with assets present", [close()], { home: { "assets.yaml": "providers: []\n" } }),
+  c("complete with assets present", [close()], { home: { "assets.yaml": "providers: []\n" } }),
   d("complete with an order file", [close()], {
     ...ledger(row({})),
     home: { "ledger.jsonl": row({}), "ledger.jsonl.order": "M" },

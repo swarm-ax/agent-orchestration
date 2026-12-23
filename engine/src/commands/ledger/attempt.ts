@@ -1,9 +1,8 @@
-import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
-import { ROTATE_BYTES } from "./store.ts";
+import { rotated, ROTATE_BYTES } from "./store.ts";
 
 /** A ledger row as a `Map`: keys come from the file, so they are never read as object properties. */
 export type Row = ReadonlyMap<string, unknown>;
@@ -47,13 +46,7 @@ export const localIdentity = (repo: string, ref: string): Identity => ({
 });
 
 function ledgerText(real: string): string {
-  const name = basename(real);
-  if (
-    readdirSync(dirname(real)).some(
-      (entry) => entry.startsWith(`${name}.archive-`) || entry.startsWith(`${name}.rollup`),
-    )
-  )
-    deferNow("rotated ledger segments");
+  if (rotated(real)) deferNow("rotated ledger segments");
   let fd: number;
   try {
     fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

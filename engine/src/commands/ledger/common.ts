@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { dirname, join } from "node:path";
 
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import type { LedgerEnv } from "../../commands-ledger/types.ts";
 import { ASSETS_ENV } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
 import { flagStamp, localStamp } from "./clock.ts";
-import { AppendFailed, appendLine, hostId } from "./store.ts";
+import type { LogAssets } from "./log-assets.ts";
+import { AppendFailed, appendLine, hostId, ledgerPath, rotated } from "./store.ts";
 
 export type LedgerMutationEnv = LedgerEnv & {
   /** The caller's environment: HOME, XDG_STATE_HOME, AO_HOST_ID, the assets variable, GIT_*. */
@@ -21,16 +21,7 @@ export type LedgerMutationEnv = LedgerEnv & {
   durable?: boolean;
 };
 
-export const REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
-
-/** The assets file must be absent: a present one carries layout, policy and instance limits. */
-export function assetsBeside(env: LedgerMutationEnv): string {
-  const assets = resolve(env.cwd, env.assetsPath);
-  if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//") || !isAbsent(assets))
-    deferNow("assets present or unreadable");
-  return assets;
-}
 
 export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
   const given = text(flags, "--now");
@@ -42,13 +33,35 @@ export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
   return localStamp(env.now?.() ?? new Date());
 }
 
-/** One append under the lock; once the first byte may be written a failure is loud, never a defer. */
-export function write(real: string, ledger: string, line: string, env: LedgerMutationEnv): void {
+/** Where a row goes; `check` defers a run that must not write beside rotated segments. */
+export type Target = { ledger: string; real: string; check: () => void };
+
+/**
+ * The ledger beside the assets file, once it passed the pre-write checks. Only a `plain` run
+ * (`--repo` and every class given, no assets file, no read of the ledger) writes beside rotated
+ * segments.
+ */
+export function ledgerBeside(assets: LogAssets, plain: boolean): Target {
+  const ledger = join(dirname(assets.path), "ledger.jsonl");
+  const real = ledgerPath(ledger);
+  const check = (): void => {
+    if ((!plain || assets.present) && rotated(real)) deferNow("rotated ledger segments");
+  };
+  check();
+  return { ledger, real, check };
+}
+
+/**
+ * One append under the lock, after `check` ran again there: another writer may have rotated the
+ * ledger while this one waited. Once the first byte may be written a failure is loud, never a defer.
+ */
+export function write(target: Target, line: string, env: LedgerMutationEnv): void {
   try {
-    appendLine(real, line, env.durable !== false);
+    appendLine(target.real, line, env.durable !== false, target.check);
   } catch (error) {
     if (!(error instanceof AppendFailed)) throw error;
-    finish(handled(1, [], `error: ${error.message}\naction: inspect ${ledger} before any rerun\n`));
+    const action = `action: inspect ${target.ledger} before any rerun`;
+    finish(handled(1, [], `error: ${error.message}\n${action}\n`));
   }
 }
 

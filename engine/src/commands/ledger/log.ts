@@ -1,8 +1,6 @@
-import { dirname, join } from "node:path";
-
 import { parseFlags, text, type Flags, type Spec } from "../../commands-ledger/argv.ts";
 import { refuse } from "../../commands-ledger/types.ts";
-import { gitEnv, runGit, spawnTextExec } from "../../core/entry.ts";
+import type { YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import {
@@ -13,31 +11,35 @@ import {
   type Row,
   type Seen,
 } from "./attempt.ts";
-import { assetsBeside, REPO, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
-import { logFriction } from "./friction.ts";
-import { ledgerPath } from "./store.ts";
+import { ledgerBeside, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
+import { logFriction, logRevert } from "./friction.ts";
+import { logAssets, providerInstance } from "./log-assets.ts";
+import { git, repoOf } from "./log-repo.ts";
 
 export type { LedgerMutationEnv } from "./common.ts";
 
 const CORE = ["complexity", "risk", "provider", "model", "effort"] as const;
 const SURFACES = ["subagent", "conversation"];
+const CATEGORIES = [
+  "navigation",
+  "automated-checks",
+  "coding-standards",
+  "agents-md",
+  "tool-economy",
+  "no-ops",
+  "information-access",
+  "refusal",
+  "unknown",
+];
 const LOG: Spec = {
   command: "log",
   valued: {
-    "--event": ["select", "complete", "friction"],
+    "--event": ["select", "complete", "friction", "revert"],
+    "--pr-head": null,
+    "--revert-sha": null,
     "--ref": null,
     "--note": null,
-    "--category": [
-      "navigation",
-      "automated-checks",
-      "coding-standards",
-      "agents-md",
-      "tool-economy",
-      "no-ops",
-      "information-access",
-      "refusal",
-      "unknown",
-    ],
+    "--category": CATEGORIES,
     "--severity": ["P0", "P1", "P2", "P3"],
     "--issue": null,
     "--repo": null,
@@ -81,9 +83,6 @@ function count(value: string): number | null {
 
 /** `_anchor_implementer`: HEAD of the checkout, only where git resolves it. */
 function checkoutHead(env: LedgerMutationEnv): string | undefined {
-  const kept = gitEnv(env.env);
-  if (Object.keys(env.env).some((name) => name.startsWith("GIT_") && !(name in kept)))
-    deferNow("GIT_* variables need Python");
   const argv = [
     "--no-replace-objects",
     "rev-parse",
@@ -91,7 +90,7 @@ function checkoutHead(env: LedgerMutationEnv): string | undefined {
     "--end-of-options",
     "HEAD^{commit}",
   ];
-  const head = runGit(spawnTextExec, argv, { cwd: env.cwd, env: env.env });
+  const head = git(env, argv);
   return head.code === 0 && COMMIT.test(head.stdout.trim()) ? head.stdout.trim() : undefined;
 }
 
@@ -137,6 +136,7 @@ function rowOf(
   flags: Flags,
   ts: string,
   event: string,
+  repo: string,
   ref: string,
   prior: Row | undefined,
   tail: Record<string, unknown>,
@@ -144,7 +144,6 @@ function rowOf(
   const outcome = text(flags, "--outcome");
   const unflagged = count(text(flags, "--unflagged"));
   const failure = text(flags, "--failure-class");
-  const repo = text(flags, "--repo");
   const kept = prior?.get("surface");
   const selection: [string, string][] = [];
   for (const name of CORE) {
@@ -177,7 +176,7 @@ function rowOf(
 function precheck(flags: Flags, ref: string): void {
   const outcome = text(flags, "--outcome");
   if (FRICTION_ONLY.some((name) => flags.has(name))) deferNow("friction flag on an attempt");
-  if (!REPO.test(text(flags, "--repo"))) deferNow("repository name needs the derivation rules");
+  if (flags.has("--pr-head") || flags.has("--revert-sha")) deferNow("revert flag on an attempt");
   if (["failed", "quota", "stall"].includes(outcome) && text(flags, "--failure-class") === "")
     deferNow("failure class is inferred or warned about");
   count(text(flags, "--findings"));
@@ -187,10 +186,9 @@ function precheck(flags: Flags, ref: string): void {
 }
 
 /** The select a complete closes (`_ledger_attempt`), only when the port can copy it faithfully. */
-function attemptOf(real: string, flags: Flags, event: string, ref: string): Attempt {
+function attemptOf(real: string, flags: Flags, event: string, repo: string, ref: string): Attempt {
   if (event !== "complete" || ref === "") return {};
   const role = text(flags, "--role") || "implementer";
-  const repo = text(flags, "--repo");
   const attempt = priorAttempt(real, repo, ref, role);
   if (attempt.select !== undefined) checkSelect(attempt.select, repo, ref, role);
   return attempt;
@@ -211,12 +209,20 @@ function warningsOf(attempt: Attempt, ref: string, role: string): string[] {
   return warnings;
 }
 
+/** A plain attempt names `--repo` and reads no select back, which a rotated ledger would hide. */
+const plainAttempt = (flags: Flags, event: string, ref: string): boolean =>
+  flags.has("--repo") && !(event === "complete" && ref !== "");
+
+/** Only a select is stamped with the pool its provider belongs to. */
+const instanceOf = (assets: YamlMap, flags: Flags, event: string): string | undefined =>
+  event === "select" ? providerInstance(assets, text(flags, "--provider")) : undefined;
+
 /**
- * `orch.py log --event select|complete|friction`: one row appended to the ledger next to an
- * absent assets file. A `--ref` is taken only as a plain item name (no `://`, `#` or `/`): Python
- * strips URL credentials and resolves forge items. A `complete` reads its select back from the
- * ledger. Anything that reads assets, plans or policy, derives the repository, or touches layout,
- * rotation or host identity setup defers before writing.
+ * `orch.py log --event select|complete|friction|revert`: one row appended to the ledger beside
+ * the assets file, which is only read. A `--ref` is taken only as a plain item name (no `://`, `#`
+ * or `/`): Python strips URL credentials and resolves forge items. A `complete` reads its select
+ * back from the ledger. Split or rotated layouts, aliases, host identity setup and anything else
+ * the port does not mirror defer before writing.
  */
 export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv): CommandResult {
   return guarded(() => {
@@ -226,30 +232,32 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     const ref = text(flags, "--ref");
     if (flags.has("--ref") && !safeRef(ref) && !(event === "friction" && ref.trim() === ""))
       deferNow("--ref needs Python");
-    if (event === "friction") return logFriction(flags, env);
+    if (event === "friction") return logFriction(flags, env, CATEGORIES);
+    if (event === "revert") return logRevert(flags, env);
     precheck(flags, ref);
-    const assets = assetsBeside(env);
+    const assets = logAssets(env.cwd, env.assetsPath, env.env);
+    const repo = repoOf(text(flags, "--repo"), env);
     requireSelection(flags, event, ref);
     const ts = stampOf(flags, env);
-    const ledger = join(dirname(assets), "ledger.jsonl");
-    const real = ledgerPath(ledger);
-    const repo = text(flags, "--repo");
-    const attempt = attemptOf(real, flags, event, ref);
+    const target = ledgerBeside(assets, plainAttempt(flags, event, ref));
+    const attempt = attemptOf(target.real, flags, event, repo, ref);
     const prior = attempt.select?.row;
     const role =
       text(flags, "--role") ||
       (event === "complete" && prior === undefined ? "unknown" : "implementer");
     const head = role === "implementer" ? checkoutHead(env) : undefined;
+    const instance = instanceOf(assets.assets, flags, event);
     const tail = {
       role,
       ...(head === undefined ? {} : { checkout_head: head }),
+      ...(instance === undefined ? {} : { provider_instance: instance }),
       service_tier: "default",
       quota_multiplier: 1,
       ...(ref !== "" && prior === undefined ? { ref_identity: localIdentity(repo, ref) } : {}),
       ...sealed(env),
     };
     const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, ref, role) : [];
-    write(real, ledger, rowOf(flags, ts, event, ref, prior, tail), env);
-    return handled(0, [...warnings, `logged ${event} (${repo}) -> ${ledger}`]);
+    write(target, rowOf(flags, ts, event, repo, ref, prior, tail), env);
+    return handled(0, [...warnings, `logged ${event} (${repo}) -> ${target.ledger}`]);
   });
 }

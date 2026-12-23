@@ -84,9 +84,9 @@ const cases: Case[] = [
     setup: (box) => fifo(join(box.home, "ledger.jsonl")),
   }),
   // defer: friction defaults, redaction and everything the port does not decide
-  d("friction without a category", [rub({ category: null })]),
-  d("friction without a severity", [rub({ severity: null })]),
-  d("friction without either", [rub({ category: null, severity: null })]),
+  c("friction without a category", [rub({ category: null })]),
+  c("friction without a severity", [rub({ severity: null })]),
+  c("friction with neither default", [rub({ category: null, severity: null })]),
   ...["instructions", "Navigation", "nav", "other", "P2"].map((category) =>
     d(`friction category ${category}`, [rub({ category })]),
   ),

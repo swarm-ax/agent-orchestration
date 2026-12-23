@@ -338,28 +338,33 @@ const specs: Spec[] = [
     [["log", ...SELECT, "--ref", "https://example.com/o/r/pull/1"]],
     { host: true },
   ),
-  dfr(
-    "log --event friction without a category and a severity",
-    "friction defaults come from policy",
-    [["log", ...POLICY_FRICTION]],
-    { host: true, oracleWrites: true },
-  ),
+  mut("log --event friction without a category and a severity", [["log", ...POLICY_FRICTION]], {
+    host: true,
+    wrote: '"severity":"P3"',
+  }),
   dfr(
     "log --event friction without --repo",
-    "friction needs the derivation, redaction or issue rules",
+    "repository name needs the derivation rules",
     [["log", "--event", "friction", "--ref", "x", "--note", "n"]],
     { host: true, oracleWrites: true },
   ),
-  dfr("log --event revert", "invalid choice", [["log", "--event", "revert", "--ref", "x"]]),
+  dfr("log --event revert", "repository name needs the derivation rules", [
+    ["log", "--event", "revert", "--ref", "x"],
+  ]),
   dfr("log --event friction with a --ref outside the plain shape", "--ref needs Python", [
     ["log", ...FRICTION.map((arg) => (arg === "x" ? "a/b" : arg))],
   ]),
   dfr("log --event retro", "invalid choice", [["log", "--event", "retro", "--repo", "r"]], {
     host: true,
   }),
-  dfr("log --event revert", "invalid choice", [["log", "--event", "revert", "--ref", "x"]], {
-    host: true,
-  }),
+  dfr(
+    "log --event revert",
+    "repository name needs the derivation rules",
+    [["log", "--event", "revert", "--ref", "x"]],
+    {
+      host: true,
+    },
+  ),
   dfr("log --handback with real flags", "flag needs argparse", [["log", ...SELECT, "--handback"]], {
     host: true,
   }),

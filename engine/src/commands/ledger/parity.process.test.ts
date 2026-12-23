@@ -197,11 +197,11 @@ const cases: Case[] = [
   d("a relative XDG_STATE_HOME", [sel()], { env: () => ({ XDG_STATE_HOME: "rel" }) }),
   d("no HOME at all", [sel()], { unset: ["HOME"], state: false }),
   // fail closed: assets and ledger state
-  d("assets.yaml present", [sel()], { home: { "assets.yaml": "providers: []\n" } }),
+  c("assets.yaml present", [sel()], { home: { "assets.yaml": "providers: []\n" } }),
   d("assets.yaml is a dangling link", [sel()], {
     setup: (box) => link(box, "assets.yaml", "gone"),
   }),
-  d("assets.yaml is a link to a file", [sel()], {
+  c("assets.yaml is a link to a file", [sel()], {
     home: { "real.yaml": "x: 1\n" },
     setup: (box) => link(box, "assets.yaml", "real.yaml"),
   }),
