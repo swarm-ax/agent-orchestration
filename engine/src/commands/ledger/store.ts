@@ -235,7 +235,10 @@ function* snapshot<T>(real: string, take: (fd: number) => Iterable<T>): Generato
 /** `_ledger_lines`: every line of the ledger in order, a row at a time. */
 export const ledgerLines = (real: string): Generator<string> => snapshot(real, linesOf);
 
-/** The text of each segment of the ledger, at most `READ_BYTES` in all. */
+/**
+ * The text of each segment of the ledger, at most `READ_BYTES` in all.
+ * @public The review and landing ports read the ledger through this.
+ */
 export function ledgerSegments(real: string): string[] {
   let budget = READ_BYTES;
   return [
