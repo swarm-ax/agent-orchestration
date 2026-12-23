@@ -99,19 +99,23 @@ export const stateOf = (repo: string, ref: string): State => ({
   },
 });
 
+/** The writer's environment unless a test gives one: a host whose identity Python already made. */
+const HOST: Readonly<Record<string, string>> = { AO_HOST_ID: "host-1" };
+
 /**
- * recordReview's ports over the ledger and its writer; the cap step asks `lineageStart`. Without
- * `locks`, the reviews lock is the production one.
+ * recordReview's ports over the ledger and its writer, whose environment is `env`; the cap step asks
+ * `lineageStart`. Without `locks`, the reviews lock is the production one.
  */
 function recordPorts(
   path: string,
   base: string,
   lineageStart?: StartHook,
   locks?: RecordPorts["locks"],
+  env = HOST,
 ): RecordPorts {
   const observed = { source: "checkout", supplied: base, target: null };
   const cap = capRecorder({ ...CAP, observed }).hooks;
-  const options = { env: { AO_HOST_ID: "host-1" }, skillVersion: "1.2.3", durable: false };
+  const options = { env, skillVersion: "1.2.3", durable: false };
   const write = reviewWriter(path, new Map(), options);
   return {
     ...(locks === undefined ? {} : { locks }),
@@ -176,7 +180,8 @@ export type Run = {
 /**
  * One review-round in `range`'s checkout: with `env` the real lineage ports run, else none does.
  * `probe` is the v4 store whose certified rows `events` counts at the append and at the report.
- * `out` takes the printed lines, so a test can read what a round that throws printed.
+ * `out` takes the printed lines, so a test can read what a round that throws printed. `host` is the
+ * writer's environment.
  */
 export function run(
   a: Row,
@@ -186,6 +191,7 @@ export function run(
   probe: string | null = env?.AO_DAEMON_STATE_STORE ?? null,
   locks?: RecordPorts["locks"],
   out: string[] = [],
+  host = HOST,
 ): Run {
   const [warned, events]: [string[], string[]] = [[], []];
   const earlier: number[] = [];
@@ -194,7 +200,7 @@ export function run(
   const record: typeof ports.record = (input, context) => {
     const turn = recordReview(
       input,
-      recordPorts(input.path, range.base, context.lineageStart, locks),
+      recordPorts(input.path, range.base, context.lineageStart, locks, host),
     );
     events.push(`appended ${count()}`);
     if (turn.kind === "recorded") earlier.push(turn.earlier.length);
