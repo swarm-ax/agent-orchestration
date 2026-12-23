@@ -33,7 +33,8 @@ type Pme = readonly [provider: string, model: string, effort: string];
 
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 const COMMIT_SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
-const POOL_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
+/** `POOL_ID` (orch_assets): a provider pool id. */
+export const POOL_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 const REPORT = pythonRegex(String.raw`^[a-z][a-z0-9+.-]*://\S+\Z`);
 const CATALOG = new URL("../../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
 const DIFFERENT = "run select --role reviewer with a different model and rerun review-round";
@@ -203,11 +204,15 @@ function aliasAction(a: Fields, repo: string, ref: string, ports: IdentityPorts,
   );
 }
 
+/** `_review_report(value)`: a link with a scheme. */
+export const reviewReport = (value: unknown): value is string =>
+  typeof value === "string" && REPORT.test(value);
+
 /** `--report` when given: a link without credentials or a query. */
 function reportLink(value: unknown): string | undefined {
   if (!given(value) || value === "") return undefined;
   if (typeof value === "string" && !isAscii(value)) throw new Defer("the report link reads \\S");
-  if (typeof value !== "string" || !REPORT.test(value))
+  if (!reviewReport(value))
     throw new PyValueError("pass the reviewer's report link with --report URL");
   const [path = ""] = value.slice(value.indexOf("://") + 3).split("#", 1);
   const ends = [path.indexOf("/"), path.indexOf("?")].filter((at) => at >= 0);

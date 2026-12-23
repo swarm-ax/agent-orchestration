@@ -21,6 +21,10 @@ const POINTER = pythonRegex(
   String.raw`\A(?:[A-Za-z0-9][A-Za-z0-9._:-]*|https?://[^\s/@?#]+(?:/[^\s?#]*)?)\Z`,
 );
 const GIT_DIR_CHECK = "use a readable review checkout so its dirty-tree status can be recorded";
+
+/** `_review_pointer(value)`: a result label or an http(s) link. */
+export const reviewPointer = (value: unknown): value is string =>
+  typeof value === "string" && POINTER.test(value);
 // git's spellings of a false boolean, as `core.fsmonitor` reads them.
 const OFF = new Set(["false", "no", "off", "0", ""]);
 
@@ -65,7 +69,7 @@ function evidencePointers(evidence: unknown, report: unknown): string[] {
   const given: unknown[] = Array.isArray(evidence) ? evidence : [];
   const pointers: string[] = [];
   for (const value of given) {
-    if (typeof value !== "string" || !POINTER.test(value))
+    if (!reviewPointer(value))
       throw new Defer("the evidence is not a pointer; Python explains why");
     if (!pointers.includes(value)) pointers.push(value);
   }

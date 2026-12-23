@@ -9,6 +9,7 @@
 export * from "./candidate.ts";
 export * from "./cap-decide.ts";
 export * from "./cap-flow.ts";
+export * from "./cap-update.ts";
 export * from "./coverage.ts";
 export * from "./evidence-store.ts";
 export * from "./final-review.ts";
@@ -21,6 +22,7 @@ export * from "./new-round.ts";
 export * from "./outcome.ts";
 export * from "./patch.ts";
 export * from "./projection.ts";
+export * from "./qualifying.ts";
 export * from "./record-review.ts";
 export * from "./record-view.ts";
 export * from "./redesign-close.ts";
