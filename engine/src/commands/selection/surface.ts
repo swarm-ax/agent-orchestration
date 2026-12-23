@@ -36,6 +36,7 @@ const negative = pythonRegex(String.raw`^-(?:\d+|\d*\.\d+)$`);
 function surfacePolicy(raw: string): Map<string, number | boolean> | null {
   const value = parseJson(raw);
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  if (Object.hasOwn(value, "\0float")) deferNow("float Surface");
   const options = new Map<string, number | boolean>();
   for (const [key, item] of Object.entries(value)) {
     if (!Object.hasOwn(SURFACE, key)) continue;
@@ -89,9 +90,7 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
       ["--stacked", "--owner-steers", "--no-conversations", "--approved", "--full"],
     );
     // argparse converts every occurrence, so an earlier bad value still fails there.
-    const names = argv
-      .filter((token) => token.startsWith("--"))
-      .map((token) => token.split("=")[0]);
+    const names = argv.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
     if (new Set(names).size !== names.length) deferNow("repeated flag");
     // An empty `--flag=` value is an argparse error, so only an omitted flag takes the default.
     const given = (name: string) => String(flags.get(name) ?? "0");

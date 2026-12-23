@@ -16,12 +16,13 @@ import { deferNow } from "./types.ts";
 
 const absent = new Set(["ENOENT", "ENOTDIR"]);
 // The shared YAML reader folds `2.0` into the integer 2; Python keeps it a float (invalid), so
-// such a threshold is quoted before parsing. Forms this cannot recognize defer.
+// such a threshold is quoted before parsing. Forms this cannot recognize defer, as does any
+// character outside printable ASCII on its line: the two readers trim Unicode spaces apart.
 const floatCount = pythonRegex(
   String.raw`(orchestrator_min_(?:phases|children|hours)["']?[ \t]*:[ \t]*)([-+]?[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?)(?=[ \t\r]*(?:[#,}\n]|$))`,
 );
 const oddThreshold = pythonRegex(
-  String.raw`orchestrator_min_(?:phases|children|hours)(?!["']?[ \t]*:[ \t]*[^ \t&*!|>#\r\n])`,
+  String.raw`orchestrator_min_(?:phases|children|hours)(?!["']?[ \t]*:[ \t]*[^ \t&*!|>#\r\n])|orchestrator_min_[^\n]*[^\t\r\n -~]|[^\t\r\n -~][^\n]*orchestrator_min_`,
 );
 const isFloat = (number: string): boolean =>
   number.includes(".") || number.toLowerCase().includes("e");

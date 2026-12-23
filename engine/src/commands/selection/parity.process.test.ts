@@ -445,6 +445,22 @@ const cases: Case[] = [
       assets: `preferences:\n  ${yaml}\n`,
     }),
   ),
+  ...["2.0", "1e0", "0.0"].map((raw) =>
+    surface("F3 float Surface root " + raw, ["--stacked", "--approved"], {
+      files: policy("- Surface: " + raw),
+      defers: true,
+    }),
+  ),
+  ...[
+    ["trailing U+00A0", "orchestrator_min_phases: 2.0\u00a0"],
+    ["trailing U+2028", "orchestrator_min_phases: 2.0\u2028"],
+    ["leading U+00A0", "orchestrator_min_phases: \u00a02.0"],
+  ].map(([name, line]) =>
+    surface("F8 " + name, ["--phases", "2", "--approved"], {
+      assets: prefs("surface:", "  " + line),
+      defers: true,
+    }),
+  ),
   surface("F8 anchored threshold defers", ["--phases", "2", "--approved"], {
     assets: prefs("x: &two 2.0", "surface:", "  orchestrator_min_phases: *two"),
     defers: true,
