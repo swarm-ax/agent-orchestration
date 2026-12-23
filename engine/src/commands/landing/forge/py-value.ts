@@ -5,7 +5,7 @@ import { isAscii } from "../../../commands-dispatch/pycompat.ts";
 import { pyRepr } from "../../../core/policy-text.ts";
 import { Defer } from "../../review/report-text.ts";
 import { PyAttributeError, PyKeyError, PyTypeError, PyValueError } from "./errors.ts";
-import { floatRepr, isDict, isList, PyFloat } from "./py-json.ts";
+import { floatRepr, isDict, isList, PyFloat, PyInt } from "./py-json.ts";
 import type { PyJson } from "./py-json.ts";
 
 /** A decoded value, or `undefined` for the `None` a `.get` returns. */
@@ -52,6 +52,7 @@ export function pyStr(value: Value): string {
     return String(value);
   }
   if (value instanceof PyFloat) return floatRepr(value.value);
+  if (value instanceof PyInt) return String(value);
   throw new Defer("Python's repr decides how this JSON container prints");
 }
 
@@ -73,10 +74,18 @@ const numeric = (value: Value): number | undefined =>
       ? value.value
       : undefined;
 
+/** `big == other`: an int past 2**53 equals only the same int or a float of exactly its value. */
+const bigEq = (big: PyInt, other: Value): boolean =>
+  other instanceof PyFloat
+    ? Number.isInteger(other.value) && BigInt(other.value) === big.value
+    : other instanceof PyInt && other.value === big.value;
+
 /** `left == right`: `True == 1 == 1.0`; comparing two lists or two dicts defers. */
 export function pyEq(left: Value, right: Value): boolean {
   if ((isList(left) && isList(right)) || (isDict(left) && isDict(right)))
     throw new Defer("Python compares these JSON containers");
+  if (left instanceof PyInt) return bigEq(left, right);
+  if (right instanceof PyInt) return bigEq(right, left);
   const number = numeric(left);
   if (number !== undefined || numeric(right) !== undefined) return number === numeric(right);
   return (left ?? null) === (right ?? null);

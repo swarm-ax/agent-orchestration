@@ -17,7 +17,7 @@ import {
   TimeoutExpired,
 } from "./errors.ts";
 import { forgeMessage, singleLine } from "./forge-text.ts";
-import { isDict, isList, PyFloat, pyJsonLoads } from "./py-json.ts";
+import { isDict, isList, PyFloat, PyInt, pyJsonLoads } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { at, pyStr } from "./py-value.ts";
 
@@ -173,7 +173,7 @@ export function gh(
     if (left <= 0) throw new TimeoutExpired(0);
     timeout = capped(left, timeout);
   }
-  const data = pyJsonLoads(run(ctx, ["api", "--hostname", host, ...args], timeout), true);
+  const data = pyJsonLoads(run(ctx, ["api", "--hostname", host, ...args], timeout), true, true);
   if (!isDict(data)) throw new PyTypeError("expected a GitHub JSON object");
   return data;
 }
@@ -192,7 +192,9 @@ export function graphql(
   const args = ["graphql", "-f", `query=${query}`];
   for (const [key, value] of variables)
     args.push(
-      typeof value === "number" || typeof value === "boolean" ? "-F" : "-f",
+      typeof value === "number" || typeof value === "boolean" || value instanceof PyInt
+        ? "-F"
+        : "-f",
       `${key}=${pyStr(value)}`,
     );
   const response = gh(ctx, host, args, options);

@@ -70,7 +70,7 @@ export function parseJsonNoPartial(stream: unknown): PyObject | null | false {
   if (lstrip(stream).startsWith("\ufeff")) return false;
   let response: PyJson;
   try {
-    response = pyJsonLoads(stream, true);
+    response = pyJsonLoads(stream, true, true);
   } catch (error) {
     if (error instanceof PyValueError) return false;
     throw error;
@@ -86,7 +86,7 @@ export function hasPartialGraphqlData(...streams: readonly unknown[]): boolean {
     if (strip(cleaned) === "") continue;
     let response: PyJson;
     try {
-      response = pyJsonLoads(cleaned, true);
+      response = pyJsonLoads(cleaned, true, true);
     } catch (error) {
       if (error instanceof DupKeyError) return true;
       if (error instanceof PyValueError) continue;

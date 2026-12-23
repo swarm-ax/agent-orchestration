@@ -17,7 +17,7 @@ import {
 import { commandError } from "./forge-text.ts";
 import { capped, checkArgv, spawned } from "./gh.ts";
 import type { GhContext, Seconds } from "./gh.ts";
-import { floatRepr, isDict, isList, PyFloat, pyJsonLoads } from "./py-json.ts";
+import { floatRepr, isDict, isList, PyFloat, PyInt, pyJsonLoads } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { redactSecretValues, secretCut } from "./redact.ts";
 
@@ -38,6 +38,7 @@ export function pyDumps(value: PyJson): string {
     if (Number.isNaN(number)) return "NaN";
     return Number.isFinite(number) ? floatRepr(number) : number > 0 ? "Infinity" : "-Infinity";
   }
+  if (value instanceof PyInt) return String(value);
   if (isList(value)) return `[${value.map(pyDumps).join(", ")}]`;
   if (isDict(value))
     return `{${[...value].map(([key, item]) => `${pyDumps(key)}: ${pyDumps(item)}`).join(", ")}}`;
@@ -124,7 +125,7 @@ export function runExecutableAdapter(
       throw new Defer("node hands this adapter to /bin/sh, and Python does not");
     const input = new TextEncoder().encode(pyDumps(request));
     const stdout = spawned(ctx, { file, args: [], input }, timeout, ctx.env);
-    return operation === "read" || operation === "status" ? pyJsonLoads(stdout, false) : null;
+    return operation === "read" || operation === "status" ? pyJsonLoads(stdout, false, true) : null;
   } catch (error) {
     throw adapterError(error, operation, current, options);
   }
