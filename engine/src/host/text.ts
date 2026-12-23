@@ -43,23 +43,20 @@ export function interpreted(text: string): string {
   return text;
 }
 
-function plainNode(text: string): string {
+/** An unquoted anchor, alias, tag or block scalar: neither reader's text means what it says. */
+export function plainNode(text: string): void {
   if (text !== "" && "&*!|>".includes(text.charAt(0))) deferNow("assets use YAML node syntax");
-  return text;
 }
 
 /** Every key and every matched value of the assets is interpreted text. */
 export function admit(value: YamlValue, shown = false): void {
   if (value instanceof Map) {
     for (const [key, item] of value) {
-      interpreted(plainNode(key));
+      interpreted(key);
       admit(item, SHOWN.has(key));
     }
   } else if (Array.isArray(value)) for (const item of value) admit(item, shown);
-  else if (typeof value === "string") {
-    plainNode(value);
-    if (!shown) interpreted(value);
-  }
+  else if (typeof value === "string" && !shown) interpreted(value);
 }
 
 export function assetsText(bytes: Uint8Array): string {

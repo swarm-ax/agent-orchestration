@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
+import { parseYaml } from "../core/yaml.ts";
 import { openAssets } from "./assets.ts";
 import { openThread } from "./thread.ts";
 import type { HostInput } from "./types.ts";
@@ -112,6 +113,11 @@ void test("assets outside the modelled shape defer", () => {
     "providers: {id: a}\n",
     "preferences: {board: {state_prefixes: {done: [straße]}}}\n",
     "preferences: {pay_per_use: &x never}\n",
+    "followups:\n  - note: !retomar\n",
+    "followups:\n  - note: *alias\n",
+    "followups:\n  - note: |\n      text\n",
+    "followups: [{&a: 1}]\n",
+    "followups:\n  - &k: 1\n",
   ]) {
     writeFileSync(assetsPath, text);
     assert.equal(
@@ -120,4 +126,32 @@ void test("assets outside the modelled shape defer", () => {
       text,
     );
   }
+});
+
+const QUOTED = `preferences:
+  pay_per_use: never
+followups:
+  - note: "!retomar luego"
+    labels: ["!a", '*b', "&c", "|", ">=2", {"!k": '>'}]
+    "*key": 'plain'
+`;
+
+void test("a quoted scalar that looks like node syntax is a string in both readers", () => {
+  const assetsPath = join(base, "quoted.yaml");
+  writeFileSync(assetsPath, QUOTED);
+  openAssets({ cwd: base, assetsPath, env: {} });
+  const parsed = parseYaml(QUOTED);
+  const source = `import json,sys
+sys.path.insert(0,sys.argv[1])
+import orch_assets_yaml as y
+d=[]
+value=y.parse_assets_yaml(json.load(sys.stdin),diagnostics=d)
+print(json.dumps([value,d]))`;
+  const plain = (value: unknown): unknown =>
+    value instanceof Map
+      ? Object.fromEntries([...value].map(([k, v]) => [k, plain(v)]))
+      : Array.isArray(value)
+        ? value.map(plain)
+        : value;
+  assert.deepEqual([plain(parsed), []], oracle(source, QUOTED));
 });

@@ -2,8 +2,8 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { loadAssets, preference } from "../../core/assets.ts";
-import { loadPolicy, type PolicyFile } from "../../core/policy.ts";
 import type { YamlMap } from "../../core/yaml.ts";
+import { openPolicy } from "../../host/policy.ts";
 import {
   casefold,
   defaultStatePrefixes,
@@ -62,15 +62,8 @@ function checkAssets(assets: YamlMap, env: PlansEnv): StatePrefixes {
 }
 
 export function checkPolicy(env: PlansEnv): void {
-  const read = (file: PolicyFile): Uint8Array | undefined => {
-    const path = join(env.repoRoot, file);
-    if (isAbsent(path)) return undefined;
-    if (!lstatSync(path).isFile()) return deferNow("repository policy is not a plain file");
-    return readFileSync(path);
-  };
-  const policy = loadPolicy(env.repoRoot, read);
-  if (policy.errors.length > 0) deferNow("repository policy has errors");
-  if (policy.fields.has("Board")) deferNow("repository policy overrides Board options");
+  if (openPolicy(env.repoRoot).fields.has("Board"))
+    deferNow("repository policy overrides Board options");
 }
 
 /** Any `ledger.jsonl*` beside the assets file: the active ledger, its rotated archives or its gate index. */

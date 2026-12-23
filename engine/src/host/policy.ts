@@ -1,0 +1,19 @@
+import { lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { deferNow } from "../commands/shared/result.ts";
+import { isAbsent } from "../commands/shared/sandbox.ts";
+import { loadPolicy, type Policy, type PolicyFile } from "../core/policy.ts";
+
+/** The repository policy of `root`; a policy with errors, or one that is not a plain file, defers. */
+export function openPolicy(root: string): Policy {
+  const read = (file: PolicyFile): Uint8Array | undefined => {
+    const path = join(root, file);
+    if (isAbsent(path)) return undefined;
+    if (!lstatSync(path).isFile()) return deferNow("repository policy is not a plain file");
+    return readFileSync(path);
+  };
+  const policy = loadPolicy(root, read);
+  if (policy.errors.length > 0) deferNow("repository policy has errors");
+  return policy;
+}
