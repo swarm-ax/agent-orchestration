@@ -223,6 +223,11 @@ const cases: Case[] = [
     setup: (box) => chmodSync(join(box.home, "ledger.jsonl"), 0o640),
   }),
   c("a complete reads the select it rotates away", [sel(ITEM), fin(ITEM)], rotateAt("1")),
+  ...["", "x".repeat(2 ** 21)].map((body) =>
+    d(`a plain select of ${body.length} bytes next to a rollup`, [sel()], {
+      home: { "ledger.jsonl": body, "ledger.jsonl.rollup": "{}" },
+    }),
+  ),
   d("a rotation next to a rollup", [sel()], {
     home: { "assets.yaml": ROTATE + "3\n", "ledger.jsonl": "{}\n", "ledger.jsonl.rollup": "{}" },
   }),

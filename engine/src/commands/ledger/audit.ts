@@ -18,15 +18,12 @@ const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
 const DAILY = { ratio: 0.5, baseline: 20 };
 /** Repository names `_repo_key`, `_shown` and `_PATHISH` leave alone; the longest is shown whole. */
 const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,49}\Z`);
-/** `_suspicious_repo` for a plain name. */
-const SUSPICIOUS = pythonRegex(
-  String.raw`^unknown\Z|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`,
-  "i",
-);
+/** `_suspicious_repo` for a plain name; `unknown` itself is compared in its exact case. */
+const SUSPICIOUS = pythonRegex(String.raw`^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`, "i");
 type Entries = readonly (readonly [pos: number, row: Row])[];
 
 const suspicious = (repo: string | undefined): boolean =>
-  repo === undefined || SUSPICIOUS.test(repo);
+  repo === undefined || repo === "unknown" || SUSPICIOUS.test(repo);
 
 /** The row's repository; `undefined` when it has none Python could name. */
 function repoOf(row: Row): string | undefined {

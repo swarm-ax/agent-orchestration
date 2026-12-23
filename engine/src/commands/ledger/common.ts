@@ -33,19 +33,18 @@ export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
   return localStamp(env.now?.() ?? new Date());
 }
 
-/** Where a row goes; `check` defers a run that must not write beside a rollup. */
+/** Where a row goes; `check` defers beside a rollup. */
 export type Target = { ledger: string; real: string; rotateAt: number; check: () => void };
 
 /**
- * The ledger beside the assets file, once it passed the pre-write checks. Only a `plain` run
- * (`--repo` and every class given, no assets file, no read of the ledger) writes beside a
- * rollup.
+ * The ledger beside the assets file, once it passed the pre-write checks. No run writes beside a
+ * rollup, not even a plain one, which reads nothing back.
  */
-export function ledgerBeside(assets: LogAssets, plain: boolean): Target {
+export function ledgerBeside(assets: LogAssets, _plain: boolean): Target {
   const ledger = join(dirname(assets.path), "ledger.jsonl");
   const real = ledgerPath(ledger, true);
   const check = (): void => {
-    if ((!plain || assets.present) && rolledUp(real)) deferNow("rotated ledger segments");
+    if (rolledUp(real)) deferNow("rotated ledger segments");
   };
   check();
   return { ledger, real, rotateAt: assets.rotateAt, check };

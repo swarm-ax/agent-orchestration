@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { auditLines, auditTime, requireDailyDefaults } from "../commands/ledger/audit.ts";
 import { historyAssets } from "../commands/ledger/history-assets.ts";
 import { logAssets } from "../commands/ledger/log-assets.ts";
-import { hasOddArchive, LEDGER_LOCK } from "../commands/ledger/store.ts";
+import { hasOddArchive, LEDGER_LOCK, requireLockDb } from "../commands/ledger/store.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
 import { requireEmptySandbox } from "./sandbox.ts";
@@ -20,7 +20,7 @@ const LEDGER_CHECK: Spec = {
 };
 /**
  * The ledger's folder, once nothing in it would make Python write, repair or read more: the lock
- * its rotation check takes exists, the active file is not due to rotate, every segment has a
+ * its rotation check takes is intact, the active file is not due to rotate, every segment has a
  * canonical name, and the plans folder holds no thread snapshot.
  */
 function auditedFolder(env: LedgerEnv, vars: NonNullable<LedgerEnv["env"]>): string {
@@ -28,9 +28,7 @@ function auditedFolder(env: LedgerEnv, vars: NonNullable<LedgerEnv["env"]>): str
   const { assets, rotateAt } = logAssets(env.cwd, env.assetsPath, vars);
   requireDailyDefaults(assets);
   const real = join(realpathSync(folder), "ledger.jsonl");
-  const lock = lstatSync(real + LEDGER_LOCK);
-  if (!lock.isFile() || (lock.mode & 0o677) !== 0o600 || lock.nlink !== 1 || lock.size === 0)
-    deferNow("ledger lock needs Python");
+  requireLockDb(real);
   const size = lstatSync(real, { throwIfNoEntry: false })?.size ?? 0;
   if (rotateAt > 0 && size >= rotateAt) deferNow("ledger needs rotation");
   if (hasOddArchive(real)) deferNow("segment name needs Python");

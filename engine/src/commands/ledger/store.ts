@@ -7,13 +7,14 @@ import {
   lstatSync,
   openSync,
   readdirSync,
-  readFileSync,
   readSync,
   realpathSync,
   renameSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 
 import type { LockDbHandle } from "../../index-store/locks.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -26,6 +27,7 @@ import { isAbsent } from "../shared/sandbox.ts";
 export const ROTATE_BYTES = 2 * 1024 * 1024;
 /** The most bytes of archives and active ledger one command reads; Python reads a larger ledger. */
 const READ_BYTES = 32 * 1024 * 1024;
+const CHUNK = 1024 * 1024;
 const ARCHIVE = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const ID = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,128}\Z`);
 const WRITABLE = constants.R_OK | constants.W_OK;
@@ -147,12 +149,23 @@ function openSegment(path: string): number | undefined {
 }
 
 function readSegment(fd: number, budget: number): { text: string; size: number } {
-  const info = fstatSync(fd);
-  if (!info.isFile() || info.size > budget) deferNow("ledger segment needs Python to read");
-  const bytes = readFileSync(fd);
-  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  if (!fstatSync(fd).isFile()) deferNow("ledger segment is not a plain file");
+  const chunks: Buffer[] = [];
+  let size = 0;
+  // Another writer may append meanwhile, so the bytes read decide, not the size at the start.
+  for (;;) {
+    const chunk = Buffer.alloc(Math.min(CHUNK, budget + 1 - size));
+    const read = readSync(fd, chunk, 0, chunk.length, null);
+    if (read === 0) break;
+    size += read;
+    if (size > budget) deferNow("ledger is too large to read");
+    chunks.push(chunk.subarray(0, read));
+  }
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+    Buffer.concat(chunks),
+  );
   if (text.includes("\r")) deferNow("ledger has carriage returns");
-  return { text, size: bytes.length };
+  return { text, size };
 }
 
 /**
@@ -187,6 +200,37 @@ export function ledgerSegments(real: string): string[] {
     return active === undefined ? texts : [...texts, take(active)];
   } finally {
     if (active !== undefined) closeSync(active);
+  }
+}
+
+/**
+ * Defers unless Python could take the writers' lock of `real` as it is: a private, intact lock
+ * database that no transaction is changing. Opened immutable, it is neither locked nor written.
+ */
+export function requireLockDb(real: string): void {
+  const path = real + LEDGER_LOCK;
+  const info = lstatSync(path);
+  const usable = info.isFile() && (info.mode & 0o677) === 0o600 && info.nlink === 1;
+  if (!usable || ["-journal", "-wal", "-shm"].some((suffix) => !isAbsent(path + suffix)))
+    deferNow("ledger lock needs Python");
+  // Python rewrites a header that names WAL mode; an immutable connection does not report it.
+  const header = readBounded(path, 19);
+  if (typeof header === "string" || header[18] !== 1 || header[19] !== 1)
+    deferNow("ledger lock needs Python");
+  const uri = pathToFileURL(path);
+  uri.searchParams.set("immutable", "1");
+  const db = new DatabaseSync(uri.href, { readOnly: true });
+  try {
+    const ids = db.prepare("SELECT id FROM guard").all();
+    if (
+      db.prepare("PRAGMA integrity_check").get()?.integrity_check !== "ok" ||
+      db.prepare("PRAGMA user_version").get()?.user_version !== 1 ||
+      ids.length !== 1 ||
+      ids[0]?.id !== 1
+    )
+      deferNow("ledger lock needs Python");
+  } finally {
+    db.close();
   }
 }
 

@@ -90,9 +90,13 @@ for (const [change, reason] of [
   [".rollup-0000000000000001", "rotated ledger segments"],
   [".order", "split or ordered ledger"],
 ] as const) {
-  await test(`a complete defers when ${change} appears while it waits for the lock`, async (t) => {
-    const { result, active } = await during(t, change, COMPLETE, true);
-    assert.deepEqual(result, { status: "defer", reason });
-    assert.equal(active, SELECTED);
-  });
+  for (const [name, argv, assets] of [
+    ["a complete", COMPLETE, true],
+    ["a plain select", SELECT, false],
+  ] as const)
+    await test(`${name} defers when ${change} appears while it waits for the lock`, async (t) => {
+      const { result, active } = await during(t, change, [...argv], assets);
+      assert.deepEqual(result, { status: "defer", reason });
+      assert.equal(active, SELECTED);
+    });
 }

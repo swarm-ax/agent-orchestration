@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { LEDGER_LOCK } from "../commands/ledger/store.ts";
@@ -104,6 +105,9 @@ const handled: [string, string[], Setup][] = [
       },
     },
   ],
+  ["repositories spelled like unknown", NOW, ledger(daily(44, 1, { repo: "UNKNOWN" }))],
+  ["a repository named UNKNOWN", [], ledger(line({ event: "retro", repo: "UNKNOWN" }))],
+  ["a repository named unknown", [], ledger(line({ event: "retro", repo: "unknown" }))],
   ["plans without snapshots", [], ledger(CLEAN, { "plans/p.md": "x" })],
   ["under a custom rotation size", [], ledger(CLEAN, prefs("rotate_bytes: 1000"))],
   ["rotation switched off", [], ledger(CLEAN.repeat(20_000), prefs("rotate_bytes: 0"))],
@@ -118,6 +122,14 @@ const deferred: [string, string[], Setup][] = [
   ["naive now", ["--now", "2026-01-02T12:00:00"], ledger(CLEAN)],
   ["no lock yet", [], { ...ledger(CLEAN), lock: false }],
   ["a lock others may read", [], { ...ledger(CLEAN), after: (home) => chmodLock(home, 0o644) }],
+  ["an empty lock", [], { ...ledger(CLEAN), after: (home) => writeLock(home, () => "") }],
+  ["a lock in WAL mode", [], { ...ledger(CLEAN), after: (home) => sql(home, "journal_mode=WAL") }],
+  ["another lock schema", [], { ...ledger(CLEAN), after: (home) => sql(home, "user_version=2") }],
+  [
+    "a lock with a journal",
+    [],
+    { ...ledger(CLEAN), after: (home) => writeFileSync(`${lockOf(home)}-journal`, "") },
+  ],
   ["due to rotate", [], ledger(CLEAN, prefs("rotate_bytes: 10"))],
   ["split layout", [], ledger(CLEAN, prefs("layout: split"))],
   ["ordered", [], ledger(CLEAN, { "ledger.jsonl.order": "M" })],
@@ -142,6 +154,22 @@ const deferred: [string, string[], Setup][] = [
   ],
 ];
 
+const lockOf = (home: string): string => join(home, `ledger.jsonl${LEDGER_LOCK}`);
+const writeLock = (home: string, body: (intact: Buffer) => string | Buffer): void =>
+  writeFileSync(lockOf(home), body(readFileSync(lockOf(home))));
+function sql(home: string, pragma: string): void {
+  const db = new DatabaseSync(lockOf(home));
+  db.exec(`PRAGMA ${pragma}`);
+  db.close();
+}
+/** Locks Python refuses: it exits 1, where an audit that ignored them would answer 0. */
+const damaged: [string, (intact: Buffer) => string | Buffer][] = [
+  ["garbage", () => "garbage".repeat(100)],
+  ["a valid header over damaged pages", (intact) => intact.fill(0xff, 100)],
+  ["a damaged table page", (intact) => intact.fill(0xff, 4096)],
+  ["a truncated file", (intact) => intact.subarray(0, 4096)],
+];
+
 const chmodLock = (home: string, mode: number): void =>
   chmodSync(join(home, `ledger.jsonl${LEDGER_LOCK}`), mode);
 
@@ -154,7 +182,7 @@ function tree(dir: string): string[] {
     .sort();
 }
 
-function check(args: string[], setup: Setup, answers: boolean): void {
+function check(args: string[], setup: Setup, answers: boolean, refused = false): void {
   const box = mkdtempSync(join(tmpdir(), "ledger-check-"));
   try {
     const home = join(box, "home");
@@ -179,12 +207,17 @@ function check(args: string[], setup: Setup, answers: boolean): void {
     const actual = runLedgerCommand("ledger-check", args, { cwd: work, assetsPath, env });
     assert.deepEqual(tree(box), before, "the port must never write");
     assert.equal(actual.status, answers ? "handled" : "defer", JSON.stringify(actual));
-    if (actual.status !== "handled") return;
+    if (!answers && !refused) return;
     const python = spawnSync("python3", ["-I", "-B", orch.pathname, "ledger-check", ...args], {
       cwd: work,
       env,
       encoding: "utf8",
     });
+    if (refused) {
+      assert.equal(python.status, 1, python.stdout);
+      assert.ok(python.stdout.includes("restore ledger access"), python.stdout);
+    }
+    if (actual.status !== "handled") return;
     assert.deepEqual(
       [actual.exitCode, actual.stdout, actual.stderr],
       [python.status, python.stdout, python.stderr],
@@ -199,3 +232,6 @@ for (const [name, args, setup] of handled)
   await test(`ledger-check answers: ${name}`, () => check(args, setup, true));
 for (const [name, args, setup] of deferred)
   await test(`ledger-check defers: ${name}`, () => check(args, setup, false));
+for (const [name, body] of damaged)
+  await test(`ledger-check defers what Python refuses: ${name}`, () =>
+    check([], { ...ledger(CLEAN), after: (home) => writeLock(home, body) }, false, true));
