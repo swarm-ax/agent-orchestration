@@ -209,3 +209,19 @@ exit "${{FAIL:-0}}"
                 self.assertEqual(len(result.stderr.splitlines()), 1)
             self.assertEqual(self.call("install").returncode, 0)
             self.assertFalse(self.cache.exists())
+
+    def test_native_overrides_and_unsafe_parent(self):
+        parent = self.root / "shared"
+        parent.mkdir()
+        parent.chmod(0o775)
+        refused = self.call("install", AO_BIN_CACHE_DIR=str(parent / "cache"))
+        self.assertIn(str(parent).encode(), refused.stderr)
+        self.assertIn(b"chmod", refused.stderr)
+        self.assertNotEqual(self.call("--help", AO_NATIVE="require").returncode, 0)
+        self.assertEqual(self.call("install").returncode, 0)
+        self.assertIn(b"usage:", self.call("--help", AO_NATIVE="0").stdout)
+        self.assertIn(
+            b"usage:",
+            self.call("--help", AO_ENGINE="python", AO_NATIVE="require").stdout,
+        )
+        self.assertIn(b"orch.py|", self.call("--help", AO_NATIVE="require").stdout)
