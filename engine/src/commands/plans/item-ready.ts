@@ -4,7 +4,7 @@ import { isAbsent } from "../shared/sandbox.ts";
 import { handoffText } from "./handoff-text.ts";
 import { RULES } from "./hold.ts";
 import { graphRows, heights, project, type GraphRow } from "./item-graph.ts";
-import { shown } from "./item-meta.ts";
+import { jsonPage, shown } from "./item-meta.ts";
 import { locate, readPlan, requireSandbox, type Plan, type PlansEnv } from "./plan-file.ts";
 import { readRecords } from "./records.ts";
 import { isClosed, itemsLayout, STATES } from "./table.ts";
@@ -17,11 +17,7 @@ const prefixes = compact(Object.fromEntries(STATES));
 
 /** The refusal as the oracle prints it: a line, or under `--json` an `ok: false` schema-1 page. */
 function refuse(advice: string, json: boolean): CommandResult {
-  if (!json) return handled(1, [`action: ${advice}`]);
-  const decision = compact({ kind: "action", code: 1, summary: advice, next: advice });
-  return handled(1, [
-    `{"schema":1,"ok":false,"decision":${decision},"warnings":[],"data":{},"truncated":false,"next_cursor":null}`,
-  ]);
+  return handled(1, [json ? jsonPage(false, advice, "{}") : `action: ${advice}`]);
 }
 
 /** The Items rows of the open plan an `item` mode reads, or the refusal the oracle prints. */

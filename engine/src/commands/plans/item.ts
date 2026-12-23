@@ -2,7 +2,7 @@ import { basename, join, relative } from "node:path";
 
 import { runItem } from "../../commands-plans/entry.ts";
 import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
-import { parseFlagsWith, type Spec } from "../shared/argv.ts";
+import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { quoted, RULES } from "./hold.ts";
@@ -27,11 +27,12 @@ import {
   type Row,
 } from "./table.ts";
 
+const JSON_LIMIT = 16_384;
 const MODES = new Set(["sync", "handoff", "ready", "lifecycle"]);
 const SPEC: Spec = {
   command: "item",
   valued: { "--state": null, "--note": null, "--ref": null, "--after": null, "--now": null },
-  switches: ["--no-needs-owner", "--new"],
+  switches: ["--no-needs-owner", "--new", "--json"],
   required: [],
 };
 
@@ -143,6 +144,7 @@ function applyItem(
   changes: Map<string, string>,
   stamp: string,
   creates: boolean,
+  json: boolean,
 ) {
   return (plan: Plan): Edit => {
     if (plan.span === undefined || isClosed(plan))
@@ -153,8 +155,9 @@ function applyItem(
     const c = validateItem(plan, layout, sel, changes, creates);
     if (c.result !== undefined) return { result: c.result };
     const extra = m.extraColumns(layout);
-    const decisions =
-      changes.size === 0 ? m.parseDecisions(m.cellOf(c.found.row, extra, "decisions")) : [];
+    if (json && m.hasHarnessColumn(layout)) deferNow("Thread harnesses column");
+    const raw = m.cellOf(c.found.row, extra, "decisions");
+    const decisions = changes.size === 0 || json ? m.parseDecisions(raw) : [];
     const threads = m.afterIds(m.cellOf(c.found.row, extra, "threads"));
     const created = c.found.created ? { row: c.found.row, title: c.found.title } : undefined;
     const lines = render(plan, layout, new Map([[c.found.row, changes]]), stamp, undefined, {
@@ -166,6 +169,12 @@ function applyItem(
         ? inProgressAction(plan, env, c.found.row.id)
         : "none";
     const last = decisions[decisions.length - 1];
+    if (json) {
+      const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions);
+      const page = m.jsonPage(true, ownerAction(plan, env, act), data);
+      if (Buffer.byteLength(page) >= JSON_LIMIT) deferNow("JSON page past the byte budget");
+      return { result: handled(0, [page]), lines };
+    }
     const out = [
       `item: ${m.shown(c.found.row.id, 40)} ${m.shown(c.found.title, 130)} -> ${m.shown(c.nextState, 80)}`,
       ...(last === undefined ? [] : [`owner decision: ${m.shown(last.text, 135)}`]),
@@ -173,6 +182,15 @@ function applyItem(
     ];
     return { result: handled(0, out), lines };
   };
+}
+
+/** The row fields the flags set, before the oracle's whitespace strip. */
+function changesOf(flags: Flags): Map<string, string> {
+  const changes = new Map<string, string>();
+  for (const k of ["state", "note", "ref", "after"] as const)
+    if (typeof flags.get(`--${k}`) === "string") changes.set(k, String(flags.get(`--${k}`)));
+  if (flags.has("--no-needs-owner")) changes.set("owner", "no");
+  return changes;
 }
 
 /**
@@ -193,6 +211,8 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     )
       return runItem(argv, env);
     const flags = parseFlagsWith(RULES, SPEC, rest);
+    const json = flags.has("--json");
+    const fin = (done: CommandResult): CommandResult => (json ? m.jsonRefusal(done) : done);
     const refRaw = flags.get("--ref");
     if (typeof refRaw === "string" && refRaw.includes("://"))
       deferNow("--ref URL needs Python credential sanitizer");
@@ -200,18 +220,19 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     requireSandbox(env, true);
     const path = locate(env, name);
     if (path === undefined) return runItem(argv, env);
-    const changes = new Map<string, string>();
-    for (const k of ["state", "note", "ref", "after"] as const)
-      if (typeof flags.get(`--${k}`) === "string") changes.set(k, String(flags.get(`--${k}`)));
-    if (flags.has("--no-needs-owner")) changes.set("owner", "no");
+    const changes = changesOf(flags);
     if ([...changes.values()].some((v) => v !== "" && !isPrintable(v)))
-      return handled(1, ["action: use single-line item values"]);
+      return fin(handled(1, ["action: use single-line item values"]));
     for (const [k, v] of changes) changes.set(k, pyStrip(v));
+    if (json && changes.size === 0 && !flags.has("--new"))
+      deferNow("item --json without changes reads the row without writing");
     const item = pyStrip(sel);
     if (item === "" || !isPrintable(sel))
-      return handled(1, ["action: give the item a single-line title or ID"]);
+      return fin(handled(1, ["action: give the item a single-line title or ID"]));
     try {
-      return editPlan(env, path, applyItem(env, item, changes, stamp, flags.has("--new")));
+      return fin(
+        editPlan(env, path, applyItem(env, item, changes, stamp, flags.has("--new"), json)),
+      );
     } catch (error) {
       if (error instanceof Unsupported) return runItem(argv, env);
       throw error;
