@@ -48,7 +48,7 @@ case $self in
 esac
 
 case $self in */*) here=${self%/*} ;; *) here=. ;; esac
-case $here in /*) ;; *) here=$(CDPATH='' cd -P -- "$here" && pwd -P) || exit 1 ;; esac
+here=$(CDPATH='' cd -P -- "$here" && pwd -P) || exit 1
 root=${here%/*}
 run_native() {
   if [ -f "$root/engine/bridge.py" ]; then
