@@ -101,7 +101,7 @@ export const nodeTempTree: TempTree = {
 
 /** The pump's JSON, or null for anything else. An unknown signal's status is null, read as NaN,
  * which the caller defers. */
-function pumped(stdout: string): CheckRun | null {
+export function pumped(stdout: string): CheckRun | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);

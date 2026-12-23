@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { pythonRegex } from "../../../parity/regex.ts";
-import { lsofHolders, nodeRunCheck, nodeTempTree } from "./entry.ts";
+import { lsofHolders, nodeRunCheck, nodeTempTree, pumped } from "./entry.ts";
 import type { CheckRequest, CheckRun } from "./entry.ts";
 import {
   fixture,
@@ -319,6 +319,10 @@ void test("node's pump bounds a writer that outlives the check, as `_pump_check`
     assert.equal(Buffer.from(flood.output).toString().replaceAll("y\n", "").length < 2, true);
     assert.ok(performance.now() - started < 5000);
     assert.deepEqual(open(), []);
+    // More than the pipe holds: the pump drains it while the check runs.
+    const big = nodeRunCheck(request("head -c 200000 /dev/zero | tr '\\000' z; exit 3", "big"));
+    assert.deepEqual(big.outcome, { kind: "exit", status: 3 });
+    assert.equal(Buffer.from(big.output).toString(), "z".repeat(8192));
     // Another file on the pipe's device is not the pipe.
     const near = nodeRunCheck(request('sleep 5 > "$1" 2>&1 & echo $!', "near"));
     pids.push(Number(Buffer.from(near.output).toString()));
@@ -337,6 +341,40 @@ void test("node's pump bounds a writer that outlives the check, as `_pump_check`
     }
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+void test("the pump's JSON reads in a closed world: anything else is no run", () => {
+  const read = (text: string) => {
+    const run = pumped(text);
+    return run === null ? null : [run.outcome, Buffer.from(run.output).toString(), run.holders()];
+  };
+  const json = (outcome: unknown, tail: unknown = "eg==") => JSON.stringify({ outcome, tail });
+  assert.deepEqual(read(json({ kind: "exit", status: 3 })), [{ kind: "exit", status: 3 }, "z", []]);
+  assert.deepEqual(read(json({ kind: "exit", status: null })), [
+    { kind: "exit", status: NaN },
+    "z",
+    [],
+  ]);
+  for (const kind of ["timeout", "error"])
+    assert.deepEqual(read(json({ kind, status: 1 })), [{ kind }, "z", []]);
+  const full = Buffer.alloc(8192, "z").toString("base64");
+  assert.equal(read(json({ kind: "exit", status: 0 }, full))?.[1], "z".repeat(8192));
+  const malformed = [
+    "",
+    "null",
+    "[]",
+    JSON.stringify({ tail: "" }),
+    JSON.stringify({ outcome: { kind: "exit", status: 1 } }),
+    json(null),
+    json("exit"),
+    json({ kind: "exit", status: 1 }, 5),
+    json({ kind: "exit", status: 0 }, Buffer.alloc(8193).toString("base64")),
+    json({ status: 1 }),
+    json({ kind: "exit" }),
+    json({ kind: "exit", status: "1" }),
+    json({ kind: "other", status: 1 }),
+  ];
+  for (const text of malformed) assert.equal(read(text), null, text);
 });
 
 void test("node's temporary tree removes read-only directories and reports a tree it cannot remove", () => {
