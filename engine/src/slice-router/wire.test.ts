@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { runPorted, type Dispatch, type WireOptions } from "./wire.ts";
+import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
 const enc = new TextEncoder();
 const assets = (text: string) => () => enc.encode(text);
@@ -111,4 +111,41 @@ await test("the assets reach the router as plain objects that keep every key, __
   assert.equal(Object.hasOwn(runtime, "__proto__"), true);
   assert.deepEqual(runtime.list, ["a"]);
   assert.equal(Object.getPrototypeOf(runtime), Object.prototype);
+});
+
+await test("a followed command runs its hook under an opted-in engine, never the handlers (L3, #617)", async () => {
+  const calls: unknown[] = [];
+  const follow = new Map([
+    [
+      "review-round",
+      (argv: readonly string[], ctx: Parameters<Follow>[1]) => {
+        calls.push([argv, ctx.env, ctx.cwd, ctx.read("x")]);
+        ctx.stderr("note\n");
+        return Promise.resolve(argv.includes("--python-alone") ? undefined : 4);
+      },
+    ],
+  ]);
+  const opted = harness({ follow });
+  assert.equal(await runPorted(["review-round", "--ref", "v1"], opted.options), 4);
+  assert.equal(await runPorted(["review-round", "--python-alone"], opted.options), undefined);
+  const settings = enc.encode("preferences:\n  runtime:\n    engine: ts\n");
+  assert.deepEqual(calls, [
+    [["--ref", "v1"], env, "/work", settings],
+    [["--python-alone"], env, "/work", settings],
+  ]);
+  assert.deepEqual([opted.log.loads, opted.log.out, opted.log.err], [0, "", "note\nnote\n"]);
+  // The default engine, a lossy argument and another command never reach the hook.
+  for (const [argv, over] of [
+    [["review-round"], { read: () => undefined }],
+    [["review-round", "\uFFFD"], {}],
+    [["review-cap"], {}],
+  ] as const) {
+    const { log, options } = harness({ ...over, follow });
+    assert.equal(await runPorted(argv, options), undefined, argv.join(" "));
+    assert.deepEqual([log.loads, calls.length], [0, 2], argv.join(" "));
+  }
+  // Without the hook (the native binary), review-round stays Python's.
+  const native = harness();
+  assert.equal(await runPorted(["review-round", "--ref", "v1"], native.options), undefined);
+  assert.equal(native.log.reads, 0);
 });
