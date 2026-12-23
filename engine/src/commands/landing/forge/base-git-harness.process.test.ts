@@ -215,7 +215,20 @@ export type GitOp = {
   readonly shas?: readonly unknown[];
   readonly prHead?: string | null;
   readonly commit?: unknown;
+  /** Variables added to the fixture's environment: Python's `os.environ`, and the port's `env`. */
+  readonly env?: Readonly<Record<string, string>>;
 };
+
+/** The environments an operation adds: an alternate object store that holds every commit of the
+ * remote, which Python's git reads because it inherits `os.environ`, or a GIT_* variable these
+ * commands ignore. */
+function extraEnv(gen: Gen, fix: Fixture): Record<string, string> | undefined {
+  return odds<Record<string, string> | undefined>(gen, [
+    [0.7, undefined],
+    [0.15, { GIT_ALTERNATE_OBJECT_DIRECTORIES: join(fix.root, "origin.git", "objects") }],
+    [0.15, { GIT_MERGE_VERBOSITY: "5" }],
+  ]);
+}
 
 /** [old tip, new tip, head, reviewed base] for each F10 outcome a real repository reaches. */
 const SCENARIOS: readonly (readonly [Name, Name | "X", Name, Name])[] = [
@@ -277,7 +290,9 @@ function gitOp(gen: Gen, fix: Fixture): GitOp {
     [0.15, "dead"],
   ]);
   const roll = gen.next();
+  const env = extraEnv(gen, fix);
   const common = {
+    ...(env === undefined ? {} : { env }),
     template: `${have}-${remotes}`,
     cache: gen.next() < 0.4,
     gitDeadline: odds(gen, [
@@ -330,8 +345,6 @@ core = orch._review_outcome.args[0]
 base = orch._sibling_module("orch_landing_base")
 with open(sys.argv[2]) as handle:
     env, ops = json.load(handle)
-os.environ.clear()
-os.environ.update(env)
 REAL_RUN = subprocess.run
 CALLS, REPO = [], [None]
 
@@ -364,6 +377,8 @@ def call(op, repo, at):
 
 out = open(sys.argv[3], "w")
 for op in ops:
+    os.environ.clear()
+    os.environ.update({**env, **op.get("env", {})})
     REPO[0] = op["repo"]
     CALLS.clear()
     now = time.monotonic()

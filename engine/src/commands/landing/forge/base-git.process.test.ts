@@ -12,7 +12,7 @@ import { spawnExec } from "../../../core/git-node.ts";
 import { Defer } from "../../review/report-text.ts";
 import { parseForgeItem } from "../forge-item.ts";
 import { fixture, gitOperations, oracle, present } from "./base-git-harness.process.test.ts";
-import type { GitOp } from "./base-git-harness.process.test.ts";
+import type { Fixture, GitOp } from "./base-git-harness.process.test.ts";
 import { ensureCommitsLocal, isBaseInvariant, policyBlobOidLocal } from "./entry.ts";
 import type { LocalGitPorts, PyJson } from "./entry.ts";
 
@@ -91,43 +91,69 @@ const REASONS = [
   null,
 ];
 
+type Compared = {
+  readonly op: GitOp;
+  readonly got: Outcome;
+  /** Python's `["ok", value]` or `["raise", ...]`, and its git calls. */
+  readonly result: unknown;
+  readonly calls: unknown[][];
+  /** The commits the port's checkout ends with, and Python's. */
+  readonly local: string[];
+  readonly theirs: string[];
+};
+
+/** Runs `ops` through Python and the port, each on its own copy of its template. */
+async function compare(fix: Fixture, ops: readonly GitOp[]): Promise<Compared[]> {
+  const place = (side: string) =>
+    ops.map((op, index): Placed => {
+      const repo = join(fix.root, side, String(index));
+      cpSync(fix.templates[op.template] ?? "", repo, { recursive: true });
+      return { ...op, repo };
+    });
+  const sides = { py: place("py"), ts: place("ts") };
+  const python = oracle(fix, sides.py);
+  const ours = sides.ts.map((op) => typescript(op, { ...fix.env, ...op.env }));
+  assert.equal(await python.done, "0: ");
+  const lines = readFileSync(python.output, "utf8").split("\n");
+  const theirs = lines
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as [unknown, unknown[][]]);
+  assert.equal(theirs.length, ops.length);
+  return ops.map((op, index) => {
+    const [result, calls = []] = theirs[index] ?? [];
+    const ending = (placed: Placed[]) => present(fix, (placed[index] as Placed).repo);
+    return {
+      op,
+      got: ours[index] as Outcome,
+      result,
+      calls,
+      local: ending(sides.ts),
+      theirs: ending(sides.py),
+    };
+  });
+}
+
+/** The outcome, the calls without Python's cache (a subsequence with it) and the commits agree. */
+function agree({ op, got, result, calls, local, theirs }: Compared, where: string): void {
+  if (got.result === "defer") assert.equal((result as unknown[])[0], "raise", where);
+  else assert.deepEqual(got.result, result, where);
+  if (!op.cache) assert.deepEqual(got.calls, calls, where);
+  else assert.ok(subsequence(calls, got.calls), where);
+  assert.deepEqual(local, theirs, where);
+}
+
 void test("the base checks decide, call git and fetch as Python's on real repositories", async () => {
   const root = mkdtempSync(join(tmpdir(), "b6f2a-"));
   try {
     const fix = fixture(root);
-    const ops = gitOperations(fix, 617_67, 300);
-    const place = (side: string) =>
-      ops.map((op, index): Placed => {
-        const repo = join(fix.root, side, String(index));
-        cpSync(fix.templates[op.template] ?? "", repo, { recursive: true });
-        return { ...op, repo };
-      });
-    const sides = { py: place("py"), ts: place("ts") };
-    const python = oracle(fix, sides.py);
-    const ours = sides.ts.map((op) => typescript(op, fix.env));
-    assert.equal(await python.done, "0: ");
-    const theirs = readFileSync(python.output, "utf8")
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => JSON.parse(line) as [unknown, unknown[][]]);
-    assert.equal(theirs.length, ops.length);
+    const rows = await compare(fix, gitOperations(fix, 617_67, 300));
     const reached = new Map<unknown, number>();
-    let deferred = 0;
-    let pulled = 0;
-    let fetched = 0;
-    for (const [index, op] of ops.entries()) {
-      const [result, calls] = theirs[index] ?? [];
-      const got = ours[index] as Outcome;
-      const where = `op ${index}: ${JSON.stringify(op)}`;
-      const ending = (placed: Placed[]) => present(fix, (placed[index] as Placed).repo);
-      if (got.result === "defer") {
-        deferred++;
-        assert.equal((result as unknown[])[0], "raise", where);
-      } else assert.deepEqual(got.result, result, where);
-      if (!op.cache) assert.deepEqual(got.calls, calls, where);
-      else assert.ok(subsequence(calls ?? [], got.calls), where);
-      const local = ending(sides.ts);
-      assert.deepEqual(local, ending(sides.py), where);
+    let [deferred, pulled, fetched, alternate] = [0, 0, 0, 0];
+    for (const [index, row] of rows.entries()) {
+      const { op, got, local } = row;
+      agree(row, `op ${index}: ${JSON.stringify(op)}`);
+      if (got.result === "defer") deferred++;
+      if (op.env?.["GIT_ALTERNATE_OBJECT_DIRECTORIES"] !== undefined) alternate++;
       if (op.kind === "invariant") {
         const reason = ((got.result as unknown[])[1] as unknown[])[1];
         reached.set(reason, (reached.get(reason) ?? 0) + 1);
@@ -141,9 +167,48 @@ void test("the base checks decide, call git and fetch as Python's on real reposi
     for (const reason of REASONS) assert.ok((reached.get(reason) ?? 0) > 0, String(reason));
     assert.ok(pulled > 0, "no PR head came through refs/pull/12/head");
     assert.ok(fetched > 0, "no missing commit came by its SHA");
+    assert.ok(alternate >= 30, `alternate ${alternate}`);
     assert.equal(deferred, 0);
     console.log(
-      `# ${ops.length} ops, ${deferred} deferred, ${fetched} fetched, ${pulled} pulled, reasons ${JSON.stringify([...reached])}`,
+      `# ${rows.length} ops, ${deferred} deferred, ${fetched} fetched, ${pulled} pulled, ${alternate} with an alternate store, reasons ${JSON.stringify([...reached])}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+void test("a commit in an alternate object store is local, as git sees it from Python's environment", async () => {
+  const root = mkdtempSync(join(tmpdir(), "b6f2a-"));
+  try {
+    const fix = fixture(root);
+    const stores = {
+      alternate: { GIT_ALTERNATE_OBJECT_DIRECTORIES: join(fix.root, "origin.git", "objects") },
+      inert: { GIT_MERGE_VERBOSITY: "5" },
+      none: {},
+    };
+    const base = { template: "few-origin", cache: false, gitDeadline: null, deadline: null };
+    const common = { ...base, timeout: null, target: "github.com/o/r#12", adapter: "github" };
+    const ops = Object.values(stores).flatMap((env): GitOp[] => [
+      { ...common, env, kind: "ensure", shas: [fix.shas.N2, fix.shas.B2], prHead: null },
+      { ...common, env, kind: "blob", commit: fix.shas.B2 },
+    ]);
+    const rows = await compare(fix, ops);
+    for (const [index, row] of rows.entries()) agree(row, `op ${index}: ${JSON.stringify(row.op)}`);
+    const results = rows.map((row) => row.got.result);
+    const fetched = ["ok", [fix.shas.N2, fix.shas.B2].sort()];
+    // Each operation has its own copy of a checkout with B0 alone, so only the alternate store
+    // lets the policy read see B2.
+    assert.deepEqual(results, [
+      ["ok", []],
+      ["ok", fix.digests.changed],
+      fetched,
+      ["ok", null],
+      fetched,
+      ["ok", null],
+    ]);
+    assert.deepEqual(
+      rows.map((row) => row.local.includes("N2")),
+      [false, false, true, false, true, false],
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
