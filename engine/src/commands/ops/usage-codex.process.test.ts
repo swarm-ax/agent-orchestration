@@ -199,12 +199,13 @@ const codexOdd: Scenario[] = [
 const codexDeferred = codexOdd.map((spec) => ({ ...spec, args: [...CODEX, ...(spec.args ?? [])] }));
 
 // One `--sessions` each: a repeated flag defers before the path is looked at.
-for (const [path, captures] of [
-  ["~/x", true],
-  ["in/", true],
-  ["in/../in", true],
-  ["", false],
-  ["missing", false],
+const ODD_PATH = "a path form needs Python";
+for (const [path, why, captures] of [
+  ["~/x", ODD_PATH, true],
+  ["in/", ODD_PATH, true],
+  ["in/../in", ODD_PATH, true],
+  ["", "blank path", false],
+  ["missing", "only a manual single-run capture is decided without a sessions folder", false],
 ] as const)
   await test(`defers sessions '${path}'`, () => {
     const spec = {
@@ -216,12 +217,7 @@ for (const [path, captures] of [
       const args = ["--from", "codex", "--sessions", path, ...NOW];
       const before = snapshot(dir);
       const got = port(dir, spec, args);
-      const reason = got.status === "defer" ? got.reason : "";
-      const expectedReasons = ["blank path", "path form", "sessions folder"];
-      assert.ok(
-        expectedReasons.some((why) => reason.includes(why)),
-        reason,
-      );
+      assert.equal(got.status === "defer" ? got.reason : got.status, why);
       assert.deepEqual(snapshot(dir), before);
       const expected = python(dir, spec, args);
       assert.ok(expected.status === "handled");
