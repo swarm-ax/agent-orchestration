@@ -45,7 +45,7 @@ CLI_SPEC = "engine/contracts/cli-v1.json"
 CLI_SCRIPTS = (("repo", "tools/repo.py"),)
 
 
-CLI_MENTION_RE = re.compile(r"\b(orch|repo)\.py[ \t]+([a-z][a-z-]*)\b")
+CLI_MENTION_RE = re.compile(r"\b(orch\.py|repo\.py|scripts/orch)[ \t]+([a-z][a-z-]*)\b")
 CLI_FLAG_RE = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]*)")
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 DONE_WHEN_RE = re.compile(r"^\*Done when\*", re.M)
@@ -481,14 +481,15 @@ def code_chunks(text):
 
 
 def cli_mentions(text):
-    """(lineno, script, subcommand, [flags]) for each `orch.py <sub>` / `repo.py <sub>` mention in code."""
+    """(lineno, script, subcommand, [flags]) for each documented CLI invocation."""
     found = []
     for lineno, code in code_chunks(text):
         hits = list(CLI_MENTION_RE.finditer(code))
         for i, m in enumerate(hits):
             tail = code[m.end(): hits[i + 1].start() if i + 1 < len(hits) else len(code)]
             tail = re.split(r"&&|\|\||[|;]", tail)[0]  # flags after a shell operator belong to another command
-            found.append((lineno, m.group(1), m.group(2), CLI_FLAG_RE.findall(tail)))
+            script = m.group(1).removesuffix(".py")
+            found.append((lineno, script, m.group(2), CLI_FLAG_RE.findall(tail)))
     return found
 
 
@@ -496,18 +497,25 @@ def check_cli(root, report, md_files, texts):
     parsers = load_cli_parsers(root, report)
     mentioned = set()
     for rel in md_files:
-        for lineno, script, sub, flags in cli_mentions(texts[rel]):
+        for lineno, entry, sub, flags in cli_mentions(texts[rel]):
+            launcher = entry == "scripts/orch"
+            script = "orch" if launcher else entry
+            display = entry if launcher else entry + ".py"
+            if launcher and sub == "install":
+                if flags:
+                    report.error("cli", f"{rel}:{lineno}: scripts/orch install takes no flags")
+                continue
             subs = parsers.get(script)
             if subs is None:
                 continue
             if rel == "README.md":
                 mentioned.add((script, sub))
             if sub not in subs:
-                report.error("cli", "%s:%d: %s.py has no subcommand %r (has: %s)" % (rel, lineno, script, sub, ", ".join(sorted(subs))))
+                report.error("cli", "%s:%d: %s has no subcommand %r (has: %s)" % (rel, lineno, display, sub, ", ".join(sorted(subs))))
                 continue
             for flag in dict.fromkeys(flags):
                 if flag not in subs[sub]:
-                    report.error("cli", "%s:%d: %s.py %s has no flag %s" % (rel, lineno, script, sub, flag))
+                    report.error("cli", "%s:%d: %s %s has no flag %s" % (rel, lineno, display, sub, flag))
     for script, subs in sorted(parsers.items()):
         for sub in sorted(subs):
             if (script, sub) not in mentioned:

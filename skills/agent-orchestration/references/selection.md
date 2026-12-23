@@ -2,9 +2,9 @@
 
 Every run: classification, tier lookup, effort selection, and model ranking.
 
-## Classification rubric (`orch.py classify`)
+## Classification rubric (`scripts/orch classify`)
 
-Score all six criteria from `0` to `2`, then run `scripts/orch.py classify --size N --uncertainty N --deps N --consequences N --verification N --coordination N` and follow its `action:` line (pass its `rubric:` value to `orch.py select --rubric`).
+Score all six criteria from `0` to `2`, then run `scripts/orch classify --size N --uncertainty N --deps N --consequences N --verification N --coordination N` and follow its `action:` line (pass its `rubric:` value to `scripts/orch select --rubric`).
 
 | Criterion | 0 | 1 | 2 |
 |---|---|---|---|
@@ -18,7 +18,7 @@ Score all six criteria from `0` to `2`, then run `scripts/orch.py classify --siz
 
 ## Required tier (complexity × risk)
 
-Run `scripts/orch.py classify` with the rubric scores and follow its `action:` line for the tier.
+Run `scripts/orch classify` with the rubric scores and follow its `action:` line for the tier.
 
 ## Risk triggers (any one → high)
 Destructive or irreversible operations, security/auth/secrets, production data or infra, publishing/releases, or billing/money, plus any extra triggers listed under `High risk:` in repo policy (`references/repo-policy.md`). High risk raises the reviewer tier (`references/review.md`) and requires one user approval before the irreversible step (`SKILL.md` Step 7).
@@ -29,7 +29,7 @@ Use [Step 3](../SKILL.md#3-choose-model--effort) to select for the item and foll
 
 ## Filter and ranking order
 
-**Quota pools**: a pool is one provider entry in `assets.yaml` (an account or subscription shared by all its models and by every conversation on that account), or one `groups[]` entry when the provider declares quota groups (e.g. Antigravity reports one group for its Gemini models including `Orchestrator (Neon)`, one for Claude/GPT, and one for Argon). A per-model cap that a subscription enforces apart from the shared pool (e.g. a top model's weekly limit) locks only that model (`orch.py exhaust` scope rules in `references/quota-errors.md`). On exhaustion, pick a fallback whose pool still has quota for that model; when the whole pool is exhausted, the fallback comes from another pool. Same-pool upgrades at a `stage` phase boundary are not fallbacks and stay valid.
+**Quota pools**: a pool is one provider entry in `assets.yaml` (an account or subscription shared by all its models and by every conversation on that account), or one `groups[]` entry when the provider declares quota groups (e.g. Antigravity reports one group for its Gemini models including `Orchestrator (Neon)`, one for Claude/GPT, and one for Argon). A per-model cap that a subscription enforces apart from the shared pool (e.g. a top model's weekly limit) locks only that model (`scripts/orch exhaust` scope rules in `references/quota-errors.md`). On exhaustion, pick a fallback whose pool still has quota for that model; when the whole pool is exhausted, the fallback comes from another pool. Same-pool upgrades at a `stage` phase boundary are not fallbacks and stay valid.
 
 `status: low` and `policy: preserve` lower rank by themselves. A qualifying short reset can still queue one step. Follow the `select` action and [deferred launch](supervision.md#deferred-launch) if it queues. Do not add `--fail-on-low` to avoid a `low` pool. Use it for a pre-flight check.
 
@@ -39,9 +39,9 @@ Limit quota spend with delta re-reviews (`references/review.md`) and a per-pool 
 
 ### Implementer calibration
 
-Run `orch.py history --calibration --check [--now ISO]` to inspect coverage, snapshot discounts, and
+Run `scripts/orch history --calibration --check [--now ISO]` to inspect coverage, snapshot discounts, and
 walk-forward Brier, log-loss, and pick flips. The check trains on outcomes available before each prediction.
-Run `orch.py history --models` to inspect declared `replaces:` lineage and non-binding sibling hints for cold-start models.
+Run `scripts/orch history --models` to inspect declared `replaces:` lineage and non-binding sibling hints for cold-start models.
 Flip rates use receipts that recorded eligible offers and their hard precedence. Earlier receipts still
 contribute to outcome estimates when they identify an attempt.
 
@@ -86,18 +86,18 @@ For over-pace normal and preserve pools, selection favors the lowest rated effor
 or a better-positioned pool. An automatic orchestrator ladder keeps that starting effort even when
 `preferences.orchestrator.defaults` recommends a higher one. Escalation skips an emergency proposal on an
 over-pace pool while an in-pace non-emergency offer meets the floor. If `select` advises waiting for a T4 reset,
-run `orch.py defer` with the selection inputs and the item reference to queue a retry.
+run `scripts/orch defer` with the selection inputs and the item reference to queue a retry.
 
 **Override.** When task evidence warrants a different eligible rung, rerun
-`orch.py select` with the role and task inputs plus `--override P:M@E --reason TEXT`.
+`scripts/orch select` with the role and task inputs plus `--override P:M@E --reason TEXT`.
 For reviewer selection, including final review, pass the full discovery list with `--available` so
 `select` can enforce reviewer independence. Use an eligible provider instance, model and rated effort
 that meets the role's tier. The receipt records the reason and the original pick when discovery yields one.
-Follow the `action:` line to dispatch and bind the observed run with `orch.py dispatch-check --selection ID`.
+Follow the `action:` line to dispatch and bind the observed run with `scripts/orch dispatch-check --selection ID`.
 
 *Done when* the selection receipt records the override and `dispatch-check` confirms the selected rung.
 
-Run `orch.py history --pacing [--now ISO]` to see projections from current probe readings.
+Run `scripts/orch history --pacing [--now ISO]` to see projections from current probe readings.
 Set `preferences.quota.pacing` to `advisory` (default) to keep current rankings and show at most one surplus advisory,
 `legacy` for the original binary pacing alone, or `on` to apply the projected reserve and surplus to ranking.
 A projection uses a reading younger than `preferences.quota.reading_max_age_minutes` (120) to estimate average use

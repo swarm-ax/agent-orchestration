@@ -1,6 +1,6 @@
 # Plain-language fallback updates to assets
 
-Automatic probes (`scripts/orch.py probe`) maintain usage percentages and reset times. Use these manual edits for facts no local tool exposes (plan cancellations, renewal dates, manual resets, new providers, or user workflow preferences):
+Automatic probes (`scripts/orch probe`) maintain usage percentages and reset times. Use these manual edits for facts no local tool exposes (plan cancellations, renewal dates, manual resets, new providers, or user workflow preferences):
 
 | User says | Update in `assets.yaml` |
 |---|---|
@@ -22,11 +22,11 @@ Automatic probes (`scripts/orch.py probe`) maintain usage percentages and reset 
 
 Providers and groups can each carry `policy`. The most restrictive applicable policy wins. A provider's `policy: avoid` excludes the entire provider. A model in `preferences.models.avoid` is excluded across providers, including from quota fallbacks. `dispatch-check` holds when either the target or observed model matches.
 
-When replacing policy-only groups that enforce a global ban, add their models to the avoid list and remove those groups before the next probe. Run `orch.py check` to find overlapping groups and unresolved list entries. Keep a deliberate entry for a future catalog addition.
+When replacing policy-only groups that enforce a global ban, add their models to the avoid list and remove those groups before the next probe. Run `scripts/orch check` to find overlapping groups and unresolved list entries. Keep a deliberate entry for a future catalog addition.
 
-For a user-reported account reset or low quota, run `orch.py status <provider> ok|low` and follow its final line. Set `manual_reset: true` when the owner can reset the subscription manually. See the [probe behavior](quota-errors.md#automatic-probe-scriptsorchpy-probe).
+For a user-reported account reset or low quota, run `scripts/orch status <provider> ok|low` and follow its final line. Set `manual_reset: true` when the owner can reset the subscription manually. See the [probe behavior](quota-errors.md#automatic-probe-scriptsorch-probe).
 
-On quota exhaustion, follow the action from `orch.py exhaust` or `orch.py select`. For a confirmed reset that covers a quota group or model cap, also clear that scope's exhaustion fields in assets.
+On quota exhaustion, follow the action from `scripts/orch exhaust` or `scripts/orch select`. For a confirmed reset that covers a quota group or model cap, also clear that scope's exhaustion fields in assets.
 
 To record manually observed quota, enter `used_percent`, `window`, `resets_at`, and `observed_at` per window in `windows`. Use a known duration such as `5h`, `daily`, `7d`, or `monthly`. For a single window, the provider or group fields also work. Set `observed_at` to the time of the provider’s utilization reading.
 
@@ -34,13 +34,15 @@ Claude spend-cap probes record a monthly window and any daily or weekly sub-caps
 
 ## Runtime overrides
 
-Upgrade every skill copy before adding `preferences.runtime`. Older checks suggest removing even a Python rollback pin. Installed commands still run in Python.
+**Launcher.** `scripts/orch` defaults to Python. With `AO_ENGINE=ts`, it tries the configured binary or verified cache before falling back to Python. Use `AO_ENGINE=python` or `AO_NATIVE=0` to force Python in the launcher. It reads the environment before any assets settings.
 
-An explicit `python` in `preferences.runtime.engine` or `AO_ENGINE` wins. This keeps a rollback pin effective even if a harness still exports a stale value. Otherwise a nonempty `AO_ENGINE` wins for that process. With neither set, the default is `python`. Empty variables inherit the [assets settings](../assets/assets.example.yaml).
+**Assets.** Upgrade every skill copy before adding `preferences.runtime`. Older checks suggest removing even a Python rollback pin.
+
+For the runtime settings check, an explicit `python` in `preferences.runtime.engine` or `AO_ENGINE` wins. This keeps a rollback pin effective even if a harness still exports a stale value. Otherwise a nonempty `AO_ENGINE` wins for that process. With neither set, the default is `python`. Empty variables inherit the [assets settings](../assets/assets.example.yaml).
 
 Native is preferred by default. Either `preferences.runtime.native: false` or `AO_NATIVE=0` disables it. A stale `AO_NATIVE=1` cannot undo a false pin.
 
-**Rollback.** Set `preferences.runtime.engine` to `python` for all commands or `preferences.runtime.native` to `false` to disable only native execution. Run `orch.py check` in each harness. For each conflict, run the reported `unset AO_ENGINE` or `unset AO_NATIVE` and remove that export from the harness. Rerun the check to confirm the conflict cleared. To keep only hooks on Python, prefix the hook command with `AO_ENGINE=python` and leave the harness environment unchanged.
+**Rollback.** Clear any launcher override. Set `preferences.runtime.engine` to `python` or `preferences.runtime.native` to `false` to disable only native execution. Run `scripts/orch check` in each harness. For each conflict, run the reported `unset AO_ENGINE` or `unset AO_NATIVE` and remove that export from the harness. Rerun the check to confirm the conflict cleared. To keep only hooks on Python, prefix the hook command with `AO_ENGINE=python` and leave the harness environment unchanged.
 
 ## Approval windows
 
@@ -48,7 +50,7 @@ Use a target string or a map with `target` and optional `until`. Omit `until` fo
 
 For either grant type, use `when` for task-specific approval. List the allowed values under `complexity`, `risk`, or `role`, and set `min_headroom` to the minimum percentage free in the provider's tightest standard quota window. Omit any condition the owner left unrestricted. `select` and `escalate` report a skipped grant in a `note:`. A headroom condition uses the last recorded quota reading and requires known usage.
 
-For a fixed deadline, use an ISO 8601 timestamp with an offset. Use `reset` or a window selector like `reset:7d` for a quota-window grant. For either selector, `orch.py probe` saves the next scheduled reset as a fixed deadline.
+For a fixed deadline, use an ISO 8601 timestamp with an offset. Use `reset` or a window selector like `reset:7d` for a quota-window grant. For either selector, `scripts/orch probe` saves the next scheduled reset as a fixed deadline.
 
 Use `until: next-reset` to wait for an observed reset. All reset grants stay inactive until probe binds them. Add `backstop: "<ISO 8601 timestamp with offset>"` to set a hard deadline.
 
@@ -59,7 +61,7 @@ Let probe record the initial quota readings in `bound`. If `check` reports an in
 
 For `approved_fast`, omitted `tier` means `fast` (provider `priority`). A grant sets the maximum speed. Use the `service_tier=` from `select`, which falls back to `default` with an advisory when the provider or model lacks the granted tier. Catalog models default to `service_tiers: [default, fast]`. Declare `service_tiers: [default, fast, ultrafast]` only for models that expose ultrafast.
 
-Run `orch.py check` and follow its final line, then run `orch.py probe`. Keep the provider's persistent default at standard speed and [verify the dispatch](harnesses.md#verify-dispatch) against the active grants.
+Run `scripts/orch check` and follow its final line, then run `scripts/orch probe`. Keep the provider's persistent default at standard speed and [verify the dispatch](harnesses.md#verify-dispatch) against the active grants.
 
 Edit `assets.yaml` in place, preserve comments, update top-level `updated`, and confirm in one line. When the file is missing, seed it from `assets/assets.example.yaml` with only the providers the user named. Keep personal data outside git repositories.
 

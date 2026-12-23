@@ -16,7 +16,7 @@ Scale verification effort and evidence collection to task risk and what the user
 
 ## Scope check before review
 
-When the implementer reports, run `python3 scripts/orch.py scope --base <base-ref> --max-files <N> --max-lines <N> --expect <GLOB>...` with the brief’s budget and globs, and follow its `action:` line. On `action: trim`, ask the implementer to trim the diff to the acceptance criteria or justify each production file. Review the trimmed diff. For non-notifying children use the [supervision loop](supervision.md#supervision-loop).
+When the implementer reports, run `scripts/orch scope --base <base-ref> --max-files <N> --max-lines <N> --expect <GLOB>...` with the brief’s budget and globs, and follow its `action:` line. On `action: trim`, ask the implementer to trim the diff to the acceptance criteria or justify each production file. Review the trimmed diff. For non-notifying children use the [supervision loop](supervision.md#supervision-loop).
 
 *Done when*: the diff fits the size budget, or each file over it carries an accepted justification, before review starts.
 
@@ -45,11 +45,11 @@ Every child message and notification rereads the orchestrator's context, so scre
 Before landing, verify six items:
 
 1. **Diff and one key test**: run one key verification command yourself, and read the diff only when it reads at a glance. Otherwise delegate reading it to a `cheap` subagent (or reuse the reviewer **evidence pack** from `references/review.md`) and judge its `path:line` summary yourself.
-2. **Dependency and tooling proportionality**: re-run `orch.py scope` (**Scope check before review**) on the diff after review fixes, and flag new dependencies, scripts, or abstractions that are disproportionately large for the problem solved.
+2. **Dependency and tooling proportionality**: re-run `scripts/orch scope` (**Scope check before review**) on the diff after review fixes, and flag new dependencies, scripts, or abstractions that are disproportionately large for the problem solved.
 3. **User-visible evidence**: when the change is user-visible, get the delegated reviewer's verdict on concrete visual or behavioral evidence (screenshots, recordings, or transcripts) scaled to `preferences.evidence` and repo `Evidence:` (**Evidence review outside the orchestrator**).
 4. **Repo budgets and limits**: verify any size, bundle, performance, lint, or schema budgets the target repository defines.
-5. **Maintainability**: confirm clean module boundaries and proportionate tests; `orch.py scope` lists stray scratch files (check debug leftovers yourself).
-6. **Review gate**: run `orch.py land-check --ref ITEM --risk RISK` at the reviewed head for a decision against the fetched default branch. Use the repository's [landing adapter](repo-policy.md#landing-adapter) for a live range or receipt. Follow the `action:` line.
+5. **Maintainability**: confirm clean module boundaries and proportionate tests; `scripts/orch scope` lists stray scratch files (check debug leftovers yourself).
+6. **Review gate**: run `scripts/orch land-check --ref ITEM --risk RISK` at the reviewed head for a decision against the fetched default branch. Use the repository's [landing adapter](repo-policy.md#landing-adapter) for a live range or receipt. Follow the `action:` line.
 
 Send any follow-up fixes to the implementing child via the harness's continue mechanism (`references/harnesses.md`).
 

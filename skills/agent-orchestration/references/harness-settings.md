@@ -1,6 +1,6 @@
 # Harness settings
 
-Use current discovery and `orch.py --harness <id> <command>` when selecting an overlay explicitly. Set separate IDs when environments with the same automatic ID need different settings.
+Use current discovery and `scripts/orch --harness <id> <command>` when selecting an overlay explicitly. Set separate IDs when environments with the same automatic ID need different settings.
 
 ## Shared pools and scoped settings
 

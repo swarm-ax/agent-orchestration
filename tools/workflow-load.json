@@ -1,7 +1,7 @@
 {
   "ordinary dispatch": [
     "references/harnesses.md#harness-matrix",
-    "references/selection.md#classification-rubric-orchpy-classify",
+    "references/selection.md#classification-rubric-scriptsorch-classify",
     "references/selection.md#required-tier-complexity--risk",
     "references/selection.md#risk-triggers-any-one--high",
     "references/selection.md#tool-needs",
@@ -9,13 +9,13 @@
     "references/brief-template.md",
     "references/verification.md#evidence-proportional-to-user-priorities",
     "references/harnesses.md#verify-dispatch",
-    "references/improvement.md#decision-ledger-scriptsorchpy-log"
+    "references/improvement.md#decision-ledger-scriptsorch-log"
   ],
   "quota recovery": [
-    "references/quota-errors.md#reactive-error-parsing-scriptsorchpy-exhaust",
+    "references/quota-errors.md#reactive-error-parsing-scriptsorch-exhaust",
     "references/harnesses.md#quota-recovery-switch-in-place-new-child-or-scheduled-resume",
     "references/harnesses.md#harness-matrix",
-    "references/improvement.md#decision-ledger-scriptsorchpy-log"
+    "references/improvement.md#decision-ledger-scriptsorch-log"
   ],
   "re-review": [
     "references/review.md#re-reviews-and-evidence-packs",

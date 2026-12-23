@@ -8,28 +8,28 @@ Opt in with `preferences.ledger.usage_enabled: true` in user assets. Keep source
 
 | Source | Command |
 |---|---|
-| Claude Code | `orch.py usage --from claude` |
-| Codex | `orch.py usage --from codex --sessions <sessions-dir>` |
-| T3 Code | `orch.py usage --from t3 --input <thread-export>` |
+| Claude Code | `scripts/orch usage --from claude` |
+| Codex | `scripts/orch usage --from codex --sessions <sessions-dir>` |
+| T3 Code | `scripts/orch usage --from t3 --input <thread-export>` |
 
 **T3 attribution.** Use the exact session export for scheduled capture. Set `export_path` to a file in a private local directory. Run these commands from the skill directory and follow the final `ok:` or `action:` line.
 
 ```sh
-python3 scripts/orch.py export-sessions --from t3 --out "$export_path" &&
-  python3 scripts/orch.py usage --from claude --map-from t3 "$export_path"
+scripts/orch export-sessions --from t3 --out "$export_path" &&
+  scripts/orch usage --from claude --map-from t3 "$export_path"
 ```
 
 **New harness.** See [Session export adapter](#session-export-adapter) to add a source.
 
 *Done when*: each import reports matched and unknown counts for newly recorded rows.
 
-**Fresh-ledger replay.** Run the replay command in the final `action:` line, then use the same `--ledger` in `orch.py history`.
+**Fresh-ledger replay.** Run the replay command in the final `action:` line, then use the same `--ledger` in `scripts/orch history`.
 
-**Single-run capture (Codex, manual, T3)**. Run `python3 scripts/orch.py usage --from SOURCE --run-id ID --role ROLE`. For your own orchestrator turns, capture the previous terminal turn when the next turn begins. Add `--ref ITEM` to set its item label. Both capture modes accept `--repo-dir DIR` for the checkout that supplies the Ledger policy.
+**Single-run capture (Codex, manual, T3)**. Run `scripts/orch usage --from SOURCE --run-id ID --role ROLE`. For your own orchestrator turns, capture the previous terminal turn when the next turn begins. Add `--ref ITEM` to set its item label. Both capture modes accept `--repo-dir DIR` for the checkout that supplies the Ledger policy.
 
 Choose one source per run and one bulk source per session. For a T3-hosted Claude Code or Codex session, prefer the harness transcript or rollout for its token counts. T3 run IDs cannot be matched to the request or turn IDs in those files. The first import for each source and run ID wins, including replays after ledger rotation.
 
-Run `python3 scripts/orch.py history --usage` for coverage and means. Use `--hide-amounts` to share coverage alone. For multi-source attribution, use the exact T3 export above before considering window evidence. For fast-tier alerts, follow the decision from this command or `orch.py tick`.
+Run `scripts/orch history --usage` for coverage and means. Use `--hide-amounts` to share coverage alone. For multi-source attribution, use the exact T3 export above before considering window evidence. For fast-tier alerts, follow the decision from this command or `scripts/orch tick`.
 
 ## Session export adapter
 
@@ -40,7 +40,7 @@ Run `python3 scripts/orch.py history --usage` for coverage and means. Use `--hid
 
 ## Refresh calibration
 
-Mark the first post-refresh run with `orch.py usage --refresh-from SOURCE:ID` or `--refresh` when the predecessor is unknown. Run `orch.py history --role orchestrator --context` and follow the final decision line.
+Mark the first post-refresh run with `scripts/orch usage --refresh-from SOURCE:ID` or `--refresh` when the predecessor is unknown. Run `scripts/orch history --role orchestrator --context` and follow the final decision line.
 
 - **Interpret** coverage before using the report to calibrate a threshold. Changes in model, workload, and cache may affect the comparison. The report leaves the [refresh policy](supervision.md#context-refresh-at-batch-boundaries) unchanged.
 
@@ -48,4 +48,4 @@ Mark the first post-refresh run with `orch.py usage --refresh-from SOURCE:ID` or
 
 ### Quality signals
 
-Record available quality evidence with `orch.py usage --quality rework=N|stall=N|missed_notice=N` (one signal and count per flag). Use zero for an assessed absence and omit unassessed signals. Run `orch.py history --context --quality-events` for the event-weighted view. Check coverage before drawing conclusions and keep related usage and events in the same ledger.
+Record available quality evidence with `scripts/orch usage --quality rework=N|stall=N|missed_notice=N` (one signal and count per flag). Use zero for an assessed absence and omit unassessed signals. Run `scripts/orch history --context --quality-events` for the event-weighted view. Check coverage before drawing conclusions and keep related usage and events in the same ledger.

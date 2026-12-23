@@ -1,12 +1,12 @@
 # Repository orchestration policy
 
-Run `python3 scripts/orch.py policy --check` (add `--repo-dir DIR` outside the checkout) to validate the policy and follow its final line.
+Run `scripts/orch policy --check` (add `--repo-dir DIR` outside the checkout) to validate the policy and follow its final line.
 
 Use `--repo-dir DIR` on any command that accepts a checkout. For repository names, use `--repo-name NAME` on `land-check` and `review-round`.
 
 ## Contract
 
-Use one `- Key: value` bullet per field. Follow the [example](#example), then run `orch.py policy --check`.
+Use one `- Key: value` bullet per field. Follow the [example](#example), then run `scripts/orch policy --check`.
 
 ### Skill compatibility
 
@@ -14,7 +14,7 @@ Unknown keys in JSON option objects warn and are ignored. Invalid values for kno
 
 ### Typed fields
 
-| Field | Grammar | Effect and validation (`orch.py policy --check`) |
+| Field | Grammar | Effect and validation (`scripts/orch policy --check`) |
 |---|---|---|
 | `Skill-version` | `>=X.Y.Z`, optional | Set to the first release that enforces a stricter requirement. An older or unavailable installed version holds `land-check`, `review-round`, and `dispatch-check`. Read-only commands such as `policy` and `scope` warn. Follow the update instruction in the diagnostic. |
 | `Merge-queue` | `on` or `off` | Omit for [adapter detection](#landing-adapter). Set `on` for a queue that tests the merged result or `off` for direct landing. |
@@ -38,7 +38,7 @@ Unknown keys in JSON option objects warn and are ignored. Invalid values for kno
 | `Refusal` | JSON object with optional nonnegative integer `retries`, boolean `reword_first`, and positive integer `max_families` | Use [failure classification](supervision.md#failure-mode-retries). |
 | `Review-skip` | `;`-separated `provider-instance -> repo-relative-glob` entries | Pass changed paths at reviewer selection. |
 | `Rebalance` | `auto`, `suggest`, or `off` | Verify the target is idle before moving it. |
-| `Publish-mode` | `draft+hold`, `ready+hold`, or `queue-on-publish` | Default: `ready+hold` when the item requires review before merge, otherwise `queue-on-publish`. `queue-on-publish` applies only when review before merge is not required. Pass the review requirement to [launch](brief-template.md#inputs-and-defaults). For a hand-written brief, resolve it with `orch.py policy --review-required yes|no`; apply the [review hold rule](review.md). |
+| `Publish-mode` | `draft+hold`, `ready+hold`, or `queue-on-publish` | Default: `ready+hold` when the item requires review before merge, otherwise `queue-on-publish`. `queue-on-publish` applies only when review before merge is not required. Pass the review requirement to [launch](brief-template.md#inputs-and-defaults). For a hand-written brief, resolve it with `scripts/orch policy --review-required yes|no`; apply the [review hold rule](review.md). |
 | `Worker-self-review` | `none`, `cheap`, or `full` | Set the pass depth in the worker brief. |
 | `Review-signal` | `status:<context>`, `label:<name>`, or `none` | Defaults to `preferences.review.signal` (`none`). See [review attestation](review.md#review-attestation). |
 | `Review-attest` | `reviewer` or `orchestrator-with-run-id` | See [review attestation](review.md#review-attestation). |
@@ -56,14 +56,14 @@ Unknown keys in JSON option objects warn and are ignored. Invalid values for kno
 
 ### Repository path globs
 
-`High risk`, `Review-skip`, and `Retro lanes` match paths case-sensitively on every platform. Write normalized repo-relative patterns; a trailing `/` is supported. Avoid repeated separators, `.` path segments, and a leading `!`. Negated character classes (`[!…]`, `[^…]`) are rejected in these fields; list allowed characters instead. Run `orch.py policy --check` or `orch.py check` to validate these rules.
+`High risk`, `Review-skip`, and `Retro lanes` match paths case-sensitively on every platform. Write normalized repo-relative patterns; a trailing `/` is supported. Avoid repeated separators, `.` path segments, and a leading `!`. Negated character classes (`[!…]`, `[^…]`) are rejected in these fields; list allowed characters instead. Run `scripts/orch policy --check` or `scripts/orch check` to validate these rules.
 
 ### Automatic landing risk
 
 Set `High risk: class:auto-activating` to classify changes to CI, hook, release,
 and orchestration configuration automatically. Configure the [high-risk review
 requirement](harness-settings.md#review-requirement) to enforce cross-family review.
-Run `orch.py policy --full` in an opted-in repository to print the matcher’s exact
+Run `scripts/orch policy --full` in an opted-in repository to print the matcher’s exact
 patterns. Documentation and test paths are generally filtered, with
 `.agents/orchestration.md` included as policy.
 
@@ -72,7 +72,7 @@ For example, add `"auto_activating_exclude": ["hooks/react/**", "release/notes/*
 to the existing `Review-options` object. Exclusions apply only to the automatic
 class. Explicit `High risk` globs, `source:` entries, and stricter retro lanes keep
 their effect. For a gitlink or unresolved subtree, use a pattern covering its
-whole directory, such as `release/notes/**`. Run `orch.py policy --check` to validate
+whole directory, such as `release/notes/**`. Run `scripts/orch policy --check` to validate
 the policy. Older versions warn and ignore the exclusion key.
 
 ### Descriptive fields
@@ -113,14 +113,14 @@ Shared retro ledgers require v0.68.0 or later on every reader so `dispatch-exemp
 
 ### Board settings
 
-Set `preferences.board` in [example assets](../assets/assets.example.yaml) or use the same keys in the policy’s `Board` object. Use a plan-specific `Repo: owner/repo` when plans cover different repositories. Run `orch.py board --reconcile` and follow its final line for a one-off reconciliation.
+Set `preferences.board` in [example assets](../assets/assets.example.yaml) or use the same keys in the policy’s `Board` object. Use a plan-specific `Repo: owner/repo` when plans cover different repositories. Run `scripts/orch board --reconcile` and follow its final line for a one-off reconciliation.
 
 ## Landing adapter
 
 Run trusted installed tooling.
 
 ```sh
-orch.py land-check --ref ITEM --risk LEVEL --target ITEM --adapter ADAPTER --operation merge
+scripts/orch land-check --ref ITEM --risk LEVEL --target ITEM --adapter ADAPTER --operation merge
 ```
 
 Use the canonical `HOST/REPO-PATH#ITEM` for `--target` and record from a checkout whose
@@ -261,7 +261,7 @@ If several entries share a ref, choose one by the printed origin and `--entry` c
 Record receipt evidence under the canonical forge item from a matching checkout. Decision-only
 checks also accept historical ledger labels.
 
-*Done when*: `orch.py check` accepts the associations and `land-check` reports the current decision.
+*Done when*: `scripts/orch check` accepts the associations and `land-check` reports the current decision.
 
 ## Surface settings
 
@@ -279,9 +279,9 @@ checks also accept historical ledger labels.
 
 Only the typed format is accepted; free-text `Models`, `High risk`, and `Known failures` values are errors. When policy validation directs you to use defaults, tell the user once. The owner decides whether to convert existing policy.
 
-Follow the reported repair before retrying retro filing or dispatch. `orch.py policy --check`
+Follow the reported repair before retrying retro filing or dispatch. `scripts/orch policy --check`
 checks repository policy and validates retro cap settings and the default lane in base assets
-and the active harness overlay. Use `orch.py check` to inspect every overlay. Repair an invalid
+and the active harness overlay. Use `scripts/orch check` to inspect every overlay. Repair an invalid
 `preferences.retro.default_lane` in the reported scope even when the repository sets `Retro lanes.default`.
 
 ## Precedence
@@ -292,7 +292,7 @@ and the active harness overlay. Use `orch.py check` to inspect every overlay. Re
 
 ## Applying policy in briefs
 
-Load repo policy via `python3 scripts/orch.py policy` during Step 1 (Discover). In Step 4 (Brief), [compile the active phase](brief-template.md#compile-and-dispatch) from this policy. In hand-written briefs, forward the phase's skills, commands, evidence and checkpoints.
+Load repo policy via `scripts/orch policy` during Step 1 (Discover). In Step 4 (Brief), [compile the active phase](brief-template.md#compile-and-dispatch) from this policy. In hand-written briefs, forward the phase's skills, commands, evidence and checkpoints.
 
 ## Example
 
@@ -315,7 +315,7 @@ Repository policy for the agent-orchestration skill; it overrides the skill's de
 
 ## Worktrees
 
-Set `Worktrees: {"retire":"advise","min_idle_hours":24,"advise_over":20}` to override `preferences.worktrees`. Both thresholds are non-negative integers. Board and tick use the last full `orch.py worktrees` summary to advise when the locally eligible detached count exceeds `advise_over`. Run `orch.py worktrees` to refresh the count. Summaries expire after one hour.
+Set `Worktrees: {"retire":"advise","min_idle_hours":24,"advise_over":20}` to override `preferences.worktrees`. Both thresholds are non-negative integers. Board and tick use the last full `scripts/orch worktrees` summary to advise when the locally eligible detached count exceeds `advise_over`. Run `scripts/orch worktrees` to refresh the count. Summaries expire after one hour.
 
 - **`advise` (default)**: follow the retirement command after merge.
 - **`auto`**: a confirmed merge attempts retirement when the head branch is unique and GitHub evidence is available. Follow the printed command when a manual step remains.
