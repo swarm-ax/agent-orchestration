@@ -1,5 +1,4 @@
 import { dirname, isAbsolute, join } from "node:path";
-import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 /**
