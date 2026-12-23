@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,9 +57,9 @@ exit "${{FAIL:-0}}"
 """)
         self.curl.chmod(0o755)
 
-    def call(self, *args, **env):
+    def call(self, *args, trace=False, **env):
         return subprocess.run(
-            ["/bin/sh", self.launcher, *args],
+            ["/bin/sh", *(["-x"] if trace else []), self.launcher, *args],
             env=self.env | env,
             cwd=self.root,
             capture_output=True,
@@ -113,6 +113,7 @@ exit "${{FAIL:-0}}"
         wait.write_text(
             '#!/bin/sh\nuntil test -f "$1"; do\n'
             '  test -d "$HOME" || exit 1\n'
+            '  test ! -f "$PEER_DONE" || exit 1\n'
             "  /bin/sleep 0.01\n"
             "done\n"
         )
@@ -221,6 +222,58 @@ exec /bin/mv "$@"
                 self.assertIn(expected, calls[0])
                 self.assertNotIn("--max-time", calls[0])
 
+    def traced_install(self, index, peer):
+        # POSIX sh combines xtrace and diagnostics on stderr.
+        try:
+            result = self.call("install", trace=True, PEER_DONE=str(self.root / f"trace.{peer}"))
+            rc, stdout, stderr = result.returncode, result.stdout, result.stderr
+        except subprocess.TimeoutExpired as exc:
+            rc, stdout, stderr = "timeout", exc.stdout, exc.stderr
+        (self.root / f"trace.{index}").write_bytes(stderr or b"")
+        return rc, stdout
+
+    def parallel_install(self):
+        with ThreadPoolExecutor(2) as pool:
+            # Some mkdir implementations can report two winners in a race.
+            # Start the waiter only after the owner has entered curl.
+            owner = pool.submit(self.traced_install, 1, 2)
+            while not owner.done() and not (self.root / "downloading").exists():
+                wait([owner], timeout=0.01)
+            contender = pool.submit(self.traced_install, 2, 1)
+            results = [owner.result(), contender.result()]
+        reports = [f"HOME/waiting exists={(self.root / 'waiting').exists()}"]
+        for index, (rc, stdout) in enumerate(results, 1):
+            trace = self.root / f"trace.{index}"
+            reports.append(
+                f"installer {index}: rc={rc} stdout={stdout!r} stderr ({trace.name}):\n"
+                + trace.read_text(errors="replace")
+            )
+        listing = subprocess.run(
+            ["ls", "-la", self.final.parent], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        reports.append(f"ls -la {self.final.parent}\n" + listing.stdout.decode(errors="replace"))
+        details = "\n".join(reports)
+        self.assertEqual([rc for rc, _ in results], [0, 0], details)
+        return details
+
+    def test_parallel_failure_reports_both_traces_and_pin_directory(self):
+        self.final.parent.mkdir(parents=True)
+        (self.final.parent / ".install").mkdir()
+        self.launcher.write_text("#!/bin/sh\necho output\necho failure >&2\nexit 7\n")
+        with self.assertRaises(AssertionError) as failure:
+            self.parallel_install()
+        report = str(failure.exception)
+        for index in (1, 2):
+            self.assertIn(f"installer {index}: rc=7", report)
+            self.assertIn(f"trace.{index}", report)
+            trace = (self.root / f"trace.{index}").read_text()
+            self.assertIn("+ echo output", trace)
+            self.assertIn(trace, report)
+        self.assertIn("HOME/waiting exists=False", report)
+        self.assertIn("stdout=b'output", report)
+        self.assertIn("failure", report)
+        self.assertRegex(report, r"(?m)^d[rwx-]{9}.* \.install$")
+
     def test_parallel_and_pin(self):
         # Hold the download until the other installer contends, then let the
         # waiter retry only after publication, regardless of scheduler delays.
@@ -232,45 +285,33 @@ exec /bin/mv "$@"
         self.curl.write_text(
             self.curl.read_text().replace(
                 'cat "$PAYLOAD"',
-                'wait-for "$HOME/waiting" || exit 1\ncat "$PAYLOAD"',
+                ': > "$HOME/downloading"\nwait-for "$HOME/waiting" || exit 1\ncat "$PAYLOAD"',
             )
         )
-        with ThreadPoolExecutor(2) as pool:
-            jobs = [pool.submit(self.call, "install") for _ in range(2)]
-        reports = []
-        failed = False
-        for index, job in enumerate(jobs, 1):
-            try:
-                result = job.result()
-                rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-            except subprocess.TimeoutExpired as exc:
-                rc, stdout, stderr = "timeout", exc.stdout, exc.stderr
-            failed |= rc != 0
-            reports.append(f"installer {index}: rc={rc} stdout={stdout!r} stderr={stderr!r}")
-        entries = sorted(str(path.relative_to(self.cache)) for path in self.cache.rglob("*"))
-        details = "\n".join([*reports, f"cache {self.cache}: {entries}"])
-        self.assertFalse(failed, details)
+        details = self.parallel_install()
+        self.assertTrue((self.root / "waiting").exists(), details)
         self.assertTrue(self.final.is_file(), details)
         self.assertEqual(self.final.read_bytes(), self.payload.read_bytes(), details)
-        self.assertFalse((self.cache / "current").exists())
+        self.assertFalse((self.cache / "current").exists(), details)
         self.assertEqual(
-            self.call("a b").stdout.strip(), f"{self.scripts}/orch.py|a b".encode()
+            self.call("a b").stdout.strip(), f"{self.scripts}/orch.py|a b".encode(), details
         )
         self.assertIn(
             b"usage:",
             self.call("--help", AO_ENGINE="python", AO_BIN_PATH=str(self.final)).stdout,
+            details,
         )
-        self.assertIn(b"usage:", self.call("--help", AO_ENGINE="").stdout)
+        self.assertIn(b"usage:", self.call("--help", AO_ENGINE="").stdout, details)
         self.final.rename(self.root / "other")
         (self.cache / "current").symlink_to(self.root)
         (self.root / "orch").symlink_to(self.root / "other")
-        self.assertIn(b"usage:", self.call("--help").stdout)
+        self.assertIn(b"usage:", self.call("--help").stdout, details)
         self.final.symlink_to(self.root / "other")
-        self.assertIn(b"usage:", self.call("--help").stdout)
+        self.assertIn(b"usage:", self.call("--help").stdout, details)
         self.final.unlink()
         self.final.write_text("#!/bin/sh\necho corrupt\n")
         self.final.chmod(0o755)
-        self.assertIn(b"usage:", self.call("--help").stdout)
+        self.assertIn(b"usage:", self.call("--help").stdout, details)
         self.assertEqual((self.root / "log").read_text().count("fetch"), 1, details)
 
     def test_bad_download_and_retry(self):
