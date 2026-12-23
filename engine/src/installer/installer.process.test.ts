@@ -83,7 +83,7 @@ await test("bin/orch is an executable POSIX script and runs the real engine", (t
   const env = { PATH: `${shims}:/usr/bin:/bin`, AO_BIN_CACHE_DIR: cache };
   const run = spawnSync(launcher, ["hook", "probe"], { input: "{}", encoding: "utf8", env });
   assert.equal(run.status, 0, run.stderr);
-  assert.ok(run.stderr.includes("(absent: "), run.stderr);
+  assert.equal(run.stderr, "");
 });
 
 await test("dispatches current/orch with its arguments and exit status", (t) => {

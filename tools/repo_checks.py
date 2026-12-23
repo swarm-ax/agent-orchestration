@@ -236,8 +236,18 @@ def check_skill_version_policy(root, report):
             break
 
 
+def check_launcher(root, report):
+    source = Path(root) / ORCH_SCRIPTS / "orch"
+    checkout = Path(root) / "bin/orch"
+    if not source.exists() and not checkout.exists():
+        return  # Partial check fixtures omit both launchers.
+    if not source.is_file() or not checkout.is_file() or source.read_bytes() != checkout.read_bytes():
+        report.error("launcher", "action: cp skills/agent-orchestration/scripts/orch bin/orch")
+
+
 def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
     report = Report()
+    check_launcher(root, report)
     md_files = list_md(root)
     texts = {}
     for rel in md_files:

@@ -1,0 +1,260 @@
+#!/bin/sh
+fail() {
+  printf 'orch: %s\n' "$1" >&2
+  exit "$2"
+}
+
+usable() {
+  [ -f "$1" ] && [ -x "$1" ] && [ -s "$1" ]
+}
+
+pinned() {
+  [ -e "$1" ] || [ -h "$1" ] || return 0
+  IFS= read -r digest <"$native.verified" && [ -n "$digest" ] || return 1
+  while IFS=' ' read -r _ _ sha256; do
+    [ "$sha256" != "$digest" ] || return 0
+  done <"$1"
+  return 1
+}
+
+os=$(uname -s 2>/dev/null) || os=unknown
+case $os in
+  Linux | Darwin) ;;
+  MINGW* | MSYS* | CYGWIN* | Windows* | win32)
+    fail 'Windows is not supported; supported platforms are Linux and macOS' 2 ;;
+  *) fail "unsupported platform $os; supported platforms are Linux and macOS" 2 ;;
+esac
+
+if [ -n "${AO_BIN_CACHE_DIR:-}" ]; then
+  cache=$AO_BIN_CACHE_DIR
+elif [ -n "${XDG_CACHE_HOME:-}" ]; then
+  cache=$XDG_CACHE_HOME/agent-orchestration/bin
+elif [ -z "${HOME:-}" ]; then
+  cache=
+elif [ "$os" = Darwin ]; then
+  cache=$HOME/Library/Caches/agent-orchestration/bin
+else
+  cache=$HOME/.cache/agent-orchestration/bin
+fi
+
+self=$0
+hops=0
+while [ -h "$self" ]; do
+  hops=$((hops + 1))
+  [ "$hops" -le 40 ] || fail "cannot resolve $0: more than 40 links" 1
+  link=$(readlink "$self") || fail "cannot resolve $self" 1
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname -- "$self")/$link ;;
+  esac
+done
+case $self in
+  */*) pins=${self%/*}/engine.txt ;;
+  *) pins=./engine.txt ;;
+esac
+
+root=$(CDPATH='' cd -P -- "$(dirname -- "$self")/.." && pwd -P) || fail "cannot resolve $self" 1
+run_native() {
+  if [ -f "$root/engine/bridge.py" ]; then
+    AO_ENGINE_DIR=$root/engine
+    export AO_ENGINE_DIR
+  else
+    unset AO_ENGINE_DIR
+  fi
+  exec "$@"
+}
+
+# Resolve the installed skill even when invoked through the checkout's bin/orch.
+here=$(CDPATH='' cd -P -- "$(dirname -- "$self")" && pwd -P) || exit 1
+scripts=$here
+checkout=false
+if [ "${here##*/}" = bin ]; then
+  scripts=$root/skills/agent-orchestration/scripts
+  checkout=true
+fi
+
+manual() {
+  printf 'action: %s. Run sh "%s/orch" install on a connected host or follow references/no-python.md\n' "$1" "$scripts" >&2
+  exit 1
+}
+
+python_cli() {
+  if command -v python3 >/dev/null && [ -f "$scripts/orch.py" ]; then
+    exec python3 "$scripts/orch.py" "$@"
+  fi
+  manual 'Python or the engine is unavailable'
+}
+
+# Walk from a trusted parent. A sticky shared ancestor (e.g. /tmp) protects
+# existing entries. The cache itself and everything below must be ours.
+trusted() {
+  [ ! -h "$1" ] || return 1
+  case $os in
+    Darwin) info=$(stat -f '%u %Lp' "$1") || return 1 ;;
+    *) info=$(stat -c '%u %a' "$1") || return 1 ;;
+  esac
+  owner=${info% *}
+  perm=${info#* }
+  if [ "$2" = parent ]; then
+    [ "$owner" = 0 ] || [ "$owner" = "$uid" ] || return 1
+    [ $((0$perm & 01000)) -eq 0 ] || return 0
+  else
+    [ "$owner" = "$uid" ] || return 1
+  fi
+  [ $((0$perm & 022)) -eq 0 ]
+}
+
+directory() {
+  [ -d "$1" ] || {
+    [ "$install" = true ] && ! [ -h "$1" ] || return 1
+    mkdir "$1" 2>/dev/null || [ -d "$1" ] || return 1
+  }
+  trusted "$1" "$2"
+}
+
+safe_cache() {
+  case $cache/ in *//*|*/../*|*/./*) return 1 ;; /*) ;; *) return 1 ;; esac
+  uid=$(id -u) || return 1
+  rest=${cache#/}
+  parent=
+  while [ "${rest#*/}" != "$rest" ]; do
+    parent=$parent/${rest%%/*}
+    rest=${rest#*/}
+    directory "$parent" parent || return 1
+  done
+  directory "$cache" private && directory "$cache/$version" private && directory "$entry" private
+}
+
+digest_ok() {
+  if command -v sha256sum >/dev/null; then
+    sum=$(sha256sum <"$1") || return 1
+  else
+    sum=$(shasum -a 256 <"$1") || return 1
+  fi
+  [ "${sum%% *}" = "$sha" ]
+}
+
+fetch_pin() {
+  base=${AO_RELEASE_BASE_URL:-https://github.com/swarm-ax/agent-orchestration/releases/download}
+  case $base in https://*|http://127.0.0.1:*|http://localhost:*) ;; *) manual 'set AO_RELEASE_BASE_URL to an HTTPS mirror' ;; esac
+  url=${base%/}/engine-v$version/agent-orchestration-$target
+  tmp=$(mktemp "$entry/.orch.XXXXXXXX") || manual 'choose a writable AO_BIN_CACHE_DIR'
+  trap 'rm -f "$tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  if command -v curl >/dev/null; then
+    curl -q -fsSL "$url" >"$tmp" || manual 'download failed'
+  else
+    wget -qO- "$url" >"$tmp" || manual 'download failed'
+  fi
+  digest_ok "$tmp" || manual 'SHA-256 mismatch, check the release mirror'
+  chmod 700 "$tmp" && "$tmp" --self-check >/dev/null || manual 'engine self-check failed'
+  digest_ok "$tmp" && [ ! -h "$native" ] && [ ! -d "$native" ] &&
+    mv -f "$tmp" "$native" || manual 'cannot publish the verified engine'
+  trap - EXIT
+  printf 'ok: installed %s\n' "$native"
+  exit 0
+}
+
+skill_main() {
+  export AO_PYTHON_CLI=$scripts/orch.py
+  install=false
+  if [ "${1:-}" = install ]; then
+    install=true
+    umask 077
+    [ -z "${AO_OFFLINE:-}" ] || manual 'unset AO_OFFLINE to download'
+    command -v curl >/dev/null || command -v wget >/dev/null || manual 'install curl or wget'
+  else
+    case ${AO_ENGINE:-python} in python) python_cli "$@" ;; esac
+    if [ -n "${AO_BIN_PATH:-}" ]; then
+      case $AO_BIN_PATH in -*) ;; */*) usable "$AO_BIN_PATH" && run_native "$AO_BIN_PATH" "$@" ;; esac
+    fi
+  fi
+  case "$os-$(uname -m)" in
+    Linux-x86_64) host=linux-x64-musl ;;
+    Linux-aarch64|Linux-arm64) host=linux-arm64-musl ;;
+    Darwin-arm64) host=darwin-arm64 ;;
+    *) host=unsupported ;;
+  esac
+  if [ -r "$scripts/engine.txt" ]; then
+    while read -r version target sha <&3; do
+      [ "$target" = "$host" ] || continue
+      case $version in ''|.|..|*[!0-9.]*) break ;; esac
+      case $sha in *[!a-f0-9]*) break ;; esac
+      [ "${#sha}" = 64 ] || break
+      entry=$cache/$version/$target-${sha%"${sha#????????????}"}
+      native=$entry/orch
+      if safe_cache 2>/dev/null; then
+        if [ "$install" = true ]; then fetch_pin; fi
+        usable "$native" && trusted "$native" private && digest_ok "$native" && run_native "$native" "$@" 3<&-
+      fi
+      [ "$install" = false ] || manual 'choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks'
+      break
+    done 3<"$scripts/engine.txt"
+  fi
+  [ "$install" = false ] || manual 'no engine pin for this host'
+  python_cli "$@"
+}
+
+# Keep the checkout's manifest installer, its release smoke test and the
+# standalone legacy wrapper (without a bundled skill) available to developers.
+if ! "$checkout"; then
+  skill_main "$@"
+elif [ -f "$scripts/orch" ]; then
+  case ${1:-}:${2:-}:${AO_NATIVE:-} in
+    install:?*:*|gc:*:*|--self-check:*:require) ;;
+    *) [ "${AO_ENGINE:-}" = node ] || skill_main "$@" ;;
+  esac
+fi
+
+native=$cache/current/orch
+if [ "${1:-}" = install ] || [ "${1:-}" = gc ]; then
+  reason="node-only: $1"
+elif [ "${AO_ENGINE:-}" = node ] || [ "${AO_ENGINE:-}" = python ]; then
+  reason="override: AO_ENGINE=$AO_ENGINE"
+elif [ "${AO_NATIVE:-}" = 0 ]; then
+  reason='disabled: AO_NATIVE=0'
+elif [ -n "${AO_BIN_PATH:-}" ]; then
+  [ "${AO_BIN_PATH#-}" = "$AO_BIN_PATH" ] && [ "${AO_BIN_PATH#*/}" != "$AO_BIN_PATH" ] && usable "$AO_BIN_PATH" && run_native "$AO_BIN_PATH" "$@"
+  reason="invalid: AO_BIN_PATH=$AO_BIN_PATH is not an executable file path that has a / and no leading -"
+elif [ -z "$cache" ]; then
+  reason='absent: HOME is unset; set HOME or AO_BIN_CACHE_DIR'
+elif [ -h "$cache/current.blocked" ]; then
+  reason="blocked: the host refused to run the binary in $cache/current.blocked"
+elif usable "$native" && [ ! -h "$native" ] &&
+  [ -f "$native.verified" ] && [ ! -h "$native.verified" ] && [ -s "$native.verified" ]; then
+  pinned "$pins" && run_native "$native" "$@"
+  reason="skew: $pins does not pin the binary at $native"
+elif [ -e "$cache/current" ] || [ -h "$cache/current" ]; then
+  reason="invalid: $native is missing or not a verified executable file"
+elif [ "${AO_OFFLINE:-}" = 1 ]; then
+  reason="offline: no binary at $native"
+elif [ -d "$cache" ] && [ ! -w "$cache" ]; then
+  reason="sandbox: no binary at $native and the cache is read-only"
+else
+  reason="absent: no binary at $native"
+fi
+
+case ${AO_NATIVE:-}:${1:-} in
+  require:install | require:gc) ;;
+  require:*) fail "AO_NATIVE=require, but the native engine cannot run ($reason); action: correct the reason, or run bin/orch install --manifest <file>" 1 ;;
+esac
+
+cli=$root/engine/src/cli.ts
+python=$root/skills/agent-orchestration/scripts/orch.py
+
+version=$(node --version 2>/dev/null) || version=none
+major=${version#v}
+major=${major%%.*}
+minimum=26
+case ${1:-} in install | gc) minimum=24 ;; esac
+if [ -f "$cli" ] && [ "$major" -ge "$minimum" ] 2>/dev/null; then
+  printf 'orch: native engine not used (%s); running on Node %s\n' "$reason" "$version" >&2
+  [ "${AO_ENGINE:-}" != node ] || export AO_ENGINE=ts
+  exec node "$cli" "$@"
+fi
+if [ "${AO_ENGINE:-}" = python ] && [ -f "$python" ] && command -v python3 >/dev/null; then
+  printf 'orch: native engine not used (%s); running on Python\n' "$reason" >&2
+  exec python3 "$python" "$@"
+fi
+[ -f "$cli" ] || fail "native engine not used ($reason) and $cli is missing; action: run bin/orch from a full checkout or set AO_BIN_PATH" 1
+fail "native engine not used ($reason) and Node $minimum+ is not on PATH (found: $version); action: install Node $minimum or set AO_ENGINE=python" 1
