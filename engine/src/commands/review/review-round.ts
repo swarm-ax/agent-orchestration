@@ -168,15 +168,24 @@ function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
 
 /**
  * `_review_range`'s range, then `promote`: a known target tip's High risk rules may raise a ranged
- * row's risk, which defers.
+ * row's risk, which defers. The range's lines wait for that check: a defer drops them, since
+ * Python's rerun prints them; an error or the range prints them, as Python printed them first.
  */
 function rowRange<G>(a: Row, round: Round, ports: RoundPorts<G>): () => Row {
   const tip = round.target?.tip;
   return () => {
-    const fields = ports.range(round.repoDir, a, tip, ports.print);
-    if (truthy(tip) && truthy(fields.base) && truthy(fields.head))
-      throw new Defer("promote reads the target's High risk rules");
-    return fields;
+    const held: string[] = [];
+    try {
+      const fields = ports.range(round.repoDir, a, tip, (line) => void held.push(line));
+      if (truthy(tip) && truthy(fields.base) && truthy(fields.head))
+        throw new Defer("promote reads the target's High risk rules");
+      return fields;
+    } catch (error) {
+      if (error instanceof Defer) held.length = 0;
+      throw error;
+    } finally {
+      for (const line of held) ports.print(line);
+    }
   };
 }
 
