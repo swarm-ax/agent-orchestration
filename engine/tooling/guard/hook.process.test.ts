@@ -8,6 +8,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,6 +45,15 @@ await test("the compile cache folders stay private under umask 002", (t) => {
   for (const folder of ["x/agent-orchestration", "x/agent-orchestration/node"]) {
     assert.equal(statSync(join(cache, folder)).mode & 0o077, 0, folder);
   }
+});
+await test("a compile cache that cannot be created does not stop the guard", (t) => {
+  const cache = mkdtempSync(join(tmpdir(), "guard-cache-"));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const blocker = join(cache, "file");
+  writeFileSync(blocker, "");
+  const env = { XDG_CACHE_HOME: blocker };
+  assert.equal(invoke("true", "Bash", env).status, 0);
+  assert.equal(invoke(scenario.regression.insert.command, "Bash", env).status, 2);
 });
 const codex = readFileSync(new URL("../../../.codex/config.toml", import.meta.url), "utf8");
 const claudeHook = claude.hooks.PreToolUse[0]?.hooks[0];

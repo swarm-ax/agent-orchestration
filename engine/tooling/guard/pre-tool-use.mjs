@@ -12,7 +12,11 @@ if (process.env.AO_CMD_GUARD !== "0") {
     "agent-orchestration",
     "node",
   );
-  mkdirSync(compileCache, { recursive: true, mode: 0o700 });
+  try {
+    mkdirSync(compileCache, { recursive: true, mode: 0o700 });
+  } catch {
+    // A cache that cannot be created must not stop the guard; Node then skips it.
+  }
   enableCompileCache(compileCache);
   /** @type {unknown} */
   const event = JSON.parse(readFileSync(0, "utf8"));
