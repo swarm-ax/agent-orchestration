@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -68,6 +69,10 @@ type Case = {
   files?: Record<string, string>;
   home?: Record<string, string>;
   defers?: boolean;
+  /** `[name, target]`: a symbolic link made beside the plan. */
+  link?: [string, string];
+  /** A directory made beside the plan. */
+  dir?: string;
 };
 const ready = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
   name: `ready ${name}`,
@@ -213,6 +218,23 @@ const cases: Case[] = [
   after("self", ["a", "--after", "a", ...NOW]),
   after("cycle", ["a", "--after", "c", ...NOW]),
   after("ambiguous prerequisite", ["b", "--after", "a", ...NOW], { files: { "p.md": dups } }),
+  after("in progress with a link named like the plan", ["a", "--state", "running", ...NOW], {
+    link: ["p", "p.md"],
+  }),
+  after("--after on an in progress item beside a plan link", ["h", "--after", "a", ...NOW], {
+    link: ["p", "p.md"],
+  }),
+  after("in progress with a directory named like the plan", ["a", "--state", "running", ...NOW], {
+    dir: "p",
+  }),
+  after(
+    "in progress with a dangling link named like the plan",
+    ["a", "--state", "running", ...NOW],
+    {
+      link: ["p", "gone.md"],
+      defers: true,
+    },
+  ),
   after("control character", ["a", "--after", "d\u0001", ...NOW]),
   after("--new still defers", ["Brand new thing", "--new", ...NOW], { defers: true }),
 ];
@@ -225,6 +247,8 @@ function build(c: Case): Box {
   mkdirSync(work);
   for (const [name, body] of Object.entries(c.home ?? {})) writeFileSync(join(home, name), body);
   for (const [name, body] of Object.entries(c.files ?? {})) writeFileSync(join(work, name), body);
+  if (c.link !== undefined) symlinkSync(c.link[1], join(work, c.link[0]));
+  if (c.dir !== undefined) mkdirSync(join(work, c.dir));
   return { dir, home, work };
 }
 function tree(dir: string): Record<string, string> {

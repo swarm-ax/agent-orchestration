@@ -1,4 +1,4 @@
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, join, relative } from "node:path";
 
 import { runItem } from "../../commands-plans/entry.ts";
 import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
@@ -10,6 +10,7 @@ import * as m from "./item-meta.ts";
 import {
   editPlan,
   locate,
+  namesPlan,
   requireSandbox,
   type Edit,
   type Plan,
@@ -55,11 +56,7 @@ function inProgressAction(plan: Plan, env: PlansEnv, id: string): string {
       : join(env.home, ".config/agent-orchestration/assets.yaml");
   const file = basename(plan.path);
   const slug = file.endsWith(".md") ? file.slice(0, -3) : file;
-  const std =
-    !MODES.has(slug) &&
-    !slug.startsWith("-") &&
-    (resolve(dirname(resolve(env.cwd, assets)), "plans", `${slug}.md`) === plan.path ||
-      resolve(env.cwd, slug) === plan.path);
+  const std = !MODES.has(slug) && !slug.startsWith("-") && namesPlan(env, assets, slug, plan.path);
   const rel = relative(env.cwd, plan.path);
   const target = std ? slug : rel === basename(rel) || rel.startsWith("-") ? `./${rel}` : rel;
   return `fill <id> and <harness> from the dispatch and run orch.py item ${quoted(target)} ${quoted(id)} '--thread=<id>' '--thread-harness=<harness>'`;
