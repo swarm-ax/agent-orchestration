@@ -4,7 +4,15 @@
 // could read otherwise returns `undefined` before Python starts, so `main` runs Python alone as it
 // does today. A stand-in for Python appends the rows Python would.
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -209,4 +217,54 @@ void test("a stderr that throws after Python ran still returns Python's rc", asy
     4,
   );
   assert.deepEqual(f.closed("r"), [["v1", f.head]]);
+});
+
+void test("a `..` after a named component leaves the round to Python alone (l3-r1 F1)", async () => {
+  // Python opens the path as given, so the kernel follows `lex/link` before the `..`: its ledger is
+  // `actual/twin`. `resolve` drops `link/..` first and would read `lex/twin`, where another process's
+  // close of v1 lands meanwhile.
+  const f = fixture("l3-dotdot");
+  mkdirSync(join(f.home, "actual", "sub"), { recursive: true });
+  mkdirSync(join(f.home, "lex"));
+  symlinkSync(join(f.home, "actual", "sub"), join(f.home, "lex", "link"));
+  const given = `${f.home}/lex/link/../twin`;
+  const lexical = join(f.home, "lex", "twin");
+  writeFileSync(lexical, "");
+  const python = (argv: readonly string[]) => {
+    f.log.calls.push(argv);
+    appendFileSync(given, `${JSON.stringify(round("r", f.base, f.head))}\n`);
+    const theirs = [{ ...round("r", f.base, f.head), run_id: "r7" }, close("r")];
+    appendFileSync(lexical, theirs.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    return Promise.resolve(0);
+  };
+  const plain = ["--ref", "v1", "--run-id", "r1"];
+  assert.equal(await followRound([...plain, "--ledger", given], f.ctx(), python), undefined);
+  // The same rule holds for the assets and the checkout Python opens as given.
+  writeFileSync(join(f.home, "actual", "assets.yaml"), "");
+  for (const argv of [
+    [...plain, "--assets", `${f.home}/lex/link/../assets.yaml`],
+    [...plain, "--repo-dir", `${f.cwd}/src/..`],
+  ])
+    assert.equal(await followRound(argv, f.ctx(), python), undefined, argv.join(" "));
+  const env = { AGENT_ORCHESTRATION_ASSETS: `${f.home}/lex/link/../assets.yaml` };
+  assert.equal(await followRound(plain, f.ctx(env), python), undefined);
+  assert.deepEqual([f.log, f.closed("r")], [{ calls: [], stderr: "" }, []]);
+});
+
+void test("a run that appends nothing leaves the ledger's directory as it was (l3-r1 F3)", async () => {
+  // `--help` (or any run that records nothing) appends no row: the bridge opens no lock.
+  const f = fixture("l3-quiet");
+  const dir = join(f.home, "quiet");
+  mkdirSync(dir);
+  const silent = (argv: readonly string[]) => (f.log.calls.push(argv), Promise.resolve(0));
+  const missing = join(dir, "example");
+  const help = ["--ref", "v1", "--ledger", missing, "--help"];
+  assert.equal(await followRound(help, f.ctx(), silent), 0);
+  assert.deepEqual(readdirSync(dir), []);
+  const ledger = join(dir, "ledger.jsonl");
+  writeFileSync(ledger, `${JSON.stringify(round("r", f.base, f.head))}\n`);
+  const kept = ["--ref", "v1", "--ledger", ledger];
+  assert.equal(await followRound(kept, f.ctx(), silent), 0);
+  assert.equal(await followRound([...kept, "--run-id", "r1"], f.ctx(), silent), 0);
+  assert.deepEqual([readdirSync(dir), f.log.calls.length, f.log.stderr], [["ledger.jsonl"], 3, ""]);
 });

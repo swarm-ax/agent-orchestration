@@ -141,3 +141,28 @@ void test("a SIGINT while Python runs reaches Python, and the CLI exits with its
   assert.deepEqual(ours, [130, "started\n", ""]);
   assert.deepEqual([python, closed(stateDb)], [ours, [["v1", head]]]);
 });
+
+void test("a stderr its reader closed keeps Python's stdout and rc (l3-r1 F2)", async () => {
+  // The clean round's note meets EPIPE once Python has exited; Python's rc 0 stands.
+  const { cwd, base, head } = pr("l3-epipe");
+  const home = join(temp, "l3-epipe-home");
+  mkdirSync(home);
+  const report = join(home, "report.md");
+  writeFileSync(report, "VERDICT: clean\n");
+  const argv = ["--ref", "v1", "--run-id", "r1", "--from-report", report, ...ranged(base, head)];
+  const unread = async (env: Record<string, string>) => {
+    const child = spawn(process.execPath, [cli, "review-round", ...argv, "--repo-dir", cwd], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stderr.destroy();
+    let stdout = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    const status = await new Promise<number | null>((resolve) => child.once("close", resolve));
+    return [status, stdout];
+  };
+  const stateDb = v4("l3-epipe.sqlite");
+  const ours = await unread(envOf(home, side("l3-epipe-bridged"), stateDb));
+  const python = await unread(envOf(home, side("l3-epipe-alone")));
+  assert.deepEqual([ours, ours[0]], [python, 0]);
+});
