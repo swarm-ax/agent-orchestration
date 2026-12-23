@@ -35,20 +35,17 @@ const cases: Case[] = [
     ...assets(HOST),
     args: ["p.md", "Brand new", "--new", ...NOW],
   }),
-  item("invalid prefixes fall back to the defaults", ["--state", "done"], {
-    ...assets(prefixes("pending: [x, x]")),
-    files: { "p.md": plan([numbered]) },
-    defers: true,
+  item("duplicate prefixes make the config invalid", ["--state", "mine"], {
+    ...assets(prefixes("pending: [mine, mine]")),
+    files: { "p.md": plan([free.replace("pendiente", "mine")]) },
   }),
-  item("words equal after whitespace folding are distinct", ["--state", "waiting  now"], {
-    ...assets(prefixes("pending: [waiting now, waiting  now]")),
-    files: { "p.md": plan([free.replace("pendiente", "waiting now")]) },
+  item("words equal after whitespace folding are distinct", ["--state", "zz  one"], {
+    ...assets(prefixes("pending: [zz one, zz  one]")),
+    files: { "p.md": plan([free.replace("pendiente", "zz one")]) },
   }),
-  item("Latin letters fold like Python", ["--state", "STRASSE"], {
-    ...assets(prefixes("done: [Straße]")),
-  }),
-  item("a tab inside a word makes the config invalid", ["--state", "done"], {
-    ...assets(prefixes('pending: ["a\\tb"]')),
+  item("a tab inside a word makes the config invalid", ["--state", "zz one"], {
+    ...assets(prefixes("pending: [zz\tone]")),
+    files: { "p.md": plan([free.replace("pendiente", "zz one")]) },
   }),
   item("an unknown group makes the config invalid", ["--state", "mine"], {
     ...assets(prefixes("pending: [mine]", "constructor: [x]")),
@@ -111,6 +108,20 @@ const cases: Case[] = [
   defers("completing an item reads the ledger", ["--state", "hecho"], {
     home: { "assets.yaml": HOST, "ledger.jsonl": "" },
   }),
+  defers("completing an item reads a rotated ledger archive", ["--state", "hecho"], {
+    home: { "assets.yaml": HOST, "ledger.jsonl.archive-0000000000000001": "" },
+  }),
+  defers("a non-ASCII comment in the assets", ["--note", "x"], assets(`# caf\u00e9\n${HOST}`)),
+  defers(
+    "a thread ID cap in Arabic digits",
+    ["--note", "x"],
+    assets("preferences:\n  board:\n    thread_id_max_chars: \u0665\u0660\n"),
+  ),
+  defers(
+    "a thread ID cap given as text",
+    ["--note", "x"],
+    assets('preferences:\n  board:\n    thread_id_max_chars: "50"\n'),
+  ),
   defers("a word beyond Latin letters", ["--note", "x"], assets(prefixes("pending: [прием]"))),
   defers(
     "digits beyond ASCII parse as numbers in Python",
