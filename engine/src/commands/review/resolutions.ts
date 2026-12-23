@@ -308,12 +308,14 @@ function pending(
  * run resolves anything. A delta keeps only its resolutions of non-blocking targets
  * (`_filter_delta_resolutions` checks the others in git), and neither a full review of a later range
  * nor a final cap decision (`_after_final_review`) clears a review. A round whose shape the strict
- * ledger read refuses throws.
+ * ledger read refuses throws. A `landing` range (#1716: over a PR's and its linked issues' rounds)
+ * stands for the last round's.
  */
 export function openFindings(
   rows: readonly Row[],
   options: ReviewOptions,
   independence?: Independence,
+  landing?: { readonly base?: unknown; readonly head?: unknown },
 ): Row[] {
   if (!rows.every(reviewRowShape)) throw new Error("repair the malformed review round");
   const counts = numberedRounds(rows, options);
@@ -341,7 +343,7 @@ export function openFindings(
     if (typeof raw.run_id === "string" && resolutionTarget(row)) earlier.set(raw.run_id, [row, n]);
     return [row, n];
   });
-  const last = rows.at(-1);
+  const last = landing ?? rows.at(-1);
   const bound = ([row]: Numbered) => truthy(row.base) && row.dirty === false;
   const onRange = (numbered: Numbered) =>
     bound(numbered) && numbered[0].base === last?.base && numbered[0].head === last?.head;

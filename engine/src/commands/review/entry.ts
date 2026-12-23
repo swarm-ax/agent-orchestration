@@ -17,6 +17,7 @@ export * from "./glob.ts";
 export * from "./independence.ts";
 export * from "./ledger-read.ts";
 export * from "./lineage-round.ts";
+export * from "./linked-findings.ts";
 export * from "./moved.ts";
 export * from "./new-round.ts";
 export * from "./outcome.ts";

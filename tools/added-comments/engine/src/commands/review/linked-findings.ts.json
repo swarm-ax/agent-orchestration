@@ -1,0 +1,1 @@
+{"path": "engine/src/commands/review/linked-findings.ts", "request": "#1716 (Part of #617): a finding belongs to the code; the PR rule judges the PR's and its linked issues' reviews together on the landing range, and the hold names only ledger values"}
