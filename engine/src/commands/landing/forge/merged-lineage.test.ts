@@ -214,7 +214,7 @@ void test("a closing whose fields throw is a fixed note before the store opens (
     },
   ]) {
     const run = ports(path);
-    const note = mergedLineage(run.ports).record(hostile as MergedClosing);
+    const note = mergedLineage(run.ports).record(hostile);
     assert.equal(note, NOTE("the merged closing cannot be read"));
     assert.deepEqual([run.seen.opened, run.seen.metrics], [0, []]);
   }
