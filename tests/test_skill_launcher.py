@@ -1,7 +1,6 @@
 """Exercise the shipped launcher without a checkout or a network."""
 
 import hashlib
-import os
 import platform
 import shutil
 import subprocess
@@ -175,3 +174,16 @@ exit "${{FAIL:-0}}"
             ).returncode,
             0,
         )
+
+    def test_launcher_sync(self):
+        from tools.repo_checks import check_launcher
+        from tools.repo_common import Report
+
+        (self.root / "bin").mkdir(exist_ok=True)
+        (self.root / "bin/orch").write_text("drift")
+        launcher = self.root / "skills/agent-orchestration/scripts/orch"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("source")
+        report = Report()
+        check_launcher(self.root, report)
+        self.assertIn("cp skills/agent-orchestration/scripts/orch bin/orch", report.errors[0])
