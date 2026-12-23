@@ -47,7 +47,12 @@ void test("the writer refuses lineage turned off and any store it would create o
   const newer = claiming("writer-newer.sqlite", 5);
   const broken = join(temp, "writer-broken.sqlite");
   writeFileSync(broken, "not a database\n");
-  const files = [older, newer, broken];
+  // A v4 store a writer would switch back to WAL: the reader refuses it, and so does the writer.
+  const rollback = v4("writer-rollback.sqlite");
+  const journal = new DatabaseSync(rollback);
+  journal.exec("PRAGMA journal_mode=DELETE");
+  journal.close();
+  const files = [older, newer, broken, rollback];
   const before = files.map((path) => readFileSync(path));
   const cases: [string | undefined, Readonly<Record<string, string>>, string][] = [
     [ok, {}, "ok"],
@@ -61,6 +66,7 @@ void test("the writer refuses lineage turned off and any store it would create o
     [older, {}, "state-store-outdated"],
     [newer, {}, "state-store-unsupported"],
     [broken, {}, "state-store-unavailable"],
+    [rollback, {}, "state-store-unavailable"],
   ];
   for (const [path, env, reason] of cases)
     assert.equal(
@@ -333,4 +339,22 @@ void test("a store error whose text throws is a fixed cause, never a throw (r1 F
       Object.assign(sqlite, { exec, prepare });
     }
   }
+  // The writer reads a failure's class inside a try: a value whose class cannot be read refuses.
+  const unreadable = new Proxy(new Error(), {
+    getPrototypeOf: () => {
+      throw hostile;
+    },
+  });
+  sqlite.exec = () => {
+    throw unreadable;
+  };
+  let reason = "threw"; // Caught here: the runner cannot report a value it cannot inspect.
+  try {
+    reason = reasonOf(lineageWriter(stateDb, {}));
+  } catch {
+    // Stays "threw".
+  } finally {
+    sqlite.exec = exec;
+  }
+  assert.equal(reason, "state-store-unavailable");
 });
