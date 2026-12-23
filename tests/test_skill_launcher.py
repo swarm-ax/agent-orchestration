@@ -167,10 +167,33 @@ exec /bin/mv "$@"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"orch.py|classify", result.stdout)
 
+    def test_recover_interrupted_link_before_recording_identity(self):
+        self.assertEqual(self.call("install").returncode, 0)
+        self.final.with_name("orch.verified").unlink()
+        orphan = self.final.with_name(".orch.12345678")
+        orphan.hardlink_to(self.final)
+        other = self.final.with_name(".orch.abcdefgh")
+        other.write_text("in progress")
+        result = self.call("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(orphan.exists())
+        self.assertEqual(other.read_text(), "in progress")
+        self.assertEqual(self.call("classify", AO_NATIVE="require").returncode, 0)
+
+    def test_repair_corrupt_regular_file_but_refuse_symlinks(self):
+        self.assertEqual(self.call("install").returncode, 0)
+        self.final.write_text("corrupt")
+        self.assertEqual(self.call("install").returncode, 0)
+        self.assertEqual(self.final.read_bytes(), self.payload.read_bytes())
+        self.final.unlink()
+        self.final.symlink_to(self.payload)
+        self.assertNotEqual(self.call("install").returncode, 0)
+        self.assertTrue(self.final.is_symlink())
+
     def test_download_timeouts(self):
         for name in ("dirname", "uname", "stat", "id", "mkdir", "mktemp", "rm", "rmdir"):
             (self.bin / name).symlink_to(shutil.which(name))
-        for name, expected in (("curl", "--connect-timeout 10 --max-time 120"), ("wget", "-T 30")):
+        for name, expected in (("curl", "--connect-timeout 10 --max-time 120"), ("wget", "-T 30 -t 1")):
             with self.subTest(name=name):
                 tool = self.bin / name
                 tool.write_text('#!/bin/sh\necho "$*" >> "$HOME/args"\nexit 1\n')
