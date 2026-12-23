@@ -1,7 +1,7 @@
 // --resolves for a review round: the run identity (orch_gate_identity_runs.py), the recorded row shape
 // (_review_row_shape), _resolution_target, _resolution_issue and _resolution_source_ready
-// (orch_review_rounds.py), and _validate_resolutions (orch_review_receipts.py) up to its empty-delta
-// and range checks, which take the returned (round, target) pairs.
+// (orch_review_rounds.py), _validate_resolutions (orch_review_receipts.py) up to its empty-delta
+// and range checks, which take the returned (round, target) pairs, and the findings no review resolves.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { numberedRounds, reviewOutcome, validFindingClasses } from "./outcome.ts";
@@ -239,4 +239,49 @@ export function checkResolutions(
     resolutions.push([recorded, prior]);
   }
   return { kind: "resolutions", resolutions };
+}
+
+type Numbered = readonly [Row, number];
+const ranged = (row: Row) =>
+  ["scope", "old_base", "old_head"].some((key) => Object.hasOwn(row, key));
+/** `blocks_landing`: an outcome other than clean or nonblocking. */
+const blocks = ([row, n]: Numbered, options: ReviewOptions) =>
+  !["clean", "nonblocking"].includes(reviewOutcome(row, n, options));
+
+/**
+ * The resolution targets among `rows` (the ref's reviews in ledger order) whose blocking findings or
+ * unexecuted items no review resolves: `_review_resolution_rows` without implementer runs, then
+ * `_unresolved_reviews`. A delta keeps only its resolutions of non-blocking targets, since Python
+ * checks the others in git (`_filter_delta_resolutions`): this holds every run Python's holds.
+ */
+export function openFindings(rows: readonly Row[], options: ReviewOptions): Row[] {
+  const counts = numberedRounds(rows, options);
+  const earlier = new Map<unknown, Numbered>();
+  const checked = rows.map((raw, index): Numbered => {
+    const n = index + 1;
+    const row: Record<string, unknown> = {
+      ...raw,
+      _cap_round: counts[index] ?? 0,
+      _implementer_run: false,
+    };
+    if (Object.hasOwn(row, "resolves") && (!ranged(row) || truthy(row.delta_from))) {
+      const ready = resolutionSourceReady(row, n, options) && Array.isArray(row.resolves);
+      row.resolves = (ready ? (row.resolves as unknown[]) : []).filter((run) => {
+        const target = earlier.get(run);
+        if (target === undefined || resolutionIssue(row, ...target, options) !== undefined)
+          return false;
+        return !truthy(row.delta_from) || !blocks(target, options);
+      });
+    }
+    if (typeof raw.run_id === "string" && resolutionTarget(row)) earlier.set(raw.run_id, [row, n]);
+    return [row, n];
+  });
+  const resolving = checked.filter(([row]) => !ranged(row) || truthy(row.delta_from));
+  const resolved = new Set(
+    resolving.flatMap(([row]) => (Array.isArray(row.resolves) ? (row.resolves as unknown[]) : [])),
+  );
+  return checked
+    .filter(([row]) => !resolved.has(runKey(row.run_id)) && resolutionTarget(row))
+    .filter((numbered) => blocks(numbered, options) || Object.hasOwn(numbered[0], "unexecuted"))
+    .map(([row]) => row);
 }
