@@ -60,7 +60,7 @@ class TestReadsTheSpec(unittest.TestCase):
         root = fixture_dir(self)
         os.remove(os.path.join(root, repo_markdown.CLI_SPEC))
         self.assertTrue(any(e.startswith("cli: engine/contracts/cli-v1.json is missing") for e in errors_of(root)))
-        for text in ("{", "[]", '{"orch": []}', '{"orch": {}}', '{"orch": {"check": "--full"}}', '{"orch": {"check": [1]}}', '{"repo": {}}'):
+        for text in ("{", "[]", '{"orch": []}', '{"orch": {}}', '{"orch": {"check": "--full"}}', '{"orch": {"check": [1]}}', '{"repo": {}}', "null"):
             with self.subTest(text=text):
                 write(root, repo_markdown.CLI_SPEC, text)
                 errors = errors_of(root)

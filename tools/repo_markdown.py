@@ -419,8 +419,9 @@ def check_knobs(root, report):
 # ---------- rule: cli ----------
 def load_cli_spec(root, report):
     """{subcommand: set of option strings} for `orch` from the frozen spec {"orch": {subcommand: [option strings]}}; None after an error."""
+    reported = len(report.errors)
     spec = load_json(root, CLI_SPEC, report, "cli")
-    if spec is None:
+    if spec is None and len(report.errors) > reported:
         return None
     commands = spec.get("orch") if isinstance(spec, dict) else None
     if not (isinstance(commands, dict) and commands and all(
