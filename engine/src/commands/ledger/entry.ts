@@ -17,6 +17,10 @@ export function runLedgerMutation(
   // Python strips URL credentials from `--ref` and says so on stderr: any URL text is its to read.
   if (command === "log" && argv.some((token) => token.includes("://")))
     return { status: "defer", reason: "URL text needs Python" };
-  const first = runLedgerCommand(command, argv, { cwd: env.cwd, assetsPath: env.assetsPath });
+  const first = runLedgerCommand(command, argv, {
+    cwd: env.cwd,
+    assetsPath: env.assetsPath,
+    env: env.env,
+  });
   return command === "log" && first.status === "defer" ? runLogMutation(argv, env) : first;
 }

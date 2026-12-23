@@ -150,7 +150,6 @@ const cases: Case[] = [
   ]),
   c("existing report", [...known, "--report", "r.md"], {
     files: { "r.md": "STATUS: DONE\n" },
-    ...later,
   }),
   c("stdin report", [...known, "--report", "-"], later),
   c("report path needs quoting", [...known, "--report", "a b.md"], later),

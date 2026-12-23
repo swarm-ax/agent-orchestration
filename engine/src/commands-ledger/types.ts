@@ -7,6 +7,8 @@ export type LedgerEnv = {
   cwd: string;
   /** assets.yaml (`$AGENT_ORCHESTRATION_ASSETS` or the per-user default). */
   assetsPath: string;
+  /** The caller's environment. A handler that must run Git defers without it. */
+  env?: Readonly<Record<string, string | undefined>>;
 };
 
 export type LedgerCommandResult = CommandResult;
