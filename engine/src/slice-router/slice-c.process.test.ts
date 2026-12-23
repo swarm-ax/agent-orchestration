@@ -163,6 +163,7 @@ const specs: Spec[] = [
   ro("plan-check reads a plan", [["plan-check", "p.md"]], { work: P }),
   ro("plan-check --full", [["plan-check", "p.md", "--full"]], { work: P }),
   ro("plan-check of a missing plan", [["plan-check", "gone.md"]]),
+  ro("plan-check --max-lines", [["plan-check", "p.md", "--max-lines", "5"]], { work: P }),
   mut("pause", [["pause", "--plan", "p.md", "--reason", "because"]], { work: P }),
   mut("resume", [["resume", "--plan", "p.md"]], { work: { "p.md": paused } }),
   mut(
@@ -270,12 +271,6 @@ const specs: Spec[] = [
     "a pause lists child threads",
     [["pause", "--plan", "p.md", "--reason", "x"]],
     { work: { "p.md": plan("| 1 | thread t-1 |") } },
-  ),
-  dfr(
-    "plan-check --max-lines",
-    "flag needs argparse",
-    [["plan-check", "p.md", "--max-lines", "5"]],
-    { work: P },
   ),
   dfr(
     "plan reopen under a checkout policy",
@@ -461,6 +456,7 @@ const specs: Spec[] = [
   }),
   // Ops: operator-turn leases are real writes; usage and check answer only their refusals.
   ro("operator-turn status of a free turn", [["operator-turn", "status", ...TURN]]),
+  ro("operator-turn --json", [["operator-turn", "status", ...TURN, "--json"]]),
   mut("operator-turn acquire, verify, renew, status, release", [
     ["operator-turn", "acquire", ...TURN, ...LEASE],
     ["operator-turn", "verify", ...TURN, ...HELD],
@@ -493,9 +489,6 @@ const specs: Spec[] = [
     { home: TELEMETRY_ON },
   ),
   dfr("full check", "catalog and assets checks", [["check"]]),
-  dfr("operator-turn --json", "--json wraps the output", [
-    ["operator-turn", "status", ...TURN, "--json"],
-  ]),
   // The router: engine hybrid with a node slice, a node route without Node, the default engine.
   mut("engine hybrid with a node slice", [["pause", "--plan", "p.md", "--reason", "r"]], {
     work: P,
