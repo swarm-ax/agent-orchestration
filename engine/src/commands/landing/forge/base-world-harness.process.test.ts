@@ -47,8 +47,16 @@ const UNKNOWN: Answer = { rc: 128, err: "fatal: bad object\n" };
 const bytes = (text: string | undefined): Uint8Array =>
   Uint8Array.from(text ?? "", (char) => char.charCodeAt(0));
 
+/** The model's git and clock, the calls it saw and the commits it ends with. */
+export interface World {
+  readonly exec: Exec;
+  readonly clock: () => number;
+  readonly calls: Call[];
+  readonly local: Set<string>;
+}
+
 /** The model's git, its clock and what it saw. */
-export function world(spec: WorldSpec) {
+export function world(spec: WorldSpec): World {
   const local = new Set(spec.local);
   const calls: Call[] = [];
   let now = T0;
@@ -59,7 +67,8 @@ export function world(spec: WorldSpec) {
     const scripted = spec.reads[key];
     if (scripted !== undefined) return scripted;
     if (plain[0] === "rev-parse") {
-      const name = (plain.at(-1) ?? "").replace(/\^\{commit\}$/, "");
+      const rev = plain.at(-1) ?? "";
+      const name = rev.endsWith("^{commit}") ? rev.slice(0, -"^{commit}".length) : rev;
       if (!local.has(name)) return MISSING;
       return { rc: 0, out: `${spec.peel?.[name] ?? name}\n` };
     }

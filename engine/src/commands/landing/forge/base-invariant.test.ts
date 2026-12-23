@@ -18,7 +18,7 @@ import {
 } from "./entry.ts";
 import type { BaseCheck, LocalGitPorts, PyJson } from "./entry.ts";
 
-const [O, N, H, R, X, Y] = ["1", "2", "3", "4", "5", "6"].map((char) => char.repeat(40)) as [
+const [O, N, H, R, X, Y] = ["1a", "2b", "3c", "4d", "5e", "6f"].map((pair) => pair.repeat(20)) as [
   string,
   string,
   string,
@@ -168,7 +168,8 @@ void test("F10.2 and F10.3: each fetch is read-only, under min(15 s, timeout) an
 void test("F10.3: a missing GitHub PR head also tries refs/pull/N/head", () => {
   const fetches = { [`origin refs/pull/12/head`]: { rc: 0, brings: [H] } };
   const pull = (item: ForgeItem, adapter: string | null, prHead = H.toUpperCase()) => {
-    const run = setup({ reads: ORIGIN, fetches });
+    const url = { rc: 0, out: `git@${item.repo.replace("/", ":")}.git\n` };
+    const run = setup({ reads: { ...ORIGIN, "remote get-url -- origin": url }, fetches });
     const got = ensureCommitsLocal(run.ports, "repo", item, [H], { prHead, adapter });
     return [[...got], run.calls.filter((call) => call[1] === "fetch").length];
   };

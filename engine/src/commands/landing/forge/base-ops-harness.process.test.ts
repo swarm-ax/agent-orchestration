@@ -25,14 +25,15 @@ export type BaseOp = {
   readonly commit?: unknown;
 };
 
+// Letters in every name, so a lost lower-casing shows.
 export const SHA = {
-  O: "1".repeat(40),
-  N: "2".repeat(40),
-  H: "3".repeat(40),
-  R: "4".repeat(40),
-  X: "5".repeat(40),
-  Y: "6".repeat(40),
-  W: "7".repeat(64),
+  O: "1a".repeat(20),
+  N: "2b".repeat(20),
+  H: "3c".repeat(20),
+  R: "4d".repeat(20),
+  X: "5e".repeat(20),
+  Y: "6f".repeat(20),
+  W: "7a".repeat(32),
 };
 const COMMITS = Object.values(SHA);
 const [B1, B2, A1, A2] = ["c", "d", "e", "f"].map((char) => char.repeat(40)) as [
@@ -131,7 +132,7 @@ function fetch(gen: Gen, brings: string): Answer {
   if (roll < 0.75) return { rc: 128, cost, err: "fatal: remote error: upload-pack: not our ref\n" };
   if (roll < 0.86) return { hang: true };
   if (roll < 0.92) return { oserror: true };
-  if (roll < 0.99) return { rc: 0, cost };
+  if (roll < 0.975) return { rc: 0, cost };
   return { rc: 0, cost, err: "remote: \xff\n", brings: [brings] };
 }
 
