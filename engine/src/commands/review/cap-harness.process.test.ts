@@ -148,9 +148,11 @@ export interface CapState {
   readonly compared: { kind: string; error: Row | null };
 }
 
-/** Hooks that answer from `state` and record each call as the Python stubs do. */
-export function capRecorder(state: CapState): { calls: unknown[][]; hooks: CapHooks } {
-  const calls: unknown[][] = [];
+/** Hooks that answer from `state` and record each call into `calls` as the Python stubs do. */
+export function capRecorder(
+  state: CapState,
+  calls: unknown[][] = [],
+): { calls: unknown[][]; hooks: CapHooks } {
   const note = (call: unknown[]) => calls.push(json(call)) - 1;
   const retry = (row: Row, runs: readonly string[]) => `<retry#${note(["retry", row, runs])}>`;
   const answer = <T>(found: T): T => json(found);

@@ -154,9 +154,11 @@ export interface Recorded {
   readonly hooks: TurnHooks;
 }
 
-/** Hooks that answer from `state` and record each call as the Python stubs do. */
-export function recorder(state: Readonly<Record<string, unknown>> = {}): Recorded {
-  const calls: unknown[][] = [];
+/** Hooks that answer from `state` and record each call into `calls` as the Python stubs do. */
+export function recorder(
+  state: Readonly<Record<string, unknown>> = {},
+  calls: unknown[][] = [],
+): Recorded {
   const note = (call: unknown[]) => calls.push(JSON.parse(JSON.stringify(call)) as unknown[]) - 1;
   return {
     calls,
