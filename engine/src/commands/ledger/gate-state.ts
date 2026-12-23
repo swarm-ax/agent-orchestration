@@ -1,4 +1,4 @@
-// `orch_gate_state.py` records and `<ledger>.gates.json`. Unwired: Python locks with `flock`.
+// `orch_gate_state.py` records and `<ledger>.gates.json`. The index lock is the SQLite lock file Python shares (`gatesLockPath`).
 import { readFileSync, statSync } from "node:fs";
 
 import { JsonDecodeError, PyOSError } from "../landing/forge/errors.ts";
@@ -6,8 +6,13 @@ import { pyDumps } from "../landing/forge/executable.ts";
 import { isDict, isList, pyJsonLoads } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { sameItem, sortedText } from "../landing/forge/py-value.ts";
-import { PyFileNotFoundError, pySplit } from "../landing/forge/state-files.ts";
-import type { Locks, StateFiles } from "../landing/forge/state-files.ts";
+import {
+  gatesLockPath,
+  PyFileNotFoundError,
+  pySplit,
+  type Locks,
+  type StateFiles,
+} from "../landing/forge/state-files.ts";
 import { deferNow } from "../shared/result.ts";
 import {
   appendGate,
@@ -64,7 +69,7 @@ function withState(ports: GatePorts, create: boolean, work: (state: State | null
   const index = `${files.realpath(ports.ledger)}.gates.json`;
   if (create) files.makedirs(pySplit(index)[0]);
   else if (!files.exists(index)) return work(null);
-  ports.locks.lock(`${index}.lock`, () => {
+  ports.locks.lock(gatesLockPath(index), () => {
     const loaded = load(index);
     const state = new Map<string, PyJson>();
     if (isDict(loaded))
