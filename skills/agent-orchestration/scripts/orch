@@ -57,7 +57,6 @@ run_native() {
   exec "$@"
 }
 
-# Resolve the installed skill even when invoked through the checkout's bin/orch.
 here=$(CDPATH='' cd -P -- "$(dirname -- "$self")" && pwd -P) || exit 1
 scripts=$here
 checkout=false
@@ -94,7 +93,9 @@ trusted() {
   else
     [ "$owner" = "$uid" ] || return 1
   fi
-  [ $((0$perm & 022)) -eq 0 ]
+  [ $((0$perm & 022)) -eq 0 ] && return 0
+  if [ "$owner" = "$uid" ]; then problem="remove shared write access with chmod go-w \"$1\""; fi
+  return 1
 }
 
 directory() {
@@ -149,7 +150,7 @@ fetch_pin() {
 }
 
 skill_main() {
-  export AO_PYTHON_CLI=$scripts/orch.py
+  export AO_PYTHON_CLI="$scripts/orch.py"
   arch=$(uname -m 2>/dev/null) || arch=unknown
   case "$os-$arch" in
     Linux-x86_64) host=linux-x64-musl ;;
@@ -160,6 +161,7 @@ skill_main() {
       [ "${1:-}" != install ] || exit 0
       python_cli "$@" ;;
   esac
+  required=false
   install=false
   if [ "${1:-}" = install ]; then
     install=true
@@ -167,11 +169,13 @@ skill_main() {
     [ -z "${AO_OFFLINE:-}" ] || manual 'unset AO_OFFLINE to download'
     command -v curl >/dev/null || command -v wget >/dev/null || manual 'install curl or wget'
   else
-    case ${AO_ENGINE:-python} in python) python_cli "$@" ;; esac
+    case ${AO_ENGINE:-python}:${AO_NATIVE:-} in python:*|*:0) python_cli "$@" ;; esac
+    if [ "${AO_NATIVE:-}" = require ]; then unset AO_NATIVE; required=true; fi
     if [ -n "${AO_BIN_PATH:-}" ]; then
       case $AO_BIN_PATH in -*) ;; */*) usable "$AO_BIN_PATH" && run_native "$AO_BIN_PATH" "$@" ;; esac
     fi
   fi
+  problem=
   if [ -r "$scripts/engine.txt" ]; then
     while read -r version target sha <&3; do
       [ "$target" = "$host" ] || continue
@@ -184,16 +188,15 @@ skill_main() {
         if [ "$install" = true ]; then fetch_pin; fi
         usable "$native" && trusted "$native" private && digest_ok "$native" && run_native "$native" "$@" 3<&-
       fi
-      [ "$install" = false ] || manual 'choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks'
+      [ "$install" = false ] || manual "${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
       break
     done 3<"$scripts/engine.txt"
   fi
   [ "$install" = false ] || manual 'no engine pin for this host'
+  [ "$required" = false ] || manual 'AO_NATIVE=require needs a verified engine'
   python_cli "$@"
 }
 
-# Keep the checkout's manifest installer, its release smoke test and the
-# standalone legacy wrapper (without a bundled skill) available to developers.
 if ! "$checkout"; then
   skill_main "$@"
 elif [ -f "$scripts/orch" ]; then
