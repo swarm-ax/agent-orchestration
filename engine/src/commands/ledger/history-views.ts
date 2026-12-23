@@ -2,11 +2,11 @@
 // and `history_line` in orch_ledger_reports.py and orch_ledger.py). Read only. Anything Python
 // could answer differently defers.
 import { strip as pyStrip } from "../../core/yaml.ts";
+import { entriesOf, retention, type Row } from "../../host/ledger.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { deferNow } from "../shared/result.ts";
 import type { HistoryAssets } from "./history-assets.ts";
-import { entriesOf, retention, type Row } from "./history-rows.ts";
 
 const EFFORTS = "none low medium high xhigh max ultra unknown".split(" ");
 /** `NON_ATTEMPT_EVENTS`: rows that are not attempts. */

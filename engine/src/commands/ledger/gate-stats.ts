@@ -1,8 +1,8 @@
+import { retention, type Row } from "../../host/ledger.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { sortedText } from "../landing/forge/py-value.ts";
 import { deferNow } from "../shared/result.ts";
 import { gateLabel, gateRepoLabel, instant } from "./gate-rows.ts";
-import { retention, type Row } from "./history-rows.ts";
 
 const MANUAL = ["followups-done", "exception", "association", "override", "unchanged"];
 const RESOLUTIONS: ReadonlyMap<string, "auto" | "manual" | "unclassified"> = new Map([

@@ -199,6 +199,8 @@ const GATE_VIEWS: [string, string[]][] = [
 const LONG_ROW = `{"note":"${"x".repeat(2 ** 20)}"}\n`;
 
 const handled: [string, string[], Setup][] = [
+  ["gates torn line", ["--gates"], ledger(GATES + '{"event":')],
+  ["gates skipped NaN line", ["--gates"], ledger(GATES + '{"event":"select","x":NaN}\n')],
   ["a long row", [], ledger(LONG_ROW)],
   ...GATE_VIEWS.map(([name, args]): [string, string[], Setup] => [
     `gates ${name}`,
@@ -276,6 +278,7 @@ const handled: [string, string[], Setup][] = [
 ];
 
 const deferred: [string, string[], Setup][] = [
+  ["gates torn gate line", ["--gates"], ledger(GATES + '{"event":"gate",')],
   ["gates json", ["--gates", "--json"], gates],
   ["gates with models", ["--gates", "--models"], {}],
   ["gates with usage", ["--gates", "--usage"], gates],
@@ -288,7 +291,6 @@ const deferred: [string, string[], Setup][] = [
   ["gates far row", ["--gates"], ledger(gate("9999-01-01T00:00:00Z", "g", "d/#1", "h"))],
   ["gates astral gate name", ["--gates"], ledger(gate(hour(1), "🚪", "d/#1", "held"))],
   ["gates lone surrogate", ["--gates"], ledger(gate(hour(1), "\ud800", "d/#1", "held"))],
-  ["gates torn line", ["--gates"], ledger(GATES + '{"event":')],
   [
     "gates linked ledger",
     ["--gates"],
