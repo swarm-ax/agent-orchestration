@@ -49,7 +49,7 @@ class ReleasePullNoticesTests(unittest.TestCase):
         self._write_assets("all")
         self._write_plan("active", "owner-active", "in progress")
         with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(self.assets)}):
-            lines = repo_release.release_notice_lines(self.tmp, False)
+            lines = repo_release.release_notice_lines()
         self.assertFalse(any(line.startswith("release notice:") for line in lines), lines)
         self.assertEqual(lines, ["note: pull-on-turn active; 0 push notices emitted for non-breaking release"])
 
@@ -95,7 +95,7 @@ class ReleasePullNoticesTests(unittest.TestCase):
                 patch("tools.repo_release_notices.release_version_at", return_value="1.9.0"):
             rc = repo_release.cmd_release(self.tmp, publish=True, run=lambda *a, **k: (0, ""), out=lines.append)
         self.assertEqual(rc, 0)
-        self.assertIn("release notice: owner-active", lines)
+        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn", lines)
 
         competing_state = {"branch": "main", "resume": "python3 tools/repo.py release --publish", "previous_release": ("v2.0.0", "othercut")}
         competing_lines = []
@@ -112,7 +112,7 @@ class ReleasePullNoticesTests(unittest.TestCase):
                 obsolete_pr={"mergeQueueEntry": None},
             )
         self.assertEqual(rc, 0)
-        self.assertIn("release notice: owner-active", competing_lines)
+        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn", competing_lines)
 
     def test_no_tags_clone_detects_major_jump_on_resume_and_competing_release(self):
         origin = self.tmp / "origin"
@@ -150,7 +150,7 @@ class ReleasePullNoticesTests(unittest.TestCase):
                 patch.object(repo_release, "release_state", return_value=resume_state):
             rc = repo_release.cmd_release(clone, publish=True, run=run, out=resume_lines.append)
         self.assertEqual(rc, 0)
-        self.assertIn("release notice: owner-active", resume_lines)
+        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn", resume_lines)
 
         competing_state = {"branch": "main", "resume": "python3 tools/repo.py release --publish", "previous_release": ("v2.0.0", "othercut")}
         competing_lines = []
@@ -166,43 +166,7 @@ class ReleasePullNoticesTests(unittest.TestCase):
                 obsolete_pr={"mergeQueueEntry": None},
             )
         self.assertEqual(rc, 0)
-        self.assertIn("release notice: owner-active", competing_lines)
-
-    def test_breaking_release_filters_to_strictly_active_plans_even_for_notify_all(self):
-        self._write_plan("active", "owner-active", "in progress")
-        self._write_plan("idle", "owner-idle", "pending")
-        self._write_plan("done", "owner-done", "done")
-        self._write_plan("closed", "owner-closed", "in progress", extra="<!-- orch:closed 2026-12-01 -->\n")
-        snapshot_path = self.plans / "snapshot-only.threads.json"
-        snapshot_path.write_text(
-            json.dumps({
-                "repo": "snapshot-only",
-                "owner_thread": "owner-snap",
-                "threads": [{
-                    "id": "owner-snap",
-                    "ref": "snap-1",
-                    "role": "orchestrator",
-                    "state": "running",
-                }],
-            }),
-            encoding="utf-8",
-        )
-        self.assertEqual(
-            orch._owning_thread({"span": None}, orch._read_snapshot(snapshot_path), 120),
-            "owner-snap",
-        )
-        for mode, expected in (
-            ("active-only", {"owner-active"}),
-            ("all", {"owner-active"}),
-            ("none", set()),
-        ):
-            with self.subTest(mode=mode):
-                self._write_assets(mode)
-                with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(self.assets)}):
-                    threads = orch.release_notification_threads(self.tmp)
-                    lines = repo_release.release_notice_lines(self.tmp, False, breaking=True)
-                self.assertEqual(set(threads), expected)
-                self.assertEqual({line.removeprefix("release notice: ") for line in lines}, expected)
+        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn", competing_lines)
 
     def test_skill_version_pull_path_intact_and_skips_quiet_notes(self):
         skill_root = self.tmp / "skill"

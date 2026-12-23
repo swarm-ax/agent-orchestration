@@ -492,7 +492,7 @@ def finish_queue_release(root, run, state, version, sha, base, out, full, *, act
             retire_queue_release(root, run, active, obsolete_pr)
         clear_queue_release(root, run)
     breaking = is_breaking_release(root, run, state, version, commit=sha, competing=bool(obsolete_pr))
-    for line in release_notice_lines(root, full, breaking=breaking):
+    for line in release_notice_lines(breaking=breaking):
         out(line)
     carried = deferred_release_fragments(root, run, sha)
     out(f"ok: released v{version}{carried}; action: {action}")
@@ -751,7 +751,7 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
             root, run, state, version,
             commit=state.get("candidate_commit") or state.get("head"),
         )
-        for line in release_notice_lines(root, full, breaking=breaking) if steps else ():
+        for line in release_notice_lines(breaking=breaking) if steps else ():
             out(line)
         out(f"ok: dry run v{version}; action: show the steps above to the user, then rerun with --publish only under "
             "the owner's request or a recorded standing authorization that names releases")
@@ -777,7 +777,7 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
         root, run, state, version,
         commit=published_sha or state.get("candidate_commit") or state.get("head"),
     )
-    for line in release_notice_lines(root, full, breaking=breaking):
+    for line in release_notice_lines(breaking=breaking):
         out(line)
     out(f"ok: released v{version}; action: update to origin/{state.get('branch', 'HEAD')} before starting another release")
     return 0

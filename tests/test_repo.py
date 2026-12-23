@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -515,7 +514,7 @@ class TestRelease(unittest.TestCase):
         self.assertEqual(git(remote, "tag", "--list").splitlines(), ["v1.0.0"])
         self.assertFalse(any(call[:2] == ("git", "tag") or call[:2] == ("gh", "release") for call in calls))
 
-    def test_release_skips_notices_for_non_mapping_assets(self):
+    def test_release_ignores_assets_for_notices(self):
         root = Path(fixture_dir(self))
         assets = root / "assets.yaml"
         publish_steps = [
@@ -533,34 +532,16 @@ class TestRelease(unittest.TestCase):
                     rc = repo.cmd_release(root, publish=True, out=lines.append)
                 self.assertEqual(rc, 0)
                 self.assertEqual([call.args[2] for call in release_step.call_args_list], publish_steps)
-                self.assertEqual(lines[-2], f"note: release recipients unavailable; fix {assets} before sending notices")
+                self.assertEqual(lines[-2], "note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn")
                 self.assertTrue(lines[-1].startswith("ok: released v1.0.1; action:"), lines)
 
-    def test_release_notice_reports_unreadable_repository_policy(self):
-        root = Path(fixture_dir(self)) / "with space"
-        root.mkdir()
-        repo.write_fixture(str(root))
-        (root / "AGENTS.md").unlink()
-        (root / "AGENTS.md").mkdir()
-        lines = repo.repo_release.release_notice_lines(root, False, breaking=True)
-        self.assertEqual(lines, [
-            f"note: release recipients unavailable; run orch.py policy --check --repo-dir {shlex.quote(str(root))} and repair the policy"
+    def test_release_notice_is_pull_on_turn_only(self):
+        self.assertEqual(repo.repo_release.release_notice_lines(breaking=True), [
+            "note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn"
         ])
-
-    def test_release_lists_only_in_progress_owners_by_default(self):
-        root = Path(fixture_dir(self))
-        assets, plans = root / "assets.yaml", root / "plans"
-        plans.mkdir()
-        template = ("## Current state\n- Owner thread: {owner}\n"
-                    "| ID | Item | State | Needs owner |\n|---|---|---|---|\n"
-                    "| work | Rollout | {state} | no |\n")
-        for owner, state in (("active", "in progress"), ("idle", "pending"), ("finished", "done")):
-            (plans / (owner + ".md")).write_text(template.format(owner=owner, state=state))
-        for mode, expected in (("active-only", {"active"}), ("all", {"active"}), ("none", set())):
-            assets.write_text("preferences:\n  release: {notify: " + mode + "}\nproviders: []\n")
-            with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(assets)}):
-                lines = repo.repo_release.release_notice_lines(root, False, breaking=True)
-            self.assertEqual({line.removeprefix("release notice: ") for line in lines}, expected)
+        self.assertEqual(repo.repo_release.release_notice_lines(), [
+            "note: pull-on-turn active; 0 push notices emitted for non-breaking release"
+        ])
 
 
 def git_fixture(test, init_args=()):
