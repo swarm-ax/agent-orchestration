@@ -1,0 +1,177 @@
+"""Exercise the shipped launcher without a checkout or a network."""
+
+import hashlib
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = ROOT / "skills/agent-orchestration"
+ARCH = "arm64" if platform.machine() in ("arm64", "aarch64") else "x64"
+TARGET = "darwin-arm64" if sys.platform == "darwin" else f"linux-{ARCH}-musl"
+
+
+class Launcher(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="skill only ")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.scripts = self.root / "scripts"
+        shutil.copytree(
+            SKILL / "scripts",
+            self.scripts,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        self.launcher = self.scripts / "orch"
+        self.cache = self.root / "cache"
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.payload = self.root / "payload"
+        self.payload.write_text(
+            '#!/bin/sh\n[ "$1" = --self-check ] || echo "$AO_PYTHON_CLI|$*"\n'
+        )
+        sha = hashlib.sha256(self.payload.read_bytes()).hexdigest()
+        self.final = self.cache / "1.2.3" / f"{TARGET}-{sha[:12]}" / "orch"
+        (self.scripts / "engine.txt").write_text(f"1.2.3 {TARGET} {sha}\n")
+        self.env = dict(
+            HOME=str(self.root),
+            PATH=f"{self.bin}:/usr/bin:/bin",
+            AO_BIN_CACHE_DIR=str(self.cache),
+            AO_RELEASE_BASE_URL="https://mirror.invalid",
+            AO_ENGINE="ts",
+            PAYLOAD=str(self.payload),
+        )
+        self.curl = self.bin / "curl"
+        self.curl.write_text(f"""#!/bin/sh
+case "$*" in *https://mirror.invalid/engine-v1.2.3/agent-orchestration-{TARGET}*) ;; *) exit 9;; esac
+echo fetch >> "$HOME/log"
+cat "$PAYLOAD"
+exit "${{FAIL:-0}}"
+""")
+        self.curl.chmod(0o755)
+
+    def call(self, *args, **env):
+        return subprocess.run(
+            ["/bin/sh", self.launcher, *args],
+            env=self.env | env,
+            cwd=self.root,
+            capture_output=True,
+            timeout=20,
+        )
+
+    def refused(self, **env):
+        result = self.call("install", **env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr.count(b"action:"), 1, result.stderr)
+        self.assertFalse(self.final.exists())
+
+    def test_fallback(self):
+        cli = self.scripts / "orch.py"
+        expected = subprocess.run(
+            ["python3", cli, "--help"], env=self.env, capture_output=True
+        )
+        self.assertEqual(expected.returncode, 0)
+        self.root.chmod(0o555)
+        self.addCleanup(self.root.chmod, 0o700)
+        for engine in ("", "python", "ts"):
+            result = self.call("--help", AO_ENGINE=engine)
+            self.assertEqual(
+                (result.stdout, result.stderr, result.returncode),
+                (expected.stdout, expected.stderr, 0),
+            )
+        self.assertFalse(self.cache.exists())
+        self.assertFalse((self.root / "log").exists())
+
+    def test_parallel_and_pin(self):
+        with ThreadPoolExecutor(2) as pool:
+            for result in pool.map(self.call, ["install"] * 2):
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.final.read_bytes(), self.payload.read_bytes())
+        self.assertFalse((self.cache / "current").exists())
+        self.assertEqual(
+            self.call("a b").stdout.strip(), f"{self.scripts}/orch.py|a b".encode()
+        )
+        self.assertIn(
+            b"usage:",
+            self.call("--help", AO_ENGINE="python", AO_BIN_PATH=str(self.final)).stdout,
+        )
+        self.assertIn(b"usage:", self.call("--help", AO_ENGINE="").stdout)
+        self.final.rename(self.root / "other")
+        (self.cache / "current").symlink_to(self.root)
+        (self.root / "orch").symlink_to(self.root / "other")
+        self.assertIn(b"usage:", self.call("--help").stdout)
+        self.final.symlink_to(self.root / "other")
+        self.assertIn(b"usage:", self.call("--help").stdout)
+        self.final.unlink()
+        self.final.write_text("#!/bin/sh\necho corrupt\n")
+        self.final.chmod(0o755)
+        self.assertIn(b"usage:", self.call("--help").stdout)
+        self.assertEqual((self.root / "log").read_text().count("fetch"), 2)
+
+    def test_bad_download_and_retry(self):
+        data = self.payload.read_bytes()
+        for bad in (data[:10], data + b"extra"):
+            self.payload.write_bytes(bad)
+            self.refused()
+        self.payload.write_bytes(data)
+        self.refused(FAIL="18")
+        self.assertEqual(self.call("install").returncode, 0)
+        self.payload.write_bytes(b"bad")
+        self.assertNotEqual(self.call("install").returncode, 0)
+        self.assertEqual(self.final.read_bytes(), data)
+
+    def test_hostile(self):
+        self.cache.symlink_to(self.root)
+        self.refused()
+        self.cache.unlink()
+        self.cache.mkdir()
+        self.cache.chmod(0o777)
+        self.refused()
+        self.cache.chmod(0o700)
+        (self.cache / "1.2.3").symlink_to(self.root)
+        self.refused()
+        stat = self.bin / "stat"
+        stat.write_text('#!/bin/sh\necho "999999 700"\n')
+        stat.chmod(0o755)
+        self.refused()
+        self.assertFalse((self.root / "log").exists())
+
+    def test_offline_and_minimal_path(self):
+        self.refused(AO_OFFLINE="1")
+        self.assertFalse((self.root / "log").exists())
+        self.curl.unlink()
+        for tool in (
+            "dirname",
+            "uname",
+            "stat",
+            "id",
+            "awk",
+            "cut",
+            "sha256sum",
+            "shasum",
+            "mkdir",
+            "mktemp",
+            "rm",
+        ):
+            if path := shutil.which(tool):
+                (self.bin / tool).symlink_to(path)
+        result = self.call("install", PATH=str(self.bin))
+        self.assertIn(b"curl", result.stderr)
+        self.assertIn(b"wget", result.stderr)
+        self.assertIn(b"action:", self.call("classify", PATH=str(self.bin)).stderr)
+        (self.bin / "python3").symlink_to(sys.executable)
+        self.assertIn(b"usage:", self.call("--help", PATH=str(self.bin)).stdout)
+        self.assertEqual(
+            subprocess.run(
+                [sys.executable, self.scripts / "orch.py", "--help"],
+                env={"PATH": str(self.bin)},
+                capture_output=True,
+            ).returncode,
+            0,
+        )
