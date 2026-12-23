@@ -14,6 +14,8 @@ const MAX_BYTES = 1 << 20;
 const MAX_LINES = 5000;
 const PARTIAL = "the ledger ends in a partial row";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
+/** Keeps a leading BOM: Python skips such a row as invalid JSON. */
+const withBom = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const SKILL = new URL("../../../../skills/agent-orchestration/SKILL.md", import.meta.url);
 const VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
 
@@ -236,7 +238,7 @@ function batch(path: string, rows: readonly BulkRow[], host: string, limit: numb
   if (bytes.length > 0 && bytes[bytes.length - 1] !== 0x0a) deferNow(PARTIAL);
   let text = "";
   try {
-    text = utf8.decode(bytes);
+    text = withBom.decode(bytes);
   } catch {
     return deferNow("the ledger is not UTF-8");
   }

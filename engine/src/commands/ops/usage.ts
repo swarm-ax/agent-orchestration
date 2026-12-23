@@ -169,10 +169,12 @@ function written(run: () => SelectionResult): SelectionResult {
   }
 }
 
-/** A positive integer preference, else the default, as `bound` reads it without a repo policy. */
+/** A positive integer preference, capped at the default: a YAML float reads here as an integer. */
 function boundOf(assets: YamlMap, key: string, fallback: number): number {
   const value = preference(assets, `ledger.${key}`);
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? Math.min(value, fallback)
+    : fallback;
 }
 
 /** `usage --from claude` in bulk: every complete session, unattributed; the rest defers. */

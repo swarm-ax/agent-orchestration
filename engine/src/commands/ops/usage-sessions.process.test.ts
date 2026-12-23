@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
+import fs, {
+  appendFileSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -10,9 +11,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { comparable } from "../shared/lock-files.process.test.ts";
@@ -204,6 +206,29 @@ const deferred: Scenario[] = [
     name: "a ledger about to rotate",
     files: { ...session(request("a")), [LEDGER]: `{"pad":"${"x".repeat(2 * 1024 * 1024)}"}\n` },
   },
+  {
+    name: "a ledger row behind a byte order mark",
+    files: { ...session(request("a")), [LEDGER]: "\ufeff" + recorded(1) },
+  },
+  {
+    name: "a float context_window",
+    files: {
+      ...session(request("a")),
+      [`${CFG}catalog.local.yaml`]:
+        "models:\n  - id: claude-opus-5-5\n    context_window: 1234.0\n",
+    },
+  },
+  {
+    name: "a year before datetime",
+    files: session(request("a", { timestamp: "0000-12-20T09:00:00Z" })),
+  },
+  {
+    name: "a session file past the default limit under a raised one",
+    files: {
+      ...session(request("a"), " ".repeat(64 * 1024 * 1024)),
+      [`${CFG}assets.yaml`]: ENABLED + "    usage_source_bytes: 100000000.0\n",
+    },
+  },
   { name: "a bad ledger row", files: { ...session(request("a")), [LEDGER]: "{bad\n" } },
   { name: "a partial ledger row", files: { ...session(request("a")), [LEDGER]: "{" } },
   { name: "a split ledger", files: { ...session(request("a")), [`${LEDGER}.order`]: "S" } },
@@ -287,3 +312,46 @@ for (const spec of deferred)
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+await test("a session file that grows after it is measured is read to the measured size", () => {
+  const first = request("a");
+  const spec: Scenario = {
+    name: "",
+    files: {
+      ...session(first),
+      [`${CFG}assets.yaml`]: ENABLED + `    usage_source_bytes: ${first.length}\n`,
+    },
+  };
+  const [py, ts] = [sandbox(spec), sandbox(spec)];
+  const source = `${PROJECTS}p/s.jsonl`;
+  let grown = false;
+  const grow = <T>(info: T): T => {
+    const stats = info as { size?: number; isFile?: () => boolean } | undefined;
+    if (!grown && stats?.size === first.length && stats.isFile?.() === true) {
+      grown = true;
+      appendFileSync(join(ts, source), request("appended"));
+    }
+    return info;
+  };
+  const { fstatSync, statSync } = fs;
+  try {
+    const expected = python(py, spec, BASE);
+    mock.method(fs, "fstatSync", (fd: number) => grow(fstatSync(fd)));
+    mock.method(fs, "statSync", (path: string, options?: fs.StatOptions) =>
+      grow(statSync(path, options)),
+    );
+    syncBuiltinESMExports();
+    const got = port(ts, spec, BASE);
+    mock.restoreAll();
+    syncBuiltinESMExports();
+    assert.ok(grown);
+    assert.deepEqual(got, expected);
+    appendFileSync(join(py, source), request("appended"));
+    assert.deepEqual(snapshot(ts), snapshot(py));
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+    rmSync(py, { recursive: true, force: true });
+    rmSync(ts, { recursive: true, force: true });
+  }
+});

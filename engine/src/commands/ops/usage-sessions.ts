@@ -3,7 +3,7 @@
 // the two languages could read differently, defers the whole run. Codex rollouts stay in Python.
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { pythonRegex } from "../../parity/regex.ts";
@@ -43,6 +43,8 @@ const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
 const STAMP = pythonRegex(
   String.raw`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]{3}(?:[0-9]{3})?)?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
 );
+/** The shared YAML reader folds `1234.0` into an integer; Python keeps a float, which no window is. */
+const FLOAT_WINDOW = pythonRegex(String.raw`context_window["']?[ \t]*:[ \t]*[-+]?[0-9]+\.`);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** `_map`: a JSON object, or empty. `parseJson` wraps floats in an object, which is not one. */
@@ -63,7 +65,11 @@ function stampOf(value: unknown): string | undefined {
   const [, clock = "", fraction = "", zone = ""] =
     STAMP.exec(value) ?? deferNow("a timestamp needs Python");
   const seconds = Date.parse(`${clock}Z`);
-  if (Number.isNaN(seconds) || !new Date(seconds).toISOString().startsWith(clock))
+  if (
+    clock.startsWith("0000") ||
+    Number.isNaN(seconds) ||
+    !new Date(seconds).toISOString().startsWith(clock)
+  )
     return deferNow("a timestamp needs Python");
   const micros = Number(fraction.slice(1).padEnd(6, "0"));
   const offset = zone === "Z" || zone === "-00:00" ? "+00:00" : zone;
@@ -139,8 +145,14 @@ type Lookup = (model: string) => models.CatalogModel | undefined;
 /** `_usage_model_resolver`: the catalog is loaded only when a model has to be looked up. */
 function lookupIn(assets: string): Lookup {
   let resolve: models.Resolve | undefined;
+  const load = (): models.Resolve => {
+    const local = join(dirname(assets), "catalog.local.yaml");
+    if (fs.existsSync(local) && FLOAT_WINDOW.test(fs.readFileSync(local, "utf8")))
+      deferNow("a float context_window needs Python");
+    return models.resolver(models.loadCatalog(fileURLToPath(CATALOG), assets));
+  };
   return (model) => {
-    resolve ??= models.resolver(models.loadCatalog(fileURLToPath(CATALOG), assets));
+    resolve ??= load();
     return resolve(model, true, true)[0];
   };
 }
@@ -229,6 +241,22 @@ function sessionFiles(folder: string): string[] {
   ];
 }
 
+/** `_source_snapshot`: one descriptor, read no further than the size it measured. */
+function readSession(path: string, limit: number): Buffer {
+  const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    const info = fs.fstatSync(fd);
+    if (!info.isFile() || info.size > limit) return deferNow("a session file needs Python");
+    const buffer = Buffer.alloc(info.size);
+    let size = 0;
+    for (let count = 1; count > 0 && size < info.size; size += count)
+      count = fs.readSync(fd, buffer, size, info.size - size, null);
+    return buffer.subarray(0, size);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Every row the sessions under `root` hold, in capture order, and how many have no usable ID. */
 export function sessionRows(capture: Capture): { rows: SessionRow[]; invalid: number } {
   const { root, limit, assets } = capture;
@@ -236,9 +264,7 @@ export function sessionRows(capture: Capture): { rows: SessionRow[]; invalid: nu
   const rows: SessionRow[] = [];
   let invalid = 0;
   for (const path of sessionFiles(root)) {
-    const info = fs.statSync(path);
-    if (!info.isFile() || info.size > limit) deferNow("a session file needs Python");
-    for (const seen of claudeRequests(rowsOf(fs.readFileSync(path))))
+    for (const seen of claudeRequests(rowsOf(readSession(path, limit))))
       if (seen.run === undefined) invalid++;
       else rows.push(entryOf(seen.run, seen, lookup));
   }
