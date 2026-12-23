@@ -2,7 +2,7 @@
 // providers `_provider_choice_errors` cannot warn about.
 import { dirname } from "node:path";
 
-import type { YamlMap } from "../../core/entry.ts";
+import { gitEnv, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { plainPool } from "../ops/check-data.ts";
@@ -47,7 +47,11 @@ export function historyAssets(
   const pools = assets.get("providers") ?? [];
   if (!Array.isArray(pools) || !pools.every(plainPool) || ODD_LIMIT.test(text))
     deferNow("provider validation may warn");
-  // Python holds the listing when the checkout's repository policy cannot be read.
+  // Python holds the listing when the checkout's repository policy cannot be read. Its Git gets
+  // the whole environment: a `GIT_*` variable the engine drops can move the checkout root.
+  const passed = gitEnv(env);
+  if (Object.keys(env).some((name) => name.startsWith("GIT_") && !(name in passed)))
+    deferNow("GIT_* variables need Python");
   const { errors } = readPolicy(checkoutRoot(cwd, env), () => [], true);
   if (errors.some((error) => error.startsWith("cannot read ")))
     deferNow("repository policy is unreadable");

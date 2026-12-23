@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   lstatSync,
   mkdirSync,
@@ -306,3 +306,28 @@ await test("history defers: unreadable repository policy", () => {
     assert.equal(actual.status, "defer", JSON.stringify(actual));
   });
 });
+
+// Python's Git keeps the variables the engine's Git drops, so it can name another directory and
+// read a policy the engine never looks at.
+const hidden: [string, (path: string) => void, (missing: string) => string][] = [
+  ["unreadable AGENTS.md", (path) => writeFileSync(path, "", { mode: 0 }), (missing) => missing],
+  ["AGENTS.md directory", (path) => mkdirSync(path), (missing) => missing],
+  ["empty value", (path) => writeFileSync(path, "", { mode: 0 }), () => ""],
+];
+
+for (const [name, policy, value] of hidden) {
+  await test(`history defers: GIT_COMMON_DIR with a policy below the root, ${name}`, () => {
+    inBox(rich, (home, work, assetsPath) => {
+      const env = environment(home, assetsPath);
+      execFileSync("git", ["init", "-q"], { cwd: work, env });
+      const cwd = join(work, "sub");
+      mkdirSync(cwd);
+      policy(join(cwd, "AGENTS.md"));
+      const moved = { ...env, GIT_COMMON_DIR: value(join(home, "moved-common-dir")) };
+      const python = spawnSync("python3", ["-I", orch, "history"], { cwd, env: moved });
+      assert.equal(python.status, 1);
+      const actual = runLedgerCommand("history", [], { cwd, assetsPath, env: moved });
+      assert.equal(actual.status, "defer", JSON.stringify(actual));
+    });
+  });
+}
