@@ -108,6 +108,21 @@ function write(
   else sink(text);
 }
 
+/** The assets when the settings opt in to the TypeScript engine; otherwise the bridge runs it. */
+function optedIn(
+  argv: readonly string[],
+  env: Env,
+  read: ReadBytes,
+): { assets: unknown } | undefined {
+  if (argv.some(lossy) || lossyEnvironment()) return undefined; // the bridge refuses with its message
+  const home = env.HOME ?? "";
+  if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
+  const loaded = tryLoad(assetsPath(env, home), read);
+  if (loaded === undefined) return undefined;
+  const settings = runtimeSettings(loaded.assets, env);
+  return settings.error !== null || settings.engine === "python" ? undefined : loaded;
+}
+
 /**
  * The exit code of a command the TypeScript engine handled (its output is already written), or
  * `undefined` when the Python bridge must run it.
@@ -120,27 +135,21 @@ export async function runPorted(
   const env = options.env ?? process.env;
   const follow = command === undefined ? undefined : options.follow?.get(command);
   if (command === undefined || (!ported.has(command) && follow === undefined)) return undefined;
-  if (argv.some(lossy) || lossyEnvironment()) return undefined; // the bridge refuses with its message
-  const home = env.HOME ?? "";
-  if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
   const read = options.read ?? readFile;
-  const loaded = tryLoad(assetsPath(env, home), read);
+  const loaded = optedIn(argv, env, read);
   if (loaded === undefined) return undefined;
-  const assets = loaded.assets;
-  const settings = runtimeSettings(assets, env);
-  if (settings.error !== null || settings.engine === "python") return undefined;
+  const cwd = options.cwd ?? process.cwd();
   if (follow !== undefined) {
     const stderr = (text: string) => write(options.stderr, process.stderr, text);
-    return follow(argv.slice(1), { env, cwd: options.cwd ?? process.cwd(), read, stderr });
+    return follow(argv.slice(1), { env, cwd, read, stderr });
   }
   const route: RouteContext = {
-    assets,
+    assets: loaded.assets,
     env,
     nativeAvailable: options.native,
     nodeAvailable: options.node,
   };
-  const ctx = { route, cwd: options.cwd ?? process.cwd() };
-  const result = (await options.load())(command, argv.slice(1), ctx);
+  const result = (await options.load())(command, argv.slice(1), { route, cwd });
   if (result.status === "defer") return undefined;
   if (result.stdout !== "") write(options.stdout, process.stdout, result.stdout);
   if (result.stderr !== "") write(options.stderr, process.stderr, result.stderr);
