@@ -16,6 +16,7 @@ from .repo_release_recovery import (
 )
 from .repo_release_weights import WEIGHTS_RUN_TRAILER, refresh_release_weights, release_weights_body
 from .repo_checks import run_checks
+from .repo_engine_release import EnginePending, preview_engine, publish_engine
 from .repo_common import CHANGELOG_PATH, Report, VERSIONS_PATH, capped, load_repo_tool, sh
 from .repo_golden import GOLDEN_DIR
 from .repo_lock import file_lock
@@ -477,6 +478,8 @@ def publish_landed_release(root, run, state, version, sha, base):
     if not is_ancestor(root, run, sha, base) or pending_release_commit(root, sha, run) != (sha, version):
         raise ValueError("GitHub's merge commit does not verify as the release on the default branch")
     steps = release_tag_steps(root, run, {**state, "tag": "v" + version}, sha, allow_published=True, replay_summary_path=state.get("replay_summary_path")) or []
+    if steps:
+        publish_engine(root, run, state, version, sha)
     for argv in steps:
         release_step(root, run, argv)
     return bool(steps)
@@ -541,7 +544,7 @@ def queue_admission_status(root, run, pr, active, reason, resume, out):
 
 
 def queued_release(root, run, state, wait_seconds, out, full):
-    deadline = time.monotonic() + wait_seconds
+    deadline = state["deadline"] = time.monotonic() + wait_seconds
     base = fetch_release_base(root, run, state["branch"])
     state["reset_base"] = base
     active = read_queue_release(root, run, state)
@@ -677,6 +680,9 @@ def publish_queued_release(root, run, state, wait_seconds, out, full):
                     raise
         out(f"ok: release publication already running in this clone; action: rerun {resume} to resume after it exits")
         return 0
+    except EnginePending as exc:
+        out(f"ok: {exc}; action: rerun {resume} to resume")
+        return 0
     except (OSError, ValueError, TypeError, KeyError) as exc:
         out(f"error: release: {exc}")
         action = state.get("action", "fix the cause above")
@@ -713,9 +719,7 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
                 perf_runs=DEFAULT_RELEASE_PERF_RUNS, wait_seconds=DEFAULT_RELEASE_WAIT, replay_summary_path=None):
     state = release_state(root, run, check_fn, publish=publish)
     resume = queue_resume_command(root, wait_seconds, replay_summary_path)
-    state["resume"] = resume
-    state["replay_summary_path"] = replay_summary_path
-    state["out"] = out
+    state.update(wait_seconds=wait_seconds, resume=resume, replay_summary_path=replay_summary_path, out=out)
     for line in capped(["error: release: " + p for p in state["problems"]], full):
         out(line)
     if state["problems"]:
@@ -743,6 +747,11 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
         out("  " + " ".join(argv))
     if not publish:
         from .npm_publish import release_plan_line
+        try:
+            preview_engine(root, run, state, out)
+        except (OSError, ValueError) as exc:
+            out(f"error: release: {exc}; action: verify engine tags and pins, then rerun python3 tools/repo.py release")
+            return 1
         out(release_plan_line(run, root, state.get("repo")))
         if perf_runs:
             for line in release_performance_lines(root, state, run, perf_runs):
@@ -767,8 +776,12 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
                 out(f"ok: release PR {url}; action: after it lands, update to origin/{state['branch']} and rerun release --publish")
                 return 0
             steps = release_tag_steps(root, run, state, sha, replay_summary_path=replay_summary_path)
+        publish_engine(root, run, state, version, published_sha or state.get("candidate_commit") or state.get("head"))
         for argv in steps:
             release_step(root, run, argv)
+    except EnginePending as exc:
+        out(f"ok: {exc}; action: update to origin/{state['branch']}, then rerun {resume} to resume")
+        return 0
     except (OSError, ValueError) as exc:
         out(f"error: release: {exc}")
         out("error: 1 problem(s); action: fix the cause above, sync with the remote default branch and rerun release --publish")
