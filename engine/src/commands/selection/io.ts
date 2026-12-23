@@ -15,18 +15,28 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "./types.ts";
 
 const absent = new Set(["ENOENT", "ENOTDIR"]);
-// The shared YAML reader folds `2.0` into the integer 2; Python keeps it a float (invalid).
+// The shared YAML reader folds `2.0` into the integer 2; Python keeps it a float (invalid), so
+// such a threshold is quoted before parsing.
 const floatCount = pythonRegex(
-  String.raw`orchestrator_min_(phases|children|hours)\W+-?[0-9]+[.eE][-+]?[0-9]`,
+  String.raw`(orchestrator_min_(?:phases|children|hours)[ \t]*:[ \t]*)(-?[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?)(?=[ \t\r]*(?:[#,}\n]|$))`,
 );
+const isFloat = (number: string): boolean =>
+  number.includes(".") || number.toLowerCase().includes("e");
+// `split` yields [text, key, number, text, …].
+const quoteFloats = (text: string): string =>
+  text
+    .split(floatCount)
+    .map((part, at) => (at % 3 === 2 && isFloat(part) ? `"${part}"` : part))
+    .join("");
 
 /** Parsed assets.yaml; a missing file is empty, and anything Python would reject defers. */
 export function readAssets(path: string): YamlMap {
   const load = loadAssets(path, (file) => {
     try {
       const bytes = readFileSync(file);
-      if (floatCount.test(bytes.toString("utf8"))) deferNow("decimal surface threshold");
-      return bytes;
+      const text = bytes.toString("utf8");
+      const quoted = quoteFloats(text);
+      return quoted === text ? bytes : Buffer.from(quoted);
     } catch (error) {
       if (absent.has((error as NodeJS.ErrnoException).code ?? "")) return undefined;
       throw error;
@@ -45,41 +55,32 @@ export function checkoutRoot(cwd: string, env: NodeJS.ProcessEnv = process.env):
   return statSync(root, { throwIfNoEntry: false })?.isDirectory() === true ? root : resolve(cwd);
 }
 
-const COUNTS = ["orchestrator_min_phases", "orchestrator_min_children", "orchestrator_min_hours"];
-const FLAGS = [
-  "delegate_high_risk",
-  "orchestrator_on_stacked",
-  "orchestrator_on_other_repo",
-  "orchestrator_on_owner_steers",
-];
-const nonNumeric = pythonRegex(String.raw`NaN|Infinity|[0-9][.eE]`);
+// Strings are kept; a float or a non-finite literal becomes an object no integer option accepts.
+const jsonToken = pythonRegex(
+  String.raw`("(?:[^"\\]|\\.)*"|-?(?:Infinity|NaN)|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?)`,
+);
+const markFloat = (token: string): string => {
+  if (token.startsWith('"')) return token;
+  if (token.endsWith("y") || token.endsWith("N")) return "{}";
+  return isFloat(token) ? `{"\\u0000float":${token}}` : token;
+};
 
-/** `Surface` JSON: the option map, or `null` when Python calls it invalid. Unknown options defer. */
-export function parseSurface(raw: string): Map<string, number | boolean> | null {
-  if (nonNumeric.test(raw)) deferNow("Surface needs Python json number semantics");
-  let value: unknown;
+/** Python `json.loads` with floats told apart from integers; `undefined` when invalid. */
+export function parseJson(raw: string): unknown {
   try {
-    value = JSON.parse(raw);
+    const marked = raw.split(jsonToken).map((part, at) => (at % 2 === 1 ? markFloat(part) : part));
+    return JSON.parse(marked.join("")) as unknown;
   } catch {
-    return null;
+    return undefined;
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const options = new Map<string, number | boolean>();
-  for (const [key, item] of Object.entries(value)) {
-    if (!COUNTS.includes(key) && !FLAGS.includes(key)) deferNow("unknown Surface option");
-    const count = typeof item === "number" && Number.isSafeInteger(item) && item > 0;
-    if (COUNTS.includes(key) ? !count || item > 2 ** 31 - 1 : typeof item !== "boolean")
-      return null;
-    options.set(key, item as number | boolean);
-  }
-  return options;
 }
 
 /**
  * `.agents/orchestration.md` or the AGENTS.md section, read the way Python reads it. A read
- * Python reports as an error (dangling link, ENOTDIR, non-file, no permission, bad UTF-8) defers.
+ * Python reports as an error (dangling link, ENOTDIR, non-file, no permission, bad UTF-8) ends
+ * in `errors` starting `cannot read `, whose text is not Python's.
  */
-export function readPolicy(dir: string, check: FieldCheck, strict: boolean): Policy {
+export function readPolicy(dir: string, check: FieldCheck, strict: boolean, full = false): Policy {
   const read = (file: PolicyFile): Uint8Array | undefined => {
     const path = join(dir, file);
     try {
@@ -92,7 +93,7 @@ export function readPolicy(dir: string, check: FieldCheck, strict: boolean): Pol
       const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
       if (missing && lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
     }
-    return deferNow("policy file Python reports as unreadable");
+    throw new Error("unreadable");
   };
-  return loadPolicy(dir, read, check);
+  return loadPolicy(dir, read, check, full);
 }

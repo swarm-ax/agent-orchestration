@@ -1,0 +1,247 @@
+// Typed policy field grammars of orch_policy_parser.py and orch_policy_schema.py. A value is
+// handled only when it is certain to match Python; its diagnostics mostly stay Python's.
+import { realpathSync, statSync } from "node:fs";
+import { join, sep } from "node:path";
+
+import { pyRepr } from "../../core/entry.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { parseJson } from "./io.ts";
+import { deferNow } from "./types.ts";
+
+export type Field = {
+  errors: string[];
+  /** `[compact items, --full lines]` for the fields Python renders as lists. */
+  list?: [string[], string[]];
+};
+
+const re = (source: string) => pythonRegex(source);
+const edges = re(String.raw`^\s+|(?<!\s)\s+$`);
+const strip = (text: string) => text.split(edges).join("");
+const space = re(String.raw`\s`);
+const link = re(String.raw`!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`);
+// The next token of a `;`-separated list: a quoted span, a nesting mark or plain text.
+const span = re(String.raw`^(?:${"`"}[^${"`"}]*${"`"}?|[\[\]();]|[^${"`"}\[\]();]+)`);
+const regexSpan = re(String.raw`^\s*\/(?:\\.|[^\\/])*(?:\/|$)`);
+
+/** `;`-separated items outside `(...)`, `[...]`, backticks and, for regexes, `/.../`. */
+function splitItems(text: string, regexMode = false): string[] {
+  const items: string[] = [];
+  let item = "";
+  let paren = 0;
+  let bracket = 0;
+  for (let rest = text; rest !== "";) {
+    const opening = regexMode && strip(item) === "" ? regexSpan.exec(rest) : null;
+    const token = (opening ?? span.exec(rest))?.[0] ?? "";
+    rest = rest.slice(token.length);
+    if (token === ";" && paren === 0 && bracket === 0) {
+      items.push(item);
+      item = "";
+      continue;
+    }
+    paren = Math.max(0, paren + (token === "(" ? 1 : token === ")" ? -1 : 0));
+    bracket = Math.max(0, bracket + (token === "[" ? 1 : token === "]" ? -1 : 0));
+    item += token;
+  }
+  return [...items, item].map(strip).filter((entry) => entry !== "");
+}
+
+// Brackets defer too: with Retro lanes, Python also compiles the class and can reject it.
+const unsafeGlob = re(String.raw`[\s,{}:\[\]]|\*\*\*|//|^[/~!]|(^|/)\.\.?(/|$)`);
+
+/** A glob that parses with no diagnostic in any of Python's glob checks. */
+const cleanGlob = (glob: string): boolean => !unsafeGlob.test(glob) && !link.test(glob);
+
+const prefixed = pythonRegex(String.raw`^(source|class):(.*)$`, "s");
+const outsidePath = re(String.raw`[\\*?]|^[/~]|(^|/)\.\.(/|$)`);
+const autoActivating = pythonRegex(String.raw`auto[-_ ]*activat`, "i");
+const trailingSlashes = re(String.raw`/+$`);
+const splitChars = re(String.raw`[;\\\[\]]`);
+const safeCommand = re(String.raw`^${"`"}?[\w ./=:{}-]+${"`"}?$`);
+
+function sourceFile(path: string, dir: string): boolean {
+  const target = join(dir, path);
+  if (path === "" || outsidePath.test(path)) return false;
+  if (space.test(path) || link.test(path)) return false;
+  return (
+    statSync(target, { throwIfNoEntry: false })?.isFile() === true &&
+    realpathSync(target).startsWith(realpathSync(dir) + sep)
+  );
+}
+
+/** One `High risk` item as `[kind, value]`; anything with a diagnostic defers. */
+function riskItem(item: string, dir: string): [string, string] {
+  const [, kind = "glob", rest = item] = prefixed.exec(item) ?? [];
+  const value = strip(rest);
+  const valid =
+    kind === "source"
+      ? sourceFile(value, dir)
+      : kind === "class"
+        ? value !== "" && !autoActivating.test(value)
+        : cleanGlob(value);
+  return valid ? [kind, value] : deferNow("High risk diagnostics");
+}
+
+function highRisk(value: string, dir: string): Field {
+  const items = splitItems(value).map((item) => riskItem(item, dir));
+  return {
+    errors: [],
+    list: [
+      items.map(([kind, text]) => (kind === "glob" ? text : `${kind}:${text}`)),
+      items.map(([kind, text]) => `${kind}: ${text}`),
+    ],
+  };
+}
+
+const failure = re(String.raw`^\/((?:\\.|[^\\/])+)\/\s*=>\s*(rerun|${"`"}[^${"`"}]*${"`"})$`);
+// Regexes both engines compile alike: literals, punctuation and class escapes, `.` and anchors.
+const safeRegex = re(
+  String.raw`^(?:\^|\$|\||\\[bB]|(?:[^\\()\[\]{}*+?^$|]|\\[\\/.()\[\]{}*+?^$|\-dswDSW])[*+?]?)*$`,
+);
+
+function knownFailures(value: string): Field {
+  const shown = splitItems(value, true).map((item) => {
+    const [, body = "", action = ""] = failure.exec(item) ?? [];
+    const command = action === "rerun" ? action : `\`${strip(action.slice(1, -1))}\``;
+    if (command === "``" || body === "" || !safeRegex.test(body.replaceAll("\\/", "/")))
+      deferNow("Known failures diagnostics or Python re");
+    return `/${body}/ => ${command}`;
+  });
+  return { errors: [], list: [shown, shown] };
+}
+
+type Check = (value: unknown) => boolean;
+const flag: Check = (value) => typeof value === "boolean";
+const whole: Check = (value) => Number.isInteger(value) && Number(value) >= 0;
+const count: Check = (value) => Number.isInteger(value) && Number(value) > 0;
+const bounded: Check = (value) => count(value) && Number(value) <= 2 ** 31 - 1;
+const percent: Check = (value) => value === null || (count(value) && Number(value) <= 100);
+const oneOf =
+  (...choices: string[]): Check =>
+  (value) =>
+    typeof value === "string" && choices.includes(value);
+const ratio: Check = (value) => {
+  const number = value instanceof Object && "\0float" in value ? value["\0float"] : value;
+  return typeof number === "number" && number >= 0 && number <= 1;
+};
+const word = re(String.raw`^[\w.-]+$`);
+const matches =
+  (pattern: RegExp): Check =>
+  (value) =>
+    typeof value === "string" && pattern.test(value);
+const textPath: Check = (value) =>
+  typeof value === "string" &&
+  value
+    .replace(trailingSlashes, "")
+    .split("/")
+    .every((part) => word.test(part) && part !== "." && part !== "..");
+
+/** `_PROCESS_MAPS`, without the nested options; an option missing here defers. */
+const MAPS = new Map<string, Record<string, Check>>([
+  [
+    "Context",
+    {
+      refresh_tokens: (value: unknown) => value === null || count(value),
+      refresh_percent: percent,
+    },
+  ],
+  [
+    "Surface",
+    {
+      delegate_high_risk: flag,
+      orchestrator_min_phases: bounded,
+      orchestrator_min_children: bounded,
+      orchestrator_min_hours: bounded,
+      orchestrator_on_stacked: flag,
+      orchestrator_on_other_repo: flag,
+      orchestrator_on_owner_steers: flag,
+    },
+  ],
+  [
+    "Review-options",
+    {
+      max_rounds: count,
+      post_cap_fix_review: oneOf("never", "once"),
+      followup_target: matches(re(String.raw`^[^\x00-\x1f]*[^\x00-\x20][^\x00-\x1f]*$`)),
+      changelog_fragment_dir: textPath,
+      stop_on_regression: flag,
+      reviewer_runs_ci_suites: flag,
+    },
+  ],
+  ["Refusal", { retries: whole, reword_first: flag, max_families: count }],
+  ["Priority", { enabled: flag, default_reach: oneOf("repo", "skill") }],
+  [
+    "Retro",
+    { gate_manual_clear_ratio: ratio, gate_min_resolved: count, max_groups_per_day: count },
+  ],
+]);
+const CHOICES = new Map<string, Check>([
+  ["Merge-queue", oneOf("on", "off")],
+  ["Merge-queue-checks", oneOf("auto", "before-enqueue", "in-queue")],
+  ["Rebalance", oneOf("auto", "suggest", "off")],
+  ["Worker-self-review", oneOf("none", "cheap", "full")],
+  ["Publish-mode", oneOf("draft+hold", "ready+hold", "queue-on-publish")],
+  ["Review-attest", oneOf("reviewer", "orchestrator-with-run-id")],
+  ["Prod-changes", oneOf("delegate", "direct-on-incident", "ask")],
+  ["Prod-window-override", oneOf("ask", "allow")],
+  ["Report-acks", oneOf("true", "false")],
+  ["Owner-language", matches(re(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`))],
+  ["Repo-name", (value) => matches(word)(value) && value !== "." && value !== ".."],
+]);
+const PLAIN = "Implement|Review|PR|Land|Evidence|Verification|Checkpoints|Conversations".split("|");
+const jsonKey = re(String.raw`("(?:[^"\\]|\\.)*")(?=\s*:)`);
+
+/** Python refuses duplicate keys in the retro fields. */
+function uniqueKeys(raw: string): void {
+  const keys = raw.split(jsonKey).filter((_, at) => at % 2 === 1);
+  if (new Set(keys.map((key) => String(parseJson(key)))).size !== keys.length)
+    deferNow("duplicate JSON key");
+}
+
+function lanes(raw: string, dir: string): Field {
+  uniqueKeys(raw);
+  const rules = parseJson(raw);
+  if (!(rules instanceof Object) || Array.isArray(rules)) return deferNow("retro lanes");
+  const record = rules as Record<string, unknown>;
+  for (const glob of Object.keys(record)) {
+    const lane = record[glob];
+    if (!oneOf("direct", "reviewed-pr", "owner-decision")(lane)) deferNow("retro lane");
+    if (glob !== "default" && (splitChars.test(glob) || riskItem(glob, dir)[0] !== "glob"))
+      deferNow("retro lane glob");
+  }
+  return { errors: [] };
+}
+
+function mapField(key: string, raw: string, spec: Record<string, Check>): Field {
+  if (key === "Retro") uniqueKeys(raw);
+  const values = parseJson(raw);
+  const object = typeof values === "object" && values !== null && !Array.isArray(values);
+  const record = (object ? values : {}) as Record<string, unknown>;
+  const names = Object.keys(record);
+  if (names.some((name) => !Object.hasOwn(spec, name))) deferNow("unknown policy option");
+  const valid = object && names.every((name) => spec[name]?.(record[name]) === true);
+  // These two add their own repair messages and actions.
+  if (!valid && (key === "Retro" || key === "Review-options")) deferNow("strict policy options");
+  return { errors: valid ? [] : [`${key}: invalid value (see references/repo-policy.md)`] };
+}
+
+/** One field's grammar. */
+export function parseField(key: string, value: string, dir: string): Field {
+  if (PLAIN.includes(key)) return { errors: [] };
+  if (key === "High risk") return highRisk(value, dir);
+  if (key === "Known failures") return knownFailures(value);
+  if (key === "Retro lanes") return lanes(value, dir);
+  if (key === "Retro land") {
+    if (!safeCommand.test(value)) deferNow("retro land command");
+    return { errors: [] };
+  }
+  const spec = MAPS.get(key);
+  if (spec) return mapField(key, value, spec);
+  const check = CHOICES.get(key);
+  if (check === undefined) return deferNow("typed policy field");
+  if (check(value)) return { errors: [] };
+  if (key === "Publish-mode")
+    return {
+      errors: [`Publish-mode: invalid value ${pyRepr(value)} (see references/repo-policy.md)`],
+    };
+  return { errors: [`${key}: invalid value (see references/repo-policy.md)`] };
+}
