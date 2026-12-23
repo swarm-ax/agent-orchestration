@@ -236,9 +236,22 @@ exec /bin/mv "$@"
             )
         )
         with ThreadPoolExecutor(2) as pool:
-            for result in pool.map(self.call, ["install"] * 2):
-                self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.final.read_bytes(), self.payload.read_bytes())
+            jobs = [pool.submit(self.call, "install") for _ in range(2)]
+        reports = []
+        failed = False
+        for index, job in enumerate(jobs, 1):
+            try:
+                result = job.result()
+                rc, stdout, stderr = result.returncode, result.stdout, result.stderr
+            except subprocess.TimeoutExpired as exc:
+                rc, stdout, stderr = "timeout", exc.stdout, exc.stderr
+            failed |= rc != 0
+            reports.append(f"installer {index}: rc={rc} stdout={stdout!r} stderr={stderr!r}")
+        entries = sorted(str(path.relative_to(self.cache)) for path in self.cache.rglob("*"))
+        details = "\n".join([*reports, f"cache {self.cache}: {entries}"])
+        self.assertFalse(failed, details)
+        self.assertTrue(self.final.is_file(), details)
+        self.assertEqual(self.final.read_bytes(), self.payload.read_bytes(), details)
         self.assertFalse((self.cache / "current").exists())
         self.assertEqual(
             self.call("a b").stdout.strip(), f"{self.scripts}/orch.py|a b".encode()
@@ -258,7 +271,7 @@ exec /bin/mv "$@"
         self.final.write_text("#!/bin/sh\necho corrupt\n")
         self.final.chmod(0o755)
         self.assertIn(b"usage:", self.call("--help").stdout)
-        self.assertEqual((self.root / "log").read_text().count("fetch"), 1)
+        self.assertEqual((self.root / "log").read_text().count("fetch"), 1, details)
 
     def test_bad_download_and_retry(self):
         data = self.payload.read_bytes()

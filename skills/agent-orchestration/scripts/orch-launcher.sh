@@ -135,7 +135,7 @@ fetch_pin() {
   url=${base%/}/engine-v$version/agent-orchestration-$target
   tmp=$(mktemp "$entry/.orch.XXXXXXXX") || manual 'choose a writable AO_BIN_CACHE_DIR'
   if command -v curl >/dev/null; then
-    curl -q -fsSL --connect-timeout 10 --max-time 120 "$url" >"$tmp" || manual 'download failed'
+    curl -q -fsSL --connect-timeout 10 "$url" >"$tmp" || manual 'download failed'
   else
     wget -T 30 -t 1 -qO- "$url" >"$tmp" || manual 'download failed'
   fi
