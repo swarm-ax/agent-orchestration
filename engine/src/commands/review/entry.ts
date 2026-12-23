@@ -10,6 +10,7 @@ export * from "./candidate.ts";
 export * from "./cap-decide.ts";
 export * from "./cap-flow.ts";
 export * from "./coverage.ts";
+export * from "./evidence-store.ts";
 export * from "./final-review.ts";
 export * from "./glob.ts";
 export * from "./independence.ts";

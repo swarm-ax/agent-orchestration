@@ -95,6 +95,8 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly fixCommand: (spec: FixSpec) => string;
   /** `_record_review(...)`; it raises what the command reports. */
   readonly record: (input: RecordInput, context: RecordContext) => RecordedTurn;
+  /** Whether `_store_imported_report` could act on this host: where it could, the round is Python's. */
+  readonly reportStore?: (assets: RoundAssets) => boolean;
   /** `_finish_recording(...)`: its lines and gate calls go through `out`, the round's held output. */
   readonly finish: (input: Finishing, gate: Gate, retries: Retries, out: Out) => number;
   /** Cross-PR lineage for the round's checkout; without it the round is Python's. */
@@ -237,7 +239,8 @@ function recordTurn<G>(
     return action(ports, 1, built.message);
   }
   if (a.land === true) throw new Defer("--land is not ported");
-  if (truthy(a.from_report)) throw new Defer("the imported report store runs after the write");
+  if (truthy(a.from_report) && ports.reportStore?.(assets) !== false)
+    throw new Defer("the imported report store runs after the write");
   const threshold = escalationThreshold(assets);
   const retry = retries(ports, repoDir, repo, ref);
   const rebaseFrom = optional(a.rebase_from);
