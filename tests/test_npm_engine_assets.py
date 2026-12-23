@@ -153,8 +153,8 @@ class EngineAssets(unittest.TestCase):
                 self.fetch(wait_seconds=65)
         self.assertEqual(sleeps, [30, 30, 5])
         self.assertEqual([call[1:3] for call in self.calls].count(["release", "view"]), 3, "a query started at the deadline")
-        self.assertLessEqual(max(self.timeouts), 300)
-        self.assertEqual(self.timeouts[0], 65)
+        # each command may run only as long as the time left (65, 35, then the 10 s floor), never the first allowance again
+        self.assertEqual(self.timeouts, [65, 35, 10])
 
     def test_the_command_prints_only_the_engine_tag_on_stdout(self):
         out, err = io.StringIO(), io.StringIO()
