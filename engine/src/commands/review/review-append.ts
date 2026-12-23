@@ -3,10 +3,11 @@
 // and _encode_event, orch_store.py and orch_ledger.py) on a single-layout ledger, rotated at the
 // size the assets set. The identity decoration and the write admission are the caller's ports.
 import { randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { safeRef } from "../ledger/attempt.ts";
-import { AppendFailed, appendLine, hostId, ledgerPath } from "../ledger/store.ts";
+import { AppendFailed, appendLine, hostId, ledgerPath, rolledUp } from "../ledger/store.ts";
 import { isMap, put, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
@@ -108,9 +109,10 @@ class Held extends Error {}
 export interface ReviewWrite {
   (row: Row, admit: () => string | undefined, ready?: () => void): string | undefined;
   /** Defers when the assets set ledger storage the port does not mirror, the skill version needs
-   *  Python, the host identity is not yet created, or the ledger is split or ordered; a ledger
-   *  folder not created yet holds no ledger, and a ledger at the rotation size passes, since the
-   *  append rotates it. The append checks them again under its writers' lock (a2b-r2 F2). */
+   *  Python, the host identity is not yet created, the ledger is split or ordered, its path is not a
+   *  plain file, or it is due to rotate beside a rollup; a ledger folder not created yet holds no
+   *  ledger, and a ledger at the rotation size passes, since the append rotates it. The append
+   *  checks them again (a2b-r2 F2, rw-r1 F2). */
   readonly check: () => void;
 }
 
@@ -119,35 +121,65 @@ const deferral = (error: unknown): Defer =>
   error instanceof Defer ? error : new Defer("the store defers the review row", { cause: error });
 const missing = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 
+/** The rotation's own deferral under the writers' lock, decided before that lock's file exists:
+ *  only Python rotates a ledger beside a rollup. `ledgerPath` already deferred on a path that is not
+ *  a regular file. */
+function unlocked(real: string, rotateAt: number): void {
+  const size = lstatSync(real, { throwIfNoEntry: false })?.size ?? 0;
+  if (rotateAt > 0 && size >= rotateAt && rolledUp(real))
+    throw new Defer("rotated ledger segments");
+}
+
+/** The ledger file under the writers' lock, before the store opens it. */
+interface Seen {
+  readonly real: string;
+  readonly ino: number;
+  readonly dev: number;
+}
+
+/** Whether the file `seen` named has left its name: the rotation renamed it to an archive. */
+function renamed(seen: Seen | undefined): boolean {
+  if (seen === undefined) return false;
+  try {
+    const now = lstatSync(seen.real, { throwIfNoEntry: false });
+    return now === undefined || now.ino !== seen.ino || now.dev !== seen.dev;
+  } catch {
+    return true;
+  }
+}
+
 /** The store's append of one review row after `admit` passes under its writers' lock, or `admit`'s
  *  hold with nothing written. A ledger at the assets' rotation size rotates under the lock first, as
- *  Python's does. `Defer` before any byte: the assets set storage the port does not mirror, the
- *  ledger is split or ordered, its writers' lock is busy, the host identity is not yet created, or
- *  `admit` throws. `ready` runs after all of them, right before the first byte, and what it raises
- *  is raised as it is. After the first byte, `AppendFailed`. */
+ *  Python's does. `Defer` while nothing changed: what `check` defers on, the writers' lock is busy,
+ *  `admit` throws, or the rotation fails before its rename. `ready` runs after all of them, right
+ *  before the first byte, and what it raises is raised as it is. After the rotation's rename or the
+ *  first byte, `AppendFailed` (rw-r1 F1). */
 export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv): ReviewWrite {
   const rotation = () => reviewRotation(assets, env.env);
   const check = () => {
     try {
-      rotation();
+      const rotateAt = rotation();
       if (!VERSION.test(env.skillVersion)) throw new Defer("the skill version needs Python");
       hostId(env.env);
-      ledgerPath(path, true); // only its realpath of the ledger's folder fails with ENOENT
+      unlocked(ledgerPath(path, true), rotateAt); // only the realpath of its folder fails with ENOENT
     } catch (error) {
       if (!missing(error)) throw deferral(error);
     }
   };
   const write = (row: Row, admit: () => string | undefined, ready?: () => void) => {
-    const store = { begun: false };
+    const store: { begun: boolean; seen?: Seen } = { begun: false };
     try {
       const rotateAt = rotation();
       const real = ledgerPath(path, true);
       const host = hostId(env.env);
       const key = env.key?.() ?? randomUUID().replaceAll("-", "");
       const line = reviewLine(row, { host, key, version: env.skillVersion });
+      unlocked(real, rotateAt);
       const admitted = () => {
         const held = admit();
         if (held !== undefined) throw new Held(held);
+        const found = lstatSync(real, { throwIfNoEntry: false });
+        if (found !== undefined) store.seen = { real, ino: found.ino, dev: found.dev };
       };
       const begin = () => {
         store.begun = true;
@@ -157,8 +189,11 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
       return undefined;
     } catch (error) {
       if (error instanceof Held) return error.message;
-      // Only a failure after the first byte is an AppendFailed; anything earlier wrote nothing.
+      // Only a failure after the rotation's rename or the first byte is an AppendFailed; anything
+      // earlier changed nothing.
       if (store.begun || error instanceof AppendFailed) throw error;
+      if (renamed(store.seen))
+        throw new AppendFailed(`rotating the ledger failed: ${(error as Error).message}`);
       throw deferral(error);
     }
   };

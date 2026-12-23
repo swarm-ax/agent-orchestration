@@ -4,6 +4,7 @@
 // and index keys must hold the values the port behaves as, and every other key defers.
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import {
   checkOverlays,
   checkStorage,
@@ -40,6 +41,10 @@ const READ_ONLY: readonly string[] = [
   "quota_sample_min_minutes",
 ];
 
+/** A line that sets the rotation beside a `#` and a quote: `log`'s check reads the `#` as a comment
+ *  even inside a quoted value before it, and would miss a float after it (rw-r1 F3). */
+const QUOTED_HASH = pythonRegex(String.raw`^(?=[^\n]*rotate_bytes)(?=[^\n]*#)[^\n]*["']`, "m");
+
 function check(assets: StorageAssets, env: Readonly<Record<string, string | undefined>>): number {
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? ""))
     throw new Defer("AO_LEDGER_INDEX is invalid");
@@ -50,7 +55,8 @@ function check(assets: StorageAssets, env: Readonly<Record<string, string | unde
   for (const key of ledger.keys())
     if (!READ_ONLY.includes(key) && !STORAGE_KEYS.includes(key))
       throw new Defer(`ledger.${key} needs Python`);
-  if (oddStorageText(assets.text)) throw new Defer("assets need Python to read");
+  if (oddStorageText(assets.text) || QUOTED_HASH.test(assets.text))
+    throw new Defer("assets need Python to read");
   checkStorage(assets.map);
   return rotateAt(assets.map);
 }
