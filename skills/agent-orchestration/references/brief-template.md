@@ -12,13 +12,13 @@ VERIFICATION: <commands, expected results, and evidence to return>
 
 Paste the [cross-repo workspace block](harnesses.md#cross-repository-dispatch) as `WORKSPACE:` when available. Give reviewers the raw diff or an evidence pack. Supply concrete commands in `VERIFICATION:` unless the repo's `Verification` policy supplies them. An authored block overrides the policy.
 
-Run `orch.py launch SPEC` to generate the payload and selection receipt. For a preview, use `orch.py launch SPEC --print-brief --harness NAME`. A preview writes text on stdout and guidance on stderr. Generate the payload before dispatching and bind the observation with the printed `dispatch-check` command.
+Run `scripts/orch launch SPEC` to generate the payload and selection receipt. For a preview, use `scripts/orch launch SPEC --print-brief --harness NAME`. A preview writes text on stdout and guidance on stderr. Generate the payload before dispatching and bind the observation with the printed `dispatch-check` command.
 
 *Done when*: the selected harness receives the brief and its observation is bound to the receipt.
 
 ## Inputs and defaults
 
-- **Runtime**: a prepared checkout (`scripts/worktree-setup.sh`) or a matching `orch-native` executable beside `orch.py` enables compile and lint. On a Python-only installation, set `brief` to a hand-written file.
+- **Runtime**: a prepared checkout (`scripts/worktree-setup.sh`) or a matching `orch-native` executable in `scripts/` enables compile and lint. On a Python-only installation, set `brief` to a hand-written file.
 - **Harness**: `--harness` overrides the spec's `harness`. A preview requires one of these inputs. Dispatch defaults to `t3` for JSON. `codex` adds the CLI command. Other harnesses receive text. `--out` overrides the default `<name>.payload.json` or `<name>.payload.txt`.
 - **Scope**: `--ref` defaults to the title slug or orchestrator phase ref. Reuse the item ref for review history. `--head` defaults to checkout HEAD. Add finding details to the evidence pack when the ledger holds only counts. `--run-id` defaults to `auto` for dispatch. `--paths` defaults to an empty list. Pass normalized repo-relative globs for the receipt and concrete changed paths for [Review-skip](repo-policy.md#repository-path-globs).
 - **Publish**: `--review-required` defaults to `yes`. Pass `no` after confirming the item may land without independent review. [Repo policy](repo-policy.md) and assets supply publication mode, commands, and defaults.
@@ -33,9 +33,9 @@ Fill the common line and your role's line. Use `FIELD: value` on its own line. S
 - **Orchestrator** — `PUBLISH_MODE` and `LANDING`.
 - **Fix round** (implementer) — add `COUNTEREXAMPLES`: one test per reviewer-prescribed rule, as [fix rounds](review.md#re-reviews-and-evidence-packs) define it.
 - **Format rule** (any role that fixes URL or ref parsing, ids, or similar) — add `INPUT_SHAPES` first: an inventory of real inputs from the forges and trackers the skill already supports, gathered before the rule is chosen. Turn the inventory into tests in the project's own suite. A rule picked from one shape breaks the others.
-- **Reviewer** — `REVIEWED HEAD`, `PRIOR FINDINGS`, `REVIEWED RANGES`, `REVIEW VERIFICATION`, `REVIEW FINDINGS`, `DELTA BLOCKING CLASSES`, `VERDICT`. Use the [review rules](review.md#re-reviews-and-evidence-packs). Paste the `REVIEWER ONLY` report format from `orch.py select --role reviewer` or `orch.py review-round --brief`.
+- **Reviewer** — `REVIEWED HEAD`, `PRIOR FINDINGS`, `REVIEWED RANGES`, `REVIEW VERIFICATION`, `REVIEW FINDINGS`, `DELTA BLOCKING CLASSES`, `VERDICT`. Use the [review rules](review.md#re-reviews-and-evidence-packs). Paste the `REVIEWER ONLY` report format from `scripts/orch select --role reviewer` or `scripts/orch review-round --brief`.
 
-Use `orch.py launch --check-brief FILE --brief-role ROLE` when the engine is available. The role defaults to a `ROLE:` block or is inferred from reviewer fields. Existing briefs can keep `REPORT (short, required):` with the landing directions in `CONSTRAINTS:` and the four `REVIEWER ONLY:` blocks.
+Use `scripts/orch launch --check-brief FILE --brief-role ROLE` when the engine is available. The role defaults to a `ROLE:` block or is inferred from reviewer fields. Existing briefs can keep `REPORT (short, required):` with the landing directions in `CONSTRAINTS:` and the four `REVIEWER ONLY:` blocks.
 
 In implementer and orchestrator `REPORT` fields, require the [handback receipt](escalation.md#receipt-format).
 
@@ -56,7 +56,7 @@ Start the report with `STATUS: DONE|BLOCKED|INCOMPLETE|ESCALATE`. Include change
 
 ## Acknowledgment
 
-Resolve owner language and acknowledgment policy with `orch.py report`. From a child's report, relay to the user only the one-line summary. Keep evidence and obstacles in the PR or report.
+Resolve owner language and acknowledgment policy with `scripts/orch report`. From a child's report, relay to the user only the one-line summary. Keep evidence and obstacles in the PR or report.
 
 ## Self-review and doc review
 

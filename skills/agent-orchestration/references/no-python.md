@@ -6,7 +6,7 @@ Use this reference when Python cannot run. Apply the approval gates in [SKILL.md
 
 Read `.agents/orchestration.md` or the repo's `AGENTS.md` orchestration section for policy. Use the [policy contract](repo-policy.md#contract) and user assets. For a confirmed account reset, set `status: ok` and clear its lockout fields. Combine the shared catalog with any local catalog overlay beside the user’s assets. Apply defaults if assets are missing. Choose the delegation surface using the [surface settings](repo-policy.md#surface-settings) and the conversation authorization gate.
 
-Score the [classification rubric](selection.md#classification-rubric-orchpy-classify) and map the scores:
+Score the [classification rubric](selection.md#classification-rubric-scriptsorch-classify) and map the scores:
 
 - **Complexity** from `C = size + uncertainty + deps + verification`: `0–1` `trivial`, `2–3` `standard`, `4–6` `hard`, `7–8` `frontier`.
 - **Risk** from `consequences`: `0` `low`, `1` `medium`, `2` `high`.

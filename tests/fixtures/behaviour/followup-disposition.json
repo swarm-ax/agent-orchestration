@@ -10,8 +10,8 @@
   "passages": [
     [
       "references/verification.md",
-      "**Review gate**: run `orch.py land-check --ref ITEM --risk RISK`",
-      "02ba6c75a35bf0e804f0a947f53d7d316fbad41dcb808160811da51de9435b23"
+      "**Review gate**: run `scripts/orch land-check --ref ITEM --risk RISK`",
+      "127cb56fc5ae0092d84f2822d981dd00cfc113a857d1756223ce3ef217454ba8"
     ]
   ],
   "replay": [

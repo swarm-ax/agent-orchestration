@@ -45,7 +45,7 @@ it. `references/` resolves in the citing skill, or in any skills/*/ for README.m
 Rule `cli` (docs <-> CLI): imports `build_parser()` from skills/agent-orchestration/scripts/orch.py and
 tools/repo.py under the checked root, then reads every checked markdown file (the `links` set, README.md and
 AGENTS.md included). Only code is scanned: inline code spans and fenced lines (a trailing `\\` joins the next
-line; ` # comment` tails are dropped). Each `orch.py <sub>` / `repo.py <sub>` mention must name a real subcommand,
+line; ` # comment` tails are dropped). Each `scripts/orch <sub>`, `orch.py <sub>` or `repo.py <sub>` mention must name a real subcommand,
 and the `--flags` after it, up to the next mention in the same span, must belong to that subcommand (or be --help).
 Every subcommand of either script must also be mentioned in README.md.
 

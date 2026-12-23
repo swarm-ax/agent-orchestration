@@ -23,4 +23,4 @@ Use [Step 3](../SKILL.md#3-choose-model--effort) to select for the item and foll
 
 ## Follow-up kinds and due rule
 
-Run `scripts/orch.py followups --due --available <pairs>` and follow its `action:` line. Clear the follow-up after a verified launch or resume using `orch.py followups --done <ref>`. When stale entries are reported, run `orch.py followups --stale` and follow its `action:` line.
+Run `scripts/orch followups --due --available <pairs>` and follow its `action:` line. Clear the follow-up after a verified launch or resume using `scripts/orch followups --done <ref>`. When stale entries are reported, run `scripts/orch followups --stale` and follow its `action:` line.

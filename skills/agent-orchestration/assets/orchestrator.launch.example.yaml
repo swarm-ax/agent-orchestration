@@ -1,4 +1,4 @@
-# Example launch spec for `python3 scripts/orch.py launch <name>.launch.yaml`.
+# Example launch spec for `scripts/orch launch <name>.launch.yaml`.
 # Keep real launch specs and briefs in ~/.config/agent-orchestration/plans/ (outside git).
 version: 1
 role: orchestrator                 # orchestrator | implementer | reviewer

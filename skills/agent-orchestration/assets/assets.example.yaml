@@ -1,5 +1,5 @@
 # Copy to ~/.config/agent-orchestration/assets.yaml or set AGENT_ORCHESTRATION_ASSETS.
-# Keep personal quota data outside git repositories and in this YAML subset for orch.py.
+# Keep personal quota data outside git repositories and in this YAML subset for the skill.
 version: 1
 updated: 2026-11-20T09:00:00+00:00
 preferences:
@@ -7,7 +7,7 @@ preferences:
   # An explicit python on either side wins, so a stale AO_ENGINE cannot undo rollback.
   # Otherwise nonempty AO_ENGINE wins. Empty variables inherit these values.
   runtime:
-    engine: python  # python | hybrid | ts. All commands still run in Python.
+    engine: python  # python | hybrid | ts. The launcher defaults to Python.
     # native: false or AO_NATIVE=0 disables native, even with a stale AO_NATIVE=1.
     native: true  # Prefer native by default. AO_NATIVE=1 can enable it only without a false pin.
     # slice_overrides: {}  # Dry-run only; override a slice with e.g. {A: node}.

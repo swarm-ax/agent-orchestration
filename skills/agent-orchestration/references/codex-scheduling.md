@@ -1,13 +1,13 @@
 # Codex CLI scheduling
 
-Render a user timer with `scripts/orch.py schedule-codex`. Read `runs:` for the command the service will execute and follow the final `action:` line. Rendering is a dry run. Install the printed `timer:` command, a persistent user unit, a cron entry or an `at` job only when authorized.
+Render a user timer with `scripts/orch schedule-codex`. Read `runs:` for the command the service will execute and follow the final `action:` line. Rendering is a dry run. Install the printed `timer:` command, a persistent user unit, a cron entry or an `at` job only when authorized.
 
 ## Resume after quota renewal
 
 Confirm the session is stopped, run `exhaust` or `select`, and follow its action. Use the wakeup time supplied by the quota decision and the original working directory. In the launch spec, list offers for the account that owns the session. Use the block-form providers list from `assets.example.yaml` so the quota probe can update it.
 
 ```sh
-scripts/orch.py schedule-codex resume worker-quota --at '<reset-with-offset>' --spec task.launch.yaml --session '<uuid>'
+scripts/orch schedule-codex resume worker-quota --at '<reset-with-offset>' --spec task.launch.yaml --session '<uuid>'
 ```
 
 Before printing the timer command, the scheduler checks:
@@ -23,9 +23,9 @@ Read `runs:` when rendering the timer to verify its command. When the timer fire
 ## Refresh board and supervise workers
 
 ```sh
-scripts/orch.py schedule-codex board orchestration-board --calendar hourly --publish board.json
-scripts/orch.py schedule-codex tick orchestration-stalls --calendar hourly --mine "$owner_id"
-scripts/orch.py schedule-codex tick orchestration-supervision --mine "$owner_id"
+scripts/orch schedule-codex board orchestration-board --calendar hourly --publish board.json
+scripts/orch schedule-codex tick orchestration-stalls --calendar hourly --mine "$owner_id"
+scripts/orch schedule-codex tick orchestration-supervision --mine "$owner_id"
 ```
 
 Set `owner_id` to the owning conversation. The third example uses the configured tick interval after each run. Use a shared normalized snapshot for mixed harness plans. Follow board or tick actions via the journal or the owner-scoped board. Deliver each alert to its recipient separately.
