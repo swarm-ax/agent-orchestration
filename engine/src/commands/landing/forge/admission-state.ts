@@ -1,14 +1,14 @@
 // F15.1 and F15.6-F15.10, `orch_landing_once._github_landing_state` and `_adapter_admission`: what
 // the forge says of a one-call landing before and after its review. They are range-read's
 // `oneCallState` and `adapterAdmission`; the identity router's calls are no-ops until B7.
-import { isAscii, pyStrip } from "../../../commands-dispatch/pycompat.ts";
 import { isCommitSha } from "../../review/refs.ts";
 import { Defer } from "../../review/report-text.ts";
 import { receiptPreflight } from "../args.ts";
 import type { LandArgs } from "../command.ts";
 import type { Admission, AdmissionOptions, AdmissionPorts } from "./admission-ports.ts";
-import { confirmAdmission, removedFromQueue, reviewFixAt } from "./admission.ts";
+import { beforeForge, confirmAdmission, removedFromQueue, reviewFixAt } from "./admission.ts";
 import { PyValueError } from "./errors.ts";
+import { pyNonblank } from "./forge-text.ts";
 import { isDict, type PyJson, type PyObject } from "./py-json.ts";
 import { pyEq, pyTruthy, sameItem } from "./py-value.ts";
 
@@ -35,6 +35,9 @@ export function githubOneCallState(
   const target = a["target"];
   if (typeof target !== "string") throw new Defer("a GitHub target that is not text");
   const reviewed = options.reviewed ?? null;
+  beforeForge(a, [reviewed]);
+  if (reviewed !== null && !("_linked_issues" in a))
+    throw new Defer("Python raises AttributeError without issues");
   const retryRemoved = (a["retry_removed"] ?? null) as PyJson;
   const confirmed: PyJson[] = [];
   const [head, branch, status, issues] = ports.landingState(target, {
@@ -60,11 +63,8 @@ function githubStatus(
   reviewed: PyObject | null,
 ): void {
   if (status === "queued" || status === "merged") {
-    if (reviewed !== null) {
-      if (!("_linked_issues" in a)) throw new Defer("Python raises AttributeError without issues");
-      if (!sameItem(issues, a["_linked_issues"] as PyJson))
-        throw new PyValueError("forge linked issues changed while checking the reviewed range");
-    }
+    if (reviewed !== null && !sameItem(issues, a["_linked_issues"] as PyJson))
+      throw new PyValueError("forge linked issues changed while checking the reviewed range");
     confirmAdmission(ports, a, admission, status, head, branch, reviewed);
   }
   if (status === "removed") {
@@ -75,16 +75,6 @@ function githubStatus(
   }
   if (status === "closed")
     throw new PyValueError("the pull request is closed; reopen it before landing");
-}
-
-/** `text.strip()` is not empty. An ASCII character that is not a space decides it; otherwise
- * Python's Unicode whitespace decides non-ASCII text. */
-function nonblank(text: string): boolean {
-  let ascii = "";
-  for (const char of text) if (isAscii(char)) ascii += char;
-  if (pyStrip(ascii) !== "") return true;
-  if (isAscii(text)) return false;
-  throw new Defer("Python's str.strip decides text of non-ASCII spaces");
 }
 
 /** The adapter's `status` operation; its failure recovers by checking the receipt again. */
@@ -119,16 +109,14 @@ function adapterSettled(
     typeof head !== "string" ||
     !isCommitSha(head) ||
     typeof branch !== "string" ||
-    !nonblank(branch)
+    !pyNonblank(branch)
   ) {
     a["_landing_recovery"] = preflight(a, admission, ["--plan"]);
     throw new PyValueError(
       "make the forge adapter report the queued or merged head and base_ref in status",
     );
   }
-  const live = state.get("head");
-  if (live === undefined || !state.has("base_ref"))
-    throw new Defer("Python raises KeyError for a live range without head or base_ref");
+  const live = state.get("head") ?? null;
   if (!onRange(head, branch, state)) {
     a["_landing_recovery"] = reviewFixAt(ports, a, live);
     throw new PyValueError(`forge status head ${head} on ${branch} differs from the live PR range`);
@@ -145,6 +133,7 @@ export function adapterAdmission(
   state: PyObject,
   options: AdmissionOptions = {},
 ): void {
+  beforeForge(a, [options.reviewed ?? null, state]);
   const result = adapterStatus(ports, a, admission, state, options);
   const status = isDict(result) ? (result.get("status") ?? null) : null;
   if (isDict(result) && (status === "pending" || status === "merged")) {
@@ -153,7 +142,7 @@ export function adapterAdmission(
     return;
   }
   const reason = isDict(result) ? result.get("reason") : undefined;
-  if (isDict(result) && status === "removed" && typeof reason === "string" && nonblank(reason)) {
+  if (isDict(result) && status === "removed" && typeof reason === "string" && pyNonblank(reason)) {
     const id = result.get("removal_id") ?? null;
     if (pyTruthy(id) && pyEq(id, (a["retry_removed"] ?? null) as PyJson)) {
       a["_confirmed_retry_removed"] = id;

@@ -8,11 +8,11 @@ import { admissionPath } from "../args.ts";
 import { landCheckCommand, optStr } from "../command.ts";
 import type { LandArgs } from "../command.ts";
 import type { Admission, AdmissionPorts } from "./admission-ports.ts";
-import { PyOSError, PyValueError } from "./errors.ts";
+import { PyOSError, PyTypeError, PyValueError } from "./errors.ts";
 import { pyDumps } from "./executable.ts";
-import { isPrintableText } from "./forge-text.ts";
-import { isDict, type PyJson, type PyObject } from "./py-json.ts";
-import { pyEq } from "./py-value.ts";
+import { pyIsPrintable } from "./forge-text.ts";
+import { isDict, isList, PyFloat, type PyJson, type PyObject } from "./py-json.ts";
+import { pyEq, pyStr } from "./py-value.ts";
 
 /** `_LandingSettled(status)`: the forge already reports this invocation's terminal outcome. */
 export class LandingSettled extends Error {
@@ -66,10 +66,26 @@ export function reviewFixAt(ports: AdmissionPorts, a: LandArgs, head: PyJson): s
   return ports.reviewFix(a, root, a["repo_name"], a["target"], null, head);
 }
 
-/** A head or base branch Python's f-string prints. */
-function shown(value: PyJson): string {
-  if (typeof value !== "string") throw new Defer("a status head or branch that is not text");
-  return value;
+/** What `_confirm_admission` and `_save_admission` read once the forge answered: `--head` and the
+ * ranges' `head` and `base_ref`. They are checked before the forge call, so that a Defer comes
+ * first (Python may not reach them). */
+export function beforeForge(
+  a: Record<string, unknown>,
+  ranges: readonly (PyObject | null)[],
+): void {
+  if (!isAscii(optStr(a, "head") ?? "")) throw new Defer("a non-ASCII --head");
+  for (const range of ranges)
+    if (range !== null && (!range.has("head") || !range.has("base_ref")))
+      throw new Defer("Python raises KeyError for a range without head or base_ref");
+}
+
+/** `type(value).__name__` of a JSON value that is not text. */
+function pyTypeName(value: PyJson): string {
+  if (value === null) return "NoneType";
+  if (typeof value === "number") return "int";
+  if (typeof value === "boolean") return "bool";
+  if (value instanceof PyFloat) return "float";
+  return isList(value) ? "list" : "dict";
 }
 
 /** `_confirm_admission(core, a, status, head, branch, reviewed)`: an unreviewed status records what
@@ -101,24 +117,24 @@ export function confirmAdmission(
       throw new LandingSettled(status);
     }
   }
-  const message = `${status} head ${shown(head)} on ${shown(branch)} does not match the admitted reviewed range`;
+  const message = `${status} head ${pyStr(head)} on ${pyStr(branch)} does not match the admitted reviewed range`;
   a["_landing_recovery"] = reviewFixAt(ports, a, head);
   throw new PyValueError(message);
 }
 
 /** `_removed_from_queue(core, a, reason, event_id)`: the retry for a stable removal id, else the
- * executable adapter to fix. */
+ * executable adapter to fix. A reason that is not text raises Python's `TypeError`: a list takes
+ * `+=` and fails only the concatenation. */
 export function removedFromQueue(
   a: Record<string, unknown>,
   reason: PyJson,
   eventId: PyJson,
 ): never {
-  if (typeof reason !== "string") throw new Defer("a merge queue removal reason that is not text");
   let why = reason;
   if (
     typeof eventId === "string" &&
     eventId !== "" &&
-    isPrintableText(eventId) &&
+    pyIsPrintable(eventId) &&
     !eventId.startsWith("-")
   )
     a["_landing_recovery"] = landCheckCommand(a, ["--retry-removed", eventId], ["head", "base"]);
@@ -126,7 +142,12 @@ export function removedFromQueue(
     const adapter = a["adapter"];
     if (typeof adapter !== "string") throw new Defer("shlex.quote needs an adapter that is text");
     a["_landing_recovery"] = '"${EDITOR:-vi}" ' + shellQuote(adapter);
-    why += "; make the adapter report a stable removal_id before retrying";
+    if (typeof why === "string")
+      why += "; make the adapter report a stable removal_id before retrying";
+    else if (!isList(why))
+      throw new PyTypeError(`unsupported operand type(s) for +=: '${pyTypeName(why)}' and 'str'`);
   }
+  if (typeof why !== "string")
+    throw new PyTypeError(`can only concatenate str (not "${pyTypeName(why)}") to str`);
   throw new PyValueError("removed from the merge queue: " + why);
 }
