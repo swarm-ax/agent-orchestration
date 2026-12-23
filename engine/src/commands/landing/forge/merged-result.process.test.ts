@@ -1,8 +1,10 @@
 // `_merged_result_check` (cases.md F17) against Python on real git and real checks, and node's
 // check runner, leftover scan and temporary tree on their own.
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -355,8 +357,10 @@ void test("the pump's JSON reads in a closed world: anything else is no run", ()
     "z",
     [],
   ]);
-  for (const kind of ["timeout", "error"])
-    assert.deepEqual(read(json({ kind, status: 1 })), [{ kind }, "z", []]);
+  for (const kind of ["timeout", "error"]) {
+    assert.deepEqual(read(json({ kind })), [{ kind }, "z", []]);
+    assert.equal(read(json({ kind, status: 1 })), null);
+  }
   const full = Buffer.alloc(8192, "z").toString("base64");
   assert.equal(read(json({ kind: "exit", status: 0 }, full))?.[1], "z".repeat(8192));
   const malformed = [
@@ -373,8 +377,58 @@ void test("the pump's JSON reads in a closed world: anything else is no run", ()
     json({ kind: "exit" }),
     json({ kind: "exit", status: "1" }),
     json({ kind: "other", status: 1 }),
+    json({ kind: "exit", status: 1, extra: 0 }),
+    JSON.stringify({ outcome: { kind: "exit", status: 1 }, tail: "", extra: 0 }),
+    '{"outcome":{"kind":"exit","status":1},"tail":"","__proto__":0}',
+    json({ kind: "exit", status: 1 }, "eg"),
+    json({ kind: "exit", status: 1 }, "e g=="),
+    "merged-result: exit 1",
   ];
   for (const text of malformed) assert.equal(read(text), null, text);
+});
+
+void test("a pump that dies is an error outcome, which defers without a path, and no node outlives node (F3)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "b6k-dead-"));
+  const pids: number[] = [];
+  try {
+    // The check kills the pump that runs it.
+    const op = { ...single(root, null), command: ["sh", "-c", "kill -9 $PPID; exit 0"] };
+    const done = ours(op);
+    assert.equal(done.result, "defer");
+    assert.ok(done.reason !== undefined && !done.reason.includes("/"), done.reason);
+    assert.deepEqual(readdirSync(join(op.cwd, "tmpbase")), []);
+    // Node dies by SIGKILL during a check: its pump exits soon after, and the check stays.
+    const ids = join(root, "ids");
+    const script = `import { nodeRunCheck } from ${JSON.stringify(import.meta.resolve("./entry.ts"))};
+nodeRunCheck({ file: "sh", args: ["-c", 'echo $PPID $$ > "$1.new"; mv "$1.new" "$1"; exec sleep 30', "sh", ${JSON.stringify(ids)}], cwd: ${JSON.stringify(root)}, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, timeoutMs: 30000, output: ${JSON.stringify(join(root, "fifo"))} });`;
+    const engine = spawn(process.execPath, ["--input-type=module", "-e", script], {
+      stdio: "ignore",
+    });
+    const alive = (pid: number) => {
+      const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+      return state.stdout.trim() !== "" && !state.stdout.trim().startsWith("Z");
+    };
+    const until = async (ready: () => boolean) => {
+      for (let waited = 0; !ready() && waited < 10_000; waited += 50)
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      return ready();
+    };
+    assert.ok(await until(() => existsSync(ids)));
+    const [pump = 0, check = 0] = readFileSync(ids, "utf8").trim().split(" ").map(Number);
+    pids.push(pump, check);
+    engine.kill("SIGKILL");
+    assert.ok(await until(() => !alive(pump)), "the pump outlived node");
+    assert.ok(alive(check));
+  } finally {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It is gone.
+      }
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 void test("node's temporary tree removes read-only directories and reports a tree it cannot remove", () => {
