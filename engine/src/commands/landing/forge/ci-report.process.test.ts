@@ -88,8 +88,8 @@ function ports(
   };
 }
 
-/** One operation: `[outcome, stdout, calls]`, or "deferred". */
-function typescript(here: string, op: CiOp): unknown[] | "deferred" {
+/** One operation: `[outcome, stdout, calls]`, or what a defer printed. */
+function typescript(here: string, op: CiOp): unknown[] | { deferred: string } {
   const calls: unknown[][] = [];
   let printed = "";
   const emit = (line: string) => (printed += line + "\n");
@@ -146,7 +146,7 @@ function typescript(here: string, op: CiOp): unknown[] | "deferred" {
       ];
     } else assert.fail(op.kind);
   } catch (error) {
-    if (error instanceof Defer) return "deferred";
+    if (error instanceof Defer) return { deferred: printed };
     assert.ok(error instanceof PyKeyError, `unexpected ${String(error)}`);
     outcome = ["raise", "KeyError", error.message];
   }
@@ -212,7 +212,9 @@ void test("seeded CI report operations match Python's outcomes, output, calls an
       }
       const got = typescript(here, op);
       const want = expected[index];
-      if (got === "deferred") {
+      if (!Array.isArray(got)) {
+        // #1646 F1: a defer prints nothing, so Python's run of it prints each line once.
+        assert.equal(got.deferred, "", `op ${index} deferred after output: ${JSON.stringify(op)}`);
         tainted.add(op.dir);
         deferred += 1;
         continue;

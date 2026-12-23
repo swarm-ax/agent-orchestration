@@ -1,5 +1,6 @@
 // The one-line texts holds show for forge and adapter failures (`_single_line`, `_forge_message`,
-// `_command_error`), and the guard that lets Python decide text its Unicode tables would decide.
+// `_command_error`), the guard that lets Python decide text its Unicode tables would decide, and the
+// output a defer drops.
 import { pythonRegex } from "../../../parity/regex.ts";
 import { Defer } from "../../review/report-text.ts";
 import {
@@ -135,4 +136,22 @@ export function commandError(exc: unknown, program = "gh", redact?: Redact, cut?
   )
     return forgeMessage(exc.message, redact);
   return `invalid ${program} response`;
+}
+
+/** Runs `work` with the lines it prints held until it ends. A defer drops them, so a deferred
+ * command prints nothing and Python can run it whole (#1646 F1); after any other error they still
+ * come out, as Python printed them before it raised. */
+export function heldOutput<T>(
+  out: (line: string) => void,
+  work: (held: (line: string) => void) => T,
+): T {
+  const lines: string[] = [];
+  try {
+    return work((line) => void lines.push(line));
+  } catch (error) {
+    if (error instanceof Defer) lines.length = 0;
+    throw error;
+  } finally {
+    for (const line of lines) out(line);
+  }
 }

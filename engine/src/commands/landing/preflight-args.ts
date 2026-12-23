@@ -67,7 +67,7 @@ function nonnumeric(target: string): boolean {
 }
 
 /** `os.path.commonpath((root, path)) == root` for absolute, normalized paths. */
-function inside(root: string, path: string): boolean {
+export function inside(root: string, path: string): boolean {
   const parts = (text: string) => text.split("/").filter((part) => part !== "" && part !== ".");
   const [top, below] = [parts(root), parts(path)];
   return top.every((part, at) => part === below[at]);

@@ -95,7 +95,7 @@ export function expandUser(path: string, env: Env): string {
 }
 
 /** `--ledger`, else `ledger.jsonl` beside `--assets` or the default assets file. */
-function defaultLedger(files: StateFiles, a: LandArgs, { env }: PathContext): string {
+export function defaultLedger(files: StateFiles, a: LandArgs, { env }: PathContext): string {
   const text = (name: string) => (typeof a[name] === "string" ? a[name] : "");
   if (text("ledger") !== "") return text("ledger");
   const override = env["AGENT_ORCHESTRATION_ASSETS"] ?? "";
@@ -172,6 +172,18 @@ export function attemptPath(
   return `${real}.queue-${sha256(pyDumps(range))}`;
 }
 
+/** `core._read_json(receipt)`, whose error the action line prints: Python words a receipt that is not
+ * UTF-8 or not JSON in the words of its version (3.13 names a trailing comma), so those defer. */
+export function readReceipt(files: StateFiles, path: string): PyJson {
+  try {
+    return files.readJson(path);
+  } catch (error) {
+    if (error instanceof PyValueError)
+      throw new Defer("Python's version words a receipt it cannot decode");
+    throw error;
+  }
+}
+
 /** `save_queued_receipt`: the decision as `queued`; a write failure is false, and a queue (not a
  * merge) also prints the advisory. */
 export function saveQueuedReceipt(
@@ -206,6 +218,9 @@ const SPACE = new Set(
     "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000",
   ),
 );
+/** `not text.strip()`. */
+export const pyBlank = (text: string): boolean => codePoints(text).every((code) => SPACE.has(code));
+
 /** `core.COMMIT_SHA`: a full SHA-1 or SHA-256 object name. */
 export const COMMIT_SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 
@@ -220,8 +235,7 @@ export function reportedQueueStatus(current: PyObject, result: PyJson): string |
   // Only a str equals a str in Python, so the status checks are plain comparisons.
   if (status === "pending" || status === "not admitted") return status;
   const reason = result.get("reason");
-  if (status === "removed" && typeof reason === "string")
-    return codePoints(reason).some((code) => !SPACE.has(code)) ? "removed" : null;
+  if (status === "removed" && typeof reason === "string") return pyBlank(reason) ? null : "removed";
   const sha = result.get("sha");
   return status === "merged" && typeof sha === "string" && COMMIT_SHA.test(sha) ? "merged" : null;
 }

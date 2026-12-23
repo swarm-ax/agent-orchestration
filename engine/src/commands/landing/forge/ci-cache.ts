@@ -7,6 +7,7 @@ import { pyInt } from "../../review/report-text.ts";
 import { reportForgeCi } from "./ci-report.ts";
 import { PyOSError, PyValueError } from "./errors.ts";
 import { pyDumps } from "./executable.ts";
+import { heldOutput } from "./forge-text.ts";
 import { isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { at, pyStr } from "./py-value.ts";
@@ -83,8 +84,11 @@ export function newCiAdvisories(
 }
 
 /** `_report_landing_forge_ci(core, state, ledger)`: a draft's skipped checks, then each new
- * advisory with its fix. */
-export function reportLandingForgeCi(ports: CiPorts, ledger: string, state: PyObject): void {
+ * advisory with its fix. The lines wait for the cache, which can defer (#1646 F1). */
+export const reportLandingForgeCi = (ports: CiPorts, ledger: string, state: PyObject): void =>
+  heldOutput(ports.out, (out) => report({ ...ports, out }, ledger, state));
+
+function report(ports: CiPorts, ledger: string, state: PyObject): void {
   const { advisories } = reportForgeCi(state, { draftSkipsOnly: true }, ports.out);
   if (advisories.size === 0) return;
   for (const message of newCiAdvisories(ports, ledger, state, advisories))

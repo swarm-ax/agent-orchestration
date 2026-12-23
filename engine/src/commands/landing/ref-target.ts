@@ -42,6 +42,12 @@ function webRoute(raw: string): (Parts & { readonly issue: boolean }) | null {
   return { authority, path, item, issue: route.toLowerCase() === ISSUES };
 }
 
+/** A GitHub target in its canonical spelling; any other target as it is. */
+export function githubCanonical(target: string): string {
+  const parsed = normalizeCanonicalTarget(target);
+  return parsed?.authority === "github.com" ? parsed.canonical : target;
+}
+
 /** Whether `--ref` names `target`: absent, `PR-N`, the canonical item or its change request URL. */
 export function refNamesTarget(target: string, refRaw: unknown): boolean {
   const expected = parts(target);
