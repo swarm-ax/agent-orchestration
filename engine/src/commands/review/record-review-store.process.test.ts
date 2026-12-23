@@ -4,8 +4,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs, {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -15,7 +17,7 @@ import fs, {
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 
 import { LedgerAccessError, ledgerEntries, recordReview, reviewWriter } from "./entry.ts";
@@ -118,7 +120,12 @@ function ports(path: string, seen: string[], overrides: Partial<RecordPorts> = {
     redesignRounds: () => [],
     decorate: (row) => (seen.push("decorate"), row),
     admit: () => (seen.push("admit"), undefined),
-    write: (row, admit) => (seen.push("write"), writer(path)(row, admit)),
+    write: Object.assign(
+      (row: Row, admit: () => string | undefined) => (seen.push("write"), writer(path)(row, admit)),
+      {
+        check: () => (seen.push("check"), writer(path).check()),
+      },
+    ),
     ...overrides,
   };
 }
@@ -167,8 +174,8 @@ void test("the reviews lock is the first lock taken, and only the write takes th
   });
   assert.equal(free.kind, "recorded");
   const steps = ["refresh", "read", "decorate", "write", "admit", "unlock"];
-  // a2b-r1 F1: one lockless read comes first, for what the ledger defers on.
-  assert.deepEqual(seen, ["read", `lock ${path}.reviews.lock.sqlite`, ...steps]);
+  // a2b-r1 F1 and a2b-r2 F2: the writer's check and one lockless read come first, for what defers.
+  assert.deepEqual(seen, ["check", "read", `lock ${path}.reviews.lock.sqlite`, ...steps]);
   const [line] = readFileSync(path, "utf8").split("\n");
   assert.equal((JSON.parse(line ?? "") as Row).host_id, "host-1");
 });
@@ -184,7 +191,7 @@ void test("the reviews lock is named from the ledger's real path, as Python's re
     ports(linked, seen, { realpath: (file) => realpathSync(file) }),
   );
   assert.equal(turn.kind, "recorded");
-  assert.equal(seen[1], `lock ${path}.reviews.lock.sqlite`);
+  assert.deepEqual(seen.slice(0, 3), ["check", "read", `lock ${path}.reviews.lock.sqlite`]);
 });
 
 void test("the admission runs inside the writers' lock, so no writer comes between it and the row", () => {
@@ -338,7 +345,7 @@ void test("the lockless read defers only on what defers, and leaves the rest to 
   const fresh = join(temp, `fresh-${made++}`, "ledger.jsonl");
   const seen: string[] = [];
   assert.equal(recordReview(input(fresh, self), ports(fresh, seen)).kind, "recorded");
-  assert.deepEqual(seen.slice(0, 2), ["read", `lock ${fresh}.reviews.lock.sqlite`]);
+  assert.deepEqual(seen.slice(0, 3), ["check", "read", `lock ${fresh}.reviews.lock.sqlite`]);
   // A review row without adjudication IDs defers nothing.
   const empty = ledger([{ ...round, run_id: "r0", adjudication_ids: [] }]);
   assert.equal(recordReview(input(empty, self), ports(empty, [])).kind, "recorded");
@@ -354,10 +361,65 @@ void test("the lockless read defers only on what defers, and leaves the rest to 
   });
   assert.throws(() => recordReview(input(failing, self), failed), LedgerAccessError);
   assert.deepEqual(order, [
+    "check",
     "read 1",
     `lock ${failing}.reviews.lock.sqlite`,
     "refresh",
     "read 2",
     "unlock",
   ]);
+});
+
+void test("the writer's check defers on what defers its write and needs no row, before any lock or file (a2b-r2 F2)", () => {
+  const seal = { env: { AO_HOST_ID: "host-1" }, skillVersion: "1.2.3" };
+  const check = (path: string, env: Parameters<typeof reviewWriter>[2] = seal) =>
+    reviewWriter(path, new Map(), env).check();
+  // A ledger whose folder does not exist yet: only the skill version and the host are checked.
+  const fresh = join(temp, `fresh-${made++}`, "ledger.jsonl");
+  assert.equal(check(fresh), undefined);
+  assert.equal(check(ledger()), undefined);
+  for (const env of [
+    { ...seal, env: {} },
+    { ...seal, env: { AO_HOST_ID: "not a host id" } },
+  ])
+    assert.throws(() => check(fresh, env), Defer, JSON.stringify(env));
+  const version = { message: "the skill version needs Python" };
+  assert.throws(() => check(fresh, { ...seal, skillVersion: "dev" }), version);
+  assert.equal(existsSync(dirname(fresh)), false);
+  // A split or ordered ledger, or one due to rotate, defers as its write would, and stays as it was.
+  const ordered = ledger();
+  writeFileSync(`${ordered}.order`, "");
+  const usage = ledger();
+  writeFileSync(`${usage}.usage.jsonl`, "");
+  const full = ledger();
+  writeFileSync(full, Buffer.alloc(2 * 1024 * 1024, 0x0a)); // ROTATE_BYTES, where Python rotates
+  for (const path of [ordered, usage, full]) {
+    const before = readFileSync(path);
+    assert.throws(() => check(path), Defer, path);
+    assert.deepEqual(readFileSync(path), before, path);
+    assert.deepEqual(readdirSync(dirname(path)).sort(), [basename(path), ...extra(path)], path);
+  }
+  // Just under the rotation size it passes: the write rechecks under its writers' lock.
+  const under = ledger();
+  writeFileSync(under, Buffer.alloc(2 * 1024 * 1024 - 1, 0x0a));
+  assert.equal(check(under), undefined);
+  // A failure outside the store's own deferrals defers too, as the write's does.
+  const file = ledger();
+  assert.throws(() => check(join(file, "ledger.jsonl")), Defer);
+});
+
+/** The files a case put beside its ledger. */
+const extra = (path: string): string[] =>
+  [".order", ".usage.jsonl"]
+    .map((suffix) => `${basename(path)}${suffix}`)
+    .filter((name) => existsSync(join(dirname(path), name)));
+
+void test("a turn whose write the writer's check defers takes no lock and reads nothing (a2b-r2 F2)", () => {
+  const path = ledger();
+  const seen: string[] = [];
+  const unknown = reviewWriter(path, new Map(), { env: {}, skillVersion: "1.2.3" });
+  const deferring = ports(path, seen, { write: unknown });
+  assert.throws(() => recordReview(input(path, self), deferring), Defer);
+  assert.deepEqual(seen, []);
+  assert.equal(existsSync(`${path}.reviews.lock.sqlite`), false);
 });

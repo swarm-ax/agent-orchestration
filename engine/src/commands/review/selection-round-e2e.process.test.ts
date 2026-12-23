@@ -248,3 +248,38 @@ void test("a --selection round over adjudicated rounds or a ledger the read defe
     assert.deepEqual(readFileSync(path), before);
   }
 });
+
+void test("a --selection round on a host without its identity or over a ledger due to rotate defers before the reviews lock exists (a2b-r2 F2)", () => {
+  const { cwd, base, head } = pr("a2b-writer");
+  const argv = ["--ref", "v1", "--selection", SEL, "--implementer", "impl-x", "--result", "clean"];
+  const flags = [...argv, ...ranged(base, head), "--catalog", CROSS];
+  const [hostless, rotating] = namespaces(cwd, [flags, flags]) as [Row, Row];
+  // A host whose identity Python has not created yet: no AO_HOST_ID and no host-id file.
+  const home = join(temp, "a2b-writer-home");
+  mkdirSync(home);
+  // Rows of an event no read takes, past the 2 MiB where Python rotates the active ledger first.
+  const pad = { event: "note", ts: "2026-12-22T08:00:00+00:00", text: "x".repeat(1024) };
+  const full = Array.from({ length: 2100 }, () => pad);
+  const range = { cwd, base, head };
+  for (const [ns, rows, host, message] of [
+    [hostless, SELECTED, { HOME: home }, "host id is created by Python"],
+    [rotating, [...full, ...SELECTED], undefined, "ledger needs rotation"],
+  ] as const) {
+    const path = String(ns.ledger);
+    writeFileSync(path, ledger(...rows));
+    const before = readFileSync(path);
+    const deferred = () =>
+      run(ns, stateOf("r", "v1"), range, undefined, null, undefined, [], host, [], {
+        selection,
+      });
+    // The store's own reason under the writer's deferral, so no other error passes.
+    const store = (error: unknown) =>
+      error instanceof Error &&
+      error.message === "the store defers the review row" &&
+      error.cause instanceof Error &&
+      error.cause.message === message;
+    assert.throws(deferred, store, path);
+    assert.equal(existsSync(`${path}.reviews.lock.sqlite`), false, path);
+    assert.deepEqual(readFileSync(path), before);
+  }
+});
