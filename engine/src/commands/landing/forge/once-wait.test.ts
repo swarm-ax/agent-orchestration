@@ -114,9 +114,12 @@ void test("O17: a GitHub queue that may advance its base checks the live base", 
   };
   const run = execute(GITHUB, { useQueue: true }, { forge: verify });
   assert.deepEqual(run.got, PASSED);
-  assert.equal(outcomes[0], undefined);
-  assert.ok(outcomes[1] instanceof LandingRetry);
-  assert.ok(outcomes[1].message.endsWith(" before execution"), outcomes[1].message);
+  // This world has no policy blobs, so even the reviewed base fails the check, as in Python.
+  const [same, moved] = outcomes;
+  assert.ok(same instanceof LandingRetry);
+  assert.equal(same.message, "target policy blob could not be verified before execution");
+  assert.ok(moved instanceof LandingRetry);
+  assert.ok(moved.message.endsWith(" before execution"), moved.message);
   // A merged-result check, a merge or an executable adapter keeps the base as reviewed.
   for (const [a, input] of [
     [GITHUB, { useQueue: true, inputs: { merged_result_check: "ci/merged" } }],

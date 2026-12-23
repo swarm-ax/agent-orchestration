@@ -1,6 +1,7 @@
 // F14, `_finish_landing`: after the preflight, a `--write-receipt` run saves the landing decision,
 // and a `--receipt` run checks the saved one, then confirms, queues or merges. Its OSError and
-// ValueError holds drop the gate's input digest. One-call landing (`_execute_one_call`) is B6i2's.
+// ValueError holds drop the gate's input digest. One-call landing runs `executeOneCall`
+// (once-execute.ts) once its ports are wired (B5f).
 import { Defer } from "../../review/report-text.ts";
 import { landCheckCommand, named, oneCall } from "../command.ts";
 import type { LandArgs } from "../command.ts";
@@ -38,7 +39,8 @@ export function finishLanding(
   preflight: LandingPreflight,
   input: FinishInput,
 ): LandingStop {
-  if (oneCall(a)) throw new Defer("one-call landing runs _execute_one_call (B6i2)");
+  if (oneCall(a))
+    throw new Defer("one-call landing runs executeOneCall once its ports are wired (B5f)");
   const plan = finishPlan(ports, a, preflight, input);
   // Every command a step or a hold names, made first so that their defers come before any effect:
   // a hold after a queue mutation names the retry command too.

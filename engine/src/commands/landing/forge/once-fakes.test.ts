@@ -44,7 +44,9 @@ export const A: LandArgs = {
   ledger: LEDGER,
   base: B,
   head: H,
+  operation: "merge",
   receipt: null,
+  write_receipt: null,
   retry_removed: null,
   wait_checks: false,
   json: false,
@@ -167,10 +169,11 @@ export function execute(
     useQueue: false,
     attestation: null,
     inputs: { merged_result_check: null },
+    admission: ADMISSION,
     ...input,
   };
   try {
-    return { ...fakes, got: executeOneCall(fakes.ports, copy, ADMISSION, full), a: copy };
+    return { ...fakes, got: executeOneCall(fakes.ports, copy, full), a: copy };
   } catch (error) {
     return { ...fakes, got: error, a: copy };
   }

@@ -1,0 +1,80 @@
+// F15.12-F15.20, `orch_landing_once._execute_one_call`: one-call landing's queue or merge, its holds
+// and its pass. It works on a copy of the namespace that replaces it unless a Defer ends the call,
+// and holds what it prints until it ends, so a deferred call changes and prints nothing.
+import { Defer } from "../../review/report-text.ts";
+import { given } from "../command.ts";
+import { HOLD, hold } from "../stop.ts";
+import type { LandingStop } from "../stop.ts";
+import {
+  LandingRetry,
+  PendingRequiredChecks,
+  PyValueError,
+  UnknownRequiredChecks,
+} from "./errors.ts";
+import { heldOutput } from "./forge-text.ts";
+import { LandingLockUnusable } from "./node-locks.ts";
+import { attempts } from "./once-loop.ts";
+import { oneCallPlan } from "./once-plan.ts";
+import type { OneCallInput, OneCallPorts } from "./once-ports.ts";
+import { landingRetry } from "./queue-text.ts";
+
+/** `gate.passed()`, after the queue or merge printed its outcome. */
+const PASSED: LandingStop = { rc: 0, action: null, recorded: null, lastReason: null, passed: true };
+
+/** The `except ValueError` hold, after `gate.inputs = None`; one-call landing prints
+ * `a._landing_recovery` as its retry. */
+function valueHold(a: Record<string, unknown>, error: PyValueError): LandingStop {
+  if (error instanceof UnknownRequiredChecks) a["_landing_recovery"] = error.command;
+  if (!given(a, "_landing_recovery")) a["_landing_recovery"] = landingRetry(a, error);
+  const reason = error instanceof PendingRequiredChecks ? "checks-pending" : "receipt-or-forge";
+  const stop: LandingStop = { ...hold(reason, HOLD + error.message), withoutInputs: true };
+  const recovery = a["_landing_recovery"];
+  return typeof recovery === "string" && recovery !== "" ? { ...stop, recovery } : stop;
+}
+
+function execute(
+  ports: OneCallPorts,
+  a: Record<string, unknown>,
+  input: OneCallInput,
+): LandingStop {
+  const plan = oneCallPlan(ports, a, input);
+  // The retries a hold may name, made before any effect so that their defers come first.
+  landingRetry(a, new LandingRetry("changed before"));
+  landingRetry(a, new LandingRetry(""));
+  let done: ReturnType<typeof attempts>;
+  try {
+    done = attempts(ports, a, input, plan);
+  } catch (error) {
+    if (error instanceof LandingLockUnusable)
+      return { ...hold("receipt-unwritable", HOLD + error.message), withoutInputs: true };
+    if (error instanceof PyValueError) return valueHold(a, error);
+    throw error;
+  }
+  // A ledger recheck that held.
+  if ("rc" in done) return done;
+  if (!input.useQueue) {
+    const advice = ports.landingAdvice(a, plan.head);
+    if (advice !== "")
+      ports.out("advisory: " + (advice.startsWith("; ") ? advice.slice(2) : advice));
+  }
+  ports.out(input.useQueue ? "queued" : "merged");
+  return PASSED;
+}
+
+/** `_execute_one_call(core, a, current, use_queue, attestation, gate, inputs=...)`: the gate's stop.
+ * A forge that already settled the landing throws `LandingSettled`, as Python's does. */
+export function executeOneCall(
+  ports: OneCallPorts,
+  a: Record<string, unknown>,
+  input: OneCallInput,
+): LandingStop {
+  const next: Record<string, unknown> = { ...a };
+  try {
+    const stop = heldOutput(ports.out, (out) => execute({ ...ports, out }, next, input));
+    Object.assign(a, next);
+    return stop;
+  } catch (error) {
+    if (!(error instanceof Defer)) Object.assign(a, next);
+    throw error;
+  }
+}

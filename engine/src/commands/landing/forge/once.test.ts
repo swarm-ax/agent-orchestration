@@ -5,12 +5,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { Defer } from "../../review/report-text.ts";
-import { receiptPreflight } from "../args.ts";
+import { admissionPath, receiptPreflight } from "../args.ts";
 import { landCheckCommand } from "../command.ts";
 import type { LandArgs } from "../command.ts";
 import type { LandingStop } from "../stop.ts";
 import {
-  admissionPath,
   attemptMarkerPath,
   LandingLockUnusable,
   LandingSettled,
@@ -311,7 +310,7 @@ void test("O18: what Python reads before its first effect defers first, with not
     A,
     {},
     {
-      forge: (operation: string, a: LandArgs) => {
+      forge: (operation: string, a: Record<string, unknown>) => {
         a["_landing_recovery"] = "x";
         if (operation === "status") throw new Defer("a late defer");
         return dict(RANGE);
