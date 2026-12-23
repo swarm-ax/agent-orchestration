@@ -75,10 +75,13 @@ const CHECKS: readonly unknown[] = [
   ],
   "nope",
 ];
-// Text Python's Unicode tables or casefold decide, and a skipped check that needs neither.
+// Checks that are not ASCII: a Latin name and a status the port reads as Python does, names past
+// U+036F that Python's Unicode tables decide, and a skipped check that needs neither.
 const UNICODE_CHECKS: readonly unknown[] = [
   [{ name: "Compilación", status: "pending", required: true }],
   [{ name: "ci", status: "PÉNDING", required: true }],
+  [{ name: "Сборка", status: "pending", required: true }],
+  [{ name: "构建", status: "success", required: true }],
   [{ name: "Compilación", status: "pending", required: false }],
 ];
 const sha = (value: unknown, fallback: string): string =>
@@ -340,7 +343,7 @@ function onceOp(gen: Gen): OnceOp {
 }
 
 /** A confirmed retry that clears an older attempt's marker just before the queue's required
- * checks, which Python's Unicode tables or casefold decide. */
+ * checks, which are not ASCII. */
 function freshRetry(gen: Gen, op: OnceOp): OnceOp {
   const read = (op.script.read ?? []).map((entry): Step => {
     const value = entry.return;

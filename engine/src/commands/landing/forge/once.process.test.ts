@@ -76,7 +76,6 @@ const ERRORS: Readonly<Record<string, (message: unknown) => Error>> = {
 const RESIDUAL = new Set([
   "Python's text pipe raises UnicodeDecodeError on this git output",
   "Python's Unicode tables decide whether this text is printable",
-  "Python's casefold decides this check status",
 ]);
 const EFFECTS = new Set(["write", "unlink", "advice"]);
 const effect = (call: readonly unknown[]): boolean => EFFECTS.has(String(call[0]));
