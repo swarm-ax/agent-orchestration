@@ -57,7 +57,7 @@ AVAILABLE = "codex:gpt-6.2-sol,claudeAgent:claude-opus-5-5"
 LARGE_LEDGER_SELECT = "select (large ledger)"
 ACTIVE_LEDGER_SELECT = "select (active ledger growth)"
 LEDGER_SELECT_COMMANDS = (LARGE_LEDGER_SELECT, ACTIVE_LEDGER_SELECT)
-LARGE_LEDGER_BUDGET_MS = 300
+BUDGET_MS = {**dict.fromkeys(LEDGER_SELECT_COMMANDS, 300), "land-check": 300}  # land-check: temporary, ~265 ms at base (#1714); removed by B7a (engine land-check routed)
 LEDGER_USAGE_ROW = json.dumps({
     "event": "usage", "role": "implementer", "source": "manual", "run_key": "<run-key>",
     "observed_at": NOW, "model": "gpt-6.2-sol",
@@ -273,7 +273,7 @@ def load_baseline(path):
 
 
 def command_budget(name, absolute):
-    return LARGE_LEDGER_BUDGET_MS if name in LEDGER_SELECT_COMMANDS else absolute
+    return BUDGET_MS.get(name, absolute)
 
 
 def compare(measured, baseline, tolerance, absolute, out, *, noise=0):

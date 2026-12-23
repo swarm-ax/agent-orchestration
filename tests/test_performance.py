@@ -424,13 +424,13 @@ class PerformanceGuard(unittest.TestCase):
 
     def test_base_at_the_budget_fails_only_on_a_regression_beyond_noise(self):
         lines = []
-        self.assertFalse(performance.compare({"land-check": 151.6}, {"land-check": 149.0}, 20, 150, lines.append,
+        self.assertFalse(performance.compare({"cmd": 151.6}, {"cmd": 149.0}, 20, 150, lines.append,
                                              noise=10))
         self.assertTrue(lines[0].endswith(" ok"))
-        self.assertIn("advisory: land-check is over its 150 ms budget", lines[1])
-        self.assertTrue(performance.compare({"land-check": 159.1}, {"land-check": 149.0}, 20, 150, lambda _: None,
+        self.assertIn("advisory: cmd is over its 150 ms budget", lines[1])
+        self.assertTrue(performance.compare({"cmd": 159.1}, {"cmd": 149.0}, 20, 150, lambda _: None,
                                             noise=10))
-        self.assertFalse(performance.compare({"land-check": 149.0}, {"land-check": 150.9}, 20, 150, lambda _: None,
+        self.assertFalse(performance.compare({"cmd": 149.0}, {"cmd": 150.9}, 20, 150, lambda _: None,
                                              noise=10))
 
     def test_budget_relief_boundaries(self):
