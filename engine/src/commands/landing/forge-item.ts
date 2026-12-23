@@ -2,10 +2,9 @@
 import { pythonRegex } from "../../parity/regex.ts";
 
 const PART = String.raw`[A-Za-z0-9_.~-]+`;
-const REPO = String.raw`[a-z0-9][a-z0-9.-]*(?::[0-9]+)?/${PART}(?:/${PART})*`;
+export const REPO = String.raw`[a-z0-9][a-z0-9.-]*(?::[0-9]+)?/${PART}(?:/${PART})*`;
 // Group 1 is the repository and group 2 the item, as `(?P<repo>...)#(?P<item>...)` in Python.
 const ITEM = pythonRegex(String.raw`^(${REPO})#([A-Za-z0-9][A-Za-z0-9_.:-]*)\Z`);
-const PORT_443 = pythonRegex(String.raw`^0*443\Z`);
 
 export type ForgeItem = { readonly repo: string; readonly itemId: string };
 
@@ -21,16 +20,19 @@ export const forgeRef = (item: ForgeItem): string => `${item.repo}#${item.itemId
 export const forgeRepoIdentity = (repo: string): string =>
   repo.startsWith("github.com/") ? repo.toLowerCase() : repo;
 
-/** `_policy_forge_repo(repo, "443")`: the host lowercased, port 443 and `.git` dropped, GitHub folded. */
-function policyRepo(repo: string): string {
+/** `_policy_forge_repo(repo, default_port)`: the host lowercased, its default port and `.git` dropped, GitHub folded. */
+export function policyForgeRepo(repo: string, defaultPort: string): string {
   const slash = repo.indexOf("/");
   const host = (slash < 0 ? repo : repo.slice(0, slash)).toLowerCase();
   const path = slash < 0 ? "" : repo.slice(slash + 1);
   const colon = host.indexOf(":");
-  const port = colon < 0 ? "" : host.slice(colon + 1);
-  const name = PORT_443.test(port) ? host.slice(0, colon) : host;
+  let start = colon + 1;
+  while (host[start] === "0") start++;
+  // `port.lstrip("0") == default_port`; a host without a port keeps its name.
+  const name = colon >= 0 && host.slice(start) === defaultPort ? host.slice(0, colon) : host;
   return forgeRepoIdentity(`${name}/${path.endsWith(".git") ? path.slice(0, -4) : path}`);
 }
 
 /** `ForgeItem.policy_key` as one comparable string (neither part contains `#`). */
-export const policyKey = (item: ForgeItem): string => `${policyRepo(item.repo)}#${item.itemId}`;
+export const policyKey = (item: ForgeItem): string =>
+  `${policyForgeRepo(item.repo, "443")}#${item.itemId}`;
