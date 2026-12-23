@@ -1,0 +1,233 @@
+import { readdirSync } from "node:fs";
+import { basename, dirname } from "node:path";
+
+import { get, parseRows, readLedger } from "../commands/retro/ledger.ts";
+import { parseJson, readAssets, readPolicy } from "../commands/selection/io.ts";
+import { parseField } from "../commands/selection/policy-fields.ts";
+import { isAbsent } from "../commands/shared/sandbox.ts";
+import { preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
+import { deferNow, type DispatchEnv } from "./result.ts";
+
+const roles = ["implementer", "reviewer", "orchestrator"];
+const complexities = ["trivial", "standard", "hard", "frontier"];
+const risks = ["low", "medium", "high"];
+const rubricKeys = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
+
+const PLAIN_RUN = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
+const ESCAPE = pythonRegex(String.raw`%([0-9a-fA-F]{2})`);
+const STAMP = pythonRegex(
+  String.raw`^([1-9][0-9]{3})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(Z|[+-]([0-9]{2}):([0-9]{2}))?\Z`,
+);
+const DOT_DOT = pythonRegex(String.raw`(?:^|/)\.\.(?:/|\Z)`);
+const TTL_LINE = pythonRegex(
+  String.raw`^[ \t]*receipt_ttl_hours:[ \t]*[1-9][0-9]{0,8}[ \t]*(?:#[^\r\n]*)?$`,
+  "m",
+);
+
+const badRef = "pass a single-line item label with --ref";
+const badSelection = "pass the run ID printed by select with --selection";
+const notUnique =
+  "run orch.py ledger-check for missing or duplicate receipts, then rerun select with a fresh --run-id";
+const badReceipt =
+  "run orch.py ledger-check to inspect the invalid receipt; rerun select with a fresh --run-id";
+const staleReceipt = "receipt expired or dated in the future; rerun select with a fresh --run-id";
+
+function decodeOnce(text: string): string {
+  let out = "";
+  let rest = text;
+  for (let match = ESCAPE.exec(rest); match !== null; match = ESCAPE.exec(rest)) {
+    out += rest.slice(0, match.index) + String.fromCharCode(parseInt(match[1] ?? "", 16));
+    rest = rest.slice(match.index + match[0].length);
+  }
+  return out + rest;
+}
+
+function isRunId(value: string): boolean {
+  if (!isAscii(value)) deferNow("non-ASCII run ID");
+  if (value.length === 0 || value.length > 200) return false;
+  let decoded = value;
+  for (let round = 0; round < 4 && decoded.includes("%"); round++) decoded = decodeOnce(decoded);
+  return PLAIN_RUN.test(decoded);
+}
+
+function stampTime(value: unknown): number {
+  const match = typeof value === "string" ? STAMP.exec(value) : null;
+  if (match === null) return deferNow("timestamp form");
+  const part = (at: number): number => Number(match[at] ?? "0");
+  const zone = match[7] ?? "Z";
+  const offset = zone === "Z" ? 0 : (part(8) * 60 + part(9)) * (zone.startsWith("-") ? -1 : 1);
+  const wall = Date.UTC(part(1), part(2) - 1, part(3), part(4), part(5), part(6));
+  const canonical = new Date(wall).toISOString().slice(0, 19);
+  if (canonical !== match[0].slice(0, 19) || part(8) > 23 || part(9) > 59)
+    deferNow("timestamp out of range");
+  return wall - offset * 60_000;
+}
+
+const oneOf = (value: unknown, choices: readonly string[]): boolean =>
+  typeof value === "string" && choices.includes(value);
+
+function isRung(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  if (!isAscii(value)) deferNow("non-ASCII rung");
+  return isProviderModelEffort(value);
+}
+
+type Fields = Readonly<Record<string, unknown>>;
+
+const isObject = (value: unknown): value is Fields =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isNumber = (value: unknown): boolean =>
+  typeof value === "number" || (isObject(value) && Object.hasOwn(value, "\0float"));
+
+function validScore(value: unknown, escalation: boolean): boolean {
+  if (!isObject(value) || !Object.hasOwn(value, "capability")) return false;
+  const capability = get(value, "capability");
+  if (!isNumber(capability) && !(escalation && capability === null)) return false;
+  const cost = get(value, "measured_cost");
+  return cost === undefined || (Array.isArray(cost) && cost.every(isNumber));
+}
+
+function validRubric(rubric: unknown): boolean {
+  if (rubric === null) return true;
+  if (!isObject(rubric) || Object.keys(rubric).length !== rubricKeys.length) return false;
+  return rubricKeys.every((key) => {
+    const score = get(rubric, key);
+    return typeof score === "number" && score >= 0 && score <= 2;
+  });
+}
+
+function validContext(row: Fields, key: string, choices: readonly string[]): boolean {
+  if (!Object.hasOwn(row, key)) return false;
+  const value = row[key];
+  return oneOf(value, choices) || (value === null && row.role === "orchestrator");
+}
+
+function validReceipt(row: Fields): boolean {
+  const ref = get(row, "ref");
+  const candidates = get(row, "candidates");
+  const scores = get(row, "score_breakdown");
+  if (typeof get(row, "repo") !== "string" || !(ref === null || typeof ref === "string"))
+    return false;
+  if (!oneOf(get(row, "role"), roles) || !validContext(row, "complexity", complexities))
+    return false;
+  if (!validContext(row, "risk", risks) || typeof get(row, "provisional") !== "boolean")
+    return false;
+  if (!oneOf(get(row, "service_tier"), serviceTiers)) return false;
+  if (!Object.hasOwn(row, "rubric") || !validRubric(get(row, "rubric"))) return false;
+  const rung = get(row, "rung");
+  if (!isRung(rung) || !Array.isArray(candidates) || !candidates.every(isRung)) return false;
+  if (candidates.length === 0 || candidates[0] !== rung) return false;
+  const unique = new Set(candidates);
+  if (unique.size !== candidates.length || !isObject(scores)) return false;
+  const names = Object.keys(scores);
+  if (names.length !== unique.size || !names.every((name) => unique.has(name))) return false;
+  const escalation = get(row, "escalation") === true;
+  return Object.values(scores).every((value) => validScore(value, escalation));
+}
+
+function literal(cwd: string, path: string): string {
+  if (path === "" || path.startsWith("~") || path.endsWith("/") || DOT_DOT.test(path))
+    deferNow("path form");
+  return path.startsWith("/") ? path : `${cwd}/${path}`;
+}
+
+function requireQuietPolicy(root: string): void {
+  const check: FieldCheck = (key, value) => parseField(key, value, root).errors;
+  const policy = readPolicy(root, check, false);
+  if (
+    policy.warnings.length > 0 ||
+    policy.fields.has("Skill-version") ||
+    policy.invalidFields.has("Skill-version") ||
+    policy.errors.some((error) => error.startsWith("cannot read "))
+  )
+    deferNow("repository policy needs Python");
+}
+
+function requirePlainAssets(assets: YamlMap): void {
+  if (assets.has("harnesses")) deferNow("harness overlays");
+  if ((preference(assets, "ledger.layout") ?? "single") !== "single") deferNow("ledger layout");
+  const providers = assets.get("providers") ?? [];
+  if (!Array.isArray(providers)) return deferNow("providers shape");
+  const seen = new Set<string>();
+  for (const pool of providers) {
+    const id = pool instanceof Map ? pool.get("id") : undefined;
+    if (typeof id !== "string" || !isAscii(id) || seen.has(id.toLowerCase()))
+      return deferNow("provider IDs");
+    seen.add(id.toLowerCase());
+  }
+}
+
+function ttlHours(assets: YamlMap, path: string): number {
+  const hours = preference(assets, "selection.receipt_ttl_hours");
+  if (hours === undefined) return 24;
+  const text = readLedger(path) ?? "";
+  if (
+    typeof hours !== "number" ||
+    text.split("receipt_ttl_hours").length !== 2 ||
+    !TTL_LINE.test(text)
+  )
+    return deferNow("receipt TTL form");
+  return hours;
+}
+
+function requireSingleFile(ledger: string): void {
+  const folder = dirname(ledger);
+  if (isAbsent(folder)) return;
+  const base = basename(ledger);
+  const split = [".order", ".usage.jsonl", ".archive-", ".rollup"].map((suffix) => base + suffix);
+  if (readdirSync(folder).some((name) => split.some((prefix) => name.startsWith(prefix))))
+    deferNow("split or rotated ledger");
+}
+
+type Entry = { row: Fields; line: string };
+
+function entriesOf(ledger: string, selection: string): Entry[] {
+  const lines = (readLedger(ledger) ?? "").split("\n");
+  return lines.flatMap((line) =>
+    parseRows(line)
+      .filter((row) => get(row, "run_id") === selection)
+      .map((row) => ({ row, line })),
+  );
+}
+
+function lookup(ledger: string, selection: string, ttl: () => number, now: number): string {
+  if (!isRunId(selection)) return badSelection;
+  const entries = entriesOf(ledger, selection);
+  const receipts = entries.filter((entry) => get(entry.row, "event") === "select-receipt");
+  const [only] = receipts;
+  if (receipts.length !== 1 || only === undefined) return notUnique;
+  const receipt = parseJson(only.line);
+  if (!isObject(receipt)) return deferNow("receipt row needs Python");
+  const stamp = stampTime(get(receipt, "ts"));
+  if (!validReceipt(receipt)) return badReceipt;
+  const bound = entries.some(
+    (entry) => get(entry.row, "event") === "select" && Object.hasOwn(entry.row, "worker_run"),
+  );
+  if (!bound && (now < stamp || now - stamp >= ttl() * 3_600_000)) return staleReceipt;
+  return deferNow("an accepted receipt records state");
+}
+
+export type Selection = {
+  ref: string;
+  selection: string;
+  ledger: string | undefined;
+  now: string | undefined;
+};
+
+export function receiptRefusal(input: Selection, env: DispatchEnv): string {
+  const assetsPath = literal(env.cwd, env.assetsPath);
+  const home = dirname(assetsPath);
+  requireQuietPolicy(env.repoRoot);
+  const assets = readAssets(assetsPath);
+  requirePlainAssets(assets);
+  if (!isAbsent(`${home}/plans`)) deferNow("plans may hold paused work");
+  const now = input.now === undefined ? Date.now() : stampTime(input.now);
+  if (!isAscii(input.ref)) deferNow("non-ASCII ref");
+  if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
+  const ledger = literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`);
+  requireSingleFile(ledger);
+  return lookup(ledger, input.selection, () => ttlHours(assets, assetsPath), now);
+}
