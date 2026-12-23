@@ -2,8 +2,13 @@
 // PATH, sh checks with every output and exit shape, and `_merged_result_check` run per operation
 // with that operation's cwd, environment and deadline.
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+import { spawnExec } from "../../../core/git-node.ts";
+import { Defer } from "../../review/report-text.ts";
+import { mergedResultCheck, nodeRunCheck, nodeTempTree, probeGh } from "./entry.ts";
+import type { CheckRequest, CheckRun, MergedResultPorts } from "./entry.ts";
 
 const SCRIPTS = join(import.meta.dirname, "../../../../../skills/agent-orchestration/scripts");
 const ORACLE = String.raw`
@@ -322,6 +327,48 @@ export function placed(op: MergedOp, side: string): MergedOp & { cwd: string } {
   return { ...op, env, cwd };
 }
 
+export type Ours = { result: boolean | "defer"; lines: string[]; reason?: string };
+
+/** The port on node's adapters for one placed operation. */
+export function ours(
+  op: MergedOp & { cwd: string },
+  platform?: string,
+  runCheck = (request: CheckRequest): CheckRun => nodeRunCheck(request, platform),
+): Ours {
+  const lines: string[] = [];
+  const clock = () => performance.now() / 1000;
+  const ports: MergedResultPorts = {
+    exec: spawnExec,
+    runCheck,
+    tree: nodeTempTree,
+    clock,
+    env: op.env,
+    cwd: op.cwd,
+    probe: (path, cwd) => probeGh(path, cwd),
+    out: (line) => lines.push(line),
+  };
+  const deadline = op.deadline === null ? null : clock() + op.deadline;
+  const input = { ...op, env: op.extra, deadline };
+  try {
+    return { result: mergedResultCheck(ports, input), lines };
+  } catch (error) {
+    if (error instanceof Defer) return { result: "defer", lines, reason: error.message };
+    throw error;
+  }
+}
+
+/** Runs `file args` to its exit; resolves to its exit code and stderr. */
+function finished(file: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
+  const child = spawn(file, args, { env, stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString();
+  });
+  return new Promise<string>((resolve) =>
+    child.on("exit", (code) => resolve(`${code}: ${stderr}`)),
+  );
+}
+
 /** Starts Python's `_merged_result_check` over `ops`; resolves to its records once it exits. */
 export function oracle(
   ops: readonly (MergedOp & { cwd: string })[],
@@ -331,22 +378,31 @@ export function oracle(
   const input = join(dir, `py-ops-${shard}.json`);
   const output = join(dir, `py-out-${shard}.jsonl`);
   writeFileSync(input, JSON.stringify(ops));
-  const child = spawn("python3", ["-c", ORACLE, SCRIPTS, input, output], {
-    env: {
-      PATH: process.env["PATH"] ?? "/usr/bin:/bin",
-      PYTHONUTF8: "1",
-      PYTHONDONTWRITEBYTECODE: "1",
-    },
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  let stderr = "";
-  child.stderr.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString();
-  });
-  return {
-    output,
-    done: new Promise<string>((resolve) =>
-      child.on("exit", (code) => resolve(`${code}: ${stderr}`)),
-    ),
+  const env = {
+    PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+    PYTHONUTF8: "1",
+    PYTHONDONTWRITEBYTECODE: "1",
   };
+  return { output, done: finished("python3", ["-c", ORACLE, SCRIPTS, input, output], env) };
+}
+
+/** `ours` over `ops` in a node child running this file, as `oracle` runs Python's. */
+export function ported(
+  ops: readonly (MergedOp & { cwd: string })[],
+  dir: string,
+  shard: number,
+): { output: string; done: Promise<string> } {
+  const input = join(dir, `ts-ops-${shard}.json`);
+  const output = join(dir, `ts-out-${shard}.jsonl`);
+  writeFileSync(input, JSON.stringify(ops));
+  const env = { ...process.env, B6K_TS_SHARD: JSON.stringify([input, output]) };
+  return { output, done: finished(process.execPath, [import.meta.filename], env) };
+}
+
+// A shard `ported` started: it writes one record per operation.
+const SHARD = process.env["B6K_TS_SHARD"];
+if (SHARD !== undefined) {
+  const [input = "", output = ""] = JSON.parse(SHARD) as string[];
+  const ops = JSON.parse(readFileSync(input, "utf8")) as (MergedOp & { cwd: string })[];
+  writeFileSync(output, ops.map((op) => `${JSON.stringify(ours(op))}\n`).join(""));
 }

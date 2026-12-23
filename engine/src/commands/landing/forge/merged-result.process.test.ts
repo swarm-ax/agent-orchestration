@@ -16,13 +16,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { spawnExec } from "../../../core/git-node.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
-import { Defer } from "../../review/report-text.ts";
-import { lsofHolders, mergedResultCheck, nodeRunCheck, nodeTempTree, probeGh } from "./entry.ts";
-import type { CheckRequest, CheckRun, MergedResultPorts } from "./entry.ts";
-import { fixture, operations, oracle, placed } from "./merged-result-harness.process.test.ts";
-import type { MergedOp, PyRecord } from "./merged-result-harness.process.test.ts";
+import { lsofHolders, nodeRunCheck, nodeTempTree } from "./entry.ts";
+import type { CheckRequest, CheckRun } from "./entry.ts";
+import {
+  fixture,
+  operations,
+  oracle,
+  ours,
+  placed,
+  ported,
+} from "./merged-result-harness.process.test.ts";
+import type { MergedOp, Ours, PyRecord } from "./merged-result-harness.process.test.ts";
 
 const WARNING = "warning: ";
 const LEFT = pythonRegex(
@@ -54,41 +59,6 @@ const ROWS = [
 ];
 
 const SHARDS = 3;
-// Why the port deferred, for the budget's message.
-const REASONS = new Map<string, number>();
-type Ours = { result: boolean | "defer"; lines: string[]; reason?: string };
-
-/** The port on node's adapters for one placed operation. */
-function ours(
-  op: MergedOp & { cwd: string },
-  platform?: string,
-  runCheck = (request: CheckRequest): CheckRun => nodeRunCheck(request, platform),
-): Ours {
-  const lines: string[] = [];
-  const clock = () => performance.now() / 1000;
-  const ports: MergedResultPorts = {
-    exec: spawnExec,
-    runCheck,
-    tree: nodeTempTree,
-    clock,
-    env: op.env,
-    cwd: op.cwd,
-    probe: (path, cwd) => probeGh(path, cwd),
-    out: (line) => lines.push(line),
-  };
-  const deadline = op.deadline === null ? null : clock() + op.deadline;
-  const input = { ...op, env: op.extra, deadline };
-  try {
-    return { result: mergedResultCheck(ports, input), lines };
-  } catch (error) {
-    if (error instanceof Defer) {
-      REASONS.set(error.message, (REASONS.get(error.message) ?? 0) + 1);
-      return { result: "defer", lines, reason: error.message };
-    }
-    throw error;
-  }
-}
-
 void test("the merged-result check decides and prints as _merged_result_check", async () => {
   const root = mkdtempSync(join(tmpdir(), "b6k-"));
   try {
@@ -97,23 +67,30 @@ void test("the merged-result check decides and prints as _merged_result_check", 
     const sides = { py: join(fix.root, "py"), ts: join(fix.root, "ts") };
     for (const side of Object.values(sides))
       for (const op of ops) mkdirSync(join(side, op.dir, "tmpbase"), { recursive: true });
-    // Three Python processes share the operations, in order, while the port runs them here.
+    // Three Python processes and three node ones share the operations, in order.
     const size = Math.ceil(ops.length / SHARDS);
-    const pythons = Array.from({ length: SHARDS }, (_, shard) =>
-      oracle(
-        ops.slice(shard * size, (shard + 1) * size).map((op) => placed(op, sides.py)),
-        fix.root,
-        shard,
-      ),
-    );
-    const mine = ops.map((op) => ours(placed(op, sides.ts)));
-    const records: PyRecord[] = [];
-    for (const python of pythons) {
-      assert.equal(await python.done, "0: ");
-      for (const line of readFileSync(python.output, "utf8").trimEnd().split("\n"))
-        records.push(JSON.parse(line) as PyRecord);
-    }
-    assert.equal(records.length, ops.length);
+    const shards = (side: string) =>
+      Array.from({ length: SHARDS }, (_, shard) =>
+        ops.slice(shard * size, (shard + 1) * size).map((op) => placed(op, side)),
+      );
+    const pythons = shards(sides.py).map((slice, shard) => oracle(slice, fix.root, shard));
+    const nodes = shards(sides.ts).map((slice, shard) => ported(slice, fix.root, shard));
+    const read = async <T>(runs: readonly { output: string; done: Promise<string> }[]) => {
+      const records: T[] = [];
+      for (const run of runs) {
+        assert.equal(await run.done, "0: ");
+        for (const line of readFileSync(run.output, "utf8").trimEnd().split("\n"))
+          records.push(JSON.parse(line) as T);
+      }
+      assert.equal(records.length, ops.length);
+      return records;
+    };
+    const records = await read<PyRecord>(pythons);
+    const mine = await read<Ours>(nodes);
+    // Why the port deferred, for the budget's message.
+    const reasons = new Map<string, number>();
+    for (const { reason } of mine)
+      if (reason !== undefined) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
     const seen = new Set<string>();
     let deferred = 0;
     const kept = (lines: readonly string[]) => lines.filter((line) => !line.startsWith(WARNING));
@@ -134,7 +111,7 @@ void test("the merged-result check decides and prints as _merged_result_check", 
     for (const side of Object.values(sides))
       for (const op of ops)
         assert.deepEqual(readdirSync(join(side, op.dir, "tmpbase")), [], `${side} ${op.dir}`);
-    const stats = `${deferred} of ${ops.length} deferred: ${JSON.stringify([...REASONS])}`;
+    const stats = `${deferred} of ${ops.length} deferred: ${JSON.stringify([...reasons])}`;
     assert.deepEqual(
       [...ROWS, "passed"].filter((row) => !seen.has(row)),
       [],
@@ -328,13 +305,14 @@ void test("node's pump bounds a writer that outlives the check, as `_pump_check`
     args: ["-c", script, "sh", join(dir, "other")],
     cwd: dir,
     env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
-    timeoutMs: 30_000,
+    timeoutMs: 5000,
     output: join(dir, output),
   });
   const pids: number[] = [];
   try {
     const started = performance.now();
-    const flood = nodeRunCheck(request("yes & exit 0", "flood"));
+    // `yes` still fills the pipe when the check exits.
+    const flood = nodeRunCheck(request("yes & sleep 0.2; exit 0", "flood"));
     pids.push(...flood.holders().map((holder) => holder.pid));
     assert.deepEqual(flood.outcome, { kind: "exit", status: 0 });
     assert.equal(flood.output.length, 8192);
