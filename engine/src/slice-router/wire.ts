@@ -6,7 +6,7 @@
  * followed command (`review-round` on Node, #617) stays Python's: its hook runs Python itself and
  * then completes what TypeScript adds after it, or returns `undefined` so `main` runs Python alone.
  */
-import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import process from "node:process";
 
 import {
@@ -108,6 +108,16 @@ function write(
   else sink(text);
 }
 
+/**
+ * A followed command's note on stderr, written at once. A stream would raise its write error (EPIPE
+ * on a pipe its reader closed) later, after Python's exit code was returned, and replace it; here it
+ * throws in the hook, which keeps Python's exit code.
+ */
+function note(text: string): void {
+  const bytes = Buffer.from(text);
+  for (let at = 0; at < bytes.length;) at += writeSync(2, bytes, at);
+}
+
 /** The assets when the settings opt in to the TypeScript engine; otherwise the bridge runs it. */
 function optedIn(
   argv: readonly string[],
@@ -140,8 +150,7 @@ export async function runPorted(
   if (loaded === undefined) return undefined;
   const cwd = options.cwd ?? process.cwd();
   if (follow !== undefined) {
-    const stderr = (text: string) => write(options.stderr, process.stderr, text);
-    return follow(argv.slice(1), { env, cwd, read, stderr });
+    return follow(argv.slice(1), { env, cwd, read, stderr: options.stderr ?? note });
   }
   const route: RouteContext = {
     assets: loaded.assets,

@@ -4,10 +4,11 @@
 // and then, whatever Python's rc, hands the rows Python appended to the L2 bridge (`afterPython`).
 // stdout and rc stay Python's: the bridge writes only the state store and prints its notes on
 // stderr. Anything it could read otherwise (an abbreviated, repeated or valueless flag, a forge, URL
-// or numbered ref, repository aliases, a `--repo-dir` below its checkout's top, a `~` path, lineage
-// off) returns `undefined` before Python starts, and `main` runs Python alone as it does today. The
-// review options (`roundPolicy`) are not ported, so no round certifies yet: a round that could says
-// so once, and Python's closing rows still close the PR.
+// or numbered ref, repository aliases, a `--repo-dir` below its checkout's top, a `~` path, a `..`
+// after a named component, lineage off) returns `undefined` before Python starts, and `main` runs
+// Python alone as it does today. A run that appends nothing has nothing to bridge, so the bridge
+// opens nothing. The review options (`roundPolicy`) are not ported, so no round certifies yet: a
+// round that could says so once, and Python's closing rows still close the PR.
 import { realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
@@ -61,6 +62,23 @@ function flags(argv: readonly string[]): Map<string, string> | undefined {
 const nonEmpty = (value: string | undefined): string | undefined =>
   value === undefined || value === "" ? undefined : value;
 
+/** A `..` after a named component: Python's open follows a symlink there first, `resolve` drops it. */
+function dotted(path: string): boolean {
+  const parts = path.split("/").filter((part) => part !== "" && part !== ".");
+  const named = parts.findIndex((part) => part !== "..");
+  return named >= 0 && parts.includes("..", named);
+}
+
+/** The ledger file's device, inode, size and change time; "" when missing, undefined if unreadable. */
+function stamp(ledger: string): string | undefined {
+  try {
+    const info = statSync(ledger, { bigint: true, throwIfNoEntry: false });
+    return info === undefined ? "" : [info.dev, info.ino, info.size, info.mtimeNs].join(":");
+  } catch {
+    return undefined;
+  }
+}
+
 function toplevel(cwd: string, env: Env): string | undefined {
   const found = git({ cwd, env }, ["rev-parse", "--show-toplevel"]);
   const path = found.stdout.trim();
@@ -88,7 +106,8 @@ function target(argv: readonly string[], ctx: FollowContext): Target | undefined
   const ledger =
     nonEmpty(found.get("--ledger")) ?? join(dirname(resolve(cwd, assets)), "ledger.jsonl");
   const given = found.get("--repo-dir");
-  if ([assets, ledger, given ?? ""].some((path) => path.startsWith("~"))) return undefined;
+  if ([assets, ledger, given ?? ""].some((path) => path.startsWith("~") || dotted(path)))
+    return undefined;
   const loaded = loadAssets(resolve(cwd, assets), ctx.read);
   if (!loaded.ok || repoAliases(loaded.assets).size > 0) return undefined;
   const repoDir = repoDirOf(given, cwd, env);
@@ -117,15 +136,25 @@ export async function followRound(
   }
   if (found === undefined) return undefined;
   const { ledger, repoDir, invocation } = found;
+  const before = stamp(ledger);
   const mark = beforePython(ledger);
   const rc = await python(["review-round", ...argv]);
-  const warn = (line: string) => ctx.stderr(`${line}\n`);
+  // Python appended nothing (`--help`, a refusal, a hold): no row to bridge and no lock to open.
+  const after = stamp(ledger);
+  if (after !== undefined && after === before) return rc;
+  const warn = (line: string) => {
+    try {
+      ctx.stderr(`${line}\n`);
+    } catch {
+      // A stderr that cannot take the note (EPIPE) loses only it: the later rows are still bridged.
+    }
+  };
   try {
     afterPython(ledger, mark, invocation, {
       lineage: roundLineage(ctx.env, () => Date.now(), warn)(repoDir),
     });
   } catch {
-    // Only a note's stderr can throw here, and Python has run: its rc stands.
+    // The bridge and its notes do not throw; whatever might, Python has run and its rc stands.
   }
   return rc;
 }

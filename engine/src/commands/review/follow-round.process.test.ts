@@ -251,8 +251,9 @@ void test("a `..` after a named component leaves the round to Python alone (l3-r
   assert.deepEqual([f.log, f.closed("r")], [{ calls: [], stderr: "" }, []]);
   // A leading `..` climbs from the working directory, which is already physical: it is bridged.
   const ledger = join(f.home, "ledger.jsonl");
-  const climbing = ["--ledger", relative(f.cwd, ledger), "--run-id", "r1", "--ref", "v1"];
-  assert.ok(climbing[1]?.startsWith("../"), climbing[1]);
+  const up = relative(f.cwd, ledger);
+  assert.ok(up.startsWith("../"), up);
+  const climbing = ["--ledger", up, "--run-id", "r1", "--ref", "v1"];
   const rows = [round("r", f.base, f.head), close("r")];
   assert.equal(await followRound(climbing, f.ctx(), f.python(ledger, rows)), 0);
   assert.deepEqual(f.closed("r"), [["v1", f.head]]);
