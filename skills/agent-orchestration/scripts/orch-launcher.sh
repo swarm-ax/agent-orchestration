@@ -109,20 +109,24 @@ digest_ok() {
 
 publish_pin() {
   [ ! -h "$native" ] && [ ! -d "$native" ] || return 1
-  if ln "$tmp" "$native" 2>/dev/null; then
+  # A contender may have installed the pin while we downloaded it.
+  if usable "$native" && trusted "$native" private && digest_ok "$native"; then
     rm -f "$tmp" || return 1
-  elif usable "$native" && trusted "$native" private && digest_ok "$native"; then
-    rm -f "$tmp" || return 1
-    for staged in "$entry"/.orch.????????; do
-      if [ ! -h "$staged" ] && [ "$staged" -ef "$native" ]; then
-        rm -f "$staged" || return 1
-      fi
-    done
   else
-    [ -f "$native" ] && [ ! -h "$native" ] || return 1
-    "$held" || manual "cannot repair while locked. Only if no other installer is running, run rmdir \"$lock\""
     mv -f "$tmp" "$native" || return 1
   fi
+
+  # Two installers can both decide to rename. If a late marker describes
+  # a displaced inode, refresh it from the installed file without downloading.
+  for publication in 1 2 3 4; do
+    usable "$native" && trusted "$native" private || return 1
+    identity=$(metadata "$native") && digest_ok "$native" || return 1
+    tmp=$(mktemp "$entry/.verified.XXXXXXXX") || manual 'cannot create marker'
+    printf '%s %s\n' "$sha" "$identity" >"$tmp" && [ ! -d "$marker" ] &&
+      mv -f "$tmp" "$marker" || manual 'cannot publish marker'
+    verified && return 0
+  done
+  return 1
 }
 
 fetch_pin() {
@@ -138,10 +142,6 @@ fetch_pin() {
   digest_ok "$tmp" || manual 'SHA-256 mismatch, check the release mirror'
   chmod 700 "$tmp" && "$tmp" --self-check >/dev/null || manual 'engine self-check failed'
   digest_ok "$tmp" && publish_pin || manual 'cannot publish the verified engine'
-  identity=$(metadata "$native") || manual 'cannot identify the installed engine'
-  tmp=$(mktemp "$entry/.verified.XXXXXXXX") || manual 'cannot create marker'
-  printf '%s %s\n' "$sha" "$identity" >"$tmp" && [ ! -d "$marker" ] &&
-    mv -f "$tmp" "$marker" || manual 'cannot publish marker'
 }
 
 install_pin() {
