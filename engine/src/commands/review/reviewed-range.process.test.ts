@@ -119,8 +119,8 @@ function ends(shas: Shas, small: boolean): Input[] {
 function variants(shas: Shas, small: boolean): Input[] {
   const s = (key: string) => shas[key] ?? "";
   const deltas = small
-    ? [null, s("f1"), s("f2")]
-    : [null, "", s("f1"), s("f2"), up(s("f1")), "abc"];
+    ? [null, s("f1"), s("f2"), "HEAD"]
+    : [null, "", s("f1"), s("f2"), up(s("f1")), "abc", "HEAD"];
   const evidence = small
     ? [["unit:passed"], []]
     : [
@@ -128,6 +128,7 @@ function variants(shas: Shas, small: boolean): Input[] {
         ["unit:passed"],
         ["unit:passed", "unit:passed", "u2"],
         ["bad value"],
+        ["https://a.b/c"],
         ["https://a.b/c?x"],
         ["https://a.b"],
         ["a/b"],

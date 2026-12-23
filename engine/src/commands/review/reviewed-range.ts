@@ -103,7 +103,7 @@ export function reviewedRange(
   if (resolved !== base) print(`review base: ${base} -> ${resolved} (merge-base)`);
   const wanted = typeof a.delta_from === "string" && a.delta_from !== "";
   const delta = wanted ? reviewCommit(git, a.delta_from) : undefined;
-  if (wanted && (delta === undefined || delta === head))
+  if (wanted && (delta === undefined || delta === head || !isCommitSha(lower(a.delta_from))))
     throw new PyValueError("pass a distinct reviewed commit SHA with --delta-from");
   const evidence = evidencePointers(a.evidence, a.report);
   let dirty = a.dirty === true;
