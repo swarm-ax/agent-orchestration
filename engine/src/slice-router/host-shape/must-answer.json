@@ -1698,7 +1698,9 @@
       "--owner",
       "t-1",
       "--operation",
-      "restart"
+      "restart",
+      "--now",
+      "2026-12-10T10:00:00+00:00"
     ],
     "expect": "handled",
     "stage": 4

@@ -63,19 +63,15 @@ const NOISE = {
 /** When one run started and ended, and every text it was given. */
 export type Ran = { start: number; end: number; input: string };
 
-/** Seconds after "now" a command writes a time: now itself, or `operator-turn`'s default lease. */
-const AHEAD = [0, 900];
-
 /**
  * Masks the values a run made itself: an id its input does not hold, and a time that is also inside
- * the run (whole seconds), or one lease after it.
+ * the run (whole seconds). A row whose command derives a later time pins `--now`.
  */
 export function scrub(text: string, { start, end, input }: Ran): string {
-  const own = (value: string): boolean =>
-    AHEAD.some((ahead) => {
-      const then = Date.parse(value) - ahead * 1000;
-      return then >= start && then <= end;
-    });
+  const own = (value: string): boolean => {
+    const then = Date.parse(value);
+    return then >= start && then <= end;
+  };
   return Object.entries(NOISE).reduce(
     (done, [kind, source]) =>
       done.replaceAll(pythonRegex(source, "g"), (value: string) =>
