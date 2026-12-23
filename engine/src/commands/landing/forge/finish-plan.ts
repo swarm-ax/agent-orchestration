@@ -1,7 +1,6 @@
 // F14.2, `_finish_landing` before its `try`: the landing decision a `--write-receipt` run saves and
 // a `--receipt` run must match, from the preflight's coordinates, the policy and evidence
 // fingerprints, the target's policy blob, a verification waiver and the queue.
-import { Defer } from "../../review/report-text.ts";
 import { fingerprint } from "../args.ts";
 import { optStr } from "../command.ts";
 import type { LandArgs } from "../command.ts";
@@ -18,11 +17,9 @@ const NOW = "land now";
 /** `dict.get(key)` of a policy or evidence value, as Python holds it. */
 const pyOf = (value: Json | undefined): PyJson => (value === undefined ? null : toPy(value));
 
-/** `regime = inputs.get("merge_queue_checks") or "auto"`; the queue functions take text. */
-function regimeOf(checks: PyJson): string {
-  if (!pyTruthy(checks)) return "auto";
-  if (typeof checks !== "string") throw new Defer("a merge_queue_checks policy that is not text");
-  return checks;
+/** `inputs.get("merge_queue_checks") or "auto"`. */
+function regimeOf(checks: PyJson): PyJson {
+  return pyTruthy(checks) ? checks : "auto";
 }
 
 /** The decision and the values the finish reads from the policy, the evidence and the action. */

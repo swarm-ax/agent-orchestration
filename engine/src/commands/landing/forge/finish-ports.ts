@@ -78,7 +78,7 @@ export interface FinishPlan {
   readonly suffix: string;
   readonly mergedCheck: PyJson;
   /** `inputs.get("merge_queue_checks") or "auto"`. */
-  readonly regime: string;
+  readonly regime: PyJson;
   /** `inputs["land"]`, undefined when the policy has none. */
   readonly land: Json | undefined;
   readonly attestation: PyJson;

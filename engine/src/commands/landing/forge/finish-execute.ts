@@ -4,6 +4,7 @@
 import { Defer } from "../../review/report-text.ts";
 import type { LandArgs } from "../command.ts";
 import type { LandingStop } from "../stop.ts";
+import { PyKeyError } from "./errors.ts";
 import { liveRange, statusAttestation } from "./finish-live.ts";
 import type { FinishCommands, FinishPlan, FinishPorts, LandingPreflight } from "./finish-ports.ts";
 import { heldOutput } from "./forge-text.ts";
@@ -27,11 +28,15 @@ function queue(
   a: LandArgs,
   run: { readonly current: PyObject; readonly live: PyObject; readonly saved: PyObject },
   plan: FinishPlan,
-  { status, ledger }: { readonly status: string; readonly ledger: string },
+  {
+    status,
+    ledger,
+    regime,
+  }: { readonly status: string; readonly ledger: string; readonly regime: string },
 ): string | LandingStop {
   const { decision, attestation, suffix } = plan;
   const options = {
-    regime: plan.regime,
+    regime,
     mergedResultCheck: plan.mergedCheck,
     reviewedBase: (a["base"] ?? null) as PyJson,
     repoDir: plan.repoDir,
@@ -50,7 +55,8 @@ function queue(
           ports.queueExecutable(held, a, run.current, run.saved, decision, attestation, options) +
           suffix
         );
-      if (plan.land === undefined) throw new Defer("a policy without Land");
+      // Python prints the status line, then fails on `inputs["land"]`.
+      if (plan.land === undefined) throw new PyKeyError("'land'");
       const { live } = run;
       const outcome = ports.queueGithub(
         held,
@@ -86,6 +92,9 @@ export function executeQueueOrMerge(
   const head = at(current, "head");
   if (typeof operation !== "string" || typeof head !== "string")
     throw new Defer("an operation or a head that is not text");
+  // The queue functions take `regime` as text.
+  const regime = plan.useQueue ? plan.regime : "auto";
+  if (typeof regime !== "string") throw new Defer("a merge_queue_checks policy that is not text");
   const ledger = defaultLedger(files, a, context);
   return locks.lock(targetLockPath(files, ledger, at(current, "target")), () => {
     const live = liveRange(ports, a, preflight, plan, { fresh: commands.fresh, status });
@@ -95,7 +104,11 @@ export function executeQueueOrMerge(
     if (plan.decision.get("decision") === "queued")
       return `receipt confirms queued; check current status with ${commands.status}${plan.suffix}`;
     if (plan.useQueue)
-      return queue(ports, a, { current, live, saved }, plan, { status: commands.status, ledger });
+      return queue(ports, a, { current, live, saved }, plan, {
+        status: commands.status,
+        ledger,
+        regime,
+      });
     ports.queue.forge(operation, live, { attestation: plan.attestation });
     const done = (operation === "queue" ? "queued" : "merged") + plan.suffix;
     return operation === "merge" ? done + ports.landingAdvice(a, head) : done;
