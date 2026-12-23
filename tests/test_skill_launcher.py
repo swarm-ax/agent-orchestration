@@ -1,11 +1,13 @@
 """Exercise the shipped launcher without a checkout or a network."""
 
 import hashlib
+import os
 import platform
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,6 +16,15 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills/agent-orchestration"
 ARCH = "arm64" if platform.machine() in ("arm64", "aarch64") else "x64"
 TARGET = "darwin-arm64" if sys.platform == "darwin" else f"linux-{ARCH}-musl"
+SHELLS = {
+    name: argv
+    for name, argv in (
+        ("dash", [shutil.which("dash")]),
+        ("bash", [shutil.which("bash")]),
+        ("busybox", [shutil.which("busybox"), "sh"]),
+    )
+    if argv[0]
+}
 
 
 class Launcher(unittest.TestCase):
@@ -48,6 +59,7 @@ class Launcher(unittest.TestCase):
             AO_ENGINE="ts",
             PAYLOAD=str(self.payload),
         )
+        self.shell = ["/bin/sh"]
         self.curl = self.bin / "curl"
         self.curl.write_text(f"""#!/bin/sh
 case "$*" in *https://mirror.invalid/engine-v1.2.3/agent-orchestration-{TARGET}*) ;; *) exit 9;; esac
@@ -59,7 +71,7 @@ exit "${{FAIL:-0}}"
 
     def call(self, *args, **env):
         return subprocess.run(
-            ["/bin/sh", self.launcher, *args],
+            [*self.shell, self.launcher, *args],
             env=self.env | env,
             cwd=self.root,
             capture_output=True,
@@ -107,6 +119,94 @@ exit "${{FAIL:-0}}"
             (self.root / "log").read_text().splitlines(), ["wait"] * 4 + ["fetch"]
         )
         self.assertTrue(lock.is_dir())
+
+    def lock_dir(self):
+        for directory in (self.cache, self.final.parent.parent, self.final.parent):
+            directory.mkdir(mode=0o700, exist_ok=True)
+        return self.final.parent / ".install"
+
+    def age(self, path, minutes):
+        old = time.time() - minutes * 60
+        os.utime(path, (old, old))
+
+    def sleepless(self):
+        sleeper = self.bin / "sleep"
+        sleeper.write_text('#!/bin/sh\necho wait >> "$HOME/log"\n')
+        sleeper.chmod(0o755)
+
+    def test_the_lock_does_not_rely_on_mkdir_being_atomic(self):
+        # uutils mkdir has returned success to both of two racing callers.
+        real = shutil.which("mkdir")
+        shim = self.bin / "mkdir"
+        shim.write_text(f'#!/bin/sh\ncase "$1" in */.install) exit 0 ;; esac\nexec {real} "$@"\n')
+        shim.chmod(0o755)
+        self.install_waiter()
+        self.env["MARKER"] = str(self.final.with_name("orch.verified"))
+        sleeper = self.bin / "sleep"
+        sleeper.write_text('#!/bin/sh\n: > "$HOME/waiting"\nwait-for "$MARKER"\n')
+        sleeper.chmod(0o755)
+        self.curl.write_text(
+            self.curl.read_text().replace('cat "$PAYLOAD"', 'wait-for "$HOME/waiting" || exit 1\ncat "$PAYLOAD"')
+        )
+        for name, shell in SHELLS.items():
+            if name == "busybox":
+                continue  # its applets ignore the mock mkdir and sleep, so the shim cannot stage the race
+            with self.subTest(shell=name):
+                self.shell = shell
+                shutil.rmtree(self.cache, ignore_errors=True)
+                for leftover in ("log", "waiting"):
+                    (self.root / leftover).unlink(missing_ok=True)
+                with ThreadPoolExecutor(2) as pool:
+                    jobs = [pool.submit(self.call, "install") for _ in range(2)]
+                self.assertEqual([job.result().returncode for job in jobs], [0, 0])
+                self.assertEqual((self.root / "log").read_text().count("fetch"), 1)
+                self.assertFalse((self.final.parent / ".install").exists())
+
+    def test_a_lock_is_taken_over_only_when_old_and_released_only_by_its_holder(self):
+        self.sleepless()
+        for name, shell in SHELLS.items():
+            self.shell = shell
+            lock = self.lock_dir()
+            for state in ("fresh file", "fresh folder", "old file", "old folder"):
+                with self.subTest(shell=name, lock=state):
+                    shutil.rmtree(self.final.parent, ignore_errors=True)
+                    lock = self.lock_dir()
+                    self.final.parent.mkdir(exist_ok=True, mode=0o700)
+                    (self.root / "log").unlink(missing_ok=True)
+                    if state.endswith("file"):
+                        lock.write_text("someone else\n")
+                    else:
+                        lock.mkdir(mode=0o700)
+                    if state.startswith("old"):
+                        self.age(lock, 11)
+                    result = self.call("install")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.final.read_bytes(), self.payload.read_bytes())
+                    # busybox runs its own sleep, so only the other shells log the waits
+                    waits = (self.root / "log").read_text().count("wait") if name != "busybox" else None
+                    if state.startswith("old"):
+                        self.assertEqual((waits in (None, 0), lock.exists()), (True, False))
+                    else:  # a lock that is not ours stays, and is waited for four times
+                        self.assertEqual((waits in (None, 4), lock.exists()), (True, True))
+                        if state == "fresh file":
+                            self.assertEqual(lock.read_text(), "someone else\n")
+
+    def test_a_lock_taken_by_another_installer_is_not_released_by_the_first(self):
+        # The lock changes hands while the first installer downloads.
+        lock = self.lock_dir()
+        self.curl.write_text(
+            self.curl.read_text().replace(
+                'cat "$PAYLOAD"', f'rm -f "{lock}"; echo thief > "{lock}"\ncat "$PAYLOAD"'
+            )
+        )
+        for name, shell in SHELLS.items():
+            with self.subTest(shell=name):
+                self.shell = shell
+                shutil.rmtree(self.final.parent, ignore_errors=True)
+                lock = self.lock_dir()
+                result = self.call("install")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(lock.read_text(), "thief\n")
 
     def install_waiter(self):
         wait = self.bin / "wait-for"
@@ -222,8 +322,9 @@ exec /bin/mv "$@"
                 self.assertNotIn("--max-time", calls[0])
 
     def test_parallel_and_pin(self):
-        # Hold the download until the other installer contends, then let the
-        # waiter retry only after publication, regardless of scheduler delays.
+        # Hold the download until the other installer contends or also reaches
+        # the download. Either way both finish: a correct result never depends
+        # on the mock sleep running.
         self.install_waiter()
         self.env["MARKER"] = str(self.final.with_name("orch.verified"))
         sleeper = self.bin / "sleep"
@@ -232,7 +333,11 @@ exec /bin/mv "$@"
         self.curl.write_text(
             self.curl.read_text().replace(
                 'cat "$PAYLOAD"',
-                'wait-for "$HOME/waiting" || exit 1\ncat "$PAYLOAD"',
+                ': > "$HOME/at-curl.$$"\n'
+                'until test -f "$HOME/waiting" || test "$(ls "$HOME" | grep -c at-curl)" = 2; do\n'
+                "  /bin/sleep 0.01\n"
+                "done\n"
+                'cat "$PAYLOAD"',
             )
         )
         with ThreadPoolExecutor(2) as pool:
@@ -271,7 +376,8 @@ exec /bin/mv "$@"
         self.final.write_text("#!/bin/sh\necho corrupt\n")
         self.final.chmod(0o755)
         self.assertIn(b"usage:", self.call("--help").stdout)
-        self.assertEqual((self.root / "log").read_text().count("fetch"), 1, details)
+        fetched = (self.root / "log").read_text().count("fetch")
+        self.assertEqual(fetched, 1 if (self.root / "waiting").exists() else 2, details)
 
     def test_bad_download_and_retry(self):
         data = self.payload.read_bytes()
