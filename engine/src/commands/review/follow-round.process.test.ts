@@ -143,6 +143,7 @@ void test("anything Python could read otherwise leaves the round to Python alone
     [...plain, "--repo-dir", join(f.cwd, "missing")],
     [...plain, "--repo-dir", "~/r"],
     [...plain, "--assets", "~/assets.yaml"],
+    [...plain, "--ledger", "-x"],
     [...plain, "--brief"],
     [...plain, "--text-only"],
   ];
@@ -181,4 +182,14 @@ void test("a bridge that cannot record leaves Python's rc and says so on stderr"
   );
   assert.ok(f.log.stderr.startsWith("lineage: redesign close not recorded ("), f.log.stderr);
   assert.deepEqual(f.closed("r"), []);
+});
+
+void test("a close Python records under another spelling of the ref is left alone (fail-closed)", async () => {
+  // Python's cap decision records the ref its history spells, which may differ from --ref.
+  const f = fixture("l3-spelling");
+  const ledger = join(f.home, "ledger.jsonl");
+  const forge = (row: Row): Row => ({ ...row, ref: "github.com/o/r#12" });
+  const rows = [forge(round("r", f.base, f.head)), forge(close("r"))];
+  assert.equal(await followRound(["--ref", "v1"], f.ctx(), f.python(ledger, rows)), 0);
+  assert.deepEqual([f.log.stderr, f.closed("r")], ["", []]);
 });

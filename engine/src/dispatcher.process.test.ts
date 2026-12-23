@@ -97,4 +97,13 @@ void test("a pending signal, a spawn failure and a lossy argument each resolve w
     });
     assert.deepEqual([result.status, result.stdout, result.stderr], expected);
   }
+  // Without python3 on PATH, the spawn fails after it returns: an error, then a close at -2.
+  const missing = spawnSync(process.execPath, ["--input-type=module", "--eval", waiting(["x"])], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: join(shims, "nowhere") },
+  });
+  assert.deepEqual(
+    [missing.status, missing.stdout, missing.stderr],
+    [1, "", "Cannot run Python dispatcher: spawn python3 ENOENT\nafter 1 1\n"],
+  );
 });
