@@ -8,7 +8,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
 import { flagStamp, localStamp } from "./clock.ts";
 import type { LogAssets } from "./log-assets.ts";
-import { AppendFailed, appendLine, hostId, ledgerPath, rotated } from "./store.ts";
+import { AppendFailed, appendLine, hostId, ledgerPath, rolledUp } from "./store.ts";
 
 export type LedgerMutationEnv = LedgerEnv & {
   /** The caller's environment: HOME, XDG_STATE_HOME, AO_HOST_ID, the assets variable, GIT_*. */
@@ -33,31 +33,32 @@ export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
   return localStamp(env.now?.() ?? new Date());
 }
 
-/** Where a row goes; `check` defers a run that must not write beside rotated segments. */
-export type Target = { ledger: string; real: string; check: () => void };
+/** Where a row goes; `check` defers a run that must not write beside a rollup. */
+export type Target = { ledger: string; real: string; rotateAt: number; check: () => void };
 
 /**
  * The ledger beside the assets file, once it passed the pre-write checks. Only a `plain` run
- * (`--repo` and every class given, no assets file, no read of the ledger) writes beside rotated
- * segments.
+ * (`--repo` and every class given, no assets file, no read of the ledger) writes beside a
+ * rollup.
  */
 export function ledgerBeside(assets: LogAssets, plain: boolean): Target {
   const ledger = join(dirname(assets.path), "ledger.jsonl");
-  const real = ledgerPath(ledger);
+  const real = ledgerPath(ledger, true);
   const check = (): void => {
-    if ((!plain || assets.present) && rotated(real)) deferNow("rotated ledger segments");
+    if ((!plain || assets.present) && rolledUp(real)) deferNow("rotated ledger segments");
   };
   check();
-  return { ledger, real, check };
+  return { ledger, real, rotateAt: assets.rotateAt, check };
 }
 
 /**
- * One append under the lock, after `check` ran again there: another writer may have rotated the
- * ledger while this one waited. Once the first byte may be written a failure is loud, never a defer.
+ * One append under the lock, after `check` ran again there: the layout may have changed while this
+ * writer waited. A full ledger rotates there first. Once the first byte may be written a failure is loud, never a defer.
  */
 export function write(target: Target, line: string, env: LedgerMutationEnv): void {
   try {
-    appendLine(target.real, line, env.durable !== false, target.check);
+    const { real, check, rotateAt } = target;
+    appendLine(real, line, env.durable !== false, check, undefined, rotateAt);
   } catch (error) {
     if (!(error instanceof AppendFailed)) throw error;
     const action = `action: inspect ${target.ledger} before any rerun`;

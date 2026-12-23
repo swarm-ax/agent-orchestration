@@ -98,6 +98,17 @@ const many = Array.from({ length: 14 }, (_, at) => select(`item-${at}`)).join(""
 const ledger = (body: string | Buffer): Setup => ({ home: { "ledger.jsonl": body } });
 const rich: Setup = { home: { "ledger.jsonl": RICH, "assets.yaml": FOLLOWUPS } };
 
+const ARCHIVE = "ledger.jsonl.archive-000000000000000";
+/** The first archive ends without a newline; the attempts of PR-1 are spread over three segments. */
+const ARCHIVED: Setup = {
+  home: {
+    [`${ARCHIVE}2`]: complete("PR-1", { outcome: "rework", findings: 1 }) + select("PR-8"),
+    [`${ARCHIVE}1`]: RICH + select("PR-1", { model: "older" }).trimEnd(),
+    "ledger.jsonl": select("PR-8", { model: "newer" }) + many,
+    "assets.yaml": FOLLOWUPS,
+  },
+};
+
 const pool = (body: string): Setup => ({
   home: { "assets.yaml": `providers:\n  - id: demo\n    ${body}\n`, "ledger.jsonl": RICH },
 });
@@ -143,6 +154,22 @@ const handled: [string, string[], Setup][] = [
   ["models json", ["--models", "--json", "--now", "2026-01-02T03:04:05+05:30"], {}],
   ["models json zulu", ["--models", "--json", "--now=2026-01-01T00:00:00Z"], {}],
   ["positive limits", [], pool("tpm_limit: 5\n    max_concurrent: 2 # two")],
+  ["over the rotation size", [], ledger(select("a").repeat(16_000))],
+  ["archives only", [], { home: { [`${ARCHIVE}1`]: RICH } }],
+  ["archives out of order", ["--full"], ARCHIVED],
+  ["ref across archives", ["--ref", "PR-1"], ARCHIVED],
+  ["last across archives", ["--last", "1"], ARCHIVED],
+  ["misnamed archive", [], { home: { "ledger.jsonl": many, "ledger.jsonl.archive-0001": RICH } }],
+  [
+    "a custom rotation size",
+    [],
+    {
+      home: {
+        "assets.yaml": "preferences:\n  ledger:\n    rotate_bytes: 10\n",
+        "ledger.jsonl": many,
+      },
+    },
+  ],
   // `json.loads` and `JSON.parse` both keep the last of a repeated key.
   [
     "repeated keys",
@@ -168,9 +195,10 @@ const deferred: [string, string[], Setup][] = [
   ["models json refusal", ["--models", "--json", "--role", "reviewer"], {}],
   ["split usage", [], { home: { "ledger.jsonl": many, "ledger.jsonl.usage.jsonl": "" } }],
   ["ordered", [], { home: { "ledger.jsonl": many, "ledger.jsonl.order": "" } }],
-  ["archive", [], { home: { "ledger.jsonl": many, "ledger.jsonl.archive-0001": "" } }],
   ["rollup", [], { home: { "ledger.jsonl.rollup.json": "{}" } }],
-  ["oversized", [], ledger(select("a").repeat(9000))],
+  ["oversized", [], ledger(Buffer.alloc(2 ** 25 + 1, "\n"))],
+  ["archive with a torn line", [], { home: { [`${ARCHIVE}1`]: '{"event":' } }],
+  ["archive that is a link", [], { home: { real: many }, links: { [`${ARCHIVE}1`]: "real" } }],
   ["linked ledger", [], { home: { real: many }, links: { "ledger.jsonl": "real" } }],
   ["carriage return", [], ledger(select("a") + "\r" + select("b"))],
   ["byte order mark", [], ledger("\ufeff" + select("a"))],

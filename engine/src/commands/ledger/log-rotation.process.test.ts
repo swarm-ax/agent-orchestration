@@ -1,5 +1,6 @@
 // `log` reads the ledger before it takes the writers' lock. Another writer holds that lock here
-// and changes the ledger while the port waits for it: the port must then defer without a row.
+// and changes the ledger while the port waits for it: after a rotation the row goes to the new
+// active file, and any other layout defers without a row.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -68,19 +69,18 @@ async function during(
   return { result, active: readFileSync(ledger, "utf8"), dir };
 }
 
-const rotatedAway = { status: "defer", reason: "rotated ledger segments" };
-
 for (const [name, argv, assets] of [
   ["a complete beside assets", COMPLETE, true],
   ["a complete without assets", COMPLETE, false],
   ["a select beside assets", SELECT, true],
+  ["a select without assets", SELECT, false],
   ["a revert", REVERT, false],
   ["friction with default classes", FRICTION, false],
 ] as const) {
-  await test(`${name} defers when the ledger rotates while it waits for the lock`, async (t) => {
+  await test(`${name} follows a rotation that happens while it waits for the lock`, async (t) => {
     const { result, active, dir } = await during(t, ARCHIVE, [...argv], assets);
-    assert.deepEqual(result, rotatedAway);
-    assert.equal(active, "", "no row after the rotation");
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(active.split("\n").length, 2, "one row in the new active file");
     assert.equal(readFileSync(join(dir, `ledger.jsonl${ARCHIVE}`), "utf8"), SELECTED);
   });
 }
@@ -96,9 +96,3 @@ for (const [change, reason] of [
     assert.equal(active, SELECTED);
   });
 }
-
-await test("a select with --repo and no assets still writes beside a new archive", async (t) => {
-  const { result, active } = await during(t, ARCHIVE, SELECT, false);
-  assert.equal(result.status, "handled");
-  assert.equal(active.split("\n").length, 2, "one row in the new active file");
-});
