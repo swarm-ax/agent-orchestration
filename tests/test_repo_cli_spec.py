@@ -30,12 +30,11 @@ class TestMatchesTheParser(unittest.TestCase):
         spec.loader.exec_module(module)
         choices = next(a for a in module.build_parser()._actions if a.dest == "cmd").choices
         live = {"orch": {sub: sorted(set(p._option_string_actions) - {"-h", "--help"}) for sub, p in sorted(choices.items())}}
-        text = json.dumps(live, indent=2) + "\n"
         if os.environ.get("CLI_SPEC_UPDATE") == "1":
             with open(path, "w", encoding="utf-8") as fh:
-                fh.write(text)
+                fh.write(json.dumps(live, indent=2) + "\n")
         with open(path, encoding="utf-8") as fh:
-            self.assertEqual(fh.read(), text, "regenerate with: CLI_SPEC_UPDATE=1 python3 -m unittest tests.test_repo_cli_spec")
+            self.assertEqual(json.load(fh), live, "regenerate with: CLI_SPEC_UPDATE=1 python3 -m unittest tests.test_repo_cli_spec; pnpm --dir engine run format")
 
 
 class TestReadsTheSpec(unittest.TestCase):

@@ -195,14 +195,7 @@
       "--self",
       "--ui"
     ],
-    "export-sessions": [
-      "--assets",
-      "--from",
-      "--full",
-      "--idempotency-key",
-      "--out",
-      "--state-db"
-    ],
+    "export-sessions": ["--assets", "--from", "--full", "--idempotency-key", "--out", "--state-db"],
     "failure": [
       "--assets",
       "--catalog",
@@ -769,13 +762,7 @@
       "--surface-rule",
       "--ui"
     ],
-    "severity": [
-      "--assets",
-      "--catalog",
-      "--full",
-      "--idempotency-key",
-      "--now"
-    ],
+    "severity": ["--assets", "--catalog", "--full", "--idempotency-key", "--now"],
     "snapshot": [
       "--assets",
       "--from",
@@ -786,13 +773,7 @@
       "--repo",
       "--repo-dir"
     ],
-    "status": [
-      "--assets",
-      "--catalog",
-      "--full",
-      "--idempotency-key",
-      "--now"
-    ],
+    "status": ["--assets", "--catalog", "--full", "--idempotency-key", "--now"],
     "surface": [
       "--approved",
       "--assets",
