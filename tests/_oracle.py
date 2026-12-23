@@ -34,6 +34,8 @@ class Oracle:
     def __init__(self, name):
         self.path = DIRECTORY / f"{name}.json"
         self.update = os.environ.get("ORACLE_UPDATE") == "1"
+        if self.update and os.geteuid() == 0:
+            raise RuntimeError("ORACLE_UPDATE=1 records the permission cases: run it as a non-root user")
         self.recorded = json.loads(self.path.read_text(encoding="utf-8")) if self.path.is_file() else {}
         self.fresh = {}
         self.counts = {}
@@ -45,9 +47,8 @@ class Oracle:
         if not frozen:
             return
         number = self.counts[group] = self.counts.get(group, 0) + 1
-        if self.update:
-            if old is not ABSENT:
-                self.fresh.setdefault(group, []).append(digest(answer))
+        if self.update and old is not ABSENT:
+            self.fresh.setdefault(group, []).append(digest(answer))
             return
         recorded = self.recorded.get(group, "")[(number - 1) * WIDTH:number * WIDTH]
         test.assertEqual(recorded, digest(answer), f"case {number} of {group}: {label!r}; ORACLE_UPDATE=1 records it while scripts/ still exists")

@@ -59,7 +59,7 @@ class TestMatchesTheScripts(unittest.TestCase):
 
     def agree(self, label, answer, old=ABSENT, tmp=None, frozen=True):
         shorten = (lambda value: canon(value).replace(tmp, "<tmp>")) if tmp else canon
-        self.oracle.check(self, self.id(), label, shorten(answer), old if old is ABSENT else shorten(old), frozen=frozen)
+        self.oracle.check(self, self._testMethodName, label, shorten(answer), old if old is ABSENT else shorten(old), frozen=frozen)
 
     def test_yaml_parses_the_fixed_corpus_and_every_tracked_file_as_the_script_does(self):
         def parse(call, text):

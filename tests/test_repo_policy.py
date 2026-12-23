@@ -135,7 +135,7 @@ class TestMatchesTheScripts(unittest.TestCase):
             old_report = Report()
             old_check(root, old_report, old)
             old_answer = (seen(old), old_report.render())
-        self.oracle.check(self, self.id(), label, answer, old_answer, frozen=frozen)
+        self.oracle.check(self, self._testMethodName, label, answer, old_answer, frozen=frozen)
 
     def policy_in(self, tmp, name, text, *, dot=False):
         root = Path(tmp, name)
