@@ -170,7 +170,9 @@ const cases: Case[] = [
   // Only a literal `false` turns the unblock marker off; any other value keeps it.
   ...["false", "False", "true", "no", '"false"', "0"].map((value) =>
     item(`an unblocked row with warn_blocked_without_friction ${value}`, ["--state", "pending"], {
-      ...assets(`# se\u00f1al\npreferences:\n  plans:\n    warn_blocked_without_friction: ${value}\n`),
+      ...assets(
+        `# se\u00f1al\npreferences:\n  plans:\n    warn_blocked_without_friction: ${value}\n`,
+      ),
       files: { "p.md": plan([free.replace("pendiente", "blocked")]) },
     }),
   ),
