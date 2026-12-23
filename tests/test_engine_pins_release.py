@@ -30,8 +30,9 @@ class EnginePins(unittest.TestCase):
         git(self.root, "push", "origin", "refs/tags/engine-v1.0.0")
         self.commit(PIN, pins("1.0.0"))
         self.sha = self.commit("engine/a", "second")
-        self.state = dict(repo="acme/widgets", branch="trunk", out=lambda line: None, wait_seconds=0)
+        self.state = dict(repo="acme/widgets", branch="trunk", queue=True, out=lambda line: None, wait_seconds=0)
         self.calls = []
+        self.queued = False
         self.ready = True
         self.trusted = True
         self.content = pins("1.0.1")
@@ -66,8 +67,18 @@ class EnginePins(unittest.TestCase):
             return 0, ""
         if argv[1:3] == ["pr", "create"]:
             return 0, "https://github.com/acme/widgets/pull/42"
-        if argv[1:3] == ["pr", "merge"]:
-            return 0, ""
+        if argv[1:3] == ["pr", "checks"]:
+            return 0, '[{"bucket":"pass"}]'
+        if argv[1:3] == ["api", "graphql"]:
+            if "enqueuePullRequest" in argv[6]:
+                self.queued = True
+                entry = {"id": "entry", "enqueuedAt": "2026-01-01T00:00:00Z"}
+                return 0, json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": entry}}})
+            branch = "pin/" + TAG
+            pr = dict(id="pin", state="OPEN", headRefName=branch, baseRefName="trunk", isCrossRepository=False,
+                      headRefOid=git(self.remote, "rev-parse", branch).strip(), mergeStateStatus="CLEAN",
+                      mergeQueueEntry={"id": "entry"} if self.queued else None)
+            return 0, json.dumps({"data": {"repository": {"pullRequest": pr}}})
         self.fail(argv)
 
     def publish(self):
@@ -89,13 +100,15 @@ class EnginePins(unittest.TestCase):
         self.assertEqual(git(self.remote, "rev-parse", "refs/tags/" + TAG).strip(), self.sha)
         self.ready = True
         self.publish()
-        merge = next(c for c in self.calls if c[:3] == ["gh", "pr", "merge"])
-        self.assertIn("--auto", merge)
-        head = merge[merge.index("--match-head-commit") + 1]
+        head = git(self.remote, "rev-parse", "pin/" + TAG).strip()
+        merge = next(c for c in self.calls if "enqueuePullRequest" in " ".join(c))
+        self.assertIn("head=" + head, merge)
         self.assertEqual(git(self.remote, "show", f"{head}:{PIN}"), self.content)
         self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        self.assertEqual(git(self.remote, "diff", "--name-only", self.sha, head).splitlines(),
+                         ["changes/engine-1.0.1.md", PIN])
         self.publish()
-        self.assertEqual(sum(c[:2] == ["git", "push"] and TAG in c[-1] for c in self.calls), 1)
+        self.assertEqual(sum(c[:2] == ["git", "push"] and c[-1].endswith("refs/tags/" + TAG) for c in self.calls), 1)
 
     def test_untrusted_or_incomplete_pins_never_open_pr(self):
         for self.trusted, self.content in ((False, pins("1.0.1")), (True, pins("1.0.0")),
@@ -115,3 +128,18 @@ class EnginePins(unittest.TestCase):
         self.sha = self.commit("engine/a", "first")
         self.publish()
         self.assertFalse(any(c[0] == "gh" or c[:2] == ["git", "push"] for c in self.calls))
+
+    def test_refuse_foreign_pin_branch(self):
+        git(self.root, "push", "origin", f"HEAD:refs/heads/pin/{TAG}")
+        with self.assertRaisesRegex(ValueError, "unexpected pin commit"):
+            self.publish()
+        self.assertFalse(self.queued)
+
+    def test_dry_run_can_show_attested_hashes_after_tag(self):
+        git(self.root, "push", "origin", f"HEAD:refs/tags/{TAG}")
+        lines = []
+        repo.repo_release.preview_engine(self.root, self.run_command,
+                                         dict(self.state, candidate_commit=self.sha, plan=None, version="1.0.1"), lines.append)
+        self.assertIn("1.0.1 SHA-256 " + "3" * 64, "\n".join(lines))
+        self.assertNotIn("pending", "\n".join(lines))
+        self.assertFalse(any(c[:2] in (["git", "push"], ["gh", "pr"]) for c in self.calls))
