@@ -1,6 +1,7 @@
 import { parseFlags, text, usageError, type Spec } from "./argv.ts";
 import { assetsPresent } from "./assets-shape.ts";
 import { badPairs, badPairsNote, offeredPairs, requireEmptySandbox } from "./inputs.ts";
+import { selectLadder } from "./ladder.ts";
 import { selectRanked } from "./rank.ts";
 import {
   action,
@@ -31,8 +32,8 @@ const SELECT: Spec = {
 
 /**
  * `orch.py select`: argparse and argument-validation outcomes without an assets.yaml, and the
- * implementer or reviewer ranking over one `rankingAssets` accepts. The orchestrator ladder, the
- * ledger, receipts and every stop or question defer to Python.
+ * implementer, reviewer or orchestrator ranking over one `rankingAssets` accepts. The ledger,
+ * receipts and every stop or question defer to Python.
  */
 export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
@@ -72,7 +73,15 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
           "error: --coordination 0|1|2 is required for --role orchestrator",
           "fix --coordination (0|1|2 required for --role orchestrator) and rerun select",
         );
-      return deferNow("orchestrator ladder needs assets and quota state");
+      if (!present) return deferNow("ranking needs assets alone");
+      return selectLadder(
+        {
+          coordination: text(flags, "--coordination"),
+          ignored: ["--complexity", "--risk"].filter((name) => text(flags, name) !== ""),
+          pairs,
+        },
+        env,
+      );
     }
     if (role === "implementer" && implementer !== "")
       return stop(
