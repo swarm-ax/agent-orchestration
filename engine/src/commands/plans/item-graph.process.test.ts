@@ -274,6 +274,17 @@ const cases: Case[] = [
       ),
     },
   }),
+  added("--after the ID the new row will get", ["Title", "--new", "--after", "i-7e8cd205", ...NOW]),
+  added(
+    "--after a row that already waits for the new ID",
+    ["Title", "--new", "--after", "a", ...NOW],
+    {
+      files: { "p.md": plan([row("a", "A", "pending", "no", "i-7e8cd205")]) },
+    },
+  ),
+  added("--after an unrelated row", ["Title", "--new", "--after", "a", ...NOW], {
+    files: { "p.md": plan([row("a", "A", "pending", "no", "")]) },
+  }),
   added("bad state is refused", ["Fresh work", "--new", "--state", "nonsense", ...NOW]),
   added("bad after is refused", ["Fresh work", "--new", "--after", "nope", ...NOW]),
   added("blocked state defers", ["Fresh work", "--new", "--state", "blocked", ...NOW], {

@@ -86,20 +86,21 @@ function findMatch(layout: Layout, sel: string, creates: boolean) {
   return deferNow("missing item needs Python");
 }
 
-/** `_apply_item`'s `--after` checks: distinct IDs of existing rows that keep the graph acyclic. */
+/** `_apply_item`'s `--after` checks: distinct IDs of existing rows (a row `--new` adds counts) that keep the graph acyclic. */
 function checkAfter(layout: Layout, target: Row, changes: Map<string, string>): string | undefined {
   const value = changes.get("after");
   if (value === undefined) return undefined;
   const deps = m.afterIds(value);
   const unique = new Set(deps).size === deps.length;
-  const counts = layout.rows.filter((r) => deps.includes(r.id)).map((r) => r.id);
+  const rows = layout.rows.includes(target) ? layout.rows : [...layout.rows, target];
+  const counts = rows.filter((r) => deps.includes(r.id)).map((r) => r.id);
   if (!unique || deps.some((d) => !m.ITEM_ID.test(d) || counts.filter((c) => c === d).length !== 1))
     return "give --after a comma-separated list of distinct existing IDs";
-  const edges = layout.rows.map((r) => ({
+  const edges = rows.map((r) => ({
     id: r.id,
     after: r === target ? deps : m.afterIds(m.cellOf(r, layout.columns, "after")),
   }));
-  const own = edges[layout.rows.indexOf(target)];
+  const own = edges[rows.indexOf(target)];
   if (own !== undefined && m.dependsOnSelf(own, edges))
     return "choose --after IDs that keep the dependency graph acyclic";
   changes.set("after", deps.join(", "));
