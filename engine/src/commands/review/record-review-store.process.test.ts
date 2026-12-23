@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 
-import { ledgerEntries, recordReview, reviewWriter } from "./entry.ts";
+import { LedgerAccessError, ledgerEntries, recordReview, reviewWriter } from "./entry.ts";
 import type { RecordInput, RecordPorts, Row } from "./entry.ts";
 import { A, B, capRecorder, recorder } from "./record-harness.process.test.ts";
 import type { CapState } from "./record-harness.process.test.ts";
@@ -150,7 +150,7 @@ function busy(path: string, row = ""): boolean {
   return child.status === 0;
 }
 
-void test("the reviews lock comes first and only the write takes the ledger's writers' lock", () => {
+void test("the reviews lock is the first lock taken, and only the write takes the ledger's writers' lock", () => {
   const path = ledger();
   const seen: string[] = [];
   const base = ports(path, seen);
@@ -167,7 +167,8 @@ void test("the reviews lock comes first and only the write takes the ledger's wr
   });
   assert.equal(free.kind, "recorded");
   const steps = ["refresh", "read", "decorate", "write", "admit", "unlock"];
-  assert.deepEqual(seen, [`lock ${path}.reviews.lock.sqlite`, ...steps]);
+  // a2b-r1 F1: one lockless read comes first, for what the ledger defers on.
+  assert.deepEqual(seen, ["read", `lock ${path}.reviews.lock.sqlite`, ...steps]);
   const [line] = readFileSync(path, "utf8").split("\n");
   assert.equal((JSON.parse(line ?? "") as Row).host_id, "host-1");
 });
@@ -183,7 +184,7 @@ void test("the reviews lock is named from the ledger's real path, as Python's re
     ports(linked, seen, { realpath: (file) => realpathSync(file) }),
   );
   assert.equal(turn.kind, "recorded");
-  assert.equal(seen[0], `lock ${path}.reviews.lock.sqlite`);
+  assert.equal(seen[1], `lock ${path}.reviews.lock.sqlite`);
 });
 
 void test("the admission runs inside the writers' lock, so no writer comes between it and the row", () => {
@@ -330,4 +331,33 @@ void test("the store's writer defers on storage options, split or ordered ledger
   const host = ledger();
   const unknown = reviewWriter(host, new Map(), { env: {}, skillVersion: "1.2.3" });
   assert.throws(() => unknown({}, pass), Defer);
+});
+
+void test("the lockless read defers only on what defers, and leaves the rest to the read under the lock (a2b-r1 F1)", () => {
+  // A ledger whose folder does not exist yet: the lockless read finds no rows before the folder.
+  const fresh = join(temp, `fresh-${made++}`, "ledger.jsonl");
+  const seen: string[] = [];
+  assert.equal(recordReview(input(fresh, self), ports(fresh, seen)).kind, "recorded");
+  assert.deepEqual(seen.slice(0, 2), ["read", `lock ${fresh}.reviews.lock.sqlite`]);
+  // A review row without adjudication IDs defers nothing.
+  const empty = ledger([{ ...round, run_id: "r0", adjudication_ids: [] }]);
+  assert.equal(recordReview(input(empty, self), ports(empty, [])).kind, "recorded");
+  // A read that fails reports under the lock, as Python's read does.
+  const failing = ledger();
+  const order: string[] = [];
+  let reads = 0;
+  const failed = ports(failing, order, {
+    entries: () => {
+      order.push(`read ${++reads}`);
+      throw new LedgerAccessError("the ledger cannot be read");
+    },
+  });
+  assert.throws(() => recordReview(input(failing, self), failed), LedgerAccessError);
+  assert.deepEqual(order, [
+    "read 1",
+    `lock ${failing}.reviews.lock.sqlite`,
+    "refresh",
+    "read 2",
+    "unlock",
+  ]);
 });

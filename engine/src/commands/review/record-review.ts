@@ -10,7 +10,7 @@ import { capStep } from "./cap-flow.ts";
 import type { CapHistory, CapHooks, Coordinates } from "./cap-flow.ts";
 import { put, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
-import { reviewView } from "./record-view.ts";
+import { deferBeforeLock, reviewView } from "./record-view.ts";
 import type { View, ViewPorts } from "./record-view.ts";
 import { reportInputs } from "./report-inputs.ts";
 import type { ReportInputs } from "./report-inputs.ts";
@@ -213,6 +213,7 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
 
 /** `_record_review`: one turn under the ledger's reviews lock (`reviewsLockPath`), appended when it changed. */
 export function recordReview(input: RecordInput, ports: RecordPorts): RecordedTurn {
+  deferBeforeLock(ports);
   ports.makedirs(dirname(resolve(input.path)));
   return underReviewsLock(ports.realpath(input.path), ports.locks, () => {
     ports.refresh();
