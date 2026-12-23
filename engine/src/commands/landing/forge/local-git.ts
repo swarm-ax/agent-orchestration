@@ -5,7 +5,9 @@
 // unless the checkout changes outside a fetch. Git runs through `runGit` with every GIT_* variable
 // of the environment kept, as Python's git inherits `os.environ`: an alternate object store, a
 // GIT_DIR or a config variable decides what both find. `runGit` still turns prompts, askpass
-// helpers, editors and pagers off, and a read without a deadline stops after 60 s.
+// helpers, editors and pagers off, and a read without a deadline stops after 60 s. Python's fetch
+// can still ask an askpass helper (`GIT_ASKPASS`, `core.askPass`, `SSH_ASKPASS`) for credentials;
+// here such a fetch fails, so the commit stays missing and the check holds (fail-closed).
 import { runGit } from "../../../core/entry.ts";
 import type { Exec, GitOptions, GitResult } from "../../../core/entry.ts";
 import { splitLines } from "../../../core/yaml.ts";
