@@ -1,4 +1,4 @@
-// The ledger rows `history` reads, in file order.
+// The ledger rows `history` and `ledger-check` read, in file order.
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 
@@ -11,19 +11,26 @@ import { ledgerSegments } from "./store.ts";
 export type Row = Record<string, unknown>;
 
 /**
- * The object rows of the archives and the active file. A split, rolled-up, linked or damaged ledger
- * defers.
+ * `iter_entries`: each object row of the archives and the active file with its position among all
+ * their lines. A split, rolled-up, linked or damaged ledger defers.
  */
-export function rowsOf(folder: string): Row[] {
+export function entriesOf(folder: string): [pos: number, row: Row][] {
   if (isAbsent(folder)) return [];
-  const rows: Row[] = [];
-  for (const text of ledgerSegments(join(realpathSync(folder), "ledger.jsonl")))
-    for (const line of text.split("\n")) {
+  const entries: [number, Row][] = [];
+  let pos = 0;
+  for (const text of ledgerSegments(join(realpathSync(folder), "ledger.jsonl"))) {
+    const lines = text.split("\n");
+    if (lines.at(-1) === "") lines.pop();
+    for (const line of lines) {
+      const at = pos++;
       if (pyStrip(line) === "") continue;
       const value = parseJson(line);
       if (value === undefined) deferNow("ledger row needs Python");
       if (value !== null && typeof value === "object" && !Array.isArray(value))
-        rows.push(value as Row);
+        entries.push([at, value as Row]);
     }
-  return rows;
+  }
+  return entries;
 }
+
+export const rowsOf = (folder: string): Row[] => entriesOf(folder).map(([, row]) => row);

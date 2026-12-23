@@ -1,14 +1,15 @@
 // What `history` takes from assets.yaml: the pending follow-ups, and only from a file whose
 // providers `_provider_choice_errors` cannot warn about.
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 import { gitEnv, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { plainPool } from "../ops/check-data.ts";
+import { fromCwd } from "../ops/files.ts";
 import { checkoutRoot, readPolicy } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
-import { logAssets } from "./log-assets.ts";
+import { logAssets, type LogAssets } from "./log-assets.ts";
 
 /**
  * The YAML reader folds `2.0` into 2, which Python keeps a float and warns about: a provider limit
@@ -34,14 +35,19 @@ function followupsOf(assets: YamlMap): HistoryAssets["followups"] {
   });
 }
 
-/** assets.yaml, only in the shapes that change nothing but the pending follow-ups. */
+/**
+ * assets.yaml, only in the shapes that change nothing but the pending follow-ups. `guard` sees every
+ * file this opens before it is opened, and throws to leave it closed.
+ */
 export function historyAssets(
   cwd: string,
   given: string,
   env: Readonly<Record<string, string | undefined>>,
-): HistoryAssets {
+  guard: (file: string) => void = () => {},
+): HistoryAssets & Pick<LogAssets, "assets" | "rotateAt"> {
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path needs Python");
-  const { path, assets, text } = logAssets(cwd, given, env);
+  guard(fromCwd(cwd, given));
+  const { path, assets, text, rotateAt } = logAssets(cwd, given, env);
   if (assets.has("harnesses")) deferNow("harness overlays need Python");
   // Any provider Python could warn about, before the listing or a refusal, is Python's.
   const pools = assets.get("providers") ?? [];
@@ -52,8 +58,10 @@ export function historyAssets(
   const passed = gitEnv(env);
   if (Object.keys(env).some((name) => name.startsWith("GIT_") && !(name in passed)))
     deferNow("GIT_* variables need Python");
-  const { errors } = readPolicy(checkoutRoot(cwd, env), () => [], true);
+  const root = checkoutRoot(cwd, env);
+  for (const file of [".agents/orchestration.md", "AGENTS.md"]) guard(join(root, file));
+  const { errors } = readPolicy(root, () => [], true);
   if (errors.some((error) => error.startsWith("cannot read ")))
     deferNow("repository policy is unreadable");
-  return { folder: dirname(path), followups: followupsOf(assets) };
+  return { folder: dirname(path), followups: followupsOf(assets), assets, rotateAt };
 }

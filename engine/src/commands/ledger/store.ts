@@ -107,6 +107,10 @@ function archivesOf(real: string): string[] {
     .map((suffix) => real + suffix);
 }
 
+/** An archive name `segment_names` may ask to repair. */
+export const hasOddArchive = (real: string): boolean =>
+  suffixesOf(real).some((suffix) => suffix.startsWith(".archive-") && !ARCHIVE.test(suffix));
+
 /**
  * Everything Python reads before its first write; any surprise defers while nothing is written. A
  * ledger due to rotate is a surprise unless the caller `rotates`.
