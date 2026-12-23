@@ -1,5 +1,0 @@
----
-bump: patch
----
-
-- Port the post-cap update review check (`_accepted_update` in `orch_review_cap.py`) to TypeScript in `engine/src/commands/review/cap-update.ts`, with `same_family_allowed` and `explicit_cross_family` (part of `#617`, CRA `#1329` P2-1). Land-check's cap recovery calls this check when a capped fix's base moved. It picks the newest full-rebase land row for the moved range whose reviewer qualifies, and allows a same-family reviewer only where the policy does. The qualifying review (`_qualifying_review`) and the receipt models it reads (`receipt_model`, `receipt_author_model`) go in `engine/src/commands/review/qualifying.ts`. The identity snapshot's admission (`shadow_match`), the shadow router's `observe_decision`, `selected_review` and the selection rows the reviewer floor reads are hooks. The identity hooks' adapters answer `admitted` and do nothing, since that layer retires. Nothing calls the port yet: land-check's cap recovery (`landing_recovery`) is the next port. An unreadable catalog defers.
