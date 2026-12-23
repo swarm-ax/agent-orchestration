@@ -407,7 +407,7 @@ void test("a recorded run ID never certifies again, though its amend writes a ro
     r2,
     [...r2, "--resolves", "r0"],
   ]);
-  const [first, amend, other, elsewhere, second, chained] = parsed.map((ns) => ({
+  const [first, amend, other, elsewhere, second, chained] = parsed.map((ns): Row => ({
     ...ns,
     ledger: parsed[0]?.ledger,
   })) as [Row, Row, Row, Row, Row, Row];
@@ -449,9 +449,10 @@ void test("a store error whose text throws keeps the round, its row and stdout, 
   const [plain, hostile] = namespaces(cwd, [clean("12"), clean("12")]) as [Row, Row];
   const without = run(plain, state, range);
   const stateDb = v4("e2e-hostile.sqlite");
-  // node:sqlite's connections, reached through a store's own handle.
+  // node:sqlite's connections, reached through a store's own handle; only the state store's fail.
   const store = openStateStore(stateDb, { nowMs: 1 });
-  const sqlite = Object.getPrototypeOf(store.db) as { exec: (sql: string) => void };
+  type Connection = { exec: (sql: string) => void; location: () => string | null };
+  const sqlite = Object.getPrototypeOf(store.db) as Connection;
   store.close();
   const thrown = Object.defineProperty(new Error(), "message", {
     get: () => {
@@ -459,8 +460,9 @@ void test("a store error whose text throws keeps the round, its row and stdout, 
     },
   });
   const { exec } = sqlite;
-  sqlite.exec = () => {
-    throw thrown;
+  sqlite.exec = function (this: Connection, sql: string) {
+    if (this.location() === stateDb) throw thrown;
+    exec.call(this, sql);
   };
   let got: Run;
   try {

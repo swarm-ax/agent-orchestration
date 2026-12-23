@@ -254,13 +254,20 @@ function v3Bytes(name: string): Buffer {
   return readFileSync(path);
 }
 const sha = (char: string) => char.repeat(40);
+/** node:sqlite's connection methods, as properties a test may replace and restore. */
+type Connection = {
+  close: () => void;
+  exec: (sql: string) => void;
+  prepare: (sql: string) => ReturnType<DatabaseSync["prepare"]>;
+};
+const sqlite: Connection = DatabaseSync.prototype;
 
 void test("a store swapped after the writer checks it is never created or migrated (r1 F2)", () => {
   const row = { event: "review-round", run_id: "r1", base: sha("a"), head: sha("b"), dirty: false };
   const input = { repo: "o/r", prRef: "topic", outcome: "clean", replayed: false } as const;
   const blob = { path: "src/a.ts", blobSha: sha("c"), depsFingerprint: "d".repeat(64) };
   const older = v3Bytes("race-fixture-v3.sqlite");
-  const { close } = DatabaseSync.prototype;
+  const { close } = sqlite;
   for (const swap of ["absent", "v3"] as const) {
     const path = v4(`race-${swap}.sqlite`);
     let swapped = false;
@@ -272,7 +279,7 @@ void test("a store swapped after the writer checks it is never created or migrat
     };
     // The swap lands right after the writer's check: when it closes the connection it checked on, or
     // else when the round's blobs are observed, before the write.
-    DatabaseSync.prototype.close = function (this: DatabaseSync) {
+    sqlite.close = function (this: Connection) {
       close.call(this);
       replace();
     };
@@ -280,7 +287,7 @@ void test("a store swapped after the writer checks it is never created or migrat
       const ports = { writer: lineageWriter(path, {}), observe: () => (replace(), [blob]) };
       certifyRound({ ...input, row, rows: [[0, row]] }, { ...ports, nowMs: () => 2 });
     } finally {
-      DatabaseSync.prototype.close = close;
+      sqlite.close = close;
     }
     assert.ok(swapped, swap);
     if (swap === "absent") assert.equal(existsSync(path), false);
@@ -290,20 +297,20 @@ void test("a store swapped after the writer checks it is never created or migrat
 });
 
 void test("a store error whose text throws is a fixed cause, never a throw (r1 F3)", () => {
-  const { cwd, base, head } = pr("start-hostile");
-  const stateDb = v4("start-hostile.sqlite");
+  const { cwd, base, head } = pr("start-throwing");
+  const stateDb = v4("start-throwing.sqlite");
   const hostile = Object.defineProperty(new Error(), "message", {
     get: () => {
       throw new PyValueError("MARKER\n\u001b[31m");
     },
   });
-  const { exec, prepare } = DatabaseSync.prototype;
+  const { exec, prepare } = sqlite;
   const start = () => lineageStart(stateDb, {}, git(cwd))(rowOf("topic", base, head));
   const failing: [string, () => void, string][] = [
     [
       "open",
       () =>
-        (DatabaseSync.prototype.exec = () => {
+        (sqlite.exec = () => {
           throw hostile;
         }),
       "the state store cannot be opened",
@@ -311,7 +318,7 @@ void test("a store error whose text throws is a fixed cause, never a throw (r1 F
     [
       "read",
       () =>
-        (DatabaseSync.prototype.prepare = function (this: DatabaseSync, sql: string) {
+        (sqlite.prepare = function (this: Connection, sql: string) {
           if (sql.includes("pr_lineage")) throw hostile;
           return prepare.call(this, sql);
         }),
@@ -323,7 +330,7 @@ void test("a store error whose text throws is a fixed cause, never a throw (r1 F
     try {
       assert.deepEqual(start(), { notice: `${NOTICE} (${cause})` }, stage);
     } finally {
-      Object.assign(DatabaseSync.prototype, { exec, prepare });
+      Object.assign(sqlite, { exec, prepare });
     }
   }
 });

@@ -6,7 +6,14 @@ import { hermeticRange } from "../../review-pack/hermetic-git.ts";
 import type { GitContext } from "../../review-pack/hermetic-git.ts";
 import { collectMetrics } from "../../review-pack/lineage-section.ts";
 import { observeBlobs } from "../../review-pack/observed-blobs.ts";
-import { openLineageReader, openStateStore, resolveLineageStart } from "../../state-store/entry.ts";
+import {
+  lineageAccess,
+  openExistingStore,
+  openLineageReader,
+  resolveLineageStart,
+  SchemaVersionError,
+} from "../../state-store/entry.ts";
+import type { LineageAccess, NoLineageReason } from "../../state-store/entry.ts";
 import { certifyRound, lineageNotice, lineageOff, withoutLineage } from "./lineage-round.ts";
 import type { CertifyPorts, LineageStart, LineageWriter } from "./lineage-round.ts";
 import { reviewOutcome } from "./outcome.ts";
@@ -32,17 +39,35 @@ export interface RoundLineage {
   readonly warn: (line: string) => void;
 }
 
+/** Why an existing-only open failed, read by class inside a `try`, as the reader reports it. */
+function unopened(error: unknown): NoLineageReason {
+  try {
+    if (!(error instanceof SchemaVersionError)) return "state-store-unavailable";
+    return error.found < error.expected ? "state-store-outdated" : "state-store-unsupported";
+  } catch {
+    return "state-store-unavailable";
+  }
+}
+
 /**
- * The store for certified blobs, opened for writing once a reader accepts it at the running schema,
- * so a round never creates or migrates it: AO_NO_DAEMON=1, AO_ENGINE=python, no store, and a
- * missing, older, newer or unreadable one refuse.
+ * The store for certified blobs, opened once and checked at the running schema on the connection
+ * that writes, so a round never creates or migrates it, even when the file is swapped meanwhile:
+ * AO_NO_DAEMON=1, AO_ENGINE=python, no store, and a missing, older, newer or unreadable one refuse.
  */
 export const lineageWriter = (statePath: string | undefined, env: Env) => (): LineageWriter => {
-  const access = openLineageReader(statePath, env);
-  if (!access.ok) return access;
-  const { path } = access.store;
-  access.store.close();
-  return { ok: true, store: openStateStore(path) };
+  const off = lineageAccess(undefined, env);
+  if (!off.ok && off.reason !== "no-state-store") return off;
+  const refused = (reason: NoLineageReason): LineageWriter => ({
+    ok: false,
+    reason,
+    detail: lineageOff(reason),
+  });
+  if (!given(statePath)) return refused("no-state-store");
+  try {
+    return { ok: true, store: openExistingStore(statePath) };
+  } catch (error) {
+    return refused(unopened(error));
+  }
 };
 
 /** The production paths of `base...head` at head, as review-pack observes them; undefined when a
@@ -61,13 +86,15 @@ const none = (cause: string): Started => ({ notice: withoutLineage(cause) });
 /**
  * LW1, LW2: where the PR's first round starts, read for the row's own `repo` and `ref` (never
  * normalized) over its range's metrics, as review-pack counts them. A review row names no issue, so
- * no linked issue is passed: the closing records the receipt's. It never throws.
+ * no linked issue is passed: the closing records the receipt's. It never throws, and a store error
+ * is named by its stage, never by its text.
  */
 export const lineageStart =
   (statePath: string | undefined, env: Env, context: GitContext) =>
   (row: Row): Started => {
-    const access = openLineageReader(statePath, env);
+    let access: LineageAccess | undefined;
     try {
+      access = openLineageReader(statePath, env);
       if (!access.ok) return none(lineageOff(access.reason));
       const { repo, ref, base, head } = row;
       if (!given(repo) || !given(ref) || !given(base) || !given(head))
@@ -84,9 +111,11 @@ export const lineageStart =
       const start = resolveLineageStart(access, input);
       const notice = lineageNotice(start);
       return notice === undefined ? { start } : { start, notice };
+    } catch {
+      return none(lineageOff(access ? "state-store-error" : "state-store-unavailable"));
     } finally {
       try {
-        if (access.ok) access.store.close();
+        if (access?.ok === true) access.store.close();
       } catch {
         // A read-only view: nothing to keep.
       }
@@ -125,7 +154,7 @@ export function lineageRun(lineage: RoundLineage | undefined): LineageRun {
   const after: LineageRun["after"] = (turn, options) => {
     if (lineage === undefined) return;
     if (started.notice !== undefined) lineage.warn(started.notice);
-    const { row, earlier, n, written } = turn;
+    const { row, earlier, n, repeated } = turn;
     const { repo, ref } = row;
     if (typeof repo !== "string" || typeof ref !== "string") return;
     let outcome: ReviewOutcome;
@@ -135,7 +164,8 @@ export function lineageRun(lineage: RoundLineage | undefined): LineageRun {
       return; // The report raises it next, as Python's does.
     }
     const rows = [...earlier, row].map((review, index) => [index, review] as const);
-    const input = { repo, prRef: ref, row, outcome, replayed: !written, rows };
+    // A recorded run ID never certifies again: its amend writes the earlier row's range (r1 F1).
+    const input = { repo, prRef: ref, row, outcome, replayed: repeated, rows };
     const certified = certifyRound(input, lineage.certify);
     if (certified.kind === "warning") lineage.warn(certified.message);
   };

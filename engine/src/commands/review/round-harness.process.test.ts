@@ -337,6 +337,7 @@ export function roundPorts(
         ci: { lines, failed, fixes },
         report: { snapshot, total: turn.total, rung: turn.rung ?? undefined },
         written: turn.written,
+        repeated: !turn.written,
         fixRound: turn.fix_round,
         earlier: [],
       };
