@@ -44,7 +44,9 @@ function plain(value: PyJson, numbers = true): unknown {
     return deferNow("gate digest of a number");
   if (isList(value)) return value.map((item) => plain(item, numbers));
   if (!isDict(value)) return value;
-  return Object.fromEntries([...value].map(([key, item]) => [key, plain(item, numbers)]));
+  return Object.fromEntries(
+    Array.from(value.entries()).map(([key, item]) => [key, plain(item, numbers)]),
+  );
 }
 
 export const gateDigest = (value: PyJson): string =>
