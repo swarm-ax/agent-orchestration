@@ -290,7 +290,7 @@ class UnitShards(unittest.TestCase):
             self.assertEqual(self.selected("engine/contracts/vectors.json"), ["1/3"])
             self.assertEqual(self.selected("engine/contracts/vectors.json", "tests/test_beta.py"), ["1/3", "2/3"])
         self.assertEqual(unit_shards.engine_tests("engine/npm/packages.json"),
-                         {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_native_release_workflow",
+                         {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_npm_engine_assets",
                           "test_repo_output_contract"})
         self.assertIn("test_behaviour", unit_shards.engine_tests("engine/node_modules/.bin/node"))
         self.assertNotIn("test_behaviour", unit_shards.engine_tests("engine/tooling/projection-parity.ts"))
