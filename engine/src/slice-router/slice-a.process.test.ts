@@ -109,11 +109,15 @@ const cases: Case[] = [
     defers: true,
   },
   {
-    name: "escalate needs the catalog",
+    name: "an escalation decision is recorded",
     command: "escalate",
     args: [
       "--role",
       "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
       "--ref",
       "x",
       "--current",

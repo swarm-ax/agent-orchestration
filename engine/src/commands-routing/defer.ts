@@ -1,5 +1,6 @@
 import { parseFlags, text, type Spec } from "./argv.ts";
-import { offeredPairs, requireEmptySandbox } from "./inputs.ts";
+import { offeredPairs } from "./inputs.ts";
+import { requireQuietState } from "./quiet-state.ts";
 import {
   action,
   deferNow,
@@ -82,7 +83,7 @@ function workerRefusal(given: Given, effective: string): RoutingResult | null {
 export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
     const flags = parseFlags(DEFER, argv);
-    requireEmptySandbox(env);
+    requireQuietState(env);
     const available = offeredPairs(text(flags, "--available")).join(",");
     if (text(flags, "--ref") === "")
       return refuse("defer requires --ref <item>", "rerun defer with --ref <item>");

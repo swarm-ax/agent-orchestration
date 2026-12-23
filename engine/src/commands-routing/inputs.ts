@@ -54,23 +54,27 @@ export function badPairs(pairs: readonly string[]): string[] {
   return bad;
 }
 
-/** `_parse_pme(value, allow_slash=True)`: true when `provider:model@effort` parses. */
-export function parsesAsRung(value: string): boolean {
+export type Rung = { provider: string; model: string };
+
+/** `_parse_pme(value, allow_slash=True)`: the provider and model of a `provider:model@effort`. */
+export function parseRung(value: string): Rung | undefined {
   if (nonAscii.test(value)) deferNow("non-ASCII rung");
   const text = value.trim();
   const at = text.lastIndexOf("@");
-  if (text === "" || value.includes(";") || at < 0) return false;
+  if (text === "" || value.includes(";") || at < 0) return undefined;
   const pair = text.slice(0, at).trim();
   const effort = text
     .slice(at + 1)
     .trim()
     .toLowerCase();
   const sep = pair.includes(":") ? ":" : pair.includes("/") ? "/" : "";
-  if (sep === "") return false;
+  if (sep === "") return undefined;
   const cut = pair.indexOf(sep);
   const provider = pair.slice(0, cut).trim();
   const model = pair.slice(cut + 1).trim();
-  return provider !== "" && model !== "" && !spaced.test(provider) && EFFORTS.includes(effort);
+  const valid =
+    provider !== "" && model !== "" && !spaced.test(provider) && EFFORTS.includes(effort);
+  return valid ? { provider, model } : undefined;
 }
 
 /** The rejected entries as the oracle lists them: capped at 10, then a `… N more` marker. */

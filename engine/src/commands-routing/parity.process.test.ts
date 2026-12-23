@@ -293,9 +293,13 @@ const cases: Case[] = [
   esc("only an effort", withCurrent("@high")),
   esc("empty model", withCurrent("a:@high")),
   esc("dry run keeps the refusal", withCurrent("nonsense", "--dry-run")),
-  esc("a rung needs the catalog", withCurrent("codex:gpt-6-2-sol@medium"), { defers: true }),
-  esc("slash form needs the catalog", withCurrent("codex/gpt-6-2-sol@high"), { defers: true }),
-  esc("upper-case effort needs the catalog", withCurrent("a:b@HIGH"), { defers: true }),
+  esc("a rung needs a decision", withCurrent("codex:gpt-6-2-sol@medium", ...worker), {
+    defers: true,
+  }),
+  esc("slash form needs a decision", withCurrent("codex/gpt-6-2-sol@high", ...worker), {
+    defers: true,
+  }),
+  esc("upper-case effort reaches the catalog", withCurrent("a:b@HIGH")),
   esc(
     "invalid cause has a did-you-mean",
     [

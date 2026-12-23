@@ -11,7 +11,7 @@ import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "
 
 type Model = models.CatalogModel;
 
-const CATALOG = new URL("../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
+export const CATALOG = new URL("../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
 const ROUTED = pythonRegex(String.raw`[^ -~]|[:/@+,;&|]|\s(?:and|with)\s`, "i");
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 const COSTS = ["cheap", "normal", "expensive", "emergency"];

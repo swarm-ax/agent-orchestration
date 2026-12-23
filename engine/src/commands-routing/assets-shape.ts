@@ -116,14 +116,14 @@ function requireReadablePolicy(root: string): void {
   }
 }
 
-export function rankingAssets(env: RoutingEnv): YamlMap {
+/** assets.yaml in the closed shape, with no ledger beside it. */
+export function plainAssets(env: RoutingEnv): YamlMap {
   const given = env.assetsPath;
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path form");
   if (readdirSync(dirname(resolve(env.cwd, given))).some((name) => name.startsWith("ledger")))
     deferNow("ledger history needs Python");
   // A `..` after a symlink makes the textual cwd name another directory than Python's.
-  if (env.repoRoot === "" || env.cwd.split("/").includes("..")) deferNow("checkout root");
-  requireReadablePolicy(env.repoRoot);
+  if (env.cwd.split("/").includes("..")) deferNow("working directory form");
   const source = readFileSync(resolve(env.cwd, given), "latin1");
   if (unsupported.test(source) || decimal.test(source)) deferNow("assets text form");
   const assets = parseYaml(source);
@@ -132,4 +132,11 @@ export function rankingAssets(env: RoutingEnv): YamlMap {
   const code = source.split("\n").map((line) => line.split(comment)[0] ?? "");
   if (code.join("\n").split(keyToken).length - 1 !== entries(assets)) deferNow("assets key form");
   return assets;
+}
+
+/** `plainAssets` for a ranking, which also reads the checkout's policy. */
+export function rankingAssets(env: RoutingEnv): YamlMap {
+  if (env.repoRoot === "") deferNow("checkout root");
+  requireReadablePolicy(env.repoRoot);
+  return plainAssets(env);
 }

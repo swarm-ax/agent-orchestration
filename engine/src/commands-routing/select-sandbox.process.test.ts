@@ -14,6 +14,7 @@ const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 
 export type Case = {
   name: string;
+  command?: "select" | "defer" | "escalate";
   args: string[];
   /** assets.yaml text. */
   assets: string;
@@ -86,7 +87,7 @@ function inSandbox(
 
 // The product path: the dispatcher resolves the checkout root the ranking reads.
 const port = (spec: Case, cwd: string, env: Record<string, string | undefined>) =>
-  dispatchSliceA("select", spec.args, {
+  dispatchSliceA(spec.command ?? "select", spec.args, {
     cwd,
     route: {
       assets: { preferences: { runtime: { engine: "ts" } } },
@@ -97,7 +98,11 @@ const port = (spec: Case, cwd: string, env: Record<string, string | undefined>) 
   });
 
 const oracle = (spec: Case, cwd: string, env: Record<string, string | undefined>) =>
-  spawnSync("python3", ["-I", orch, "select", ...spec.args], { cwd, encoding: "utf8", env });
+  spawnSync("python3", ["-I", orch, spec.command ?? "select", ...spec.args], {
+    cwd,
+    encoding: "utf8",
+    env,
+  });
 
 export async function compare(ranked: readonly Case[], deferred: readonly Case[]): Promise<void> {
   for (const spec of ranked)
@@ -110,7 +115,7 @@ export async function compare(ranked: readonly Case[], deferred: readonly Case[]
         assert.equal(actual.stdout, expected.stdout);
         assert.equal(actual.stderr, expected.stderr);
         assert.equal(actual.exitCode, expected.status);
-        assert.equal(listing(sandbox), before, "select wrote a file");
+        assert.equal(listing(sandbox), before, "the port or the oracle wrote a file");
       });
     });
 
