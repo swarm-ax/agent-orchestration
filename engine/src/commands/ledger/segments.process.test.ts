@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { ledgerSegments } from "./store.ts";
+import { ledgerLines } from "./reader.ts";
 
 const OLD = '{"model":"old"}\n';
 const NEW = '{"model":"new"}\n';
@@ -46,7 +46,7 @@ function reading(intercept: (call: string, run: () => unknown, retain: () => voi
   syncBuiltinESMExports();
   let texts: string[] | string;
   try {
-    texts = ledgerSegments(real);
+    texts = [...ledgerLines(real)].map((line) => line.text);
   } catch (error) {
     texts = (error as Error).message;
   } finally {
@@ -64,7 +64,7 @@ await test("a compaction before any file call of a read hides no row", () => {
     calls++;
     return run();
   });
-  assert.deepEqual(whole.texts, [OLD, NEW]);
+  assert.deepEqual(whole.texts, [OLD.trimEnd(), NEW.trimEnd()]);
   assert.ok(calls > 5, `${calls} calls`);
   for (let at = 0; at < calls; at++) {
     let seen = 0;
@@ -75,7 +75,7 @@ await test("a compaction before any file call of a read hides no row", () => {
     assert.ok(names.includes("ledger.jsonl.rollup"), `${at}: ${names.join(" ")}`);
     assert.ok(!names.includes("ledger.jsonl.archive-0000000000000001"), `${at}: source removed`);
     if (typeof texts === "string") assert.ok(DEFERRALS.includes(texts), `call ${at}: ${texts}`);
-    else assert.deepEqual(texts, [OLD, NEW], `call ${at}`);
+    else assert.deepEqual(texts, [OLD.trimEnd(), NEW.trimEnd()], `call ${at}`);
   }
 });
 

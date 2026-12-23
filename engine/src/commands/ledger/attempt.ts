@@ -1,7 +1,7 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
-import { ledgerLines } from "./store.ts";
+import { ledgerLines } from "./reader.ts";
 
 /** A ledger row as a `Map`: keys come from the file, so they are never read as object properties. */
 export type Row = ReadonlyMap<string, unknown>;
@@ -51,7 +51,7 @@ export const localIdentity = (repo: string, ref: string): Identity => ({
  */
 export function priorAttempt(real: string, repo: string, ref: string, role: string): Attempt {
   const current: Attempt = {};
-  for (const line of ledgerLines(real)) {
+  for (const { text: line } of ledgerLines(real)) {
     if (line.trim() === "") continue;
     const row = parseJson(line);
     if (row === undefined) return deferNow("ledger row needs Python to read");

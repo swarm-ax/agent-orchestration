@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 
-import { ledgerLines, ledgerSegments } from "./store.ts";
+import { ledgerLines } from "./reader.ts";
+
+const texts = (real: string): string[] => [...ledgerLines(real)].map((line) => line.text);
 
 /** Reads a ledger of one archive and one active row while another writer rotates it once, right
  *  before the first `call`. */
@@ -29,7 +31,7 @@ function during(call: "openSync" | "readdirSync" | "lstatSync" | "readSync"): st
   });
   syncBuiltinESMExports();
   try {
-    return ledgerSegments(real);
+    return texts(real);
   } finally {
     mock.restoreAll();
     syncBuiltinESMExports();
@@ -38,7 +40,7 @@ function during(call: "openSync" | "readdirSync" | "lstatSync" | "readSync"): st
 }
 
 void test("a rotation before the active file is opened is read whole", () => {
-  assert.deepEqual(during("openSync"), ["1\n", "2\n", "3\n"]);
+  assert.deepEqual(during("openSync"), ["1", "2", "3"]);
 });
 
 for (const call of ["readdirSync", "lstatSync"] as const)
@@ -47,32 +49,7 @@ for (const call of ["readdirSync", "lstatSync"] as const)
   });
 
 void test("a rotation after the snapshot reads the segments as they were", () => {
-  assert.deepEqual(during("readSync"), ["1\n", "2\n"]);
-});
-
-void test("a ledger that outgrows the limit while it is read defers", () => {
-  const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
-  const real = join(folder, "ledger.jsonl");
-  const limit = 32 * 1024 * 1024;
-  fs.writeFileSync(real, Buffer.alloc(limit, "\n"));
-  try {
-    assert.equal(ledgerSegments(real)[0]?.length, limit, "the limit itself is read");
-    // Whichever call reads the bytes, another writer appends right before it.
-    for (const call of ["readFileSync", "readSync"] as const) {
-      const original = fs[call] as (...args: unknown[]) => unknown;
-      mock.method(fs, call, (...args: unknown[]) => {
-        if (fs.statSync(real).size === limit) fs.appendFileSync(real, "{}\n");
-        return original(...args);
-      });
-    }
-    syncBuiltinESMExports();
-    assert.throws(() => ledgerSegments(real), { message: "ledger is too large to read" });
-    assert.equal(fs.statSync(real).size, limit + 3);
-  } finally {
-    mock.restoreAll();
-    syncBuiltinESMExports();
-    fs.rmSync(folder, { recursive: true, force: true });
-  }
+  assert.deepEqual(during("readSync"), ["1", "2"]);
 });
 
 /** Streams a ledger whose active file holds `content`. */
@@ -81,7 +58,7 @@ function read(content: string | Buffer): string[] {
   const real = join(folder, "ledger.jsonl");
   fs.writeFileSync(real, content);
   try {
-    return [...ledgerLines(real)];
+    return texts(real);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }
@@ -104,8 +81,57 @@ void test("a row over the limit defers, terminated or not", () => {
 void test("a carriage return or bad UTF-8 in a later chunk fails the read", () => {
   const head = "x\n".repeat(MIB);
   assert.throws(() => read(`${head}y\r\n`), { message: "ledger has carriage returns" });
-  assert.throws(
-    () => read(Buffer.concat([Buffer.from(head), Buffer.from([0xc3, 0x0a])])),
-    TypeError,
-  );
+  assert.throws(() => read(Buffer.concat([Buffer.from(head), Buffer.from([0xc3, 0x0a])])), {
+    message: "the ledger is not UTF-8",
+  });
+});
+
+void test("a filtered read yields what may match, and counts every line", () => {
+  const skipped = '{"event":"usage","ref":"a"}';
+  const rows = [
+    skipped,
+    '{"event":"select","ref":"b"}',
+    '{"event":"select","ref":"a"}',
+    '{"event":"usage","ref":"\\u0061"}',
+    "[".repeat(200),
+    "[".repeat(199),
+    skipped,
+    '{"ref":"a","event":"complete"}',
+  ];
+  const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
+  const real = join(folder, "ledger.jsonl");
+  fs.writeFileSync(`${real}.archive-0000000000000001`, rows.slice(0, 4).join("\n") + "\n");
+  fs.writeFileSync(real, rows.slice(4).join("\n") + "\n");
+  try {
+    const got = [...ledgerLines(real, { events: ["select", "complete"], refs: ["a"] })];
+    assert.deepEqual(
+      got.map(({ pos, number, text }) => [pos, number, text]),
+      [2, 3, 4, 7].map((pos) => [pos, (pos % 4) + 1, rows[pos]]),
+    );
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+void test("a stable read fails when the ledger rotates before it ends, through the caller's error", () => {
+  const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
+  const real = join(folder, "ledger.jsonl");
+  fs.writeFileSync(real, "1\n");
+  const afterRead = (): void => {
+    fs.renameSync(real, `${real}.archive-0000000000000001`);
+  };
+  const fail = (kind: string, reason: string): never => {
+    throw new Error(`${kind}: ${reason}`);
+  };
+  try {
+    assert.throws(() => [...ledgerLines(real, { stable: true, afterRead, fail })], {
+      message: "defer: ledger rotated while reading",
+    });
+    fs.mkdirSync(real);
+    assert.throws(() => [...ledgerLines(real, { fail })], {
+      message: "access: ledger segment is not a plain file",
+    });
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
 });

@@ -18,8 +18,10 @@ import test from "node:test";
 
 import { holdLockDb } from "../shared/lock-db.ts";
 import { guarded, handled } from "../shared/result.ts";
-import { LEDGER_LOCK, ledgerSegments } from "./store.ts";
+import { ledgerLines } from "./reader.ts";
 
+/** The writers' lock name both runtimes must agree on. */
+const LEDGER_LOCK = ".write.lock.sqlite";
 const LIMIT = 1500;
 const WRITERS = 16;
 const ROWS = 5;
@@ -40,15 +42,12 @@ for row in range(int(rows)):
     subprocess.run([sys.executable, "-B", orch, "log", *(word.replace("ROW", str(row)) for word in argv)],
                    check=True, stdout=subprocess.DEVNULL)`;
 
-const modelsOf = (texts: readonly string[]): string[] =>
-  texts
-    .flatMap((text) => text.split("\n"))
-    .filter((line) => line !== "")
-    .map((line) => (JSON.parse(line) as { model: string }).model);
+const modelsOf = (lines: readonly string[]): string[] =>
+  lines.filter((line) => line !== "").map((line) => (JSON.parse(line) as { model: string }).model);
 
 /** One read of the live ledger, or `undefined` when it defers to Python. */
 function snapshot(real: string): string[] | undefined {
-  const got = guarded(() => handled(0, modelsOf(ledgerSegments(real))));
+  const got = guarded(() => handled(0, modelsOf([...ledgerLines(real)].map((line) => line.text))));
   return got.status === "handled" ? got.stdout.split("\n").slice(0, -1) : undefined;
 }
 
@@ -123,7 +122,10 @@ await test("writers of both runtimes lose, repeat and misplace no row across rot
   const expected = Array.from({ length: WRITERS * ROWS }, (_, at) => {
     return `w${Math.floor(at / ROWS)}-${at % ROWS}`;
   });
-  assert.deepEqual(modelsOf(texts).sort(), ["seed", ...expected].sort());
+  assert.deepEqual(
+    modelsOf(texts.flatMap((text) => text.split("\n"))).sort(),
+    ["seed", ...expected].sort(),
+  );
   assert.equal(texts[0], seed, "the first archive is the ledger as it was");
   // The last row of an archive is the one that filled it: a later write would leave it over the
   // limit without that row, and an early rotation would leave it under the limit with it.
