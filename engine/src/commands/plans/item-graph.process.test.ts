@@ -169,7 +169,10 @@ const cases: Case[] = [
     defers: true,
   }),
   ready("host: assets without prefixes", [], { home: { "assets.yaml": "providers: []\n" } }),
-  ready("host: custom prefixes in text", [], { home: { "assets.yaml": SPANISH } }),
+  ready("host: custom words rank rows the defaults would not, in text", [], {
+    home: { "assets.yaml": SPANISH },
+    files: { "p.md": plan([row("a", "A", "hecho"), row("b", "B", "pendiente", "no", "a")]) },
+  }),
   ready("host: custom prefixes in json", ["--json"], { home: { "assets.yaml": SPANISH } }),
   ready("host: invalid prefixes fall back to the defaults in json", ["--json"], {
     home: { "assets.yaml": "preferences:\n  board:\n    state_prefixes:\n      nope: [x]\n" },
