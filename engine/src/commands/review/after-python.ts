@@ -5,28 +5,35 @@
 // a TypeScript round uses (`afterPython`): a clean round certifies, and a closing row closes the PR
 // for a redesign. It reads the ledger under the reviews lock Python shares and writes only the
 // state store, after the lock is released. Its notes go to stderr, so stdout and rc stay Python's.
+// It fails closed (l2-r1): an author's run never certifies, nor does a round that records an
+// identity until A1 ports `disqualified_runs` (so the blob carry of identity rounds waits for A1,
+// while their closes still record the PR's lineage for P1-2), nor a ref another repository records.
 import { realpathSync } from "node:fs";
 
 import { ledgerEntries } from "./ledger-read.ts";
-import { certifyRound } from "./lineage-round.ts";
+import { certifyRound, uncertified } from "./lineage-round.ts";
 import { reviewOutcome } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import type { Row } from "./projection.ts";
 import { closeForRedesign, closingRow } from "./redesign-close.ts";
-import { sameRun } from "./resolutions.ts";
-import { underReviewsLock } from "./reviews-lock.ts";
+import { runKey, sameRun } from "./resolutions.ts";
+import { boundedLock, ReviewsLockBusy, underReviewsLock } from "./reviews-lock.ts";
 import type { ReviewsLock } from "./reviews-lock.ts";
 import type { RoundLineage } from "./round-lineage.ts";
 import { reviewRow } from "./row-types.ts";
 
-/** The ref the invocation reviewed, as the checkout spells it, and its `--run-id` when given. */
+/**
+ * The repository and ref the invocation reviewed, as Python records them (`_log_repo`, the checkout's
+ * ref spelling), and its `--run-id`: without one, no round certifies (l2-r1 F5).
+ */
 export interface BridgeInvocation {
+  readonly repo: string;
   readonly ref: string;
   readonly runId?: string;
 }
 
 export interface BridgePorts {
-  /** The reviews lock, unless the production one (`nodeLocks`). */
+  /** The reviews lock, unless the production one: `nodeLocks` waiting at most 5 s (l2-r1 F4). */
   readonly locks?: ReviewsLock;
   /** The review options the invocation's rounds are judged under (`roundPolicy`). */
   readonly options: () => ReviewOptions;
@@ -34,12 +41,22 @@ export interface BridgePorts {
   readonly lineage: RoundLineage | undefined;
 }
 
-const EVENTS = ["review-round", "self-review", "review-cap"];
+const EVENTS = ["review-round", "self-review", "review-cap", "complete", "select"];
 const REVIEWS = new Set(["review-round", "self-review"]);
+const LOCK_SECONDS = 5;
 const note = (cause: string): string =>
   `lineage: rounds not bridged (${cause}); Python's round stands without cross-PR lineage`;
+const HELD =
+  "lineage: round not certified (another repository records rounds of this ref); Python's round stands without its certified blobs";
 
 type Ranked = { readonly row: Row; readonly appended: boolean };
+/** The invocation's rows; every author run in the ledger; whether another repo records the ref. */
+type Read = { readonly rows: Ranked[]; readonly authors: Set<string>; readonly elsewhere: boolean };
+type Judged = {
+  readonly authors: Set<string>;
+  readonly elsewhere: boolean;
+  readonly said: Set<string>;
+};
 
 /** The mark: the ledger's next line position (0 when it is missing), or undefined when unreadable. */
 export function beforePython(ledger: string): number | undefined {
@@ -51,22 +68,54 @@ export function beforePython(ledger: string): number | undefined {
   }
 }
 
-/** The ref's rows in ledger order, each marked when it was appended past `mark`, or why not. */
-function refRows(ledger: string, mark: number, ref: string, locks?: ReviewsLock) {
+/**
+ * The run keys `_review_author_runs` could name, as a superset: the `run_id` and `worker_run` of
+ * every self-review and of every complete or select row whose `_entry_role` is implementer or
+ * orchestrator (a role other than reviewer or unknown), whatever repository or ref it names.
+ */
+function authorKeys(raw: { get: (key: string) => unknown }): string[] {
+  const role = raw.get("role");
+  const reviewer = typeof role === "string" && (role === "reviewer" || role === "unknown");
+  if (raw.get("event") !== "self-review" && reviewer) return [];
+  return ["run_id", "worker_run"].flatMap((field) => runKey(raw.get(field)) ?? []);
+}
+
+/** The invocation's rows in ledger order, each marked when appended past `mark`, and its authors. */
+function bridgeRows(
+  ledger: string,
+  mark: number,
+  invocation: BridgeInvocation,
+  locks?: ReviewsLock,
+) {
   let real = ledger;
   try {
     real = realpathSync.native(ledger);
   } catch {
     // A ledger Python never created has no rows; the lock path is then the given one.
   }
-  return underReviewsLock(real, locks, () =>
-    ledgerEntries(ledger, { events: EVENTS, strict: false })
-      .filter(([, raw]) => raw.get("ref") === ref)
-      .map(([pos, raw]): Ranked => ({ row: reviewRow(raw), appended: pos >= mark })),
-  );
+  return underReviewsLock(real, locks ?? boundedLock(LOCK_SECONDS), (): Read => {
+    const [rows, authors] = [[] as Ranked[], new Set<string>()];
+    let elsewhere = false;
+    for (const [pos, raw] of ledgerEntries(ledger, { events: EVENTS, strict: false })) {
+      const event = raw.get("event");
+      if (event !== "review-cap" && event !== "review-round")
+        for (const key of authorKeys(raw)) authors.add(key);
+      if (event === "complete" || event === "select" || raw.get("ref") !== invocation.ref) continue;
+      if (raw.get("repo") === invocation.repo)
+        rows.push({ row: reviewRow(raw), appended: pos >= mark });
+      else elsewhere = true;
+    }
+    return { rows, authors, elsewhere };
+  });
 }
 
-function bridge(row: Row, earlier: readonly Row[], options: ReviewOptions, lineage: RoundLineage) {
+function bridge(
+  row: Row,
+  earlier: readonly Row[],
+  options: ReviewOptions,
+  lineage: RoundLineage,
+  judged: Judged,
+) {
   const { repo, ref } = row;
   if (typeof repo !== "string" || typeof ref !== "string") return;
   if (row.event === "review-round") {
@@ -78,8 +127,16 @@ function bridge(row: Row, earlier: readonly Row[], options: ReviewOptions, linea
     const outcome = reviewOutcome(row, n, options);
     const rows = [...earlier, row].map((review, index) => [index, review] as const);
     const input = { repo, prRef: ref, row, outcome, replayed, rows, options };
-    const certified = certifyRound(input, lineage.certify);
-    if (certified.kind === "warning") lineage.warn(certified.message);
+    // l2-r1 F1: Python's `_implementer_run` never counts as a review, and an identity's independence
+    // needs the model catalog (A1). F2: rows of another repository may be this ref's under an alias.
+    const author = judged.authors.has(runKey(row.run_id) ?? "");
+    const identity = typeof row.implementer === "string" && typeof row.model === "string";
+    const why = () => uncertified(input, lineage.certify.independence?.(input));
+    if (judged.elsewhere && !author && !identity && why() === undefined) judged.said.add(HELD);
+    else if (!author && !identity && !judged.elsewhere) {
+      const certified = certifyRound(input, lineage.certify);
+      if (certified.kind === "warning") lineage.warn(certified.message);
+    }
   }
   if (!closingRow(row)) return;
   const closed = closeForRedesign(
@@ -90,9 +147,9 @@ function bridge(row: Row, earlier: readonly Row[], options: ReviewOptions, linea
 }
 
 /**
- * Certifies and closes what Python appended past `mark` for the invocation: its ref's review rounds
- * of its run (any run without `--run-id`) and its closing `review-cap` rows, in ledger order. Rows
- * of another ref or run are left alone. It never throws.
+ * Certifies and closes what Python appended past `mark` for the invocation: its repository's and
+ * ref's review rounds of its run and its closing `review-cap` rows, in ledger order. Rows of another
+ * repository, ref or run are left alone. It never throws.
  */
 export function afterPython(
   ledger: string,
@@ -102,13 +159,14 @@ export function afterPython(
 ): void {
   const { lineage } = ports;
   if (lineage === undefined) return;
-  let rows: Ranked[];
+  let found: Read;
   let options: ReviewOptions;
   try {
     if (mark === undefined) return lineage.warn(note("the ledger could not be read before Python"));
-    rows = refRows(ledger, mark, invocation.ref, ports.locks);
-  } catch {
-    return lineage.warn(note("the ledger cannot be read"));
+    found = bridgeRows(ledger, mark, invocation, ports.locks);
+  } catch (error) {
+    const busy = error instanceof ReviewsLockBusy;
+    return lineage.warn(note(busy ? "the reviews lock stayed busy" : "the ledger cannot be read"));
   }
   try {
     options = ports.options();
@@ -116,19 +174,22 @@ export function afterPython(
     return lineage.warn(note("the review options cannot be read"));
   }
   const { runId } = invocation;
+  const { rows } = found;
+  const judged: Judged = { ...found, said: new Set() };
   for (const [index, { row, appended }] of rows.entries()) {
     const ours =
       row.event === "review-round"
-        ? runId === undefined || sameRun(row.run_id, runId)
+        ? runId !== undefined && sameRun(row.run_id, runId)
         : closingRow(row);
     if (!appended || !ours) continue;
     const earlier = rows
       .slice(0, index)
       .flatMap(({ row: review }) => (REVIEWS.has(String(review.event)) ? [review] : []));
     try {
-      bridge(row, earlier, options, lineage);
+      bridge(row, earlier, options, lineage, judged);
     } catch {
       lineage.warn(note("a round's outcome cannot be judged"));
     }
   }
+  for (const line of judged.said) lineage.warn(line);
 }

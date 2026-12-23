@@ -18,3 +18,18 @@ export function underReviewsLock<T>(
 ): T {
   return (locks ?? nodeLocks({ sleep })).lock(reviewsLockPath(real), work);
 }
+
+/** The bounded lock gave up: another process held the reviews lock for the whole wait. */
+export class ReviewsLockBusy extends Error {}
+
+/** `nodeLocks` that waits at most `seconds` in all, then throws `ReviewsLockBusy` (l2-r1 F4). */
+export function boundedLock(seconds: number): ReviewsLock {
+  let waited = 0;
+  return nodeLocks({
+    sleep: (step) => {
+      waited += step;
+      if (waited > seconds) throw new ReviewsLockBusy("the reviews lock stayed busy");
+      sleep(step);
+    },
+  });
+}
