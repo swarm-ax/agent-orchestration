@@ -1,3 +1,4 @@
+import type { YamlValue } from "../core/yaml.ts";
 import type { StatePrefixes } from "../plan-catalog/states.ts";
 
 export type HostInput = {
@@ -7,7 +8,12 @@ export type HostInput = {
 };
 
 export type AssetsView = {
-  board: { prefixes: StatePrefixes; folded: StatePrefixes };
+  board: {
+    prefixes: StatePrefixes;
+    folded: StatePrefixes;
+    /** `board.thread_id_max_chars` as written; undefined when unset. */
+    threadIdMax: YamlValue | undefined;
+  };
   repoKey(name: string): string;
   canonicalProvider(id: string): string;
 };

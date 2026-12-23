@@ -37,3 +37,5 @@ followups:
     ref: "item-6"
     needs: T3
     after: 2027-01-05T00:00:00+00:00
+    note: "!retomar cuando vuelva T3"
+    labels: ["!urgente", '*poda', "&riego", "|", ">=2"]

@@ -9,7 +9,11 @@ export type YamlMap = Map<string, YamlValue>;
  * `pythonNumerals` reads unquoted numbers as Python does: any Unicode decimal digit, and no
  * negative integer zero. Off by default: ported commands defer to Python on such spellings.
  */
-type YamlOptions = { pythonNumerals?: boolean };
+type YamlOptions = {
+  pythonNumerals?: boolean;
+  /** Sees each unquoted string key and scalar, which a caller cannot tell apart afterwards. */
+  plain?: (text: string) => void;
+};
 type Line = [indent: number, content: string];
 
 // Python str.isspace() code points, the set str.strip() removes; all are single UTF-16 units.
@@ -108,7 +112,9 @@ function scalar(raw: string, options: YamlOptions): YamlValue {
     if (unicodeInteger.test(text)) return unicodeNumber(text) || 0;
     if (unicodeDecimal.test(text)) return unicodeNumber(text);
   }
-  return integer.test(text) || decimal.test(text) ? Number(text) : text;
+  if (integer.test(text) || decimal.test(text)) return Number(text);
+  options.plain?.(text);
+  return text;
 }
 
 function splitFlow(text: string): string[] {
@@ -133,21 +139,24 @@ function splitKey(text: string): [string, string] {
   return colon === undefined ? [text, ""] : [text.slice(0, colon), text.slice(colon + 1)];
 }
 
-function unquoteKey(raw: string): string {
+function unquoteKey(raw: string, options: YamlOptions): string {
   const key = strip(raw);
   const first = key[0] ?? "";
-  return key.length > 1 && `"'`.includes(first) && key.endsWith(first) ? key.slice(1, -1) : key;
+  if (key.length > 1 && `"'`.includes(first) && key.endsWith(first)) return key.slice(1, -1);
+  options.plain?.(key);
+  return key;
 }
 
-const flowKey = (raw: string): string => unquoteKey(strip(raw).replace(flowKeyPrefix, ""));
+const flowKey = (raw: string, options: YamlOptions): string =>
+  unquoteKey(strip(raw).replace(flowKeyPrefix, ""), options);
 const opensFlow = (text: string): boolean => text.startsWith("[") || text.startsWith("{");
 
-function flowPair(raw: string): [string, string] | undefined {
+function flowPair(raw: string, options: YamlOptions): [string, string] | undefined {
   const text = strip(raw);
   if (opensFlow(text.replace(nodePrefix, ""))) return undefined;
   const [key, rest] = splitKey(text);
   return key !== text && strip(key) !== "" && (rest === "" || isSpace(rest[0]))
-    ? [flowKey(key), rest]
+    ? [flowKey(key, options), rest]
     : undefined;
 }
 
@@ -157,13 +166,13 @@ function value(raw: string, options: YamlOptions): YamlValue {
     const map: YamlMap = new Map();
     for (const part of splitFlow(text.slice(1, -1))) {
       const [key, item] = splitKey(part);
-      map.set(flowKey(key), value(item, options));
+      map.set(flowKey(key, options), value(item, options));
     }
     return map;
   }
   if (text.startsWith("[") && text.endsWith("]")) {
     return splitFlow(text.slice(1, -1)).map((part) => {
-      const pair = flowPair(part);
+      const pair = flowPair(part, options);
       return pair ? new Map([[pair[0], value(pair[1], options)]]) : value(part, options);
     });
   }
@@ -306,7 +315,7 @@ function block(
   let i = start;
   for (let line = lines[i]; line?.[0] === indent && !line[1].startsWith("- "); line = lines[i]) {
     const [rawKey, rawValue] = splitKey(line[1]);
-    const key = unquoteKey(rawKey);
+    const key = unquoteKey(rawKey, options);
     const text = strip(rawValue);
     const next = lines[++i];
     if (text !== "") {

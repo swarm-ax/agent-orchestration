@@ -28,8 +28,12 @@ export function assetsPath(
 }
 
 /** A missing file or an empty document yields an empty mapping; other top-level values fail. */
-export function parseAssets(text: string, path: string): AssetsLoad {
-  const assets = parseYaml(text);
+export function parseAssets(
+  text: string,
+  path: string,
+  plain?: (text: string) => void,
+): AssetsLoad {
+  const assets = parseYaml(text, plain === undefined ? {} : { plain });
   if (assets === null) return { ok: true, assets: new Map() };
   if (assets instanceof Map) return { ok: true, assets };
   return { ok: false, reason: "not-a-mapping", message: `${path}: expected a top-level mapping` };

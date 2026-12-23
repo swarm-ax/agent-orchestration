@@ -585,7 +585,7 @@
   },
   {
     "args": ["board", "--ack-version", "0.144.1"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {

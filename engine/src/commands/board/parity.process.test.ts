@@ -43,7 +43,39 @@ const cases: Case[] = [
   board("json", ["--json"], { defers: true }),
   board("full", ["--full"]),
   board("models", ["--models"], { defers: true }),
-  board("version acknowledgement", ["--mine", "o", "--ack-version", "1.0.0"], { defers: true }),
+  board("version acknowledgement without a plans folder", [
+    "--mine",
+    "o",
+    "--ack-version",
+    "1.0.0",
+  ]),
+  board("version acknowledgement without an owner", ["--ack-version", "1.0.0"]),
+  board("version acknowledgement over a plans folder", ["--mine", "o", "--ack-version", "1.0.0"], {
+    files: { "p/x.md": "# x\n" },
+    home: { "plans/x.md": "# x\n" },
+    defers: true,
+  }),
+  board("real host: version acknowledgement without an owner", ["--ack-version", "1.0.0"], {
+    home: { "assets.yaml": "providers: []\n" },
+  }),
+  board("real host: all without models", ["--all"], {
+    home: { "assets.yaml": 'followups:\n  - note: "!later"\n', "ledger.jsonl": "{}\n" },
+  }),
+  board("real host: invalid owner id", ["--mine", "a b"], {
+    home: { "assets.yaml": "providers: []\n" },
+  }),
+  board("real host: nudge and publish", ["--nudge", "--publish", "board.json"], {
+    home: { "assets.yaml": "providers: []\n" },
+  }),
+  board("real host: policy overrides Board", ["--all"], {
+    home: { "assets.yaml": "providers: []\n" },
+    files: { ".agents/orchestration.md": "- Board: {language: es}\n" },
+    defers: true,
+  }),
+  board("real host: another owner id length", ["--all"], {
+    home: { "assets.yaml": "preferences: {board: {thread_id_max_chars: 5}}\n" },
+    defers: true,
+  }),
   board("repo filter", ["--repo", "work"], { defers: true }),
   board("available", ["--available", "a:b"], { defers: true }),
   board("hidden now", ["--now", "2026-01-01T00:00:00Z"]),

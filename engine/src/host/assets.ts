@@ -6,7 +6,15 @@ import { deferNow } from "../commands/shared/result.ts";
 import { parseAssets, preference } from "../core/assets.ts";
 import { strip, type YamlValue } from "../core/yaml.ts";
 import { casefold, defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
-import { admit, assetsText, HARNESS_ID, interpreted, PROVIDER_ID, SEPARATORS } from "./text.ts";
+import {
+  admit,
+  assetsText,
+  HARNESS_ID,
+  interpreted,
+  plainNode,
+  PROVIDER_ID,
+  SEPARATORS,
+} from "./text.ts";
 import { openThread } from "./thread.ts";
 import type { AssetsView, HostInput } from "./types.ts";
 
@@ -117,7 +125,7 @@ export function openAssets(input: HostInput): AssetsView {
   const path = resolve(input.cwd, input.assetsPath);
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("assets file is a link or special file");
-  const loaded = parseAssets(assetsText(readFileSync(path)), path);
+  const loaded = parseAssets(assetsText(readFileSync(path)), path, plainNode);
   if (!loaded.ok) return deferNow("assets are not a mapping");
   const { assets } = loaded;
   if (![...assets.keys()].every((key) => SECTIONS.has(key)))
@@ -132,7 +140,11 @@ export function openAssets(input: HostInput): AssetsView {
   const aliases = repoAliases(preference(assets, "ledger.repo_aliases"));
   const pools = poolsOf(assets.get("providers"));
   return {
-    board: { prefixes, folded: fold(prefixes) },
+    board: {
+      prefixes,
+      folded: fold(prefixes),
+      threadIdMax: preference(assets, "board.thread_id_max_chars"),
+    },
     repoKey: (name) => {
       const key = baseName(name);
       return aliases.get(key) ?? key;
