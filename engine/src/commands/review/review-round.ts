@@ -4,9 +4,10 @@
 // reviewed range, git, the identity router, the gate, the recorded turn and the report run through
 // ports. Every deferred rule runs before the turn is recorded, so a defer never follows a written
 // row, and the round's lines wait until the store can no longer defer, right before its first byte:
-// a round that defers prints nothing. Cross-PR lineage (TypeScript only) starts the first round in
-// the cap step and certifies a clean round after the append. Not wired into cli.ts: the Python
-// command stays authoritative.
+// a round that defers prints nothing. A row with unexecuted items holds for its required
+// verification, its action rendered before the write. Cross-PR lineage (TypeScript only) starts the
+// first round in the cap step and certifies a clean round after the append. Not wired into cli.ts:
+// the Python command stays authoritative.
 import { repoAliases } from "../landing/identity.ts";
 import type { Aliases } from "../landing/identity.ts";
 import { truthy } from "./projection.ts";
@@ -15,13 +16,13 @@ import type { RecordedTurn, RecordInput } from "./record-review.ts";
 import type { Finish } from "./report-round.ts";
 import { Defer, direct, expandUser, held, isAscii } from "./report-text.ts";
 import type { Held, Out } from "./report-text.ts";
-import type { Retry } from "./resolutions.ts";
 import { preLedger } from "./review-cli.ts";
 import { escalationThreshold, recordFailure, roundPolicy, roundRow } from "./round-inputs.ts";
 import type { PolicyPorts, RoundAssets, RoundTarget } from "./round-inputs.ts";
 import { lineageRun } from "./round-lineage.ts";
 import type { RoundLineage, StartHook } from "./round-lineage.ts";
 import { need } from "./values.ts";
+import { VERIFICATION, verificationAction } from "./verification-hold.ts";
 
 /** `SkillVersionHold`: the target policy needs a newer skill than this installation. */
 export class SkillVersionHold extends Error {}
@@ -40,7 +41,7 @@ export interface FixSpec {
 
 /** `retry(review, runs)` and `retry(review, (), fix=True)`. */
 export interface Retries {
-  readonly retry: Retry;
+  readonly retry: (review: Row, runs: readonly string[]) => string;
   readonly fixRetry: (row: Row) => string;
 }
 
@@ -48,7 +49,7 @@ export interface Retries {
 export interface RecordContext {
   readonly repoDir: string;
   readonly assets: RoundAssets;
-  readonly retry: Retry;
+  readonly retry: Retries["retry"];
   /** LW1: the cap step's hook for the PR's first round. */
   readonly lineageStart?: StartHook;
 }
@@ -78,6 +79,8 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly now: () => string;
   /** `core._Gate(a, "review-round", a.ref, assets=, repo=, now=)`. */
   readonly gate: (repo: string, now: string) => Gate;
+  /** `gate.hold(reason)` with the gate's inputs unset: it records the hold; the round prints its action. */
+  readonly hold: (gate: Gate, reason: string) => void;
   /** `core._review_checkout_ref(repo_dir, a.ref)`. */
   readonly checkoutRef: (root: string, ref: string) => string;
   readonly fixCommand: (spec: FixSpec) => string;
@@ -124,6 +127,8 @@ function retries<G>(ports: RoundPorts<G>, repoDir: string, repo: string, ref: st
 interface Round {
   readonly repo: string;
   readonly repoDir: string;
+  /** `_opt_str(a, "assets") or def_assets()`. */
+  readonly ap: string;
   readonly assets: RoundAssets;
   readonly aliases: Aliases;
   readonly target: RoundTarget | undefined;
@@ -167,7 +172,7 @@ function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
     return pre.rc;
   }
   const { aliases = new Map(), target, path = "" } = seen;
-  return { repo: pre.repo, repoDir: pre.repoDir, assets: assets(), aliases, target, path };
+  return { repo: pre.repo, repoDir: pre.repoDir, ap, assets: assets(), aliases, target, path };
 }
 
 /**
@@ -220,6 +225,15 @@ function recordTurn<G>(
   const coordinates = { base: a.base ?? null, head: a.head ?? null };
   const adjudicate = truthy(a.adjudicate);
   const record = built.row;
+  const render = (row: Row): string => {
+    const fixCommand = (base: unknown, head: unknown) =>
+      ports.fixCommand({ repoDir, repo, ref, base, head, delta: null, rebase: null, resolves: [] });
+    return verificationAction(
+      { a, repoDir, repo, ref, assets: round.ap, options, fixCommand },
+      row,
+    );
+  };
+  let rendered: string | undefined;
   const input = {
     path,
     record,
@@ -231,9 +245,10 @@ function recordTurn<G>(
     options,
     adjudicate,
     coordinates,
-    // Python holds a row with unexecuted items for its verification after the write (b4i-r1 F1).
+    // Python holds a row with unexecuted items for its verification after the write: its action is
+    // rendered first, so a row the port cannot render defers before the write (b4i-r1 F1).
     writing: (row: Row) => {
-      if (truthy(row.unexecuted)) throw new Defer("the verification hold is not ported");
+      if (truthy(row.unexecuted)) rendered = render(row);
     },
     beforeWrite: out.commit,
   };
@@ -243,7 +258,7 @@ function recordTurn<G>(
     start === undefined ? context : { ...context, lineageStart: start },
   );
   if (turn.kind === "invalid") return action(ports, 1, turn.message);
-  return { turn, options, selfLimit, ref, threshold, retry };
+  return { turn, options, selfLimit, ref, threshold, retry, rendered, render };
 }
 
 /** The `try` around the turn: what its `except` clauses report, or the error raised on. */
@@ -266,13 +281,18 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   const taken = guarded(ports, () => recordTurn(a, opened, now, ports, out, lineage.start));
   if (typeof taken === "number") return taken;
   const { turn, options, selfLimit, ref, threshold, retry } = taken;
-  lineage.after(turn, options);
   const recorded = turn.row;
+  // A replayed row wrote nothing, so it renders its hold here, before the lineage runs.
+  const verification = truthy(recorded.unexecuted)
+    ? (taken.rendered ?? taken.render(recorded))
+    : undefined;
+  lineage.after(turn, options);
   if (!turn.written && truthy(recorded.candidate_sha256) && !truthy(recorded.unexecuted))
     return action(ports, 0, "candidate already recorded for this reviewer run");
-  // Only a replayed turn reaches here with an unexecuted list (a written one deferred before its
-  // write): Python's rerun would print the same.
-  if (truthy(recorded.unexecuted)) throw new Defer("the verification hold is not ported");
+  if (verification !== undefined) {
+    out.write(() => ports.hold(gate, VERIFICATION));
+    return action(ports, 3, verification);
+  }
   const { snapshot, total, rung } = turn.report;
   const { repo, repoDir: root, assets, path } = opened;
   const report = { snapshot, total, rung, threshold, ci: turn.ci, fixRound: turn.fixRound };
