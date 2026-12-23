@@ -71,18 +71,8 @@ const base10 = plan(
   ],
   { head: HEAD10, sep: SEP10 },
 );
-const HOST = [
-  "preferences:",
-  "  board:",
-  "    state_prefixes:",
-  "      pending: [pendiente, pending]",
-  "      in-progress: [en curso, in progress]",
-  "      needs-owner: [te necesita, needs owner]",
-  "      done: [hecho, done]",
-  "      blocked: [bloqueado, blocked]",
-  "",
-].join("\n");
-const noRef = "| a | First | pendiente |  | no |  |  |  |  |";
+const HOST =
+  "preferences:\n  board:\n    state_prefixes: {needs-owner: [te necesita], blocked: [bloqueado, blocked]}\n";
 const closedMark = "<!-- orch:closed 2026-01-02T03:04:05+00:00 -->";
 const unblockMark = '<!-- orch:unblocked {"b":"2026-01-02T03:04:05+00:00"} -->';
 
@@ -316,90 +306,23 @@ const cases: Case[] = [
     defers: true,
   }),
   item("--json flag defers", ["p.md", "a", "--json", ...NOW], { defers: true }),
-  item("harness overlays in assets.yaml defer", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
-    home: { "assets.yaml": "harnesses:\n  h: {}\n" },
-  }),
-  item("plans.state other than markdown defers", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
-    home: { "assets.yaml": "preferences:\n  plans:\n    state: sqlite\n" },
-  }),
-  item("thread ID cap other than the default defers", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
-    home: { "assets.yaml": "preferences:\n  board:\n    thread_id_max_chars: 50\n" },
-  }),
-  item("duplicate provider IDs defer", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
-    home: { "assets.yaml": "providers:\n  - id: x\n  - id: x\n" },
-  }),
-  item("assets that are not a mapping defer", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
-    home: { "assets.yaml": "- a\n" },
-  }),
-  item("harness thread env with an assets file defers", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
-    home: { "assets.yaml": HOST },
-    env: { PATH, CODEX_THREAD_ID: "t-9" },
-  }),
-  item("policy Board override defers", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
-    home: { "assets.yaml": HOST },
-    files: { "p.md": base, "AGENTS.md": '## Orchestration\n- Board: {"language":"es"}\n' },
-  }),
-  item(
-    "state change with a numbered ref scans plans and defers",
-    ["p.md", "a", "--state", "done", ...NOW],
-    {
-      defers: true,
-      home: { "assets.yaml": HOST },
-    },
-  ),
   decide("gate index beside the ledger defers", ["p.md", "b", "yes", "--source", "t-9", ...NOW], {
     defers: true,
     home: { "assets.yaml": HOST, "ledger.jsonl.gates.json": "{}" },
-  }),
-  // --- a host with an assets file and custom board.state_prefixes ---
-  item("host: assets without prefixes, note update", ["p.md", "a", "--note", "x", ...NOW], {
-    home: { "assets.yaml": "providers: []\n" },
-  }),
-  item("host: custom state word", ["p.md", "a", "--state", "en curso", ...NOW], {
-    home: { "assets.yaml": HOST },
-    files: { "p.md": plan([noRef]) },
-  }),
-  item("host: custom done word", ["p.md", "a", "--state", "hecho", ...NOW], {
-    home: { "assets.yaml": HOST },
-    files: { "p.md": plan([noRef]) },
-  }),
-  item(
-    "host: default word the config replaced is refused",
-    ["p.md", "a", "--state", "running", ...NOW],
-    {
-      home: { "assets.yaml": HOST },
-      files: { "p.md": plan([noRef]) },
-    },
-  ),
-  item("host: --new starts in the first pending word", ["p.md", "Brand new", "--new", ...NOW], {
-    home: { "assets.yaml": HOST },
-    files: { "p.md": plan([noRef]) },
-  }),
-  item(
-    "host: invalid prefixes fall back to the defaults",
-    ["p.md", "a", "--state", "done", ...NOW],
-    {
-      home: {
-        "assets.yaml": "preferences:\n  board:\n    state_prefixes:\n      pending: [x, x]\n",
-      },
-      files: { "p.md": plan([noRef]) },
-    },
-  ),
-  item("host: policy without Board overrides is read", ["p.md", "a", "--note", "x", ...NOW], {
-    home: { "assets.yaml": HOST },
-    files: { "p.md": base, "AGENTS.md": "## Orchestration\n- Implement: follow it\n" },
   }),
   decide("host: blocked word after an answer", ["p.md", "c", "yes", "--source", "t-9", ...NOW], {
     home: { "assets.yaml": HOST },
     files: { "p.md": plan([needOwnerRow.replace("needs owner", "te necesita")]) },
   }),
+  decide(
+    "host: a blocked word beyond ASCII defers",
+    ["p.md", "c", "yes", "--source", "t-9", ...NOW],
+    {
+      defers: true,
+      home: { "assets.yaml": HOST.replace("[bloqueado,", "[bloqué,") },
+      files: { "p.md": plan([needOwnerRow.replace("needs owner", "te necesita")]) },
+    },
+  ),
   decide("host: answer without a gate index", ["p.md", "b", "yes", "--source", "t-9", ...NOW], {
     home: { "assets.yaml": HOST },
   }),

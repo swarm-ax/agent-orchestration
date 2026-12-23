@@ -3,12 +3,17 @@ import { dirname, join, resolve } from "node:path";
 
 import { loadAssets, preference } from "../../core/assets.ts";
 import { loadPolicy, type PolicyFile } from "../../core/policy.ts";
-import type { YamlMap, YamlValue } from "../../core/yaml.ts";
-import { pythonRegex } from "../../parity/regex.ts";
-import { defaultStatePrefixes, fold, type StatePrefixes } from "../../plan-catalog/states.ts";
+import type { YamlMap } from "../../core/yaml.ts";
+import {
+  casefold,
+  defaultStatePrefixes,
+  fold,
+  type StatePrefixes,
+} from "../../plan-catalog/states.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
 import type { PlansEnv } from "./plan-file.ts";
+import { validPrefixes } from "./state-prefixes.ts";
 
 /** The settings of a host that has an assets file: what `_board_options` gives the plan commands. */
 export type Host = {
@@ -18,27 +23,11 @@ export type Host = {
   readonly folded: StatePrefixes;
   /** Whether an assets file exists (the plans directory beside it may hold other plans). */
   readonly assets: boolean;
+  /** Whether `ledger.jsonl` exists beside the assets file (done-transitions read it for the retro advisory). */
+  readonly ledger: boolean;
 };
 
-const ALNUM = pythonRegex(String.raw`^[\p{L}\p{N}]`);
-const TRIMMED = pythonRegex(String.raw`^\S(?:.*\S)?\Z`);
 const HARNESS = ["T3CODE_THREAD_ID", "CODEX_THREAD_ID", "AGENT_ORCHESTRATION_HARNESS"];
-
-/** `valid_state_prefixes`: known groups, non-empty lists of trimmed printable words, no word twice. */
-function validPrefixes(value: YamlValue | undefined): StatePrefixes | undefined {
-  if (!(value instanceof Map)) return undefined;
-  const merged: Record<string, readonly string[]> = { ...defaultStatePrefixes };
-  for (const [kind, words] of value) {
-    if (!(kind in defaultStatePrefixes) || !Array.isArray(words) || words.length === 0)
-      return undefined;
-    const list = words.filter((word): word is string => typeof word === "string" && word !== "");
-    if (list.length !== words.length || !list.every((w) => TRIMMED.test(w) && ALNUM.test(w)))
-      return undefined;
-    merged[kind] = list;
-  }
-  const all = Object.values(fold(merged)).flat();
-  return new Set(all).size === all.length ? merged : undefined;
-}
 
 function readAssets(path: string): YamlMap {
   if (!lstatSync(path).isFile()) return deferNow("assets file is a link or special file");
@@ -52,12 +41,12 @@ function checkAssets(assets: YamlMap, env: PlansEnv): StatePrefixes {
   const providers = assets.get("providers");
   if (Array.isArray(providers)) {
     const ids = providers.map((p) => (p instanceof Map ? p.get("id") : undefined));
-    if (new Set(ids).size !== ids.length) deferNow("providers repeat an ID");
+    const named = ids.map((id) => (typeof id === "string" ? casefold(id) : id));
+    if (new Set(named).size !== named.length) deferNow("providers repeat an ID");
   }
   if (HARNESS.some((name) => env.env[name] !== undefined)) deferNow("harness thread env present");
   const state = preference(assets, "plans.state");
-  if (state !== undefined && state !== null && state !== "markdown")
-    deferNow("plans.state is not markdown");
+  if (state !== undefined && state !== "markdown") deferNow("plans.state is not markdown");
   const chars = preference(assets, "board.thread_id_max_chars");
   if (typeof chars === "number" && Number.isInteger(chars) && chars > 0 && chars !== 200)
     deferNow("board.thread_id_max_chars is not the default");
@@ -67,7 +56,9 @@ function checkAssets(assets: YamlMap, env: PlansEnv): StatePrefixes {
 function checkPolicy(env: PlansEnv): void {
   const read = (file: PolicyFile): Uint8Array | undefined => {
     const path = join(env.repoRoot, file);
-    return isAbsent(path) ? undefined : readFileSync(path);
+    if (isAbsent(path)) return undefined;
+    if (!lstatSync(path).isFile()) return deferNow("repository policy is not a plain file");
+    return readFileSync(path);
   };
   const policy = loadPolicy(env.repoRoot, read);
   if (policy.errors.length > 0) deferNow("repository policy has errors");
@@ -96,5 +87,8 @@ export function requireHost(env: PlansEnv, opts: { policy: boolean; gates: boole
   else requireNoAssetsOrLedger(assets);
   if (opts.policy) checkPolicy(env);
   if (opts.gates && gateIndexExists(assets)) deferNow("gate index present");
-  return { prefixes, folded: fold(prefixes), assets: present };
+  const ledger = present && !isAbsent(join(dirname(assets), "ledger.jsonl"));
+  return { prefixes, folded: fold(prefixes), assets: present, ledger };
 }
+
+export { writtenWord } from "./state-prefixes.ts";

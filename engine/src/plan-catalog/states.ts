@@ -41,11 +41,16 @@ function foldChar(ch: string): string {
   return ch.toUpperCase().toLowerCase().replaceAll("ß", "ss");
 }
 
-/** Python `" ".join(text.casefold().split())`, folding one code point at a time (no final-sigma context). */
-function foldState(text: string): string {
+/** Python `text.casefold()`, folding one code point at a time (no final-sigma context). */
+export function casefold(text: string): string {
   let folded = "";
   for (const ch of text) folded += foldChar(ch);
-  return folded
+  return folded;
+}
+
+/** Python `" ".join(text.casefold().split())`. */
+function foldState(text: string): string {
+  return casefold(text)
     .split(whitespace)
     .filter((part) => part !== "")
     .join(" ");
