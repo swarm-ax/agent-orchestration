@@ -59,8 +59,9 @@ const OFF = new Map<string, string>([
   ["state-store-error", "the state store failed"],
 ] satisfies [NoLineageReason, string][]);
 
-type Stage = "open" | "range" | "clock" | "write";
+type Stage = "closing" | "open" | "range" | "clock" | "write";
 const FAILED: Readonly<Record<Stage, string>> = {
+  closing: "the merged closing cannot be read",
   open: "the state store cannot be opened",
   range: "the git range failed",
   clock: "the clock failed",
@@ -69,7 +70,7 @@ const FAILED: Readonly<Record<Stage, string>> = {
 
 /** A store failure reads only the thrown value's type and SQLite code; any other is its stage. */
 function causeOf(stage: Stage, error: unknown): string {
-  if (stage === "range" || stage === "clock") return FAILED[stage];
+  if (stage === "closing" || stage === "range" || stage === "clock") return FAILED[stage];
   try {
     if (error instanceof SchemaVersionError) return "the state store has a newer or unknown schema";
     const code = sqliteCode(error);
@@ -81,11 +82,13 @@ function causeOf(stage: Stage, error: unknown): string {
 }
 
 function record(closing: MergedClosing, ports: MergedLineagePorts): string | undefined {
-  const { repo, prRef, base, head, linkedIssues } = closing;
-  if (!isFullOid(head)) return note("the merged head is not a full object id");
   let access: LineageWriter | undefined;
-  let stage: Stage = "open";
+  let stage: Stage = "closing";
   try {
+    // A field that throws is a note too (#1604 R4): the merge already happened.
+    const { repo, prRef, base, head, linkedIssues } = closing;
+    if (!isFullOid(head)) return note("the merged head is not a full object id");
+    stage = "open";
     access = ports.writer();
     if (!access.ok) return note(OFF.get(access.reason) ?? "lineage is off");
     stage = "range";
