@@ -107,3 +107,24 @@ void test("a `#` in a quoted value on the rotation's line is not a comment: the 
     9,
   );
 });
+
+void test("a `#` before the rotation on its line defers, quoted or not: YAML reads `org#x` as one scalar (rw-r2 R2-1)", () => {
+  // Python reads 1.0, 2.0 and 0.0 as floats and keeps 2 MiB; a `#` before them hides them from the
+  // plain-digits check, whether it sits in a plain or a quoted scalar.
+  for (const value of ["1.0", "2.0", "0.0", "9"])
+    for (const alias of ["org#x", "'org#x'", '"org#x"']) {
+      const line = `preferences: {ledger: {repo_aliases: {a: ${alias}}, rotate_bytes: ${value}}}\n`;
+      assert.throws(() => rotation(assets(line)), Defer, line);
+    }
+  // A real comment cuts the line: both read `preferences` as text, so no ledger preferences.
+  const cut = "preferences: {ledger: {repo_aliases: {a: org #x}, rotate_bytes: 1.0}}\n";
+  assert.equal(rotation(assets(cut)), ROTATE_BYTES);
+  // A second rotation after a `#` on the line, and a commented-out rotation.
+  const twice =
+    "preferences: {ledger: {rotate_bytes: 9, repo_aliases: {a: b#c}, rotate_bytes: 1.0}}\n";
+  assert.throws(() => rotation(assets(twice)), Defer);
+  assert.throws(() => rotation(ledger("    repo_aliases: {} # rotate_bytes: 1.0\n")), Defer);
+  // A comment after a plain size reads as Python reads it, with or without a quote in it.
+  assert.equal(rotation(ledger("    rotate_bytes: 9 # small\n")), 9);
+  assert.equal(rotation(ledger("    rotate_bytes: 9 # it's small\n")), 9);
+});

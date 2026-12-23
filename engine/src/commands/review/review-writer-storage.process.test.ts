@@ -21,7 +21,7 @@ import test from "node:test";
 
 import { parseYaml } from "../../core/entry.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
-import { reviewWriter } from "./entry.ts";
+import { reviewRotation, reviewWriter } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -158,6 +158,86 @@ void test("the append rotates where Python's does and leaves the same segments",
     const dir = (path: string) => path.slice(0, -"/ledger.jsonl".length);
     assert.deepEqual(segments(dir(ts.ledger)), segments(dir(py.ledger)), item.name);
   }
+});
+
+/** Assets texts that set the rotation, each with a `#` (and a ` #` comment) at every position. */
+function hashed(): string[] {
+  const templates = [
+    (v: string) => `preferences:\n  ledger: {repo_aliases: {a: org}, rotate_bytes: ${v}}\n`,
+    (v: string) => `preferences:\n  ledger: {repo_aliases: {a: 'org'}, rotate_bytes: ${v}}\n`,
+    (v: string) => `preferences:\n  ledger: {repo_aliases: {a: "org"}, rotate_bytes: ${v}}\n`,
+    (v: string) => `preferences:\n  ledger:\n    repo_aliases: {a: org}\n    rotate_bytes: ${v}\n`,
+    (v: string) =>
+      `preferences: {ledger: {rotate_bytes: 9, repo_aliases: {a: org}, rotate_bytes: ${v}}}\n`,
+  ];
+  const texts: string[] = [];
+  for (const template of templates)
+    for (const value of ["1.0", "2.0", "0.0", "9", "12"]) {
+      const text = template(value);
+      for (let at = 0; at <= text.length; at++)
+        for (const mark of ["#", " #"]) texts.push(text.slice(0, at) + mark + text.slice(at));
+    }
+  return texts;
+}
+
+/** Python's layout and rotation size under each assets text, from `command_settings`. */
+const SETTINGS = String.raw`
+import json, os, sys
+from types import SimpleNamespace as NS
+sys.path.insert(0, "skills/agent-orchestration/scripts")
+import orch
+core = orch._review_outcome.args[0]
+out = []
+for n, text in enumerate(json.load(sys.stdin)):
+    path = os.path.join(sys.argv[1], f"assets-{n}.yaml")
+    with open(path, "w") as stream:
+        stream.write(text)
+    try:
+        with core._ledger.command_settings(core, NS(assets=path)):
+            settings = core._ledger._options.get()()
+        out.append([settings.layout, settings.rotate_bytes])
+    except BaseException as error:
+        out.append(["error", type(error).__name__])
+print(json.dumps(out))
+`;
+
+void test("a `#` at any position of the rotation's assets: the append rotates where Python's does, or defers (rw-r2 R2-1)", () => {
+  const texts = hashed();
+  const dir = folder();
+  const python = spawnSync("python3", ["-c", SETTINGS, dir], {
+    cwd: root,
+    input: JSON.stringify(texts),
+    env: { PATH: process.env.PATH, HOME: temp, ...ENV },
+    encoding: "utf8",
+    maxBuffer: 1 << 26,
+  });
+  assert.equal(python.status, 0, python.stderr);
+  const settings = JSON.parse(python.stdout) as [string, number | string][];
+  let agreed = 0;
+  const diverged: string[] = [];
+  texts.forEach((text, n) => {
+    let size: number;
+    try {
+      size = reviewRotation(
+        {
+          map: parseYaml(text, { pythonNumerals: true }) as Parameters<
+            typeof reviewWriter
+          >[1]["map"],
+          text,
+        },
+        {},
+      );
+    } catch (error) {
+      assert.ok(error instanceof Defer, String(error));
+      return;
+    }
+    const [layout, limit] = settings[n] ?? [];
+    if (layout === "single" && size === limit) agreed++;
+    else diverged.push(JSON.stringify([text, size, settings[n]]));
+  });
+  assert.deepEqual(diverged, []);
+  // Most texts still write: the plain sizes with a comment, and a `#` on another line.
+  assert.ok(agreed > 1000, String(agreed));
 });
 
 void test("a split layout defers in the writer's check and in its append, and nothing is written", () => {
