@@ -45,7 +45,7 @@ type Scenario = Layout & {
 };
 
 const TOKEN = "tok_en-Secret0123456789abcdef";
-const PRINTED = pythonRegex(String.raw`^token: (\S+)$`, "m");
+const PRINTED = pythonRegex(String.raw`(?:^token: |"token":")([A-Za-z0-9_-]+)`, "m");
 const MINTED = pythonRegex(String.raw`^[A-Za-z0-9_-]{32}\Z`);
 const TIMING = pythonRegex(String.raw`\btimingSafeEqual\(`);
 const SYNC = pythonRegex(String.raw`\b(?:l?statSync|existsSync|accessSync)\(`);
@@ -242,6 +242,25 @@ const scenarios: Scenario[] = [
     steps: [ACQ, ["break", ...R, "--reason", "r", ...LATER], ACQ],
   },
   {
+    name: "a whole lease cycle as JSON",
+    steps: [
+      [...ACQ, "--json"],
+      [...ACQ, "--json"],
+      rel("verify", "--json"),
+      rel("renew", "--json", ...LATER),
+      rel("release", "--fingerprint", "f2", "--json", ...LATER),
+      ["renew", ...R, "--token", TOKEN, "--json"],
+      ["release", ...R, "--json"],
+    ],
+  },
+  { name: "break free as JSON", steps: [["break", ...R, "--reason", "r", "--json"]] },
+  { name: "break as JSON", ...held(), steps: [["break", ...R, "--reason", "r", "--json", ...NOW]] },
+  {
+    name: "break an unreadable lease as JSON",
+    ...held({ owner: 7 }),
+    steps: [["break", ...R, "--reason", "r", "--json", ...NOW]],
+  },
+  {
     name: "a whole lease cycle",
     steps: [
       ACQ,
@@ -318,7 +337,6 @@ const defers: Scenario[] = [
   },
   { name: "a NUL in the owner", steps: [exotic().map((arg) => (arg === "me" ? "m\0e" : arg))] },
   { name: "a NUL in the state directory", steps: [exotic("--state-dir", "a\0b")] },
-  { name: "--json", steps: [exotic("--json")] },
   { name: "--idempotency-key", steps: [exotic("--idempotency-key", "k")] },
   { name: "--help", steps: [exotic("--help")] },
   { name: "an abbreviated flag", steps: [exotic("--fingerp", "x")] },

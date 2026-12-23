@@ -43,7 +43,7 @@ type Case = {
   command: Command;
   args: string[];
   /** Files below the working directory (`HOME` is a sibling directory). */
-  files?: Record<string, string>;
+  files?: Record<string, string | Buffer>;
   /** Files below the assets directory (`assets.yaml`, `plans/…`, `ledger.jsonl`). */
   home?: Record<string, string>;
   /** Symbolic links below the assets directory: path -> target. */
@@ -83,6 +83,10 @@ const check = (name: string, args: string[], extra: Partial<Case> = {}): Case =>
   args,
   ...extra,
 });
+const feff = (name: string, row: string, lead = ""): Case =>
+  check(`multi-item with U+FEFF ${name}`, ["p.md", "--multi-item", "--plans-dir", "."], {
+    files: { "p.md": `## Current state\n${lead}| ID | Item | Needs owner |\n|-|-|-|\n${row}\n` },
+  });
 const sandbox = (
   name: string,
   command: Command,
@@ -101,14 +105,35 @@ const cases: Case[] = [
   check("empty file", ["p.md"], { files: { "p.md": "" } }),
   check("blank file", ["p.md"], { files: { "p.md": "\n\n  \n" } }),
   check("no trailing newline", ["p.md"], { files: { "p.md": good.trimEnd() } }),
-  check("bad owner cells defer", ["p.md"], { files: { "p.md": bad(3) }, defers: true }),
-  check("shifted rows defer", ["p.md"], {
+  check("bad owner cells", ["p.md"], { files: { "p.md": bad(3) } }),
+  check("bad owner cells past the cap", ["p.md"], { files: { "p.md": bad(14) } }),
+  check("shifted rows", ["p.md"], {
     files: { "p.md": plan(["| a | First | pending |", "| b | Second | pending | no | extra |"]) },
-    defers: true,
   }),
-  check("an empty decision defers", ["p.md"], {
+  check("an empty decision", ["p.md"], {
     files: { "p.md": plan(["| a | One | pending | yes: |"]) },
-    defers: true,
+  }),
+  check("warned rows named without an ID column", ["p.md"], {
+    files: {
+      "p.md": [
+        "## Current state",
+        "| Work | What | Needs owner |",
+        "| --- | --- | --- |",
+        "| C1 | ports plan | maybe |",
+        "| | | later |",
+        `| ${"w".repeat(50)} | \\| piped | row has 2 cells |`,
+        "| short |",
+        "",
+      ].join("\n"),
+    },
+  }),
+  check("warned rows named by item ID", ["p.md"], {
+    files: {
+      "p.md": `## Current state\n| Item ID | Item | Change | Needs owner |\n|-|-|-|-|\n| x1 | | | maybe |\n| x2 | \u00e9${"\u{1f600}".repeat(45)} | | ? |\n`,
+    },
+  }),
+  check("warned rows in a plan that is also over both bounds", ["p.md", "--max-lines", "2"], {
+    files: { "p.md": bad(3) + "history\n".repeat(6000) },
   }),
   check("no rows", ["p.md"], { files: { "p.md": plan([]) } }),
   check("owner cell spellings", ["p.md"], {
@@ -124,7 +149,6 @@ const cases: Case[] = [
   }),
   check("second separator is a row", ["p.md"], {
     files: { "p.md": plan(["| --- | --- | --- | --- |", "| a | One | pending | no |"]) },
-    defers: true,
   }),
   check("wider rows with escaped pipes", ["p.md"], {
     files: { "p.md": plan(["| a \\| b | One | pending | no |", "| | | | yes: x |"]) },
@@ -176,8 +200,11 @@ const cases: Case[] = [
   check("state section over the line bound", ["p.md"], {
     files: { "p.md": plan(rows(160)) },
   }),
-  check("bounds flags", ["p.md", "--max-lines", "3"], { files: { "p.md": good }, defers: true }),
-  check("glued bounds flags", ["p.md", "--max-kb=9"], { files: { "p.md": good }, defers: true }),
+  check("bounds flags", ["p.md", "--max-lines", "3"], { files: { "p.md": good } }),
+  check("glued bounds flags", ["--max-kb=0", "p.md"], { files: { "p.md": good } }),
+  check("zero line bound on a missing section", ["p.md", "--max-lines", "0"], {
+    files: { "p.md": "text\n" },
+  }),
   check("file over the size bound names the state", ["p.md"], {
     files: { "p.md": plan(rows(1600)) },
   }),
@@ -189,14 +216,20 @@ const cases: Case[] = [
   }),
   check("long heading is cut with an ellipsis", ["p.md"], {
     files: { "p.md": "# " + "H".repeat(60) + "\n" + "x\n".repeat(25000) },
-    defers: true,
+  }),
+  check("a long action line shortens the heading", ["x".repeat(52) + ".md"], {
+    files: { ["x".repeat(52) + ".md"]: "# " + "H".repeat(60) + "\n" + "x\n".repeat(25000) },
+  }),
+  check("a very long action line keeps eight heading characters", ["p.md", "--max-lines", "0"], {
+    files: {
+      "p.md": "## Current state\n\n# " + "\u00e9".repeat(60) + "\n" + "| x |\n".repeat(9000),
+    },
   }),
   check("a 40-character heading is not cut", ["p.md"], {
     files: { "p.md": "# " + "H".repeat(40) + "\n" + "x\n".repeat(25000) },
   }),
   check("an empty heading holds the bulk", ["p.md"], {
     files: { "p.md": "# \n" + "x\n".repeat(25000) },
-    defers: true,
   }),
   check("log name over 60 characters", ["x".repeat(70) + ".md"], {
     files: { ["x".repeat(70) + ".md"]: "# Plan\n" },
@@ -206,10 +239,7 @@ const cases: Case[] = [
   check("dot slash plan", ["./p.md"], { files: { "p.md": good } }),
   check("--full is accepted", ["p.md", "--full"], { files: { "p.md": good } }),
   check("--full before the plan", ["--full", "p.md"], { files: { "p.md": good } }),
-  check("--full lists every bad row", ["p.md", "--full"], {
-    files: { "p.md": bad(14) },
-    defers: true,
-  }),
+  check("--full lists every bad row", ["p.md", "--full"], { files: { "p.md": bad(14) } }),
   check("assets, ledger and policy files do not matter", ["p.md"], {
     files: { "p.md": good, "AGENTS.md": "# rules\n" },
     home: { "assets.yaml": "providers: [broken\n", "ledger.jsonl": "{not json}\n" },
@@ -219,9 +249,8 @@ const cases: Case[] = [
   check("missing plan under the home folder", [`${HOME}/plans/p.md`]),
   check("missing plan elsewhere", [`${WORK}/deep/p.md`]),
   check("missing plan with a long path elsewhere", [`${WORK}/${"d".repeat(130)}/p.md`]),
-  check("missing plan with a long path under home", [`${HOME}/${"d".repeat(130)}/p.md`], {
-    defers: true,
-  }),
+  check("missing plan with a long path under home", [`${HOME}/${"d".repeat(130)}/p.md`]),
+  check("missing plan with a 120-character path", [`${HOME}/${"d".repeat(113)}/p.md`]),
   check("plan under the home folder", [`${HOME}/p.md`], { home: { "p.md": good } }),
   check("plan is a directory", ["adir"], { files: { "adir/x": "" }, defers: true }),
   check("dangling symlink", ["link.md"], {
@@ -230,7 +259,31 @@ const cases: Case[] = [
   }),
   check("not a directory", ["file.md/p.md"], { files: { "file.md": "x" }, defers: true }),
   check("trailing slash", ["p.md/"], { files: { "p.md": good }, defers: true }),
-  check("non-ASCII plan text", ["p.md"], { files: { "p.md": good + "caf\u00e9\n" }, defers: true }),
+  check("non-ASCII plan text", ["p.md"], {
+    files: { "p.md": good + "caf\u00e9 \u2014 \ud83d\ude00\n" },
+  }),
+  check("non-ASCII headings, sizes and names", ["p.md", "--max-kb", "1"], {
+    files: {
+      "p.md":
+        plan(["| \u00f1 | Pi\u00f1ata | pending | s\u00ed |"]) +
+        "# \u00dcber\n" +
+        "\u00e9".repeat(3000),
+    },
+  }),
+  check("byte order mark and invalid UTF-8", ["p.md", "--max-kb", "1"], {
+    files: {
+      "p.md": Buffer.concat([
+        Buffer.from("\ufeff# T\n## Current state\n\n# "),
+        Buffer.from([0xff, 0xc3, 0x28, 0xe2, 0x82, 0xed, 0xa0, 0x80, 0xf4, 0x90, 0x80, 0x80]),
+        Buffer.from("\n" + "x\n".repeat(900)),
+      ]),
+    },
+  }),
+  check("non-ASCII whitespace", ["p.md"], { files: { "p.md": good + "a\u00a0b\n" }, defers: true }),
+  check("unicode line separator", ["p.md"], {
+    files: { "p.md": good + "a\u2028b\n" },
+    defers: true,
+  }),
   check("non-ASCII plan name", ["caf\u00e9.md"], { files: { "caf\u00e9.md": good }, defers: true }),
   check("tilde plan", ["~/p.md"], { defers: true }),
   check("empty plan name", [""], { defers: true }),
@@ -240,9 +293,62 @@ const cases: Case[] = [
   check("help", ["--help"], { defers: true }),
   check("unknown flag", ["p.md", "--bogus"], { files: { "p.md": good }, defers: true }),
   check("abbreviated flag", ["p.md", "--max-li", "3"], { files: { "p.md": good }, defers: true }),
-  check("multi-item", ["p.md", "--multi-item"], { files: { "p.md": good }, defers: true }),
-  check("plans dir", ["p.md", "--plans-dir", "x"], { files: { "p.md": good }, defers: true }),
-  check("assets flag", ["p.md", "--assets", "x"], { files: { "p.md": good }, defers: true }),
+  check("multi-item outside the board", ["p.md", "--multi-item"], { files: { "p.md": good } }),
+  check("multi-item with a plans dir", ["b/p.md", "--multi-item", "--plans-dir", "b"], {
+    files: { "b/p.md": good },
+  }),
+  check(
+    "multi-item beside the assets flag",
+    ["c/plans/p.md", "--multi-item", "--assets=c/a.yaml"],
+    {
+      files: { "c/plans/p.md": good, "c/a.yaml": "providers: [broken\n" },
+    },
+  ),
+  check("multi-item beside the default assets", [`${HOME}/plans/p.md`, "--multi-item"], {
+    home: { "plans/p.md": good },
+  }),
+  check("multi-item of a log file", ["p.log.md", "--multi-item", "--plans-dir", "."], {
+    files: { "p.log.md": good },
+  }),
+  check("multi-item with a missing plans dir", ["p.md", "--multi-item", "--plans-dir", "no"], {
+    files: { "p.md": good },
+  }),
+  check("multi-item without a table", ["p.md", "--multi-item", "--plans-dir", "."], {
+    files: { "p.md": "## Current state\n" },
+  }),
+  check("multi-item with no rows", ["p.md", "--multi-item", "--plans-dir", "."], {
+    files: { "p.md": plan([]) },
+  }),
+  check("multi-item with a duplicate ID", ["p.md", "--multi-item", "--plans-dir", "."], {
+    files: { "p.md": plan(["| a | One | pending | no |", "| a | Two | pending | no |"]) },
+  }),
+  check("multi-item with a bad ID", ["p.md", "--multi-item", "--plans-dir", "."], {
+    files: { "p.md": plan(["| a b | One | pending | no |"]) },
+  }),
+  check("multi-item without an ID column", ["p.md", "--multi-item", "--plans-dir", "."], {
+    files: { "p.md": "## Current state\n| Item | Needs owner |\n|-|-|\n| a | no |\n" },
+  }),
+  check("multi-item with a warned row exits 1", ["p.md", "--multi-item", "--plans-dir", "."], {
+    files: { "p.md": bad(2) },
+  }),
+  check("multi-item of a missing plan", ["no.md", "--multi-item"]),
+  feff("after no", "| a | A | no\ufeff |"),
+  feff("before the header", "| a | A | no |", "\ufeff"),
+  check("plans dir without multi-item", ["p.md", "--plans-dir", "x"], { files: { "p.md": good } }),
+  check("assets flag", ["p.md", "--assets", "x"], { files: { "p.md": good } }),
+  check("tilde plans dir", ["p.md", "--plans-dir", "~/x"], {
+    files: { "p.md": good },
+    defers: true,
+  }),
+  check("blank plans dir", ["p.md", "--plans-dir= "], { files: { "p.md": good }, defers: true }),
+  check("parent plans dir", ["p.md", "--plans-dir", "../x"], {
+    files: { "p.md": good },
+    defers: true,
+  }),
+  check("multi-item of a parent path", ["b/../p.md", "--multi-item"], {
+    files: { "p.md": good, "b/x": "" },
+    defers: true,
+  }),
   check("negative bound", ["p.md", "--max-lines", "-1"], { files: { "p.md": good }, defers: true }),
   check("text bound", ["p.md", "--max-kb", "abc"], { files: { "p.md": good }, defers: true }),
   check("signed bound", ["p.md", "--max-kb", "+5"], { files: { "p.md": good }, defers: true }),
@@ -384,7 +490,7 @@ function snapshot(dir: string): Snapshot {
   return taken;
 }
 
-function lay(dir: string, files: Record<string, string>): void {
+function lay(dir: string, files: Record<string, string | Buffer>): void {
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
     writeFileSync(join(dir, name), content);
