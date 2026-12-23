@@ -15,6 +15,7 @@ import {
   SchemaVersionError,
 } from "../../state-store/entry.ts";
 import type { LineageAccess, NoLineageReason } from "../../state-store/entry.ts";
+import { independenceReader } from "./independence.ts";
 import { certifyRound, lineageNotice, lineageOff, withoutLineage } from "./lineage-round.ts";
 import type { CertifyPorts, LineageStart, LineageWriter } from "./lineage-round.ts";
 import { reviewOutcome } from "./outcome.ts";
@@ -142,6 +143,21 @@ export const roundLineage =
       warn,
     };
   };
+
+/**
+ * D4 (A1b): a round's certification judges its identity with the independence reader over the
+ * round's ledger, `--catalog` and assets, as the bridge does; without it an identity never certifies.
+ */
+export function judged(
+  lineage: RoundLineage | undefined,
+  a: Row,
+  round: { readonly path: string; readonly ap: string },
+): RoundLineage | undefined {
+  if (lineage === undefined) return undefined;
+  const catalog = typeof a.catalog === "string" && a.catalog !== "" ? { catalog: a.catalog } : {};
+  const independence = independenceReader({ ledger: round.path, assets: round.ap, ...catalog });
+  return { ...lineage, certify: { ...lineage.certify, independence } };
+}
 
 export interface LineageRun {
   readonly start: StartHook | undefined;
