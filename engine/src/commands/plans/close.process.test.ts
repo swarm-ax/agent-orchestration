@@ -371,7 +371,7 @@ const unusable: Array<[string, Partial<Case>]> = [
     "a dangling forge cache",
     { setup: (_, home) => symlinkSync("x", join(home, ".forge-states.json")) },
   ],
-  ["a non-ASCII plan", { files: { "p.md": base + "caf\u00e9\n" } }],
+  ["a plan outside the admitted text", { files: { "p.md": base + "cafe\u0301\n" } }],
   ["a non-UTF-8 plan", { files: { "p.md": Buffer.from([...Buffer.from(base), 0xff, 0x0a]) } }],
   [
     "a lock without read access",
