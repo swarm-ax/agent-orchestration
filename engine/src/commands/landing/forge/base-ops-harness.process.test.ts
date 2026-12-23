@@ -240,7 +240,8 @@ function check(gen: Gen, digests: Readonly<Record<string, string | null>>) {
 const offset = (gen: Gen, odds: number, values: readonly number[]) =>
   gen.next() < odds ? gen.pick(values) : null;
 
-function baseOp(gen: Gen): BaseOp {
+/** One seeded operation. */
+export function baseOp(gen: Gen): BaseOp {
   const roll = gen.next();
   const gitDeadline = offset(gen, 0.45, [0.75, 2.25, 6.25, 30.25]);
   const cache = gitDeadline === null && gen.next() < 0.35;

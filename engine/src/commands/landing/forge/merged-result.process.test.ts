@@ -360,6 +360,9 @@ void test("the pump's JSON reads in a closed world: anything else is no run", ()
     "z",
     [],
   ]);
+  // The same keys in another order are the same JSON.
+  const reordered = '{"tail":"eg==","outcome":{"status":3,"kind":"exit"}}';
+  assert.deepEqual(read(reordered), [{ kind: "exit", status: 3 }, "z", []]);
   for (const kind of ["timeout", "error"]) {
     assert.deepEqual(read(json({ kind })), [{ kind }, "z", []]);
     assert.equal(read(json({ kind, status: 1 })), null);
