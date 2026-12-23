@@ -1,0 +1,12 @@
+{
+  "threads": [
+    {
+      "id": "t-1",
+      "status": "idle",
+      "last_activity_at": "2026-12-01T10:00:00Z",
+      "last_run_outcome": "quota",
+      "reset_at": "2026-12-02T10:00:00Z",
+      "pending_background_work": false
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+GOAL: podar
+CONTEXT / KNOWN FACTS: huerto
+VERIFICATION: tests
+LANDING: queue
+WORKER_SELF_REVIEW: cheap
+SELF_REVIEW_CAP: 2
+PUBLISH_MODE: pr
+IF BLOCKED: avisa
+CONSTRAINTS: ninguna
+DONE WHEN: podado
+SCOPE: huerto
+WAITING: espera
+SERVICE_TIER: default
+REPORT: orch-receipt JSON object: STATUS, PR, HEAD, CHECKS, OBSTACLES, VERIFICATION, SUMMARY
+SELECTION: codex:gpt-6-2-sol@low
+OWNER_LANGUAGE: es
+ACKS: none
+BRANCH: work/item-7
+BASE: main
+EVIDENCE: none

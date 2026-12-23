@@ -1,0 +1,120 @@
+import { execFileSync } from "node:child_process";
+import { lstatSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
+import { join } from "node:path";
+
+import { pythonRegex } from "../../parity/regex.ts";
+
+export type Tree = Record<string, string>;
+
+/** Type, mode and bytes of everything below `dir`; nothing is left out. */
+export function tree(dir: string): Tree {
+  const found: Tree = {};
+  const visit = (path: string, name: string): void => {
+    const info = lstatSync(path);
+    const mode = (info.mode & 0o7777).toString(8);
+    if (info.isDirectory()) {
+      found[name] = `dir ${mode}`;
+      for (const child of readdirSync(path).sort()) visit(join(path, child), join(name, child));
+    } else if (info.isSymbolicLink()) found[name] = `link ${readlinkSync(path)}`;
+    else found[name] = `file ${mode} ${readFileSync(path, "latin1")}`;
+  };
+  visit(dir, ".");
+  return found;
+}
+
+/**
+ * The tree of a finished run. The checkout's index bytes record each copy's inodes and mtimes, so
+ * its entry holds instead what Git reads from it: version, entries with their flags, resolve-undo
+ * records and status. The bytes of every other file stay.
+ */
+export function written(box: string, checkout: string, path: string): Tree {
+  const found = tree(box);
+  const index = join(checkout, ".git/index").slice(box.length + 1);
+  const raw = found[index];
+  if (raw === undefined) return found;
+  const env = { PATH: path, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...args: string[]): string =>
+    execFileSync("git", args, {
+      cwd: checkout,
+      env: { ...env, GIT_OPTIONAL_LOCKS: "0" },
+      encoding: "latin1",
+    });
+  const header = raw.indexOf("DIRC");
+  found[index] = [
+    raw.slice(0, header),
+    Buffer.from(raw.slice(header, header + 8), "latin1").toString("hex"),
+    git("ls-files", "--stage", "-v"),
+    git("ls-files", "--resolve-undo"),
+    git("status", "--porcelain=v2", "--untracked-files=all", "--ignored"),
+  ].join("\n");
+  return found;
+}
+
+// Random ids and the clock are the only differences allowed between the two engines.
+const NOISE = {
+  time: String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?`,
+  uuid: String.raw`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
+  key: String.raw`(?<="idempotency_key": ?")[0-9a-f]{32}(?=")`,
+  // The lease token `operator-turn acquire` mints, and the digest it stores.
+  token: String.raw`(?<=token: )[A-Za-z0-9_-]{32}`,
+  sha: String.raw`(?<="token_sha256": ")[0-9a-f]{64}(?=")`,
+};
+
+/** When one run started and ended, and every text it was given. */
+export type Ran = { start: number; end: number; input: string };
+
+/**
+ * Masks the values a run made itself: an id its input does not hold, and a time that is also inside
+ * the run (whole seconds). A row whose command derives a later time pins `--now`.
+ */
+export function scrub(text: string, { start, end, input }: Ran): string {
+  const own = (value: string): boolean => {
+    const then = Date.parse(value);
+    return then >= start && then <= end;
+  };
+  return Object.entries(NOISE).reduce(
+    (done, [kind, source]) =>
+      done.replaceAll(pythonRegex(source, "g"), (value: string) =>
+        input.includes(value) || (kind === "time" && !own(value)) ? value : `<${kind}>`,
+      ),
+    text,
+  );
+}
+
+/**
+ * One written file, ready to compare across engines. A lock database's header bytes 96-99 hold the
+ * version of the SQLite library that last wrote it (Python and Node link their own).
+ */
+export function comparableFile(name: string, text: string, ran: Ran): string {
+  if (!name.endsWith(".lock.sqlite")) return scrub(text, ran);
+  const start = text.indexOf("SQLite format 3");
+  if (start === -1) return text;
+  const version = Buffer.from(text.slice(start + 96, start + 100), "latin1");
+  if (version.length !== 4 || Math.floor(version.readUInt32BE() / 1_000_000) !== 3) return text;
+  return `${text.slice(0, start + 96)}<library>${text.slice(start + 100)}`;
+}
+
+/**
+ * Makes `dir` a checkout with a base commit (also `origin/main`) and one change on `main`, with
+ * fixed authors and dates. Fetching is disabled: the remote only names the plan's repository.
+ */
+export function commit(dir: string, path: string): { base: string; head: string } {
+  const who = { NAME: "fixture", EMAIL: "fixture@example.invalid", DATE: "2026-12-01T00:00:00Z" };
+  const env: Record<string, string> = { PATH: path, GIT_CONFIG_GLOBAL: "/dev/null" };
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  for (const [key, value] of Object.entries(who))
+    for (const role of ["AUTHOR", "COMMITTER"]) env[`GIT_${role}_${key}`] = value;
+  const git = (...args: string[]): string =>
+    execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main", "--template=");
+  git("add", ".agents");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", base);
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  git("add", "-A");
+  git("commit", "-qm", "change");
+  git("remote", "add", "origin", "https://github.com/maintainers/orchard.git");
+  git("config", "protocol.allow", "never");
+  return { base, head: git("rev-parse", "HEAD") };
+}

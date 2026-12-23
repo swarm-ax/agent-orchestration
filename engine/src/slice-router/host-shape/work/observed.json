@@ -1,0 +1,18 @@
+{
+  "childThreadId": "t-2",
+  "childRunId": "run-child-1",
+  "modelSelection": {
+    "instanceId": "sorrel-account",
+    "model": "gpt-6-2-sol",
+    "options": [
+      {
+        "id": "reasoningEffort",
+        "value": "low"
+      },
+      {
+        "id": "serviceTier",
+        "value": "default"
+      }
+    ]
+  }
+}

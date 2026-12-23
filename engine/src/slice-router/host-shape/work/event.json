@@ -1,0 +1,8 @@
+{
+  "item": "item-7",
+  "worker": "t-2",
+  "harness": "t3",
+  "run_id": "run-child-1",
+  "kind": "terminal",
+  "state": "done"
+}

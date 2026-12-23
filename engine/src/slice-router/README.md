@@ -183,3 +183,21 @@ through `dispatchSliceC` next to the real `orch.py` (`ORCH_BIN`, else the checko
 | `usage --from SOURCE` with telemetry off                                    | full parity (read-only)      | `assets.yaml` absent or readable without `providers` or `harnesses` and without `usage_enabled: true`; no `AGENT_ORCHESTRATION_HARNESS`, `T3CODE_THREAD_ID` or `CODEX_THREAD_ID`. Defers: `--refresh` with `--refresh-from`, any flag outside the spec (`--repo`)                                                                                                                                                               | `usage with telemetry off`, `usage with an assets file that disables telemetry`, `usage --repo`                                              |
 | `usage --from manual --run-id ID --role ROLE` with telemetry on             | full parity (mutating)       | `ops/usage.ts`: plain single ledger, host id present, no repository policy, no plan files, `python3` with `flock` on an absolute `PATH` entry, `--now` or the process `TZ`. One `O_APPEND` row; a failure after the first byte exits 1 and never defers. Defers: other sources, `--model`, `--quality`, `--refresh*`, a `--ref` with `://` (Python strips credentials), other ledger layouts or preferences, odd ledger content | `usage with telemetry on without a run identity`, `usage of another source with telemetry on`; parity in `ops/usage-active*.process.test.ts` |
 | `check --available @FILE` unreadable, `check --previous-discovery` refusals | refusal-only / empty-sandbox | the refusal text only. Defers: every catalog, assets or lockfile check (the full `check`) and a readable discovery file                                                                                                                                                                                                                                                                                                         | `check of an unreadable --available file`, `full check`                                                                                      |
+
+## Must-answer list
+
+After the Python bridge is removed, a `defer` has no fallback, so the definition of done for
+#618 is a host, not a command. `host-shape/` is a synthetic host with the shapes that make real
+hosts defer (repo and provider aliases, a local catalog, a ledger with an archive and a gate index,
+plans, a git checkout, harness thread variables, non-ASCII letters), and
+`host-shape/must-answer.json` marks every command form `handled`, `handled: refusal` (the engine
+only rejects the invocation) or `deferred: <guard>`. `must-answer.process.test.ts` fails when a row
+and the behaviour disagree in any direction, so a change that moves a form flips its row. A handled
+row also matches Python's stdout, stderr, exit code and files (the git index by what Git reads from
+it); only ids and times the run made itself are masked. A deferred one writes nothing.
+
+Each row to port has its soak `stage` (1-4). A form PR 5b drops is expected `retired`, naming the
+owner decision; the test prints answers, refusals and deferred forms to port per stage, and the
+retired count apart. It also fails when no row combines what one
+mention in SKILL.md or a reference combines (command, flags, subcommand, selector values), or when a
+`select` role lacks a form with or without a receipt.

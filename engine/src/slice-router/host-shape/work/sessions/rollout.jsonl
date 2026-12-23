@@ -1,0 +1,2 @@
+{"timestamp": "2026-12-01T10:00:00Z", "type": "session_meta", "payload": {"id": "00000000-0000-4000-8000-000000000003", "cwd": "."}}
+{"timestamp": "2026-12-01T10:00:00Z", "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "STATUS: DONE"}}
