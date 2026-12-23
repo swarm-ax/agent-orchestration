@@ -15,7 +15,7 @@ import { correctionEnabled, ordinaryBudget } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
-import { reportCapDecision } from "./report-cap.ts";
+import { capOutcome, reportCapDecision } from "./report-cap.ts";
 import { Defer } from "./report-text.ts";
 import { inheritedRef } from "./review-append.ts";
 import type { CapTurn } from "./review-round.ts";
@@ -219,7 +219,9 @@ function raising(work: () => void): { readonly error: unknown } | undefined {
 function report(turn: CapTurn, seen: Seen, decision: Row, hooks: DecideHooks): Planned {
   const lines: string[] = [];
   let rounds: readonly Row[] = [];
-  if (decision.decision === "close-and-redesign") {
+  // `_redesign` reads the rounds for the decision's close and for a final review's. A decision without
+  // one raises Python's KeyError here, before any line, as the report does; no row precedes it.
+  if (capOutcome(decision, seen.final) === "close-and-redesign") {
     const failed = raising(() => {
       rounds = hooks.redesignRounds(seen.ref);
     });

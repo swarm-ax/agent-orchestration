@@ -108,11 +108,16 @@ function brief({ a, root, repo, ref, decision }: CapDecision, print: Print): voi
   print(`${ACTION}run ${select} ${flags} --complexity "$TASK_COMPLEXITY" --risk "$REVIEW_RISK"`);
 }
 
+/** `report_cap_decision`'s outcome: the decision's close, else the final review's verdict, else the decision. */
+export function capOutcome(decision: Row, final: Row): unknown {
+  const decided = need(decision, "decision");
+  const cap = final.cap_decision;
+  return decided === "close-and-redesign" ? decided : truthy(cap) ? cap : decided;
+}
+
 /** `report_cap_decision(...)` with the rounds given. */
 export function reportCapDecision(input: CapDecision, print: Print): void {
-  const decided = need(input.decision, "decision");
-  const cap = input.final.cap_decision;
-  const outcome = decided === "close-and-redesign" ? decided : truthy(cap) ? cap : decided;
+  const outcome = capOutcome(input.decision, input.final);
   print(`review cap: ${shown(input.ref)}: ${shown(outcome)}`);
   if (outcome === "land") land(input, print);
   else if (outcome === "close-and-redesign") redesign(input, print);
