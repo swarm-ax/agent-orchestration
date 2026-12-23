@@ -2,7 +2,8 @@
 // review_round_cmd with the recorded turn, the report, the target, the reviewed range, git, the
 // identity router, the options readers and the fix command stubbed to log their inputs, and the ports
 // with the same stubs.
-// The round's own rules, review_result and the report files are real.
+// The round's own rules, review_result, the report files and the verification hold are real; the
+// gate it holds logs what it would record.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -69,7 +70,14 @@ def parse(argv):
 class Gate:
     def __init__(self, a, gate, ref, *, assets, repo, now):
         note("gate", None, gate, ref, repo, now.isoformat(timespec="seconds"))
-        self.assets, self.repo, self.now = assets, repo, now
+        self.assets, self.repo, self.now, self.inputs = assets, repo, now, None
+
+    # _Gate.hold with its record stubbed: what it records, then the action it prints.
+    def hold(self, reason, action=None, *, followups=(), record=True, detail=None):
+        note("hold", None, reason, list(followups), record, detail, self.inputs)
+        if action is not None:
+            core._action(action)
+        return 3
 
 RAISED = {
     "os": lambda t: OSError("disk"),
@@ -177,7 +185,6 @@ def stubbed(st):
             patched(mod("orch_identity_shadow_router"), admission_hold=admission), \
             patched(mod("orch_review_inputs"), reviewed_range=reviewed_range), \
             patched(mod("orch_review_cap"), decide=reached("cap", 9)), \
-            patched(mod("orch_review_verification"), hold=reached("verification", 4)), \
             patched(mod("orch_review_land"), finish_and_land=reached("land", 5)), \
             patched(rounds, _load_selection=lambda core_, a_: note("selection", None) if a_.selection else None,
                     _pr_text_review=reached("textReview", 6), _inspect_review=reached("inspect", 8),
@@ -315,6 +322,7 @@ export function roundPorts(
       note(s.admission ?? undefined, "admission", repo, path, "review-round"),
     now: () => note(NOW, "now"),
     gate: (repo, now) => note({ repo, now }, "gate", "review-round", a.ref, repo, now),
+    hold: (_gate, reason) => note(undefined, "hold", reason, [], true, null, null),
     projectOptions: (path, strict) => {
       note(undefined, "projectOptions", path, strict);
       if (s.project_error !== null) throw new PyValueError(s.project_error);
@@ -346,10 +354,13 @@ export function roundPorts(
       const [rounds, decision, final] = turn.snapshot ?? [];
       const snapshot = rounds && decision && final ? { rounds, decision, final } : undefined;
       const [lines, failed, fixes] = turn.ci;
+      const row = { ...mutated, ...turn.extra };
+      // The writer hands the row it is about to append to `writing`, as recordReview does.
+      if (turn.written) input.writing?.(row);
       return {
         kind: "recorded",
         n: turn.n,
-        row: { ...mutated, ...turn.extra },
+        row,
         record: mutated,
         ci: { lines, failed, fixes },
         report: { snapshot, total: turn.total, rung: turn.rung ?? undefined },
