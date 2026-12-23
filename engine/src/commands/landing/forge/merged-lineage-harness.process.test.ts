@@ -152,6 +152,10 @@ export function certify(stateDb: string, cwd: string, row: Row): void {
     nowMs: () => 2,
   };
   const input = { repo: String(row.repo), prRef: String(row.ref), outcome: "clean" } as const;
-  const certified = certifyRound({ ...input, row, replayed: false, rows: [[0, row]] }, ports);
+  const options = { max_rounds: 3, stop_on_regression: false, after_cap_blocking: [] };
+  const certified = certifyRound(
+    { ...input, row, replayed: false, rows: [[0, row]], options },
+    ports,
+  );
   assert.deepEqual(certified, { kind: "certified", paths });
 }

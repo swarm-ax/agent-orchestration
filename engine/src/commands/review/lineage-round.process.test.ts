@@ -145,10 +145,9 @@ void test("the first round is Python's row without lineage or at a root, and see
     observe: () => [],
     nowMs: () => 1,
   };
-  const outcome = certifyRound(
-    { repo: "owner/repo", prRef: "7", row, outcome: "clean", replayed: false, rows: [[0, row]] },
-    ports,
-  );
+  const options = { max_rounds: 3, stop_on_regression: false, after_cap_blocking: [] };
+  const round = { repo: "owner/repo", prRef: "7", row, outcome: "clean", replayed: false } as const;
+  const outcome = certifyRound({ ...round, rows: [[0, row]], options }, ports);
   assert.deepEqual(outcome, {
     kind: "warning",
     message: `certified blobs not recorded (the state store cannot be opened); ${REPAIR}`,

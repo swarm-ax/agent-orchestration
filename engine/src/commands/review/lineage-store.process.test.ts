@@ -164,9 +164,10 @@ void test("a follow-up PR starts at v2 and carries its parent's certified blobs 
   assert.equal(roundA.start.status, "lineage");
   assert.equal(roundA.start.depth, 0);
   assert.equal(Object.hasOwn(roundA.row, "lineage_depth"), false);
+  const review = { max_rounds: 3, stop_on_regression: false, after_cap_blocking: [] };
   const certifyA = { repo: "owner/repo", prRef: "1", outcome: "clean", replayed: false } as const;
   const certified = certifyRound(
-    { ...certifyA, row: roundA.row, rows: [[0, roundA.row]] },
+    { ...certifyA, row: roundA.row, rows: [[0, roundA.row]], options: review },
     certifyPorts(stateDb, cwd),
   );
   assert.deepEqual(certified, { kind: "certified", paths });
@@ -244,6 +245,7 @@ void test("a store write that fails certifies nothing and leaves the round to st
       outcome: "clean",
       replayed: false,
       rows: [[0, round.row]],
+      options: { max_rounds: 3, stop_on_regression: false, after_cap_blocking: [] },
     },
     certifyPorts(stateDb, cwd),
   );

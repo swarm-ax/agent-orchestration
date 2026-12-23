@@ -1,0 +1,191 @@
+// The rounds of the CRA #1329 P1-1 cases, shaped as the ledger records them: each case is a PR's
+// rounds with the clean one that would certify last, and the earlier runs whose findings stay open.
+// lineage-findings.test.ts checks the port on them, lineage-findings.process.test.ts Python.
+import type { ReviewOptions, Row } from "./entry.ts";
+
+const sha = (char: string) => char.repeat(40);
+export const [BASE, H1, H2, REBASED, H3] = ["a", "b", "c", "d", "e"].map(sha) as [
+  string,
+  string,
+  string,
+  string,
+  string,
+];
+export const OPTIONS: ReviewOptions = {
+  max_rounds: 3,
+  stop_on_regression: false,
+  after_cap_blocking: [],
+  block_followups_before_cap: false,
+};
+
+/** A committed review round as the ledger records it. */
+export function round(
+  run: string,
+  result: string,
+  range: readonly [string, string],
+  extra: Row = {},
+): Row {
+  const [base, head] = range;
+  const row: Row = {
+    event: "review-round",
+    repo: "owner/repo",
+    ref: "7",
+    run_id: run,
+    role: "reviewer",
+  };
+  return { ...row, result, base, head, dirty: false, ...extra };
+}
+
+const classes = (counts: Row): Row => ({ finding_classes: counts });
+const r1 = round("r1", "findings", [BASE, H1], classes({ security: 1 }));
+
+export interface FindingsCase {
+  readonly name: string;
+  /** The PR's rounds in ledger order; the last is the clean round that would certify. */
+  readonly rows: readonly Row[];
+  /** The earlier runs that keep the round from certifying. */
+  readonly open: readonly string[];
+  /** Python resolves these in git (`_filter_delta_resolutions`); the port leaves them open. */
+  readonly git?: readonly string[];
+  /** The review options, OPTIONS when absent. */
+  readonly options?: ReviewOptions;
+}
+
+export const CASES: readonly FindingsCase[] = [
+  {
+    name: "r1's security finding stays open under a clean delta without --resolves",
+    rows: [r1, round("r2", "clean", [BASE, H2], { delta_from: H1 })],
+    open: ["r1"],
+  },
+  {
+    name: "r1's security finding stays open under a clean review of the same head",
+    rows: [r1, round("r2", "clean", [BASE, H1])],
+    open: ["r1"],
+  },
+  {
+    name: "a full clean review that resolves r1 closes it",
+    rows: [r1, round("r2", "clean", [BASE, H2], { resolves: ["r1"] })],
+    open: [],
+  },
+  {
+    name: "a delta that resolves a blocking finding leaves it open, since Python checks it in git",
+    rows: [r1, round("r2", "clean", [BASE, H2], { delta_from: H1, resolves: ["r1"] })],
+    open: ["r1"],
+    git: ["r1"],
+  },
+  {
+    name: "follow-up findings block nothing",
+    rows: [
+      round("r1", "findings", [BASE, H1], classes({ "follow-up": 2 })),
+      round("r2", "clean", [BASE, H2], { delta_from: H1 }),
+    ],
+    open: [],
+  },
+  {
+    name: "accepted-risk findings block nothing",
+    rows: [
+      round("r1", "findings", [BASE, H1], classes({ "accepted-risk": 1 })),
+      round("r2", "clean", [BASE, H2], { delta_from: H1 }),
+    ],
+    open: [],
+  },
+  {
+    name: "follow-up findings block under block_followups_before_cap",
+    rows: [
+      round("r1", "findings", [BASE, H1], classes({ "follow-up": 2 })),
+      round("r2", "clean", [BASE, H2], { delta_from: H1 }),
+    ],
+    open: ["r1"],
+    options: { ...OPTIONS, block_followups_before_cap: true },
+  },
+  {
+    name: "an `other` finding blocks",
+    rows: [
+      round("r1", "findings", [BASE, H1], classes({ other: 1 })),
+      round("r2", "clean", [BASE, H2], { delta_from: H1 }),
+    ],
+    open: ["r1"],
+  },
+  {
+    name: "a non-blocking review of the rebased range resolves r1",
+    rows: [
+      r1,
+      round("r2", "findings", [REBASED, H2], { ...classes({ "follow-up": 1 }), resolves: ["r1"] }),
+      round("r3", "clean", [REBASED, H3], { delta_from: H2 }),
+    ],
+    open: [],
+  },
+  {
+    name: "a review with a security finding of its own resolves nothing",
+    rows: [
+      r1,
+      round("r2", "findings", [REBASED, H2], { ...classes({ security: 1 }), resolves: ["r1"] }),
+      round("r3", "clean", [REBASED, H3], { resolves: ["r2"] }),
+    ],
+    open: ["r1"],
+  },
+  {
+    name: "a non-blocking review cannot resolve a regression, which needs a clean one",
+    rows: [
+      round("r1", "regression", [BASE, H1], classes({ "regression-vs-base": 1 })),
+      round("r2", "findings", [BASE, H2], { ...classes({ "follow-up": 1 }), resolves: ["r1"] }),
+      round("r3", "clean", [BASE, H3], { delta_from: H2 }),
+    ],
+    open: ["r1"],
+  },
+  {
+    name: "a review of a dirty tree resolves nothing",
+    rows: [
+      r1,
+      round("r2", "clean", [BASE, H2], { dirty: true, resolves: ["r1"] }),
+      round("r3", "clean", [BASE, H2]),
+    ],
+    open: ["r1"],
+  },
+  {
+    name: "--resolves naming no earlier run resolves nothing",
+    rows: [r1, round("r2", "clean", [BASE, H2], { resolves: ["r7"] })],
+    open: ["r1"],
+  },
+  {
+    name: "a range-diff without --delta-from resolves nothing",
+    rows: [
+      r1,
+      round("r2", "clean", [REBASED, H2], {
+        scope: "range-diff",
+        old_base: BASE,
+        old_head: H1,
+        resolves: ["r1"],
+      }),
+      round("r3", "clean", [REBASED, H3]),
+    ],
+    open: ["r1"],
+  },
+  {
+    name: "a dirty review is no landing evidence, so its finding is not open",
+    rows: [
+      round("r1", "findings", [BASE, H1], { ...classes({ security: 1 }), dirty: true }),
+      round("r2", "clean", [BASE, H2]),
+    ],
+    open: [],
+  },
+  {
+    name: "an earlier round's unexecuted items stay open until a review resolves them",
+    rows: [
+      round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] }),
+      round("r2", "clean", [BASE, H2], { delta_from: H1 }),
+    ],
+    open: ["r1"],
+  },
+  {
+    name: "a review that resolves an earlier round's unexecuted items closes them",
+    rows: [
+      round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] }),
+      round("r2", "clean", [BASE, H2], { resolves: ["r1"] }),
+    ],
+    open: [],
+  },
+];
+
+/** Every spelling of `unexecuted` a row may carry: Python's land-check reads only that the key is there. */
+export const UNEXECUTED: readonly unknown[] = [["tests"], true, 1, "x", [], {}, null, false, 0, ""];

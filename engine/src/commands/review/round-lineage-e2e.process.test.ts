@@ -3,7 +3,8 @@
 // recordReview under the SQLite reviews lock, then certifies a clean round into a temp v4 store under
 // its own row's repo and ref, for every spelling Python's `_review_checkout_ref` records, the
 // canonical URL's included (#1591). A follow-up PR's first round starts one deeper. Lineage prints
-// nothing on stdout, and without a store it changes no row.
+// nothing on stdout, and without a store it changes no row. A clean round certifies nothing while an
+// earlier round's security finding stays open, whether it reviews the same head or a delta (CRA P1-1).
 import assert from "node:assert/strict";
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -140,39 +141,89 @@ void test("lineage off or a broken store keeps the row and says why once; findin
   assert.deepEqual(certified(stateDb), []);
 });
 
-void test("a clean second round certifies with the first round among the rows before it (LW4)", () => {
+const findings = (id: string, ...range: string[]) => [
+  "--ref",
+  "PR-12",
+  "--run-id",
+  id,
+  "--result",
+  "findings",
+  "--finding-class",
+  "security=1",
+  ...range,
+];
+const cleanRound = (id: string, ...range: string[]) => [
+  "--ref",
+  "PR-12",
+  "--run-id",
+  id,
+  "--result",
+  "clean",
+  ...range,
+];
+
+/** The rounds' namespaces on the first one's ledger. */
+function oneLedger(cwd: string, argvs: readonly (readonly string[])[]): Row[] {
+  const parsed = namespaces(cwd, argvs);
+  return parsed.map((ns) => ({ ...ns, ledger: parsed[0]?.ledger }));
+}
+
+void test("a clean round of the same head certifies nothing while the first round's security finding stays open, and one that resolves it certifies (LW4, CRA P1-1)", () => {
   const { cwd, base, head, keys } = pr("e2e-second");
   const stateDb = v4("e2e-second.sqlite");
   const env = { AO_DAEMON_STATE_STORE: stateDb };
   const ref = keys.rows[5]?.[0] ?? "";
-  const findings = [
-    "--ref",
-    "PR-12",
-    "--run-id",
-    "r1",
-    "--result",
-    "findings",
-    "--finding-class",
-    "security=1",
-    ...ranged(base, head),
-  ];
-  const second = ["--ref", "PR-12", "--run-id", "r2", "--result", "clean", ...ranged(base, head)];
-  const [one, parsed] = namespaces(cwd, [findings, second]) as [Row, Row];
-  const two = { ...parsed, ledger: one.ledger };
+  const flags = ranged(base, head);
+  const [one, two, three] = oneLedger(cwd, [
+    findings("r1", ...flags),
+    cleanRound("r2", ...flags),
+    cleanRound("r3", ...flags, "--resolves", "r1"),
+  ]) as [Row, Row, Row];
   const range = { cwd, base, head };
   const state = stateOf(keys.repo, ref);
   const first = run(one, state, range, env);
   assert.deepEqual([first.rc, first.earlier, certified(stateDb)], [0, [0], []]);
-  const got = run(two, state, range, env);
-  assert.deepEqual([got.rc, got.warned, got.earlier], [0, [], [1]]);
+  const open = run(two, state, range, env);
+  assert.deepEqual([open.rc, open.warned, open.earlier, certified(stateDb)], [0, [], [1], []]);
+  const resolved = run(three, state, range, env);
+  assert.deepEqual([resolved.rc, resolved.warned, resolved.earlier], [0, [], [2]]);
   assert.deepEqual(
-    got.ledger.map((row) => row.run_id),
-    ["r1", "r2"],
+    resolved.ledger.map((row) => [row.run_id, row.resolves ?? []]),
+    [
+      ["r1", []],
+      ["r2", []],
+      ["r3", ["r1"]],
+    ],
   );
   assert.deepEqual(
     certified(stateDb),
     paths.map((path) => [keys.repo, ref, path, `${head}?`]),
   );
+});
+
+void test("a clean delta from the findings round's head certifies nothing without --resolves (CRA P1-1)", () => {
+  const { cwd, base, head, keys, write, commit } = pr("e2e-delta");
+  write("src/a.ts", "export const a = 2;\n");
+  const fixed = commit("fix");
+  const stateDb = v4("e2e-delta.sqlite");
+  const env = { AO_DAEMON_STATE_STORE: stateDb };
+  const ref = keys.rows[5]?.[0] ?? "";
+  const [one, two] = oneLedger(cwd, [
+    findings("r1", ...ranged(base, head)),
+    cleanRound("r2", ...ranged(base, fixed), "--delta-from", head),
+  ]) as [Row, Row];
+  const state = stateOf(keys.repo, ref);
+  assert.equal(run(one, state, { cwd, base, head }, env).rc, 0);
+  const delta = run(two, state, { cwd, base, head: fixed }, env);
+  assert.deepEqual([delta.rc, delta.warned, delta.earlier], [0, [], [1]]);
+  assert.deepEqual(
+    delta.ledger.map((row) => [row.run_id, row.head, row.delta_from ?? null]),
+    [
+      ["r1", head, null],
+      ["r2", fixed, head],
+    ],
+  );
+  assert.deepEqual(certified(stateDb), []);
 });
 
 void test("a recorded run ID never certifies again, though its amend writes a row with the earlier range (r1 F1)", () => {
