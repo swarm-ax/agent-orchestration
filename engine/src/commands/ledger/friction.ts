@@ -25,8 +25,8 @@ function append(
   row: (ts: string) => Record<string, unknown>,
 ): void {
   const ts = stampOf(flags, env);
-  const { ledger, real } = ledgerBeside(assets, plain);
-  write(real, ledger, JSON.stringify({ ...row(ts), ...sealed(env) }) + "\n", env);
+  const target = ledgerBeside(assets, plain);
+  write(target, JSON.stringify({ ...row(ts), ...sealed(env) }) + "\n", env);
 }
 
 /** The category and severity of a friction row, and the note Python prints when it picked one. */

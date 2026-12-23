@@ -33,24 +33,35 @@ export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
   return localStamp(env.now?.() ?? new Date());
 }
 
+/** Where a row goes; `check` defers a run that must not write beside rotated segments. */
+export type Target = { ledger: string; real: string; check: () => void };
+
 /**
- * The ledger beside the assets file, and its real path once it passed the pre-write checks. Only a
- * `plain` run (`--repo` and every class given, no assets file) still writes beside rotated segments.
+ * The ledger beside the assets file, once it passed the pre-write checks. Only a `plain` run
+ * (`--repo` and every class given, no assets file, no read of the ledger) writes beside rotated
+ * segments.
  */
-export function ledgerBeside(assets: LogAssets, plain: boolean): { ledger: string; real: string } {
+export function ledgerBeside(assets: LogAssets, plain: boolean): Target {
   const ledger = join(dirname(assets.path), "ledger.jsonl");
   const real = ledgerPath(ledger);
-  if ((!plain || assets.present) && rotated(real)) deferNow("rotated ledger segments");
-  return { ledger, real };
+  const check = (): void => {
+    if ((!plain || assets.present) && rotated(real)) deferNow("rotated ledger segments");
+  };
+  check();
+  return { ledger, real, check };
 }
 
-/** One append under the lock; once the first byte may be written a failure is loud, never a defer. */
-export function write(real: string, ledger: string, line: string, env: LedgerMutationEnv): void {
+/**
+ * One append under the lock, after `check` ran again there: another writer may have rotated the
+ * ledger while this one waited. Once the first byte may be written a failure is loud, never a defer.
+ */
+export function write(target: Target, line: string, env: LedgerMutationEnv): void {
   try {
-    appendLine(real, line, env.durable !== false);
+    appendLine(target.real, line, env.durable !== false, target.check);
   } catch (error) {
     if (!(error instanceof AppendFailed)) throw error;
-    finish(handled(1, [], `error: ${error.message}\naction: inspect ${ledger} before any rerun\n`));
+    const action = `action: inspect ${target.ledger} before any rerun`;
+    finish(handled(1, [], `error: ${error.message}\n${action}\n`));
   }
 }
 

@@ -209,6 +209,10 @@ function warningsOf(attempt: Attempt, ref: string, role: string): string[] {
   return warnings;
 }
 
+/** A plain attempt names `--repo` and reads no select back, which a rotated ledger would hide. */
+const plainAttempt = (flags: Flags, event: string, ref: string): boolean =>
+  flags.has("--repo") && !(event === "complete" && ref !== "");
+
 /** Only a select is stamped with the pool its provider belongs to. */
 const instanceOf = (assets: YamlMap, flags: Flags, event: string): string | undefined =>
   event === "select" ? providerInstance(assets, text(flags, "--provider")) : undefined;
@@ -235,8 +239,8 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     const repo = repoOf(text(flags, "--repo"), env);
     requireSelection(flags, event, ref);
     const ts = stampOf(flags, env);
-    const { ledger, real } = ledgerBeside(assets, flags.has("--repo"));
-    const attempt = attemptOf(real, flags, event, repo, ref);
+    const target = ledgerBeside(assets, plainAttempt(flags, event, ref));
+    const attempt = attemptOf(target.real, flags, event, repo, ref);
     const prior = attempt.select?.row;
     const role =
       text(flags, "--role") ||
@@ -253,7 +257,7 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
       ...sealed(env),
     };
     const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, ref, role) : [];
-    write(real, ledger, rowOf(flags, ts, event, repo, ref, prior, tail), env);
-    return handled(0, [...warnings, `logged ${event} (${repo}) -> ${ledger}`]);
+    write(target, rowOf(flags, ts, event, repo, ref, prior, tail), env);
+    return handled(0, [...warnings, `logged ${event} (${repo}) -> ${target.ledger}`]);
   });
 }
