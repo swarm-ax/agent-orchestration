@@ -1,2 +1,8 @@
-spec: fixture
-ref: item-7
+version: 1
+role: implementer
+title: "podar el cerezo"
+repo: .
+brief: brief.txt
+rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }
+available: [codex:gpt-6-2-sol]
+workspace: { strategy: root }

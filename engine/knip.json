@@ -16,6 +16,7 @@
     "!src/**/*.test.ts!",
     "!src/index-store/fixture.ts!",
     "!src/supervision/fixtures/*.ts!",
+    "!src/slice-router/host-shape/*.ts!",
     "tooling/**/*.{ts,mjs}"
   ]
 }

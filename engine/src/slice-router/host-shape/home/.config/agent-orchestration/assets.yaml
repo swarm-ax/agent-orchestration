@@ -3,6 +3,8 @@ version: 1
 updated: 2026-11-20T09:00:00+00:00
 preferences:
   pay_per_use: never
+  # The fixture's receipt has a fixed date; it must not expire.
+  selection: {receipt_ttl_hours: 876000}
   ledger:
     usage_enabled: true
     repo_aliases: {orchard-old: orchard, "huerto-añejo": orchard}
@@ -32,6 +34,6 @@ providers:
         resets_at: 2027-01-02T00:00:00+00:00
 followups:
   - kind: resume
-    ref: "item-9"
+    ref: "item-6"
     needs: T3
     after: 2027-01-05T00:00:00+00:00

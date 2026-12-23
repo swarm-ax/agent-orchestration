@@ -1,0 +1,5 @@
+{
+  "repo": "orchard",
+  "owner_thread": "t-1",
+  "threads": [{ "id": "t-1", "ref": "item-7", "state": "running", "role": "orchestrator" }]
+}

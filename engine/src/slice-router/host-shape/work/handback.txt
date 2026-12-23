@@ -1,2 +1,6 @@
-STATUS: DONE
-Summary: podado.
+STATUS: BLOCKED
+Summary: podado a medias.
+
+```orch-receipt
+{"STATUS": "BLOCKED", "PR": null, "HEAD": null, "CHECKS": "none", "OBSTACLES": ["falta escalera"], "VERIFICATION": [{"command": "true", "exit_code": 0}], "SUMMARY": "podado a medias"}
+```

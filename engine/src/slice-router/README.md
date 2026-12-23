@@ -189,7 +189,12 @@ through `dispatchSliceC` next to the real `orch.py` (`ORCH_BIN`, else the checko
 After the Python bridge is removed, a `defer` has no fallback, so the definition of done for
 #618 is a host, not a command. `host-shape/` is a synthetic host with the shapes that make real
 hosts defer (repo and provider aliases, a local catalog, a ledger with an archive and a gate index,
-plans, harness thread variables, non-ASCII letters), and `host-shape/must-answer.json` marks every
-command form `handled` or `deferred: <guard>`. `must-answer.process.test.ts` fails when a row and
-the behaviour disagree in either direction, so a change that moves a form flips its row. A `handled`
+plans, a git checkout, harness thread variables, non-ASCII letters), and
+`host-shape/must-answer.json` marks every command form `handled`, `handled: refusal` (the engine
+only rejects the invocation) or `deferred: <guard>`. `must-answer.process.test.ts` fails when a row
+and the behaviour disagree in any direction, so a change that moves a form flips its row. A handled
 row also matches Python's stdout, stderr, exit code and files; a deferred one writes nothing.
+
+Each row has its soak `stage` (1-4), or `retired` with the owner decision that drops it; the test
+prints answers, refusals and deferred forms per stage. It also fails when SKILL.md or a reference
+names a command, flag or subcommand that no row uses.
