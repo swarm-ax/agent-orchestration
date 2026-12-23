@@ -120,8 +120,12 @@ export async function followRound(
   const mark = beforePython(ledger);
   const rc = await python(["review-round", ...argv]);
   const warn = (line: string) => ctx.stderr(`${line}\n`);
-  afterPython(ledger, mark, invocation, {
-    lineage: roundLineage(ctx.env, () => Date.now(), warn)(repoDir),
-  });
+  try {
+    afterPython(ledger, mark, invocation, {
+      lineage: roundLineage(ctx.env, () => Date.now(), warn)(repoDir),
+    });
+  } catch {
+    // Only a note's stderr can throw here, and Python has run: its rc stands.
+  }
   return rc;
 }
