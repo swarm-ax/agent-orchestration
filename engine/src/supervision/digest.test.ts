@@ -555,7 +555,10 @@ void test("unparsed drafts never hide real alerts behind top_k (#1631)", () => {
   );
   assert.equal(doc.omitted.byKind.unparsed, 30);
   const tight = digest([...drafts, ...alerts], { maxTokens: 500 });
-  assert.ok(tight.doc.items.slice(0, 4).every((item) => item.kind !== "unparsed"));
+  assert.deepEqual(
+    tight.doc.items.slice(0, 4).map((item) => item.kind),
+    ["failed", "not open", "owner-missing", "repo-unavailable"],
+  );
 });
 
 const kinds = fc.constantFrom(...DIGEST_KINDS);
