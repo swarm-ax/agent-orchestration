@@ -190,6 +190,13 @@ const cases: Spec[] = [
   },
   { name: "a close date that does not exist", args: LATER, files: dated("2026-02-30") },
   { name: "an unusual close date", args: SOON, files: dated("20260301T000000"), defers: true },
+  ...["2026-03-01T00:00:00+01:00:00,5", "2026-03-01012:00:00"].map((updated) => ({
+    name: `a close date only Python reads: ${updated}`,
+    args: ["--now", "2026-03-04T12:00:00Z"],
+    files: dated(updated),
+    defers: true,
+  })),
+  { name: "a close date that is no date", args: LATER, files: dated("yesterday") },
   {
     name: "names in code point order",
     args: SOON,

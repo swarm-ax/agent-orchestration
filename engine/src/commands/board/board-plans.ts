@@ -15,6 +15,8 @@ const OTHER_URL = pythonRegex(String.raw`://(?!github\.com/)`);
 const INSTANT = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,6})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?\Z`,
 );
+/** `fromisoformat` needs a leading year, so only these may parse outside `INSTANT`. */
+const YEARED = pythonRegex(String.raw`^[0-9]{4}`);
 const MAX_BYTES = 1024 * 1024;
 const HEADERS = new Map([
   ["id", "id"],
@@ -277,8 +279,9 @@ export function readBoardPlan(path: string, slug: string): Plan {
 
 /** An instant in seconds, as `_ts` reads it (naive means UTC); Python has no year 0. */
 export function seconds(value: string): number | undefined {
+  if (value.startsWith("0000")) return undefined;
+  if (!INSTANT.test(value))
+    return YEARED.test(value) ? deferNow("timestamp form needs Python") : undefined;
   const at = parseInstant(value);
-  if (at === undefined || value.startsWith("0000")) return undefined;
-  if (!INSTANT.test(value)) return deferNow("timestamp form needs Python");
-  return at.micros / 1e6;
+  return at === undefined ? undefined : at.micros / 1e6;
 }
