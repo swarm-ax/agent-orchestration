@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { type ChildProcess, spawn } from "node:child_process";
+import { isAbsolute, join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -7,6 +8,11 @@ import { daemonReply, isRpcResponse } from "./contracts.ts";
 import { exitStatus } from "./exit-status.ts";
 
 export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
+
+export function bridgePath(native?: boolean): string {
+  const dir = process.env.AO_ENGINE_DIR ?? "";
+  return native === true && isAbsolute(dir) ? join(dir, "bridge.py") : bridge;
+}
 
 function recoverId(reply: unknown): string | number | null {
   if (typeof reply !== "object" || reply === null || !("id" in reply)) return null;
@@ -54,7 +60,7 @@ export function lossyEnvironment(): boolean {
   );
 }
 
-export function dispatch(argv: string[], input?: Buffer): number | undefined {
+export function dispatch(argv: string[], input?: Buffer, native?: boolean): number | undefined {
   if (argv.some(lossy) || lossyEnvironment()) {
     console.error(
       "action: use UTF-8 arguments and environment without U+FFFD or run python3 skills/agent-orchestration/scripts/orch.py directly",
@@ -62,7 +68,8 @@ export function dispatch(argv: string[], input?: Buffer): number | undefined {
     return 2;
   }
   const rpc = argv.length === 1 && argv[0] === "--rpc";
-  const args = rpc ? ["-I", bridge] : ["-I", bridge, "--cli", ...argv];
+  const path = bridgePath(native);
+  const args = rpc ? ["-I", path] : ["-I", path, "--cli", ...argv];
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
   let child: ChildProcess | undefined;
   let cancelled: number | undefined;

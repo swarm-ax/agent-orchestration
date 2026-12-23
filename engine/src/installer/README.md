@@ -11,7 +11,7 @@ executable file with an `orch.verified` marker beside it. When there is an `engi
 `bin/orch`, it must also pin the digest in that marker. Otherwise the launcher prints the reason on
 stderr and runs `engine/src/cli.ts` on Node 26+ from the same checkout. It exits 2 on Windows and
 other non-POSIX hosts. `install` and `gc` always run on Node, because the native binary does not
-carry them.
+carry them; they require Node 24 or newer.
 
 | Setting               | Default                                                                                       | Effect                                                                                                                                                        |
 | --------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |

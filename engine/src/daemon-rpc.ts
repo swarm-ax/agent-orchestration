@@ -1,15 +1,16 @@
 import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import process from "node:process";
 
 import { assets } from "./assets-path.ts";
 import { record } from "./contracts.ts";
 import type { Settings } from "./daemon-settings.ts";
-import { dispatch, emitReply, lossy, lossyEnvironment } from "./dispatcher.ts";
+import { bridgePath, dispatch, emitReply, lossy, lossyEnvironment } from "./dispatcher.ts";
 
 export { assets };
 
-export async function settings(server = false): Promise<Settings> {
+export async function settings(server = false, native?: boolean): Promise<Settings> {
   const defaults: Settings = {
     enabled: false,
     idle: 1800,
@@ -36,7 +37,7 @@ export async function settings(server = false): Promise<Settings> {
     )
       return defaults;
     const { parsedSettings } = await import("./daemon-settings.ts");
-    return parsedSettings(input);
+    return parsedSettings(input, native);
   } catch (error) {
     if (
       server &&
@@ -65,24 +66,37 @@ export function keyed(request: unknown): boolean {
   return record(request) && request.method === "mutate" && retryable(request);
 }
 
-export async function rpcDispatch(): Promise<number | undefined> {
-  if (!(await settings()).enabled || lossyEnvironment()) return dispatch(["--rpc"]);
+export async function rpcDispatch(native?: boolean): Promise<number | undefined> {
+  if (!(await settings(false, native)).enabled || lossyEnvironment())
+    return dispatch(["--rpc"], undefined, native);
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) if (Buffer.isBuffer(chunk)) chunks.push(chunk);
   const input = Buffer.concat(chunks);
   const raw = input.toString("utf8");
   if (!lossy(raw)) {
     try {
-      if (!retryable(JSON.parse(raw))) return dispatch(["--rpc"], input);
+      if (!retryable(JSON.parse(raw))) return dispatch(["--rpc"], input, native);
     } catch {
-      return dispatch(["--rpc"], input);
+      return dispatch(["--rpc"], input, native);
     }
-    const { remote } = await import("./daemon-checkout.ts");
-    const reply = await remote(raw);
+    let reply: string | undefined;
+    if (native === true) {
+      const client = await import("./daemon-client.ts");
+      let identity: ReturnType<typeof client.checkoutIdentity>;
+      try {
+        identity = client.checkoutIdentity(dirname(bridgePath(true)));
+      } catch {
+        return dispatch(["--rpc"], input, native);
+      }
+      reply = await client.remote(raw, identity);
+    } else {
+      const { remote } = await import("./daemon-checkout.ts");
+      reply = await remote(raw);
+    }
     if (reply !== undefined) {
       emitReply(reply, true);
       return process.exitCode === 1 ? 1 : 0;
     }
   }
-  return dispatch(["--rpc"], input);
+  return dispatch(["--rpc"], input, native);
 }

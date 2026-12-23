@@ -5,7 +5,7 @@ import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "n
 import { assets } from "./assets-path.ts";
 import { record } from "./contracts.ts";
 import { socketPath } from "./daemon-path.ts";
-import { bridge } from "./dispatcher.ts";
+import { bridgePath } from "./dispatcher.ts";
 
 export type Settings = {
   enabled: boolean;
@@ -93,11 +93,11 @@ function remember(key: string, value: Settings) {
   }
 }
 
-export function parsedSettings(input: string): Settings {
+export function parsedSettings(input: string, native?: boolean): Settings {
   const key = cacheKey(input);
   const hit = cached(key);
   if (hit) return hit;
-  const result = spawnSync("python3", ["-I", "-B", bridge, "--settings"], {
+  const result = spawnSync("python3", ["-I", "-B", bridgePath(native), "--settings"], {
     input,
     encoding: "utf8",
   });
