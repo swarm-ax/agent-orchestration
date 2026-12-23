@@ -103,6 +103,9 @@ export function roundRow(
   Object.assign(row, { event: "review-round", role: "reviewer" });
   reviewRange(a);
   if (given(result)) row.result = result;
+  // Python adds the counts exactly when it reports them; their JS sum rounds past 2**53.
+  const sum = Object.values(counts).reduce((total, count) => total + count, 0);
+  if (!Number.isSafeInteger(sum)) throw new Defer("a finding total past 2**53");
   if (truthy(counts)) row.finding_classes = counts;
   if (unexecuted.length > 0) row.unexecuted = unexecuted;
   if (truthy(a.resolves)) row.resolves = [...new Set(a.resolves as string[])];
@@ -110,7 +113,8 @@ export function roundRow(
 }
 
 const PY_NUMBER = pythonRegex(String.raw`^-?\d+(?:\.\d+)?\Z`);
-const DECIMAL_FINDINGS = pythonRegex(String.raw`(?:^|[\s{,"'])findings["']?\s*:\s*-?[0-9]+\.[0-9]`);
+const NOT_NUMERAL = pythonRegex(String.raw`[^0-9.]+`);
+const DECIMAL = pythonRegex(String.raw`^[0-9]+\.[0-9]+\Z`);
 
 /** `_escalation_prefs(assets)["findings"]`: an int of at least 1, else 3. */
 export function escalationThreshold(assets: RoundAssets): number {
@@ -122,8 +126,11 @@ export function escalationThreshold(assets: RoundAssets): number {
   if (!Number.isFinite(value)) throw new Defer("escalation.findings overflows a double");
   if (!Number.isInteger(value)) return 3;
   if (!Number.isSafeInteger(value)) throw new Defer("escalation.findings is an int past 2**53");
-  // The parser reads `5` and `5.0` alike; Python reads `5.0` as a float.
-  if (DECIMAL_FINDINGS.test(assets.text)) throw new Defer("escalation.findings may be a float");
+  // The parser reads `5` and `5.0` alike; Python reads `5.0` as a float. A scalar is a whole run of
+  // digits and dots in the text, so the int is proven only while no decimal run has its value.
+  const runs = assets.text.split(NOT_NUMERAL);
+  if (runs.some((run) => DECIMAL.test(run) && Number(run) === value))
+    throw new Defer("escalation.findings may be a float");
   return value >= 1 ? value : 3;
 }
 
