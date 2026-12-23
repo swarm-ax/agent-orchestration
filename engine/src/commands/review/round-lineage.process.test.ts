@@ -3,8 +3,9 @@
 // newer or broken store never create, migrate or change the file; the observation is the range's
 // production blobs at head; the start reads the row's own repo and ref over its range's metrics.
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import {
@@ -13,9 +14,11 @@ import {
   openStateStore,
   recordInferredLineage,
   resolveLineageStart,
+  STATE_STORE_SCHEMA_DDL,
 } from "../../state-store/entry.ts";
+import { PyValueError } from "../landing/forge/errors.ts";
 import { gitEnv, repository, temp } from "../landing/forge/merged-lineage-harness.process.test.ts";
-import { lineageStart, lineageWriter, rangeObserve } from "./entry.ts";
+import { certifyRound, lineageStart, lineageWriter, rangeObserve } from "./entry.ts";
 import type { LineageWriter, Row } from "./entry.ts";
 
 const v4 = (name: string): string => {
@@ -238,4 +241,89 @@ void test("a hostile range names its fixed cause in the start's notice (#1604 de
   assert.deepEqual(lineageStart(stateDb, {}, git(latin.cwd))(rowOf("12", from, to)), {
     notice: `${NOTICE} (a changed path is not UTF-8)`,
   });
+});
+
+/** A real v3 store's bytes in WAL mode (before the v4 lineage tables). */
+function v3Bytes(name: string): Buffer {
+  const path = join(temp, name);
+  const legacy = new DatabaseSync(path);
+  const end = STATE_STORE_SCHEMA_DDL.indexOf("CREATE TABLE IF NOT EXISTS pr_lineage");
+  legacy.exec(`PRAGMA journal_mode=WAL; ${STATE_STORE_SCHEMA_DDL.slice(0, end)}`);
+  legacy.exec("INSERT INTO meta VALUES (1, 3, 10, 20)");
+  legacy.close();
+  return readFileSync(path);
+}
+const sha = (char: string) => char.repeat(40);
+
+void test("a store swapped after the writer checks it is never created or migrated (r1 F2)", () => {
+  const row = { event: "review-round", run_id: "r1", base: sha("a"), head: sha("b"), dirty: false };
+  const input = { repo: "o/r", prRef: "topic", outcome: "clean", replayed: false } as const;
+  const blob = { path: "src/a.ts", blobSha: sha("c"), depsFingerprint: "d".repeat(64) };
+  const older = v3Bytes("race-fixture-v3.sqlite");
+  const { close } = DatabaseSync.prototype;
+  for (const swap of ["absent", "v3"] as const) {
+    const path = v4(`race-${swap}.sqlite`);
+    let swapped = false;
+    const replace = () => {
+      if (swapped) return;
+      swapped = true;
+      for (const file of [path, `${path}-wal`, `${path}-shm`]) rmSync(file, { force: true });
+      if (swap === "v3") writeFileSync(path, older);
+    };
+    // The swap lands right after the writer's check: when it closes the connection it checked on, or
+    // else when the round's blobs are observed, before the write.
+    DatabaseSync.prototype.close = function (this: DatabaseSync) {
+      close.call(this);
+      replace();
+    };
+    try {
+      const ports = { writer: lineageWriter(path, {}), observe: () => (replace(), [blob]) };
+      certifyRound({ ...input, row, rows: [[0, row]] }, { ...ports, nowMs: () => 2 });
+    } finally {
+      DatabaseSync.prototype.close = close;
+    }
+    assert.ok(swapped, swap);
+    if (swap === "absent") assert.equal(existsSync(path), false);
+    // Compared as bytes: a diff of two whole store images is too slow to print.
+    else assert.equal(Buffer.compare(readFileSync(path), older), 0, "the v3 store changed");
+  }
+});
+
+void test("a store error whose text throws is a fixed cause, never a throw (r1 F3)", () => {
+  const { cwd, base, head } = pr("start-hostile");
+  const stateDb = v4("start-hostile.sqlite");
+  const hostile = Object.defineProperty(new Error(), "message", {
+    get: () => {
+      throw new PyValueError("MARKER\n\u001b[31m");
+    },
+  });
+  const { exec, prepare } = DatabaseSync.prototype;
+  const start = () => lineageStart(stateDb, {}, git(cwd))(rowOf("topic", base, head));
+  const failing: [string, () => void, string][] = [
+    [
+      "open",
+      () =>
+        (DatabaseSync.prototype.exec = () => {
+          throw hostile;
+        }),
+      "the state store cannot be opened",
+    ],
+    [
+      "read",
+      () =>
+        (DatabaseSync.prototype.prepare = function (this: DatabaseSync, sql: string) {
+          if (sql.includes("pr_lineage")) throw hostile;
+          return prepare.call(this, sql);
+        }),
+      "the state store failed",
+    ],
+  ];
+  for (const [stage, patch, cause] of failing) {
+    patch();
+    try {
+      assert.deepEqual(start(), { notice: `${NOTICE} (${cause})` }, stage);
+    } finally {
+      Object.assign(DatabaseSync.prototype, { exec, prepare });
+    }
+  }
 });

@@ -1,7 +1,7 @@
 // lineageRun's order with fake ports (cases.md LW1-LW6): the cap step's hook asks the start once, for
 // its row, and hands back the start; after the append the notice and a certification warning print
-// once each; a replayed turn, a row without string keys and an outcome the report raises certify
-// nothing; and the round's coverage reads the rounds before it.
+// once each; a repeated run ID (an amend that writes a row too), a row without string keys and an
+// outcome the report raises certify nothing; and the round's coverage reads the rounds before it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -33,6 +33,7 @@ const turn = (overrides: Partial<Recorded> = {}): Recorded => ({
   ci: { lines: [], failed: [], fixes: [] },
   report: { snapshot: undefined, total: 0, rung: undefined },
   written: true,
+  repeated: false,
   fixRound: false,
   earlier: [],
   ...overrides,
@@ -87,9 +88,11 @@ void test("the hook asks the start for its row and hands it back; the notice pri
   assert.deepEqual(quiet.warned, [FAILED]);
 });
 
-void test("a replayed turn, a row without string keys and an outcome the report raises certify nothing (LW5)", () => {
+void test("a repeated run ID, a row without string keys and an outcome the report raises certify nothing (LW5, r1 F1)", () => {
   const cases: [string, Recorded][] = [
-    ["replayed", turn({ written: false })],
+    ["replayed", turn({ repeated: true, written: false })],
+    // `--resolves` on a recorded run writes a row from the earlier one, its range included.
+    ["amended", turn({ repeated: true, written: true })],
     ["repo", turn({ row: { ...row, repo: 7 } })],
     ["ref", turn({ row: { ...row, ref: null } })],
     ["cap round", turn({ row: { ...row, _cap_round: "x" } })],

@@ -149,7 +149,13 @@ const ledgerRows = (path: string): Row[] =>
       return row;
     });
 
-type Range = { readonly cwd: string; readonly base: string; readonly head: string };
+/** `bare`: the turn as the command builds it until X1, with no range. */
+type Range = {
+  readonly cwd: string;
+  readonly base: string;
+  readonly head: string;
+  readonly bare?: true;
+};
 type Run = {
   readonly rc: number;
   readonly out: readonly string[];
@@ -177,12 +183,13 @@ function run(
   const { base, head } = range;
   const count = () => (probe === null ? "-" : String(certified(probe).length));
   const record: typeof ports.record = (input, context) => {
+    const ranged = {
+      ...input,
+      record: { ...input.record, base, head, dirty: false },
+      coordinates: { base, head },
+    };
     const turn = recordReview(
-      {
-        ...input,
-        record: { ...input.record, base, head, dirty: false },
-        coordinates: { base, head },
-      },
+      range.bare === true ? input : ranged,
       recordPorts(input.path, base, context.lineageStart),
     );
     events.push(`appended ${count()}`);
@@ -384,4 +391,88 @@ void test("a clean second round certifies with the first round among the rows be
     certified(stateDb),
     paths.map((path) => [keys.repo, ref, path, `${head}?`]),
   );
+});
+
+void test("a recorded run ID never certifies again, though its amend writes a row with the earlier range (r1 F1)", () => {
+  const { cwd, base, head, keys } = pr("e2e-repeat");
+  const [range, bare] = [{ cwd, base, head }, { cwd, base, head, bare: true } as const];
+  // A plain local ref: the amend keeps the first row's identity, which TS writes only for such a ref.
+  const ref = "topic-a";
+  const r2 = ["--ref", ref, "--run-id", "r2", "--result", "clean", "--resolves", "r1"];
+  const parsed = namespaces(cwd, [
+    clean(ref),
+    [...clean(ref), "--resolves", "older"],
+    clean("topic-b"),
+    clean(ref),
+    r2,
+    [...r2, "--resolves", "r0"],
+  ]);
+  const [first, amend, other, elsewhere, second, chained] = parsed.map((ns) => ({
+    ...ns,
+    ledger: parsed[0]?.ledger,
+  })) as [Row, Row, Row, Row, Row, Row];
+  const state = stateOf(keys.repo, ref);
+  assert.equal(run(first, state, range).rc, 0);
+  // A repeat of r1 without a range amends r1's row, range included, and certifies nothing.
+  const stateDb = v4("e2e-repeat.sqlite");
+  const env = { AO_DAEMON_STATE_STORE: stateDb };
+  const amended = run(amend, state, bare, env);
+  assert.deepEqual([amended.rc, amended.warned, certified(stateDb)], [0, [], []]);
+  const last = amended.ledger.at(-1);
+  assert.deepEqual(
+    [amended.ledger.length, last?.run_id, last?.base, last?.head, last?.resolves_added],
+    [2, "r1", base, head, ["older"]],
+  );
+  // r1 on another ref or repo is a new round there, with no range of its own.
+  const noRange = [`${NOTICE} (the round has no range)`];
+  for (const [ns, at] of [
+    [other, stateOf(keys.repo, "topic-b")],
+    [elsewhere, stateOf("github.com/o/elsewhere", ref)],
+  ] as const) {
+    const got = run(ns, at, bare, env);
+    assert.deepEqual([got.rc, got.warned, certified(stateDb)], [0, noRange, []]);
+  }
+  // A new run that resolves r1 certifies its range; amending it with another resolution does not.
+  assert.deepEqual(run(second, state, range, env).warned, []);
+  const sealed = paths.map((path) => [keys.repo, ref, path, `${head}?`]);
+  assert.deepEqual(certified(stateDb), sealed);
+  const fresh = v4("e2e-repeat-chain.sqlite");
+  const chain = run(chained, state, bare, { AO_DAEMON_STATE_STORE: fresh });
+  assert.deepEqual([chain.rc, chain.warned, certified(fresh)], [0, [], []]);
+  assert.deepEqual(chain.ledger.at(-1)?.resolves_added, ["r0"]);
+});
+
+void test("a store error whose text throws keeps the round, its row and stdout, and says why (r1 F3)", () => {
+  const { cwd, base, head, keys } = pr("e2e-hostile");
+  const range = { cwd, base, head };
+  const state = stateOf(keys.repo, keys.rows[3]?.[0] ?? "");
+  const [plain, hostile] = namespaces(cwd, [clean("12"), clean("12")]) as [Row, Row];
+  const without = run(plain, state, range);
+  const stateDb = v4("e2e-hostile.sqlite");
+  // node:sqlite's connections, reached through a store's own handle.
+  const store = openStateStore(stateDb, { nowMs: 1 });
+  const sqlite = Object.getPrototypeOf(store.db) as { exec: (sql: string) => void };
+  store.close();
+  const thrown = Object.defineProperty(new Error(), "message", {
+    get: () => {
+      throw new Error("MARKER\n\u001b[31m");
+    },
+  });
+  const { exec } = sqlite;
+  sqlite.exec = () => {
+    throw thrown;
+  };
+  let got: Run;
+  try {
+    got = run(hostile, state, range, { AO_DAEMON_STATE_STORE: stateDb }, null);
+  } finally {
+    sqlite.exec = exec;
+  }
+  const cause = "the state store cannot be opened";
+  assert.deepEqual(got.warned, [
+    `${NOTICE} (${cause})`,
+    `certified blobs not recorded (${cause}); ${REPAIR}`,
+  ]);
+  assert.deepEqual([got.rc, got.ledger, got.out], [0, without.ledger, without.out]);
+  assert.deepEqual(certified(stateDb), []);
 });
