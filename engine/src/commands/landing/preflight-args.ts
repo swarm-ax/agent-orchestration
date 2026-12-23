@@ -20,7 +20,7 @@ const APPROVED = "supply an approved receipt from land-check --write-receipt";
  * `_valid_authority`. A non-ASCII host defers: `str.lower` maps some of them to ASCII. The pattern
  * already refuses an empty name or one ending in a dot.
  */
-function authority(host: string): string | null {
+export function validAuthority(host: string): string | null {
   if (!ASCII.test(host)) throw new Defer("non-ASCII forge host");
   const lowered = host.toLowerCase();
   if (!AUTHORITY.test(lowered) || lowered.includes("..")) return null;
@@ -46,12 +46,17 @@ export function normalizeCanonicalTarget(
   const repo = target.slice(0, hash);
   const slash = repo.indexOf("/");
   if (slash < 0) return null;
-  const host = authority(repo.slice(0, slash));
-  const path = repo.slice(slash + 1);
-  if (host === null || !PATH.test(path) || path.endsWith(".git")) return null;
-  if (path.split("/").some((part) => part === "." || part === "..")) return null;
-  const spelled = host === "github.com" ? path.toLowerCase() : path;
+  const host = validAuthority(repo.slice(0, slash));
+  const spelled = host === null ? null : validPath(repo.slice(slash + 1), host);
+  if (host === null || spelled === null) return null;
   return { authority: host, canonical: `${host}/${spelled}#${item}` };
+}
+
+/** `_valid_path`: two or more path parts, no `.` or `..` part, no `.git`; GitHub's in lower case. */
+export function validPath(path: string, host: string): string | null {
+  if (!PATH.test(path) || path.endsWith(".git")) return null;
+  if (path.split("/").some((part) => part === "." || part === "..")) return null;
+  return host === "github.com" ? path.toLowerCase() : path;
 }
 
 /** P2: `not target.rsplit("#", 1)[1].isdecimal()`; a non-ASCII tail defers (Unicode decimals). */
