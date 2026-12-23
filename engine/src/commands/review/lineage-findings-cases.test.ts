@@ -143,6 +143,32 @@ export const CASES: readonly FindingsCase[] = [
     open: [UNRECORDED],
   },
   {
+    name: "a dirty review of the round's range is no landing evidence",
+    rows: [
+      round("r1", "findings", [BASE, H1], { ...classes({ security: 1 }), dirty: true }),
+      round("r2", "clean", [BASE, H1]),
+    ],
+    open: [],
+  },
+  {
+    name: "a review of the round's base on another head resolves a finding there",
+    rows: [
+      round("r1", "findings", [BASE, H1], classes({ security: 1 })),
+      round("r2", "clean", [REBASED, H3], { resolves: ["r1"] }),
+      round("r3", "clean", [BASE, H2]),
+    ],
+    open: [],
+  },
+  {
+    name: "a review of the round's head on another base resolves a finding there",
+    rows: [
+      round("r1", "findings", [REBASED, H2], classes({ security: 1 })),
+      round("r2", "clean", [BASE, H3], { resolves: ["r1"] }),
+      round("r3", "clean", [BASE, H2]),
+    ],
+    open: [],
+  },
+  {
     name: "a review of another range resolves no finding on the round's range",
     rows: [
       round("r1", "findings", [BASE, H2], classes({ security: 1 })),

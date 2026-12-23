@@ -248,6 +248,13 @@ const ranged = (row: Row) =>
 const blocks = ([row, n]: Numbered, options: ReviewOptions) =>
   !["clean", "nonblocking"].includes(reviewOutcome(row, n, options));
 const listed = (row: Row): unknown[] => (Array.isArray(row.resolves) ? row.resolves : []);
+/** The runs `_unresolved_reviews` drops: the --resolves of `reviews` that are no range-diff or a delta. */
+const resolvedBy = (reviews: readonly Numbered[]) =>
+  new Set(
+    reviews
+      .filter(([row]) => !ranged(row) || truthy(row.delta_from))
+      .flatMap(([row]) => listed(row)),
+  );
 
 /** Which runs resolve nothing, and which reviews verify unexecuted items, as land-check rules them. */
 export interface Independence {
@@ -289,12 +296,15 @@ function pending(
 }
 
 /**
- * The runs among `rows` (the ref's reviews in ledger order) whose blocking findings no independent
- * review resolves (`_review_resolution_rows`, then `_unresolved_reviews`), or whose unexecuted items
- * stay pending. Without `independence` no run resolves anything. A delta keeps only its resolutions
- * of non-blocking targets, since Python checks the others in git (`_filter_delta_resolutions`), and a
- * full review of a later range verifies no gap, since Python checks that in git too: this holds every
- * run Python's holds. A round whose shape the strict ledger read refuses throws.
+ * The reviews among `rows` (the ref's reviews in ledger order, the recorded round last) that hold
+ * landing: `_review_resolution_rows`, then the `_resolution_target` rows whose blocking findings no
+ * independent review resolves (`_unresolved_reviews`), every review of the last round's exact range
+ * that `_review_decisions` blocks once no review of that range resolves it, and the rounds whose
+ * unexecuted items stay pending. Without `independence` no run resolves anything. A delta keeps only
+ * its resolutions of non-blocking targets (`_filter_delta_resolutions` checks the others in git), and
+ * neither a full review of a later range nor a final cap decision (`_after_final_review`) clears a
+ * review. Python's matching reviews also take the ranges git shows equivalent (`matches_range`),
+ * which the port judges as targets. A round whose shape the strict ledger read refuses throws.
  */
 export function openFindings(
   rows: readonly Row[],
@@ -327,16 +337,18 @@ export function openFindings(
     if (typeof raw.run_id === "string" && resolutionTarget(row)) earlier.set(raw.run_id, [row, n]);
     return [row, n];
   });
-  const resolving = checked.filter(([row]) => !ranged(row) || truthy(row.delta_from));
-  const resolved = new Set(resolving.flatMap(([row]) => listed(row)));
+  const last = rows.at(-1);
+  const onRange = ([row]: Numbered) =>
+    truthy(row.base) && row.dirty === false && row.base === last?.base && row.head === last?.head;
+  const [resolved, resolvedOnRange] = [resolvedBy(checked), resolvedBy(checked.filter(onRange))];
   const held = pending(checked, options, independence);
   return checked
-    .filter(
-      (numbered) =>
-        held.has(runKey(numbered[0].run_id)) ||
-        (!resolved.has(runKey(numbered[0].run_id)) &&
-          resolutionTarget(numbered[0]) &&
-          blocks(numbered, options)),
-    )
+    .filter((numbered) => {
+      const run = runKey(numbered[0].run_id);
+      if (held.has(run)) return true;
+      if (!blocks(numbered, options)) return false;
+      if (onRange(numbered)) return !resolvedOnRange.has(run);
+      return resolutionTarget(numbered[0]) && !resolved.has(run);
+    })
     .map(([row]) => row);
 }
