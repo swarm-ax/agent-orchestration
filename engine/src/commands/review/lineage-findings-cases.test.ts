@@ -1,7 +1,7 @@
 // The rounds of the CRA #1329 P1-1 cases, shaped as the ledger records them: each case is a PR's
 // rounds with the clean one that would certify last, and the earlier runs whose findings stay open.
 // lineage-findings.test.ts checks the port on them, lineage-findings.process.test.ts Python.
-import type { ReviewOptions, Row } from "./entry.ts";
+import type { Independence, ReviewOptions, Row } from "./entry.ts";
 
 const sha = (char: string) => char.repeat(40);
 export const [BASE, H1, H2, REBASED, H3] = ["a", "b", "c", "d", "e"].map(sha) as [
@@ -45,11 +45,22 @@ export interface FindingsCase {
   readonly rows: readonly Row[];
   /** The earlier runs that keep the round from certifying. */
   readonly open: readonly string[];
-  /** Python resolves these in git (`_filter_delta_resolutions`); the port leaves them open. */
-  readonly git?: readonly string[];
+  /** Python's open runs where they differ from the port's, which certifies less, never more. */
+  readonly python?: readonly string[];
   /** The review options, OPTIONS when absent. */
   readonly options?: ReviewOptions;
+  /** The implementer, orchestrator or disqualified runs, which resolve nothing. */
+  readonly authors?: readonly string[];
 }
+
+/**
+ * The independence the cases are judged under: `authors` resolve nothing, and a same-family review
+ * verifies no unexecuted item, as `check_landing`'s qualifier rules with `lambda family: False`.
+ */
+export const independence = (authors: readonly string[] = []): Independence => ({
+  authors: new Set(authors),
+  verifies: (row) => row.relation !== "same-family",
+});
 
 export const CASES: readonly FindingsCase[] = [
   {
@@ -71,7 +82,17 @@ export const CASES: readonly FindingsCase[] = [
     name: "a delta that resolves a blocking finding leaves it open, since Python checks it in git",
     rows: [r1, round("r2", "clean", [BASE, H2], { delta_from: H1, resolves: ["r1"] })],
     open: ["r1"],
-    git: ["r1"],
+    python: [],
+  },
+  {
+    name: "an implementer run resolves nothing",
+    rows: [
+      r1,
+      round("r2", "clean", [BASE, H2], { resolves: ["r1"] }),
+      round("r3", "clean", [BASE, H2]),
+    ],
+    open: ["r1"],
+    authors: ["r2"],
   },
   {
     name: "follow-up findings block nothing",
@@ -178,14 +199,85 @@ export const CASES: readonly FindingsCase[] = [
     open: ["r1"],
   },
   {
-    name: "a review that resolves an earlier round's unexecuted items closes them",
+    name: "a review of the same range that resolves an earlier round's unexecuted items closes them",
+    rows: [
+      round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] }),
+      round("r2", "clean", [BASE, H1], { resolves: ["r1"] }),
+    ],
+    open: [],
+  },
+  {
+    name: "a same-family review cannot verify an earlier round's unexecuted items",
+    rows: [
+      round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] }),
+      round("r2", "clean", [BASE, H1], { resolves: ["r1"], relation: "same-family" }),
+    ],
+    open: ["r1"],
+  },
+  {
+    name: "a review of another range that resolves unexecuted items leaves them pending",
     rows: [
       round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] }),
       round("r2", "clean", [BASE, H2], { resolves: ["r1"] }),
     ],
+    open: ["r1"],
+  },
+  {
+    name: "a clean full review of the same range verifies unexecuted items without --resolves",
+    rows: [
+      round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] }),
+      round("r2", "clean", [BASE, H1]),
+    ],
     open: [],
   },
+  {
+    name: "an implementer's clean review of the same range verifies no unexecuted item",
+    rows: [
+      round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] }),
+      round("r2", "clean", [BASE, H1]),
+    ],
+    open: ["r1"],
+    authors: ["r2"],
+  },
+  {
+    name: "a clean review of the same head on another base verifies no unexecuted item",
+    rows: [
+      round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] }),
+      round("r2", "clean", [REBASED, H1], { resolves: ["r1"] }),
+    ],
+    open: ["r1"],
+  },
+  {
+    name: "a review of a dirty tree verifies no unexecuted item",
+    rows: [
+      round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] }),
+      round("r2", "clean", [BASE, H1], { resolves: ["r1"], dirty: true }),
+      round("r3", "clean", [BASE, H2]),
+    ],
+    open: ["r1"],
+  },
+  {
+    name: "a findings review of the same range verifies no unexecuted item without --resolves",
+    rows: [
+      round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] }),
+      round("r2", "findings", [BASE, H1], classes({ "follow-up": 1 })),
+      round("r3", "clean", [BASE, H2]),
+    ],
+    open: ["r1"],
+  },
 ];
+
+/** Earlier findings rounds whose shape Python's strict ledger read refuses to judge. */
+export const MALFORMED: readonly Row[] = [[], null].map((unexecuted) =>
+  round("r1", "findings", [BASE, H1], { ...classes({ security: 1 }), unexecuted }),
+);
+
+/** An earlier round with unexecuted items but no run ID, which `pending_verification` refuses. */
+export const KEYLESS: Row = Object.fromEntries(
+  Object.entries(round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] })).filter(
+    ([key]) => key !== "run_id",
+  ),
+);
 
 /** Every spelling of `unexecuted` a row may carry: Python's land-check reads only that the key is there. */
 export const UNEXECUTED: readonly unknown[] = [["tests"], true, 1, "x", [], {}, null, false, 0, ""];

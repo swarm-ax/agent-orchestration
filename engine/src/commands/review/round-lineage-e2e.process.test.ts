@@ -6,7 +6,7 @@
 // nothing on stdout, and without a store it changes no row. A clean round certifies nothing while an
 // earlier round's security finding stays open, whether it reviews the same head or a delta (CRA P1-1).
 import assert from "node:assert/strict";
-import { lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -168,37 +168,47 @@ function oneLedger(cwd: string, argvs: readonly (readonly string[])[]): Row[] {
   return parsed.map((ns) => ({ ...ns, ledger: parsed[0]?.ledger }));
 }
 
-void test("a clean round of the same head certifies nothing while the first round's security finding stays open, and one that resolves it certifies (LW4, CRA P1-1)", () => {
+void test("a clean round of the same head certifies nothing while the first round's security finding stays open, nor does one that resolves it while its run's independence goes unread (LW4, CRA P1-1 F1)", () => {
   const { cwd, base, head, keys } = pr("e2e-second");
   const stateDb = v4("e2e-second.sqlite");
   const env = { AO_DAEMON_STATE_STORE: stateDb };
   const ref = keys.rows[5]?.[0] ?? "";
   const flags = ranged(base, head);
-  const [one, two, three] = oneLedger(cwd, [
+  const rounds = oneLedger(cwd, [
     findings("r1", ...flags),
     cleanRound("r2", ...flags),
     cleanRound("r3", ...flags, "--resolves", "r1"),
-  ]) as [Row, Row, Row];
+    cleanRound("r4", ...flags),
+  ]);
   const range = { cwd, base, head };
   const state = stateOf(keys.repo, ref);
+  const [one, two, three, four] = rounds as [Row, Row, Row, Row];
   const first = run(one, state, range, env);
   assert.deepEqual([first.rc, first.earlier, certified(stateDb)], [0, [0], []]);
   const open = run(two, state, range, env);
   assert.deepEqual([open.rc, open.warned, open.earlier, certified(stateDb)], [0, [], [1], []]);
+  // No TypeScript reader of the author runs, the catalog or the scope receipts yet: r3's run may be
+  // the implementer's, as the ledger says of it next, so its resolution counts for nothing.
   const resolved = run(three, state, range, env);
   assert.deepEqual([resolved.rc, resolved.warned, resolved.earlier], [0, [], [2]]);
+  const done = { event: "complete", repo: keys.repo, ref, run_id: "r3", role: "implementer" };
+  appendFileSync(
+    String(one.ledger),
+    `${JSON.stringify({ ts: "2026-01-01T00:00:00+00:00", ...done })}\n`,
+  );
+  const after = run(four, state, range, env);
+  assert.deepEqual([after.rc, after.warned, after.earlier], [0, [], [3]]);
   assert.deepEqual(
-    resolved.ledger.map((row) => [row.run_id, row.resolves ?? []]),
+    after.ledger.map((row) => [row.event, row.run_id, row.resolves ?? []]),
     [
-      ["r1", []],
-      ["r2", []],
-      ["r3", ["r1"]],
+      ["review-round", "r1", []],
+      ["review-round", "r2", []],
+      ["review-round", "r3", ["r1"]],
+      ["complete", "r3", []],
+      ["review-round", "r4", []],
     ],
   );
-  assert.deepEqual(
-    certified(stateDb),
-    paths.map((path) => [keys.repo, ref, path, `${head}?`]),
-  );
+  assert.deepEqual(certified(stateDb), []);
 });
 
 void test("a clean delta from the findings round's head certifies nothing without --resolves (CRA P1-1)", () => {
