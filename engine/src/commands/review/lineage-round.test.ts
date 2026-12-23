@@ -203,11 +203,15 @@ const blob = (path: string, char: string): ObservedBlob => ({
   depsFingerprint: char.repeat(64),
 });
 
-/** A store whose transaction runs `fn` over a recording database, throwing `thrown` at insert `failAt`. */
+/**
+ * A store whose transaction runs `fn` over a recording database, throwing `thrown` at insert
+ * `failAt`. Its PR lineage is empty, so the transaction's closed-lineage read (l2-r1 F3) passes.
+ */
 function fakeStore(failAt = -1, thrown: unknown = new Error("disk I/O error")) {
   const seen = { tx: 0, inserts: [] as unknown[][], closed: 0, committed: [] as unknown[][] };
   const db = {
     prepare: () => ({
+      all: () => [],
       run: (...values: unknown[]) => {
         if (seen.inserts.length === failAt) throw thrown;
         seen.inserts.push(values);

@@ -5,7 +5,12 @@
 // a fixed cause, never an error's text (the #1604 R1 design).
 import type { DatabaseSync } from "node:sqlite";
 
-import { recordCertifiedBlob, SchemaVersionError, sqliteCode } from "../../state-store/entry.ts";
+import {
+  listRecentPrLineage,
+  recordCertifiedBlob,
+  SchemaVersionError,
+  sqliteCode,
+} from "../../state-store/entry.ts";
 import type {
   LineageStart,
   NoLineageReason,
@@ -154,7 +159,11 @@ export function joined(store: StateStore, db: DatabaseSync): StateStore {
   return { db, path: store.path, read: inline, tx: inline, close: () => undefined };
 }
 
-/** The round's blobs as pending certifications at its head, in one store transaction. */
+/**
+ * The round's blobs as pending certifications at its head, in one store transaction, or "closed"
+ * when the PR's lineage closed first: its closing sealed or voided them, and a late write must not
+ * reopen them (l2-r1 F3).
+ */
 function record(input: CertifyInput, ports: CertifyPorts, store: StateStore, at: { stage: Stage }) {
   const { base, head } = input.row as { base: string; head: string };
   at.stage = "range";
@@ -164,12 +173,14 @@ function record(input: CertifyInput, ports: CertifyPorts, store: StateStore, at:
   const createdAtMs = ports.nowMs();
   at.stage = "write";
   const { repo, prRef } = input;
-  store.tx((db) => {
+  const closed = store.tx((db) => {
     const view = joined(store, db);
+    if (listRecentPrLineage(view, repo, 0).some((entry) => entry.prRef === prRef)) return true;
     for (const blob of blobs)
       recordCertifiedBlob(view, { repo, prRef, ...blob, verifiedHeadSha: head, createdAtMs });
+    return false;
   });
-  return blobs.map((blob) => blob.path);
+  return closed ? "closed" : blobs.map((blob) => blob.path);
 }
 
 const warning = (cause: string): Certification => ({
@@ -196,6 +207,7 @@ export function certifyRound(input: CertifyInput, ports: CertifyPorts): Certific
       return QUIET.has(access.reason) ? { kind: "skipped", why: cause } : warning(cause);
     }
     const paths = record(input, ports, access.store, at);
+    if (paths === "closed") return { kind: "skipped", why: "a closed lineage" };
     return paths === undefined
       ? warning("a changed path is not UTF-8")
       : { kind: "certified", paths };
