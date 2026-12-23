@@ -248,6 +248,10 @@ a facet returns a value it models exactly or defers, and writers keep their own 
   control characters, YAML node syntax, another plan state backend, a repeated provider ID or a
   repository alias the oracle would drop, repeat or loop defers. Provider aliases are checked
   when `canonicalProvider` is asked, as in the oracle.
+- `log`, `dispatch-check` and `retro-check` answer a lone `--help` or `-h` from static text
+  (`commands/shared/help.ts`) before reading the ledger, plans or the checkout's files;
+  `dispatch-check` still has the router look up the checkout root first. They defer when Python 3.14
+  could colour the text (a terminal, `FORCE_COLOR` or `PYTHON_COLORS=1`).
 
 ## Must-answer list
 

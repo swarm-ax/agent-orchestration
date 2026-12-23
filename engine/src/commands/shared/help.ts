@@ -1,0 +1,104 @@
+/**
+ * `orch.py <command> --help` for the commands the engine answers without reading host state. The
+ * texts are argparse's output at its fixed width, copied from Python; `help.process.test.ts`
+ * fails when `orch_cli.py` or `orch_cli_options.py` changes one.
+ */
+import process from "node:process";
+
+const TEXTS = {
+  log: `usage: orch.py log [options] [--event select|complete|friction|retro|revert] [--handback] [--failure-stage dispatch|delegate] [--category SLUG --severity P0-P3 --note TEXT [--issue REF | --unlinked]] [--phase start [--if-due [--closed-issue REF]] | --claim ID [--defer-rows N,...]] [--ui] [--surface subagent|conversation] [--surface-rule RULE] [--service-tier default|fast|ultrafast] [--repo NAME] [--repo-dir DIR] [--assets F] [--catalog F] [--ledger F] [--now ISO] [--full] (scale: --full --help)
+
+options:
+  -h, --help                                      show this help message and exit
+  --complexity {trivial,standard,hard,frontier}   select: required with --risk/--provider/--model/--effort; complete: inherited from its select
+  --risk {low,medium,high}
+  --provider PROVIDER
+  --model MODEL
+  --effort EFFORT
+  --reviewer REVIEWER
+  --outcome {ok,failed,quota,stall,rework,incomplete,blocked-design}
+  --findings FINDINGS
+  --unflagged N                                   orchestrator: findings exposing a gap in its brief or plan
+  --provisional                                   work ran below the required tier (below_tier or ui_fallback proceed); needs a tier-meeting re-review
+  --ref REF                                       short item label (no paths); makes retries countable
+  --failure-class {quota,rate-limit,infra,refusal,context-cap,tool,unknown}
+  --role {implementer,reviewer,orchestrator}
+  --rubric K=N,...
+  --requested P:M@E
+  --effective P:M@E
+
+example: python3 scripts/orch.py log --complexity standard --risk low --provider claude --model claude-opus-5-5 --effort high
+`,
+  "dispatch-check": `usage: orch.py dispatch-check [options] [--repo-dir DIR]
+options:
+  -h, --help                                     show this help message and exit
+  --full                                         print every detail line and remove the list caps
+  --assets ASSETS
+  --now NOW
+  --catalog CATALOG
+  --ref REF                                      (required) item label
+  --harness CURRENT_HARNESS                      harness that reported the observation
+  --resumed                                      resolve a mismatch in the existing thread
+  --selection ID                                 bind the provisional receipt from select --run-id
+  --worker-run ID                                worker turn ID when absent from the observation
+  --expected P:M@E[,TIER]|@RECEIPT               selection from select or a JSON select ledger row
+  --observed FILE|-                              harness JSON file or stdin
+  --ledger FILE                                  ledger path (defaults to ledger.jsonl next to assets)
+  --pay-per-use-approved                         owner approved metered spend for this selection
+  --role {implementer,reviewer,orchestrator}     role of the selected work
+  --complexity {trivial,standard,hard,frontier}  complexity of the selected work
+  --risk {low,medium,high}                       risk of the selected work
+  --provider PROVIDER                            observed provider
+  --model MODEL                                  observed model
+  --effort EFFORT                                observed effort
+  --service-tier SERVICE_TIER                    observed service tier
+  --executed-model EXECUTED_MODEL                observed executed model
+example: python3 scripts/orch.py dispatch-check --harness t3 --ref PR-42 --selection pr-42-run --observed result.json
+`,
+  "retro-check": `usage: orch.py retro-check [options] (scale: --full --help)
+  -h, --help                     show this help message and exit
+  --full                         print every detail line and remove the list caps
+  --assets ASSETS
+  --repo REPO                    (required) repository name, as logged with --repo
+  --repo-dir DIR                 checkout containing the retro policy
+  --dispatch ITEM                reserve a fix and check its lane (optional --signature KIND:SOURCE:REASON)
+  --file GROUP                   reserve a group or associate its filed issue
+  --landing-lane LANE            recheck the lane before landing (choices: direct|reviewed-pr|owner-decision)
+  --base BASE                    base revision for --dispatch deletions or fetched target SHA for --landing-lane
+  --head HEAD                    full SHA of the final PR head for --landing-lane
+  --diff-base REF                derive dispatch paths from REF...HEAD
+  --new-path PATH                declare a new dispatch path (repeatable)
+  --deleted-path PATH            declare a deleted dispatch path (repeatable)
+  --paths [PATH ...]             repo-relative finding paths for --dispatch (empty for pathless findings)
+  --issue-body FILE              Markdown for --dispatch or --upstream (see references/improvement.md)
+  --owner-approved EVIDENCE-REF  record the owner's approval reference for an owner-decision dispatch
+  --claim ID                     active session's retro claim
+  --severity {P0,P1,P2,P3}       priority for a new --file reservation
+  --rows N,...                   ledger line numbers to reserve for a filing group
+  --issue REF                    issue actually filed for this reserved group
+  --release                      release a filing reservation or a dispatch resolved as an evidence comment
+  --closed-issue REF             verified closed issue (repeatable)
+  --plans-dir DIR                thread snapshots (default: plans/ next to assets.yaml)
+example: python3 scripts/orch.py retro-check --repo my-app
+`,
+} as const;
+
+type Vars = Readonly<Record<string, string | undefined>>;
+
+/** Python 3.14 colours help for a terminal or on request; that output is not modelled. */
+const mayColour = (env: Vars, terminal: boolean): boolean =>
+  env.PYTHON_COLORS !== "0" &&
+  (env.PYTHON_COLORS === "1" || (env.FORCE_COLOR ?? "") !== "" || terminal);
+
+/**
+ * The help to print when `argv` is exactly `--help` or `-h`, else `undefined`: the caller parses
+ * on and defers, because argparse may reject an earlier argument or add the severity scale.
+ */
+export function helpText(
+  command: keyof typeof TEXTS,
+  argv: readonly string[],
+  env: Vars = process.env,
+): string | undefined {
+  if (argv.length !== 1 || (argv[0] !== "--help" && argv[0] !== "-h")) return undefined;
+  return mayColour(env, process.stdout.isTTY === true) ? undefined : TEXTS[command];
+}
