@@ -1,9 +1,9 @@
-// A4a (#617, P2-1 option C3): `review-round --cap` and `--close-and-redesign` in TypeScript. `decide`
-// (orch_review_cap.py) without its post-cap correction cycle, which defers, and the close branch of
+// A4a and A4b (#617, P2-1 option C3): `review-round --cap` and `--close-and-redesign` in TypeScript:
+// `decide` (orch_review_cap.py) with its post-cap correction cycle, and the close branch of
 // `_inspect_review` (orch_review_rounds.py), with the commands they print (orch_review_cap_report.py).
-// The reviews lock, the ledger history, the correction policy, the identity router, the range pin,
-// the post-cap patch hold, the redesign evidence and the append are hooks. Python's decide appends at
-// most one row, under the lock, and prints only after it. The port runs every hook and renders every
+// The reviews lock, the ledger history, the correction policy and cycle replay, the identity router,
+// the range pin, the post-cap patch hold, the redesign evidence and the append are hooks. Python's
+// decide appends at most one row, under the lock, and prints only after it. The port runs every hook and renders every
 // line before that row, so a decision that defers writes and prints nothing, and a report that would
 // raise after the row defers before it. `_redesign` reads its rounds after the row; they are
 // `review-round` rows, which a `review-cap` row never changes, so the port reads them once, before.
@@ -15,7 +15,8 @@ import { correctionEnabled, ordinaryBudget } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
-import { capOutcome, reportCapDecision } from "./report-cap.ts";
+import { capOutcome, pendingCorrection, reportCapDecision } from "./report-cap.ts";
+import type { PendingCorrection } from "./report-cap.ts";
 import { Defer } from "./report-text.ts";
 import { inheritedRef } from "./review-append.ts";
 import type { CapTurn } from "./review-round.ts";
@@ -28,6 +29,17 @@ const RECEIPT = [
   ..."text_only brief self_review run_id adjudicate result reviewer implementer report".split(" "),
   ..."finding_class evidence dirty resolves from_report".split(" "),
 ];
+
+/** `correction.Cycle`: the replayed slot, its final verdict and whether the slot is new. */
+export interface CorrectionCycle {
+  readonly slot: Row;
+  readonly final: Row;
+  readonly changed: boolean;
+  /** The ordinary review that spent the budget. */
+  readonly spend: Row;
+  /** The cycle's facts, which only `projectCap` reads. */
+  readonly facts: unknown;
+}
 
 /** Python's calls after `recorded_ref` read its ref, the `ref` each later hook gets. */
 export interface DecideHooks {
@@ -43,8 +55,20 @@ export interface DecideHooks {
   readonly observeDecision: (activeAllow: boolean) => void;
   /** `orch_cap_update.patch_hold(...)`: the hold, else undefined. */
   readonly patchHold: (ref: string, final: Row, base: unknown, head: unknown) => string | undefined;
-  /** `updated_range_action(...)`. */
-  readonly updatedRangeAction: (ref: string, final: Row, base: unknown, head: unknown) => string;
+  /** `updated_range_action(..., selection_only=...)`. */
+  readonly updatedRangeAction: (
+    ref: string,
+    final: Row,
+    base: unknown,
+    head: unknown,
+    selectionOnly: boolean,
+  ) => string;
+  /** `correction.replay_cycle(...)`; it throws `PyValueError` for what it refuses. */
+  readonly replayCycle: (ref: string, history: CapHistory, options: Row) => CorrectionCycle;
+  /** `orch_gate_projection.project_cap(facts, selection)`: the action's value. */
+  readonly projectCap: (facts: unknown, selection: unknown) => string;
+  /** `_range_implementer(...)`'s implementer; it throws `PyValueError` for what it refuses. */
+  readonly rangeImplementer: (ref: string, spend: Row, base: string, head: string) => unknown;
   /** `orch_cap_update.pin_range(...)`: the current range, or the action it prints instead. */
   readonly pinRange: (ref: string, decision: Row) => readonly [string, string] | string;
   /** `redesign_rounds(...)`: the rounds `_redesign` prints. */
@@ -75,10 +99,11 @@ function resume(turn: CapTurn, ref: string, count: number, maximum: unknown): st
   );
 }
 
-/** What `decide` leaves when its lock is released: the rc, its lines and what its report raised. */
+/** What `decide` leaves when its lock is released: the rc, its lines, its row and what raised. */
 interface Planned {
   readonly rc: number;
   readonly lines: readonly string[];
+  readonly row?: Row;
   readonly raised?: { readonly error: unknown };
 }
 const said = (rc: number, text: string): Planned => ({ rc, lines: [ACTION + text] });
@@ -87,6 +112,7 @@ const present = (value: unknown): boolean => value !== undefined && value !== nu
 
 /** The history, the options and the ref the cap records, under the lock. */
 interface Seen {
+  readonly history: CapHistory;
   readonly options: Row;
   readonly decision: Row;
   readonly final: Row;
@@ -108,7 +134,8 @@ function budget(rounds: readonly Row[], options: Row) {
 
 function opened(turn: CapTurn, hooks: DecideHooks): Seen {
   hooks.refreshScope();
-  const { rounds, decision, final } = hooks.history();
+  const history = hooks.history();
+  const { rounds, decision, final } = history;
   const options = hooks.correctionPolicy(turn.options);
   if (typeof options === "string") throw new PyValueError(options);
   const { count, capped } = budget(rounds, options);
@@ -116,32 +143,75 @@ function opened(turn: CapTurn, hooks: DecideHooks): Seen {
   const ref = recordedRef(rounds, decision, turn.ref);
   // Python formats any other value into its commands and rows; the port does not.
   if (typeof ref !== "string") throw new Defer("the recorded ref is not a string");
-  return { options, decision, final, ref, count, capped };
+  return { history, options, decision, final, ref, count, capped };
 }
 
-/** C1, C2b and C3: one action and no row. The post-cap correction cycle (C2a) defers. */
-function refused(turn: CapTurn, seen: Seen, hooks: DecideHooks): Planned | undefined {
+/** `decision.get("decision") in (None, "final-review")`. */
+const finalReview = ({ decision }: Row): boolean =>
+  decision === undefined || decision === null || decision === "final-review";
+
+/** `pending_correction`'s reads, for the replayed cycle. */
+function pending(
+  turn: CapTurn,
+  ref: string,
+  cycle: CorrectionCycle,
+  hooks: DecideHooks,
+): PendingCorrection {
+  const { a, root, repo } = turn;
+  const { slot, spend, facts } = cycle;
+  return {
+    a,
+    root,
+    repo,
+    ref,
+    slot,
+    action: (selection) => hooks.projectCap(facts, selection),
+    select: (base, head) => hooks.updatedRangeAction(ref, spend, base, head, true),
+    implementer: (base, head) => hooks.rangeImplementer(ref, spend, base, head),
+  };
+}
+
+/**
+ * C2: the post-cap correction cycle (C2a), or the v1 cap that disabled it (C2b). A cycle with its
+ * final verdict goes on with its slot as the decision; one without prints its pending step, after the
+ * new slot when the replay reserved one.
+ */
+function corrected(turn: CapTurn, seen: Seen, hooks: DecideHooks): Seen | Planned {
   const { a } = turn;
-  const { decision, final, options } = seen;
-  if (!truthy(decision) && !seen.capped)
-    return said(3, resume(turn, seen.ref, seen.count, need(options, "max_rounds")));
-  if (truthy(a.close_and_redesign)) return undefined;
-  const kind = decision.decision;
-  if (kind === undefined || kind === null || kind === "final-review") {
-    if (correctionEnabled(options)) throw new Defer("the post-cap correction cycle is not ported");
-    if (truthy(decision.cap_v1)) return said(3, CORRECTION_DISABLED);
+  if (truthy(a.close_and_redesign) || !finalReview(seen.decision)) return seen;
+  if (!correctionEnabled(seen.options))
+    return truthy(seen.decision.cap_v1) ? said(3, CORRECTION_DISABLED) : seen;
+  if (!truthy(a.base) || !truthy(a.head)) {
+    const range = '--base "$REVIEW_BASE" --head "$PR_HEAD" with the current PR range';
+    return said(3, `run ${capCommand(turn, seen.ref)} ${range}`);
   }
+  const cycle = hooks.replayCycle(seen.ref, seen.history, seen.options);
+  const { slot, final } = cycle;
+  if (truthy(final)) {
+    // Python marks a cycle changed only without a verdict; with one it would append and go on.
+    if (cycle.changed) throw new Defer("a changed correction cycle has a final verdict");
+    return { ...seen, decision: slot, final };
+  }
+  const lines: string[] = [];
+  const raised = raising(() => {
+    lines.push(ACTION + pendingCorrection(pending(turn, seen.ref, cycle, hooks)));
+  });
+  const row = cycle.changed ? { row: { ...slot, ts: turn.now } } : {};
+  return { rc: 0, lines, ...row, ...(raised === undefined ? {} : { raised }) };
+}
+
+/** C3: a landed final review whose head moved holds the patch, else asks for the updated range. */
+function landed(turn: CapTurn, seen: Seen, hooks: DecideHooks): Planned | undefined {
+  const { a } = turn;
+  const { final } = seen;
   const head = a.head;
-  if (final.cap_decision !== "land" || !truthy(head) || head === need(final, "head"))
+  if (truthy(a.close_and_redesign) || final.cap_decision !== "land" || !truthy(head))
     return undefined;
+  if (head === need(final, "head")) return undefined;
   const base = truthy(a.base) ? a.base : need(final, "base");
   const hold = hooks.patchHold(seen.ref, final, base, head);
-  return said(
-    3,
-    hold !== undefined && hold !== ""
-      ? hold
-      : hooks.updatedRangeAction(seen.ref, final, base, head),
-  );
+  if (hold !== undefined && hold !== "") return said(3, hold);
+  return said(3, hooks.updatedRangeAction(seen.ref, final, base, head, false));
 }
 
 /** C4: `--close-and-redesign` records the close, unless the cap closed already or asks first. */
@@ -236,19 +306,29 @@ function report(turn: CapTurn, seen: Seen, decision: Row, hooks: DecideHooks): P
   return raised === undefined ? { rc: 0, lines } : { rc: 0, lines, raised };
 }
 
-/** Everything `decide` does under the reviews lock, its one row last. */
+/** Everything `decide` decides under the reviews lock: its lines, and its row if any. */
 function plan(turn: CapTurn, hooks: DecideHooks): Planned {
-  const seen = opened(turn, hooks);
-  const refusal = refused(turn, seen, hooks);
-  if (refusal !== undefined) return refusal;
+  const first = opened(turn, hooks);
+  if (!truthy(first.decision) && !first.capped)
+    return said(3, resume(turn, first.ref, first.count, need(first.options, "max_rounds")));
+  const seen = corrected(turn, first, hooks);
+  if ("rc" in seen) return seen;
+  const held = landed(turn, seen, hooks);
+  if (held !== undefined) return held;
   const close = closing(turn, seen);
   const decided = close === undefined ? pinned(turn, seen, hooks) : { decision: close, row: close };
   if ("action" in decided) return said(3, decided.action);
   const rendered = report(turn, seen, decided.decision, hooks);
-  if (decided.row === undefined) return rendered;
-  if (rendered.raised !== undefined) throw new Defer("the cap report raises after its row");
-  hooks.append(decided.row, turn.out.commit);
-  return rendered;
+  return decided.row === undefined ? rendered : { ...rendered, row: decided.row };
+}
+
+/** `plan`, then its row: written once every line has rendered, unless what follows the row raised. */
+function settled(turn: CapTurn, hooks: DecideHooks): Planned {
+  const planned = plan(turn, hooks);
+  if (planned.row === undefined) return planned;
+  if (planned.raised !== undefined) throw new Defer("the cap report raises after its row");
+  hooks.append(planned.row, turn.out.commit);
+  return planned;
 }
 
 /**
@@ -266,7 +346,7 @@ export function decide(turn: CapTurn, hooks: DecideHooks): number {
     turn.out.print(ACTION + "run " + capCommand(turn, turn.ref));
     return 1;
   }
-  const planned = hooks.lock(() => plan(turn, hooks));
+  const planned = hooks.lock(() => settled(turn, hooks));
   for (const line of planned.lines) turn.out.print(line);
   if (planned.raised !== undefined) throw planned.raised.error;
   return planned.rc;

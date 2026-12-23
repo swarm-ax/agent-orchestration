@@ -5,9 +5,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { PyValueError } from "../landing/forge/errors.ts";
+import { PyOSError, PyValueError } from "../landing/forge/errors.ts";
 import { capTurn, decide } from "./cap-decide.ts";
-import type { DecideHooks } from "./cap-decide.ts";
+import type { CorrectionCycle, DecideHooks } from "./cap-decide.ts";
 import { CORRECTION_DISABLED } from "./cap-flow.ts";
 import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
@@ -34,6 +34,34 @@ const round = (id: string, extra: Row = {}): Row => ({
   ...extra,
 });
 const CAPPED = [round("r1"), round("r2"), round("r3")];
+const ONCE = {
+  ...OPTIONS,
+  post_cap_fix_review: "once",
+  after_cap_blocking: ["regression-vs-base", "security", "data-loss"],
+  after_cap_nonblocking: ["follow-up", "accepted-risk"],
+};
+/** A correction cycle's reserved slot for A..B. */
+const SLOT: Row = {
+  event: "review-cap",
+  repo: "o/r",
+  ref: "v1",
+  decision: "final-review",
+  cycle: "c1",
+  cap_v1: 1,
+  spend_run: "r3",
+  candidate: "ORIGINAL",
+  fix_origin: null,
+  base: A,
+  head: B,
+};
+const cycle = (slot: Row, extra: Partial<CorrectionCycle> = {}): CorrectionCycle => ({
+  slot,
+  final: {},
+  changed: false,
+  spend: round("r3"),
+  facts: "facts",
+  ...extra,
+});
 
 interface State {
   rounds?: readonly Row[];
@@ -43,6 +71,9 @@ interface State {
   hold?: string;
   pin?: readonly [string, string] | string;
   redesign?: readonly Row[] | Error;
+  cycle?: CorrectionCycle | Error;
+  project?: string;
+  implementer?: unknown;
 }
 
 /** A turn and hooks that answer from `state`, with what they were asked, wrote and printed. */
@@ -83,8 +114,22 @@ function run(a: Row, state: State = {}, throwing?: keyof DecideHooks) {
     correctionPolicy: (options) => asked("correctionPolicy", () => state.policy ?? options),
     observeDecision: () => asked("observeDecision", () => undefined),
     patchHold: () => asked("patchHold", () => state.hold),
-    updatedRangeAction: (_ref, _final, base, head) =>
-      asked("updatedRangeAction", () => `review ${String(base)}..${String(head)}`),
+    updatedRangeAction: (_ref, _final, base, head, only) =>
+      asked(
+        "updatedRangeAction",
+        () => `${only ? "select" : "review"} ${String(base)}..${String(head)}`,
+      ),
+    replayCycle: () =>
+      asked("replayCycle", () => {
+        if (state.cycle instanceof Error) throw state.cycle;
+        return state.cycle ?? cycle(SLOT);
+      }),
+    projectCap: () => asked("projectCap", () => state.project ?? "review"),
+    rangeImplementer: () =>
+      asked("rangeImplementer", () => {
+        if (state.implementer instanceof Error) throw state.implementer;
+        return state.implementer ?? "claude-opus-5-5";
+      }),
     pinRange: () => asked("pinRange", () => state.pin ?? ([A, B] as const)),
     redesignRounds: () =>
       asked("redesignRounds", () => {
@@ -136,11 +181,12 @@ void test("C1: under the cap, the regular review resumes and nothing is written"
   assert.deepEqual(log.appended, []);
 });
 
-void test("C2a defers, C2b prints the disabled correction, C3 holds the updated range", () => {
-  const once = { ...OPTIONS, post_cap_fix_review: "once" };
-  const deferred = run({ cap: true }, { policy: once });
-  assert.throws(deferred.go, Defer);
-  assert.deepEqual([deferred.log.printed, deferred.log.appended], [[], []]);
+void test("C2a asks for the PR range, C2b prints the disabled correction, C3 holds the updated range", () => {
+  const unranged = run({ cap: true, base: A }, { policy: ONCE });
+  assert.equal(unranged.go(), 3);
+  const range = '--base "$REVIEW_BASE" --head "$PR_HEAD" with the current PR range';
+  assert.deepEqual(unranged.log.printed, [`action: run ${CAP} ${range}`]);
+  assert.deepEqual([unranged.log.calls.at(-1), unranged.log.appended], ["observeDecision", []]);
   const v1 = run(
     { cap: true },
     { decision: { decision: "final-review", cap_v1: true, base: A, head: B } },
@@ -292,6 +338,7 @@ void test("C7b: a final review that closes reads the redesign rounds; one that l
 
 void test("a hook that defers leaves nothing written and nothing printed", () => {
   const close = { cap: true, close_and_redesign: true };
+  const ranged = { cap: true, base: A, head: B };
   const scenarios: readonly [keyof DecideHooks, Row, State][] = [
     ["lock", { cap: true }, {}],
     ["refreshScope", { cap: true }, {}],
@@ -308,6 +355,14 @@ void test("a hook that defers leaves nothing written and nothing printed", () =>
     ["cycleId", { cap: true }, {}],
     ["redesignRounds", close, {}],
     ["append", close, {}],
+    ["replayCycle", ranged, { policy: ONCE }],
+    ["projectCap", ranged, { policy: ONCE }],
+    ["rangeImplementer", ranged, { policy: ONCE, cycle: cycle({ ...SLOT, worker_run: "w1" }) }],
+    [
+      "append",
+      ranged,
+      { policy: ONCE, cycle: cycle(SLOT, { changed: true }), project: "continue" },
+    ],
   ];
   for (const [hook, a, state] of scenarios) {
     const { log, go } = run(a, state, hook);
@@ -322,4 +377,100 @@ void test("decide reads the recorded ref: the decision's, else the last round's"
   assert.equal(decided(), 3);
   const [line = ""] = log.printed;
   assert.ok(line.includes("--ref PR-7"), line);
+});
+
+const RANGED = { cap: true, base: A, head: B };
+const COMMON = `--ref v1 --repo-dir /repo --base ${A} --head ${B}`;
+
+void test("C2a: a changed cycle records its slot, then prints the pending step after it", () => {
+  const selected = { ...SLOT, selection: "sel-1" };
+  const { log, go } = run(RANGED, {
+    policy: ONCE,
+    cycle: cycle(selected, { changed: true }),
+    project: "dispatch",
+  });
+  assert.equal(go(), 0);
+  assert.deepEqual(log.appended, [{ ...selected, ts: NOW }]);
+  const dispatch = `orch.py dispatch-check --final-review ${COMMON} --selection sel-1 --observed sel-1.json`;
+  assert.deepEqual(log.printed, [`action: run ${dispatch}`]);
+  assert.deepEqual(
+    [log.calls.slice(-3), log.commits],
+    [["replayCycle", "projectCap", "append"], 1],
+  );
+});
+
+void test("C2a: an unchanged cycle prints the step its projection names and records nothing", () => {
+  const steps: readonly [string, Row, string][] = [
+    ["recover", SLOT, `select ${A}..${B}`],
+    ["continue", SLOT, "rerun land-check for the recorded final verdict"],
+    ["redesign", SLOT, "rerun land-check for the recorded final verdict"],
+  ];
+  for (const [project, slot, step] of steps) {
+    const { log, go } = run(RANGED, { policy: ONCE, cycle: cycle(slot), project });
+    assert.equal(go(), 0, project);
+    assert.deepEqual([log.printed, log.appended], [[`action: ${step}`], []], project);
+  }
+  const land = `orch.py land-check --repo /repo --repo-name o/r --ref v1 --base ${A} --head ${B} --risk high`;
+  const record = (identity: string) =>
+    `orch.py review-round --repo-name o/r ${COMMON} ${identity} --implementer claude-opus-5-5 ` +
+    '--from-report "$REVIEW_REPORT" --evidence "$REVIEW_EVIDENCE"';
+  const worker = run(RANGED, { policy: ONCE, cycle: cycle({ ...SLOT, worker_run: "w 1" }) });
+  assert.equal(worker.go(), 0);
+  const reviewer = `--run-id 'w 1' --reviewer "$REVIEWER"`;
+  assert.deepEqual(worker.log.printed, [
+    `action: worker 'w 1'; run ${record(reviewer)}; run ${land}`,
+  ]);
+  const bound = { ...SLOT, worker_run: "w1", selection: "sel-1" };
+  const chosen = run(RANGED, { policy: ONCE, cycle: cycle(bound) });
+  assert.equal(chosen.go(), 0);
+  assert.deepEqual(chosen.log.printed, [
+    `action: worker w1; run ${record("--selection sel-1")}; run ${land}`,
+  ]);
+  // `_range_implementer`'s ValueError is the step.
+  const state = { policy: ONCE, cycle: cycle(bound), implementer: new PyValueError("restore it") };
+  const refused = run(RANGED, state);
+  assert.equal(refused.go(), 0);
+  assert.deepEqual(refused.log.printed, ["action: restore it"]);
+});
+
+void test("C2a: a final verdict continues into the patch hold and the report", () => {
+  const final = {
+    event: "review-round",
+    cap_decision: "land",
+    run_id: "w1",
+    result: "clean",
+    base: A,
+    head: B,
+  };
+  const slot = { ...SLOT, worker_run: "w1" };
+  const landed = run(RANGED, { policy: ONCE, cycle: cycle(slot, { final }) });
+  assert.equal(landed.go(), 0);
+  assert.equal(landed.log.printed[0], "review cap: v1: land");
+  assert.deepEqual(landed.log.appended, []);
+  const moved = run({ ...RANGED, head: C }, { policy: ONCE, cycle: cycle(slot, { final }) });
+  assert.equal(moved.go(), 3);
+  assert.deepEqual(moved.log.printed, [`action: review ${A}..${C}`]);
+});
+
+void test("C2a: what would raise or append twice after the slot row defers before it", () => {
+  const changed = cycle(SLOT, { changed: true });
+  const failing = run(RANGED, {
+    policy: ONCE,
+    cycle: changed,
+    implementer: new PyOSError("ledger"),
+  });
+  assert.throws(failing.go, Defer);
+  assert.deepEqual([failing.log.printed, failing.log.appended, failing.log.commits], [[], [], 0]);
+  // Unchanged, the read error is Python's: nothing was written before it.
+  const raised = run(RANGED, { policy: ONCE, implementer: new PyOSError("ledger") });
+  assert.throws(raised.go, PyOSError);
+  assert.deepEqual([raised.log.printed, raised.log.appended], [[], []]);
+  const replayed = run(RANGED, { policy: ONCE, cycle: new PyValueError("restore the cycle") });
+  assert.throws(replayed.go, PyValueError);
+  assert.deepEqual([replayed.log.printed, replayed.log.appended], [[], []]);
+  // A changed cycle never has a final verdict in Python; one that did would append twice.
+  const final = { cap_decision: "land", run_id: "w1", base: A, head: B };
+  const twice = run(RANGED, { policy: ONCE, cycle: cycle(SLOT, { changed: true, final }) });
+  assert.throws(twice.go, Defer);
+  assert.deepEqual([twice.log.printed, twice.log.appended], [[], []]);
 });
