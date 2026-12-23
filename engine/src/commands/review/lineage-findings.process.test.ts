@@ -8,7 +8,9 @@
 // as `check_landing`'s does. The rows run on a real checkout, so a
 // delta's resolution of a blocking finding gets Python's git check; the port leaves that finding
 // open, so it certifies less than Python resolves, never more. #1716: given a landing range, that
-// range stands for the last round's, over the PR's and its linked issue's rounds in ledger order.
+// range stands for the last round's. Over a PR's and its linked issue's rounds the verdict holds what
+// Python's land-check holds, the PR's open findings over its own rounds and every blocking issue row
+// (`_issue_collect_blockers`), but those an eligible --resolves clears (#1729 r1).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -51,6 +53,8 @@ def authors_of(rows, authors):
                                       roles=("implementer", "orchestrator"))
 
 def open_runs(rows, options, repo_dir, authors, target=None):
+    if not rows:
+        return [[], []]
     implementers = authors_of(rows, authors)
     checked = rounds._review_resolution_rows(core, rows, options, implementers, repo_dir)
     numbered = list(enumerate(checked, 1))
@@ -77,7 +81,11 @@ def ready(row, options):
 def shape(row):
     return bool(rounds._review_row_shape(core, row))
 
-OPS = {"open": open_runs, "ready": ready, "shape": shape}
+def blockers(rows):
+    blocking = mod("orch_identity_scope_io")._is_blocking_row
+    return [row.get("run_id") or "unrecorded" for row in rows if blocking(row)]
+
+OPS = {"open": open_runs, "ready": ready, "shape": shape, "blockers": blockers}
 `;
 
 /** A linear checkout for BASE, H1, DOCS (docs only) and H2, each commit with its own tree. */
@@ -244,7 +252,7 @@ function generated(count: number): Landing[] {
   });
 }
 
-void test("over a PR's and its issue's rounds the findings open on the landing range match Python's (#1716)", () => {
+void test("given a landing range, the findings open on it match Python's, over rounds of a PR and its issue (#1716)", () => {
   const { cwd, real } = checkout("linked-findings");
   const mixed = CASES.map((entry) => ({ entry, ...mixedCase(entry) }));
   const made = generated(100);
@@ -266,21 +274,8 @@ void test("over a PR's and its issue's rounds the findings open on the landing r
   let [apart, moved] = [0, 0];
   for (const [index, ledger] of ledgers.entries()) {
     const { name, rows, options = OPTIONS, authors = [], landing } = ledger;
-    const ported = runsOf(openFindings(rows, options, independence(authors), landing));
+    const ported = runsOf(openFindings(rows, options, independence(authors), { landing }));
     const held = (answers[index] as [string, [string[], string[]]])[1][1];
-    const { pr, issues } = split(rows);
-    const verdict = linkedFindings({
-      pr,
-      issues,
-      landing,
-      options,
-      independence: independence(authors),
-    });
-    assert.deepEqual(
-      verdict.holds.map(({ run }) => run ?? UNRECORDED),
-      ported,
-      name,
-    );
     if (index < mixed.length) {
       const entry = mixed[index]?.entry;
       assert.deepEqual(ported, entry?.open, name);
@@ -297,12 +292,106 @@ void test("over a PR's and its issue's rounds the findings open on the landing r
   assert.ok(apart >= 50 && moved >= 5, `${apart} ledgers land apart, ${moved} verdicts move`);
 });
 
+/**
+ * The reviewer's histories (#1729 r1 F1): two or three clean issue rounds, then a PR finding, then
+ * clean PR rounds without --resolves, and sometimes an issue round after. Counted over both refs, the
+ * PR finding would reach the cap, where only a cap-blocking class still blocks.
+ */
+function counted(count: number): Landing[] {
+  const next = seeded(1729);
+  const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)] as T;
+  return Array.from({ length: count }, (_, ledger) => {
+    const id = (at: string) => `c${ledger}${at}`;
+    const issue = (at: number) => round(id(`i${at}`), "clean", pick(RANGES), { ref: ISSUE });
+    const rows: Row[] = Array.from({ length: 2 + Math.floor(next() * 2) }, (_row, at) => issue(at));
+    const classes = next() < 0.6 ? { other: 1 } : pick(CLASSES);
+    rows.push(round(id("p0"), "findings", pick(RANGES), { finding_classes: classes }));
+    for (let at = 1; at <= 1 + Math.floor(next() * 2); at++)
+      rows.push(round(id(`p${at}`), "clean", pick(RANGES)));
+    if (next() < 0.5) rows.push(issue(9));
+    const landing = rangeOf(rows.filter((row) => row.ref === PR).at(-1));
+    return { name: `counted ${ledger}`, rows, landing };
+  });
+}
+
+const runsOn = (holds: readonly { ref: string; run: unknown }[], ref: string) =>
+  holds
+    .filter((hold) => hold.ref === ref)
+    .map(({ run }) => (typeof run === "string" ? run : UNRECORDED));
+/** The runs the --resolves of `rows` name. */
+const named = (rows: readonly Recorded[]) =>
+  new Set<unknown>(
+    rows.flatMap(({ row }): unknown[] => (Array.isArray(row.resolves) ? row.resolves : [])),
+  );
+
+void test("over a PR's and its issue's rounds the verdict holds Python's land-check holds: the PR's findings over its own rounds and the issue's blocking rows, but those an eligible --resolves clears (#1729 r1)", () => {
+  const { cwd, real } = checkout("linked-verdict");
+  const reviewer = counted(200);
+  const ledgers: Landing[] = [...generated(100), ...reviewer];
+  const answers = python(
+    body,
+    ledgers.flatMap(({ rows, options = OPTIONS, authors = [], landing }) => {
+      const { pr, issues } = split(rows);
+      const range = [real([landing])[0]?.base, real([landing])[0]?.head];
+      return [
+        ["open", real(pr.map(({ row }) => row)), options, cwd, authors, range],
+        ["blockers", issues.map(({ row }) => row)],
+      ];
+    }),
+  );
+  let [divergent, cleared, stricter, merged] = [0, 0, 0, 0];
+  for (const [index, ledger] of ledgers.entries()) {
+    const { name, rows, options = OPTIONS, authors = [], landing } = ledger;
+    const { pr, issues } = split(rows);
+    const py = {
+      pr: (answers[2 * index] as [string, [string[], string[]]])[1][1],
+      issue: (answers[2 * index + 1] as [string, string[]])[1],
+    };
+    const verdict = linkedFindings({
+      pr,
+      issues,
+      landing,
+      options,
+      independence: independence(authors),
+    });
+    const ported = { pr: runsOn(verdict.holds, PR), issue: runsOn(verdict.holds, ISSUE) };
+    // Python's runs the port lets land: each one a --resolves names, from the issue for the PR's.
+    const [byIssue, byAny] = [named(issues), named([...pr, ...issues])];
+    const laxer = [
+      ...py.pr.filter((run) => !ported.pr.includes(run) && !byIssue.has(run)),
+      ...py.issue.filter((run) => !ported.issue.includes(run) && !byAny.has(run)),
+    ];
+    const extra = ported.pr.filter((run) => !py.pr.includes(run));
+    if (laxer.length > 0 || extra.length > 0) divergent++;
+    assert.deepEqual([laxer, extra], [[], []], name);
+    if (ported.pr.length + ported.issue.length < py.pr.length + py.issue.length) cleared++;
+    // The issue rows the PR rule holds besides Python's: a regression, a blocking class on a clean
+    // round, or items no review verified.
+    stricter += ported.issue.filter((run) => !py.issue.includes(run)).length;
+    if (index >= ledgers.length - reviewer.length) {
+      assert.deepEqual(ported, py, name);
+      const once = runsOf(openFindings(rows, options, independence(authors), { landing }));
+      if (JSON.stringify(once) !== JSON.stringify(py.pr)) merged++;
+    }
+  }
+  assert.equal(divergent, 0);
+  // The reviewer's histories hold a PR finding that rounds counted over both refs would let land.
+  assert.ok(
+    merged >= 50,
+    `${merged} of ${reviewer.length} verdicts move when rounds count both refs`,
+  );
+  assert.ok(
+    cleared >= 5 && stricter >= 5,
+    `${cleared} ledgers land on a resolution, ${stricter} rows stricter`,
+  );
+});
+
 void test("without a landing range the open findings are today's: absent, or the last round's own (#1716)", () => {
   const ledgers: readonly Omit<Landing, "landing">[] = [...CASES, ...generated(100)];
   for (const { name, rows, options = OPTIONS, authors = [] } of ledgers) {
     const today = openFindings(rows, options, independence(authors));
     assert.deepEqual(openFindings(rows, options, independence(authors), undefined), today, name);
-    const own = rangeOf(rows.at(-1));
-    assert.deepEqual(openFindings(rows, options, independence(authors), own), today, name);
+    const landing = rangeOf(rows.at(-1));
+    assert.deepEqual(openFindings(rows, options, independence(authors), { landing }), today, name);
   }
 });

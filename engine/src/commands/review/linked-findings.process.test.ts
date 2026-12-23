@@ -1,17 +1,19 @@
 // #1716 end to end: a finding recorded under the PR's linked issue holds the PR's landing even after
 // a clean PR round; the hold prints the command that resolves it. That command, run through Python's
 // argparse and the TypeScript round, records a PR round whose --resolves names the issue's finding
-// run: the round's evidence check accepts it over the PR's and the issue's rounds in ledger order and
-// refuses it over the PR's alone. Over the new ledger the verdict holds nothing, so the PR lands.
+// run. The round's evidence check is `linkedResolutions` with Python's real range check
+// (`_validate_resolution_ranges`) as its port: over the PR's rounds alone it refuses the issue's run,
+// and a review of the tip refuses a finding of an earlier head, which stays held (#1729 r1 F3). A
+// review of the finding's own range resolves it, and over the new ledger the PR lands.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { temp } from "../landing/forge/merged-lineage-harness.process.test.ts";
-import { checkResolutions, holdAction, linkedFindings, linkedRows } from "./entry.ts";
+import { holdAction, linkedFindings, linkedResolutions } from "./entry.ts";
 import type { Recorded, Row, TailHooks } from "./entry.ts";
-import { independence } from "./lineage-findings-cases.test.ts";
+import { independence, OPTIONS } from "./lineage-findings-cases.test.ts";
 import {
   ledgerRows,
   namespaces,
@@ -20,10 +22,10 @@ import {
   run,
   stateOf,
 } from "./round-e2e-harness.process.test.ts";
+import { python } from "./turn-harness.process.test.ts";
 
 const PR = "v1";
 const ISSUE = "issue-5";
-const OPTIONS = { max_rounds: 3, stop_on_regression: false, after_cap_blocking: [] };
 /** The PR's and the issue's rounds of the ledger, each under its ref, at its ledger position. */
 function recorded(path: string) {
   const all: Recorded[] = ledgerRows(path)
@@ -37,20 +39,42 @@ function recorded(path: string) {
 /** The fix port: the PR's review-round with each run it resolves. */
 const fix = (runs: readonly string[]) =>
   `review-round --ref ${PR} --run-id "$REVIEW_RUN_ID" ${runs.map((id) => `--resolves ${id}`).join(" ")}`;
-/** `--resolves` over `rows` (the turn last), as the evidence check runs it; `undefined` accepts. */
-function resolving(rows: () => readonly Row[]): TailHooks["evidence"] {
+
+const body = String.raw`
+receipts = mod("orch_review_receipts")
+
+def ranges(repo_dir, row, pairs, history, options):
+    command = lambda prior, runs, fix=False: "orch.py review-round " + " ".join(runs)
+    try:
+        receipts._validate_resolution_ranges(core, repo_dir, row, [tuple(pair) for pair in pairs],
+                                             options, history, command, None)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+OPS = {"ranges": ranges}
+`;
+
+/** `--resolves` over `rows` (the turn last), as the round's evidence check runs it; `undefined` accepts. */
+function resolving(cwd: string, rows: () => readonly Recorded[]): TailHooks["evidence"] {
   return (effective, turn) => {
     const runs = Array.isArray(turn.record.resolves) ? turn.record.resolves.map(String) : [];
-    if (runs.length === 0) return undefined;
     const earlier = rows();
-    const retry = () => "orch.py review-round";
-    const check = checkResolutions(effective, earlier.length + 1, OPTIONS, runs, earlier, retry);
-    return check.kind === "invalid" ? check.message : undefined;
+    const history = earlier.map(({ row }) => row);
+    const ranges = (pairs: readonly (readonly [number, Row])[]) => {
+      const [answer] = python(body, [["ranges", cwd, effective, pairs, history, OPTIONS]]);
+      return (answer as [string, string | null])[1] ?? undefined;
+    };
+    const turned = { ref: PR, row: effective };
+    return linkedResolutions(turned, runs, earlier, OPTIONS, () => "orch.py review-round", ranges);
   };
 }
 
-void test("an issue's finding holds the PR; the printed command, run by the TypeScript round, resolves it and the PR lands (#1716)", () => {
-  const { cwd, base, head } = pr("linked-e2e");
+void test("an issue's finding holds the PR; the printed command, run by the TypeScript round with Python's range check, resolves it only on its own range, and the PR lands (#1716, #1729 r1 F3)", () => {
+  const checkout = pr("linked-e2e");
+  const { cwd, base, head: first } = checkout;
+  checkout.write("src/a.ts", "export const a = 2;\n");
+  const head = checkout.commit("fix");
   const finding = [
     "--ref",
     ISSUE,
@@ -63,7 +87,7 @@ void test("an issue's finding holds the PR; the printed command, run by the Type
   ];
   const clean = ["--ref", PR, "--run-id", "r2", "--result", "clean"];
   const [onIssue, onPr] = namespaces(cwd, [
-    [...finding, ...ranged(base, head)],
+    [...finding, ...ranged(base, first)],
     [...clean, ...ranged(base, head)],
   ]) as [Row, Row];
   const ledger = join(temp, "linked-e2e.jsonl");
@@ -80,38 +104,47 @@ void test("an issue's finding holds the PR; the printed command, run by the Type
       independence: independence(),
     });
   const held = verdict();
-  assert.deepEqual(held.holds, [{ ref: ISSUE, run: "r1", base, head }]);
+  assert.deepEqual(held.holds, [{ ref: ISSUE, run: "r1", base, head: first }]);
   const action = holdAction(held, fix);
   assert.ok(action !== undefined);
-  assert.deepEqual(action.lines, [`review findings: r1 on ${ISSUE} at ${base}..${head}`]);
+  assert.deepEqual(action.lines, [`review findings: r1 on ${ISSUE} at ${base}..${first}`]);
   const prefix = "hold landing; resolve the findings with ";
   assert.ok(action.action.startsWith(prefix), action.action);
   // The printed command, with the review's own run ID, result and range.
   const printed = action.action.slice(prefix.length).replace('"$REVIEW_RUN_ID"', "r3");
   const [command, ...argv] = printed.split(" ");
   assert.equal(command, "review-round");
-  const [resolve] = namespaces(cwd, [[...argv, "--result", "clean", ...ranged(base, head)]]) as [
-    Row,
-  ];
+  const [onTip, onFinding] = namespaces(cwd, [
+    [...argv, "--result", "clean", ...ranged(base, head)],
+    [...argv, "--result", "clean", ...ranged(base, first)],
+  ]) as [Row, Row];
   const before = ledgerRows(ledger);
-  // Over the PR's rounds alone the issue's run is no earlier finding: the round refuses and records nothing.
-  const prOnly = () => recorded(ledger).pr.map(({ row }) => row);
-  const refused = run({ ...resolve, ledger }, stateOf("r", PR), {
-    ...range,
-    evidence: resolving(prOnly),
-  });
-  assert.equal(refused.rc, 1);
-  const refusal = "--resolves r1 requires an earlier findings run for this item";
-  assert.ok(refused.out.join("\n").includes(refusal), refused.out.join("\n"));
-  assert.deepEqual(ledgerRows(ledger), before);
-  // Over the PR's and the issue's rounds in ledger order it accepts, and records the resolution.
+  const refuses = (a: Row, rows: () => readonly Recorded[], message: string) => {
+    const refused = run({ ...a, ledger }, stateOf("r", PR), {
+      ...range,
+      evidence: resolving(cwd, rows),
+    });
+    assert.equal(refused.rc, 1);
+    assert.ok(refused.out.join("\n").includes(message), refused.out.join("\n"));
+    assert.deepEqual(ledgerRows(ledger), before);
+    assert.deepEqual(verdict().holds, held.holds);
+  };
   const linked = () => {
     const { pr: rows, issues } = recorded(ledger);
-    return linkedRows(rows, issues).map(({ row }) => row);
+    return [...rows, ...issues].sort((left, right) => left.at - right.at);
   };
-  const accepted = run({ ...resolve, ledger }, stateOf("r", PR), {
+  // Over the PR's rounds alone the issue's run is no earlier finding.
+  refuses(
+    onTip,
+    () => recorded(ledger).pr,
+    "--resolves r1 requires an earlier findings run for this item",
+  );
+  // A review of the tip does not cover the finding of the earlier head: Python's range check refuses.
+  refuses(onTip, linked, "--resolves r1 is outside review r3's range");
+  // A review of the finding's own range resolves it.
+  const accepted = run({ ...onFinding, ledger }, stateOf("r", PR), {
     ...range,
-    evidence: resolving(linked),
+    evidence: resolving(cwd, linked),
   });
   assert.equal(accepted.rc, 0, accepted.out.join("\n"));
   assert.deepEqual(ledgerRows(ledger).at(-1)?.resolves, ["r1"]);
