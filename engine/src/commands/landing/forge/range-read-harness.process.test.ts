@@ -9,6 +9,18 @@ import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  LandingRetry,
+  PyAttributeError,
+  pyJsonLoads,
+  PyKeyError,
+  PyOSError,
+  PyTypeError,
+  PyValueError,
+  QueueOutcomeUnknown,
+  RecoverableError,
+} from "./entry.ts";
+import type { PyJson, PyObject, RangeReadPorts } from "./entry.ts";
 import { generator } from "./gh-harness.process.test.ts";
 import type { Gen } from "./gh-harness.process.test.ts";
 
@@ -27,16 +39,13 @@ export type RangeOp = {
 
 const root = resolve(fileURLToPath(import.meta.url), "../../../../../..");
 
-const oracle = String.raw`
-import contextlib, io, json, os, sys
-sys.path.insert(0, os.path.abspath("skills/agent-orchestration/scripts"))
-import orch
-core = orch._review_outcome.args[0]
+/** The fakes of the oracle, for another oracle that has `orch` and `core`: `STATE["script"]` holds
+ * the steps by fake, `STATE["calls"]` the calls and `STATE["ns"]` the namespace. */
+export const RANGE_FAKES = String.raw`
 parser = orch._sibling_module("orch_cli").build_parser(core)
 pre = orch._sibling_module("orch_landing_preflight")
 once = orch._sibling_module("orch_landing_once")
 landing = orch._sibling_module("orch_landing")
-req = json.load(sys.stdin)
 RAISE = {"ValueError": ValueError, "OSError": OSError, "LandingRetry": landing.LandingRetry,
          "QueueOutcomeUnknown": landing.QueueOutcomeUnknown}
 KINDS = (landing.QueueOutcomeUnknown, landing.LandingRetry, OSError, KeyError, TypeError,
@@ -81,7 +90,15 @@ core._checkout_has_forge_repo = has
 once._github_landing_state = state
 once._adapter_admission = admission
 landing.github_closing_issues = closing
+`;
 
+const oracle = String.raw`
+import contextlib, io, json, os, sys
+sys.path.insert(0, os.path.abspath("skills/agent-orchestration/scripts"))
+import orch
+core = orch._review_outcome.args[0]
+req = json.load(sys.stdin)
+${RANGE_FAKES}
 def after(ns):
     names = vars(ns)
     issues = names.get("_linked_issues", "unset")
@@ -183,7 +200,7 @@ const REFS = (target: string): string[] => [
 ];
 
 /** One range read: one call or a receipt read, by the GitHub, an executable or a state adapter. */
-function rangeOp(gen: Gen): RangeOp {
+export function rangeOp(gen: Gen): RangeOp {
   const target = gen.pick([
     "github.com/o/r#12",
     "github.com/o/r#12",
@@ -228,4 +245,80 @@ function rangeOp(gen: Gen): RangeOp {
 export function operations(seed: number, count: number): RangeOp[] {
   const gen = generator(seed);
   return Array.from({ length: count }, () => rangeOp(gen));
+}
+
+const MAKE: Readonly<Record<string, (message: string) => Error>> = {
+  ValueError: (message) => new PyValueError(message),
+  LandingRetry: (message) => new LandingRetry(message),
+  QueueOutcomeUnknown: (message) => new QueueOutcomeUnknown(message),
+  OSError: (message) => new PyOSError(message),
+};
+
+/** Python's class name for `error`, most specific first, as the oracle's `kind`. */
+export function pyKind(error: unknown): string {
+  const kinds: [new (...args: never[]) => Error, string][] = [
+    [QueueOutcomeUnknown, "QueueOutcomeUnknown"],
+    [LandingRetry, "LandingRetry"],
+    [PyOSError, "OSError"],
+    [PyKeyError, "KeyError"],
+    [PyTypeError, "TypeError"],
+    [PyAttributeError, "AttributeError"],
+    [PyValueError, "ValueError"],
+  ];
+  return kinds.find(([cls]) => error instanceof cls)?.[1] ?? `crash ${String(error)}`;
+}
+
+const json = (value: unknown): unknown => JSON.parse(JSON.stringify(value ?? null)) as unknown;
+
+/** The op's fakes on the TypeScript side, recording the calls Python's fakes record. A recovery goes
+ * on the record the read hands the fake, as Python's fakes set it on the `a` they are given. */
+export function rangeFakes(op: RangeOp): { ports: RangeReadPorts; calls: unknown[][] } {
+  const calls: unknown[][] = [];
+  const script = new Map<Fake, Step[]>(
+    Object.entries(op.script).map(([name, steps]) => [name as Fake, [...steps]]),
+  );
+  const answer = (
+    name: Fake,
+    fallback: unknown,
+    a?: Record<string, unknown>,
+    read = false,
+  ): unknown => {
+    const entry = script.get(name)?.shift() ?? {};
+    const recover = () => {
+      if (entry.recovery === undefined) return;
+      assert.ok(a !== undefined, `the ${name} fake takes no namespace`);
+      a["_landing_recovery"] = entry.recovery;
+    };
+    if (entry.raise !== undefined) {
+      const [cls, message] = entry.raise;
+      if (read && entry.recovery !== undefined) throw new RecoverableError(message, entry.recovery);
+      recover();
+      throw (MAKE[cls] ?? ((text: string) => new Error(text)))(message);
+    }
+    recover();
+    return entry.return === undefined ? fallback : entry.return;
+  };
+  const ports: RangeReadPorts = {
+    read: (args) => {
+      calls.push(["read", "read", args["adapter"], args["target"]]);
+      return pyJsonLoads(JSON.stringify(answer("read", null, args, true))) as PyObject;
+    },
+    hasForgeRepo: (checkout, repo) => {
+      calls.push(["has", checkout, repo]);
+      return answer("has", true) as boolean;
+    },
+    oneCallState: (args) => {
+      calls.push(["state", args["target"]]);
+      return answer("state", ["a".repeat(40), "main", []], args) as [PyJson, PyJson, string[]];
+    },
+    adapterAdmission: (args, current) => {
+      calls.push(["admission", current.get("head"), json(current.get("linked_issues"))]);
+      answer("admission", null, args);
+    },
+    closingIssues: (ref, head, baseRef) => {
+      calls.push(["closing", ref, head, baseRef]);
+      return answer("closing", []) as string[];
+    },
+  };
+  return { ports, calls };
 }
