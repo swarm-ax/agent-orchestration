@@ -79,6 +79,7 @@ jobs:
             'tools/validation_key.py' \
             'skills/agent-orchestration/assets/' \
             'skills/agent-orchestration/catalog.yaml' \
+            'skills/agent-orchestration/references/harnesses.md' \
             'skills/agent-orchestration/scripts/orch.py' \
             'skills/agent-orchestration/scripts/orch_approvals.py' \
             'skills/agent-orchestration/scripts/orch_assets.py' \
