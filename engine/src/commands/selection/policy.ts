@@ -14,7 +14,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { Defer, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
 import { checkoutRoot, parseJson, readAssets, readPolicy } from "./io.ts";
 import { parseField } from "./policy-fields.ts";
-import { harnessView } from "./severity.ts";
+import { assetsFile, harnessView, regularFile } from "./severity.ts";
 import {
   action,
   deferNow,
@@ -135,11 +135,11 @@ const positive = (value: unknown): value is number => Number.isInteger(value) &&
 /** `context_window` of `--context-model` in the bundled and local catalog. */
 function modelWindow(model: string, assetsPath: string): YamlValue | undefined {
   try {
+    const local = join(dirname(assetsPath), "catalog.local.yaml");
+    const present = regularFile(local);
     const found = resolveImplementer(loadCatalog(CATALOG.pathname, assetsPath), model);
     const window = found?.get("context_window");
-    const local = join(dirname(assetsPath), "catalog.local.yaml");
-    if (statSync(local, { throwIfNoEntry: false }) !== undefined)
-      plainValue(local, "context_window", window);
+    if (present) plainValue(local, "context_window", window);
     return window;
   } catch (error) {
     if (error instanceof Defer) deferNow(error.message);
@@ -185,7 +185,7 @@ function contextRefresh(
       action("pass a non-negative input-token count and a positive context-window size"),
     ]);
   const [, policy] = selectedPolicy(dir, false);
-  const path = resolve(env.cwd, flagText(flags, "--assets", env.assetsPath));
+  const path = assetsFile(flags, env);
   const [layers, warnings] = thresholds(policy, path, env);
   const [key, value] = layers
     .flatMap((layer) => REFRESH.filter((k) => layer.has(k)).map((k) => [k, layer.get(k)] as const))
@@ -223,6 +223,19 @@ function contextFlags(flags: ReturnType<typeof readFlags>, argv: readonly string
     deferNow("exclusive modes");
 }
 
+// The engine's git keeps only some `GIT_*` variables and Python's keeps all of them, so any
+// other than these may pick another repository root.
+const HARMLESS_GIT = pythonRegex(
+  String.raw`^GIT_(?:EDITOR|SEQUENCE_EDITOR|PAGER|ASKPASS|TERMINAL_PROMPT|MERGE_AUTOEDIT|AUTHOR_\w+|COMMITTER_\w+)\Z`,
+);
+
+/** Inputs that can steer Python to another repository than the engine's. */
+function steeringInputs(flags: ReturnType<typeof readFlags>, env: SelectionEnv): void {
+  const steering = (name: string) => name.startsWith("GIT_") && !HARMLESS_GIT.test(name);
+  if (Object.keys(env.env ?? process.env).some(steering)) deferNow("GIT_* variables set");
+  if (String(flags.get("--repo") ?? "").startsWith("-")) deferNow("option-like value");
+}
+
 /** `--check` also verifies links and retro preferences; both stay Python's when present. */
 function checkOnly(policy: Policy, assets: YamlMap): void {
   const preferences = assets.get("preferences");
@@ -254,6 +267,7 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
     if (requirement !== undefined && flags.has("--check")) deferNow("exclusive modes");
     if ([...flags.values()].includes("")) deferNow("empty value");
     contextFlags(flags, argv);
+    steeringInputs(flags, env);
     const given = flagText(flags, "--repo", "");
     const start = given === "" ? checkoutRoot(env.cwd) : resolve(env.cwd, given);
     if (statSync(start, { throwIfNoEntry: false })?.isDirectory() !== true)
@@ -262,7 +276,7 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
     if (flags.has("--context-window") || flags.has("--context-model"))
       return handled(1, [action("use --context-window or --context-model with --context-tokens")]);
     const full = flags.has("--full");
-    const assets = readAssets(resolve(env.cwd, flagText(flags, "--assets", env.assetsPath)));
+    const assets = readAssets(assetsFile(flags, env));
     const [dir, policy] = selectedPolicy(start, full);
     if (flags.has("--check")) checkOnly(policy, assets);
     if (typeof requirement === "string") return publishMode(policy, requirement, full);

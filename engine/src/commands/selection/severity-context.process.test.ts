@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -23,6 +23,9 @@ type Case = {
   /** Lines of `.agents/orchestration.md` below the working directory. */
   policy?: string[];
   env?: Record<string, string>;
+  /** Extra files or links, and the directory below the working one to run in. */
+  setup?: (work: string) => void;
+  cwd?: string;
   defers?: boolean;
 };
 
@@ -198,6 +201,85 @@ const contextCases: Case[] = [
   context("option-like model", tokens("1", "--context-model", "-x"), { defers: true }),
 ];
 
+// Review cases: forms the engine would answer differently from Python (or never answer at all).
+const extra = custom.replaceAll("base", "extra");
+const paths = (work: string): void => {
+  lay(join(work, "extra.yaml"), extra);
+  lay(join(work, "deep/extra.yaml"), custom);
+  mkdirSync(join(work, "deep/dir"));
+  symlinkSync("deep/dir", join(work, "link"));
+};
+const stale = { GIT_COMMON_DIR: "/nonexistent" };
+const repository = (work: string): void => {
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: work }).status, 0);
+  mkdirSync(join(work, "sub"));
+};
+const arabic = prefs(
+  "  severity_scale:\n    P0: \u0661\n    P1: b\n    P2: c\n    P3: d\n    P4: e",
+);
+
+const reviewCases: Case[] = ["severity", "context"].flatMap((kind) => {
+  const make = (name: string, args: string[], rest: Partial<Case> = {}): Case =>
+    kind === "severity"
+      ? severity(name, { args, defers: true, ...rest })
+      : context(name, [...tokens("20"), ...args], { defers: true, ...rest });
+  return [
+    make("option-like --assets", ["--assets", "-h"]),
+    ...["link/../extra.yaml", "extra.yaml/", "extra.yaml/.", "extra.yaml/child", "deep"].map(
+      (path) => make("--assets " + path, ["--assets", path], { setup: paths }),
+    ),
+    make("non-ASCII digits", [], { assets: arabic }),
+  ];
+});
+reviewCases.push(
+  context("stale GIT_COMMON_DIR", tokens("950"), {
+    policy: project,
+    setup: repository,
+    cwd: "sub",
+    env: stale,
+    defers: true,
+  }),
+  context("stale GIT_DIR", tokens("950"), { env: { GIT_DIR: "/nonexistent" }, defers: true }),
+  severity("stale GIT_COMMON_DIR reads no repository", { env: stale }),
+  context("harmless GIT variables", tokens("950"), {
+    env: { GIT_EDITOR: "true", GIT_PAGER: "cat", GIT_AUTHOR_NAME: "a" },
+  }),
+);
+
+// A blocking open cannot be interrupted in this process, so each FIFO runs in a child.
+for (const [command, args, name] of [
+  ["severity", [], "assets.yaml"],
+  ["policy", ["--context-tokens", "20"], "assets.yaml"],
+  ["policy", ["--context-tokens", "20", "--context-model", "x"], "catalog.local.yaml"],
+] as const)
+  await test(`${command} never opens a FIFO ${name}`, () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "severity-fifo-"));
+    try {
+      const assets = join(sandbox, "assets.yaml");
+      const fifo = join(sandbox, name);
+      assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+      const entry = new URL("../../slice-router/entry.ts", import.meta.url).href;
+      const ctx = {
+        cwd: sandbox,
+        route: {
+          assets: { preferences: { runtime: { engine: "ts" } } },
+          env: { PATH: process.env.PATH, HOME: sandbox },
+          nativeAvailable: true,
+          nodeAvailable: true,
+        },
+      };
+      const script = `import { dispatchSliceA } from ${JSON.stringify(entry)};
+console.log(dispatchSliceA(${JSON.stringify(command)}, ${JSON.stringify([...args, "--assets", assets])}, ${JSON.stringify(ctx)}).status);`;
+      const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      assert.equal(run.stdout, "defer\n", run.error?.message ?? run.stderr);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
 const listing = (dir: string): string[] => readdirSync(dir, { recursive: true }).map(String).sort();
 
 function lay(path: string, data: string | Uint8Array): void {
@@ -205,7 +287,7 @@ function lay(path: string, data: string | Uint8Array): void {
   writeFileSync(path, data);
 }
 
-for (const spec of [...severityCases, ...contextCases]) {
+for (const spec of [...severityCases, ...contextCases, ...reviewCases]) {
   await test(spec.name, () => {
     const sandbox = mkdtempSync(join(tmpdir(), "severity-context-"));
     try {
@@ -221,6 +303,8 @@ for (const spec of [...severityCases, ...contextCases]) {
       if (spec.local !== undefined) lay(join(home, "catalog.local.yaml"), spec.local);
       if (spec.policy !== undefined)
         lay(join(work, ".agents/orchestration.md"), spec.policy.join("\n") + "\n");
+      spec.setup?.(work);
+      const cwd = join(work, spec.cwd ?? "");
       const env = {
         PATH: process.env.PATH,
         HOME: home,
@@ -231,7 +315,7 @@ for (const spec of [...severityCases, ...contextCases]) {
       };
       const before = [listing(home), listing(work)];
       const actual = dispatchSliceA(spec.command, spec.args, {
-        cwd: work,
+        cwd,
         route: {
           assets: { preferences: { runtime: { engine: "ts" } } },
           env,
@@ -240,15 +324,21 @@ for (const spec of [...severityCases, ...contextCases]) {
         },
       });
       assert.deepEqual([listing(home), listing(work)], before);
+      const python = () =>
+        spawnSync("python3", ["-I", oracle, spec.command, ...spec.args], {
+          cwd,
+          encoding: "utf8",
+          env,
+          timeout: 20_000,
+        });
       if (spec.defers === true) {
-        assert.equal(actual.status, "defer", JSON.stringify(actual));
-        return;
+        if (actual.status === "defer") return;
+        const real = python();
+        assert.fail(
+          `answered ${JSON.stringify(actual)}; Python: ${JSON.stringify([real.stdout, real.status])}`,
+        );
       }
-      const expected = spawnSync("python3", ["-I", oracle, spec.command, ...spec.args], {
-        cwd: work,
-        encoding: "utf8",
-        env,
-      });
+      const expected = python();
       assert.equal(actual.status, "handled", JSON.stringify(actual));
       assert.deepEqual(
         [actual.stdout, actual.stderr, actual.exitCode],

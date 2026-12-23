@@ -1,10 +1,12 @@
 // `orch.py severity` (`severity_cmd` / `_severity_text` in orch_core.py), and the harness overlay
 // of `effective_asset_view` for the preferences the selection commands read.
+import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { openThread } from "../../host/thread.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { readAssets } from "./io.ts";
 import {
   deferNow,
@@ -32,6 +34,39 @@ const SCALE: YamlMap = new Map<string, YamlValue>([
 
 const asMap = (value: YamlValue | undefined): YamlMap =>
   value instanceof Map ? value : new Map<string, YamlValue>();
+
+// Python reads unquoted digits of any script as numbers; the engine's reader keeps them as text.
+const foreignDigit = pythonRegex(String.raw`(?![0-9])\d`);
+
+/** False for a missing file; anything but a regular file defers, so no open ever blocks. */
+export function regularFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) deferNow("not a regular file");
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/**
+ * The assets path to read. It is checked as written, because `resolve` drops the `..` and
+ * trailing-slash parts that Python's open still follows.
+ */
+export function assetsFile(flags: ReturnType<typeof readFlags>, env: SelectionEnv): string {
+  if (String(flags.get("--assets") ?? "").startsWith("-")) deferNow("option-like value");
+  const written = flagText(flags, "--assets", env.assetsPath);
+  const parts = written.split("/");
+  if (parts.includes("..") || ["", "."].includes(parts.at(-1) ?? "")) deferNow("assets path form");
+  const path = resolve(env.cwd, written);
+  try {
+    if (regularFile(path) && foreignDigit.test(readFileSync(path, "utf8")))
+      deferNow("non-ASCII digits");
+  } catch {
+    deferNow("assets file is Python's to report");
+  }
+  return path;
+}
 
 /** `_merge`: maps merge key by key, anything else replaces. */
 function merge(base: YamlValue | undefined, over: YamlMap): YamlMap {
@@ -91,7 +126,7 @@ export function runSeverity(argv: readonly string[], env: SelectionEnv): Selecti
     const names = argv.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
     if (new Set(names).size !== names.length) deferNow("repeated flag");
     if ([...flags.values()].includes("")) deferNow("empty value");
-    const assets = readAssets(resolve(env.cwd, flagText(flags, "--assets", env.assetsPath)));
+    const assets = readAssets(assetsFile(flags, env));
     const { overlay, view } = harnessView(assets, env);
     const scoped = overlay.get("severity_scale") ?? null;
     const value =
