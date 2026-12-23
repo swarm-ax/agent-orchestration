@@ -408,3 +408,109 @@ void test("O24: a fresh retry's queue decides its required checks before the mar
   assert.ok(admitted.got instanceof LandingSettled);
   assert.equal(admitted.got.status, "queued");
 });
+
+void test("O25: past the first probe's effect a name Python's Unicode decides holds only where Python's answers part, and no Defer follows an effect (#1737 R2)", () => {
+  const R = "\u{1fae8} flaky e2e";
+  const B = "\u200b flaky e2e";
+  const check = (name: string, status = "pending") => dict({ name, required: true, status });
+  const S = check("Сборка");
+  // A waiting queue: the first probe holds on Сборка (clearing an older marker when `fresh`) and
+  // sleeps; the second answers `second`, the later ones `later`.
+  const probes = (
+    second: PyObject[] | Error,
+    later: PyObject[] = [],
+    fresh = true,
+    useQueue = true,
+  ) => {
+    let [reads, markers] = [0, 0];
+    return execute(
+      { ...A, wait_checks: true, retry_removed: fresh ? "ev-1" : null },
+      { useQueue },
+      {
+        marker: () =>
+          fresh && ++markers === 1 ? dict({ state: "pending", retry_removed: "ev-0" }) : null,
+        forge: (operation: string) => {
+          if (operation === "status")
+            return dict(
+              fresh
+                ? { status: "removed", reason: "flaky", removal_id: "ev-1" }
+                : { status: "not admitted" },
+            );
+          if (operation !== "read") return dict(RANGE);
+          reads += 1;
+          const checks = reads === 1 ? [S] : reads === 2 ? second : later;
+          if (checks instanceof Error) throw checks;
+          return dict({ ...RANGE, checks });
+        },
+      },
+    );
+  };
+  const kinds = (run: Run) => run.events.map((event) => String(event[0]));
+  const mutated = (run: Run) =>
+    run.events.some(
+      (event) => event[0] === "forge" && (event[1] === "queue" || event[1] === "merge"),
+    );
+  const holds = (run: Run, names: string) => {
+    const stop = run.got as LandingStop;
+    assert.equal(stop.recorded, "checks-pending");
+    assert.equal(
+      stop.action,
+      `hold landing; wait for required checks on ${H}, then rerun this command (pending: ${names})`,
+    );
+    assert.ok(!mutated(run) && !kinds(run).includes("write"));
+  };
+  // Rows 1, 2 and 4: A (R printable) and B (R skipped) part, so A holds with the marker gone as
+  // Python left it, and B, whose name no Python reads printable, goes on as Python does.
+  for (const [second, names] of [
+    [[check(R)], R],
+    [[check(R, "failure")], R],
+    [[S, check(R, "failure")], `Сборка, ${R}`],
+  ] as const) {
+    const run = probes([...second]);
+    holds(run, names);
+    assert.equal(kinds(run).filter((kind) => kind === "unlink").length, 1);
+    assert.deepEqual(
+      probes(second.map((c) => (c.get("name") === R ? check(B, c.get("status") as string) : c)))
+        .got,
+      PASSED,
+    );
+  }
+  // Both fail, but A names R in the failed list and B does not, so the port holds.
+  holds(probes([check("Сборка", "failure"), check(R, "failure")]), `Сборка, ${R}`);
+  // Rows 3 and 5: both answers wait on Сборка or pass R, so the port goes on and queues.
+  for (const second of [[S, check(R)], [check(R, "success")]]) {
+    const run = probes(second);
+    assert.deepEqual(run.got, PASSED);
+    assert.ok(mutated(run));
+  }
+  // A merge reads no required check, at any probe.
+  assert.deepEqual(probes([check(R)], [], true, false).got, PASSED);
+  // G2: any Defer of a later probe holds on the last pending names, with or without the marker.
+  for (const fresh of [true, false])
+    holds(probes(new Defer("a later probe Python decides"), [], fresh), "Сборка");
+  // Before any effect a Defer stays one: nothing printed, the namespace as it was.
+  const first = execute(
+    { ...A, wait_checks: true },
+    { useQueue: true },
+    {
+      forge: (operation: string) => {
+        if (operation === "read") throw new Defer("a first probe Python decides");
+        return dict(RANGE);
+      },
+    },
+  );
+  assert.ok(first.got instanceof Defer);
+  assert.deepEqual([first.lines, first.a], [[], { ...A, wait_checks: true }]);
+  // The queue call's own Defer, past the pending marker, is G3's: its PR, before B7a.
+  const queued = execute(
+    A,
+    { useQueue: true },
+    {
+      forge: (operation: string) => {
+        if (operation === "queue") throw new Defer("the queue's outcome Python decides");
+        return dict(operation === "status" ? { status: "not admitted" } : RANGE);
+      },
+    },
+  );
+  assert.ok(queued.got instanceof Defer);
+});
