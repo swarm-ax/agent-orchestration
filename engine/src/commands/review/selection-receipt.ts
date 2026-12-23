@@ -1,0 +1,159 @@
+// The selection receipt a review round's `--selection` names (A2a, Part of #617): `lookup` in
+// orch_selection_receipts with `_valid_receipt`, `_ttl` and `_stale`, over the review ledger. Read
+// only, it answers the one receipt and the first `select` row that binds a worker run to it, or
+// raises the fixed text of Python's ValueError. A ledger Python alone reads or cannot read, a
+// timestamp `fromisoformat` reads beyond `parseInstant`'s forms, a TTL the YAML reader cannot
+// tell from a float, and text outside ASCII defer.
+import { serviceTiers } from "../../commands-dispatch/pycompat.ts";
+import { preference } from "../../core/assets.ts";
+import type { YamlMap } from "../../core/yaml.ts";
+import { parseInstant } from "../../supervision/text.ts";
+import { PyValueError } from "../landing/forge/errors.ts";
+import { isDict, PyFloat } from "../landing/forge/py-json.ts";
+import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
+import { LedgerAccessError, ledgerEntries } from "./ledger-read.ts";
+import { Defer, isAscii } from "./report-text.ts";
+import { runKey, sameRun } from "./resolutions.ts";
+import { parsePme } from "./review-identity.ts";
+
+const ROLES = ["implementer", "reviewer", "orchestrator"];
+const TIERS = ["trivial", "standard", "hard", "frontier"];
+const RISKS = ["low", "medium", "high"];
+/** `orch_dispatch_orchestrator.RUBRIC_KEYS`. */
+const RUBRIC = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
+const RERUN = "rerun select with a fresh --run-id";
+const UNNAMED = "pass the run ID printed by select with --selection";
+const MISSING = `run orch.py ledger-check for missing or duplicate receipts, then ${RERUN}`;
+const INVALID = `run orch.py ledger-check to inspect the invalid receipt; ${RERUN}`;
+const EXPIRED = `receipt expired or dated in the future; ${RERUN}`;
+const TTL = "set preferences.selection.receipt_ttl_hours to a positive integer";
+
+/** A receipt and the `select` row that binds a worker run to it, when one does. */
+export interface Lookup {
+  readonly receipt: PyObject;
+  readonly bound: PyObject | undefined;
+}
+
+/** `type(value) in (int, float)`: JSON numbers, which booleans are not. */
+const numeric = (value: PyJson | undefined): boolean =>
+  typeof value === "number" || value instanceof PyFloat;
+
+/** `core._ts(row)` in epoch microseconds, or undefined where Python gives None. */
+function stamp(row: PyObject): number | undefined {
+  const ts = row.get("ts");
+  if (numeric(ts)) throw new Defer("str() of a numeric ts may read as a date");
+  if (typeof ts !== "string") return undefined;
+  if (!isAscii(ts) || ts.includes("W")) throw new Defer("fromisoformat reads this ts alone");
+  return parseInstant(ts)?.micros;
+}
+
+/** `valid_rung`: text `_parse_pme(value, allow_slash=True)` reads. */
+const rung = (value: PyJson | undefined): boolean =>
+  typeof value === "string" && parsePme(value) !== undefined;
+
+/** The keys of a dict, as `set(dict)` holds them. */
+const keys = (value: PyJson | undefined): string[] | undefined =>
+  isDict(value) ? [...value.keys()] : undefined;
+
+/** `set(left) == set(right)`. */
+const sameSet = (left: readonly string[] | undefined, right: readonly string[]): boolean =>
+  left !== undefined &&
+  new Set(left).size === new Set(right).size &&
+  left.every((key) => right.includes(key));
+
+/** The rubric: None, or each `RUBRIC_KEYS` score an int from 0 to 2. */
+function rubricShape(row: PyObject): boolean {
+  const rubric = row.get("rubric");
+  if (rubric === null) return true;
+  if (!isDict(rubric) || !sameSet(keys(rubric), RUBRIC)) return false;
+  return [...rubric.values()].every((v) => typeof v === "number" && v >= 0 && v <= 2);
+}
+
+/** One score of `score_breakdown`: a capability, and a measured cost when it lists one. */
+function score(value: PyJson, escalation: boolean): boolean {
+  if (!isDict(value)) return false;
+  const capability = value.get("capability");
+  if (!numeric(capability) && !(escalation && capability === null)) return false;
+  if (!value.has("measured_cost")) return true;
+  const cost = value.get("measured_cost");
+  return Array.isArray(cost) && cost.every(numeric);
+}
+
+/** The rung, its candidates in order without repeats, and a score for each. */
+function rungShape(row: PyObject): boolean {
+  const [candidates, scores] = [row.get("candidates"), row.get("score_breakdown")];
+  if (!rung(row.get("rung")) || !Array.isArray(candidates) || !candidates.every(rung)) return false;
+  const named = candidates as string[];
+  if (named[0] !== row.get("rung")) return false;
+  if (new Set(named).size !== named.length || !sameSet(keys(scores), named)) return false;
+  const escalation = row.get("escalation") === true;
+  return [...(scores as PyObject).values()].every((value) => score(value, escalation));
+}
+
+/**
+ * `_valid_receipt(core, row)`, in Python's order. A missing key reads as undefined, which no check
+ * admits, so Python's `key in row` tests need no twin; nor does `_valid_id(run_id)`, as `rows` keeps
+ * only rows whose run ID has the selection's key.
+ */
+function validReceipt(row: PyObject): boolean {
+  const optional = row.get("role") === "orchestrator" ? [null] : [];
+  const ref = row.get("ref");
+  return (
+    stamp(row) !== undefined &&
+    typeof row.get("repo") === "string" &&
+    (ref === null || typeof ref === "string") &&
+    ROLES.includes(row.get("role") as string) &&
+    [...TIERS, ...optional].includes(row.get("complexity") as string) &&
+    [...RISKS, ...optional].includes(row.get("risk") as string) &&
+    typeof row.get("provisional") === "boolean" &&
+    serviceTiers.includes(row.get("service_tier") as string) &&
+    rubricShape(row) &&
+    rungShape(row)
+  );
+}
+
+/** `_ttl(core, assets)`: the receipt's lifetime in hours, 24 unless the preference sets one. */
+function ttl(assets: YamlMap): number {
+  const hours = preference(assets, "selection.receipt_ttl_hours");
+  if (hours === undefined) return 24;
+  // The YAML reader reads both 24 and 24.0 as 24, which Python's int check tells apart.
+  if (typeof hours === "number") throw new Defer("a set receipt TTL may be a float");
+  throw new PyValueError(TTL);
+}
+
+/** `_stale(core, receipt, now, hours)`: expired, or dated after `now`. */
+function stale(receipt: PyObject, now: number, hours: number): boolean {
+  const at = stamp(receipt);
+  return at === undefined || now < at || now - at >= hours * 3_600_000_000;
+}
+
+/** `_rows(core, path, run_id)`: the receipt and binding rows of the run, in ledger order. */
+function rows(ledger: string, selection: string): PyObject[] {
+  try {
+    const read = { events: ["select-receipt", "select"], strict: true };
+    return ledgerEntries(ledger, read).flatMap(([, row]) =>
+      sameRun(row.get("run_id"), selection) ? [row] : [],
+    );
+  } catch (error) {
+    // Python's action names the ledger's path.
+    if (error instanceof LedgerAccessError) throw new Defer("the ledger cannot be read");
+    throw error;
+  }
+}
+
+/**
+ * `lookup(core, selection, assets, path, now)` with `now` in epoch microseconds: the run's one valid
+ * receipt that is bound or still fresh. The lookup observer runs only under the identity router,
+ * which the caller defers.
+ */
+export function lookup(selection: string, assets: YamlMap, ledger: string, now: number): Lookup {
+  if (runKey(selection) === undefined) throw new PyValueError(UNNAMED);
+  const found = rows(ledger, selection);
+  const receipts = found.filter((row) => row.get("event") === "select-receipt");
+  const receipt = receipts.length === 1 ? receipts[0] : undefined;
+  if (receipt === undefined) throw new PyValueError(MISSING);
+  if (!validReceipt(receipt)) throw new PyValueError(INVALID);
+  const bound = found.find((row) => row.get("event") === "select" && row.has("worker_run"));
+  if (bound === undefined && stale(receipt, now, ttl(assets))) throw new PyValueError(EXPIRED);
+  return { receipt, bound };
+}

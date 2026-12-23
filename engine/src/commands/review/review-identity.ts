@@ -72,7 +72,7 @@ function reviewHead(value: unknown): string {
 }
 
 /** `_parse_pme(value, allow_slash=True)`: `provider:model@effort`, or with a slash. */
-function parsePme(value: unknown): Pme | undefined {
+export function parsePme(value: unknown): Pme | undefined {
   if (typeof value !== "string") return undefined;
   if (!isAscii(value)) throw new Defer("_parse_pme reads str.isprintable and str.strip");
   const text = pyStrip(value);

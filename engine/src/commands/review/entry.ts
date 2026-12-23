@@ -40,5 +40,6 @@ export * from "./round-inputs.ts";
 export * from "./round-lineage.ts";
 export * from "./row-types.ts";
 export * from "./scope.ts";
+export * from "./selection-load.ts";
 export * from "./turn.ts";
 export * from "./values.ts";
