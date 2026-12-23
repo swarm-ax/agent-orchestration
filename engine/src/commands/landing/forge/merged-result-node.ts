@@ -1,56 +1,75 @@
 // Node's ports for `mergedResultCheck`: the temporary tree, the check writing to Python's pipe (a
-// FIFO that a thread drains as `_pump_check` does while spawnSync waits), and the processes that
-// started during the check and still hold that pipe once it exits (Linux reads /proc; other
-// platforms ask lsof and ps). The leftover lines are advisory (cases.md D3). scriptc cannot lower
-// spawnSync's file-descriptor stdio, so the native binary cannot carry `nodeRunCheck`.
+// FIFO that a node child drains as `_pump_check` does, while spawnSync waits for that child), and
+// the processes that started during the check and still hold that pipe once it exits (Linux reads
+// /proc; other platforms ask lsof and ps). The leftover lines are advisory (cases.md D3). scriptc
+// cannot lower spawnSync's file-descriptor stdio, so the native binary cannot carry `nodeRunCheck`.
 import { spawnSync } from "node:child_process";
-import type { SpawnSyncReturns } from "node:child_process";
 import * as fs from "node:fs";
-import { constants } from "node:os";
-import { Worker } from "node:worker_threads";
 
 import { pythonRegex } from "../../../parity/regex.ts";
-import type { CheckOutcome, CheckRequest, CheckRun, Holder, TempTree } from "./merged-result.ts";
+import type { CheckRequest, CheckRun, Holder, TempTree } from "./merged-result.ts";
 import { CHECK_TAIL } from "./merged-result.ts";
 
 const TOOLS = { PATH: "/usr/sbin:/usr/bin:/bin:/sbin", LC_ALL: "C" };
 const PID = pythonRegex(String.raw`^[0-9]+\Z`);
 const PS_LINE = pythonRegex(String.raw`^ *([0-9]+) (.*)\Z`);
-// The pump's last reads end within a few milliseconds; past this the run defers.
+// The pump's last reads end within milliseconds of the check; past this the run defers.
 const PUMP_WAIT_MS = 10_000;
-/** `_pump_check` on a thread: the pipe's last `CHECK_TAIL` bytes; once the check exits (`stop`),
- * at most 16 more reads. `state` is [stop, done (1, or 2 when a read failed), tail size]. */
+/** `_run_check` in a node child, so the pump has an event loop of its own: it starts the request
+ * on stdin with stdout and stderr on fd 4, kills it at the timeout, keeps the last `CHECK_TAIL`
+ * bytes of fd 3 and, once the check exits, reads at most 16 more times. It prints the outcome and
+ * the tail as JSON. */
 const PUMP = `
-const { workerData: { fd, shared } } = require("node:worker_threads");
-const { readSync } = require("node:fs");
-const state = new Int32Array(shared, 0, 3);
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const { Socket } = require("node:net");
+const { constants } = require("node:os");
+const { file, args, cwd, env, timeoutMs } = JSON.parse(fs.readFileSync(0, "utf8"));
 const chunk = Buffer.alloc(65536);
 let tail = Buffer.alloc(0);
-let drained = 0;
-try {
-  for (;;) {
-    const stop = Atomics.load(state, 0) === 1;
-    if (stop && ++drained > 16) break;
+const keep = (bytes) => {
+  tail = Buffer.concat([tail, bytes]);
+  tail = tail.subarray(Math.max(0, tail.length - ${CHECK_TAIL}));
+};
+let pipe;
+const done = (outcome) => {
+  if (pipe !== undefined) {
+    pipe.pause();
+    for (let bytes; (bytes = pipe.read()) !== null; ) keep(bytes);
+  }
+  for (let drained = 0; drained < 16; drained++) {
     let size;
     try {
-      size = readSync(fd, chunk, 0, chunk.length, null);
-    } catch (error) {
-      if (error.code !== "EAGAIN") throw error;
-      if (stop) break;
-      Atomics.wait(state, 0, 0, 1);
-      continue;
+      size = fs.readSync(3, chunk, 0, chunk.length, null);
+    } catch {
+      break;
     }
     if (size === 0) break;
-    tail = Buffer.concat([tail, chunk.subarray(0, size)]);
-    tail = tail.subarray(Math.max(0, tail.length - ${CHECK_TAIL}));
+    keep(chunk.subarray(0, size));
   }
-  new Uint8Array(shared, 12).set(tail);
-  Atomics.store(state, 2, tail.length);
-  Atomics.store(state, 1, 1);
+  fs.writeSync(1, JSON.stringify({ outcome, tail: tail.toString("base64") }));
+  process.exit(0);
+};
+let child;
+try {
+  child = spawn(file, args, { cwd, env, stdio: ["ignore", 4, 4] });
 } catch {
-  Atomics.store(state, 1, 2);
+  done({ kind: "error" });
 }
-Atomics.notify(state, 1);
+fs.closeSync(4);
+pipe = new Socket({ fd: 3, readable: true, writable: false });
+pipe.on("data", keep);
+let late = false;
+const timer = setTimeout(() => {
+  late = true;
+  child.kill("SIGKILL");
+}, timeoutMs);
+child.on("error", () => done({ kind: "error" }));
+child.on("exit", (code, signal) => {
+  clearTimeout(timer);
+  const status = signal === null ? code : -constants.signals[signal];
+  done(late ? { kind: "timeout" } : { kind: "exit", status });
+});
 `;
 
 /** `_resetperms` on every directory below `path`, so the second removal can list and unlink. */
@@ -80,13 +99,33 @@ export const nodeTempTree: TempTree = {
   },
 };
 
-function outcomeOf(result: SpawnSyncReturns<Buffer>): CheckOutcome {
-  const error = result.error;
-  if (error)
-    return "code" in error && error.code === "ETIMEDOUT" ? { kind: "timeout" } : { kind: "error" };
-  // An unknown signal reads NaN, which the caller defers.
-  if (result.signal !== null) return { kind: "exit", status: -constants.signals[result.signal] };
-  return { kind: "exit", status: result.status ?? NaN };
+/** The pump's JSON, or null for anything else. An unknown signal's status is null, read as NaN,
+ * which the caller defers. */
+function pumped(stdout: string): CheckRun | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("outcome" in parsed) ||
+    !("tail" in parsed)
+  )
+    return null;
+  const { outcome, tail } = parsed;
+  if (typeof tail !== "string" || typeof outcome !== "object" || outcome === null) return null;
+  const output = Buffer.from(tail, "base64");
+  if (output.length > CHECK_TAIL || !("kind" in outcome)) return null;
+  const holders = (): Holder[] => [];
+  if (outcome.kind === "timeout" || outcome.kind === "error")
+    return { outcome: { kind: outcome.kind }, output, holders };
+  if (outcome.kind !== "exit" || !("status" in outcome)) return null;
+  const { status } = outcome;
+  if (status !== null && typeof status !== "number") return null;
+  return { outcome: { kind: "exit", status: status ?? NaN }, output, holders };
 }
 
 const processes = (): Set<number> =>
@@ -136,62 +175,38 @@ export function lsofHolders(path: string, run = toolOutput): Holder[] {
   return holders;
 }
 
-const close = (fd: number): void => {
-  try {
-    fs.closeSync(fd);
-  } catch {
-    // Nothing more reads or writes it.
-  }
-};
-
-function spawned(request: CheckRequest, write: number): CheckOutcome {
-  try {
-    return outcomeOf(
-      spawnSync(request.file, request.args, {
-        cwd: request.cwd,
-        env: request.env,
-        stdio: ["ignore", write, write],
-        timeout: request.timeoutMs,
-        killSignal: "SIGKILL",
-        shell: false,
-      }),
-    );
-  } catch {
-    return { kind: "error" };
-  }
-}
-
-/** The check under spawnSync: stdin /dev/null, stdout and stderr on a FIFO at `output`. Any error
- * of node's own is an error outcome, which the caller defers. */
+/** The check under the pump: stdin /dev/null, stdout and stderr on a FIFO at `output`. Any error
+ * of node's own (the FIFO, the pump, its JSON) is an error outcome, which the caller defers. */
 export function nodeRunCheck(request: CheckRequest, platform: string = process.platform): CheckRun {
   const fds: number[] = [];
   try {
     if (spawnSync("mkfifo", ["-m", "600", "--", request.output], { env: TOOLS }).status !== 0)
       throw new Error("no pipe");
     const read = fs.openSync(request.output, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-    fds.push(read);
-    const write = fs.openSync(request.output, fs.constants.O_WRONLY);
-    fds.push(write);
+    fds.push(read, fs.openSync(request.output, fs.constants.O_WRONLY));
     const pipe = fs.fstatSync(read);
     const before = platform === "linux" ? processes() : new Set<number>();
-    const state = new Int32Array(new SharedArrayBuffer(12 + CHECK_TAIL), 0, 3);
-    new Worker(PUMP, { eval: true, workerData: { fd: read, shared: state.buffer } }).unref();
-    // The pump owns `read`: should it not finish, it stays open, so no other file takes its number.
-    fds.length = 0;
-    const outcome = spawned(request, write);
-    close(write);
-    Atomics.store(state, 0, 1);
-    Atomics.notify(state, 0);
-    if (Atomics.wait(state, 1, 0, PUMP_WAIT_MS) === "timed-out") throw new Error("no tail");
-    close(read);
-    if (Atomics.load(state, 1) !== 1) throw new Error("no tail");
-    const output = new Uint8Array(state.buffer, 12, Atomics.load(state, 2)).slice();
+    const { file, args, cwd, env, timeoutMs } = request;
+    const result = spawnSync(process.execPath, ["-e", PUMP], {
+      input: JSON.stringify({ file, args, cwd, env, timeoutMs }),
+      stdio: ["pipe", "pipe", "ignore", ...fds],
+      env: TOOLS,
+      timeout: timeoutMs + PUMP_WAIT_MS,
+      killSignal: "SIGKILL",
+    });
+    const run = result.status === 0 ? pumped(result.stdout.toString("utf8")) : null;
+    if (run === null) throw new Error("no tail");
     const holders = () =>
       platform === "linux" ? procHolders(before, pipe) : lsofHolders(request.output);
-    return { outcome, output, holders };
+    return { ...run, holders };
   } catch {
     return { outcome: { kind: "error" }, output: new Uint8Array(), holders: () => [] };
   } finally {
-    for (const fd of fds) close(fd);
+    for (const fd of fds)
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Nothing more reads or writes it.
+      }
   }
 }
