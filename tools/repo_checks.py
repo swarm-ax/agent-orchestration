@@ -24,12 +24,12 @@ from .repo_markdown import (
     check_pinned,
     check_pointers,
     check_private_terms,
-    load_orch,
 )
 from .repo_added_comments import check_added_comments
 from .repo_gate_imports import check_gate_imports, has_gate_sources
 from .repo_identity_boundary import check_identity_boundary
 from .repo_hot_path import check_hot_path
+from .repo_policy import load_repo_policy
 from .repo_lint import LIMITS, limits_for, line_count, load_config
 from .repo_suite_cpu import check_suite_cpu
 from .repo_terms import installed_version, minimum_version
@@ -221,8 +221,7 @@ def check_test_weights(root, report, base, run):
 
 # ---------- check ----------
 def check_skill_version_policy(root, report):
-    orch = load_orch()
-    policy = orch._load_repo_policy(os.fspath(root), check_fs=False)
+    policy = load_repo_policy(root)
     options = policy["parsed"].get("Review-options", {})
     if not options or "Skill-version" in policy["invalid_fields"]:
         return
