@@ -13,7 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 
 import { listRecentPrLineage, openStateStore } from "../../state-store/entry.ts";
@@ -249,6 +249,13 @@ void test("a `..` after a named component leaves the round to Python alone (l3-r
   const env = { AGENT_ORCHESTRATION_ASSETS: `${f.home}/lex/link/../assets.yaml` };
   assert.equal(await followRound(plain, f.ctx(env), python), undefined);
   assert.deepEqual([f.log, f.closed("r")], [{ calls: [], stderr: "" }, []]);
+  // A leading `..` climbs from the working directory, which is already physical: it is bridged.
+  const ledger = join(f.home, "ledger.jsonl");
+  const climbing = ["--ledger", relative(f.cwd, ledger), "--run-id", "r1", "--ref", "v1"];
+  assert.ok(climbing[1]?.startsWith("../"), climbing[1]);
+  const rows = [round("r", f.base, f.head), close("r")];
+  assert.equal(await followRound(climbing, f.ctx(), f.python(ledger, rows)), 0);
+  assert.deepEqual(f.closed("r"), [["v1", f.head]]);
 });
 
 void test("a run that appends nothing leaves the ledger's directory as it was (l3-r1 F3)", async () => {
@@ -267,4 +274,20 @@ void test("a run that appends nothing leaves the ledger's directory as it was (l
   assert.equal(await followRound(kept, f.ctx(), silent), 0);
   assert.equal(await followRound([...kept, "--run-id", "r1"], f.ctx(), silent), 0);
   assert.deepEqual([readdirSync(dir), f.log.calls.length, f.log.stderr], [["ledger.jsonl"], 3, ""]);
+});
+
+void test("a note stderr cannot take loses only itself: the later rows are still bridged (l3-r1 F2)", async () => {
+  // The first close has no round before it, so its note goes to a stderr that throws; the second
+  // close, after another run's round, still closes v1.
+  const f = fixture("l3-lost-note");
+  const ledger = join(f.home, "ledger.jsonl");
+  const rows = [close("r"), { ...round("r", f.base, f.head), run_id: "r0" }, close("r")];
+  const ctx = {
+    ...f.ctx(),
+    stderr: () => {
+      throw new Error("EPIPE");
+    },
+  };
+  assert.equal(await followRound(["--ref", "v1"], ctx, f.python(ledger, rows, 5)), 5);
+  assert.deepEqual(f.closed("r"), [["v1", f.head]]);
 });
