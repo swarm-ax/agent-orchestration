@@ -174,14 +174,39 @@ function write(dir: string, round: number, index: number, tag = "burst"): string
     .replace("sample", `${tag}-row-${round}-${index}`);
 }
 
+// daemon-client.ts gives a caller 5 s (deadlineMs) before it falls back to direct dispatch and
+// returns undefined. 128 connections each waiting on a durable group commit take ~2.8 s on an idle
+// CI runner and ~3.9 s on an idle 32-core host, so a loaded shard crosses 5 s and every writer
+// reports `undefined` at once. The burst measures commit correctness, so it waits longer and names
+// why a writer got no reply; latency stays bounded by the bench's own --check limits.
+const burstWaitMs = 60_000;
+
 /** One round of 128 concurrent keyed writers, each on its own connection; every one must commit. */
 export async function burst(dir: string, copy: Copy, round: number): Promise<number> {
   const batch = Array.from({ length: 128 }, (_, i) => write(dir, round, i));
+  const socketErrors = new Set<string>();
+  const connect = (path: string): Socket => {
+    const socket = createConnection(path);
+    socket.once("error", (error: NodeJS.ErrnoException) =>
+      socketErrors.add(error.code ?? error.message),
+    );
+    return socket;
+  };
   const start = performance.now();
-  const replies = await Promise.all(batch.map((raw) => copy.remote(raw)));
+  const replies = await Promise.all(batch.map((raw) => copy.remote(raw, connect, burstWaitMs)));
   const elapsed = performance.now() - start;
   const failed = replies.filter((reply) => reply?.includes('"status":0') !== true);
-  assert.equal(failed.length, 0, `${failed.length} writers failed: ${String(failed[0])}`);
+  const cause =
+    socketErrors.size > 0
+      ? `socket errors: ${[...socketErrors].join(", ")}`
+      : elapsed >= burstWaitMs
+        ? `no reply within ${burstWaitMs} ms`
+        : "closed or invalid reply";
+  assert.equal(
+    failed.length,
+    0,
+    `${failed.length} writers failed after ${elapsed.toFixed(0)} ms (${cause}): ${String(failed[0])}`,
+  );
   return elapsed;
 }
 
