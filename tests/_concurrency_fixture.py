@@ -139,7 +139,7 @@ class LockMetrics:
         self.acquired = []
         self.samples = []
         self.scanned = {}
-        self.syncs = 0
+        self.syncs = []
 
     @contextmanager
     def measure(self):
@@ -170,7 +170,10 @@ class LockMetrics:
 
         def measured_fsync(fd):
             if any(Path(path).name == "ledger.jsonl.write.lock.sqlite" for _, path in self.acquired):
-                self.syncs += 1
+                caller = sys._getframe(1)
+                info = os.fstat(fd)
+                self.syncs.append((caller.f_code.co_name, caller.f_back.f_code.co_name,
+                                   info.st_dev, info.st_ino))
             fsync(fd)
 
         file_lock, sqlite_lock = measured(ledger._file_lock), measured(ledger._sqlite_lock)
