@@ -497,9 +497,10 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
                 return final_action[1]
             if final_action is None:
                 return 0
-    except OSError:
+    except OSError as exc:
         gate.inputs = None
-        return gate.hold("receipt-unwritable", "hold landing; make the landing receipt path writable")
+        unusable = isinstance(exc, core._sibling_module("orch_landing_base").LandingLockUnusable)
+        return gate.hold("receipt-unwritable", f"hold landing; {exc if unusable else 'make the landing receipt path writable'}")
     except ValueError as exc:
         gate.inputs = None
         retry = _landing_retry(core, a, exc)

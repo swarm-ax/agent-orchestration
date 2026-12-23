@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 import json
 import os
@@ -332,27 +332,51 @@ def verify_live_range(
     return live
 
 
+class LandingLockUnusable(OSError):
+    """A landing lock file that cannot be opened or locked; a held one is waited for instead."""
+
+
+def lock_file_path(directory, name):
+    """`name` in the real `directory`, or in its nearest ancestor where SQLite can open it (504 bytes: 512 less `-journal`)."""
+    while len(os.fsencode(path := os.path.join(directory, name))) > 504:
+        directory = os.path.dirname(directory)
+    return path
+
+
 def target_lock_path(ledger_path, target):
-    """Per-target execution lock path (`land.<sha256(target)>.lock`) in the ledger directory."""
+    """Per-target execution lock (`land.<sha256(target)>.lock.sqlite`, shared with the engine) beside the ledger."""
     directory = os.path.dirname(os.path.realpath(ledger_path))
     os.makedirs(directory, exist_ok=True)
     digest = sha256(str(target).encode("utf-8")).hexdigest()
-    return os.path.join(directory, f"land.{digest}.lock")
+    return lock_file_path(directory, f"land.{digest}.lock.sqlite")
+
+
+def queue_lock_path(attempt):
+    """The queue attempt's lock `land-queue.<sha256(attempt)>.lock.sqlite`, beside the receipt."""
+    return lock_file_path(os.path.dirname(attempt), f"land-queue.{sha256(os.fsencode(attempt)).hexdigest()}.lock.sqlite")
 
 
 @contextmanager
 def bounded_file_lock(core, path, deadline=None):
-    """Acquire an exclusive file lock without exceeding `deadline` when bounded."""
-    if deadline is None:
+    """Exclusive lock; a `.lock.sqlite` one is polled every 50 ms and, as `flock` was, waited for unless `deadline` bounds it."""
+    sqlite = path.endswith(".lock.sqlite")
+    if deadline is None and not sqlite:
         with core._file_lock(path):
             yield
         return
+    lock = core._sqlite_lock if sqlite else core._file_lock
     while True:
-        with core._file_lock(path, blocking=False) as acquired:
+        with ExitStack() as held:
+            try:
+                acquired = held.enter_context(lock(path, blocking=False))
+            except OSError as exc:
+                if not sqlite:
+                    raise
+                raise LandingLockUnusable(f"landing lock {path} is unusable ({exc.strerror or exc}); make it a regular 0600 file you own in a writable directory, then retry") from exc
             if acquired:
                 yield
                 return
-        remaining = deadline - time.monotonic()
+        remaining = 0.05 if deadline is None else deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("wait-checks budget expired while waiting for lock")
         time.sleep(min(0.05, remaining))
@@ -513,7 +537,7 @@ def execute_queue_or_merge(
     ledger_path = core._opt_str(a, "ledger") or core.def_ledger(core._opt_str(a, "assets") or core.def_assets())
     regime = inputs.get("merge_queue_checks") or "auto"
     merged_check = inputs.get("merged_result_check")
-    with core._file_lock(target_lock_path(ledger_path, current["target"])):
+    with bounded_file_lock(core, target_lock_path(ledger_path, current["target"])):
         live = core._landing_preflight._landing_forge_call(
             core, a, "read", attestation=None if status else adapter_attestation,
         )

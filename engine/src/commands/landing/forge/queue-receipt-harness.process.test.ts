@@ -137,10 +137,10 @@ def validate(_core, *, live=None):
     fail(step("validate"))
 
 @contextlib.contextmanager
-def lock(path, *args, **kw):
+def lock(path, *args, blocking=True):
     record("lock", path)
     try:
-        yield
+        yield None if blocking else True
     finally:
         record("unlock", path)
 
@@ -153,7 +153,7 @@ def before():
     fail(step("before"))
 
 core._landing_forge_call = forge
-core._file_lock = lock
+core._sqlite_lock = lock
 core._default_repo_dir = repo_dir
 base.is_base_invariant = invariant
 base.verify_live_range = verify_range

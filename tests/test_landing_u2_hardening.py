@@ -469,6 +469,7 @@ elif req["operation"] == "status":
         self.set_forge(merge_queue=True)
         landing_base = orch._sibling_module("orch_landing_base")
         lock_file = landing_base.target_lock_path(str(self.ledger), self.ref)
+        self.assertTrue(lock_file.endswith(".lock.sqlite"), lock_file)
         prev_env = self.env
         self.env = {
             **prev_env,
@@ -477,7 +478,7 @@ elif req["operation"] == "status":
             "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.15",
         }
         try:
-            with orch._file_lock(lock_file):
+            with orch._sqlite_lock(lock_file):
                 t0 = time.monotonic()
                 out = self.cli(
                     "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",

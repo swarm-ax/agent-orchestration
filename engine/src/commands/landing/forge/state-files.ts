@@ -26,7 +26,13 @@ export interface StateFiles {
   makedirs(directory: string): void;
 }
 
-/** `core._file_lock` (blocking) and one non-blocking attempt; no production lock yet (#617 B6g1). */
+/**
+ * `lock` waits as `bounded_file_lock` without a deadline: a `.lock.sqlite` path polls
+ * `core._sqlite_lock(blocking=False)` every 50 ms without limit, any other path takes
+ * `core._file_lock`. `tryLock` is one non-blocking attempt. For a `.lock.sqlite` path both raise
+ * `LandingLockUnusable` with its message when the file cannot be opened or locked. No production
+ * lock yet (#617 B6g1).
+ */
 export interface Locks {
   lock<T>(path: string, work: () => T): T;
   tryLock<T>(path: string, work: () => T): { readonly value: T } | undefined;

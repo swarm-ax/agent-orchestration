@@ -10,7 +10,7 @@
   },
   "passages": [
     ["references/review.md", "Add `--land --adapter ADAPTER` to an independent `review-round` call", "58e97251a049688c2a36c6dae79bc25a5395d88c28c492a7d92b2034f45431ef"],
-    ["references/repo-policy.md", "committed regular-file policy", "d29d606dbb6d6daddda26fd0a5617cbdfb0da6266b7819f66dfeceff4fe530de"]
+    ["references/repo-policy.md", "committed regular-file policy", "cec85268a6289bda428e86d20f7a52e3d0f348f9c59148b197519e5aca57c409"]
   ],
   "replay": [
     {"call": {"action": "scope", "ref": "EX-42"}, "response": "action: ok", "orch": ["scope", "--repo", "checkout", "--base", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "--expect", "index.txt", "--max-files", "1", "--max-lines", "4"], "rc": 0},

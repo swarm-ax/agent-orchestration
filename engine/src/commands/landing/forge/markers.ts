@@ -66,9 +66,25 @@ function ledgerDirectory(files: StateFiles, ledger: string): string {
   return directory;
 }
 
-/** `target_lock_path`: `land.<sha256(target)>.lock` beside the ledger. */
+/** `lock_file_path`: `name` in the real `directory`, or in its nearest ancestor where SQLite can
+ * open it (504 bytes: 512 less `-journal`). */
+export function lockFilePath(directory: string, name: string): string {
+  let parent = directory;
+  while (Buffer.byteLength(pyJoin(parent, name)) > 504) parent = pySplit(parent)[0];
+  return pyJoin(parent, name);
+}
+
+/** `target_lock_path`: `land.<sha256(target)>.lock.sqlite` beside the ledger. */
 export const targetLockPath = (files: StateFiles, ledger: string, target: PyJson): string =>
-  pyJoin(ledgerDirectory(files, ledger), `land.${sha256(pyStr(target))}.lock`);
+  lockFilePath(ledgerDirectory(files, ledger), `land.${sha256(pyStr(target))}.lock.sqlite`);
+
+/** `queue_lock_path`: `land-queue.<sha256(attempt)>.lock.sqlite` beside the receipt. Python hashes
+ * `os.fsencode(attempt)`, which matches UTF-8 for every path the port can spell. */
+export const queueLockPath = (attempt: string): string =>
+  lockFilePath(
+    pySplit(attempt)[0],
+    `land-queue.${createHash("sha256").update(attempt, "utf8").digest("hex")}.lock.sqlite`,
+  );
 
 /** `attempt_marker_path`: `land-attempt.<sha256(json.dumps([adapter, target, base_ref, head,
  * operation]))>.json` beside the ledger. */

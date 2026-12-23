@@ -33,6 +33,7 @@ import {
   PyOSError,
   pySplit,
   PyTimeoutError,
+  queueLockPath,
   readAttemptMarker,
   reportedQueueStatus,
   saveQueuedReceipt,
@@ -66,7 +67,7 @@ void test("the lock, marker and attempt names are Python's (Q21)", (t) => {
   mkdirSync(join(root, "state"));
   symlinkSync("state", join(root, "link"));
   const ledger = "link/../link/ledger.jsonl";
-  assert.equal(targetLockPath(files, ledger, TARGET), `${root}/state/land.${LOCK}.lock`);
+  assert.equal(targetLockPath(files, ledger, TARGET), `${root}/state/land.${LOCK}.lock.sqlite`);
   const key = ["github", TARGET, "main", SHA, "queue"];
   assert.equal(attemptMarkerPath(files, ledger, key), `${root}/state/land-attempt.${MARKER}.json`);
   const env = { HOME: `${root}/` };
@@ -77,9 +78,38 @@ void test("the lock, marker and attempt names are Python's (Q21)", (t) => {
   // The marker's directory is created as `os.makedirs` creates it; its names stay Python's.
   assert.equal(
     targetLockPath(files, "new/deep/ledger.jsonl", 12),
-    `${root}/new/deep/land.${"6b51d431df5d7f141cbececcf79edf3dd861c3b4069f0b11661a3eefacbba918"}.lock`,
+    `${root}/new/deep/land.${"6b51d431df5d7f141cbececcf79edf3dd861c3b4069f0b11661a3eefacbba918"}.lock.sqlite`,
   );
   assert.ok(lstatSync(join(root, "new/deep")).isDirectory());
+  // `sha256(attempt.encode())` from Python names the queue lock beside the receipt.
+  assert.equal(
+    queueLockPath("/x/r.json.queue-0000"),
+    "/x/land-queue.df04343b34296508fd138b0578200ec84bd9f9055baa1df462d6908417ea9725.lock.sqlite",
+  );
+});
+
+void test("a lock path over SQLite's 504 bytes moves to the nearest ancestor where it fits", () => {
+  const parts = Array.from({ length: 9 }, (_, index) => String(index).repeat(60));
+  const attempt = `/${parts.join("/")}/r.json.queue-0000`;
+  const lock = queueLockPath(attempt);
+  const directory = pySplit(lock)[0];
+  assert.ok(Buffer.byteLength(lock) <= 504, lock);
+  assert.ok(attempt.startsWith(`${directory}/`), lock);
+  const child = attempt.slice(0, attempt.indexOf("/", directory.length + 1));
+  assert.ok(Buffer.byteLength(pyJoin(child, pySplit(lock)[1])) > 504, lock);
+});
+
+void test("a lock path of 504 bytes stays beside the receipt and one of 505 moves up", () => {
+  for (const [size, beside] of [
+    [504, true],
+    [505, false],
+  ] as const) {
+    let directory = ""; // `size` bytes with `/` and the 87-byte queue lock name
+    while (size - 88 - directory.length > 62) directory += `/${"d".repeat(60)}`;
+    directory += `/${"e".repeat(size - 88 - directory.length - 1)}`;
+    const lock = queueLockPath(`${directory}/r.json.queue-0000`);
+    assert.equal(pySplit(lock)[0] === directory, beside, lock);
+  }
 });
 
 void test("a ledger directory that cannot be made fails as os.makedirs does, naming the deepest mkdir", (t) => {

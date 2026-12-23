@@ -1,6 +1,7 @@
 // F11 by example: the GitHub marker around a queue mutation, the executable attempt file, and the
 // inputs the port defers. queue-receipt.process.test.ts checks the same functions against Python.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -311,7 +312,7 @@ void test("every executable queue step runs inside the attempt lock, a failed on
         queueWithExecutable(ports, args("/opt/adapter"), current(), new Map(), decision(), null);
       if (name === "queued") assert.ok(run().startsWith("queued"));
       else assert.throws(run, LandingRetry);
-      const lock = `lock ${attempt.slice(attempt.lastIndexOf("/") + 1)}.lock`;
+      const lock = `lock land-queue.${createHash("sha256").update(attempt).digest("hex")}.lock.sqlite`;
       assert.deepEqual(events, [lock, ...steps, "unlock"], name);
     } finally {
       release(dir);

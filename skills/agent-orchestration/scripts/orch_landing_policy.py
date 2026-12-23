@@ -129,6 +129,8 @@ def _landing_inputs(core, a, *, gate_factory=None) -> _LandingInputs | int:
         loaded = {"parsed": target.policy, "invalid": bool(target.error), "identity": identity["parsed"]}
     except TimeoutError:
         return gate.hold("checks-pending", "hold landing; wait-checks budget expired")
+    except core._sibling_module("orch_landing_base").LandingLockUnusable as exc:
+        return gate.hold("receipt-unwritable", f"hold landing; {exc}")
     except ValueError as exc:
         if str(exc).startswith(("use the same canonical forge item", "make the forge adapter return a canonical repo", "unsupported nonnumeric target")):
             gate.last_reason = "preflight"
