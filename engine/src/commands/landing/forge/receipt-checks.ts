@@ -2,10 +2,10 @@
 // receipt against the live range. A target tip that moved since a queued `land` receipt passes only
 // with a valid policy blob anchor and the base invariance (F10.5-F10.17).
 import type { ForgeItem } from "../forge-item.ts";
-import { canonicalLinkedIssues } from "./adapter-call.ts";
 import { isBaseInvariant } from "./base-invariant.ts";
 import { validPolicyBlobOid } from "./blobs.ts";
 import { PyValueError } from "./errors.ts";
+import { sameIssues } from "./live-range.ts";
 import type { LocalGitPorts } from "./local-git.ts";
 import { isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
@@ -58,12 +58,6 @@ function invariant(
     { requireExpectedPolicyBlob: true },
   );
   if (!ok) throw rerun(check, reason);
-}
-
-/** `canonical_linked_issues(left) == canonical_linked_issues(right)`. */
-function sameIssues(left: PyJson, right: PyJson | undefined): boolean {
-  const [mine, theirs] = [canonicalLinkedIssues(left), canonicalLinkedIssues(right)];
-  return mine.length === theirs.length && mine.every((ref, index) => ref === theirs[index]);
 }
 
 /**

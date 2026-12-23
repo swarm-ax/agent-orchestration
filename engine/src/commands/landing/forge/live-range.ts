@@ -15,8 +15,12 @@ const MOVED = "forge range changed before execution";
 /** `_strict_non_base_equal(left, right)`: every range field but the base, and the linked issues. */
 export function strictNonBaseEqual(left: PyJson, right: PyJson): boolean {
   if (KEYS.some((key) => !pyEq(dictGet(left, key), dictGet(right, key)))) return false;
-  const mine = canonicalLinkedIssues(dictGet(left, "linked_issues"));
-  const theirs = canonicalLinkedIssues(dictGet(right, "linked_issues"));
+  return sameIssues(dictGet(left, "linked_issues"), dictGet(right, "linked_issues"));
+}
+
+/** `canonical_linked_issues(left) == canonical_linked_issues(right)`. */
+export function sameIssues(left: PyJson | undefined, right: PyJson | undefined): boolean {
+  const [mine, theirs] = [canonicalLinkedIssues(left), canonicalLinkedIssues(right)];
   return mine.length === theirs.length && mine.every((ref, index) => ref === theirs[index]);
 }
 
