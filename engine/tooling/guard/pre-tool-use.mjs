@@ -1,18 +1,19 @@
 // Keep this entry as JavaScript: TypeScript stripping starts before the compile cache.
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { enableCompileCache } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 if (process.env.AO_CMD_GUARD !== "0") {
   const cache = process.env.XDG_CACHE_HOME;
-  enableCompileCache(
-    join(
-      cache !== undefined && cache !== "" ? cache : join(homedir(), ".cache"),
-      "agent-orchestration",
-      "node",
-    ),
+  // Create the folders private: Node would use the umask, and 002 leaves them group-writable.
+  const compileCache = join(
+    cache !== undefined && cache !== "" ? cache : join(homedir(), ".cache"),
+    "agent-orchestration",
+    "node",
   );
+  mkdirSync(compileCache, { recursive: true, mode: 0o700 });
+  enableCompileCache(compileCache);
   /** @type {unknown} */
   const event = JSON.parse(readFileSync(0, "utf8"));
   const record = event !== null && typeof event === "object" ? event : {};

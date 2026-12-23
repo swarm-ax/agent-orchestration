@@ -35,12 +35,22 @@ permissions() {
   return 1
 }
 
+# Our own tools created this folder under umask 002 (the Ubuntu default), so it
+# is group-writable. `install` takes that access back from a folder we own that
+# is named agent-orchestration or lies below one. A parent such as ~/.cache, a
+# link or another owner's folder is still refused, and the binary is hashed again.
+private() {
+  [ "$install" = true ] && [ ! -h "$1" ] && [ -O "$1" ] || return 1
+  case $1 in */agent-orchestration|*/agent-orchestration/*) chmod go-w "$1" 2>/dev/null ;; *) return 1 ;; esac
+}
+
 directory() {
   [ -d "$1" ] || {
     [ "$install" = true ] && ! [ -h "$1" ] || return 1
     mkdir "$1" 2>/dev/null || [ -d "$1" ] || return 1
   }
-  trusted "$1" "$2"
+  trusted "$1" "$2" && return 0
+  private "$1" && problem= && trusted "$1" "$2"
 }
 
 safe_cache() {

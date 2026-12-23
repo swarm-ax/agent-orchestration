@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -23,6 +31,19 @@ await test("replay the behaviour scenario through stdin, including its regressio
   assert.equal(result.status, 2);
   assert.match(result.stderr, /pgrep -af <pattern>.*kill <literal PID you recorded>/u);
   assert.match(result.stderr, /AO_CMD_GUARD=0/u);
+});
+await test("the compile cache folders stay private under umask 002", (t) => {
+  const cache = mkdtempSync(join(tmpdir(), "guard-cache-"));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const result = spawnSync("sh", ["-c", 'umask 002; exec sh "$1"', "sh", hook], {
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "true" } }),
+    encoding: "utf8",
+    env: { ...process.env, AO_CMD_GUARD: "1", XDG_CACHE_HOME: join(cache, "x") },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  for (const folder of ["x/agent-orchestration", "x/agent-orchestration/node"]) {
+    assert.equal(statSync(join(cache, folder)).mode & 0o077, 0, folder);
+  }
 });
 const codex = readFileSync(new URL("../../../.codex/config.toml", import.meta.url), "utf8");
 const claudeHook = claude.hooks.PreToolUse[0]?.hooks[0];

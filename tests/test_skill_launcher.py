@@ -89,6 +89,41 @@ exit "${{FAIL:-0}}"
         self.assertFalse(self.cache.exists())
         self.assertFalse((self.root / "log").exists())
 
+    def group_writable_cache(self, parent="agent-orchestration"):
+        # the cache as our own tools leave it under umask 002
+        cache = self.root / parent / "bin"
+        entry = cache / "1.2.3" / self.final.parent.name
+        entry.mkdir(parents=True)
+        for folder in (cache.parent, cache, cache.parent / "bin" / "1.2.3", entry):
+            folder.chmod(0o775)
+        self.env["AO_BIN_CACHE_DIR"] = str(cache)
+        return cache, entry
+
+    def test_install_takes_group_write_back_from_its_own_agent_orchestration_folders(self):
+        cache, entry = self.group_writable_cache()
+        planted = entry / "orch"  # what was already inside is not trusted
+        planted.write_text("#!/bin/sh\necho planted\n")
+        planted.chmod(0o700)
+        (entry / "orch.verified").write_text("0" * 64 + " 1 700 1 1 1 1\n")
+        result = self.call("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(planted.read_bytes(), self.payload.read_bytes())
+        for folder in (cache.parent, cache, cache / "1.2.3", entry):
+            self.assertEqual(folder.stat().st_mode & 0o022, 0, folder)
+        self.assertEqual(self.call("classify", AO_NATIVE="require").returncode, 0)
+
+    def test_install_still_refuses_a_group_writable_folder_it_does_not_own_the_name_of(self):
+        cache, entry = self.group_writable_cache("elsewhere")
+        result = self.call("install")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"chmod go-w", result.stderr)
+        self.assertEqual(cache.parent.stat().st_mode & 0o777, 0o775)
+        link = self.root / "agent-orchestration"
+        link.symlink_to(cache.parent)
+        self.env["AO_BIN_CACHE_DIR"] = str(link / "bin")
+        self.assertNotEqual(self.call("install").returncode, 0)
+        self.assertEqual(cache.parent.stat().st_mode & 0o777, 0o775)
+
     def test_abandoned_lock_allows_independent_download(self):
         lock = self.final.parent / ".install"
         for directory in (
