@@ -332,6 +332,8 @@ def build_parser():
     shards.add_argument("--with-ruff", action="store_true", help="include shards that can run without Ruff in the plan")
     shards.add_argument("--run", action="store_true", help="also run each selected shard with the CI CPU budget")
     perf = add("perf", "guard offline CLI latency or unit suite wall time", "perf --runs 7")
+    perf.usage = "%(prog)s [options]"
+    perf.formatter_class = lambda prog: argparse.RawDescriptionHelpFormatter(prog, width=154, max_help_position=32)
     perf.add_argument("--runs", type=int, default=7, help="samples per command after one warmup (default: 7)")
     perf.add_argument("--tolerance-percent", type=float, default=20, metavar="N", help="baseline tolerance percent (default: 20)")
     perf.add_argument("--absolute-ms", type=float, metavar="N", default=150, help="per-command median budget in ms (default: 150)")
