@@ -10,6 +10,7 @@ import {
   guarded,
   isAscii,
   isPrintable,
+  pyStrip,
   readArgs,
   trimEnd,
   type PlanCommandResult,
@@ -60,11 +61,11 @@ function shown(text: string, max: number): string {
 }
 
 function cells(line: string): string[] {
-  const parts = line.trim().split(pipe);
+  const parts = pyStrip(line).split(pipe);
   const escapes = parts.filter((_, at) => at % 2 === 1);
   const joined = parts
     .filter((_, at) => at % 2 === 0)
-    .map((text, at) => (text + (escapes[at] ?? "")).trim());
+    .map((text, at) => pyStrip(text + (escapes[at] ?? "")));
   return parts[0] === "" ? joined.slice(1, joined.length - Number(parts.at(-1) === "")) : joined;
 }
 
@@ -92,7 +93,7 @@ function rowOf(parts: string[], width: number, columns: Map<string, number>): Ro
 function itemsTable(lines: readonly string[], span: readonly [number, number]): Table | undefined {
   for (let at = span[0]; at < span[1]; at++) {
     const line = lines[at] ?? "";
-    const head = line.trimStart().startsWith("|") ? cells(line) : [];
+    const head = pyStrip(line, false).startsWith("|") ? cells(line) : [];
     if (!head.some((col) => col.toLowerCase() === "needs owner")) continue;
     const columns = new Map<string, number>();
     const used = new Set<number>();
@@ -104,7 +105,7 @@ function itemsTable(lines: readonly string[], span: readonly [number, number]): 
     const rows: Row[] = [];
     for (let next = at + 1; next < span[1]; next++) {
       const body = lines[next] ?? "";
-      if (!body.trimStart().startsWith("|")) break;
+      if (!pyStrip(body, false).startsWith("|")) break;
       const parts = cells(body);
       const rule = next === at + 1 && parts.length > 0;
       if (!rule || !parts.every((part) => separator.test(part)))

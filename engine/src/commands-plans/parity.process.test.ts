@@ -83,6 +83,10 @@ const check = (name: string, args: string[], extra: Partial<Case> = {}): Case =>
   args,
   ...extra,
 });
+const feff = (name: string, row: string, lead = ""): Case =>
+  check(`multi-item with U+FEFF ${name}`, ["p.md", "--multi-item", "--plans-dir", "."], {
+    files: { "p.md": `## Current state\n${lead}| ID | Item | Needs owner |\n|-|-|-|\n${row}\n` },
+  });
 const sandbox = (
   name: string,
   command: Command,
@@ -328,6 +332,8 @@ const cases: Case[] = [
     files: { "p.md": bad(2) },
   }),
   check("multi-item of a missing plan", ["no.md", "--multi-item"]),
+  feff("after no", "| a | A | no\ufeff |"),
+  feff("before the header", "| a | A | no |", "\ufeff"),
   check("plans dir without multi-item", ["p.md", "--plans-dir", "x"], { files: { "p.md": good } }),
   check("assets flag", ["p.md", "--assets", "x"], { files: { "p.md": good } }),
   check("tilde plans dir", ["p.md", "--plans-dir", "~/x"], {
