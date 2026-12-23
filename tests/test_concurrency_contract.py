@@ -145,8 +145,8 @@ class TestConcurrencyContract(unittest.TestCase):
                     results = [receive(channel, deadline) for _, channel in children]
                 self.assert_writes(fixture, writers, scale, results)
                 samples = defaultdict(list)
-                for locks, scans, syncs in results[:writers]:
-                    self.assertEqual(syncs, [], "unexpected fsync under the ledger writer lock")
+                self.assert_rotation_syncs(fixture, results[:writers])
+                for locks, scans, _ in results[:writers]:
                     self.assertEqual(scans, {})
                     for lock, wait, hold in locks:
                         samples[lock].append((wait, hold))
@@ -157,6 +157,19 @@ class TestConcurrencyContract(unittest.TestCase):
                 if wall > .35 * timeout:
                     print(f"warning: passing concurrency phase {tier}/{arrival} used {wall / timeout:.0%} "
                           "of its process timeout", flush=True)
+
+    def assert_rotation_syncs(self, fixture, writer_results):
+        folder = fixture.root.stat()
+        directory_sync = ("_sync_directory", "_rotate_locked", folder.st_dev, folder.st_ino)
+        expected = []
+        for archive in fixture.root.glob("ledger.jsonl.archive-*"):
+            info = archive.stat()
+            expected.append((("_rotate_locked", "_write_rows", info.st_dev, info.st_ino), directory_sync))
+        actual = []
+        for _, _, syncs in writer_results:
+            self.assertEqual(len(syncs) % 2, 0, f"unpaired fsync under the ledger writer lock: {syncs}")
+            actual.extend(zip(syncs[::2], syncs[1::2]))
+        self.assertCountEqual(actual, expected, "expected only archive publication syncs under the ledger writer lock")
 
     def assert_writes(self, fixture, writers, scale, results):
         expected_refs = {f"writer-{i}" for i in range(writers)}

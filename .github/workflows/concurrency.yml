@@ -79,3 +79,28 @@ jobs:
           trap 'rm -rf -- "$scratch_home"' EXIT
           env -u T3CODE_THREAD_ID -u T3CODE_SESSION_ID -u CODEX_THREAD_ID HOME="$scratch_home" \
             nice -n 19 python3 -m tests._projected_load
+
+  report-scheduled-failure:
+    needs: concurrency
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Report the scheduled failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          set -euo pipefail
+          title='Scheduled Python concurrency contract failed'
+          body="The scheduled concurrency contract ($SCHEDULE) failed. See [workflow run](${RUN_URL}/attempts/${GITHUB_RUN_ATTEMPT}) for logs."
+          number=$(gh issue list --state open --search '"Scheduled Python concurrency contract failed" in:title' \
+            --json number,title --jq 'map(select(.title == "Scheduled Python concurrency contract failed")) | first | .number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
