@@ -43,7 +43,7 @@ const FIELDS = new Map<string, Check>([
 
 const INDEX = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
 /** A key a JS object lists before the others (an array index), unlike Python's insertion order. */
-const indexKey = (key: string): boolean => INDEX.test(key) && Number(key) < 2 ** 32 - 1;
+export const indexKey = (key: string): boolean => INDEX.test(key) && Number(key) < 2 ** 32 - 1;
 
 /** The JSON value as plain data; a float or an integer-like key defers. */
 function plain(value: PyJson): unknown {
