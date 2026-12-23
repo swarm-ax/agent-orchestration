@@ -1,0 +1,259 @@
+// The review-round command: review_round_cmd and _review_round (orch_review_rounds.py) from the
+// checkout's compatibility hold to _finish_recording. The checks before the ledger, the round policy,
+// the row, the retry commands and the error reports are ported; the checkout policy, the target, git,
+// the identity router, the gate, the recorded turn and the report run through ports. Every deferred
+// rule runs before the turn is recorded, so a defer never follows a written row. Not wired into
+// cli.ts: the Python command stays authoritative.
+import { repoAliases } from "../landing/identity.ts";
+import type { Aliases } from "../landing/identity.ts";
+import { truthy } from "./projection.ts";
+import type { Row } from "./projection.ts";
+import type { RecordedTurn, RecordInput } from "./record-review.ts";
+import type { Finish } from "./report-round.ts";
+import { Defer, expandUser } from "./report-text.ts";
+import type { Retry } from "./resolutions.ts";
+import { preLedger } from "./review-cli.ts";
+import { escalationThreshold, recordFailure, roundPolicy, roundRow } from "./round-inputs.ts";
+import type { PolicyPorts, RoundAssets, RoundTarget } from "./round-inputs.ts";
+import { need } from "./values.ts";
+
+/** `SkillVersionHold`: the target policy needs a newer skill than this installation. */
+export class SkillVersionHold extends Error {}
+
+/** `_review_fix_command(a, repo_dir, repo, ref, base, head, delta=, rebase=, resolves=)`. */
+export interface FixSpec {
+  readonly repoDir: string;
+  readonly repo: string;
+  readonly ref: string;
+  readonly base: unknown;
+  readonly head: unknown;
+  readonly delta: unknown;
+  readonly rebase: readonly [unknown, unknown] | null;
+  readonly resolves: readonly string[];
+}
+
+/** `retry(review, runs)` and `retry(review, (), fix=True)`. */
+export interface Retries {
+  readonly retry: Retry;
+  readonly fixRetry: (row: Row) => string;
+}
+
+/** What `_record_review` reads besides its row: the checkout, the assets and the retry command. */
+export interface RecordContext {
+  readonly repoDir: string;
+  readonly assets: RoundAssets;
+  readonly retry: Retry;
+}
+
+/** `_finish_recording(...)`'s arguments; the port reads the identity bundle itself. */
+export type Finishing = Omit<Finish, "bundle"> & { readonly path: string };
+
+export interface RoundPorts<Gate> extends PolicyPorts {
+  readonly print: (line: string) => void;
+  /** HOME, for `os.path.expanduser`. */
+  readonly home: string | undefined;
+  readonly isDir: (path: string) => boolean;
+  readonly defaultRepoDir: () => string;
+  /** `report_compatibility(root, gate=True)`: it prints its warnings; the hold, else undefined. */
+  readonly compatibility: (root: string) => string | undefined;
+  readonly defaultAssets: () => string;
+  readonly assets: (path: string) => RoundAssets;
+  readonly target: (root: string, assets: RoundAssets) => RoundTarget | undefined;
+  /** `core._log_repo(a, aliases, repo_dir)`. */
+  readonly logRepo: (root: string, assets: RoundAssets) => string | undefined;
+  readonly defaultLedger: (assetsPath: string) => string;
+  /** The identity router's `admission_hold(repo=, path=, reader="review-round")`. */
+  readonly admissionHold: (repo: string, path: string) => string | undefined;
+  /** `get_now(--now).isoformat(timespec="seconds")`. */
+  readonly now: () => string;
+  /** `core._Gate(a, "review-round", a.ref, assets=, repo=, now=)`. */
+  readonly gate: (repo: string, now: string) => Gate;
+  /** `core._review_checkout_ref(repo_dir, a.ref)`. */
+  readonly checkoutRef: (root: string, ref: string) => string;
+  readonly fixCommand: (spec: FixSpec) => string;
+  /** `_record_review(...)`; it raises what the command reports. */
+  readonly record: (input: RecordInput, context: RecordContext) => RecordedTurn;
+  readonly finish: (input: Finishing, gate: Gate, retries: Retries) => number;
+}
+
+const action = (ports: { print: (line: string) => void }, rc: number, text: string): number => {
+  ports.print("action: " + text);
+  return rc;
+};
+const text = (a: Row, name: string): string => {
+  const value = a[name];
+  if (typeof value !== "string") throw new Defer(`--${name} is not a string`);
+  return value;
+};
+/** `_opt_str(a, name) or default`: a nonempty string, else undefined. */
+const named = (value: unknown): string | undefined =>
+  typeof value === "string" && value !== "" ? value : undefined;
+const optional = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
+
+/** The `retry` closure `_review_round` hands to the recorded turn and the report. */
+function retries<G>(ports: RoundPorts<G>, repoDir: string, repo: string, ref: string): Retries {
+  const command = (review: Row, runs: readonly string[], fix: boolean): string => {
+    const ranged = !fix && review.scope === "range-diff" && truthy(review.delta_from);
+    const rebase = ranged ? ([need(review, "old_base"), need(review, "old_head")] as const) : null;
+    const [base, head] = [review.base ?? null, fix ? null : (review.head ?? null)];
+    const delta = (fix ? review.head : review.delta_from) ?? null;
+    return ports.fixCommand({ repoDir, repo, ref, base, head, delta, rebase, resolves: runs });
+  };
+  return {
+    retry: (review, runs) => command(review, runs, false),
+    fixRetry: (review) => command(review, [], true),
+  };
+}
+
+interface Round {
+  readonly repo: string;
+  readonly repoDir: string;
+  readonly assets: RoundAssets;
+  readonly aliases: Aliases;
+  readonly target: RoundTarget | undefined;
+  readonly path: string;
+}
+
+/** `_review_round` up to its ledger snapshot: the round's checkout, or the exit code it printed. */
+function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
+  const seen: {
+    assets?: RoundAssets;
+    aliases?: Aliases;
+    target?: RoundTarget | undefined;
+    path?: string;
+  } = {};
+  const ap = named(a.assets) ?? ports.defaultAssets();
+  const assets = (): RoundAssets => {
+    if (seen.assets === undefined) throw new Defer("the assets were not read");
+    return seen.assets;
+  };
+  const pre = preLedger(a, {
+    readAssets: () => {
+      seen.assets = ports.assets(ap);
+      seen.aliases = repoAliases(seen.assets.map);
+    },
+    home: ports.home,
+    isDir: ports.isDir,
+    defaultRepoDir: ports.defaultRepoDir,
+    skillHold: (repoDir) => {
+      const inspected = !truthy(a.cap) && (truthy(a.base) || truthy(a.brief));
+      seen.target = inspected ? ports.target(repoDir, assets()) : undefined;
+      return seen.target?.skillHold;
+    },
+    logRepo: (repoDir) => ports.logRepo(repoDir, assets()),
+    admissionHold: (repo) => {
+      seen.path = named(a.ledger) ?? ports.defaultLedger(ap);
+      return ports.admissionHold(repo, seen.path);
+    },
+  });
+  if (pre.kind === "exit") {
+    for (const line of pre.lines) ports.print(line);
+    return pre.rc;
+  }
+  const { aliases = new Map(), target, path = "" } = seen;
+  return { repo: pre.repo, repoDir: pre.repoDir, assets: assets(), aliases, target, path };
+}
+
+/** `_review_round` from its options to the recorded turn, inside its `try`. */
+function recordTurn<G>(a: Row, round: Round, now: string, ports: RoundPorts<G>) {
+  const { repo, repoDir, assets, aliases, target, path } = round;
+  const options = roundPolicy(a, target, repoDir, repo, assets, ports);
+  const selfLimit = options.max_self_passes;
+  if (typeof selfLimit !== "number") throw new Defer("max_self_passes is not a number");
+  const ref = ports.checkoutRef(repoDir, text(a, "ref"));
+  if (truthy(a.cap)) throw new Defer("--cap decides in orch_review_cap");
+  if (["text_only", "brief", "close_and_redesign"].some((name) => truthy(a[name])))
+    throw new Defer("the review inspection is not ported");
+  const built = roundRow(a, repo, ref, ports.home, ports.print);
+  if (built.kind === "invalid") {
+    if (built.example !== undefined)
+      ports.print(
+        ["Corrected headers (example counts; use actual counts):", ...built.example].join("\n"),
+      );
+    return action(ports, 1, built.message);
+  }
+  if (a.land === true) throw new Defer("--land is not ported");
+  if (truthy(a.from_report)) throw new Defer("the imported report store runs after the write");
+  const threshold = escalationThreshold(assets);
+  const retry = retries(ports, repoDir, repo, ref);
+  const rebaseFrom = optional(a.rebase_from);
+  const mergeFrom = optional(a.merge_from);
+  const coordinates = { base: a.base ?? null, head: a.head ?? null };
+  const adjudicate = truthy(a.adjudicate);
+  const record = built.row;
+  const input = {
+    path,
+    record,
+    now,
+    selfLimit,
+    aliases,
+    rebaseFrom,
+    mergeFrom,
+    options,
+    adjudicate,
+    coordinates,
+  };
+  const turn = ports.record(input, { repoDir, assets, retry: retry.retry });
+  if (turn.kind === "invalid") return action(ports, 1, turn.message);
+  return { turn, options, selfLimit, ref, threshold, retry };
+}
+
+/** The `try` around the turn: what its `except` clauses report, or the error raised on. */
+function guarded<T>(ports: Pick<RoundPorts<unknown>, "print">, run: () => T): T | number {
+  try {
+    return run();
+  } catch (error) {
+    const reported = recordFailure(error);
+    if (reported === undefined) throw error;
+    return action(ports, 1, reported);
+  }
+}
+
+function reviewRound<G>(a: Row, ports: RoundPorts<G>): number {
+  const opened = opening(a, ports);
+  if (typeof opened === "number") return opened;
+  const now = ports.now();
+  const gate = ports.gate(opened.repo, now);
+  const taken = guarded(ports, () => recordTurn(a, opened, now, ports));
+  if (typeof taken === "number") return taken;
+  const { turn, options, selfLimit, ref, threshold, retry } = taken;
+  const recorded = turn.row;
+  if (!turn.written && truthy(recorded.candidate_sha256) && !truthy(recorded.unexecuted))
+    return action(ports, 0, "candidate already recorded for this reviewer run");
+  // Only a replayed turn reaches here with an unexecuted list: Python's rerun would print the same.
+  if (truthy(recorded.unexecuted)) throw new Defer("the verification hold is not ported");
+  const { snapshot, total, rung } = turn.report;
+  const { repo, repoDir: root, assets, path } = opened;
+  const report = { snapshot, total, rung, threshold, ci: turn.ci, fixRound: turn.fixRound };
+  const finishing = {
+    a,
+    path,
+    root,
+    repo,
+    ref,
+    options,
+    selfLimit,
+    n: turn.n,
+    recorded,
+    row: turn.record,
+  };
+  return ports.finish({ ...finishing, ...report, assets: assets.map }, gate, retry);
+}
+
+/** `review_round_cmd(a)`: the exit code; the lines go to `ports.print`. */
+export function runReviewRound<G>(a: Row, ports: RoundPorts<G>): number {
+  const root =
+    a.repo_dir === undefined || a.repo_dir === null
+      ? ports.defaultRepoDir()
+      : expandUser(text(a, "repo_dir"), ports.home);
+  const hold = ports.compatibility(root);
+  if (hold !== undefined && hold !== "") return action(ports, 3, `hold review-round; ${hold}`);
+  try {
+    if (truthy(optional(a.selection))) throw new Defer("--selection reads the selection receipts");
+    return reviewRound(a, ports);
+  } catch (error) {
+    if (!(error instanceof SkillVersionHold)) throw error;
+    return action(ports, 3, `hold review-round; ${error.message}`);
+  }
+}

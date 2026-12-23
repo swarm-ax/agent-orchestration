@@ -174,10 +174,13 @@ const release = (fd: number): void => {
  * One row appended as `_ledger_writer` does under the writers' lock. `durable` adds the fsync
  * Python's direct path leaves out; it runs after the lock is released, so concurrent writers share
  * the journal commit while each still returns only once its own row is on stable storage. Before
- * the first byte every failure defers; after it, `AppendFailed` is thrown instead.
+ * the first byte every failure defers; after it, `AppendFailed` is thrown instead. `guard` runs
+ * under the lock before the ledger is opened (Python's `validate_effect` in `commit`); what it
+ * throws leaves the ledger untouched.
  */
-export function appendLine(real: string, line: string, durable: boolean): void {
+export function appendLine(real: string, line: string, durable: boolean, guard?: () => void): void {
   const fd = withLedgerLock(real, () => {
+    guard?.();
     const opened = openLedger(real, durable);
     try {
       writeRow(opened, line);

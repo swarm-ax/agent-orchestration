@@ -191,5 +191,6 @@ export function projectedTotals(row: Row, options: Row, fallback = false): Total
   const accepts = acceptsRisk(options);
   const accepted = accepts ? tally(counts["accepted-risk"] ?? 0) : 0;
   const total = Object.values(counts).reduce((sum: number, value) => sum + tally(value), 0);
+  if (!Number.isSafeInteger(total)) throw new Defer("a finding total past 2**53");
   return { counts, accepts, accepted, issues: total - accepted };
 }

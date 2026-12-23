@@ -101,20 +101,33 @@ export interface WriterEnv {
   readonly key?: () => string;
 }
 
-/** The store's append of one review row, or `Defer` before any byte: the assets set storage options,
- *  the ledger is split, ordered or due to rotate, its writers' lock is busy, or the host identity is
- *  not yet created. After the first byte, `AppendFailed`. */
-export function reviewWriter(path: string, assets: YamlMap, env: WriterEnv): (row: Row) => void {
+/** The admission's hold, thrown inside the writers' lock so that nothing is written. */
+class Held extends Error {}
+
+/** The store's append of one review row after `admit` passes under its writers' lock, or `admit`'s
+ *  hold with nothing written. `Defer` before any byte: the assets set storage options, the ledger is
+ *  split, ordered or due to rotate, its writers' lock is busy, the host identity is not yet created,
+ *  or `admit` throws. After the first byte, `AppendFailed`. */
+export function reviewWriter(
+  path: string,
+  assets: YamlMap,
+  env: WriterEnv,
+): (row: Row, admit: () => string | undefined) => string | undefined {
   if (preference(assets, "ledger") !== undefined)
     throw new Defer("the assets set ledger storage options");
-  return (row) => {
+  return (row, admit) => {
     try {
       const real = ledgerPath(path);
       const host = hostId(env.env);
       const key = env.key?.() ?? randomUUID().replaceAll("-", "");
       const line = reviewLine(row, { host, key, version: env.skillVersion });
-      appendLine(real, line, env.durable !== false);
+      appendLine(real, line, env.durable !== false, () => {
+        const held = admit();
+        if (held !== undefined) throw new Held(held);
+      });
+      return undefined;
     } catch (error) {
+      if (error instanceof Held) return error.message;
       // Only a failure after the first byte is an AppendFailed; anything earlier wrote nothing.
       if (error instanceof AppendFailed || error instanceof Defer) throw error;
       throw new Defer("the store defers the review row", { cause: error });
