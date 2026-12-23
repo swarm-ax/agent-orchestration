@@ -1,6 +1,5 @@
-// Bulk `usage --from claude` capture (orch_usage.py: `_session_files`, `_claude_requests`,
-// `_entry`). Sessions are only read. Anything Python would report as a partial capture, or that
-// the two languages could read differently, defers the whole run. Codex rollouts stay in Python.
+// Bulk `usage --from claude` capture (orch_usage.py `_claude_requests`, `_entry`). Sessions are only
+// read; a partial capture, or anything the two languages could read differently, defers the run.
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { dirname, join } from "node:path";
@@ -15,7 +14,6 @@ import type { OpsContext } from "./result.ts";
 
 export type SessionRow = { key: string; body: Record<string, unknown> };
 export type Capture = { root: string; limit: number; assets: string };
-
 type Obj = Record<string, unknown>;
 type Observation = {
   run: string | undefined;
@@ -43,8 +41,10 @@ const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
 const STAMP = pythonRegex(
   String.raw`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]{3}(?:[0-9]{3})?)?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
 );
-/** The shared YAML reader folds `1234.0` into an integer; Python keeps a float, which no window is. */
-const FLOAT_WINDOW = pythonRegex(String.raw`context_window["']?[ \t]*:[ \t]*[-+]?[0-9]+\.`);
+/** The YAML reader folds `1234.0` into an integer, unlike Python: only `: 1234` on one line passes. */
+const ODD_WINDOW = pythonRegex(
+  String.raw`context_window(?!["']?[ \t]*:[ \t]*[0-9]+[ \t]*(?:[,}\]#\r\n]|\Z))`,
+);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** `_map`: a JSON object, or empty. `parseJson` wraps floats in an object, which is not one. */
@@ -147,8 +147,8 @@ function lookupIn(assets: string): Lookup {
   let resolve: models.Resolve | undefined;
   const load = (): models.Resolve => {
     const local = join(dirname(assets), "catalog.local.yaml");
-    if (fs.existsSync(local) && FLOAT_WINDOW.test(fs.readFileSync(local, "utf8")))
-      deferNow("a float context_window needs Python");
+    if (fs.existsSync(local) && ODD_WINDOW.test(fs.readFileSync(local, "utf8")))
+      deferNow("this context_window form needs Python");
     return models.resolver(models.loadCatalog(fileURLToPath(CATALOG), assets));
   };
   return (model) => {

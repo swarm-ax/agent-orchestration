@@ -63,6 +63,12 @@ const request = (id: string, line: Line = {}, message: object = {}): string =>
   }) + "\n";
 const session = (...lines: string[]): Files => ({ [`${PROJECTS}p/s.jsonl`]: lines.join("") });
 const withUsage = (id: string, value: object): string => request(id, {}, { usage: value });
+const local = (text: string): Files => ({
+  ...session(request("a")),
+  [`${CFG}catalog.local.yaml`]: text,
+});
+const flow = (window: string): string =>
+  `models: [{id: claude-opus-5-5, context_window:${window}}]\n`;
 const recorded = (keys: number): string =>
   Array.from({ length: keys }, (_, at) =>
     JSON.stringify({ event: "usage", run_key: `k${at}` }),
@@ -150,6 +156,13 @@ const handled: Scenario[] = [
     files: { "work/c/projects/p/s.jsonl": request("a") },
     env: { CLAUDE_CONFIG_DIR: "c" },
   },
+  ...[
+    ["block", "models:\n  - id: claude-opus-5-5\n    context_window: 1234  # note\n"],
+    ["flow", flow(" 1234")],
+  ].map(([form = "", text = ""]) => ({
+    name: `an integer context_window in ${form} form`,
+    files: local(text),
+  })),
   {
     name: "raised limits",
     files: {
@@ -210,14 +223,12 @@ const deferred: Scenario[] = [
     name: "a ledger row behind a byte order mark",
     files: { ...session(request("a")), [LEDGER]: "\ufeff" + recorded(1) },
   },
-  {
-    name: "a float context_window",
-    files: {
-      ...session(request("a")),
-      [`${CFG}catalog.local.yaml`]:
-        "models:\n  - id: claude-opus-5-5\n    context_window: 1234.0\n",
-    },
-  },
+  ...[
+    ["a float", "models:\n  - id: claude-opus-5-5\n    context_window: 1234.0\n"],
+    ["a float on the next flow line", flow("\n  1234.0")],
+    ["a float behind a comment", flow(" # note\n  1234.0")],
+    ["a split key and colon in a", "models: [{id: claude-opus-5-5, context_window\n  : 1234.0}]\n"],
+  ].map(([form = "", text = ""]) => ({ name: `${form} context_window`, files: local(text) })),
   {
     name: "a year before datetime",
     files: session(request("a", { timestamp: "0000-12-20T09:00:00Z" })),
