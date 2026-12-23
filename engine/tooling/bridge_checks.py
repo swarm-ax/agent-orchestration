@@ -87,13 +87,16 @@ class BridgeChecks(unittest.TestCase):
                 assets = self.root / "assets.yaml"
                 assets.write_text(f"preferences:\n  runtime:\n    engine: {pin or engine}\n" if pin else "preferences: {}\n")
                 self.env["AGENT_ORCHESTRATION_ASSETS"] = str(assets)
-                for args in (["severity"], ["check"], ["history"], ["select", "--complexity", "standard",
-                             "--risk", "low", "--available", "codex:gpt-6.2-sol"]):
+                ranking = ["select", "--complexity", "standard", "--risk", "low",
+                           "--available", "codex:gpt-6.2-sol"]
+                ladder = [*ranking, "--role", "orchestrator", "--coordination", "1"]
+                for args in (["severity"], ["check"], ["history"], ranking, ladder):
                     with self.subTest(args=args, pin=pin, engine=engine):
                         entry = [sys.executable, "-I", "-c", AUDITED_ENTRY, SCRIPT]
                         status, _, errors = self.invoke(entry, args, 0)
                         self.assertEqual(status, 0, errors)
-                        self.assertEqual(self.invoke(ENTRY, args, 1)[0], status)
+                        children = 0 if args is ranking and engine != "python" and not pin else 1
+                        self.assertEqual(self.invoke(ENTRY, args, children)[0], status)
 
     def test_hot_path_file_access(self):
         assets = self.root / "assets.yaml"

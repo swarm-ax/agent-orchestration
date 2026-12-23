@@ -3,6 +3,8 @@ export type RoutingEnv = {
   cwd: string;
   /** assets.yaml (`$AGENT_ORCHESTRATION_ASSETS` or the per-user default). */
   assetsPath: string;
+  /** Checkout root of `cwd` as Python resolves it; empty when unknown, and the ranking defers. */
+  repoRoot: string;
 };
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */

@@ -80,8 +80,8 @@ function overlay(target: YamlMap, source: YamlMap): YamlMap {
   return target;
 }
 
-function unique(items: string[]): string[] {
-  const out: string[] = [];
+function unique(items: string[]): YamlValue[] {
+  const out: YamlValue[] = [];
   for (const item of items) if (!out.includes(item)) out.push(item);
   return out;
 }
@@ -121,9 +121,12 @@ function spread(value: YamlValue | undefined): YamlMap {
 /** `list(value or [])` for emergency_efforts: a list, or a mapping's keys; items are strings or null. */
 function efforts(value: YamlValue | undefined, own: boolean): (string | null)[] {
   if (!truthy(value)) return [];
-  if (value instanceof Map && !own) return [...value.keys()];
-  if (!Array.isArray(value)) return defer("emergency_efforts is not a list");
   const out: (string | null)[] = [];
+  if (value instanceof Map && !own) {
+    for (const key of value.keys()) out.push(key);
+    return out;
+  }
+  if (!Array.isArray(value)) return defer("emergency_efforts is not a list");
   for (const item of value) {
     if (item !== null && typeof item !== "string")
       return defer("emergency_efforts has a scalar to coerce");
@@ -132,8 +135,8 @@ function efforts(value: YamlValue | undefined, own: boolean): (string | null)[] 
   return out;
 }
 
-function dedupe(items: (string | null)[]): (string | null)[] {
-  const out: (string | null)[] = [];
+function dedupe(items: (string | null)[]): YamlValue[] {
+  const out: YamlValue[] = [];
   for (const item of items) if (!out.includes(item)) out.push(item);
   return out;
 }
