@@ -9,6 +9,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -119,6 +120,48 @@ void test("an unusable lock file is LandingLockUnusable with Python's reason", (
         return true;
       });
   }
+});
+
+void test("the checks are Python's: a 0700 file passes, the SHM file counts, and errnos", (t) => {
+  const root = scratch(t);
+  const locks = nodeLocks(clock());
+  // `mode & 0o677 == 0o600`: the owner's execute bit is not checked.
+  const exec = join(root, "exec.lock.sqlite");
+  locks.tryLock(exec, () => undefined);
+  chmodSync(exec, 0o700);
+  assert.deepEqual(
+    locks.tryLock(exec, () => 1),
+    { value: 1 },
+  );
+  const shm = join(root, "shm.lock.sqlite");
+  locks.tryLock(shm, () => undefined);
+  mkdirSync(shm + "-shm");
+  writeFileSync(join(root, "file"), "");
+  const rows: [string, string][] = [
+    [shm, "unsafe lock database"],
+    [join(root, "file", "x.lock.sqlite"), "Not a directory"],
+  ];
+  if (process.getuid?.() !== 0) {
+    mkdirSync(join(root, "ro"), 0o500);
+    rows.push([join(root, "ro", "x.lock.sqlite"), "Permission denied"]);
+  }
+  for (const [path, reason] of rows)
+    assert.throws(() => locks.tryLock(path, () => 1), {
+      message: `landing lock ${path} is unusable (${reason}); ${FIX}`,
+    });
+  // Any other errno defers: Python names it with `os.strerror`.
+  assert.throws(() => locks.tryLock(join(root, `${"n".repeat(300)}.lock.sqlite`), () => 1), Defer);
+});
+
+void test("a lock file another user owns is unsafe", (t) => {
+  const path = join(scratch(t), "owned.lock.sqlite");
+  const locks = nodeLocks(clock());
+  locks.tryLock(path, () => undefined);
+  const other = (process.getuid?.() ?? 0) + 1;
+  t.mock.method(process as { getuid: () => number }, "getuid", () => other);
+  assert.throws(() => locks.tryLock(path, () => 1), {
+    message: `landing lock ${path} is unusable (unsafe lock database); ${FIX}`,
+  });
 });
 
 void test("a lock that is not a lock database defers: Python takes it with flock", (t) => {
