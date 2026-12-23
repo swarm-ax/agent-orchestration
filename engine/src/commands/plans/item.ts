@@ -76,7 +76,7 @@ function findMatch(host: m.Host, layout: Layout, sel: string, creates: boolean) 
     return "ambiguous" as const;
   if (found !== undefined) return found;
   if (creates && !m.GENERATED_ID.test(sel))
-    return m.fresh(layout, sel, host.prefixes.pending?.[0] ?? "pending");
+    return m.fresh(layout, sel, m.writtenWord(host, "pending", "pending"));
   return deferNow("missing item needs Python");
 }
 
@@ -101,6 +101,27 @@ function checkAfter(layout: Layout, target: Row, changes: Map<string, string>): 
   return undefined;
 }
 
+/** The side effects of a state change the oracle runs beyond the row edit; those not ported defer. */
+function deferStateEffects(
+  host: m.Host,
+  plan: Plan,
+  row: Row,
+  changes: Map<string, string>,
+  nextKind: string | undefined,
+): void {
+  const wasDone = stateKind(row.state, host.folded) === "done";
+  if (
+    wasDone &&
+    nextKind !== "done" &&
+    OWNER.exec(changes.get("owner") ?? row.owner)?.[2] !== undefined
+  )
+    deferNow("reopening owner question writes local asked_at");
+  if (nextKind !== "done") return;
+  if (host.ledger && !wasDone)
+    deferNow("completing an item reads the ledger for the retro advisory");
+  if (!isAbsent(`${plan.path}.dispatch.json`)) deferNow("dispatch receipts present");
+}
+
 function validateItem(
   host: m.Host,
   plan: Plan,
@@ -123,14 +144,7 @@ function validateItem(
   const nextKind = stateKind(state ?? found.row.state, host.folded);
   if (nextKind === "blocked" || nextKind === "needs-owner")
     deferNow("blocked advisory needs repo discovery");
-  const reopen =
-    state !== undefined &&
-    stateKind(found.row.state, host.folded) === "done" &&
-    nextKind !== "done";
-  if (reopen && OWNER.exec(changes.get("owner") ?? found.row.owner)?.[2] !== undefined)
-    deferNow("reopening owner question writes local asked_at");
-  if (state !== undefined && nextKind === "done" && !isAbsent(`${plan.path}.dispatch.json`))
-    deferNow("dispatch receipts present");
+  if (state !== undefined) deferStateEffects(host, plan, found.row, changes, nextKind);
   return { found, nextState: state ?? found.row.state, nextKind };
 }
 
