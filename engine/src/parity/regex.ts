@@ -37,12 +37,13 @@ function escapePattern(escape: string, inClass: boolean): string {
   }
 }
 
+/** `flags` are Python's i, m, s and Unicode u, and `g` for every match, as `re.sub` and `re.finditer` scan. */
 export function pythonRegex(source: string, flags = ""): RegExp {
   if (
-    flags.split("").some((flag) => !"imsu".includes(flag)) ||
+    flags.split("").some((flag) => !"imsug".includes(flag)) ||
     new Set(flags).size !== flags.length
   ) {
-    throw new SyntaxError("Expected only Python i, m, s or Unicode u flags");
+    throw new SyntaxError("Expected only Python i, m, s or Unicode u flags, or g");
   }
   let pattern = "";
   let inClass = false;

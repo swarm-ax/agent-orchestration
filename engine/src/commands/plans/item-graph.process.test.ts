@@ -1,56 +1,6 @@
-import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import {
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import test from "node:test";
+import { type Case, HEAD, NOW, plan, row, runCases, SEP } from "./item-harness.ts";
 
-import { comparable } from "../shared/lock-files.process.test.ts";
-import { runPlansItem, type PlansEnv } from "./entry.ts";
-
-// Differential parity for `item ready [--json]`, `item --after` and `item --new`: identical sandboxes run the
-// real orch.py and the TypeScript handler, comparing exit code, stdout, stderr and the file tree.
-// A `defers` case asserts status "defer" and no writes without calling orch.py.
-const root = new URL("../../../../", import.meta.url).pathname;
-const oracle = process.env.ORCH_BIN ?? "";
-const orch =
-  oracle !== ""
-    ? { file: oracle, lead: [] as string[] }
-    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
-const python = dirname(execFileSync("which", ["python3"], { encoding: "utf8" }).trim());
-const PATH = `${python}:/bin`;
-const NOW = ["--now", "2026-02-03T04:05:06.123456+02:00"];
-const HEAD = "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |";
-const SEP = "| --- | --- | --- | --- | --- | --- | --- | --- | --- |";
-
-const row = (id: string, title: string, state = "pending", owner = "no", after = ""): string =>
-  `| ${id} | ${title} | ${state} | #1 | ${owner} |  |  | ${after} |  |`;
-const plan = (rows: string[], extra = ["Owner thread: t-1"], head = HEAD, sep = SEP): string =>
-  [
-    "# Plan",
-    "",
-    "## Current state",
-    ...extra,
-    "",
-    head,
-    sep,
-    ...rows,
-    "",
-    "## History",
-    "- x",
-    "",
-  ].join("\n");
-
+// Differential parity for `item ready [--json]`, `item --after` and `item --new` (see item-harness.ts).
 const chain = plan([
   row("a", "First"),
   row("b", "Second", "pending", "no", "a"),
@@ -63,17 +13,6 @@ const chain = plan([
   row("i", "Ninth", "weird"),
 ]);
 
-type Case = {
-  name: string;
-  args: string[];
-  files?: Record<string, string>;
-  home?: Record<string, string>;
-  defers?: boolean;
-  /** `[name, target]`: a symbolic link made beside the plan. */
-  link?: [string, string];
-  /** A directory made beside the plan. */
-  dir?: string;
-};
 const ready = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
   name: `ready ${name}`,
   args: ["ready", "p.md", ...args],
@@ -178,13 +117,22 @@ const cases: Case[] = [
     files: { "p.md": plan([row("a", "A", "Done"), row("b", "B", "pending", "no", "a")]) },
   }),
   ready("plan missing", [], { files: {}, defers: true }),
-  ready("secret-looking title defers", [], {
-    files: { "p.md": plan([row("a", "rotate the api token")]) },
-    defers: true,
+  ready("secret-looking titles are redacted", [], {
+    files: {
+      "p.md": plan([
+        row("a", "rotate the api token"),
+        row("b", "token: abc123 now"),
+        row("c", "Note: x"),
+        row("d", "login --password hunter2 -p other"),
+        row("e", "curl https://user:pw@host/x with Bearer abc.def"),
+        row("f", "use ghp_abcdefgh12345678 and sk-12345678abcd"),
+        row("g", "blob AAAAAAAAAABBBBBBBBBBCCCCCCCCCCDDDDDDDDDDEEEE"),
+        row("h", "password hunter2 and Authorization: Basic abc"),
+      ]),
+    },
   }),
-  ready("colon in title defers", [], {
-    files: { "p.md": plan([row("a", "Note: x")]) },
-    defers: true,
+  ready("secret-looking titles in JSON", ["--json"], {
+    files: { "p.md": plan([row("a", "rotate the api token"), row("b", "password x1 ok")]) },
   }),
   ready("non-ASCII plan defers", [], {
     files: { "p.md": plan([row("a", "caf\u00e9")]) },
@@ -294,68 +242,4 @@ const cases: Case[] = [
   added("missing --new defers", ["Brand new thing", ...NOW], { defers: true }),
 ];
 
-type Box = { dir: string; home: string; work: string };
-function build(c: Case): Box {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "item-ready-")));
-  const [home, work] = [join(dir, "home"), join(dir, "work")];
-  mkdirSync(home);
-  mkdirSync(work);
-  for (const [name, body] of Object.entries(c.home ?? {})) writeFileSync(join(home, name), body);
-  for (const [name, body] of Object.entries(c.files ?? {})) writeFileSync(join(work, name), body);
-  if (c.link !== undefined) symlinkSync(c.link[1], join(work, c.link[0]));
-  if (c.dir !== undefined) mkdirSync(join(work, c.dir));
-  return { dir, home, work };
-}
-function tree(dir: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const name of readdirSync(dir, { recursive: true }).map(String).sort()) {
-    const info = lstatSync(join(dir, name));
-    if (info.isFile())
-      out[name] =
-        `${(info.mode & 0o7777).toString(8)} ${comparable(name, readFileSync(join(dir, name)).toString("latin1"))}`;
-  }
-  return out;
-}
-const envOf = (box: Box): PlansEnv => ({
-  cwd: box.work,
-  assetsPath: join(box.home, "assets.yaml"),
-  home: box.home,
-  repoRoot: box.work,
-  env: { PATH },
-});
-
-for (const c of cases) {
-  await test(c.name, { timeout: 10000 }, () => {
-    const [box, refBox] = [build(c), build(c)];
-    try {
-      if (c.defers === true) {
-        const before = [tree(box.home), tree(box.work)];
-        const res = runPlansItem(c.args, envOf(box));
-        assert.equal(res.status, "defer", JSON.stringify(res));
-        assert.deepEqual([tree(box.home), tree(box.work)], before);
-        return;
-      }
-      const py = spawnSync(orch.file, [...orch.lead, "item", ...c.args], {
-        cwd: refBox.work,
-        encoding: "utf8",
-        env: {
-          HOME: refBox.home,
-          PATH,
-          AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
-        },
-      });
-      const ts = runPlansItem(c.args, envOf(box));
-      assert.equal(ts.status, "handled", JSON.stringify(ts));
-      // The JSON page names the plan's real path, which differs between the two sandboxes.
-      const same = (text: string, b: Box): string => text.replaceAll(b.work, "<work>");
-      assert.equal(same(ts.stdout, box), same(py.stdout, refBox));
-      assert.equal(ts.exitCode, py.status, `${py.stdout}\n${py.stderr}`);
-      assert.equal(ts.stderr, py.stderr);
-      assert.deepEqual(tree(box.work), tree(refBox.work));
-      assert.deepEqual(tree(box.home), tree(refBox.home));
-    } finally {
-      rmSync(box.dir, { recursive: true, force: true });
-      rmSync(refBox.dir, { recursive: true, force: true });
-    }
-  });
-}
+await runCases(cases);

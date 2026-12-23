@@ -9,6 +9,11 @@ export type GraphRow = m.Edge & {
   state: string;
   owner: string;
   readiness: "ready" | "active" | "finished" | "blocked";
+  /** Why the row cannot start, in `_project_items`'s order (set by `project`). */
+  blockers: string[];
+  /** The owner's open question, or `""` (set by `project`); `asks` is whether the row waits on it. */
+  decision: string;
+  asks: boolean;
 };
 
 /** The rows of `layout` with the cells `item ready` reads. */
@@ -25,6 +30,9 @@ export function graphRows(layout: Layout): GraphRow[] {
       owner: row.owner,
       after: m.afterIds(m.cellOf(row, layout.columns, "after")),
       readiness: "ready",
+      blockers: [],
+      decision: "",
+      asks: false,
     };
   });
 }
@@ -39,22 +47,26 @@ const index = (rows: readonly GraphRow[]): Map<string, GraphRow[]> => {
 const readiness = (kind: string | undefined): GraphRow["readiness"] =>
   kind === "done" ? "finished" : kind === "in-progress" ? "active" : "ready";
 
-/** Whether `_project_items` gives a row a reason of its own, before it looks at prerequisites. */
-function ownBlocked(
+/** The reasons `_project_items` gives a row before it looks at prerequisites, and whether it asks the owner. */
+function ownBlockers(
   row: GraphRow,
   kind: string | undefined,
+  rows: readonly GraphRow[],
   ids: Map<string, GraphRow[]>,
-): boolean {
+): string[] {
+  const found: string[] = [];
+  if (!m.ITEM_ID.test(row.id)) found.push("missing or invalid item ID");
+  else if ((ids.get(row.id)?.length ?? 0) > 1) found.push(`duplicate item ID ${row.id}`);
   const owner = OWNER.exec(row.owner);
-  return (
-    !m.ITEM_ID.test(row.id) ||
-    (ids.get(row.id)?.length ?? 0) > 1 ||
-    owner === null ||
-    owner[1] === undefined ||
-    kind === undefined ||
-    ["needs-owner", "blocked"].includes(kind) ||
-    new Set(row.after).size !== row.after.length
-  );
+  row.decision = owner?.[2] ?? "";
+  row.asks = (owner !== null && owner[1] === undefined) || kind === "needs-owner";
+  if (row.asks) found.push(row.decision === "" ? "owner decision" : row.decision);
+  else if (owner === null) found.push("invalid Needs owner cell");
+  if (kind === "blocked") found.push(row.state);
+  if (kind === undefined) found.push("unrecognized state");
+  if (new Set(row.after).size !== row.after.length) found.push("duplicate dependency");
+  if (m.dependsOnSelf(row, rows)) found.push("dependency cycle");
+  return found;
 }
 
 /** The IDs whose own rows are done and whose prerequisites are all done, to a fixed point. */
@@ -69,26 +81,33 @@ function finishedIds(candidates: readonly GraphRow[]): Set<string> {
   }
 }
 
-/**
- * `_project_items`: sets each row's `readiness`. Its reasons only matter here as a yes or no, so a
- * dependency cycle needs no check of its own: a row on a cycle always has an unfinished prerequisite.
- */
+/** The reasons a prerequisite keeps `row` from starting. */
+function dependencyBlockers(row: GraphRow, ids: Map<string, GraphRow[]>, finished: Set<string>) {
+  const found: string[] = [];
+  for (const dep of new Set(row.after)) {
+    const matches = ids.get(dep) ?? [];
+    const state = matches[0]?.state ?? "";
+    if (matches.length === 0 || !m.ITEM_ID.test(dep))
+      found.push(`missing dependency ${dep === "" ? "?" : dep}`);
+    else if (matches.length !== 1) found.push(`ambiguous dependency ${dep}`);
+    else if (!finished.has(dep)) found.push(`${dep} (${state === "" ? "unfinished" : state})`);
+  }
+  return found;
+}
+
+/** `_project_items`: sets each row's `readiness`, `blockers` and owner question. */
 export function project(rows: GraphRow[]): void {
   const ids = index(rows);
-  const own = new Set<GraphRow>();
+  const kinds = rows.map((row) => stateKind(row.state));
+  rows.forEach((row, at) => {
+    row.blockers = ownBlockers(row, kinds[at], rows, ids);
+    row.readiness = readiness(kinds[at]);
+  });
+  const done = rows.filter((row, at) => kinds[at] === "done" && row.blockers.length === 0);
+  const finished = finishedIds(done);
   for (const row of rows) {
-    const kind = stateKind(row.state);
-    if (ownBlocked(row, kind, ids)) own.add(row);
-    row.readiness = readiness(kind);
-  }
-  const finished = finishedIds(
-    rows.filter((row) => !own.has(row) && stateKind(row.state) === "done"),
-  );
-  for (const row of rows) {
-    const unmet = row.after.some(
-      (dep) => (ids.get(dep)?.length ?? 0) !== 1 || !m.ITEM_ID.test(dep) || !finished.has(dep),
-    );
-    if (own.has(row) || unmet) row.readiness = "blocked";
+    row.blockers.push(...dependencyBlockers(row, ids, finished));
+    if (row.blockers.length > 0) row.readiness = "blocked";
   }
 }
 

@@ -1,0 +1,139 @@
+import { type Case, plan, row, runCases } from "./item-harness.ts";
+
+// Differential parity for `item handoff` (see item-harness.ts).
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+const SHA64 = `${SHA}0123456789abcdef0123456789abcdef`.slice(0, 64);
+const handoff = (name: string, files: string, extra: Partial<Case> = {}): Case => ({
+  name: `handoff ${name}`,
+  args: ["handoff", "p.md"],
+  files: { "p.md": files },
+  ...extra,
+});
+const rows = [
+  row("a", "First"),
+  row("b", "Second", "pending", "no", "a"),
+  row("c", "Running", "in progress"),
+  row("d", "Stuck", "blocked"),
+  row("e", "Asks", "pending", "yes: pick one"),
+  row("f", "Asks too", "pending", "yes"),
+  row("g", "Done", "done"),
+  row("h", "Weird", "weird"),
+];
+const fields = [
+  "Phase: build",
+  `Verified head: ${SHA}`,
+  "Checks: unit; lint",
+  "Blockers: waiting on CI",
+  "Approvals: plan approved",
+  "Owner decisions: pick a model",
+  "Artifacts: docs/x.md",
+  "Skills: review",
+  "Owner thread: t-1",
+];
+const many = Array.from({ length: 12 }, (_, i) => `- check ${i}`);
+
+const cases: Case[] = [
+  handoff("full plan", plan(rows, fields)),
+  handoff("only ready rows", plan([row("a", "First")])),
+  handoff("only active rows", plan([row("c", "Running", "in progress")])),
+  handoff("only blocked rows", plan([row("d", "Stuck", "blocked")])),
+  handoff("only an owner question", plan([row("e", "Asks", "pending", "yes: pick one")])),
+  handoff("empty table", plan([])),
+  handoff("only checks", plan([], ["Checks: unit"])),
+  handoff("only a blocker field", plan([], ["Blockers: CI is red"])),
+  handoff("no head", plan(rows, ["Phase: build"])),
+  handoff("short head", plan(rows, ["Verified head: abc123"])),
+  handoff("64 hex head", plan(rows, [`Verified head: ${SHA64}`])),
+  handoff("backticked head", plan(rows, [`Last verified commit: \`${SHA}\``])),
+  handoff("latest valid head wins", plan(rows, [`Verified head: ${SHA}`, "Verified head: nope"])),
+  handoff(
+    "latest of two valid heads wins",
+    plan(rows, [`Verified head: ${SHA}`, `Verified head: ${SHA.replaceAll("0", "9")}`]),
+  ),
+  handoff(
+    "forty-character token is redacted",
+    plan(rows, [`Phase: ${"A".repeat(40)} and ${"B".repeat(39)}`]),
+  ),
+  handoff("bold field names", plan(rows, ["**Phase**: build", "- **Checks**: unit"])),
+  handoff(
+    "heading sections with bullets",
+    plan(rows, ["### Checks", "- unit", "- lint", "", "### Skills", "  - review"]),
+  ),
+  handoff(
+    "alias field names",
+    plan(rows, ["Remaining checks: a", "Approved checkpoints: b", "Phase skills: c"]),
+  ),
+  handoff(
+    "nested bullets are skipped",
+    plan(rows, ["Checks:", "  - one", "    - deeper", "  - two"]),
+  ),
+  handoff("more than ten values", plan(rows, ["Checks:", ...many])),
+  handoff(
+    "many blocked rows",
+    plan(Array.from({ length: 12 }, (_, i) => row(`b${i}`, `B${i}`, "blocked"))),
+  ),
+  handoff(
+    "blocker reasons are capped",
+    plan([row("a", "A", "pending", "no", "x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12")]),
+  ),
+  handoff(
+    "secret-looking lines",
+    plan(
+      [row("a", "token abc")],
+      [
+        "Phase: password: hunter2",
+        "Checks: run --password hunter2",
+        "Skills: Bearer abc.def",
+        "Artifacts: https://u:p@host/x",
+      ],
+    ),
+  ),
+  handoff(
+    "PEM block in Current state",
+    plan(rows, [
+      "Phase: ok",
+      "-----BEGIN RSA PRIVATE KEY-----",
+      "MIIB",
+      "-----END RSA PRIVATE KEY-----",
+      "Checks: unit",
+    ]),
+  ),
+  handoff(
+    "unterminated PEM block",
+    plan(rows, ["Phase: ok", "-----BEGIN PRIVATE KEY-----", "Checks: unit"]),
+  ),
+  handoff("long value is cut", plan(rows, [`Phase: ${"word ".repeat(60)}end`])),
+  handoff("non-printable characters", plan(rows, ["Phase: a\tb\u0001c\u007fd"])),
+  handoff(
+    "cycle and duplicates",
+    plan([
+      row("a", "A", "pending", "no", "b"),
+      row("b", "B", "pending", "no", "a"),
+      row("b", "B2"),
+    ]),
+  ),
+  handoff("closed plan", plan([row("a", "A")], ["<!-- orch:closed 2026-01-01T00:00:00+00:00 -->"])),
+  handoff("no Items table", "# Plan\n\n## Current state\nPhase: x\n"),
+  handoff("no Current state", "# Plan\n"),
+  handoff("plan inside the home folder", "", {
+    files: {},
+    home: { "p.md": plan(rows, fields) },
+    cwd: "home",
+  }),
+  handoff("plan missing", "", { files: {}, defers: true }),
+  handoff("receipts defer", plan(rows, fields), {
+    files: { "p.md": plan(rows, fields), "p.md.dispatch.json": "{}" },
+    defers: true,
+  }),
+  handoff("--json defers", plan(rows, fields), {
+    args: ["handoff", "p.md", "--json"],
+    defers: true,
+  }),
+  handoff("--full defers", plan(rows, fields), {
+    args: ["handoff", "p.md", "--full"],
+    defers: true,
+  }),
+  handoff("non-ASCII plan defers", plan([row("a", "caf\u00e9")]), { defers: true }),
+];
+
+await runCases(cases);
