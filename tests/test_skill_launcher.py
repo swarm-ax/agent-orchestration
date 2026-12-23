@@ -221,20 +221,7 @@ exec /bin/mv "$@"
                 self.assertIn(expected, calls[0])
                 self.assertNotIn("--max-time", calls[0])
 
-    def test_parallel_and_pin(self):
-        # Hold the download until the other installer contends, then let the
-        # waiter retry only after publication, regardless of scheduler delays.
-        self.install_waiter()
-        self.env["MARKER"] = str(self.final.with_name("orch.verified"))
-        sleeper = self.bin / "sleep"
-        sleeper.write_text('#!/bin/sh\n: > "$HOME/waiting"\nwait-for "$MARKER"\n')
-        sleeper.chmod(0o755)
-        self.curl.write_text(
-            self.curl.read_text().replace(
-                'cat "$PAYLOAD"',
-                'wait-for "$HOME/waiting" || exit 1\ncat "$PAYLOAD"',
-            )
-        )
+    def parallel_install(self):
         with ThreadPoolExecutor(2) as pool:
             jobs = [pool.submit(self.call, "install") for _ in range(2)]
         reports = []
@@ -250,6 +237,40 @@ exec /bin/mv "$@"
         entries = sorted(str(path.relative_to(self.cache)) for path in self.cache.rglob("*"))
         details = "\n".join([*reports, f"cache {self.cache}: {entries}"])
         self.assertFalse(failed, details)
+        return details
+
+    def test_parallel_failure_reports_both_traces_and_pin_directory(self):
+        self.final.parent.mkdir(parents=True)
+        (self.final.parent / ".install").mkdir()
+        self.launcher.write_text("#!/bin/sh\necho output\necho failure >&2\nexit 7\n")
+        with self.assertRaises(AssertionError) as failure:
+            self.parallel_install()
+        report = str(failure.exception)
+        for index in (1, 2):
+            self.assertIn(f"installer {index}: rc=7", report)
+            self.assertIn(f"trace.{index}", report)
+            trace = (self.root / f"trace.{index}").read_text()
+            self.assertIn("+ echo output", trace)
+            self.assertIn(trace, report)
+        self.assertIn("stdout=b'output", report)
+        self.assertIn("failure", report)
+        self.assertRegex(report, r"(?m)^d[rwx-]{9}.* \.install$")
+
+    def test_parallel_and_pin(self):
+        # Hold the download until the other installer contends, then let the
+        # waiter retry only after publication, regardless of scheduler delays.
+        self.install_waiter()
+        self.env["MARKER"] = str(self.final.with_name("orch.verified"))
+        sleeper = self.bin / "sleep"
+        sleeper.write_text('#!/bin/sh\n: > "$HOME/waiting"\nwait-for "$MARKER"\n')
+        sleeper.chmod(0o755)
+        self.curl.write_text(
+            self.curl.read_text().replace(
+                'cat "$PAYLOAD"',
+                'wait-for "$HOME/waiting" || exit 1\ncat "$PAYLOAD"',
+            )
+        )
+        details = self.parallel_install()
         self.assertTrue(self.final.is_file(), details)
         self.assertEqual(self.final.read_bytes(), self.payload.read_bytes(), details)
         self.assertFalse((self.cache / "current").exists())
