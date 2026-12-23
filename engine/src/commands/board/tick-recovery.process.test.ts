@@ -76,9 +76,33 @@ const cases: Case[] = [
   run("a quota alert with a reset", one([row("a-1", "t-1")]), [
     thread("t-1", "quota", { reset_at: "2026-03-05T01:02:03.5+02:00" }),
   ]),
-  run("a quota alert with a naive reset", one([row("a-1", "t-1")]), [
+  run("a failed alert with a reset", one([row("a-1", "t-1")]), [
     thread("t-1", "failed", { reset_at: "2026-03-05T01:02:03Z" }),
   ]),
+  ...["2026-W10-4T01:02:03Z", "2026-03-04T01:02:03"].flatMap((at) =>
+    ["reset_at", "last_activity_at"].map((field) =>
+      run(
+        `${field} ${at} beside an item without a thread`,
+        one([row("a-1", "t-1"), row("a-2")]),
+        [thread("t-1", "quota", { [field]: at })],
+        { defers: true },
+      ),
+    ),
+  ),
+  tick("a week date among repeated listing rows", ["--from", "t3", "l.json", ...NOW], {
+    files: {
+      "l.json": JSON.stringify({
+        threads: [
+          { threadId: "t-1", status: "failed", updatedAt: "2026-W10-3T01:02:03Z" },
+          { threadId: "t-1", status: "completed", updatedAt: "2026-03-01T01:00:00Z" },
+        ],
+        nextCursor: null,
+        total: 2,
+      }),
+    },
+    home: { "plans/p.md": plan("owner-1", [row("a-1", "t-1")]) },
+    defers: true,
+  }),
   run("no thread", one([row("a-1")]), []),
   run("not open", one([row("a-1", "t-1", '{"t-1": "t3"}')]), [], {}, open),
   run("assigned harness in the state", one([row("a-1", "t-1", '{"t-1": "t3"}')]), [

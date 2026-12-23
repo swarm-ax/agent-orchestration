@@ -6,6 +6,7 @@ import { claim } from "./claim.ts";
 import { listingInput, snapshotInput } from "./input.ts";
 import { absent, plansDir, plansEntries, requireQuietHost, type BoardEnv } from "./sandbox.ts";
 import { failed, RESTORE } from "./state.ts";
+import { requirePlainPages } from "./tick-recovery.ts";
 
 const VALUED = ["--mine", "--from", "--snapshot", "--plans-dir", "--now"];
 const SWITCHES = ["--managed"];
@@ -30,7 +31,9 @@ function batch(env: BoardEnv, parsed: Parsed, harness: string | undefined): Sele
   const input = harness === undefined ? snapshotInput(files[0] ?? "") : listingInput(files);
   if ("fault" in input) return failed(input.fault);
   const names = plansEntries(pdir);
-  return names === undefined ? failed(RESTORE) : claim(env, parsed, pdir, names, input);
+  if (names === undefined) return failed(RESTORE);
+  if (harness !== undefined) requirePlainPages(files);
+  return claim(env, parsed, pdir, names, input);
 }
 
 /** `tick <snapshot>`: a snapshot (and its plan) that does not exist. */

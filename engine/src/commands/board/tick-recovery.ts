@@ -14,7 +14,7 @@ import {
   width,
 } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
-import type { Json } from "./listing.ts";
+import { isMap, own, readPages } from "./listing.ts";
 
 const unprintable = pythonRegex(String.raw`[^\x20-\x7e]`);
 const CONTINUE = '"Continue the assigned work and report the outcome."';
@@ -25,13 +25,23 @@ const plainStamp = pythonRegex(
 );
 
 /** Snapshot rows whose harness or timestamps Python may read differently defer, before the lock. */
-export function requirePlainRows(rows: readonly Json[]): void {
-  for (const { harness, last_activity_at, reset_at } of rows) {
+export function requirePlainRows(rows: readonly unknown[]): void {
+  for (const row of rows) {
+    if (!isMap(row)) continue;
+    const { harness, last_activity_at, reset_at } = row;
     if (typeof (harness ?? "") !== "string") deferNow("thread harness needs Python");
     for (const stamp of [last_activity_at, reset_at])
       if (typeof stamp === "string" && !plainStamp.test(stamp))
         deferNow("timestamp form needs Python");
   }
+}
+
+/** The same for T3 listings, whose repeated rows are ranked by time before the tick sees them. */
+export function requirePlainPages(files: readonly string[]): void {
+  const pages = readPages(files);
+  if ("fault" in pages) return deferNow("listing changed while it was read");
+  const rows = pages.flatMap((page) => page.rows).filter(isMap);
+  requirePlainRows(rows.map((row) => ({ last_activity_at: own(row, "updatedAt") })));
 }
 
 /** What the blocks do not port: Codex resumes, the owner's own thread and text beyond ASCII. */

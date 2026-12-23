@@ -23,8 +23,10 @@ export function report(
   input: Rows,
   when: Time,
 ): string[] {
-  const { threads, notes } = conversation(input.rows());
-  requirePlainRows(threads);
+  const rows = input.rows();
+  // Before `conversation` drops the rows whose timestamps only Python can read.
+  requirePlainRows(rows);
+  const { threads, notes } = conversation(rows);
   const listing = notes.length > 0 && input.listing.coverage === "open" ? {} : input.listing;
   const planned = names.some(planFile);
   if (planned && (parsed.flags.has("--mine") || names.some(legacySnapshot)))
