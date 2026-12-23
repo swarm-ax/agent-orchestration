@@ -6,9 +6,9 @@
 // bytes, or a missing or unexecutable gh).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { Exec } from "../../../core/git-exec.ts";
@@ -185,6 +185,8 @@ export const timing = (
 export const loaded = (s: PyObject, key: string): PyJson => pyJsonLoads(str(get(s, key)));
 const unrunnable = join(mkdtempSync(join(realpathSync.native(tmpdir()), "gh-process-")), "gh");
 writeFileSync(unrunnable, "", { mode: 0o644 });
+// Each test file that imports this harness makes its own; none may outlive its process.
+process.on("exit", () => rmSync(dirname(unrunnable), { recursive: true, force: true }));
 
 /** What Python's fakes raise when they run out of scripted outcomes: `IndexError`. */
 export class Exhausted extends Error {}

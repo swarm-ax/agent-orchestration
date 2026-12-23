@@ -17,6 +17,10 @@ export function parseForgeItem(ref: string): ForgeItem | undefined {
 
 export const forgeRef = (item: ForgeItem): string => `${item.repo}#${item.itemId}`;
 
+/** `_forge_repo_identity`: a GitHub repository in lower case, any other as it is. */
+export const forgeRepoIdentity = (repo: string): string =>
+  repo.startsWith("github.com/") ? repo.toLowerCase() : repo;
+
 /** `_policy_forge_repo(repo, "443")`: the host lowercased, port 443 and `.git` dropped, GitHub folded. */
 function policyRepo(repo: string): string {
   const slash = repo.indexOf("/");
@@ -25,8 +29,7 @@ function policyRepo(repo: string): string {
   const colon = host.indexOf(":");
   const port = colon < 0 ? "" : host.slice(colon + 1);
   const name = PORT_443.test(port) ? host.slice(0, colon) : host;
-  const key = `${name}/${path.endsWith(".git") ? path.slice(0, -4) : path}`;
-  return key.startsWith("github.com/") ? key.toLowerCase() : key;
+  return forgeRepoIdentity(`${name}/${path.endsWith(".git") ? path.slice(0, -4) : path}`);
 }
 
 /** `ForgeItem.policy_key` as one comparable string (neither part contains `#`). */
