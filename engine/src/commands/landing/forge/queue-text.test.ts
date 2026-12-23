@@ -19,6 +19,7 @@ import {
   QueueOutcomeUnknown,
   statusCommand,
 } from "./entry.ts";
+import { mergeCommand, rewriteCommand } from "./queue-text.ts";
 
 const [B, H, C] = ["b", "h", "c"].map((char) => char.repeat(40));
 const BASE = {
@@ -52,6 +53,17 @@ void test("_fresh_receipt and _status_command rewrite the receipt or ask for the
   );
   // `str(a.receipt)` of a value argparse never sets is Python's to print.
   assert.throws(() => freshReceipt(ns({ receipt: 5 })), Defer);
+});
+
+void test("the rewrite and merge commands leave out the receipt and the range as Python does", () => {
+  assert.equal(
+    rewriteCommand(ns()),
+    `${LC} --write-receipt 'r 1.json' --ref PR-7 --risk high ${TAIL} --operation merge`,
+  );
+  assert.equal(
+    mergeCommand(ns()),
+    `${LC} --operation merge --ref PR-7 --risk high ${TAIL} --operation merge --receipt 'r 1.json'`,
+  );
 });
 
 void test("_landing_retry names the command that retries after each error (F8.15)", () => {

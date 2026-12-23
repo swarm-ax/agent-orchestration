@@ -62,6 +62,11 @@ const ARGS = {
   now: null,
 };
 const MERGED = { status: "merged", sha: D };
+const markerIn = (dir: string): string =>
+  githubMarkerPath(nodeStateFiles(dir), ARGS, pyJsonLoads(JSON.stringify(RECEIPT)) as PyObject, {
+    env: { HOME: dir },
+    cwd: dir,
+  });
 
 type Options = {
   readonly receipt?: Record<string, unknown>;
@@ -198,6 +203,7 @@ void test("F13: anything but a merged GitHub queue receipt of this range goes on
     ["a queued receipt", {}, { receipt: { ...RECEIPT, decision: "queued" } }],
     ["another risk", { risk: "low" }, {}],
     ["a receipt of another ref", {}, { receipt: { ...RECEIPT, ref: "PR-12" } }],
+    ["a receipt of another repo", {}, { receipt: { ...RECEIPT, repo: "github.com/o/x" } }],
     ["a blank base ref", {}, { receipt: { ...RECEIPT, base_ref: " \u2003" } }],
     ["a short base", {}, { receipt: { ...RECEIPT, base: "short" } }],
     ["a version that is not the int 1", {}, { receipt: { ...RECEIPT, version: true } }],
@@ -207,6 +213,7 @@ void test("F13: anything but a merged GitHub queue receipt of this range goes on
       {},
       { marker: { state: "pending", target: REF, base_ref: "main", head: A, operation: "merge" } },
     ],
+    ["a marker gone under the lock", {}, { taken: (dir) => rmSync(markerIn(dir)) }],
     [
       "a receipt changed under the lock",
       {},
@@ -228,5 +235,15 @@ void test("F13: anything but a merged GitHub queue receipt of this range goes on
       !readFileSync(join(run.dir, "sub/receipt.json"), "utf8").includes("merge_commit"),
       name,
     );
+  }
+});
+
+void test("F13: without --receipt no file is read, not even one named as None", (t) => {
+  for (const receipt of [null, undefined]) {
+    const run = world(t);
+    for (const name of ["null", "undefined", "None"])
+      writeFileSync(join(run.dir, name), JSON.stringify(RECEIPT));
+    assert.equal(reconcileMergedGithubReceipt(run.ports, { ...ARGS, receipt }, "co"), null);
+    assert.deepEqual([run.lines, run.locked, run.forged], [[], [], []]);
   }
 });
