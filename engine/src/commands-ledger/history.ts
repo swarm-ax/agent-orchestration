@@ -1,8 +1,7 @@
 import { dirname, join, resolve } from "node:path";
 
-import { repoKey } from "../commands/landing/identity.ts";
 import { flagStamp } from "../commands/ledger/clock.ts";
-import { historyAssets, type HistoryAssets } from "../commands/ledger/history-assets.ts";
+import { historyAssets, repoKey, type HistoryAssets } from "../commands/ledger/history-assets.ts";
 import { listHistory } from "../commands/ledger/history-views.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";

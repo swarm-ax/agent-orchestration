@@ -1,0 +1,58 @@
+// What `history` asks of assets.yaml and the catalog before it answers for Python.
+import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
+import { openCatalog } from "../../host/catalog.ts";
+import type { HostInput } from "../../host/types.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { plainPool } from "../ops/check-data.ts";
+import { deferNow } from "../shared/result.ts";
+
+export { openAssets } from "../../host/assets.ts";
+
+const STANDARD_TIERS = ["default", "standard", "auto"];
+
+/**
+ * The YAML reader folds `2.0` into 2, which Python keeps a float and warns about: a provider limit
+ * must be written as plain digits.
+ */
+const ODD_LIMIT = pythonRegex(
+  String.raw`(?:max_concurrent|tpm_limit)(?!["']?[ \t]*:[ \t]*[0-9]+[ \t]*(?=[#,}\r\n]|$))`,
+);
+
+/** `_alias_targets` and `_repo_aliases` answer only where the host layer admits the whole file. */
+export function aliased(assets: YamlMap): boolean {
+  const repos = preference(assets, "ledger.repo_aliases");
+  const pools = assets.get("providers");
+  return (
+    (repos !== undefined && repos !== null) ||
+    (Array.isArray(pools) && pools.some((pool) => pool instanceof Map && pool.has("aliases")))
+  );
+}
+
+/** Any provider Python could warn about, before the listing or a refusal, is Python's. */
+export function requirePlainProviders(assets: YamlMap, text: string, admitted: boolean): void {
+  const pools = assets.get("providers") ?? [];
+  // The host layer has admitted the aliases, which `plainPool` does not list.
+  const bare = (pool: YamlValue): YamlValue =>
+    admitted && pool instanceof Map
+      ? new Map([...pool].filter(([key]) => key !== "aliases"))
+      : pool;
+  if (
+    !Array.isArray(pools) ||
+    !pools.every((pool) => plainPool(bare(pool))) ||
+    ODD_LIMIT.test(text)
+  )
+    deferNow("provider validation may warn");
+}
+
+/**
+ * The catalog Python loads to weigh a tier. Every tier `history` admits must stay a standard one, so
+ * a local quirk that says otherwise is Python's.
+ */
+export function requireStandardTiers(input: HostInput): void {
+  const quirks = openCatalog(input).get("quirks");
+  for (const values of quirks instanceof Map ? quirks.values() : []) {
+    const names = values instanceof Map ? values.get("standard_service_tiers") : undefined;
+    if (Array.isArray(names) && !STANDARD_TIERS.every((tier) => names.includes(tier)))
+      deferNow("local quirks change the standard tiers");
+  }
+}
