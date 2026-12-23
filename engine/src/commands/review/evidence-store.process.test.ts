@@ -17,13 +17,16 @@ import { python } from "./turn-harness.process.test.ts";
 const temp = mkdtempSync(join(tmpdir(), "ao-evidence-diff-"));
 after(() => rmSync(temp, { recursive: true, force: true }));
 const LOG = join(temp, "store.log");
-const [bin, empty, plain, dir, work] = ["bin", "empty", "plain", "dir", "w"].map((name) => {
-  const at = join(temp, name);
-  mkdirSync(at);
-  return at;
-}) as [string, string, string, string, string];
+const [bin, empty, plain, dir, work, first] = ["bin", "empty", "plain", "dir", "w", "first"].map(
+  (name) => {
+    const at = join(temp, name);
+    mkdirSync(at);
+    return at;
+  },
+) as [string, string, string, string, string, string];
 const STORE = `#!/bin/sh\necho "$@" >> '${LOG}'\nexit 0\n`;
 writeFileSync(join(bin, "swarmready"), STORE, { mode: 0o755 });
+writeFileSync(join(first, "swarmready"), STORE, { mode: 0o755 });
 writeFileSync(join(plain, "swarmready"), STORE, { mode: 0o644 });
 mkdirSync(join(dir, "swarmready"));
 const REPORT = join(temp, "r.md");
@@ -65,9 +68,14 @@ def store(text, ns, repo_dir, path, home, directory, log):
     made = sorted(name for name in os.listdir(directory) if name != "assets.yaml")
     return [err.getvalue(), made, size(log) > before]
 
-def which(path):
-    with environ(PATH=path):
-        return shutil.which("swarmready")
+def which(path, cwd):
+    saved = os.getcwd()
+    os.chdir(cwd)
+    try:
+        with environ(PATH=path):
+            return shutil.which("swarmready")
+    finally:
+        os.chdir(saved)
 
 OPS = {"store": store, "which": which}
 `;
@@ -101,7 +109,17 @@ const PRESENT = [
   '{command: "\'x"}',
   "{repo: bad}",
 ].map(settings);
-const PATHS = [bin, empty, `${empty}:${bin}`, plain, dir, `${plain}:${bin}`, "", null];
+const PATHS = [
+  bin,
+  empty,
+  `${empty}:${bin}`,
+  `${first}:${bin}`,
+  plain,
+  dir,
+  `${plain}:${bin}`,
+  "",
+  null,
+];
 const REPORTS = [REPORT, join(temp, "absent.md")];
 
 /** `storeCouldAct`, or the reason it defers. */
@@ -162,12 +180,22 @@ void test("the store cannot act where the port says so: Python prints, creates a
   assert.ok([...tally.keys()].some((key) => key.startsWith("absent deferred")));
 });
 
-void test("shutil.which finds swarmready where Python's does", () => {
-  const paths = PATHS.filter((path): path is string => path !== null);
+void test("shutil.which finds swarmready where Python's does, from either working directory", () => {
+  const paths = [...PATHS, `:${empty}`, `${empty}:`].filter(
+    (path): path is string => path !== null,
+  );
+  const lookups = [temp, bin].flatMap((cwd) => paths.map((path) => [path, cwd] as const));
   const want = python(
     body,
-    paths.map((path) => ["which", path]),
+    lookups.map(([path, cwd]) => ["which", path, cwd]),
   );
-  for (const [at, path] of paths.entries())
-    assert.deepEqual(["ok", pyWhich("swarmready", path) ?? null], want[at], path);
+  const saved = process.cwd();
+  try {
+    for (const [at, [path, cwd]] of lookups.entries()) {
+      process.chdir(cwd);
+      assert.deepEqual(["ok", pyWhich("swarmready", path) ?? null], want[at], `${cwd} ${path}`);
+    }
+  } finally {
+    process.chdir(saved);
+  }
 });

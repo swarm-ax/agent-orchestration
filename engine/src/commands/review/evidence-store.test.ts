@@ -14,13 +14,14 @@ import { Defer } from "./report-text.ts";
 
 const temp = mkdtempSync(join(tmpdir(), "ao-evidence-"));
 after(() => rmSync(temp, { recursive: true, force: true }));
-/** A directory per lookup: the store, nothing, a store that cannot run, and a directory by its name. */
-const [bin, empty, plain, dir] = ["bin", "empty", "plain", "dir"].map((name) => {
+/** A directory per lookup: the store, nothing, a store that cannot run, a directory by its name, and a second store. */
+const [bin, empty, plain, dir, first] = ["bin", "empty", "plain", "dir", "first"].map((name) => {
   const at = join(temp, name);
   mkdirSync(at);
   return at;
-}) as [string, string, string, string];
+}) as [string, string, string, string, string];
 writeFileSync(join(bin, "swarmready"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+writeFileSync(join(first, "swarmready"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 writeFileSync(join(plain, "swarmready"), "#!/bin/sh\nexit 0\n", { mode: 0o644 });
 mkdirSync(join(dir, "swarmready"));
 
@@ -44,6 +45,8 @@ void test("shutil.which: the first executable file named swarmready on PATH, in 
     [`${empty}:${bin}`, join(bin, "swarmready")],
     [`${plain}:${dir}:${bin}`, join(bin, "swarmready")],
     [`${bin}:${bin}`, join(bin, "swarmready")],
+    [`${first}:${bin}`, join(first, "swarmready")],
+    [`${bin}:${first}`, join(bin, "swarmready")],
     [empty, undefined],
     [plain, undefined],
     [dir, undefined],
@@ -54,6 +57,18 @@ void test("shutil.which: the first executable file named swarmready on PATH, in 
     () => pyWhich("swarmready", undefined),
     (error) => error instanceof Defer && error.message === "shutil.which reads CS_PATH",
   );
+});
+
+void test("shutil.which: an empty PATH finds nothing; an empty entry is the working directory", () => {
+  const cwd = process.cwd();
+  process.chdir(bin);
+  try {
+    assert.equal(pyWhich("swarmready", ""), undefined);
+    assert.equal(pyWhich("swarmready", `:${empty}`), "swarmready");
+    assert.equal(pyWhich("swarmready", `${empty}:`), "swarmready");
+  } finally {
+    process.chdir(cwd);
+  }
 });
 
 void test("settings absent or null: the store could act where _ready finds swarmready", () => {
