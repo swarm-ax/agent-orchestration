@@ -404,7 +404,8 @@ def perf_launcher(args, out):
         out("error: use --runs 1 or more and a non-negative --launcher-ms")
         return 1
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp).resolve()
+        root = Path(tmp).resolve() / "scripts"
+        root.mkdir(mode=0o700)
         for name in ("orch", "orch-launcher.sh"):
             shutil.copy(Path(__file__).resolve().parents[1] / "skills/agent-orchestration/scripts" / name, root)
         payload = b"#!/bin/sh\necho engine\n"

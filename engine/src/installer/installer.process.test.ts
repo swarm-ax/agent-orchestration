@@ -297,6 +297,7 @@ await test("Windows and other non-POSIX hosts fail before anything runs", (t) =>
     ["CYGWIN_NT-10.0", "Windows is not supported; supported platforms are Linux and macOS"],
     ["Plan9", "unsupported platform Plan9; supported platforms are Linux and macOS"],
   ] as const) {
+    script(join(box.shims, "busybox"), 'exec "$@"');
     script(join(box.shims, "uname"), `echo ${name}`);
     assert.deepEqual(box.run(), { status: 2, stdout: "", stderr: `orch: ${message}\n` });
   }

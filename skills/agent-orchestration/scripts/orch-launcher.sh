@@ -59,7 +59,9 @@ safe_cache() {
 metadata() {
   case $os in
     Darwin) stat -f '%u %Lp %d %i %z %Fm %Fc' "$@" ;;
-    *) TZ=UTC0 stat -c '%u %a %d %i %s %y %z' "$@" ;;
+    *) fmt='%u %a %d %i %s %y %z'
+       if command -v busybox >/dev/null; then TZ=UTC0 exec busybox stat -c "$fmt" "$@"
+       else TZ=UTC0 exec stat -c "$fmt" "$@"; fi ;;
   esac
 }
 

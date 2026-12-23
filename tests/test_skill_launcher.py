@@ -31,6 +31,8 @@ class Launcher(unittest.TestCase):
         self.cache = self.root / "cache"
         self.bin = self.root / "bin"
         self.bin.mkdir()
+        (self.bin / "busybox").write_text('#!/bin/sh\nexec "$@"\n')
+        (self.bin / "busybox").chmod(0o755)
         self.payload = self.root / "payload"
         self.payload.write_text(
             '#!/bin/sh\n[ "$1" = --self-check ] || echo "$AO_PYTHON_CLI|$*"\n'
