@@ -2,7 +2,7 @@
 import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { parseYaml, type YamlMap, type YamlValue } from "../core/yaml.ts";
+import { parseYaml, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
@@ -21,7 +21,7 @@ const oneOf =
   (...choices: YamlValue[]): Check =>
   (value) =>
     choices.includes(value);
-const text: Check = (value) => typeof value === "string" && value !== "";
+const text: Check = (value) => typeof value === "string" && strip(value) !== "";
 const stamp: Check = (value) => typeof value === "string" && instant.test(value);
 const listOf =
   (item: Check): Check =>

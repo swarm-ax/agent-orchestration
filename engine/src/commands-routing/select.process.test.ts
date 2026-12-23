@@ -221,6 +221,17 @@ const ranked: Case[] = [
 ];
 
 const deferred: Case[] = [
+  ...["", " ", "\t", "\u00a0"].map((blank) => ({
+    name: `blank avoided model ${JSON.stringify(blank)}`,
+    args: work("standard", "low"),
+    assets: plain + `preferences:\n  models:\n    avoid: ["${blank}"]\n`,
+    python: "preferences.models.avoid",
+  })),
+  {
+    name: "blank group model",
+    args: work("standard", "low"),
+    assets: assets(pool("claude", "groups:", "  - name: big", '    models: [" "]'), pool("codex")),
+  },
   {
     name: "GIT_DIR names a checkout with an unreadable policy",
     args: work("standard", "low"),
