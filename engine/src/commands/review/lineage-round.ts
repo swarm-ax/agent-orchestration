@@ -39,6 +39,8 @@ const OFF = new Map<unknown, string>([
 ] satisfies [NoLineageReason, string][]);
 /** Lineage turned off on purpose: the round certifies nothing and says nothing. */
 const QUIET = new Set<unknown>(["daemon-disabled", "python-engine", "no-state-store"]);
+/** True for a refusal that means lineage is off on purpose, so nothing is said. */
+export const quietOff = (reason: unknown): boolean => QUIET.has(reason);
 
 /** The fixed cause of a refusal; an unknown reason is "lineage is off". */
 export const lineageOff = (reason: unknown): string => OFF.get(reason) ?? "lineage is off";
@@ -56,9 +58,8 @@ const FAILED: Readonly<Record<Stage, string>> = {
   write: "the state store write failed",
 };
 
-/** A store failure reads only the thrown value's class and SQLite code; any other is its stage. */
-function failure(stage: Stage, error: unknown): string {
-  if (stage !== "open" && stage !== "write") return FAILED[stage];
+/** A store failure's fixed cause from the thrown value's class and SQLite code, else `stage`. */
+export function storeFailure(error: unknown, stage: string): string {
   try {
     if (error instanceof SchemaVersionError) return "the state store has a newer or unknown schema";
     const code = sqliteCode(error);
@@ -66,7 +67,12 @@ function failure(stage: Stage, error: unknown): string {
   } catch {
     // A thrown Proxy or getter that throws in turn (#1604 R2): the stage names the failure.
   }
-  return FAILED[stage];
+  return stage;
+}
+
+/** A store failure reads only the thrown value's class and SQLite code; any other is its stage. */
+function failure(stage: Stage, error: unknown): string {
+  return stage === "open" || stage === "write" ? storeFailure(error, FAILED[stage]) : FAILED[stage];
 }
 
 /** LW1: an inherited lineage (v2 on) starts the first round at its depth; a root or none keeps the row. */
@@ -143,7 +149,7 @@ export function uncertified(input: CertifyInput, independence?: Independence): s
 }
 
 /** The store as seen inside its own transaction, so each record joins it. */
-function joined(store: StateStore, db: DatabaseSync): StateStore {
+export function joined(store: StateStore, db: DatabaseSync): StateStore {
   const inline = <T>(fn: (connection: DatabaseSync) => T): T => fn(db);
   return { db, path: store.path, read: inline, tx: inline, close: () => undefined };
 }

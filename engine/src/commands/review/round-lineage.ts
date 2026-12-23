@@ -1,7 +1,8 @@
 // The real ports of a round's cross-PR lineage (CRA #1329 P1-1; cases.md "Lineage wiring" LW1-LW6b):
 // the v4 store at AO_DAEMON_STATE_STORE, the round's range through review-pack's hermetic git, and
-// the clock, then the order the command runs them in. Python writes no lineage: the notice and the
-// warning go to `warn` (stderr), so stdout stays Python's, and without a store so does the row.
+// the clock, then the order the command runs them in. Python writes no lineage: the notice, the
+// warning and the redesign close's note go to `warn` (stderr), so stdout stays Python's, and
+// without a store so does the row.
 import { hermeticRange } from "../../review-pack/hermetic-git.ts";
 import type { GitContext } from "../../review-pack/hermetic-git.ts";
 import { collectMetrics } from "../../review-pack/lineage-section.ts";
@@ -20,6 +21,8 @@ import { reviewOutcome } from "./outcome.ts";
 import type { ReviewOptions, ReviewOutcome } from "./outcome.ts";
 import type { Row } from "./projection.ts";
 import type { RecordedTurn } from "./record-review.ts";
+import { closeForRedesign, closingRow } from "./redesign-close.ts";
+import type { RedesignPorts } from "./redesign-close.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -35,6 +38,8 @@ export type StartHook = (row: Row) => LineageStart | undefined;
 export interface RoundLineage {
   readonly start: (row: Row) => Started;
   readonly certify: CertifyPorts;
+  /** The ports of a redesign close (L1). */
+  readonly close: RedesignPorts;
   /** Prints a line on stderr. */
   readonly warn: (line: string) => void;
 }
@@ -129,9 +134,11 @@ export const roundLineage =
     const statePath = env.AO_DAEMON_STATE_STORE;
     const git = { cwd: repoDir, env };
     const writer = lineageWriter(statePath, env);
+    const metrics = (base: string, head: string) => collectMetrics(hermeticRange(base, head, git));
     return {
       start: lineageStart(statePath, env, git),
       certify: { writer, observe: rangeObserve(git), nowMs },
+      close: { writer, metrics, nowMs },
       warn,
     };
   };
@@ -146,7 +153,8 @@ export interface LineageRun {
 
 /**
  * One round's lineage in order: the start the cap step asks for (LW1), then, after the ledger
- * append, its notice (LW2) and the certification of a clean round (LW4-LW6), each printed once.
+ * append, its notice (LW2), the certification of a clean round (LW4-LW6) and, for a closing row,
+ * the redesign close (L1), each printed once.
  */
 export function lineageRun(lineage: RoundLineage | undefined): LineageRun {
   let started: Started = {};
@@ -168,6 +176,11 @@ export function lineageRun(lineage: RoundLineage | undefined): LineageRun {
     const input = { repo, prRef: ref, row, outcome, replayed: repeated, rows, options };
     const certified = certifyRound(input, lineage.certify);
     if (certified.kind === "warning") lineage.warn(certified.message);
+    // A replayed closing closes again: a stored closing at the same head writes nothing.
+    if (!closingRow(row)) return;
+    const closing = { repo, prRef: ref, row, rows: [...earlier, row] };
+    const note = closeForRedesign(closing, lineage.close);
+    if (note !== undefined) lineage.warn(note);
   };
   return { start, after };
 }

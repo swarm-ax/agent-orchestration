@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import type { LineageMetrics } from "../../review-pack/lineage-section.ts";
 import {
   lineageAccess,
@@ -70,8 +71,7 @@ function ports(path: string, overrides: Partial<RedesignPorts> = {}) {
     writer: () => {
       calls.push("open");
       const store = openStateStore(path, { nowMs: 1 });
-      const { close } = store;
-      return { ok: true, store: { ...store, close: () => (calls.push("close"), close()) } };
+      return { ok: true, store: { ...store, close: () => (calls.push("close"), store.close()) } };
     },
     metrics: (base, head) => (calls.push(`metrics ${base[0]}..${head[0]}`), METRICS),
     nowMs: () => 7,
@@ -99,6 +99,10 @@ function state(path: string) {
     store.close();
   }
 }
+
+/** An incarnation key: `~` and 32 lowercase hex digits. */
+const KEY = pythonRegex(String.raw`^~[0-9a-f]{32}\Z`);
+const isKey = (key: unknown): boolean => typeof key === "string" && KEY.test(key);
 
 const close = (rows: readonly Row[], given: RedesignPorts) =>
   closeForRedesign({ repo: REPO, prRef: REF, row: rows.at(-1) ?? {}, rows }, given);
@@ -131,7 +135,7 @@ void test("the close seals the newest round's certified head, not the closing ro
   const { rows: lineage, certs } = state(path);
   const [[prRef, head, depth, key, updated] = []] = lineage;
   assert.deepEqual([lineage.length, prRef, head, depth, updated], [1, REF, H1, 0, 7]);
-  assert.match(String(key), /^~[0-9a-f]{32}$/);
+  assert.ok(isKey(key), String(key));
   assert.deepEqual(
     certs,
     FILES.map((file) => [file, `${H1}${String(key)}`]),
@@ -147,10 +151,11 @@ void test("of two certified heads the newest round's is sealed and the older one
   assert.equal(close(rows, given), undefined);
   assert.deepEqual(calls, ["open", "metrics a..3", "close"]);
   const { rows: lineage, certs } = state(path);
-  assert.equal(lineage[0]?.[1], H3);
+  const [[, head, , key] = []] = lineage;
+  assert.equal(head, H3);
   assert.deepEqual(certs, [
     ["lib/b.ts", `${H1}!`],
-    ["src/a.ts", `${H3}${String(lineage[0]?.[3])}`],
+    ["src/a.ts", `${H3}${String(key)}`],
   ]);
 });
 

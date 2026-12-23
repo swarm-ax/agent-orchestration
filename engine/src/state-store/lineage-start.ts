@@ -54,6 +54,19 @@ export function isIncarnationKey(value: string): boolean {
   return KEY_RE.test(value);
 }
 
+/** The heads of a PR's pending or sealed certifications, read-only; void and legacy ones are not. */
+export function certifiedHeads(store: StateReader, repo: string, prRef: string): Set<string> {
+  return store.read((db) => {
+    const heads = new Set<string>();
+    for (const { v } of db.prepare(CERTS).all(repo, prRef)) {
+      const state = stateOf(v);
+      if (state !== undefined && (state.mark === PENDING || isIncarnationKey(state.mark)))
+        heads.add(state.head);
+    }
+    return heads;
+  });
+}
+
 const DETAILS = {
   "daemon-disabled": "AO_NO_DAEMON=1 turns cross-PR lineage off; unset it to use the store",
   "python-engine": "AO_ENGINE=python turns cross-PR lineage off; unset it to use the store",

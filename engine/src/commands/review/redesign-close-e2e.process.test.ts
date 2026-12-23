@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { listRecentPrLineage, openStateStore } from "../../state-store/entry.ts";
 import type { Row } from "./entry.ts";
 import {
@@ -63,7 +64,7 @@ void test("a design-gap round closes v1 at its last certified head, and v2's fir
   assert.deepEqual([two.rc, two.out], [without.rc, without.out]);
   const [[ref, head, depth, key = ""] = []] = closings(stateDb, keys.repo);
   assert.deepEqual([ref, head, depth], ["v1", h1, "0"]);
-  assert.match(key, /^~[0-9a-f]{32}$/);
+  assert.ok(pythonRegex(String.raw`^~[0-9a-f]{32}\Z`).test(key), key);
   const sealed = paths.map((path) => [keys.repo, "v1", path, `${h1}${key}`]);
   assert.deepEqual(certified(stateDb), sealed);
   // A replay of the closing round writes nothing and says nothing.
