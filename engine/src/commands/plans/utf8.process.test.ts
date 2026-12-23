@@ -121,6 +121,11 @@ const cases: Case[] = [
     text: plan([], ['<!-- orch:paused {"plan": "r", "item \\u00f1": "se\\u00f1al"} -->']),
   },
   {
+    name: "close a wide plan",
+    command: "plan",
+    args: ["close", "p.md", "--note", "wrap up", ...NOW],
+  },
+  {
     name: "reopen a wide plan",
     command: "plan",
     args: ["reopen", "p.md"],
