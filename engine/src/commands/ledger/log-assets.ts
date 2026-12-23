@@ -4,13 +4,15 @@ import { resolve } from "node:path";
 
 import { parseYaml, preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { readBounded, textOf } from "../ops/files.ts";
+import { fromCwd, readBounded, textOf } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
 export type LogAssets = { path: string; present: boolean; assets: YamlMap };
 
 const MAX_BYTES = 1024 * 1024;
+/** `_positive_int`: Python ignores a cap above this. */
+const MAX_CAP = 2 ** 31 - 1;
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 /** The parser reads `2.0` as 2; Python keeps the float and rejects it where it wants an int. */
 const FLOAT = pythonRegex(
@@ -70,7 +72,11 @@ function checkProviders(assets: YamlMap): void {
   }
 }
 
-/** The assets file next to the ledger: absent reads as empty, any surprise defers. */
+/**
+ * The assets file next to the ledger: absent reads as empty, any surprise defers. Like Python, it
+ * opens the name as given (a `..` follows the link before it) and puts the ledger beside `path`,
+ * the normalized name.
+ */
 export function logAssets(
   cwd: string,
   given: string,
@@ -79,8 +85,9 @@ export function logAssets(
   const path = resolve(cwd, given);
   if (given.startsWith("~") || given.startsWith("//")) deferNow("assets path needs Python");
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? "")) deferNow("AO_LEDGER_INDEX is invalid");
-  if (isAbsent(path)) return { path, present: false, assets: new Map() };
-  const content = textOf(readBounded(path, MAX_BYTES), MAX_BYTES);
+  const opened = fromCwd(cwd, given);
+  if (isAbsent(opened)) return { path, present: false, assets: new Map() };
+  const content = textOf(readBounded(opened, MAX_BYTES), MAX_BYTES);
   if (content === undefined || FLOAT.test(content)) deferNow("assets need Python to read");
   const assets = parseYaml(content, { pythonNumerals: true });
   if (!(assets instanceof Map)) deferNow("assets are not a mapping");
@@ -96,7 +103,7 @@ export function providerInstance(assets: YamlMap, provider: string): string | un
   if (found === undefined) return undefined;
   const [id, pool] = found;
   const cap = pool.get("max_concurrent");
-  const capped = typeof cap === "number" && Number.isInteger(cap) && cap > 0;
+  const capped = typeof cap === "number" && Number.isInteger(cap) && cap > 0 && cap <= MAX_CAP;
   return id !== provider || capped ? id : undefined;
 }
 

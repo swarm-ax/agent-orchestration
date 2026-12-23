@@ -1,10 +1,11 @@
 // `log` on a configured host: a present assets file, a derived repository name, the friction
 // defaults and `--event revert`, each against the real orch.py. A `d` case defers.
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import {
   args,
+  ASSETS,
   c,
   checkout,
   d,
@@ -70,7 +71,45 @@ const rotated = (name: string, run: string[], setup?: (box: Box) => void): Case[
     }),
   );
 
+const cap = (value: string): Partial<Case> =>
+  assets(`providers:\n  - id: openai\n    max_concurrent: ${value}\n`);
+/** A reviewer row has no `checkout_head`, so these two keys touch unless a stamp sits between. */
+const UNSTAMPED = rx`"role":"reviewer","service_tier"`;
+const uncapped = (value: string): Case =>
+  c(`a cap of ${value} stamps nothing`, [sel()], { ...cap(value), has: UNSTAMPED });
+
+/** `logical-link -> real/sub`: the system opens `logical-link/../assets.yaml` inside `real/`. */
+const linked = (real: string): Partial<Case> => ({
+  home: { "assets.yaml": "{}\n", "real/assets.yaml": real },
+  setup: (box) => {
+    mkdirSync(join(box.home, "real/sub"), { recursive: true });
+    symlinkSync("real/sub", join(box.home, "logical-link"));
+  },
+  env: (box) => ({ [ASSETS]: `${box.home}/logical-link/../assets.yaml` }),
+});
+
 const cases: Case[] = [
+  c("a cap at Python's limit stamps the instance", [sel()], {
+    ...cap("2147483647"),
+    has: rx`"provider_instance":"openai"`,
+  }),
+  uncapped("2147483648"),
+  uncapped("\u0662\u0661\u0664\u0667\u0664\u0668\u0663\u0666\u0664\u0668"),
+  uncapped("9007199254740993"),
+
+  d(
+    "a split layout behind a link and ..",
+    [sel()],
+    linked("preferences:\n  ledger:\n    layout: split\n"),
+  ),
+  c("the assets file behind a link and .. is the one the system opens", [sel()], {
+    ...linked("providers:\n  - id: openai\n    max_concurrent: 1\n"),
+    has: rx`"provider_instance":"openai"`,
+  }),
+  d("an assets file named with a trailing slash", [sel()], {
+    ...assets("{}\n"),
+    env: (box) => ({ [ASSETS]: `${box.assets}/` }),
+  }),
   c("a cap in Unicode digits stamps its instance", [sel()], {
     ...assets(UNICODE_CAP),
     has: rx`"provider_instance":"openai"`,

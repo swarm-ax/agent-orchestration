@@ -254,7 +254,9 @@ export function play(
       continue;
     }
     const [command = "", ...argv] = run;
-    const input: LedgerMutationEnv = { cwd: box.work, assetsPath: box.assets, env, skillVersion };
+    // The port gets the variable's text as the router does: a case may spell it with `..` or `/`.
+    const assetsPath = env[ASSETS] ?? box.assets;
+    const input: LedgerMutationEnv = { cwd: box.work, assetsPath, env, skillVersion };
     const before = descriptors();
     const result = runLedgerMutation(command, argv, input);
     assert.equal(descriptors(), before, "no descriptor may leak");
