@@ -1,6 +1,4 @@
-// `history --context` (`_usage_history` and `context_report` in Python). Read only. Quality-event
-// shares, refresh comparisons, custom quality preferences, plan owners, fast tiers, runtime
-// evidence and the notes that quote Python's own paths defer.
+// `history --context` (`_usage_history` and `context_report` in Python). Read only.
 import { join } from "node:path";
 
 import { flagStamp } from "../commands/ledger/clock.ts";
@@ -22,7 +20,7 @@ import { deferNow, handled, refuse, type LedgerCommandResult } from "./types.ts"
 const CAP = 10;
 const MINIMUM = 5;
 const UNKNOWN_RATIO = 0.5;
-/** Preferences whose configured values Python validates; only their defaults are ported. */
+/** Only the defaults of these preferences are ported. */
 const DEFAULTED = [
   "history.quality_events",
   "history.quality_signals",
@@ -130,8 +128,6 @@ function qualityLines(
   return { lines, sparse, assessed };
 }
 
-type Source = { folder: string; assets: YamlMap };
-
 /** Each row's stored window, else the catalog's for its model. */
 function windowsOf(rows: readonly Row[], folder: string) {
   const lookup = lookupIn(join(folder, "assets.yaml"));
@@ -207,7 +203,10 @@ function contextLines(evidence: Evidence, folder: string, flags: Flags): string[
   ];
 }
 
-export function contextView(flags: Flags, source: Source): LedgerCommandResult {
+export function contextView(
+  flags: Flags,
+  source: { folder: string; assets: YamlMap },
+): LedgerCommandResult {
   if (text(flags, "--role") !== "orchestrator") refuse("use history --role orchestrator --context");
   const last = flags.has("--last") ? Number(text(flags, "--last")) : undefined;
   if (last !== undefined && last < 1)

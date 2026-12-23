@@ -19,7 +19,6 @@ export const QUALITY = {
 export type Signal = keyof typeof QUALITY;
 export const SIGNALS = Object.keys(QUALITY) as Signal[];
 const WINDOW_SECONDS = 30 * 60;
-const STANDARD_TIERS = ["default", "standard", "auto"];
 
 /** The default `history.quality_signals` as `event field value signal`; a mapping is Python's. */
 const SELECTORS = [
@@ -79,7 +78,6 @@ function qualityEvent(row: Row): Event[] {
 }
 
 export type Evidence = {
-  /** The orchestrator usage rows asked for, oldest first. */
   rows: Row[];
   events: Event[];
   refRepos: Map<string, Set<string>>;
@@ -118,7 +116,7 @@ export function requireModelled(folder: string, { rows, events }: Evidence): voi
   if (rows.some((row) => row.refresh === true)) deferNow("refresh comparisons need Python");
   const tiers = rows.flatMap((row) => (row.service_tier === undefined ? [] : [row.service_tier]));
   if (tiers.length === 0) return;
-  if (!tiers.every((tier) => typeof tier === "string" && STANDARD_TIERS.includes(tier)))
+  if (!tiers.every((tier) => ["default", "standard", "auto"].includes(tier as string)))
     deferNow("fast tiers need Python");
   const local = join(folder, "catalog.local.yaml");
   if (!isAbsent(local) && readIfPresent(local, 1 << 20)?.includes("quirks") !== false)
