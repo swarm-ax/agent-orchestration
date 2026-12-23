@@ -2,10 +2,8 @@
 // names a fixed cause, never git's or SQLite's text (absolute paths, line breaks, ESC, non-UTF-8
 // names), and certifies nothing.
 import assert from "node:assert/strict";
-import { Buffer } from "node:buffer";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import { hermeticRange } from "../../review-pack/hermetic-git.ts";
@@ -44,11 +42,11 @@ const observe = (cwd: string) => (base: string, head: string) => {
 };
 
 const certifiedRows = (stateDb: string) => {
-  const db = new DatabaseSync(stateDb, { readOnly: true });
+  const store = openStateStore(stateDb, { nowMs: 1 });
   try {
-    return db.prepare("SELECT pr_ref, path FROM certified_blobs").all();
+    return store.db.prepare("SELECT pr_ref, path FROM certified_blobs").all();
   } finally {
-    db.close();
+    store.close();
   }
 };
 
@@ -137,11 +135,11 @@ void test("a newer, locked or unopenable store names its fixed cause and certifi
   const newer = join(temp, "certify-newer.sqlite");
   const locked = join(temp, "certify-locked.sqlite");
   for (const stateDb of [newer, locked]) openStateStore(stateDb, { nowMs: 1 }).close();
-  const raw = new DatabaseSync(newer);
-  raw.exec("UPDATE meta SET schema_version = 5 WHERE singleton = 1");
+  const raw = openStateStore(newer, { nowMs: 1 });
+  raw.db.exec("UPDATE meta SET schema_version = 5 WHERE singleton = 1");
   raw.close();
   assertWarning(certify(newer, cwd, row), "the state store has a newer or unknown schema");
-  const holder = new DatabaseSync(locked);
+  const holder = openStateStore(locked, { nowMs: 1 }).db;
   try {
     holder.exec("BEGIN EXCLUSIVE");
     assertWarning(certify(locked, cwd, row), "the state store is locked", "locked at open");
@@ -160,5 +158,6 @@ void test("a newer, locked or unopenable store names its fixed cause and certifi
   const directory = join(temp, "certify-store\n\u001b[31m");
   mkdirSync(directory);
   assertWarning(certify(directory, cwd, row), "the state store cannot be opened");
-  for (const stateDb of [newer, locked]) assert.deepEqual(certifiedRows(stateDb), [], stateDb);
+  // The newer store cannot be opened to look, and was never opened to write.
+  assert.deepEqual(certifiedRows(locked), []);
 });

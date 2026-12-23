@@ -377,7 +377,7 @@ void test("a broken store warns with its fixed cause; lineage turned off only sk
     ["daemon-disabled", "AO_NO_DAEMON=1 turns lineage off"],
     ["python-engine", "AO_ENGINE=python turns lineage off"],
     ["no-state-store", "no state store is configured"],
-  ])
+  ] as const)
     assert.deepEqual(certifyRound(clean, refusal(reason)), { kind: "skipped", why });
   for (const [reason, cause] of [
     ["state-store-outdated", "the state store predates the lineage tables"],
@@ -385,12 +385,12 @@ void test("a broken store warns with its fixed cause; lineage turned off only sk
     ["state-store-unavailable", "the state store cannot be opened"],
     ["state-store-error", "the state store failed"],
     ["x\n/abs\u001b", "lineage is off"],
-  ])
+  ] as const)
     assert.deepEqual(certifyRound(clean, refusal(reason)), warning(cause), reason);
   // A writer answer that throws when read, and a non-UTF-8 range, never throw either.
   const hostile = new Proxy({}, { get: trap });
   const given = ports(store, { writer: () => hostile as never }).given;
   assert.deepEqual(certifyRound(clean, given), warning("the state store cannot be opened"));
-  const unreadable = ports(store, { observe: () => undefined as never }).given;
+  const unreadable = ports(store, { observe: () => undefined }).given;
   assert.deepEqual(certifyRound(clean, unreadable), warning("a changed path is not UTF-8"));
 });
