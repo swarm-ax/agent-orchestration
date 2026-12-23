@@ -27,7 +27,7 @@ export function policyForgeRepo(repo: string, defaultPort: string): string {
   const path = slash < 0 ? "" : repo.slice(slash + 1);
   const colon = host.indexOf(":");
   let start = colon + 1;
-  while (colon >= 0 && host[start] === "0") start++;
+  while (host[start] === "0") start++;
   // `port.lstrip("0") == default_port`; a host without a port keeps its name.
   const name = colon >= 0 && host.slice(start) === defaultPort ? host.slice(0, colon) : host;
   return forgeRepoIdentity(`${name}/${path.endsWith(".git") ? path.slice(0, -4) : path}`);

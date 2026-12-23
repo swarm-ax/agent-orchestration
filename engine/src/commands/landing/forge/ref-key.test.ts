@@ -20,6 +20,8 @@ void test("a legacy pull request URL names its policy repository and item (K1)",
     ["https://H/a/pull/3", "h/a#3"],
     ["https://h/a.git/pull/3", "h/a#3"],
     ["https://h/a/pull/3/changes/", "h/a#3"],
+    ["https://h/a/pull/3/checks", "h/a#3"],
+    ["https://h/a/pull/3/Conversation/", "h/a#3"],
     ["https://h/a/pull/3/Commits", "h/a#3"],
     ["https://h/a/pull/3?", "h/a#3"],
     ["https://h/a/pull/3#x y", null],
@@ -31,8 +33,15 @@ void test("a legacy pull request URL names its policy repository and item (K1)",
     ["ftp://h/a/pull/3", null],
     ["https://h/pull/3", null],
     ["https://-h/a/pull/3", null],
+    // A host without a port keeps its name, even one that spells a default port.
+    ["https://443/o/pull/1", "443/o#1"],
+    ["http://80/a/pull/2", "80/a#2"],
+    ["https://0443/o/pull/1", "0443/o#1"],
+    ["https://h:00/a/pull/3", "h:00/a#3"],
   ];
   for (const [url, expected] of rows) assert.equal(legacyPrUrlKey(url), expected, url);
+  // Python's `re.I` folds the Kelvin sign into `k`, so it matches `h/\u212a`.
+  assert.throws(() => legacyPrUrlKey("https://h/\u212a/pull/3"), Defer);
 });
 
 void test("a historic GitHub slug matches its numeric two-segment repository (K2)", () => {
@@ -48,10 +57,16 @@ void test("a historic GitHub slug matches its numeric two-segment repository (K2
     ["github.com--r#12", null],
     ["github.com/r#12", null],
     ["github.comXoXr#12", null],
+    ["githubXcom/x/r#12", null],
+    ["github.com/o/r#120", null],
+    ["github.com-o-r#12x", null],
     ["github.com/o/r#13", null],
     ["github.com/o/r#012", null],
     [" github.com/o/r#12", null],
     ["github.com/o/\u212a#12", null],
+    // `re.ASCII`: the Kelvin sign is not `k` in an owner either.
+    ["github.com/\u212a/r#12", null],
+    ["github.com-\u212a-r#12", null],
     [12, null],
     [null, null],
   ];
@@ -62,6 +77,8 @@ void test("a historic GitHub slug matches its numeric two-segment repository (K2
     "gitlab.com/o/r#1",
     "github.com/o~x/r#1",
     "github.com/o/r#a",
+    "github.com/o#1",
+    "github.com/\u212a/r#1",
     "",
   ])
     assert.equal(githubReceiptKey(ref), null, ref);
@@ -181,7 +198,7 @@ const LAB_ROWS: readonly (readonly [string, string])[] = [
   ["x.y", "x.y"],
 ];
 
-void test("outside GitHub the case of a repository counts, and an id the ledger key changes has no alias (K3)", () => {
+void test("outside GitHub the case of a repository counts, and only the item's own id aliases (K3)", () => {
   const key = landingRefKey(target(LAB), [
     "gitlab.example.org/g/p#9",
     "gitlab.example.org/G/P#x.y",
@@ -192,4 +209,34 @@ void test("outside GitHub the case of a repository counts, and an id the ledger 
   assert.equal(alone("#3"), "#3");
   assert.equal(alone("acme/repo#10"), GITHUB);
   assert.equal(alone("github.com-acme-repo#10"), GITHUB);
+});
+
+void test("a ledger key is no number, and one cut at 64 characters is no alias (K3, K7, K8)", () => {
+  // A host may start with a digit, so a ledger key may too: it is no number and keeps its alias.
+  const dotted = landingRefKey(target(GITHUB), ["10.0.0.1/g/p#7"]);
+  for (const [label, expected] of [
+    ["10.0.0.1-g-p#7", GITHUB],
+    ["10.0.0.1-G-P#7", GITHUB],
+    ["7", "PR-7"],
+    ["#7", "#7"],
+    ["10x", "10x"],
+  ])
+    assert.equal(dotted(label), expected, label);
+  // `_ledger_ref_key` keeps 64 characters, so a long ref's ledger keys lose the id and alias nothing.
+  const LONG = "gitlab.example.org/group/subgroup/a-rather-long-project-name-here#12";
+  const long = landingRefKey(target(LONG), []);
+  for (const [label, expected] of [
+    [
+      "gitlab.example.org-group-subgroup-a-rather-long-project-name-her",
+      "gitlab.example.org-group-subgroup-a-rather-long-project-name-her",
+    ],
+    [
+      "https:-gitlab.example.org-group-subgroup-a-rather-long-project-n",
+      "https:-gitlab.example.org-group-subgroup-a-rather-long-project-n",
+    ],
+    ["12", LONG],
+    ["#12", LONG],
+    ["subgroup/a-rather-long-project-name-here#12", "subgroup/a-rather-long-project-name-here#12"],
+  ])
+    assert.equal(long(label), expected, label);
 });
