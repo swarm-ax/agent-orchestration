@@ -146,6 +146,12 @@ void test("F9.12: the missing range commits are fetched, then the receipt is che
   const fetched = prepare(a, {}, { local: [B], fetches });
   assert.ok(Array.isArray(fetched.got));
   assert.deepEqual(a["_auto_fetched_commits"], [H]);
+  // Python's set of fetched commits comes back sorted, not in the order of the fetches.
+  const both = { [`origin ${X}`]: { rc: 0, brings: [X] }, [`origin ${H}`]: { rc: 0, brings: [H] } };
+  const reads = { ...ORIGIN, [`merge-base --all ${X} ${H}`]: { rc: 0, out: `${R}\n` } };
+  const later: Record<string, unknown> = { ...A };
+  prepare(later, { current: py({ ...RANGE, base: X }) }, { local: [], reads, fetches: both });
+  assert.deepEqual(later["_auto_fetched_commits"], [H, X]);
   const saved = py({ decision: "land", linked_issues: ["github.com/o/r#6"] });
   const fresh = "orch.py land-check --fresh";
   const checked = prepare({ ...A }, { saved, freshReceipt: () => fresh }, { local: [B], fetches });
