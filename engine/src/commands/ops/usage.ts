@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 
 import {
+  ASSETS_ENV,
   loadAssets,
   loadPolicy,
   preference,
@@ -15,7 +16,7 @@ import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, type Parsed, type Spec } from "./argv.ts";
 import { assetsFile, fromCwd, readIfPresent } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
-import { sessionRows, sessionsRoot } from "./usage-sessions.ts";
+import { sessionRows, sessionsRoot, type Source } from "./usage-sessions.ts";
 import {
   appendBulk,
   appendUsage,
@@ -177,12 +178,25 @@ function boundOf(assets: YamlMap, key: string, fallback: number): number {
     : fallback;
 }
 
-/** `usage --from claude` in bulk: every complete session, unattributed; the rest defers. */
+/** `join` and `resolve` would read these forms differently from the system or from Python. */
+function requirePlainPaths(flags: ReadonlyMap<string, string>, ctx: OpsContext): void {
+  const given = words("--sessions --ledger --assets --plans-dir").map((name) => flags.get(name));
+  const override = ctx.env[ASSETS_ENV];
+  const env = [ctx.env.HOME, override === "" ? undefined : override];
+  for (const path of [...given, ...env]) {
+    if (path === undefined) continue;
+    const odd = path === "" || path.startsWith("~") || path.endsWith("/");
+    if (odd || path.split("/").includes("..")) deferNow("a path form needs Python");
+  }
+}
+
+/** `usage --from claude|codex` in bulk: every complete session, unattributed; the rest defers. */
 function recordSessions(
   parsed: Parsed,
   ctx: OpsContext,
   assetsArg: string,
   assets: YamlMap,
+  source: Source,
 ): SelectionResult {
   const { flags, on } = parsed;
   if ([...flags.keys(), ...on].some((name) => !BULK.includes(name)))
@@ -191,8 +205,10 @@ function recordSessions(
   const layout = preference(assets, "ledger");
   if (!(layout instanceof Map) || [...layout.keys()].some((key) => !allowed.includes(String(key))))
     deferNow("other ledger preferences change what is written");
+  requirePlainPaths(flags, ctx);
   const space = workspace(flags, ctx, assetsArg);
   const { rows, invalid } = sessionRows({
+    source,
     root: sessionsRoot(flags.get("--sessions"), ctx),
     limit: boundOf(assets, "usage_source_bytes", SOURCE_BYTES),
     assets: resolve(space.cwd, assetsArg),
@@ -270,8 +286,10 @@ export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandRe
       return deferNow("provider layout overlays the preferences");
     if (preference(load.assets, "ledger.usage_enabled") !== true)
       return handled(0, ["ok: usage telemetry disabled (preferences.ledger.usage_enabled)"]);
-    return flags.get("--from") === "claude"
-      ? recordSessions(parsed, ctx, assetsArg, load.assets)
+    const from = flags.get("--from");
+    // Without `--sessions`, Codex is a single-run capture.
+    return from === "claude" || (from === "codex" && flags.has("--sessions"))
+      ? recordSessions(parsed, ctx, assetsArg, load.assets, from)
       : recordManual(parsed, ctx, assetsArg, load.assets);
   });
 }
