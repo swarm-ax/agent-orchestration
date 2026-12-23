@@ -171,6 +171,8 @@ const LAND = {
   base: A,
   head: B,
 };
+/** A final review whose verdict closes: the report prints the redesign rounds it reads. */
+const REDESIGN = { ...LAND, cap_decision: "close-and-redesign", result: "findings" };
 
 const pick = <T>(...values: T[]) => fc.constantFrom(...values);
 /** Mostly the first choice, sometimes one of the others. */
@@ -267,6 +269,7 @@ const stateArb: fc.Arbitrary<CapState> = fc.record({
     LAND,
     { ...LAND, result: "findings", finding_classes: { "follow-up": 1 }, red_ci: true },
     { ...LAND, head: C },
+    REDESIGN,
   ),
   options: fc
     .record({
@@ -465,6 +468,30 @@ const EDGES: readonly (readonly [readonly string[], CapState])[] = [
   [
     ["review-round", "--ref", "v1", "--cap"],
     { ...BASE, final: LAND, decision: cap("final-review", { worker_run: "f1" }) },
+  ],
+  // A final review that closes reads the redesign rounds, which print, or raise after the first line;
+  // one that lands reads none, even where reading them would raise.
+  [
+    ["review-round", "--ref", "v1", "--cap"],
+    { ...BASE, final: REDESIGN, decision: cap("final-review", { worker_run: "f1" }) },
+  ],
+  [
+    ["review-round", "--ref", "v1", "--cap"],
+    {
+      ...BASE,
+      final: REDESIGN,
+      decision: cap("final-review", { worker_run: "f1" }),
+      redesign: "repair malformed review ledger row in l line 2",
+    },
+  ],
+  [
+    ["review-round", "--ref", "v1", "--cap"],
+    {
+      ...BASE,
+      final: LAND,
+      decision: cap("final-review", { worker_run: "f1" }),
+      redesign: "repair malformed review ledger row in l line 2",
+    },
   ],
   [["review-round", "--ref", "v1", "--cap"], { ...BASE, options: { ...DEFAULTS, max_rounds: 0 } }],
   [["review-round", "--ref", "v1", "--cap"], { ...BASE, policy: "repair the correction policy" }],

@@ -258,6 +258,38 @@ void test("C7: a redesign read that raises prints the report's first line, unles
   assert.deepEqual([after.log.printed, after.log.appended, after.log.commits], [[], [], 0]);
 });
 
+void test("C7b: a final review that closes reads the redesign rounds; one that lands reads none", () => {
+  const decision = { decision: "final-review", worker_run: "f1", base: A, head: B };
+  const final = { cap_decision: "close-and-redesign", base: A, head: B, run_id: "f1" };
+  const read = run({ cap: true }, { decision, final });
+  assert.equal(read.go(), 0);
+  assert.ok(read.log.calls.includes("redesignRounds"), String(read.log.calls));
+  assert.deepEqual(read.log.printed.slice(0, 3), [
+    "review cap: v1: close-and-redesign",
+    "redesign evidence for v1:",
+    "  r1 | findings",
+  ]);
+  const last = read.log.printed.at(-1) ?? "";
+  assert.ok(last.includes("log --event friction") && last.includes("--run-id r3"), last);
+  // Python printed the report's first line, then the read raised: the round restores ledger access.
+  const failing = run({ cap: true }, { decision, final, redesign: new PyValueError("bad row") });
+  assert.throws(failing.go, PyValueError);
+  assert.deepEqual(
+    [failing.log.printed, failing.log.appended],
+    [["review cap: v1: close-and-redesign"], []],
+  );
+  // A final review that lands reads no rounds, even where reading them would raise.
+  const landing = { ...final, cap_decision: "land" };
+  const policy = { ...OPTIONS, after_cap_nonblocking: [] };
+  const landed = run(
+    { cap: true },
+    { decision, final: landing, policy, redesign: new PyValueError("bad row") },
+  );
+  assert.equal(landed.go(), 0);
+  assert.ok(!landed.log.calls.includes("redesignRounds"), String(landed.log.calls));
+  assert.equal(landed.log.printed[0], "review cap: v1: land");
+});
+
 void test("a hook that defers leaves nothing written and nothing printed", () => {
   const close = { cap: true, close_and_redesign: true };
   const scenarios: readonly [keyof DecideHooks, Row, State][] = [
