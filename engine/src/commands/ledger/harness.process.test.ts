@@ -112,7 +112,7 @@ export const ledgerRow = JSON.stringify({
 
 const FIXED_DATE = "2026-01-01T00:00:00+00:00";
 /** `git commit` would start a detached `git maintenance run --auto` that races the tree comparison. */
-export const GIT_ENV = {
+export const GIT_ENV: Record<string, string | undefined> = {
   PATH: process.env.PATH,
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
