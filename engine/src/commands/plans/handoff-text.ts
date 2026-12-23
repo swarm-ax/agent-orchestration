@@ -56,7 +56,7 @@ export function handoffText(value: string, limit = 155): string {
     .replace(SECRETISH, REDACTED);
   text = text
     .split("")
-    .filter((ch) => ch >= " " && ch <= "~")
+    .filter((ch) => (ch >= " " && ch <= "~") || ch === "\u2026")
     .join("");
   return shown(text, limit);
 }

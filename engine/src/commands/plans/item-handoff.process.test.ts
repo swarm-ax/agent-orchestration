@@ -1,6 +1,6 @@
-import { type Case, plan, row, runCases } from "./item-harness.ts";
+import { type Case, plan, row, runCases } from "./item-harness.process.test.ts";
 
-// Differential parity for `item handoff` (see item-harness.ts).
+// Differential parity for `item handoff` (see item-harness.process.test.ts).
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const SHA64 = `${SHA}0123456789abcdef0123456789abcdef`.slice(0, 64);
 const handoff = (name: string, files: string, extra: Partial<Case> = {}): Case => ({
@@ -120,6 +120,14 @@ const cases: Case[] = [
     home: { "p.md": plan(rows, fields) },
     cwd: "home",
   }),
+  handoff(
+    "blocker list cut at ten keeps its ellipsis",
+    plan([
+      ...Array.from({ length: 11 }, (_, i) => row(`k${i}`, `K${i}`)),
+      row("z", "Z", "pending", "no", Array.from({ length: 11 }, (_, i) => `k${i}`).join(", ")),
+    ]),
+  ),
+  handoff("no home folder defers", plan(rows, fields), { noHome: true, defers: true }),
   handoff("plan missing", "", { files: {}, defers: true }),
   handoff("receipts defer", plan(rows, fields), {
     files: { "p.md": plan(rows, fields), "p.md.dispatch.json": "{}" },

@@ -2,7 +2,7 @@ import { isAbsolute, resolve } from "node:path";
 
 import { pyStrip } from "../../commands-plans/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { handled, type CommandResult } from "../shared/result.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { handoffText, withoutPem } from "./handoff-text.ts";
 import { readQueue } from "./item-ready.ts";
 import type { PlansEnv } from "./plan-file.ts";
@@ -84,6 +84,7 @@ export function runHandoff(plan: string, rest: readonly string[], env: PlansEnv)
   const queue = readQueue(plan, rest, env, []);
   if ("status" in queue) return queue;
   const { path, file, rows } = queue;
+  if (env.home === "") deferNow("home folder not in the environment");
   const [from, to] = file.span ?? [0, 0];
   const fields = planFields(withoutPem(file.plain.slice(from, to).join("\n")).split("\n"));
   const get = (key: string): string[] => fields.get(key) ?? [];

@@ -73,6 +73,8 @@ export type Case = {
   link?: [string, string];
   /** Runs from the home folder, where the plan is kept, instead of the work folder. */
   cwd?: "home";
+  /** Runs with no home folder in the environment. */
+  noHome?: true;
   /** A directory made beside the plan. */
   dir?: string;
 };
@@ -98,10 +100,10 @@ function tree(dir: string): Record<string, string> {
   }
   return out;
 }
-const envOf = (box: Box, place?: "home"): PlansEnv => ({
+const envOf = (box: Box, place?: "home", noHome?: true): PlansEnv => ({
   cwd: place === "home" ? box.home : box.work,
   assetsPath: join(box.home, "assets.yaml"),
-  home: box.home,
+  home: noHome === true ? "" : box.home,
   repoRoot: box.work,
   env: { PATH },
 });
@@ -113,7 +115,7 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
       try {
         if (c.defers === true) {
           const before = [tree(box.home), tree(box.work)];
-          const res = runPlansItem(c.args, envOf(box, c.cwd));
+          const res = runPlansItem(c.args, envOf(box, c.cwd, c.noHome));
           assert.equal(res.status, "defer", JSON.stringify(res));
           assert.deepEqual([tree(box.home), tree(box.work)], before);
           return;
@@ -127,7 +129,7 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
             AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
           },
         });
-        const ts = runPlansItem(c.args, envOf(box, c.cwd));
+        const ts = runPlansItem(c.args, envOf(box, c.cwd, c.noHome));
         assert.equal(ts.status, "handled", JSON.stringify(ts));
         // The JSON page names the plan's real path, which differs between the two sandboxes.
         const same = (text: string, b: Box): string => text.replaceAll(b.work, "<work>");

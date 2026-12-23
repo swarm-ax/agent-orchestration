@@ -1,6 +1,13 @@
-import { type Case, HEAD, NOW, plan, row, runCases, SEP } from "./item-harness.ts";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
 
-// Differential parity for `item ready [--json]`, `item --after` and `item --new` (see item-harness.ts).
+import { runPlansItem } from "./entry.ts";
+import { type Case, HEAD, NOW, plan, row, runCases, SEP } from "./item-harness.process.test.ts";
+
+// Differential parity for `item ready [--json]`, `item --after` and `item --new` (see item-harness.process.test.ts).
 const chain = plan([
   row("a", "First"),
   row("b", "Second", "pending", "no", "a"),
@@ -243,3 +250,27 @@ const cases: Case[] = [
 ];
 
 await runCases(cases);
+
+await test("item ready on thousands of independent rows stays linear", { timeout: 20000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "item-ready-big-"));
+  try {
+    writeFileSync(
+      join(dir, "p.md"),
+      plan(Array.from({ length: 10000 }, (_, i) => row(`r${i}`, `Task ${i}`))),
+    );
+    const env = {
+      cwd: dir,
+      assetsPath: join(dir, "assets.yaml"),
+      home: dir,
+      repoRoot: dir,
+      env: {},
+    };
+    const started = process.cpuUsage();
+    const res = runPlansItem(["ready", "p.md"], env);
+    const used = process.cpuUsage(started);
+    assert.equal(res.status, "handled");
+    assert.ok((used.user + used.system) / 1e6 < 3, `${used.user + used.system} us`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

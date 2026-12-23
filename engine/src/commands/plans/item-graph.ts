@@ -65,7 +65,7 @@ function ownBlockers(
   if (kind === "blocked") found.push(row.state);
   if (kind === undefined) found.push("unrecognized state");
   if (new Set(row.after).size !== row.after.length) found.push("duplicate dependency");
-  if (m.dependsOnSelf(row, rows)) found.push("dependency cycle");
+  if (m.dependsOnSelf(row, rows, ids)) found.push("dependency cycle");
   return found;
 }
 
