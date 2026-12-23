@@ -1,6 +1,6 @@
 """Single-shard JSONL storage. The ordered reader also accepts pre-split ledgers."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from heapq import merge
 from itertools import tee
 import os
@@ -527,28 +527,24 @@ class JsonlStore(StorageBackend):
         except FileNotFoundError:
             pass
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        with self.ledger._file_lock(path + ".lock"):
-            try:
-                with open(path, encoding="utf-8") as stream:
-                    value = stream.read().strip()
-            except FileNotFoundError:
-                value = uuid.uuid4().hex
-                fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".host-id-")
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                        stream.write(value + "\n")
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    os.replace(temporary, path)
-                    self.ledger._record_output(path)
-                    if self.ledger._group is not None:
-                        self.ledger._group.directory(os.path.dirname(path))
-                finally:
-                    if os.path.exists(temporary):
-                        os.unlink(temporary)
-            if not value:
-                raise ValueError(f"restore the host identity in {path}")
-            return value
+        fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".host-id-")
+        try:  # a complete file linked into place never overwrites: the first creator wins, the others read its id
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(uuid.uuid4().hex + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            with suppress(FileExistsError):
+                os.link(temporary, path)
+                self.ledger._record_output(path)
+                if self.ledger._group is not None:
+                    self.ledger._group.directory(os.path.dirname(path))
+        finally:
+            os.unlink(temporary)
+        with open(path, encoding="utf-8") as stream:
+            value = stream.read().strip()
+        if not value:
+            raise ValueError(f"restore the host identity in {path}")
+        return value
 
     def _recent(self, decisions_only=False):
         for path in ((self.path,) if decisions_only else (self.path, self.usage)):
