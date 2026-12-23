@@ -34,7 +34,7 @@ Claude spend-cap probes record a monthly window and any daily or weekly sub-caps
 
 ## Runtime overrides
 
-**Launcher.** `scripts/orch` defaults to Python. With `AO_ENGINE=ts`, it tries the configured binary or verified cache before falling back to Python. Use `AO_ENGINE=python` or `AO_NATIVE=0` to force Python in the launcher. It reads the environment before any assets settings.
+**Launcher.** `scripts/orch` defaults to Python. With `AO_ENGINE=ts` or `AO_ENGINE=hybrid`, it tries the configured binary or verified cache before falling back to Python. Use `AO_ENGINE=python` or `AO_NATIVE=0` to force Python in the launcher. The launcher reads only the environment for runtime settings. The engine applies the assets preferences below.
 
 **Assets.** Upgrade every skill copy before adding `preferences.runtime`. Older checks suggest removing even a Python rollback pin.
 
