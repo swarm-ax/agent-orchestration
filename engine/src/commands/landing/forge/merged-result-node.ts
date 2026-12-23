@@ -20,7 +20,7 @@ const PUMP_WAIT_MS = 10_000;
  * bytes of fd 3 and, once the check exits, reads at most 16 more times. It prints the outcome and
  * the tail as JSON. Should its parent die, it exits within 100 ms and leaves the check, as
  * Python's dying operator does. */
-const PUMP = `
+export const PUMP = `
 const parent = process.ppid;
 setInterval(() => {
   if (process.ppid !== parent) process.exit(1);
