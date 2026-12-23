@@ -28,14 +28,15 @@ import { commit, comparableFile, scrub, tree, type Tree } from "./host-shape/tre
 // The definition of done for a host without the Python bridge (#618): every command form in
 // `host-shape/must-answer.json` runs against a synthetic copy of a real host's shape (repo and
 // provider aliases, a local catalog, a ledger with an archive and a gate index, plans, a git
-// checkout, harness thread variables, non-ASCII letters). Each row says `handled`,
+// checkout, harness thread variables, non-ASCII letters). Each row to port says `handled`,
 // `handled: refusal` (the engine only rejects the invocation) or `deferred: <guard>`, and every
 // direction fails: a row whose behaviour changes must be flipped in the same change. A handled row
 // must also equal Python in stdout, stderr, exit code and written files.
 //
-// Each row carries its soak `stage` (1-4, cutover design sections 3-4), or `retired` with the owner
-// decision that drops the command or flag (`slice-ac-real-host-gaps.md` section 4). Stages the
-// design table does not name: `digest`, `severity` and `worktrees` reads are 2, `snapshot`,
+// Each row to port carries its soak `stage` (1-4, cutover design sections 3-4). A form that PR 5b
+// drops and never ports is expected `retired`, with the owner decision in `retired` (1a: split
+// ledger repair; 3d: `rebalance`, `schedule-codex`, `export-sessions`; 4: `correct-identity`): the
+// engine must leave it to Python, and totals leave it out. Stages the design table does not name: `digest`, `severity` and `worktrees` reads are 2, `snapshot`,
 // `decide --reject` and `worktrees --retire` are 3; a board or item form that writes is 3.
 const here = new URL("./", import.meta.url).pathname;
 const root = join(here, "../../../");
@@ -162,10 +163,12 @@ void test("the list covers every dispatcher command and every documented form", 
   assert.deepEqual(missing, [], "add these documented forms to host-shape/must-answer.json");
   const rows = forms.map((form) => JSON.stringify(form.args));
   assert.equal(new Set(rows).size, rows.length, "a form is listed twice");
-  for (const { args, stage, retired } of forms)
+  for (const { args, expect, stage, retired } of forms)
     assert.ok(
-      retired === undefined ? [1, 2, 3, 4].includes(stage ?? 0) : stage === undefined,
-      `give ${args.join(" ")} a stage of 1-4, or only the retiring decision`,
+      retired === undefined
+        ? expect !== "retired" && [1, 2, 3, 4].includes(stage ?? 0)
+        : expect === "retired" && stage === undefined,
+      `give ${args.join(" ")} a stage of 1-4, or expect retired with only the retiring decision`,
     );
 });
 
@@ -181,7 +184,8 @@ for (const { args, expect } of forms) {
     if (result.status === "defer") {
       const why = result.reason.replaceAll(box, "<box>");
       assert.ok(
-        expect.startsWith("deferred: ") && why.includes(expect.slice("deferred: ".length)),
+        expect === "retired" ||
+          (expect.startsWith("deferred: ") && why.includes(expect.slice("deferred: ".length))),
         `the row says "${expect}" but the engine deferred: ${why}`,
       );
       assert.deepEqual(files, initial, "a deferred form must leave the host unchanged");
@@ -195,6 +199,7 @@ for (const { args, expect } of forms) {
 }
 
 void test("totals by soak stage", (t) => {
+  const toPort = forms.filter((row) => row.retired === undefined);
   const count = (label: string, rows: Form[]): void => {
     const answers = rows.filter((row) => row.expect === "handled").length;
     const refusals = rows.filter((row) => row.expect === "handled: refusal").length;
@@ -204,11 +209,8 @@ void test("totals by soak stage", (t) => {
   for (const stage of [1, 2, 3, 4])
     count(
       `stage ${stage}`,
-      forms.filter((row) => row.stage === stage),
+      toPort.filter((row) => row.stage === stage),
     );
-  count(
-    "retired",
-    forms.filter((row) => row.retired !== undefined),
-  );
-  count("all", forms);
+  count("to port", toPort);
+  t.diagnostic(`retired: ${forms.length - toPort.length}`);
 });

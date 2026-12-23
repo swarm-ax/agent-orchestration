@@ -818,7 +818,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "retired",
     "retired": "3d"
   },
   {
@@ -838,17 +838,17 @@
   },
   {
     "args": ["schedule-codex", "board", "unit-a"],
-    "expect": "deferred: command not ported",
+    "expect": "retired",
     "retired": "3d"
   },
   {
     "args": ["export-sessions", "--from", "t3", "--out", "out.json"],
-    "expect": "deferred: command not ported",
+    "expect": "retired",
     "retired": "3d"
   },
   {
     "args": ["correct-identity"],
-    "expect": "deferred: command not ported",
+    "expect": "retired",
     "retired": "4"
   },
   {
@@ -1715,7 +1715,7 @@
       "--session",
       "00000000-0000-4000-8000-000000000002"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "retired",
     "retired": "3d"
   },
   {
@@ -1728,7 +1728,7 @@
       "--mine",
       "t-1"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "retired",
     "retired": "3d"
   },
   {
@@ -1741,18 +1741,18 @@
       "--publish",
       "board.json"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "retired",
     "retired": "3d"
   },
   {
     "args": ["ledger-check", "--repair"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "retired",
     "retired": "1a"
   },
   {
     "args": ["ledger-check", "--migrate"],
     "expect": "deferred: flag needs argparse",
-    "retired": "1a"
+    "stage": 3
   },
   {
     "args": ["resume", "--plan", "harvest", "--item", "item-9"],

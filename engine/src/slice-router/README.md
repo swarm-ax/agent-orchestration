@@ -195,6 +195,7 @@ only rejects the invocation) or `deferred: <guard>`. `must-answer.process.test.t
 and the behaviour disagree in any direction, so a change that moves a form flips its row. A handled
 row also matches Python's stdout, stderr, exit code and files; a deferred one writes nothing.
 
-Each row has its soak `stage` (1-4), or `retired` with the owner decision that drops it; the test
-prints answers, refusals and deferred forms per stage. It also fails when SKILL.md or a reference
+Each row to port has its soak `stage` (1-4). A form PR 5b drops is expected `retired`, naming the
+owner decision; the test prints answers, refusals and deferred forms to port per stage, and the
+retired count apart. It also fails when SKILL.md or a reference
 names a command, flag or subcommand that no row uses.
