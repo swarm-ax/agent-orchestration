@@ -163,7 +163,14 @@ const stateArb: fc.Arbitrary<CapState> = fc.record({
       round_counting: pick("patch", "review"),
     })
     .map((chosen) => ({ ...DEFAULTS, ...chosen })),
-  policy: mostly<string | null>(null, "repair Review-options.post_cap_fix_review"),
+  policy: fc.oneof(
+    { weight: 6, arbitrary: fc.constant(null) },
+    { weight: 2, arbitrary: fc.constant("repair Review-options.post_cap_fix_review") },
+    {
+      weight: 2,
+      arbitrary: pick<Row>({ post_cap_fix_review: "once" }, { post_cap_fix_review: "never" }),
+    },
+  ),
   hold: mostly<string | null>(null, "hold the patch until its review"),
   pin: mostly<readonly [string, string] | string>(
     [A, B],
@@ -302,6 +309,14 @@ const EDGES: readonly (readonly [readonly string[], CapState])[] = [
     },
   ],
   [RANGED, { ...BASE, options: ONCE, cycle: "restore the original review-cap cycle" }],
+  // The cycle replays the recorded ref, not --ref, with the options the target's policy verified.
+  [
+    ["review-round", "--ref", "PR-7", "--cap", "--base", A, "--head", B],
+    { ...BASE, options: ONCE, project: "recover" },
+  ],
+  [RANGED, { ...BASE, policy: { post_cap_fix_review: "once" }, project: "continue" }],
+  // A slot with neither a selection nor a worker: Python prints `--run-id None`; the port defers.
+  [RANGED, { ...BASE, options: ONCE }],
 ];
 
 void test("review-round --cap and --close-and-redesign match Python's decide and inspection", () => {

@@ -62,7 +62,7 @@ def decide_op(ns, st):
         note("correctionPolicy", None)
         if isinstance(st["policy"], str):
             raise ValueError(st["policy"])
-        return options
+        return dict(options, **st["policy"]) if st["policy"] else options
 
     def pin(core_, a_, root, repo, ref, assets, decision):
         note("pinRange", None, ref)
@@ -79,10 +79,10 @@ def decide_op(ns, st):
 
     def updated(core_, a_, root, repo, ref, final, base, head, *, required=False, selection_only=False):
         step = f"{'select' if selection_only else 'review'} {base}..{head}"
-        return note("updatedRangeAction", step, ref, base, head, selection_only)
+        return note("updatedRangeAction", step, ref, final, base, head, selection_only)
 
     def replay(core_, a_, root, repo, ref, rounds_, snapshots, options, *, propose=True):
-        note("replayCycle", None, ref)
+        note("replayCycle", None, ref, options)
         got = st["cycle"]
         if isinstance(got, str):
             raise ValueError(got)
@@ -90,7 +90,7 @@ def decide_op(ns, st):
         return correction.Cycle("facts", got["spend"], got["slot"], got["final"], got["changed"])
 
     def implementer(core_, a_, root, repo, ref, final, base, head):
-        note("rangeImplementer", None, ref, base, head)
+        note("rangeImplementer", None, ref, final, base, head)
         if isinstance(st["implementer"], dict):
             raise ValueError(st["implementer"]["error"])
         return LEDGER, st["implementer"]
@@ -107,7 +107,7 @@ def decide_op(ns, st):
                 patched(correction, policy=policy, replay_cycle=replay), \
                 patched(report, updated_range_action=updated, _range_implementer=implementer), \
                 patched(projection, project_cap=lambda facts, selection:
-                            note("projectCap", projection.Action(st["project"]), selection)), \
+                            note("projectCap", projection.Action(st["project"]), facts, selection)), \
                 patched(update, pin_range=pin, patch_hold=lambda core_, a_, root, repo, ref, final, base, head:
                             note("patchHold", st["hold"], ref, base, head)), \
                 patched(router, observe_decision=lambda core_, reader, **kw: note("observeDecision", None, kw["active_allow"])), \
@@ -150,8 +150,8 @@ export interface CapState {
   readonly decision: Row;
   readonly final: Row;
   readonly options: Row;
-  /** The ValueError `correction.policy` raises, else null. */
-  readonly policy: string | null;
+  /** The ValueError `correction.policy` raises, the options it changes, or null to keep them. */
+  readonly policy: string | Row | null;
   readonly hold: string | null;
   /** `pin_range`'s range, or the action it prints instead. */
   readonly pin: readonly [string, string] | string;
@@ -233,27 +233,32 @@ function decideOp(ns: Row, state: CapState): Row {
       const { rounds, decision, final } = plain(state);
       return note({ rounds, decision, final, snapshots: [] }, "history");
     },
-    correctionPolicy: (options) => note(state.policy ?? options, "correctionPolicy"),
+    correctionPolicy: (options) =>
+      note(
+        typeof state.policy === "string" ? state.policy : { ...options, ...state.policy },
+        "correctionPolicy",
+      ),
     observeDecision: (allow) => note(undefined, "observeDecision", allow),
     patchHold: (ref, _final, base, head) =>
       note(state.hold ?? undefined, "patchHold", ref, base, head),
-    updatedRangeAction: (ref, _final, base, head, only) =>
+    updatedRangeAction: (ref, final, base, head, only) =>
       note(
         `${only ? "select" : "review"} ${String(base)}..${String(head)}`,
         "updatedRangeAction",
         ref,
+        final,
         base,
         head,
         only,
       ),
-    replayCycle: (ref) => {
-      note(undefined, "replayCycle", ref);
+    replayCycle: (ref, _history, options) => {
+      note(undefined, "replayCycle", ref, options);
       if (typeof state.cycle === "string") throw new PyValueError(state.cycle);
       return { ...plain(state.cycle), facts: "facts" };
     },
-    projectCap: (_facts, selection) => note(state.project, "projectCap", selection),
-    rangeImplementer: (ref, _spend, base, head) => {
-      note(undefined, "rangeImplementer", ref, base, head);
+    projectCap: (facts, selection) => note(state.project, "projectCap", facts, selection),
+    rangeImplementer: (ref, spend, base, head) => {
+      note(undefined, "rangeImplementer", ref, spend, base, head);
       if (typeof state.implementer !== "string") throw new PyValueError(state.implementer.error);
       return state.implementer;
     },
@@ -324,6 +329,7 @@ export const DEFERS = new Set([
   "the cap report raises after its row",
   "a changed correction cycle has a final verdict",
   "the inherited ref identity needs the claim rules",
+  "the correction step's worker is not a string",
 ]);
 
 function compared(argv: readonly string[], want: Row, got: Row, defers: Map<string, number>) {
