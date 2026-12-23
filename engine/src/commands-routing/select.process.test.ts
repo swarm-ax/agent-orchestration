@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { runSelect } from "./entry.ts";
+import { dispatchSliceA } from "../slice-router/entry.ts";
 
 // Differential parity of the `select` ranking: every case runs the real orch.py and the port on the
 // same files. A ranked case must match stdout, stderr and exit code and write nothing; a deferred
@@ -24,6 +24,12 @@ type Case = {
   git?: boolean;
   assetsAt?: string;
   env?: Record<string, string>;
+  /** Files of a second git repository beside the working directory, at `../repo`. */
+  repo?: Record<string, string>;
+  /** Working directory, appended to `work` as written. */
+  cwd?: string;
+  /** What the real Python says where the port must defer. */
+  python?: string;
 };
 
 const offers = "claude:claude-opus-5-5,claude:claude-sonnet-5-5,codex:gpt-6-2-sol";
@@ -140,11 +146,43 @@ const ranked: Case[] = [
     assets: group("exhausted_models:", `  claude-opus-5-5: ${past}`),
   },
   {
-    name: "avoided pool, avoided model and pay-per-use",
+    name: "avoided model",
+    args: work("standard", "low"),
+    assets: plain + "preferences:\n  models:\n    avoid: [gpt-6-2-sol]\n",
+  },
+  {
+    name: "group name keeps its spaces",
+    args: work("standard", "low"),
+    assets: assets(
+      pool(
+        "claude",
+        "groups:",
+        '  - name: " padded "',
+        "    models: [claude-opus-5-5]",
+        "    status: exhausted",
+      ),
+      pool("codex"),
+    ),
+  },
+  {
+    name: "offer with a spaced colon",
+    args: offering("x: nope,codex:gpt-6-2-sol"),
+    assets: plain,
+  },
+  {
+    name: "policy that is a directory below the checkout root",
+    args: work("standard", "low"),
+    assets: plain,
+    files: { "pkg/AGENTS.md/x": "" },
+    cwd: "pkg",
+    git: true,
+  },
+  {
+    name: "avoided pool and pay-per-use",
     args: offering("claude:claude-opus-5-5,codex:gpt-6-2-sol,other:gpt-6-1-terra"),
     assets:
       assets(pool("claude", "policy: avoid"), pool("codex"), pool("other", "pay_per_use: true")) +
-      "preferences:\n  models:\n    avoid: [gpt-6-1-terra]\n  pay_per_use: ask\n",
+      "preferences:\n  pay_per_use: ask\n",
   },
   {
     name: "emergency, unrated and unlisted offers",
@@ -183,6 +221,42 @@ const ranked: Case[] = [
 ];
 
 const deferred: Case[] = [
+  {
+    name: "GIT_DIR names a checkout with an unreadable policy",
+    args: work("standard", "low"),
+    assets: plain,
+    repo: { "AGENTS.md/x": "" },
+    env: { GIT_DIR: "../repo/.git", GIT_WORK_TREE: "../repo" },
+    python: "repair the policy",
+  },
+  {
+    name: "cwd climbs out of a symlink",
+    args: work("standard", "low"),
+    assets: plain,
+    repo: { "AGENTS.md/x": "", "sub/x": "" },
+    links: { "../work/link": "../repo/sub" },
+    cwd: "link/..",
+    python: "repair the policy",
+  },
+  {
+    name: "local scores past the integer cap",
+    args: offering("x:local-a,x:local-b"),
+    assets: plain,
+    home: {
+      "catalog.local.yaml": [
+        "models:",
+        ...["a", "b"].flatMap((id, at) => [
+          `  - id: local-${id}`,
+          "    family: zeta",
+          "    cost: cheap",
+          "    rating: rated",
+          `    scores: {low: ${["9007199254740993", "9007199254740992"][at]}}`,
+        ]),
+        "",
+      ].join("\n"),
+    },
+    python: "x/local-b @ low",
+  },
   {
     name: "local successor breaks a tie",
     args: offering("codex:gpt-6-2-sol,codex:local-next"),
@@ -332,7 +406,7 @@ const listing = (dir: string): string =>
 
 function inSandbox(
   spec: Case,
-  run: (cwd: string, assetsPath: string, sandbox: string) => void,
+  run: (cwd: string, env: Record<string, string | undefined>, sandbox: string) => void,
 ): void {
   const sandbox = mkdtempSync("/tmp/select-parity-");
   try {
@@ -345,30 +419,50 @@ function inSandbox(
     for (const [path, target] of Object.entries(spec.links ?? {}))
       symlinkSync(target, join(home, path));
     if (spec.git === true) spawnSync("git", ["init", "-q"], { cwd });
-    run(cwd, `${home}/${spec.assetsAt ?? "assets.yaml"}`, sandbox);
+    if (spec.repo !== undefined) {
+      lay(join(sandbox, "repo"), spec.repo);
+      spawnSync("git", ["init", "-q"], { cwd: join(sandbox, "repo") });
+    }
+    // Not `join`, which would collapse a `..` the case is about.
+    run(
+      spec.cwd === undefined ? cwd : `${cwd}/${spec.cwd}`,
+      {
+        PATH: process.env.PATH,
+        HOME: home,
+        AGENT_ORCHESTRATION_ASSETS: `${home}/${spec.assetsAt ?? "assets.yaml"}`,
+        LANG: "C.UTF-8",
+        PYTHONDONTWRITEBYTECODE: "1",
+        ...spec.env,
+      },
+      sandbox,
+    );
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
 }
 
+// The product path: the dispatcher resolves the checkout root the ranking reads.
+const port = (spec: Case, cwd: string, env: Record<string, string | undefined>) =>
+  dispatchSliceA("select", spec.args, {
+    cwd,
+    route: {
+      assets: { preferences: { runtime: { engine: "ts" } } },
+      env,
+      nativeAvailable: true,
+      nodeAvailable: true,
+    },
+  });
+
+const oracle = (spec: Case, cwd: string, env: Record<string, string | undefined>) =>
+  spawnSync("python3", ["-I", orch, "select", ...spec.args], { cwd, encoding: "utf8", env });
+
 for (const spec of ranked)
   await test(`ranked: ${spec.name}`, () => {
-    inSandbox(spec, (cwd, assetsPath, sandbox) => {
+    inSandbox(spec, (cwd, env, sandbox) => {
       const before = listing(sandbox);
-      const actual = runSelect(spec.args, { cwd, assetsPath });
-      assert.equal(actual.kind, "handled", JSON.stringify(actual));
-      const expected = spawnSync("python3", ["-I", orch, "select", ...spec.args], {
-        cwd,
-        encoding: "utf8",
-        env: {
-          PATH: process.env.PATH,
-          HOME: join(sandbox, "home"),
-          AGENT_ORCHESTRATION_ASSETS: assetsPath,
-          LANG: "C.UTF-8",
-          PYTHONDONTWRITEBYTECODE: "1",
-          ...spec.env,
-        },
-      });
+      const actual = port(spec, cwd, env);
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      const expected = oracle(spec, cwd, env);
       assert.equal(actual.stdout, expected.stdout);
       assert.equal(actual.stderr, expected.stderr);
       assert.equal(actual.exitCode, expected.status);
@@ -378,10 +472,12 @@ for (const spec of ranked)
 
 for (const spec of deferred)
   await test(`deferred: ${spec.name}`, () => {
-    inSandbox(spec, (cwd, assetsPath, sandbox) => {
+    inSandbox(spec, (cwd, env, sandbox) => {
       const before = listing(sandbox);
-      const actual = runSelect(spec.args, { cwd, assetsPath });
-      assert.equal(actual.kind, "defer", JSON.stringify(actual));
+      const actual = port(spec, cwd, env);
+      assert.equal(actual.status, "defer", JSON.stringify(actual));
       assert.equal(listing(sandbox), before);
+      if (spec.python !== undefined)
+        assert.ok(oracle(spec, cwd, env).stdout.includes(spec.python), spec.python);
     });
   });

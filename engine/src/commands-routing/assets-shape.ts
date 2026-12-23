@@ -32,7 +32,6 @@ const mapOf =
   (value) =>
     value instanceof Map && [...value.values()].every(item);
 
-/** A mapping whose keys are all listed and pass their check; `required` keys must be present. */
 function shaped(spec: ReadonlyMap<string, Check>, required: readonly string[] = []): Check {
   return (value) => {
     if (!(value instanceof Map) || required.some((key) => !value.has(key))) return false;
@@ -92,7 +91,6 @@ const ASSETS = shaped(
   ]),
 );
 
-/** The number of mapping entries the reader kept. */
 function entries(value: YamlValue): number {
   const own = value instanceof Map ? value.size : 0;
   const items = value instanceof Map ? [...value.values()] : Array.isArray(value) ? value : [];
@@ -108,17 +106,13 @@ export function assetsPresent(env: RoutingEnv): boolean {
   }
 }
 
-/** Python reads the repo policy before ranking and reports one it cannot read. */
-function requireReadablePolicy(cwd: string): void {
-  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-    for (const name of [".agents/orchestration.md", "AGENTS.md"]) {
-      const path = join(dir, name);
-      if (lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;
-      if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true)
-        deferNow("repo policy is not a file");
-      new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
-    }
-    if (dirname(dir) === dir) return;
+function requireReadablePolicy(root: string): void {
+  for (const name of [".agents/orchestration.md", "AGENTS.md"]) {
+    const path = join(root, name);
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;
+    if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true)
+      deferNow("repo policy is not a file");
+    new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
   }
 }
 
@@ -127,7 +121,9 @@ export function rankingAssets(env: RoutingEnv): YamlMap {
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path form");
   if (readdirSync(dirname(resolve(env.cwd, given))).some((name) => name.startsWith("ledger")))
     deferNow("ledger history needs Python");
-  requireReadablePolicy(env.cwd);
+  // A `..` after a symlink makes the textual cwd name another directory than Python's.
+  if (env.repoRoot === "" || env.cwd.split("/").includes("..")) deferNow("checkout root");
+  requireReadablePolicy(env.repoRoot);
   const source = readFileSync(resolve(env.cwd, given), "latin1");
   if (unsupported.test(source) || decimal.test(source)) deferNow("assets text form");
   const assets = parseYaml(source);

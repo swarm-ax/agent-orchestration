@@ -59,7 +59,6 @@ type Row = {
 
 type Scan = { rows: Row[]; notes: [string, string][] };
 
-/** `independent` for another family: no identity in common, else Python decides. */
 function independent(author: Model, model: Model): boolean {
   const [mine, theirs] = [models.family(author), models.family(model)];
   if (mine === undefined || theirs === undefined || mine === theirs) return false;
@@ -77,7 +76,6 @@ function independent(author: Model, model: Model): boolean {
   return touch ? deferNow("model identity needs Python") : true;
 }
 
-/** `best_effort` over the offered efforts, one lower when under 3 points away, else why none. */
 function bestEffort(model: Model, blocked: ReadonlySet<string | null>, floor: number) {
   models.hasEffort(model, 0, blocked);
   const scores = model.get("scores");
@@ -85,6 +83,7 @@ function bestEffort(model: Model, blocked: ReadonlySet<string | null>, floor: nu
   const rows: [string, number][] = [];
   for (const [effort, score] of known) {
     if (!EFFORTS.includes(effort)) deferNow("unknown effort in scores");
+    if (typeof score === "number" && Math.abs(score) > 2147483647) deferNow("inexact score");
     if (typeof score === "number" && !blocked.has(effort)) rows.push([effort, score]);
   }
   rows.sort((a, b) => EFFORTS.indexOf(a[0]) - EFFORTS.indexOf(b[0]));
@@ -100,7 +99,6 @@ function bestEffort(model: Model, blocked: ReadonlySet<string | null>, floor: nu
     : `no non-emergency effort reaches ${floor}`;
 }
 
-/** The pool policy and quota state of an offer: its status and group, or undefined when skipped. */
 function quota(
   context: Context,
   pair: string,
@@ -117,7 +115,7 @@ function quota(
   if (status === "exhausted") return note("provider exhausted");
   const group = models.modelGroup(pool, mid, found);
   if (group === undefined) return { pool, group: undefined as YamlMap | undefined, state: status };
-  const name = strip(group.get("name") as string);
+  const name = group.get("name") as string;
   const state = models.scopeState(group, context.now);
   if (state.expired)
     note(`previous exhaustion in group ${name} expired -> treating as ${state.status}`);
@@ -131,7 +129,6 @@ function quota(
   return { pool, group, state: state.status };
 }
 
-/** Why the catalog entry itself (or its absence) keeps an offer out. */
 function catalogSkip(found: Model | undefined): string | undefined {
   if (found === undefined)
     return "not in catalog -> research once (references/research-unrated.md)";
@@ -141,7 +138,6 @@ function catalogSkip(found: Model | undefined): string | undefined {
   return undefined;
 }
 
-/** `_eligible_offer`, then the effort and precedence key of one offer. */
 function consider(context: Context, scan: Scan, pair: string): void {
   const provider = pair.slice(0, pair.indexOf(":"));
   const mid = pair.slice(provider.length + 1);
@@ -196,8 +192,11 @@ function rank(context: Context, pairs: readonly string[]): Scan {
 
 function noteLines(notes: Scan["notes"]): string[] {
   const groups = new Map<string, Map<string, number>>();
-  for (const [pair, reason] of notes) {
-    const label = BY_PROVIDER.includes(reason) ? pair.slice(0, pair.indexOf(":")) : pair;
+  for (const [offered, why] of notes) {
+    // Python splits the joined note at its first ": ", which an offer may itself contain.
+    const [pair = "", ...rest] = `${offered}: ${why}`.split(": ");
+    const reason = rest.join(": ");
+    const label = BY_PROVIDER.includes(reason) ? (pair.split(":")[0] ?? "") : pair;
     const counts = groups.get(reason) ?? new Map<string, number>();
     counts.set(label, (counts.get(label) ?? 0) + 1);
     groups.set(reason, counts);
@@ -223,7 +222,6 @@ function pickable(scan: Scan): Row {
   return row.key[4] === POLICIES.indexOf("preserve") ? deferNow("a reserve pick") : row;
 }
 
-/** The ranking of a checked `select` call; throws to defer. */
 export function selectRanked(given: Selection, env: RoutingEnv): RoutingResult {
   try {
     const assets = rankingAssets(env);

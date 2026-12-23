@@ -366,7 +366,8 @@ for (const spec of cases) {
       lay(work, spec.files ?? {});
       for (const [path, target] of Object.entries(spec.links ?? {}))
         symlinkSync(target, join(home, path));
-      const env = { cwd: work, assetsPath: join(home, spec.assetsAt ?? "assets.yaml") };
+      const assetsPath = join(home, spec.assetsAt ?? "assets.yaml");
+      const env = { cwd: work, assetsPath, repoRoot: work };
       const before = [listing(home), listing(work)];
       // The port is pure, so it runs first: the oracle may write files in a deferred case.
       const actual = runners[spec.kind](spec.args, env);

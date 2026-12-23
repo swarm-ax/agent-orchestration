@@ -56,7 +56,7 @@ export interface SliceAContext {
   home?: string;
   /** assets.yaml; defaults to `AGENT_ORCHESTRATION_ASSETS`, else the per-user default. */
   assetsPath?: string;
-  /** Git checkout root of `cwd` (dispatch commands only); resolved with git when omitted. */
+  /** Git checkout root of `cwd` (dispatch commands and `select`, empty for the latter without git); resolved with git when omitted. */
   repoRoot?: string;
   /** Runs git for the checkout root; defaults to a direct spawn. */
   exec?: Exec;
@@ -87,6 +87,7 @@ function checkoutRoot(ctx: SliceAContext): string | undefined {
   const git = runGit(ctx.exec ?? spawnTextExec, ["rev-parse", "--show-toplevel"], {
     cwd,
     env: ctx.route.env,
+    keepEnv: ["GIT_*"], // Python's git sees the caller's whole environment.
   });
   if (git.code === GIT_SPAWN_CODE || git.code === GIT_TIMEOUT_CODE) return undefined;
   const top = git.code === 0 ? git.stdout.trim() : "";
@@ -130,6 +131,7 @@ export function dispatchSliceA(
   try {
     const env = resolveEnv(ctx, command === "dispatch-check" || command === "launch");
     if (typeof env === "string") return defer(env);
+    if (command === "select") env.repoRoot = ctx.repoRoot ?? checkoutRoot(ctx) ?? "";
     return normalize(HANDLERS[command as SliceACommand](argv, env));
   } catch (error) {
     return defer(`handler failed: ${error instanceof Error ? error.message : String(error)}`);
