@@ -10,6 +10,8 @@ export type LandingStop = {
   readonly lastReason: string | null;
   /** `a._landing_recovery` set on the way, when one-call landing prints it as the retry. */
   readonly recovery?: string;
+  /** `gate.passed()` ran first: the gate records a pass. */
+  readonly passed?: true;
   /** `gate.repo`, `gate.now` and `gate.grants` when the decision set them before the hold. */
   readonly gate?: GateContext;
 };

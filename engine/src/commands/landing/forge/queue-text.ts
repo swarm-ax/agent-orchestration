@@ -1,13 +1,18 @@
 // The retry and status commands a landing prints, and the manual queue route (`_landing_retry`,
-// `_fresh_receipt`, `_status_command`, `manual_queue`, `_forge_queue_check`, `_manual_queue_check`).
+// `_fresh_receipt`, `_status_command`, `manual_queue`, `_forge_queue_check`, `_manual_queue_check`),
+// with the texts `queue_status` prints for an answer.
 import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
+import { shown as cut } from "../../../supervision/text.ts";
 import { truthy } from "../../review/projection.ts";
 import { Defer, pySplit } from "../../review/report-text.ts";
 import { given, landCheckCommand, oneCall } from "../command.ts";
 import type { LandArgs } from "../command.ts";
 import { parseForgeItem } from "../forge-item.ts";
 import { LandingRetry, QueueOutcomeUnknown } from "./errors.ts";
+import { forgeMessage } from "./forge-text.ts";
+import { isDict, isList } from "./py-json.ts";
+import type { PyJson } from "./py-json.ts";
 
 const DIGITS = pythonRegex(String.raw`\A[0-9]+\Z`);
 const NO_LAND = "add - Land: <command> to the target policy before admission";
@@ -95,3 +100,40 @@ export function manualQueueCheck(a: LandArgs, range: QueueRange): string {
   );
   return `${check}; if pending, run ${pending}; if absent after resolving any removal reason, run ${retry}`;
 }
+
+/** `_land_check_command(a, "--write-receipt", a.receipt, omit=("receipt", "head", "base"))`. */
+export const rewriteCommand = (a: LandArgs): string =>
+  landCheckCommand(a, ["--write-receipt", shown(a, "receipt")], ["receipt", "head", "base"]);
+
+/** `_land_check_command(a, "--operation", "merge", omit=("head", "base"))`. */
+export const mergeCommand = (a: LandArgs): string =>
+  landCheckCommand(a, ["--operation", "merge"], ["head", "base"]);
+
+/** `shlex.join(("git", "-C", root, "fetch", "--all"))`. */
+export const fetchAll = (root: string): string =>
+  ["git", "-C", root, "fetch", "--all"].map(shellQuote).join(" ");
+
+/** The `not admitted` reason: the forge's text, or GitHub's truthy `pending_checks` on `head`. */
+export function notAdmittedReason(
+  reason: PyJson | undefined,
+  head: string,
+  pending?: PyJson,
+): string {
+  const text = typeof reason === "string" ? forgeMessage(reason) : "";
+  if (pending === undefined) return text;
+  // `", ".join(pending)`: a list's items, a str's characters or a dict's keys, each a str.
+  const names = isList(pending)
+    ? pending
+    : typeof pending === "string"
+      ? Array.from(pending)
+      : isDict(pending)
+        ? [...pending.keys()]
+        : [null];
+  if (!names.every((name) => typeof name === "string"))
+    throw new Defer("Python fails joining these pending checks");
+  return `required checks pending on ${head} (${names.join(", ")})`;
+}
+
+/** `"removed: " + core._shown(" ".join(reason.split()), 200)`. */
+export const removedLine = (reason: string): string =>
+  "removed: " + cut(pySplit(reason).join(" "), 200);

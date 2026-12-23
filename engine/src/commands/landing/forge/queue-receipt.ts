@@ -18,6 +18,7 @@ import {
   githubMarkerPath,
   queueLockPath,
   readAttemptMarker,
+  readReceipt,
   reportedQueueStatus,
   saveQueuedReceipt,
   writeAttemptMarker,
@@ -231,18 +232,6 @@ function verifiedLive(
   );
   ports.validateEffect(live);
   return live;
-}
-
-/** `core._read_json(receipt)`, whose error the action line prints: Python words a receipt that is not
- * UTF-8 or not JSON in the words of its version (3.13 names a trailing comma), so those defer. */
-function readReceipt(files: QueuePorts["files"], path: string): PyJson {
-  try {
-    return files.readJson(path);
-  } catch (error) {
-    if (error instanceof PyValueError)
-      throw new Defer("Python's version words a receipt it cannot decode");
-    throw error;
-  }
 }
 
 /** `queue_with_executable`, under the attempt's lock: "queued; ..." or "merged; ..." and the

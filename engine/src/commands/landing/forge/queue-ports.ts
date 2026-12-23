@@ -1,10 +1,13 @@
-// What the F11 queue receipts call that other #617 slices port: the forge call (B6e), the live
-// range checks of `orch_landing_base` (B6f2), the effect guard (B7) and the checkout lookup.
+// What the F11 queue receipts and the F12/F13 status reads call that other #617 slices port: the
+// forge call (B6e), the live range checks of `orch_landing_base` (B6f2), the effect guard, the
+// checkout's forge remotes and the worktree advice (B7) and the checkout lookup.
+import type { LandArgs } from "../command.ts";
 import type { ForgeItem } from "../forge-item.ts";
 import type { ForgeCallOptions } from "./adapter-call.ts";
 import type { PathContext } from "./markers.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import type { Out } from "./queue-text.ts";
+import type { ClosingPorts } from "./receipt-closing.ts";
 import type { Locks, StateFiles } from "./state-files.ts";
 
 /** What `orch_landing_base.is_base_invariant` is asked before the enqueue mutation. */
@@ -62,4 +65,22 @@ export interface QueueOptions {
   readonly repoDir?: string | null;
   readonly expectedPolicyBlob?: PyJson;
   readonly beforeMutate?: (() => void) | undefined;
+}
+
+/** `queue_status` and `reconcile_merged_github_receipt`; the identity observers are no-ops until B7. */
+export interface StatusPorts {
+  readonly files: StateFiles;
+  readonly locks: Locks;
+  readonly context: PathContext;
+  readonly out: Out;
+  /** `core._landing_forge_call(a, "status", current)`, for the namespace as the caller changed it. */
+  readonly forge: (a: LandArgs, current: PyObject) => PyJson;
+  /** `core._default_repo_dir(directory)`. */
+  readonly repoDir: (directory: string) => string;
+  /** `core._checkout_has_forge_repo(root, repo)`. */
+  readonly hasForgeRepo: (root: string, repo: string) => boolean;
+  /** `orch_worktrees.landing_advice(a, head)`; production defers until the worktree port (B6h). */
+  readonly landingAdvice: (a: LandArgs, head: string) => string;
+  /** D5: the review ledger and the lineage recorder. */
+  readonly closing: ClosingPorts;
 }

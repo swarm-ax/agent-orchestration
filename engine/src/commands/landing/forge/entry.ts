@@ -5,8 +5,9 @@
 // state read from them, the merge queue detection, the read, status and enqueue operations, the
 // executable adapter run with its secret redaction, the forge call with its range check, the
 // CI reports with their advisory cache, the merged-result check, and the checkout's forge remotes
-// with the advertised head land-check's fact reader reads, the landing ref key, and the landing
-// locks over the engine's lock database.
+// with the advertised head land-check's fact reader reads, the landing ref key, the landing locks
+// over the engine's lock database, and the queue receipt's `--status` read and merged reconcile
+// with the PR's lineage closing.
 // Every gh, adapter and git run goes through the `Exec` port, after the PATH probe `gh-node.ts` reads.
 export * from "./adapter-call.ts";
 export * from "./blobs.ts";
@@ -26,6 +27,7 @@ export * from "./landing-adapter.ts";
 export * from "./landing-state.ts";
 export * from "./markers.ts";
 export * from "./merged-lineage.ts";
+export * from "./merged-receipt.ts";
 export * from "./merged-result-node.ts";
 export * from "./merged-result.ts";
 export * from "./node-locks.ts";
@@ -34,8 +36,11 @@ export * from "./py-repr.ts";
 export * from "./py-value.ts";
 export type * from "./queue-ports.ts";
 export * from "./queue-receipt.ts";
+export * from "./queue-status.ts";
 export * from "./queue-text.ts";
 export * from "./range-check.ts";
+export * from "./receipt-closing.ts";
+export * from "./reconcile.ts";
 export * from "./redact.ts";
 export * from "./ref-key.ts";
 export * from "./remotes.ts";
