@@ -157,7 +157,7 @@ def _board_nudges(core, nudges, day, pdir, claim, line_limit, quality_ledger=Non
         except (OSError, ValueError):
             days, note = {}, _BOARD_NUDGE_NOTE
         return (*unclaimed(days), note)
-    with core._file_lock(path + ".lock"):
+    with core._file_lock(path + ".lock"), core._sqlite_lock(path + ".lock.sqlite"):
         state = _read_board_state(core, path)
         days = state["days"]
         emitted, extra = unclaimed(days)
@@ -178,7 +178,7 @@ def _deliver_owner_questions(core, a, pdir, view, now, hours, *, complete, limit
     pending = [(name, row) for name, row in view.rows
                if row["group"] == "needs-owner" and (name, row["id"]) not in view.answers]
     path = os.path.join(pdir, _NUDGE_STATE)
-    with core._file_lock(path + ".lock"):
+    with core._file_lock(path + ".lock"), core._sqlite_lock(path + ".lock.sqlite"):
         state = _read_board_state(core, path)
         deliveries = state.get("owner_questions", {})
         if not isinstance(deliveries, dict):
@@ -383,7 +383,7 @@ def _skill_version_notes(core, a, pdir, tracked):
     baseline = max((entry for entry in entries if _version_tuple(entry) < _version_tuple(version)),
                    key=_version_tuple, default=version) if tracked else version
     state = os.path.join(pdir, ".skill-versions.json")
-    with core._file_lock(state + ".lock"):
+    with core._file_lock(state + ".lock"), core._sqlite_lock(state + ".lock.sqlite"):
         try:
             versions = core._read_json(state)
         except FileNotFoundError:
@@ -542,9 +542,10 @@ def _export_board(core, a, pdir, *, view, records, assets, ap, nudges, skipped, 
             target = os.path.abspath(os.path.expanduser(publish))
             local = os.path.join(os.path.realpath(os.path.dirname(target)), os.path.basename(target))
             protected = (".md", core._THREAD_SNAPSHOT, ".tick.json", ".catalog.sqlite", ".catalog.sqlite-wal", ".catalog.sqlite-shm",
-                         *(name + suffix for name in (".tick.json.lock.sqlite", ".items.lock.sqlite") for suffix in ("", "-journal", "-wal", "-shm")), ".dispatch.json", _NUDGE_STATE, _NUDGE_STATE + ".lock", ".skill-versions.json", ".skill-versions.json.lock")
+                         *(name + suffix for name in (".tick.json.lock.sqlite", ".items.lock.sqlite") for suffix in ("", "-journal", "-wal", "-shm")), ".dispatch.json", _NUDGE_STATE, ".skill-versions.json",
+                         *(name + ".lock" + suffix for name in (_NUDGE_STATE, ".skill-versions.json") for suffix in ("", ".sqlite", ".sqlite-journal")))
             if any(os.path.dirname(path) == os.path.realpath(pdir) and path.endswith(protected)
-                   or os.path.basename(path) in (core._FORGE_CACHE, core._FORGE_CACHE + ".lock")
+                   or os.path.basename(path) in (core._FORGE_CACHE, *(core._FORGE_CACHE + ".lock" + suffix for suffix in ("", ".sqlite", ".sqlite-journal")))
                    for path in (local, os.path.realpath(target))):
                 raise OSError("target overlaps plan state")
             core._atomic_text(target, json.dumps(data, ensure_ascii=False, indent=1) + "\n")

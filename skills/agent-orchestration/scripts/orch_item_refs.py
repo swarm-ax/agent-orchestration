@@ -240,14 +240,14 @@ def _forge_states(core, wanted, options, ap, now):
         path = _forge_cache_path(ap)
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with core._file_lock(path + ".lock"):
+            with core._file_lock(path + ".lock"), core._sqlite_lock(path + ".lock.sqlite"):
                 cache = _read_forge_cache(core, path)
         except OSError:  # Use the forge without a cache when the local cache is unwritable.
             return _forge_lookup(core, wanted, options, {}, now)[0]
         states, updated = _forge_lookup(core, wanted, options, cache, now)
         if updated != cache:
             with suppress(OSError):
-                with core._file_lock(path + ".lock"):
+                with core._file_lock(path + ".lock"), core._sqlite_lock(path + ".lock.sqlite"):
                     latest = _read_forge_cache(core, path)
                     merged = _merge_forge_cache(core, latest, cache, updated, wanted)
                     if merged != latest:
@@ -349,7 +349,7 @@ def reconcile_issue_signatures(core, ap, options, now, repos, oldest=None):
             incomplete.add(f"closed issue search unavailable for {repo}; run orch.py board --reconcile --forge-repo {repo}")
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with core._file_lock(path + ".lock"):
+            with core._file_lock(path + ".lock"), core._sqlite_lock(path + ".lock.sqlite"):
                 cache = _read_forge_cache(core, path)
                 existing = dict(core._map(cache.get(repo)))
                 if oldest:

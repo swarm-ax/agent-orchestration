@@ -1,7 +1,7 @@
 """Write policy and transactions for replayable ledger commands."""
 
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 
 def _skip_reason(args):
@@ -23,17 +23,18 @@ def may_write(args):
 
 
 @contextmanager
-def write_lock(path, suffix, enabled, lock):
+def write_lock(path, suffix, enabled, lock, sqlite=None):
     if enabled:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        with lock(os.path.realpath(path) + suffix):
+        real = os.path.realpath(path) + suffix
+        with lock(real), (sqlite or nullcontext)(real + ".sqlite"):
             yield
     else:
         yield
 
 
-def record_report(path, entry, item_hint, refresh_key, enabled, *, lock, entries, append):
-    with write_lock(path, ".reports.lock", enabled, lock):
+def record_report(path, entry, item_hint, refresh_key, enabled, *, lock, entries, append, sqlite=None):
+    with write_lock(path, ".reports.lock", enabled, lock, sqlite):
         seen = refreshed = False
         for _, row in entries(strict=True):
             if row.get("event") != "report":

@@ -164,7 +164,7 @@ def _summarize_issue_flow(core, issues, now):
 def _save(core, forge, path, repo, entry):
     with suppress(OSError):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with core._file_lock(path + ".lock"):
+        with core._file_lock(path + ".lock"), core._sqlite_lock(path + ".lock.sqlite"):
             latest = forge._read_forge_cache(core, path)
             flows = dict(core._map(latest.get(_CACHE_KEY)))
             cached_at = core._ts(core._map(flows.get(repo)), require_offset=True)
