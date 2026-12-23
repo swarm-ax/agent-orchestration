@@ -334,8 +334,8 @@ class RealNpmTests(unittest.TestCase):
 
         self.enterContext(patch.object(bootstrap.NpmCommand, "command", command))
         self.enterContext(patch.object(bootstrap, "environment", return_value=None))
-        lock = self.enterContext(patch.object(publish, "load_orch"))
-        lock.return_value._file_lock.side_effect = lambda *a, **kw: contextlib.nullcontext(True)
+        lock = self.enterContext(patch.object(publish, "file_lock"))
+        lock.side_effect = lambda *a, **kw: contextlib.nullcontext(True)
         for index, source in enumerate((bootstrap.DEFAULT_MANIFEST, FIXTURE)):
             with self.subTest(source=source):
                 manifest = home / "packages.json"

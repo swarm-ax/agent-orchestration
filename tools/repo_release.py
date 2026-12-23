@@ -18,7 +18,7 @@ from .repo_release_weights import WEIGHTS_RUN_TRAILER, refresh_release_weights, 
 from .repo_checks import run_checks
 from .repo_common import CHANGELOG_PATH, Report, VERSIONS_PATH, capped, load_repo_tool, sh
 from .repo_golden import GOLDEN_DIR
-from .repo_markdown import load_orch
+from .repo_lock import file_lock
 from .repo_versions import (
     BUMP_LEVELS, RELEASE_CUT, RELEASE_WEIGHTS, SEMVER, changed_paths, check_versions, commit_parents, git_files,
     git_output, is_ancestor, mechanical_release, parse_fragment, release_base_compatible, release_cut, release_plan,
@@ -668,7 +668,7 @@ def publish_queued_release(root, run, state, wait_seconds, out, full):
     published = ""
     try:
         git_dir = git_output(root, run, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-        with load_orch()._file_lock(Path(git_dir, "orchestration-release.lock"), blocking=False) as acquired:
+        with file_lock(Path(git_dir, "orchestration-release.lock"), blocking=False) as acquired:
             if acquired:
                 try:
                     return queued_release(root, run, state, wait_seconds, out, full)

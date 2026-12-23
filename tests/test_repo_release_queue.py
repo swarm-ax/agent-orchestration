@@ -25,7 +25,7 @@ class TestQueuedRelease(unittest.TestCase):
     def test_queue_publication_serializes_same_clone_invocations(self):
         root, _ = self.prepare(fragments=((repo.FIX_FRAGMENT_PATH, repo.FIX_FRAGMENT),))
         lock = Path(root, ".git", "orchestration-release.lock")
-        with repo.repo_release.load_orch()._file_lock(lock):
+        with repo.repo_release.file_lock(lock):
             rc, lines, calls = self.run_release(root, True, queue=lambda argv: None)
         self.assertEqual(rc, 0, lines)
         self.assertIn("already running in this clone", lines[-1])
