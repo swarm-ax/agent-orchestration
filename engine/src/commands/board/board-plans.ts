@@ -1,0 +1,271 @@
+// `orch.py board`'s reading of one plan (`_read_plan`, `_items_layout`, `_project_items`). It takes
+// the common table shape only: anything Python would read in a way not ported here defers.
+import { closeSync, fstatSync, openSync } from "node:fs";
+
+import { pythonRegex } from "../../parity/regex.ts";
+import { pauseView } from "../../plan-catalog/pauses.ts";
+import { scanFieldValues, trimNoBom } from "../../plan-catalog/queries.ts";
+import { owner } from "../../supervision/plan-fields.ts";
+import { readRegular } from "../../supervision/plans.ts";
+import { parseInstant } from "../../supervision/text.ts";
+import { deferNow } from "../selection/types.ts";
+import { THREAD_ID_MAX } from "./args.ts";
+
+const OTHER_URL = pythonRegex(String.raw`://(?!github\.com/)`);
+const HEADERS = new Map([
+  ["id", "id"],
+  ["item id", "id"],
+  ["item", "item"],
+  ["state", "state"],
+  ["pr / issue", "ref"],
+  ["needs owner", "owner"],
+  ["note", "note"],
+  ["notes", "note"],
+  ["after", "after"],
+  ["depends on", "after"],
+  ["updated", "updated"],
+  ["threads", "threads"],
+  ["thread harnesses", "harnesses"],
+  ["decisions", "decisions"],
+]);
+/** `_ITEM_COLS`: another header one of these matches is a column Python reads and this does not. */
+const CLAIMED = pythonRegex(
+  String.raw`\b(?:needs owner|id|item|program|work|what|change|state|status|pr|issue|ref|link|notes?|after|depends on|updated|threads?|harnesses|decisions|failure class|asked at)\b`,
+);
+const PIPE = pythonRegex(String.raw`(?<!\\)((?:\\\\)*)\|`);
+const ESCAPED = pythonRegex(String.raw`\\([\\|])`);
+const SEPARATOR = pythonRegex(String.raw`^:?-+:?\Z`);
+const OWNER_CELL = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
+const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
+const CLOSURE = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
+const SPACES = pythonRegex(String.raw`\s+`);
+const WORD = pythonRegex(String.raw`^[\p{L}\p{N}]`, "u");
+const PREFIXES = [
+  ["needs-owner", "needs owner|needs-owner|owner decision"],
+  ["in-progress", "in progress|in-progress|running|review|implementing|queued"],
+  ["pending", "pending|open|opened|backlog|not started|scheduled|observing|waiting|ready"],
+  ["done", "done|closed|complete|completed|landed|merged|cancelled|canceled|aborted"],
+  ["blocked", "blocked|failed|held|quota"],
+] as const;
+
+export type Row = {
+  id: string;
+  item: string;
+  state: string;
+  ref: string;
+  decision: string | null;
+  after: string[];
+  updated: string;
+  needs: boolean | null;
+  problem: string;
+  group: string;
+  readiness: string;
+  blockers: string[];
+};
+export type Plan = {
+  slug: string;
+  span: boolean;
+  closed: boolean;
+  /** Undefined without an Items table. */
+  rows: Row[] | undefined;
+  owner: string | null;
+  /** The plan names a repository, so Python would add its issue flow. */
+  hasRepo: boolean;
+  /** File modification time in seconds. */
+  mtime: number;
+};
+
+/** `_state_kind` with the default prefixes; the longest matching prefix wins. */
+export function stateKind(state: string): string | undefined {
+  if (state.toUpperCase().toLowerCase() !== state.toLowerCase()) deferNow("casefold needs Python");
+  const text = state.toLowerCase().split(SPACES).filter(Boolean).join(" ");
+  if (text === "dropped") return "done";
+  let best: [number, string | undefined] = [0, undefined];
+  for (const [kind, prefixes] of PREFIXES)
+    for (const prefix of prefixes.split("|"))
+      if (
+        prefix.length > best[0] &&
+        text.startsWith(prefix) &&
+        !WORD.test(text.slice(prefix.length))
+      )
+        best = [prefix.length, kind];
+  return best[1];
+}
+
+function cells(line: string): string[] {
+  const parts = trimNoBom(line).split(PIPE);
+  const found: string[] = [];
+  for (let at = 0; at < parts.length; at += 2)
+    found.push(trimNoBom((parts[at] ?? "") + (parts[at + 1] ?? "")));
+  return parts[0] === "" ? found.slice(1, found.length - (parts.at(-1) === "" ? 1 : 0)) : found;
+}
+
+const list = (value: string): string[] => (value === "" ? [] : value.split(",").map(trimNoBom));
+
+function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>): Row {
+  const cell = (key: string): string =>
+    (values[columns.get(key) ?? -1] ?? "").split(ESCAPED).join("");
+  if (cell("decisions") !== "") deferNow("recorded owner decisions need Python");
+  if (cell("updated").includes("W")) deferNow("week date needs Python");
+  const owned = OWNER_CELL.exec(cell("owner"));
+  const id = cell("id");
+  return {
+    id,
+    item: cell("item") || id,
+    state: cell("state"),
+    ref: cell("ref"),
+    decision: owned?.[2] ?? null,
+    after: list(cell("after")),
+    updated: cell("updated"),
+    needs: owned === null ? null : owned[1] === undefined,
+    problem: owned === null ? cell("owner") : "",
+    group: "",
+    readiness: "",
+    blockers: [],
+  };
+}
+
+/** `_items_layout`: the first table in the span whose header names "Needs owner". */
+function itemRows(lines: readonly string[], start: number, end: number): Row[] | undefined {
+  const isRow = (at: number) => at < end && trimNoBom(lines[at] ?? "").startsWith("|");
+  for (let at = start; at < end; at++) {
+    const head = isRow(at) ? cells(lines[at] ?? "").map((name) => name.toLowerCase()) : [];
+    if (!head.includes("needs owner")) continue;
+    const columns = new Map<string, number>();
+    for (const [index, name] of head.entries()) {
+      const key = HEADERS.get(name);
+      if (key === undefined) {
+        if (CLAIMED.test(name)) deferNow("column needs Python");
+      } else if (columns.has(key)) deferNow("repeated column needs Python");
+      else columns.set(key, index);
+    }
+    if (!columns.has("id")) deferNow("legacy table needs Python");
+    const rows: Row[] = [];
+    for (let next = at + 1; isRow(next); next++) {
+      const values = cells(lines[next] ?? "");
+      const ruled = values.length > 0 && values.every((value) => SEPARATOR.test(value));
+      if (next === at + 1 && ruled) continue;
+      if (values.length !== head.length) deferNow("row width needs Python");
+      if (OTHER_URL.test(values.join(" "))) deferNow("URL refs need Python");
+      rows.push(rowOf(values, columns));
+    }
+    return rows;
+  }
+  return undefined;
+}
+
+function dependsOnSelf(row: Row, ids: ReadonlyMap<string, Row[]>): boolean {
+  const pending = [...row.after];
+  const seen = new Set<string>();
+  for (let ref = pending.pop(); ref !== undefined; ref = pending.pop()) {
+    if (ref === row.id) return true;
+    const found = ids.get(ref);
+    if (!seen.has(ref) && found?.length === 1) pending.push(...(found[0]?.after ?? []));
+    seen.add(ref);
+  }
+  return false;
+}
+
+/** A row's own blockers, before its dependencies are looked at. */
+function ownBlockers(
+  row: Row,
+  kind: string | undefined,
+  ids: ReadonlyMap<string, Row[]>,
+): string[] {
+  const blockers: string[] = [];
+  if (!ITEM_ID.test(row.id)) blockers.push("missing or invalid item ID");
+  else if ((ids.get(row.id)?.length ?? 0) > 1) blockers.push(`duplicate item ID ${row.id}`);
+  if (row.group === "needs-owner") blockers.push(row.decision ?? "owner decision");
+  else if (row.needs === null) blockers.push("invalid Needs owner cell");
+  if (kind === "blocked") blockers.push(row.state);
+  if (kind === undefined) blockers.push("unrecognized state");
+  if (new Set(row.after).size !== row.after.length) blockers.push("duplicate dependency");
+  if (dependsOnSelf(row, ids)) blockers.push("dependency cycle");
+  return blockers;
+}
+
+/** Recorded completion, including each prerequisite's own dependencies. */
+function completed(candidates: readonly Row[]): Set<string> {
+  let finished = new Set<string>();
+  for (;;) {
+    const complete = new Set(
+      candidates.filter((row) => row.after.every((dep) => finished.has(dep))).map((row) => row.id),
+    );
+    if (complete.size === finished.size) return finished;
+    finished = complete;
+  }
+}
+
+function addDependencyBlockers(
+  row: Row,
+  ids: ReadonlyMap<string, Row[]>,
+  finished: ReadonlySet<string>,
+): void {
+  for (const dep of new Set(row.after)) {
+    const matches = ids.get(dep) ?? [];
+    if (matches.length === 0 || !ITEM_ID.test(dep))
+      row.blockers.push(`missing dependency ${dep === "" ? "?" : dep}`);
+    else if (matches.length !== 1) row.blockers.push(`ambiguous dependency ${dep}`);
+    else if (!finished.has(dep)) {
+      const state = matches[0]?.state ?? "";
+      row.blockers.push(`${dep} (${state === "" ? "unfinished" : state})`);
+    }
+  }
+  if (row.blockers.length > 0) row.readiness = "blocked";
+}
+
+/** `_project_items`: group, readiness and blockers of each row. */
+function project(rows: readonly Row[]): void {
+  const ids = new Map<string, Row[]>();
+  for (const row of rows) ids.set(row.id, [...(ids.get(row.id) ?? []), row]);
+  const candidates: Row[] = [];
+  for (const row of rows) {
+    const kind = stateKind(row.state);
+    const group = row.needs === true || kind === "needs-owner" ? "needs-owner" : kind;
+    row.group =
+      group === "needs-owner" || group === "in-progress" || group === "done" ? group : "pending";
+    row.blockers = ownBlockers(row, kind, ids);
+    row.readiness = kind === "done" ? "finished" : kind === "in-progress" ? "active" : "ready";
+    if (kind === "done" && row.blockers.length === 0) candidates.push(row);
+  }
+  const finished = completed(candidates);
+  for (const row of rows) addDependencyBlockers(row, ids, finished);
+}
+
+/** `read_pause_plan` of one regular file; links, odd bytes and pause records defer. */
+export function readBoardPlan(path: string, slug: string): Plan {
+  const read = readRegular(path, 1024 * 1024);
+  if ("skip" in read) return deferNow("plan is not a small regular file");
+  const fd = openSync(path, "r");
+  const mtime = fstatSync(fd).mtimeMs / 1000;
+  closeSync(fd);
+  const view = pauseView(
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(read.bytes),
+  );
+  if (view.keys.length > 0) deferNow("pause records need Python");
+  const plan: Plan = {
+    slug,
+    span: false,
+    closed: false,
+    rows: undefined,
+    owner: null,
+    hasRepo: false,
+    mtime,
+  };
+  if (view.span === undefined) return plan;
+  const [start, end] = view.span;
+  const head = view.plain.slice(0, end);
+  plan.span = true;
+  plan.closed = view.plain.slice(start + 1, end).some((line) => CLOSURE.test(line));
+  plan.rows = itemRows(view.plain, start, end);
+  plan.owner = owner(view.plain, end, THREAD_ID_MAX);
+  plan.hasRepo = scanFieldValues(head, new Set(["repo", "forge repo", "repository"])).length > 0;
+  project(plan.rows ?? []);
+  return plan;
+}
+
+/** An instant in seconds, as `_ts` reads it (naive means UTC). */
+export function seconds(value: string): number | undefined {
+  const at = parseInstant(value);
+  return at === undefined ? undefined : at.micros / 1e6;
+}

@@ -54,8 +54,8 @@ const cases: Case[] = [
     homeDirs: ["real"],
     homeLinks: { plans: "real" },
   }),
-  board("folder holding a plan", [], { home: { "plans/x.md": "# x\n" }, defers: true }),
-  board("folder holding an empty plan", [], { home: { "plans/x.md": "" }, defers: true }),
+  board("folder holding a plan", [], { home: { "plans/x.md": "# x\n" } }),
+  board("folder holding an empty plan", [], { home: { "plans/x.md": "" } }),
   board("folder holding a plan directory", [], { homeDirs: ["plans/x.md"], defers: true }),
   board("folder holding a legacy snapshot", [], {
     home: { "plans/x.threads.json": "{}" },
