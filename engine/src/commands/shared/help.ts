@@ -85,10 +85,12 @@ example: python3 scripts/orch.py retro-check --repo my-app
 
 type Vars = Readonly<Record<string, string | undefined>>;
 
-/** Python 3.14 colours help for a terminal or on request; that output is not modelled. */
+/**
+ * Python 3.14 colours help for a terminal or on request; that output is not modelled. The bridge
+ * runs Python with `-I`, which ignores `PYTHON_COLORS=0`, so it never counts as turning colour off.
+ */
 const mayColour = (env: Vars, terminal: boolean): boolean =>
-  env.PYTHON_COLORS !== "0" &&
-  (env.PYTHON_COLORS === "1" || (env.FORCE_COLOR ?? "") !== "" || terminal);
+  env.PYTHON_COLORS === "1" || (env.FORCE_COLOR ?? "") !== "" || terminal;
 
 /**
  * The help to print when `argv` is exactly `--help` or `-h`, else `undefined`: the caller parses

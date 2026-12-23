@@ -69,10 +69,33 @@ const plain: readonly Vars[] = [
   { COLUMNS: "30", LINES: "5" },
   { COLUMNS: "400" },
   { NO_COLOR: "1" },
-  { PYTHON_COLORS: "0", FORCE_COLOR: "1" },
 ];
 
+/** The bridge starts Python with `-I`, which ignores `PYTHON_*` but still reads `FORCE_COLOR`. */
+function bridge(command: Command, vars: Vars) {
+  const run = spawnSync(
+    "python3",
+    ["-I", join(root, "engine/bridge.py"), "--cli", command, "--help"],
+    { cwd: box, env: { ...baseEnv, PYTHONDONTWRITEBYTECODE: "1", ...vars }, encoding: "utf8" },
+  );
+  return { status: "handled", exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
+}
+
 for (const command of commands) {
+  void test(`${command} --help defers where the bridge would colour it`, () => {
+    for (const vars of [{ FORCE_COLOR: "1", PYTHON_COLORS: "0" }, { FORCE_COLOR: "1" }])
+      assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
+  });
+
+  void test(`${command} --help without a terminal is answered with the bridge's bytes`, () => {
+    for (const vars of [{}, { PYTHON_COLORS: "0" }, { TERM: "xterm-256color" }])
+      assert.deepEqual(
+        engine(command, ["--help"], vars),
+        bridge(command, vars),
+        JSON.stringify(vars),
+      );
+  });
+
   void test(`${command} --help and -h print Python's bytes`, () => {
     for (const flag of ["--help", "-h"])
       for (const vars of plain)
