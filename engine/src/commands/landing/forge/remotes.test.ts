@@ -30,7 +30,11 @@ const ROWS: readonly (readonly [string, string | null])[] = [
   ["file:///x", null],
   ["1http://h/x", null],
   ["ht tp://h/x", null],
+  ["constructor://h/x", null],
+  ["toString://h/x", null],
   ["h://x", null],
+  // Only `//` after the scheme starts a netloc.
+  ["https:/h://x", "/h://x"],
   ["https://h/x?", "h/x"],
   ["https://h/x?a", null],
   ["https://h/x#", "h/x"],
@@ -52,6 +56,8 @@ const ROWS: readonly (readonly [string, string | null])[] = [
   ["git://h:9418/a.git", "h/a"],
   ["git://h:22/a", "h:22/a"],
   ["ssh://h:0022/a", "h/a"],
+  ["git+ssh://h:22/x", "h/x"],
+  ["ssh+git://h:0022/x", "h/x"],
   ["ssh://h:0/x", "h/x"],
   ["https://h:/x", "h/x"],
   ["https://h:65535/x", "h:65535/x"],
@@ -59,6 +65,8 @@ const ROWS: readonly (readonly [string, string | null])[] = [
   ["https://h:abc/x", null],
   ["https://h:1:2/x", null],
   [`https://h:${"0".repeat(600)}8080/x`, "h:8080/x"],
+  // Python reads 640 digits under any `sys.set_int_max_str_digits` limit.
+  [`https://h:${"0".repeat(636)}8080/x`, "h:8080/x"],
   // R3: GitHub's SSH host on port 443.
   ["ssh://git@ssh.github.com:443/o/r.git", "github.com/o/r"],
   ["git+ssh://ssh.github.com:443/o/r", "github.com/o/r"],
@@ -70,6 +78,7 @@ const ROWS: readonly (readonly [string, string | null])[] = [
   ["https://h//o//r.git//", "h/o//r"],
   ["https://h/r.git.git", "h/r.git"],
   ["https://h/.git", "h/"],
+  ["https://h/o/legit", "h/o/legit"],
   ["https://h/a%20b", "h/a%20b"],
   ["https://h/a[b]", "h/a[b]"],
   ["https://u%40x@h/x", "h/x"],
@@ -78,6 +87,7 @@ const ROWS: readonly (readonly [string, string | null])[] = [
   ["github.com:/o/r/", "github.com/o/r"],
   ["Host:path", "host/path"],
   ["a@b@c:d", "b@c/d"],
+  ["a/b@h:x", null],
   ["git@h:/", "h/"],
   ["git@h:x.git/", "h/x"],
   ["/abs/path", null],
@@ -94,11 +104,13 @@ const ROWS: readonly (readonly [string, string | null])[] = [
   ["https://h/x\u007f", DEFER],
   ["https://[::1]/x", DEFER],
   ["https://h]/x", DEFER],
+  ["https://h[/x", DEFER],
   ["https://h%41/x", DEFER],
   ["https://h:+1/x", DEFER],
   ["https://h: 1/x", DEFER],
+  ["https://h:1 /x", DEFER],
   ["https://h:1_0/x", DEFER],
-  [`https://h:${"0".repeat(641)}1/x`, DEFER],
+  [`https://h:${"0".repeat(637)}8080/x`, DEFER],
 ];
 
 void test("a remote URL names its repository as `_landing_remote_repo` does (R1-R6)", () => {
@@ -118,6 +130,7 @@ void test("a GitHub repository folds to lower case, any other keeps its case", (
   assert.equal(forgeRepoIdentity("github.com/Owner/Repo"), "github.com/owner/repo");
   assert.equal(forgeRepoIdentity("gitlab.example/Owner/Repo"), "gitlab.example/Owner/Repo");
   assert.equal(forgeRepoIdentity("GitHub.com/Owner/Repo"), "GitHub.com/Owner/Repo");
+  assert.equal(forgeRepoIdentity("github.company/Owner/Repo"), "github.company/Owner/Repo");
 });
 
 const enc = new TextEncoder();
@@ -138,6 +151,8 @@ const URLS: Readonly<Record<string, GitResult>> = {
   up: result(0, "git@github.com:o/r\n"),
   ftp: result(0, "ftp://github.com/o/r\n"),
   lab: result(0, "https://lab.example/O/R\n"),
+  // `str.strip` removes `\x1c` and `\x85`, which JavaScript's `trim` keeps.
+  sep: result(0, "\x1cgit@github.com:o/r\x85\n"),
   slow: result(124, "", "git timed out"),
   gone: result(128, "", "fatal: not a git repository"),
 };
@@ -153,15 +168,16 @@ function remoteGit(calls: string[][]): Git {
 
 void test("the remotes' fetch URLs name their repositories, and failed reads are skipped (R7)", () => {
   const calls: string[][] = [];
-  const names = ["origin", "a\vb", "up", "ftp", "slow", "gone", "lab"];
+  const names = ["origin", "a\vb", "up", "ftp", "slow", "gone", "lab", "sep"];
   assert.deepEqual(fetchRepositories(remoteGit(calls), names), [
     ["origin", "github.com/o/r"],
     ["up", "github.com/o/r"],
     ["lab", "lab.example/O/R"],
+    ["sep", "github.com/o/r"],
   ]);
   // Python joins the names and splits them again with `str.splitlines`, so `a\vb` is two names.
   const asked = calls.map((call) => call[3]);
-  assert.deepEqual(asked, ["origin", "a", "b", "up", "ftp", "slow", "gone", "lab"]);
+  assert.deepEqual(asked, ["origin", "a", "b", "up", "ftp", "slow", "gone", "lab", "sep"]);
   assert.deepEqual(fetchRepositories(remoteGit([]), []), []);
 });
 
@@ -214,7 +230,10 @@ void test("the advertised head is `ls-remote` from the checkout under 5 s, or nu
   assert.equal(read({ kind: "error", message: "spawn git ENOENT" }), null);
   assert.equal(read(exit(0, Uint8Array.of(0x72, 0xff, 0x0a))), null);
   assert.equal(read(exit(0, "\ufffd\tHEAD\n")), "\ufffd\tHEAD\n");
-  assert.equal(requests.length, 9);
+  // Python decodes with utf-8, not utf-8-sig, so a BOM stays; a failed run is None whatever its stderr.
+  assert.equal(read(exit(0, Uint8Array.of(0xef, 0xbb, 0xbf, 0x78, 0x0a))), "\ufeffx\n");
+  assert.equal(read(exit(2, LISTED, Uint8Array.of(0xff))), null);
+  assert.equal(requests.length, 11);
 });
 
 void test("an advertised head Node cannot read or ask for as Python does defers (R9)", () => {
