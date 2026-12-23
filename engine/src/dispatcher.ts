@@ -9,9 +9,13 @@ import { exitStatus } from "./exit-status.ts";
 
 export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
 
-export function bridgePath(native?: boolean): string {
+export function engineDir(native?: boolean): string {
   const dir = process.env.AO_ENGINE_DIR ?? "";
-  return native === true && isAbsolute(dir) ? join(dir, "bridge.py") : bridge;
+  return native === true && isAbsolute(dir) ? dir : fileURLToPath(new URL("../", import.meta.url));
+}
+
+function bridgePath(native?: boolean): string {
+  return join(engineDir(native), "bridge.py");
 }
 
 function recoverId(reply: unknown): string | number | null {

@@ -1,16 +1,15 @@
 import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
 import process from "node:process";
 
 import { assets } from "./assets-path.ts";
 import { record } from "./contracts.ts";
 import type { Settings } from "./daemon-settings.ts";
-import { bridgePath, dispatch, emitReply, lossy, lossyEnvironment } from "./dispatcher.ts";
+import { dispatch, emitReply, engineDir, lossy, lossyEnvironment } from "./dispatcher.ts";
 
 export { assets };
 
-export async function settings(server = false, native?: boolean): Promise<Settings> {
+export async function settings(server = false): Promise<Settings> {
   const defaults: Settings = {
     enabled: false,
     idle: 1800,
@@ -37,7 +36,7 @@ export async function settings(server = false, native?: boolean): Promise<Settin
     )
       return defaults;
     const { parsedSettings } = await import("./daemon-settings.ts");
-    return parsedSettings(input, native);
+    return parsedSettings(input);
   } catch (error) {
     if (
       server &&
@@ -67,7 +66,7 @@ export function keyed(request: unknown): boolean {
 }
 
 export async function rpcDispatch(native?: boolean): Promise<number | undefined> {
-  if (!(await settings(false, native)).enabled || lossyEnvironment())
+  if (!(await settings()).enabled || lossyEnvironment())
     return dispatch(["--rpc"], undefined, native);
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) if (Buffer.isBuffer(chunk)) chunks.push(chunk);
@@ -84,7 +83,7 @@ export async function rpcDispatch(native?: boolean): Promise<number | undefined>
       const client = await import("./daemon-client.ts");
       let identity: ReturnType<typeof client.checkoutIdentity>;
       try {
-        identity = client.checkoutIdentity(dirname(bridgePath(true)));
+        identity = client.checkoutIdentity(engineDir(true));
       } catch {
         return dispatch(["--rpc"], input, native);
       }
