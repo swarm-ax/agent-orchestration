@@ -30,7 +30,11 @@ type Seen = {
 const marked = (seen: Seen) => seen.marker === "pending" || seen.marker === "admitted";
 
 /** `_validate_adapter(a, root)`: an executable adapter by its real path, outside the checkout. */
-export function validateAdapter(ports: StatusPorts, a: LandArgs, root: string): LandArgs {
+export function validateAdapter(
+  ports: Pick<StatusPorts, "files" | "context">,
+  a: LandArgs,
+  root: string,
+): LandArgs {
   if (!given(a, "adapter") || a["adapter"] === "github") return a;
   const { files, context } = ports;
   const adapter = files.realpath(markers.expandUser(String(a["adapter"]), context.env));

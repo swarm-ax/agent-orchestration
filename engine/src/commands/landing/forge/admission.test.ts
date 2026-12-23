@@ -449,11 +449,16 @@ void test("F15.21: a cached effect stands only for its original item and range",
   const closing = settled(github, { closing: () => ["github.com/o/r#9"] });
   assert.ok("stdout" in (closing.got as object));
   assert.deepEqual(closing.events.at(-1), ["closing", REF, H, "main"]);
-  const inside = settled({ ...recorded, adapter: "/repo/tools/adapter" });
+  const checkout = { ...recorded, adapter: "/repo/tools/adapter" };
+  const inside = settled(checkout);
   assert.deepEqual(
     inside.got,
-    held("run a trusted executable adapter outside the candidate checkout", retry),
+    held(
+      "run a trusted executable adapter outside the candidate checkout",
+      landCheckCommand({ ...checkout, target: REF }, [], ["base", "head"]),
+    ),
   );
+  assert.deepEqual(inside.events, []);
   const json = settled({ ...recorded, json: true });
   assert.ok(json.got instanceof Defer);
   assert.deepEqual(json.events, []);
