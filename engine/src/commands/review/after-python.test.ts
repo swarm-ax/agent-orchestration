@@ -160,7 +160,7 @@ void test("a closing review-cap row closes the PR at its certified head, else at
   const { certs, closed } = store(stateDb);
   assert.deepEqual(closed, [[REF, H1, 0]]);
   assert.ok(
-    certs.every(([, , v]) => v.startsWith(`${H1}~`)),
+    certs.every(([, , v]) => String(v).startsWith(`${H1}~`)),
     JSON.stringify(certs),
   );
   // Nothing certified: the review-cap row has no range, so the close takes the newest round's.

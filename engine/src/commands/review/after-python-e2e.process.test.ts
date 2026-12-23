@@ -2,7 +2,7 @@
 // ledger in a real checkout, as it does for every deferred round, and the bridge then runs the
 // lineage ports over a temp v4 store. Python's clean round certifies; its replay appends nothing
 // and the bridge adds nothing; another run's concurrent append is left alone; and Python's
-// `--cap --close-and-redesign` closes v1 at its certified head, so v2 starts one deeper.
+// `--cap --close-and-redesign` at the cap closes v1 at its certified head, so v2 starts one deeper.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -52,26 +52,37 @@ void test("Python's rounds certify and close through the bridge; a replay and an
     const args = ["-B", orch, "review-round", ...argv, "--repo-dir", cwd, "--ledger", ledger];
     const py = spawnSync("python3", args, { encoding: "utf8", env: rangeEnv(state) });
     afterPython(ledger, mark, runId === undefined ? { ref: "v1" } : { ref: "v1", runId }, ports);
-    return py.status;
+    return [py.status, py.stdout] as const;
   };
   const clean = ["--ref", "v1", "--run-id", "r1", "--from-report", report, ...ranged(base, h1)];
-  assert.equal(round(clean, "r1"), 0);
+  assert.deepEqual(round(clean, "r1")[0], 0);
   const pending = paths.map((path) => ["r", "v1", path, `${h1}?`]);
   assert.deepEqual([warned, certified(stateDb)], [[], pending]);
   // Python's replay of the same run appends nothing, so the bridge adds nothing.
-  assert.equal(round(clean, "r1"), 0);
+  assert.deepEqual(round(clean, "r1")[0], 0);
   assert.deepEqual([warned, certified(stateDb)], [[], pending]);
   // v1 grows. Another run's clean round lands while this invocation (r2) runs: it is not r2's.
   checkout.write("lib/b.ts", "export const b = 1;\nexport const grown = 1;\n");
   const h2 = checkout.commit("v1 grows");
   const other = ["--ref", "v1", "--run-id", "r9", "--result", "clean", ...ranged(base, h2)];
-  assert.equal(round(other, "r2"), 0);
+  assert.equal(round(other, "r2")[0], 0);
   assert.deepEqual(certified(stateDb), pending);
-  // r2 finds a blocker at the cap; Python's close-and-redesign then closes v1 at H1.
-  const blocked = ["--result", "findings", "--finding-class", "security=1", ...ranged(base, h2)];
-  round(["--ref", "v1", "--run-id", "r2", ...blocked], "r2");
+  // r2 and r3 find blockers, each on its own range (Python counts a range once), fewer each time so
+  // no divergence closes v1, up to the cap. Python's close-and-redesign then closes v1 at H1.
+  const blocked = (count: number) => [
+    "--result",
+    "findings",
+    "--finding-class",
+    `security=${count}`,
+  ];
+  const r2 = ["--ref", "v1", "--run-id", "r2", ...blocked(2), ...ranged(base, h2)];
+  assert.equal(round(r2, "r2")[0], 0);
+  checkout.write("lib/b.ts", "export const b = 1;\nexport const grown = 2;\n");
+  const h3 = checkout.commit("v1 grows again");
+  round(["--ref", "v1", "--run-id", "r3", ...blocked(1), ...ranged(base, h3)], "r3");
   assert.deepEqual(certified(stateDb), pending);
-  assert.equal(round(["--ref", "v1", "--cap", "--close-and-redesign"]), 0);
+  const [capped, said] = round(["--ref", "v1", "--cap", "--close-and-redesign"]);
+  assert.equal(capped, 0, said);
   assert.deepEqual(warned, []);
   const store = openStateStore(stateDb, { nowMs: 1 });
   let closed;
@@ -81,7 +92,7 @@ void test("Python's rounds certify and close through the bridge; a replay and an
     store.close();
   }
   assert.deepEqual(closed, [["v1", h1]]);
-  assert.ok(certified(stateDb).every(([, , , v]) => v?.startsWith(`${h1}~`)));
+  assert.ok(certified(stateDb).every(([, , , v]) => String(v).startsWith(`${h1}~`)));
   // The redesign branches from the base and starts one deeper.
   gitIn(cwd, "checkout", "-q", "-b", "v2", base);
   checkout.write("src/a.ts", "export const a = 1;\n");

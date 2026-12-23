@@ -64,13 +64,16 @@ const ranged = (row: Row): Range | undefined => {
   return typeof base === "string" && base !== "" && isFullOid(head) ? { base, head } : undefined;
 };
 
-/** Q2 (b): the newest round whose head the PR certified, else the closing row's own range. */
+/**
+ * Q2 (b): the newest round whose head the PR certified. Else the closing row's own range, or, for
+ * a review-cap row (which has none), the newest round's.
+ */
 function closedRange(input: RedesignClose, certified: ReadonlySet<string>): Range | undefined {
-  for (const review of [...input.rows].reverse()) {
+  const rounds = [...input.rows].reverse().flatMap((review) => {
     const range = review.event === "review-round" ? ranged(review) : undefined;
-    if (range !== undefined && certified.has(range.head)) return range;
-  }
-  return ranged(input.row);
+    return range === undefined ? [] : [range];
+  });
+  return rounds.find((range) => certified.has(range.head)) ?? ranged(input.row) ?? rounds[0];
 }
 
 /**
