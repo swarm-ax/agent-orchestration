@@ -207,7 +207,7 @@ exec /bin/mv "$@"
     def test_download_timeouts(self):
         for name in ("dirname", "uname", "stat", "id", "mkdir", "mktemp", "rm", "rmdir"):
             (self.bin / name).symlink_to(shutil.which(name))
-        for name, expected in (("curl", "--connect-timeout 10 --max-time 120"), ("wget", "-T 30 -t 1")):
+        for name, expected in (("curl", "--connect-timeout 10"), ("wget", "-T 30 -t 1")):
             with self.subTest(name=name):
                 tool = self.bin / name
                 tool.write_text('#!/bin/sh\necho "$*" >> "$HOME/args"\nexit 1\n')
@@ -219,6 +219,7 @@ exec /bin/mv "$@"
                 args.unlink()
                 tool.unlink()
                 self.assertIn(expected, calls[0])
+                self.assertNotIn("--max-time", calls[0])
 
     def test_parallel_and_pin(self):
         # Hold the download until the other installer contends, then let the
