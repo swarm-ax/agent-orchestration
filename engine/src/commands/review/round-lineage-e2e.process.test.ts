@@ -139,11 +139,15 @@ const certified = (stateDb: string): string[][] => {
     store.close();
   }
 };
+/** The ledger's rows without the random `idempotency_key` each write draws. */
 const ledgerRows = (path: string): Row[] =>
   readFileSync(path, "utf8")
     .split("\n")
     .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as Row);
+    .map((line) => {
+      const { idempotency_key: _key, ...row } = JSON.parse(line) as Row;
+      return row;
+    });
 
 type Range = { readonly cwd: string; readonly base: string; readonly head: string };
 type Run = {
@@ -163,12 +167,12 @@ function run(
   state: State,
   range: Range,
   env?: Readonly<Record<string, string>>,
-  probe = env?.AO_DAEMON_STATE_STORE,
+  probe: string | null = env?.AO_DAEMON_STATE_STORE ?? null,
 ): Run {
-  const [out, warned, events]: string[][] = [[], [], []];
+  const [out, warned, events]: [string[], string[], string[]] = [[], [], []];
   const ports = roundPorts(a, state, temp, out, []);
   const { base, head } = range;
-  const count = () => (probe === undefined ? "-" : String(certified(probe).length));
+  const count = () => (probe === null ? "-" : String(certified(probe).length));
   const record: typeof ports.record = (input, context) => {
     const turn = recordReview(
       {
@@ -254,11 +258,11 @@ void test("a clean first round certifies its production blobs under its own row'
     const stateDb = v4(`e2e-keys-${index}.sqlite`);
     const state = stateOf(keys.repo, ref);
     const got = run(withLineage, state, range, { AO_DAEMON_STATE_STORE: stateDb });
-    const python = run(plain, state, range);
+    const without = run(plain, state, range);
     assert.deepEqual([got.rc, got.warned, got.events], [0, [], ["appended 0", "finish 2"]], label);
     // Lineage prints nothing on stdout, and a root PR's row is the row without it.
-    assert.deepEqual(got.out, python.out, label);
-    assert.deepEqual(got.ledger, python.ledger, label);
+    assert.deepEqual(got.out, without.out, label);
+    assert.deepEqual(got.ledger, without.ledger, label);
     assert.deepEqual([got.ledger[0]?.repo, got.ledger[0]?.ref], [keys.repo, ref], label);
     assert.deepEqual(
       certified(stateDb),
@@ -321,10 +325,10 @@ void test("lineage off or a broken store keeps the row and says why once; findin
     findings,
   ]) as [Row, Row, Row, Row, Row];
   const state = stateOf(keys.repo, ref);
-  const python = run(plain, state, range);
+  const without = run(plain, state, range);
   const missing = run(none, state, range, {});
   assert.deepEqual(missing.warned, [`${NOTICE} (no state store is configured)`]);
-  assert.deepEqual([missing.ledger, missing.out], [python.ledger, python.out]);
+  assert.deepEqual([missing.ledger, missing.out], [without.ledger, without.out]);
   const stateDb = v4("e2e-off.sqlite");
   const disabled = run(off, state, range, { AO_DAEMON_STATE_STORE: stateDb, AO_NO_DAEMON: "1" });
   assert.deepEqual(disabled.warned, [`${NOTICE} (AO_NO_DAEMON=1 turns lineage off)`]);
@@ -332,12 +336,12 @@ void test("lineage off or a broken store keeps the row and says why once; findin
   const file = join(temp, "e2e-broken.sqlite");
   writeFileSync(file, "not a database\n");
   const bytes = readFileSync(file);
-  const bad = run(broken, state, range, { AO_DAEMON_STATE_STORE: file }, undefined);
+  const bad = run(broken, state, range, { AO_DAEMON_STATE_STORE: file }, null);
   assert.deepEqual(bad.warned, [
     `${NOTICE} (the state store cannot be opened)`,
     `certified blobs not recorded (the state store cannot be opened); ${REPAIR}`,
   ]);
-  assert.deepEqual([bad.ledger, bad.out], [python.ledger, python.out]);
+  assert.deepEqual([bad.ledger, bad.out], [without.ledger, without.out]);
   assert.deepEqual(readFileSync(file), bytes);
   const blocked = run(found, state, range, { AO_DAEMON_STATE_STORE: stateDb });
   assert.deepEqual([blocked.rc, blocked.warned], [0, []]);

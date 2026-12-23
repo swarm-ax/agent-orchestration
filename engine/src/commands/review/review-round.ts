@@ -2,8 +2,9 @@
 // checkout's compatibility hold to _finish_recording. The checks before the ledger, the round policy,
 // the row, the retry commands and the error reports are ported; the checkout policy, the target, git,
 // the identity router, the gate, the recorded turn and the report run through ports. Every deferred
-// rule runs before the turn is recorded, so a defer never follows a written row. Not wired into
-// cli.ts: the Python command stays authoritative.
+// rule runs before the turn is recorded, so a defer never follows a written row. Cross-PR lineage
+// (TypeScript only) starts the first round in the cap step and certifies a clean round after the
+// append. Not wired into cli.ts: the Python command stays authoritative.
 import { repoAliases } from "../landing/identity.ts";
 import type { Aliases } from "../landing/identity.ts";
 import { truthy } from "./projection.ts";
@@ -15,6 +16,8 @@ import type { Retry } from "./resolutions.ts";
 import { preLedger } from "./review-cli.ts";
 import { escalationThreshold, recordFailure, roundPolicy, roundRow } from "./round-inputs.ts";
 import type { PolicyPorts, RoundAssets, RoundTarget } from "./round-inputs.ts";
+import { lineageRun } from "./round-lineage.ts";
+import type { RoundLineage, StartHook } from "./round-lineage.ts";
 import { need } from "./values.ts";
 
 /** `SkillVersionHold`: the target policy needs a newer skill than this installation. */
@@ -43,6 +46,8 @@ export interface RecordContext {
   readonly repoDir: string;
   readonly assets: RoundAssets;
   readonly retry: Retry;
+  /** LW1: the cap step's hook for the PR's first round. */
+  readonly lineageStart?: StartHook;
 }
 
 /** `_finish_recording(...)`'s arguments; the port reads the identity bundle itself. */
@@ -74,6 +79,8 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   /** `_record_review(...)`; it raises what the command reports. */
   readonly record: (input: RecordInput, context: RecordContext) => RecordedTurn;
   readonly finish: (input: Finishing, gate: Gate, retries: Retries) => number;
+  /** Cross-PR lineage for the round's checkout; without it the round is Python's. */
+  readonly lineage?: (repoDir: string) => RoundLineage;
 }
 
 const action = (ports: { print: (line: string) => void }, rc: number, text: string): number => {
@@ -156,7 +163,7 @@ function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
 }
 
 /** `_review_round` from its options to the recorded turn, inside its `try`. */
-function recordTurn<G>(a: Row, round: Round, now: string, ports: RoundPorts<G>) {
+function recordTurn<G>(a: Row, round: Round, now: string, ports: RoundPorts<G>, start?: StartHook) {
   const { repo, repoDir, assets, aliases, target, path } = round;
   const options = roundPolicy(a, target, repoDir, repo, assets, ports);
   const selfLimit = options.max_self_passes;
@@ -194,7 +201,11 @@ function recordTurn<G>(a: Row, round: Round, now: string, ports: RoundPorts<G>) 
     adjudicate,
     coordinates,
   };
-  const turn = ports.record(input, { repoDir, assets, retry: retry.retry });
+  const context = { repoDir, assets, retry: retry.retry };
+  const turn = ports.record(
+    input,
+    start === undefined ? context : { ...context, lineageStart: start },
+  );
   if (turn.kind === "invalid") return action(ports, 1, turn.message);
   return { turn, options, selfLimit, ref, threshold, retry };
 }
@@ -215,9 +226,11 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>): number {
   if (typeof opened === "number") return opened;
   const now = ports.now();
   const gate = ports.gate(opened.repo, now);
-  const taken = guarded(ports, () => recordTurn(a, opened, now, ports));
+  const lineage = lineageRun(ports.lineage?.(opened.repoDir));
+  const taken = guarded(ports, () => recordTurn(a, opened, now, ports, lineage.start));
   if (typeof taken === "number") return taken;
   const { turn, options, selfLimit, ref, threshold, retry } = taken;
+  lineage.after(turn, options);
   const recorded = turn.row;
   if (!turn.written && truthy(recorded.candidate_sha256) && !truthy(recorded.unexecuted))
     return action(ports, 0, "candidate already recorded for this reviewer run");

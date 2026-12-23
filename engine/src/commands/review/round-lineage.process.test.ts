@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { openStateStore, recordInferredLineage } from "../../state-store/entry.ts";
+import { isFullOid, openStateStore, recordInferredLineage } from "../../state-store/entry.ts";
 import { gitEnv, repository, temp } from "../landing/forge/merged-lineage-harness.process.test.ts";
 import { lineageStart, lineageWriter, rangeObserve } from "./entry.ts";
 import type { LineageWriter, Row } from "./entry.ts";
@@ -91,13 +91,14 @@ const git = (cwd: string) => ({ cwd, env: gitEnv });
 void test("the observation is the range's production blobs at head; a non-UTF-8 range is none (LW4)", () => {
   const { cwd, base, head } = pr("observe");
   const observed = rangeObserve(git(cwd))(base, head);
+  assert.ok(observed !== undefined);
   assert.deepEqual(
-    observed?.map((blob) => blob.path),
+    observed.map((blob) => blob.path),
     ["lib/b.ts", "src/a.ts"],
   );
-  for (const blob of observed ?? []) {
-    assert.match(blob.blobSha, /^[0-9a-f]{40}$/);
-    assert.match(blob.depsFingerprint, /^[0-9a-f]{64}$/);
+  for (const blob of observed) {
+    assert.ok(isFullOid(blob.blobSha) && blob.blobSha.length === 40, blob.blobSha);
+    assert.ok(isFullOid(blob.depsFingerprint) && blob.depsFingerprint.length === 64);
   }
   const latin = repository("observe-latin1");
   latin.write("README.md", "# r\n");

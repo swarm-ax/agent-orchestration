@@ -100,6 +100,8 @@ export type RecordedTurn =
       readonly report: ReportInputs;
       readonly written: boolean;
       readonly fixRound: boolean;
+      /** The ref's rounds before this turn, in ledger order. */
+      readonly earlier: readonly Row[];
     };
 
 /** The ledger view of a turn that reached its rows. */
@@ -109,8 +111,8 @@ const NO_CI: RecordedCi = { lines: [], failed: [], fixes: [] };
 const NO_REPORT: ReportInputs = { snapshot: undefined, total: 0, rung: undefined };
 const invalid = (message: string): RecordedTurn => ({ kind: "invalid", message });
 const recorded = (n: number, row: Row, record: Row, written: boolean): RecordedTurn => {
-  const report = NO_REPORT;
-  return { kind: "recorded", n, row, record, ci: NO_CI, report, written, fixRound: false };
+  const [report, ci, earlier] = [NO_REPORT, NO_CI, []];
+  return { kind: "recorded", n, row, record, ci, report, written, fixRound: false, earlier };
 };
 
 type Appending = Pick<TakenTurn, "effective" | "previous" | "added">;
@@ -185,7 +187,7 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
   if (typeof row === "string") return invalid(row);
   const last = earlier.at(-1)?.result;
   const fixRound = !truthy(previous) && (last === "findings" || last === "regression");
-  return { kind: "recorded", n, row, record: turn.record, ci, report, written, fixRound };
+  return { kind: "recorded", n, row, record: turn.record, ci, report, written, fixRound, earlier };
 }
 
 /** `_record_review`: one turn under the ledger's reviews lock (`reviewsLockPath`), appended when it changed. */

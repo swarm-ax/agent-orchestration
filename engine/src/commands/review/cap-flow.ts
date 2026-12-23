@@ -67,8 +67,9 @@ export interface CapHooks {
   readonly updatedRangeAction: (final: Row, base: unknown, head: unknown) => string;
   /** `_review_author_runs(..., roles=("implementer", "orchestrator"))` by cap ref key. */
   readonly capRuns: () => ReadonlySet<string>;
-  /** LW1: `resolveLineageStart` for the PR's first round; without it the round starts as Python's. */
-  readonly lineageStart?: () => LineageStart;
+  /** LW1: `resolveLineageStart` for the PR's first round, read for its row; without it, or with no
+   *  start, the round starts as Python's. */
+  readonly lineageStart?: (row: Row) => LineageStart | undefined;
 }
 /**
  * The row to record and the history it was judged on (a correction cycle's slot and final). A first
@@ -143,8 +144,8 @@ function annotated(
 }
 
 /** LW1-LW3: only the PR's first round reads the lineage store; later rounds build on its depth. */
-function firstRoundStart(spent: OrdinaryBudget, hooks: CapHooks): LineageStart | undefined {
-  return spent.count === 0 ? hooks.lineageStart?.() : undefined;
+function firstRoundStart(spent: OrdinaryBudget, hooks: CapHooks, row: Row) {
+  return spent.count === 0 ? hooks.lineageStart?.(row) : undefined;
 }
 
 /** After the coordinates: the correction replay, the final-review decision and the author check. */
@@ -214,7 +215,7 @@ export function validateNewRound(
   let next = row;
   let start: LineageStart | undefined;
   if (isDecided || !spent.capped) {
-    start = isDecided ? undefined : firstRoundStart(spent, hooks);
+    start = isDecided ? undefined : firstRoundStart(spent, hooks, row);
     const recorded = annotated(seededRound(row, start), earlier, corrected, !isDecided, hooks);
     if (typeof recorded === "string") return invalid(recorded);
     next = recorded;
