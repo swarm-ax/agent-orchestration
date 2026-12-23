@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
 import { unescape, type Layout, type Row } from "./table.ts";
 
@@ -194,6 +194,48 @@ export function parseDecisions(raw: string): DecisionEntry[] {
   }
   return Array.isArray(parsed) ? parsed.map(toDecision) : deferNow("invalid Decisions cell");
 }
+
+const HARNESSES = pythonRegex(String.raw`^thread harnesses$`);
+export const hasHarnessColumn = (layout: Layout): boolean =>
+  layout.head.some((h) => HARNESSES.test(h.toLowerCase()));
+
+/** The schema-1 page `--json` wraps every answer in: the advice is both its summary and its next step. */
+export const jsonPage = (ok: boolean, advice: string, data: string): string =>
+  `{"schema":1,"ok":${ok},"decision":${JSON.stringify({ kind: "action", code: ok ? 0 : 1, summary: advice, next: advice })},"warnings":[],"data":${data},"truncated":false,"next_cursor":null}`;
+
+/** The refusal `item --json` prints for an `action:` line, or the result as it is. */
+export function jsonRefusal(result: CommandResult): CommandResult {
+  if (result.status !== "handled" || result.exitCode !== 1) return result;
+  const lines = result.stdout.split("\n");
+  const [line, rest] = [lines[0] ?? "", lines.slice(1).join("")];
+  if (!line.startsWith("action: ") || rest !== "") return result;
+  return handled(1, [jsonPage(false, line.slice("action: ".length), "{}")], result.stderr);
+}
+
+/** The data of an `item <plan> <id> --json` page: one row, with its owner decisions when it has any. */
+export const itemData = (
+  id: string,
+  title: string,
+  state: string,
+  threads: readonly string[],
+  found: readonly DecisionEntry[],
+): string =>
+  JSON.stringify({
+    id,
+    title,
+    state,
+    threads,
+    ...(found.length > 0
+      ? {
+          decisions: found.map((e) => ({
+            at: e.at,
+            text: e.text,
+            source: e.source,
+            question: e.question,
+          })),
+        }
+      : {}),
+  });
 
 export const dumpDecisions = (entries: readonly DecisionEntry[]): string =>
   `[${entries.map((e) => `{"at": ${JSON.stringify(e.at)}, "text": ${JSON.stringify(e.text)}, "source": ${e.source === null ? "null" : JSON.stringify(e.source)}${e.question === undefined ? "" : `, "question": ${JSON.stringify(e.question)}`}}`).join(", ")}]`;
