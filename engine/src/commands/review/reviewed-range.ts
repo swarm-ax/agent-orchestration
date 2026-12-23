@@ -1,11 +1,13 @@
 // The range of a review row with `--base`, matching reviewed_range, review_head, review_merge_base
 // and review_evidence in orch_review_inputs.py. git answers through the checkout context
-// (`checkoutGit`), as Python's `core._git` does. What needs the forge or a long diagnosis defers
-// to Python: a tree SHA as the head (a staged candidate), a base that cannot be verified against
-// the target, and an evidence value that is not a pointer.
+// (`checkoutGit`; `checkoutRange` in production), as Python's `core._git` does. What needs the
+// forge or a long diagnosis defers to Python: a tree SHA as the head (a staged candidate), a base
+// that cannot be verified against the target, and an evidence value that is not a pointer.
 import { pyRepr } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { checkoutGit } from "../../review-pack/hermetic-git.ts";
+import type { GitContext } from "../../review-pack/hermetic-git.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
@@ -120,3 +122,9 @@ export function reviewedRange(
     ...(delta === undefined ? {} : { delta_from: delta }),
   };
 }
+
+/** `reviewed_range` over the checkout with the caller's environment, as `core._git` runs git there. */
+export const checkoutRange =
+  (env: GitContext["env"]) =>
+  (repoDir: string, a: Row, tip: string | undefined, print: (line: string) => void): Row =>
+    reviewedRange(checkoutGit({ cwd: repoDir, env }), a, tip, print);

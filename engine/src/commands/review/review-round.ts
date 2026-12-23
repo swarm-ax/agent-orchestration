@@ -1,10 +1,10 @@
 // The review-round command: review_round_cmd and _review_round (orch_review_rounds.py) from the
 // checkout's compatibility hold to _finish_recording. The checks before the ledger, the round policy,
-// the row, the retry commands and the error reports are ported; the checkout policy, the target, git,
-// the identity router, the gate, the recorded turn and the report run through ports. Every deferred
-// rule runs before the turn is recorded, so a defer never follows a written row. Cross-PR lineage
-// (TypeScript only) starts the first round in the cap step and certifies a clean round after the
-// append. Not wired into cli.ts: the Python command stays authoritative.
+// the row, the retry commands and the error reports are ported; the checkout policy, the target, the
+// reviewed range, git, the identity router, the gate, the recorded turn and the report run through
+// ports. Every deferred rule runs before the turn is recorded, so a defer never follows a written
+// row. Cross-PR lineage (TypeScript only) starts the first round in the cap step and certifies a
+// clean round after the append. Not wired into cli.ts: the Python command stays authoritative.
 import { repoAliases } from "../landing/identity.ts";
 import type { Aliases } from "../landing/identity.ts";
 import { truthy } from "./projection.ts";
@@ -64,6 +64,8 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly defaultAssets: () => string;
   readonly assets: (path: string) => RoundAssets;
   readonly target: (root: string, assets: RoundAssets) => RoundTarget | undefined;
+  /** `reviewed_range(a, repo_dir, ...)` with the target's tip: `checkoutRange` in production. */
+  readonly range: (repoDir: string, a: Row, tip: string | undefined, print: Print) => Row;
   /** `core._log_repo(a, aliases, repo_dir)`. */
   readonly logRepo: (root: string, assets: RoundAssets) => string | undefined;
   readonly defaultLedger: (assetsPath: string) => string;
@@ -83,7 +85,9 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly lineage?: (repoDir: string) => RoundLineage;
 }
 
-const action = (ports: { print: (line: string) => void }, rc: number, text: string): number => {
+type Print = (line: string) => void;
+
+const action = (ports: { print: Print }, rc: number, text: string): number => {
   ports.print("action: " + text);
   return rc;
 };
@@ -162,6 +166,20 @@ function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
   return { repo: pre.repo, repoDir: pre.repoDir, assets: assets(), aliases, target, path };
 }
 
+/**
+ * `_review_range`'s range, then `promote`: a known target tip's High risk rules may raise a ranged
+ * row's risk, which defers.
+ */
+function rowRange<G>(a: Row, round: Round, ports: RoundPorts<G>): () => Row {
+  const tip = round.target?.tip;
+  return () => {
+    const fields = ports.range(round.repoDir, a, tip, ports.print);
+    if (truthy(tip) && truthy(fields.base) && truthy(fields.head))
+      throw new Defer("promote reads the target's High risk rules");
+    return fields;
+  };
+}
+
 /** `_review_round` from its options to the recorded turn, inside its `try`. */
 function recordTurn<G>(a: Row, round: Round, now: string, ports: RoundPorts<G>, start?: StartHook) {
   const { repo, repoDir, assets, aliases, target, path } = round;
@@ -172,7 +190,7 @@ function recordTurn<G>(a: Row, round: Round, now: string, ports: RoundPorts<G>, 
   if (truthy(a.cap)) throw new Defer("--cap decides in orch_review_cap");
   if (["text_only", "brief", "close_and_redesign"].some((name) => truthy(a[name])))
     throw new Defer("the review inspection is not ported");
-  const built = roundRow(a, repo, ref, ports.home, ports.print);
+  const built = roundRow(a, repo, ref, ports.home, ports.print, rowRange(a, round, ports));
   if (built.kind === "invalid") {
     if (built.example !== undefined)
       ports.print(

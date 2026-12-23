@@ -1,8 +1,8 @@
 // What _review_round (orch_review_rounds.py) decides between its ledger snapshot and the recorded
 // turn: _round_policy, the row it hands to _record_review (review_result, the empty
-// _review_identity, _review_range without a base), the escalation threshold _finish_recording reads,
-// and which raised errors the command reports as ledger access or as the action. The checkout's
-// repository name, the policy and options readers are ports.
+// _review_identity, _review_range), the escalation threshold _finish_recording reads, and which
+// raised errors the command reports as ledger access or as the action. The checkout's repository
+// name, the policy and options readers and the reviewed range are ports.
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -26,6 +26,8 @@ export interface RoundTarget {
   readonly reviewable: unknown;
   readonly policy: Row;
   readonly skillHold?: string | undefined;
+  /** The fetched target tip `review_merge_base` checks the base against, when it is known. */
+  readonly tip?: string | undefined;
 }
 
 export interface PolicyPorts {
@@ -64,14 +66,15 @@ function need(row: Row, key: string): unknown {
   return row[key];
 }
 
-/** `_review_range` without `--base`: no range fields, or why the evidence needs one. */
-function reviewRange(a: Row): void {
+/** `_review_range`: `reviewed_range`'s fields with `--base`, else none, or why evidence needs them. */
+function reviewRange(a: Row, range: () => Row): Row {
   if (given(a.merge_from) && (given(a.rebase_from) || given(a.delta_from)))
     throw new PyValueError("use --merge-from without --rebase-from or --delta-from");
-  if (given(a.base)) throw new Defer("the reviewed range is not ported (X1)");
+  if (given(a.base)) return range();
   const evidence = truthy(a.delta_from) || truthy(a.evidence) || truthy(a.dirty);
   if (given(a.rebase_from) || given(a.merge_from) || evidence)
     throw new PyValueError("pass --base SHA and --head SHA for range evidence");
+  return {};
 }
 
 export type RoundRow =
@@ -82,13 +85,17 @@ export type RoundRow =
       readonly example?: readonly [string, string];
     };
 
-/** The row `_review_round` builds; it prints the report's advisories as Python's parser does. */
+/**
+ * The row `_review_round` builds; it prints the report's advisories as Python's parser does. `range`
+ * is `reviewed_range` for `--base`.
+ */
 export function roundRow(
   a: Row,
   repo: string,
   ref: string,
   home: string | undefined,
   print: (line: string) => void,
+  range: () => Row,
 ): RoundRow {
   const row: Record<string, unknown> = { repo, ref, run_id: a.run_id };
   if (truthy(a.self_review))
@@ -100,8 +107,7 @@ export function roundRow(
   if (items.length > 0) row.items = items;
   const identity = [a.reviewer, a.implementer, a.report, given(a.base) ? null : a.head];
   if (identity.some(given)) throw new Defer("the reviewer identity is the ReviewerSelection lane");
-  Object.assign(row, { event: "review-round", role: "reviewer" });
-  reviewRange(a);
+  Object.assign(row, { event: "review-round", role: "reviewer" }, reviewRange(a, range));
   if (given(result)) row.result = result;
   // Python adds the counts exactly when it reports them; their JS sum rounds past 2**53.
   const sum = Object.values(counts).reduce((total, count) => total + count, 0);
