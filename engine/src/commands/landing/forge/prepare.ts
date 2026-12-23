@@ -13,7 +13,7 @@ import type { LocalGitPorts } from "./local-git.ts";
 import { isDict } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { pyTruthy, sameItem } from "./py-value.ts";
-import { checkPreflightReceipt } from "./receipt-checks.ts";
+import { checkPreflightReceipt, receiptIssuesSortable } from "./receipt-checks.ts";
 
 const RANGE_FIELDS = ["repo", "target", "base", "base_ref", "head"];
 const EFFECT_FIELDS = ["merge_queue", "linked_issues", "draft"];
@@ -94,6 +94,7 @@ function early(a: Readonly<Record<string, unknown>>, input: PrepareInput) {
     if (pyTruthy(value) && typeof value !== "string")
       throw new Defer(`a receipt ${key} that is not text`);
   }
+  if (input.saved !== null) receiptIssuesSortable(input.current, input.saved);
   return {
     deadline,
     approved: approved as PyJson | undefined,
