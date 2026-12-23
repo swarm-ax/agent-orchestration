@@ -141,7 +141,8 @@ def stubbed(st):
         snapshot, total, rung = report
         note("finish", None, path, repo_dir, repo, ref, options, self_limit, n, recorded, row, list(ci),
              [snapshot and list(snapshot), total, rung], fix_round,
-             core._escalation_prefs(gate.assets)["findings"], gate.repo, gate.now.isoformat(timespec="seconds"))
+             core._escalation_prefs(gate.assets)["findings"], gate.repo, gate.now.isoformat(timespec="seconds"),
+             sorted(gate.assets))
         note("fixed", None, retry(recorded, (), fix=True))
         return st["rc"]
 
@@ -342,7 +343,8 @@ export function roundPorts(
       const report = [seen ?? null, input.total, input.rung ?? null];
       const args = [path, dir, repo, ref, options, selfLimit, n, input.recorded, input.row];
       const tail = [[ci.lines, ci.failed, ci.fixes], report, input.fixRound, input.threshold];
-      note(undefined, "finish", ...args, ...tail, gate.repo, gate.now);
+      const keys = [...input.assets.keys()].sort();
+      note(undefined, "finish", ...args, ...tail, gate.repo, gate.now, keys);
       note(undefined, "fixed", retries.fixRetry(input.recorded));
       return s.rc;
     },

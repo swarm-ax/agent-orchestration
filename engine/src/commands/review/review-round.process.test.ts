@@ -16,6 +16,7 @@ import { A, B, C, compare, python, sample } from "./turn-harness.process.test.ts
 import type { Op } from "./turn-harness.process.test.ts";
 
 const URL = "https://github.com/o/r/pull/7";
+const CANDIDATE = { written: false, extra: { candidate_sha256: "f".repeat(64) } };
 const pick = <T>(...values: T[]) => fc.constantFrom(...values);
 /** Mostly no flag, sometimes one of the choices. */
 const seldom = (...choices: (readonly string[])[]): fc.Arbitrary<readonly string[]> =>
@@ -31,6 +32,7 @@ const DEFERRED = [
   ["--brief"],
   ["--land", "--adapter", "./a"],
   ["--selection", "sel"],
+  ["--report", URL],
   ["--text-only", "--delta-from", C],
   report("clean.md"),
 ];
@@ -71,6 +73,7 @@ const roundArgv = fc.record({
     ["--rebase-from", A],
     ["--merge-from", A, "--rebase-from", B],
     ["--merge-from", A],
+    ["--merge-from", A, "--delta-from", C],
     ["--adjudicate"],
     ["--forge-state", "s.json"],
   ),
@@ -133,10 +136,19 @@ const turnArb = fc.record({
   extra: fc.oneof(
     {
       weight: 60,
-      arbitrary: pick({}, { result: "clean" }, { implementer: "m", n: 2 }, { base: A, head: B }),
+      arbitrary: pick(
+        {},
+        { result: "clean" },
+        { implementer: "m", n: 2 },
+        { base: A, head: B },
+        { scope: "range-diff", delta_from: C },
+      ),
     },
     { weight: 4, arbitrary: fc.constant({ candidate_sha256: "f".repeat(64) }) },
-    { weight: 1, arbitrary: fc.constant({ unexecuted: ["lint"] }) },
+    {
+      weight: 1,
+      arbitrary: pick({ unexecuted: ["lint"] }, { ...CANDIDATE.extra, unexecuted: ["lint"] }),
+    },
   ),
   ci: pick([[], [], []], [["ci: red"], ["lint"], ["fix lint"]]),
   snapshot: pick(null, [[{ run_id: "r0" }], {}, {}]),
@@ -231,8 +243,15 @@ const fixedState = (patch: Partial<State> = {}, turn: Partial<Turn> = {}): State
 });
 const SELF = ["review-round", "--ref", "PR-1", "--self", "--run-id", "r1"];
 const REVIEW = ["review-round", "--ref", "PR-1", "--run-id", "r1", "--result", "clean"];
-const CANDIDATE = { written: false, extra: { candidate_sha256: "f".repeat(64) } };
 const FRESH = { target: { skill: null, reviewable: true, policy: { name: "target" } } };
+const SKILL = { target: { skill: "skill 1.2 needs 1.3", reviewable: true, policy: {} } };
+// Python answers these before any deferred rule: TypeScript answers them too, so the comparison
+// checks them rather than counting a defer.
+const ANSWERED: readonly (readonly [readonly string[], State])[] = [
+  [[...REVIEW, "--base", A, "--head", B], fixedState(SKILL)],
+  [[...REVIEW, "--brief"], fixedState(SKILL)],
+  [[...REVIEW, "--base", A, "--head", B, "--merge-from", A, "--rebase-from", B], fixedState()],
+];
 // Spellings and states the samples reach rarely.
 const EDGES: readonly (readonly [readonly string[], State])[] = [
   [SELF, fixedState({}, CANDIDATE)],
@@ -247,6 +266,12 @@ const EDGES: readonly (readonly [readonly string[], State])[] = [
   [SELF, fixedState({ assets: "preferences:\n  escalation:\n    findings: 7\n" })],
   [["review-round", "--ref", URL, "--run-id", "r1"], fixedState({}, { retries: [...RETRIES] })],
   [[...REVIEW.slice(0, 5), "--text-only", "--delta-from", C], fixedState()],
+  [[...REVIEW.slice(0, 5), "--text-only", "--delta-from", C], fixedState(FRESH)],
+  [[...REVIEW, "--cap", "--base", A, "--head", B], fixedState(SKILL)],
+  [[...REVIEW, "--merge-from", A, "--delta-from", C], fixedState()],
+  [REVIEW, fixedState({}, { written: false, extra: { ...CANDIDATE.extra, unexecuted: ["lint"] } })],
+  [REVIEW, fixedState({}, { extra: { scope: "range-diff", delta_from: C } })],
+  ...ANSWERED,
 ];
 
 void test("review-round from the compatibility hold to the report matches the Python oracle", () => {
@@ -295,9 +320,10 @@ void test("review-round from the compatibility hold to the report matches the Py
     `["fixCommand","/default","o-r","PR-1","${A}",null,"${B}",null,[]]`,
     '["fixCommand","/default","o-r","https:-github.com-o-r-pull-7",null,null,null,null,[]]',
     '"finish","/assets.yaml.jsonl","/default","o-r"',
-    ',7,"o-r","2026-12-22T09:30:15+00:00"]',
-    ',5,"o-r","2026-12-22T09:30:15+00:00"]',
-    ',3,"o-r","2026-12-22T09:30:15+00:00"]',
+    ',7,"o-r","2026-12-22T09:30:15+00:00",[',
+    ',5,"o-r","2026-12-22T09:30:15+00:00",[',
+    ',3,"o-r","2026-12-22T09:30:15+00:00",[',
+    '"2026-12-22T09:30:15+00:00",["preferences"]]',
     `"checkout_head":"${B}"}`,
   ]);
 });
@@ -318,5 +344,14 @@ void test("a deferred review-round never reaches the write", () => {
       Defer,
     );
     assert.ok(!calls.some(([name]) => name === "record"), JSON.stringify(cases[at]?.[0]));
+  }
+});
+
+void test("the rounds Python answers before a deferred rule stay in TypeScript", () => {
+  const namespaces = parsed(ANSWERED.map(([argv]) => argv));
+  for (const [at, ns] of namespaces.entries()) {
+    const state = ANSWERED[at]?.[1] ?? fixedState();
+    const run = () => runReviewRound(ns ?? {}, roundPorts(ns ?? {}, state, temp, [], []));
+    assert.doesNotThrow(run, JSON.stringify(ANSWERED[at]?.[0]));
   }
 });
