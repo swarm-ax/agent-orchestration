@@ -149,6 +149,7 @@ const cases: Case[] = [
     "F16 unindented dash after a map",
     assets("preferences:\n  report_acks: true\n- id: a\n"),
   ),
+  deferred("F17 dash left of its open key", providers("id: a\n    plan:\n   - ignored")),
   deferred("F1 overflowing budget", providers(`{id: a, budget_usd: ${"9".repeat(320)}.0}`)),
   deferred("F1 float preference", prefs("escalation: {max: 2.0}")),
   deferred("F2 quoted flow key", providers("{id: a, 'id': b}")),

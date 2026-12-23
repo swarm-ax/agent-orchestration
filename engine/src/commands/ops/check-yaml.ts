@@ -72,7 +72,8 @@ function entryOf(text: string): Entry | undefined {
 function place(levels: Level[], entry: Entry, opened: boolean): boolean {
   const top = levels.at(-1)?.indent ?? -1;
   if (entry.indent > top) {
-    if (levels.length > 0 && !opened) return false;
+    // A dash opens a list only at or right of the open key: compare its own column, not the item's.
+    if (!opened || entry.indent < top + 2 * Number(entry.dash)) return false;
     levels.push({ indent: entry.indent, keys: new Set(), seq: entry.dash });
   } else {
     while ((levels.at(-1)?.indent ?? -1) > entry.indent) levels.pop();
@@ -91,7 +92,7 @@ function plainYaml(text: string): boolean {
   if (SPACES.some((char) => text.includes(char))) return false;
   const names: string[] = [];
   const levels: Level[] = [];
-  let opened = false;
+  let opened = true;
   for (const source of text.split("\n")) {
     const pieces = source.split(quoted);
     if (pieces.some((part, at) => at % 2 === 0 && at > 0 && part.trimStart().startsWith(":")))
