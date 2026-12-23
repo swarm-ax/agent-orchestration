@@ -276,7 +276,14 @@ type Connection = {
   prepare: (sql: string) => ReturnType<DatabaseSync["prepare"]>;
 };
 const sqlite: Connection = DatabaseSync.prototype;
-const round = { event: "review-round", run_id: "r1", base: sha("a"), head: sha("b"), dirty: false };
+const round = {
+  event: "review-round",
+  run_id: "r1",
+  result: "clean",
+  base: sha("a"),
+  head: sha("b"),
+  dirty: false,
+};
 const clean = {
   repo: "o/r",
   prRef: "topic",
@@ -284,6 +291,7 @@ const clean = {
   replayed: false,
   row: round,
   rows: [[0, round]],
+  options: { max_rounds: 3, stop_on_regression: false, after_cap_blocking: [] },
 } as const;
 const blob = { path: "src/a.ts", blobSha: sha("c"), depsFingerprint: "d".repeat(64) };
 /** The PRs with a certified blob in the store at `path`, read without changing its schema. */

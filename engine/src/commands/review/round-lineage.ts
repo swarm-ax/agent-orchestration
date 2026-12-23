@@ -165,7 +165,7 @@ export function lineageRun(lineage: RoundLineage | undefined): LineageRun {
     }
     const rows = [...earlier, row].map((review, index) => [index, review] as const);
     // A recorded run ID never certifies again: its amend writes the earlier row's range (r1 F1).
-    const input = { repo, prRef: ref, row, outcome, replayed: repeated, rows };
+    const input = { repo, prRef: ref, row, outcome, replayed: repeated, rows, options };
     const certified = certifyRound(input, lineage.certify);
     if (certified.kind === "warning") lineage.warn(certified.message);
   };

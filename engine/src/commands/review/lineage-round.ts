@@ -16,10 +16,12 @@ import type {
 export type { LineageStart } from "../../state-store/entry.ts";
 import { hasFullCoverage } from "./coverage.ts";
 import type { CoverageOptions } from "./coverage.ts";
-import type { ReviewOutcome } from "./outcome.ts";
+import type { ReviewOptions, ReviewOutcome } from "./outcome.ts";
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { isCommitSha } from "./refs.ts";
+import { openFindings } from "./resolutions.ts";
+import type { Independence } from "./resolutions.ts";
 
 const REPAIR =
   "the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them";
@@ -91,6 +93,9 @@ export interface CertifyPorts {
    *  undefined when a changed path is not UTF-8. */
   readonly observe: (base: string, head: string) => readonly ObservedBlob[] | undefined;
   readonly nowMs: () => number;
+  /** The independence the ref's resolutions are judged under (`Independence`); absent or undefined,
+   *  no review resolves an earlier round's findings or verifies its unexecuted items. */
+  readonly independence?: (input: CertifyInput) => Independence | undefined;
 }
 
 export interface CertifyInput {
@@ -104,6 +109,8 @@ export interface CertifyInput {
   readonly replayed: boolean;
   /** The ref's reviews in ledger order with their indexes, the recorded round last. */
   readonly rows: readonly (readonly [unknown, Row])[];
+  /** The review options the outcomes of `rows` are judged under. */
+  readonly options: ReviewOptions;
   readonly coverage?: CoverageOptions;
 }
 
@@ -112,16 +119,24 @@ export type Certification =
   | { readonly kind: "certified"; readonly paths: readonly string[] }
   | { readonly kind: "warning"; readonly message: string };
 
-/** LW5: why the round certifies nothing, or undefined when it certifies (LW4). */
-export function uncertified(input: CertifyInput): string | undefined {
+/**
+ * LW5: why the round certifies nothing, or undefined when it certifies (LW4, CRA #1329 P1-1). It
+ * throws when it cannot judge a round of the ref.
+ */
+export function uncertified(input: CertifyInput, independence?: Independence): string | undefined {
   const { row } = input;
   if (input.replayed) return "a replayed run ID";
   if (row.event !== "review-round") return "not a review round";
   if (truthy(row.cap_decision)) return "a cap decision";
   if (input.outcome !== "clean") return "findings";
+  // Python's land-check takes no round that lists unexecuted items, whatever their value.
+  if (Object.hasOwn(row, "unexecuted")) return "unexecuted items";
   if (row.dirty !== false) return "a dirty tree";
   if (typeof row.head !== "string" || !isCommitSha(row.head)) return "a short head";
   if (typeof row.base !== "string" || row.base === "") return "no base";
+  const reviews = input.rows.map(([, review]) => review);
+  if (openFindings(reviews, input.options, independence).length > 0)
+    return "an earlier round's open findings";
   return hasFullCoverage(input.rows, row.base, row.head, input.coverage ?? {})
     ? undefined
     : "partial coverage";
@@ -157,15 +172,16 @@ const warning = (cause: string): Certification => ({
 });
 
 /**
- * LW4-LW6: a clean, clean-tree, fully covered round at a full head records each observed blob as
- * pending until the PR's closing seals or voids it. Lineage turned off skips; any failure, a broken
- * store's refusal included, warns once with its fixed cause. It never throws.
+ * LW4-LW6: a clean, clean-tree, fully covered round at a full head, with no unexecuted items and no
+ * earlier round's findings left open, records each observed blob as pending until the PR's closing
+ * seals or voids it. Lineage turned off skips; any failure, a broken store's refusal included, warns
+ * once with its fixed cause. It never throws.
  */
 export function certifyRound(input: CertifyInput, ports: CertifyPorts): Certification {
   let access: LineageWriter | undefined;
   const at: { stage: Stage } = { stage: "round" };
   try {
-    const why = uncertified(input);
+    const why = uncertified(input, ports.independence?.(input));
     if (why !== undefined) return { kind: "skipped", why };
     at.stage = "open";
     access = ports.writer();

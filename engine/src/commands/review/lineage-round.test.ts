@@ -156,6 +156,7 @@ const clean: CertifyInput = {
   outcome: "clean",
   replayed: false,
   rows: [[0, row]],
+  options: { max_rounds: 3, stop_on_regression: false, after_cap_blocking: [] },
 };
 
 void test("only a clean, clean-tree, fully covered first-time round at a full head certifies (LW4, LW5)", () => {

@@ -61,7 +61,8 @@ function certify(stateDb: string, cwd: string, row: Row, overrides: Partial<Cert
     ...overrides,
   };
   const input = { repo: String(row.repo), prRef: String(row.ref), outcome: "clean" } as const;
-  return certifyRound({ ...input, row, replayed: false, rows: [[0, row]] }, ports);
+  const options = { max_rounds: 3, stop_on_regression: false, after_cap_blocking: [] };
+  return certifyRound({ ...input, row, replayed: false, rows: [[0, row]], options }, ports);
 }
 
 type HostileGit = {

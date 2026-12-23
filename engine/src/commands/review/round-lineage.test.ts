@@ -1,7 +1,8 @@
 // lineageRun's order with fake ports (cases.md LW1-LW6): the cap step's hook asks the start once, for
 // its row, and hands back the start; after the append the notice and a certification warning print
 // once each; a repeated run ID (an amend that writes a row too), a row without string keys and an
-// outcome the report raises certify nothing; and the round's coverage reads the rounds before it.
+// outcome the report raises certify nothing; and the round's coverage reads the rounds before it, and
+// its open findings too, under the turn's review options.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -113,4 +114,15 @@ void test("the round's coverage reads the rounds before it (LW4)", () => {
   const alone = fake();
   lineageRun(alone.lineage).after(turn({ n: 2, row: delta }), OPTIONS);
   assert.deepEqual(alone.opened, []);
+});
+
+void test("the turn's review options judge an earlier round's findings (CRA P1-1)", () => {
+  const followUp = { ...row, result: "findings", finding_classes: { "follow-up": 1 } };
+  const recorded = turn({ n: 2, row: { ...row, run_id: "r2" }, earlier: [followUp] });
+  const plain = fake();
+  lineageRun(plain.lineage).after(recorded, OPTIONS);
+  assert.deepEqual(plain.opened, [1]);
+  const strict = fake();
+  lineageRun(strict.lineage).after(recorded, { ...OPTIONS, block_followups_before_cap: true });
+  assert.deepEqual([strict.opened, strict.warned], [[], []]);
 });
