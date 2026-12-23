@@ -33,6 +33,8 @@ class EnginePins(unittest.TestCase):
         self.state = dict(repo="acme/widgets", branch="trunk", queue=True, out=lambda line: None, wait_seconds=0)
         self.calls = []
         self.queued = False
+        self.url = ""
+        self.changed = False
         self.ready = True
         self.trusted = True
         self.content = pins("1.0.1")
@@ -64,9 +66,10 @@ class EnginePins(unittest.TestCase):
                 self.assertEqual(argv[argv.index(flag) + 1], value)
             return (0, "") if self.trusted else (1, "untrusted")
         if argv[1:3] == ["pr", "list"]:
-            return 0, ""
+            return 0, self.url
         if argv[1:3] == ["pr", "create"]:
-            return 0, "https://github.com/acme/widgets/pull/42"
+            self.url = "https://github.com/acme/widgets/pull/42"
+            return 0, self.url
         if argv[1:3] == ["pr", "checks"]:
             return 0, '[{"bucket":"pass"}]'
         if argv[1:3] == ["api", "graphql"]:
@@ -76,7 +79,7 @@ class EnginePins(unittest.TestCase):
                 return 0, json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": entry}}})
             branch = "pin/" + TAG
             pr = dict(id="pin", state="OPEN", headRefName=branch, baseRefName="trunk", isCrossRepository=False,
-                      headRefOid=git(self.remote, "rev-parse", branch).strip(), mergeStateStatus="CLEAN",
+                      headRefOid=self.sha if self.changed else git(self.remote, "rev-parse", branch).strip(), mergeStateStatus="CLEAN",
                       mergeQueueEntry={"id": "entry"} if self.queued else None)
             return 0, json.dumps({"data": {"repository": {"pullRequest": pr}}})
         self.fail(argv)
@@ -86,7 +89,7 @@ class EnginePins(unittest.TestCase):
 
     def test_dry_run_lists_build_and_current_hashes_without_writes(self):
         with patch.object(repo.repo_release, "release_performance_lines", return_value=[]):
-            rc, lines, calls = self.run_release(self.root, False, stub=lambda argv, cwd: (1, "404") if argv[:2] == ["gh", "variable"] else None)
+            rc, lines, calls = self.run_release(self.root, False, stub=lambda argv, cwd: (1, "404") if argv[0] == "gh" else None)
         self.assertEqual(rc, 0, lines)
         output = "\n".join(lines)
         for token in (TAG, PIN, "pending", "SHA-256", *TARGETS, "3" * 64):
@@ -108,10 +111,12 @@ class EnginePins(unittest.TestCase):
         self.assertEqual(git(self.remote, "diff", "--name-only", self.sha, head).splitlines(),
                          ["changes/engine-1.0.1.md", PIN])
         self.publish()
+        self.assertEqual(sum(c[:3] == ["gh", "pr", "create"] for c in self.calls), 1)
         self.assertEqual(sum(c[:2] == ["git", "push"] and c[-1].endswith("refs/tags/" + TAG) for c in self.calls), 1)
 
     def test_untrusted_or_incomplete_pins_never_open_pr(self):
         for self.trusted, self.content in ((False, pins("1.0.1")), (True, pins("1.0.0")),
+                                           (True, pins("1.0.1").rstrip()),
                                            (True, pins("1.0.1").splitlines()[0]),
                                            (True, pins("1.0.1").replace("0" * 64, "f" * 64))):
             with self.assertRaises(ValueError):
@@ -143,3 +148,23 @@ class EnginePins(unittest.TestCase):
         self.assertIn("1.0.1 SHA-256 " + "3" * 64, "\n".join(lines))
         self.assertNotIn("pending", "\n".join(lines))
         self.assertFalse(any(c[:2] in (["git", "push"], ["gh", "pr"]) for c in self.calls))
+
+    def test_reject_changed_pin_pr_head(self):
+        self.changed = True
+        with self.assertRaisesRegex(ValueError, "head or target changed"):
+            self.publish()
+        self.assertFalse(self.queued)
+
+    def test_reject_another_version_on_default_branch(self):
+        self.commit("unrelated", "different version on trunk")
+        with self.assertRaisesRegex(ValueError, "release version changed"):
+            self.publish()
+        self.assertFalse(self.queued)
+
+    def test_queued_release_publishes_engine_before_skill_tag(self):
+        release = repo.repo_release
+        with (patch.object(release, "pending_release_commit", return_value=(self.sha, "1.0.1")),
+              patch.object(release, "release_tag_steps", return_value=[["git", "status"]])):
+            release.publish_landed_release(self.root, self.run_command, self.state, "1.0.1", self.sha, self.sha)
+        self.assertTrue(self.queued)
+        self.assertEqual(self.calls[-1], ["git", "status"])
