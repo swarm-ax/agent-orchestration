@@ -207,6 +207,21 @@ void test("the range runs git in the caller's environment, as Python's git inher
   );
 });
 
+void test("the round's lines reach the writer before the ledger changes, as Python printed them before its write", () => {
+  const { ns, ledger, state, range } = round("e2e-lines-first");
+  // The ledger's size as each line reaches the writer.
+  const [sizes, out]: [number[], string[]] = [[], []];
+  out.push = (...lines: string[]) => {
+    sizes.push(readFileSync(ledger, "utf8").length);
+    return Array.prototype.push.call(out, ...lines);
+  };
+  const got = run(ns, { ...state, warning: "drift" }, range, undefined, null, undefined, out);
+  assert.deepEqual(
+    [got.rc, [...got.out], sizes, got.ledger.length],
+    [0, ["warning: drift"], [0], 1],
+  );
+});
+
 void test("a dirty checkout at the reviewed head records the round as dirty and certifies nothing", () => {
   const { ns, state, range, write } = round("e2e-dirty");
   write("src/a.ts", "export const a = 3;\n");

@@ -120,3 +120,22 @@ void test("a report that ends passes on its lines and gate calls in order", () =
     ["print", "action: review complete"],
   ]);
 });
+
+void test("a gate call goes through the round's held output when the port passes one", () => {
+  const events: unknown[][] = [];
+  const write = (change: () => void) => {
+    events.push(["write"]);
+    change();
+  };
+  assert.equal(finishRecording(finish({}), { ...port(events), write }), 0);
+  assert.deepEqual(events, [
+    ["print", "round: 1/3 for main"],
+    ["print", "review families: anthropic -> openai; run r1"],
+    ["print", `evidence: ${A}..${B} (full)`],
+    ["write"],
+    ["observe", true],
+    ["write"],
+    ["passed", null],
+    ["print", "action: review complete"],
+  ]);
+});
