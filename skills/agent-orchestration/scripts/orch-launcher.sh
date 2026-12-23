@@ -107,20 +107,35 @@ digest_ok() {
   [ "${sum%% *}" = "$sha" ]
 }
 
+publish_pin() {
+  [ ! -h "$native" ] && [ ! -d "$native" ] || return 1
+  if ln "$tmp" "$native" 2>/dev/null; then
+    rm -f "$tmp" || return 1
+  elif usable "$native" && trusted "$native" private && digest_ok "$native"; then
+    rm -f "$tmp" || return 1
+    for staged in "$entry"/.orch.????????; do
+      if [ ! -h "$staged" ] && [ "$staged" -ef "$native" ]; then
+        rm -f "$staged" || return 1
+      fi
+    done
+  else
+    "$held" && [ -f "$native" ] && [ ! -h "$native" ] && mv -f "$tmp" "$native" || return 1
+  fi
+}
+
 fetch_pin() {
   base=${AO_RELEASE_BASE_URL:-https://github.com/swarm-ax/agent-orchestration/releases/download}
   case $base in https://*|http://127.0.0.1:*|http://localhost:*) ;; *) manual 'set AO_RELEASE_BASE_URL to an HTTPS mirror' ;; esac
   url=${base%/}/engine-v$version/agent-orchestration-$target
   tmp=$(mktemp "$entry/.orch.XXXXXXXX") || manual 'choose a writable AO_BIN_CACHE_DIR'
   if command -v curl >/dev/null; then
-    curl -q -fsSL "$url" >"$tmp" || manual 'download failed'
+    curl -q -fsSL --connect-timeout 10 --max-time 120 "$url" >"$tmp" || manual 'download failed'
   else
-    wget -qO- "$url" >"$tmp" || manual 'download failed'
+    wget -T 30 -t 1 -qO- "$url" >"$tmp" || manual 'download failed'
   fi
   digest_ok "$tmp" || manual 'SHA-256 mismatch, check the release mirror'
   chmod 700 "$tmp" && "$tmp" --self-check >/dev/null || manual 'engine self-check failed'
-  digest_ok "$tmp" && [ ! -h "$native" ] && [ ! -d "$native" ] &&
-    mv -f "$tmp" "$native" || manual 'cannot publish the verified engine'
+  digest_ok "$tmp" && publish_pin || manual 'cannot publish the verified engine'
   identity=$(metadata "$native") || manual 'cannot identify the installed engine'
   tmp=$(mktemp "$entry/.verified.XXXXXXXX") || manual 'cannot create marker'
   printf '%s %s\n' "$sha" "$identity" >"$tmp" && [ ! -d "$marker" ] &&
