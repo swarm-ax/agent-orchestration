@@ -114,66 +114,143 @@ const updateRow = reviewRow(C, D).chain((row) =>
     ),
 );
 const flags = fc.array(often(true, false), { minLength: 3, maxLength: 3 });
-const caseArb = fc
+const FIELDS = {
+  rounds: fc.array(updateRow, { minLength: 0, maxLength: 3 }),
+  shadow: flags,
+  selected: flags,
+  item: fc.constantFrom<unknown>("PR-7", null),
+  ref: often<unknown>("PR-7", "pr-7", null),
+  repo: often<unknown>("acme/app", "", null),
+  ledger: often<unknown>("/ledger.jsonl", "", null),
+  required: fc.constantFrom<unknown>(false, true, true, 1, 0),
+  risk: fc.constantFrom<unknown>(undefined, "low", "high", "", "medium"),
+  discovery: fc.constantFrom<unknown>(
+    undefined,
+    "lab:beta-one,lab:alpha-two",
+    "lab:alpha-two",
+    "lab:beta-one, lab:alpha-one",
+    "",
+  ),
+  available: often<unknown>(undefined, "lab:beta-one"),
+  assets: often<unknown>(
+    { providers: [{ id: "lab" }] },
+    {},
+    { providers: [{ id: "lab" }], preferences: { below_tier: "proceed" } },
+  ),
+  options: often<unknown>(
+    OPTIONS,
+    { ...OPTIONS, cross_family_high_risk: "strict" },
+    { ...OPTIONS, cross_family_high_risk: true },
+    { ...OPTIONS, scoped_cross_family_requirement: true },
+    { ...OPTIONS, scoped_cross_family_requirement: 1 },
+    { ...OPTIONS, scoped_cross_family_requirement: "strict" },
+    {},
+    { scoped_cross_family_requirement: false },
+  ),
+  parsed: fc.constantFrom<unknown>(
+    {},
+    { "Review-options": { cross_family_high_risk: true } },
+    { "Review-options": { cross_family_high_risk: "strict" } },
+    { "Review-options": { cross_family_high_risk: 1 } },
+    { "Review-options": { cross_family_high_risk: false } },
+    { "Review-options": "x" },
+  ),
+  scope: often<unknown>(
+    [],
+    [{ role: "reviewer", complexity: "hard", base: C, head: D }],
+    [{ role: "reviewer", complexity: "trivial" }],
+    [{ role: "implementer", complexity: "hard" }],
+    [{ role: "reviewer", complexity: "frontier", base: A, head: B }],
+  ),
+};
+const toCase = (fields: Record<string, unknown>) =>
+  json({
+    ...fields,
+    final: { base: A, head: B, cap_decision: "land" },
+    base: C,
+    head: D,
+    catalog: files.catalog,
+    assetsPath: files.assets,
+  });
+const caseArb = fc.record(FIELDS).map(toCase);
+
+/** A clean update on C..D by `alpha-two` (same family) or `beta-one`, for an author of either tier. */
+const update = fc
   .record({
-    rounds: fc.array(updateRow, { minLength: 0, maxLength: 3 }),
-    shadow: flags,
-    selected: flags,
-    item: fc.constantFrom<unknown>("PR-7", null),
-    ref: often<unknown>("PR-7", "pr-7", null),
-    repo: often<unknown>("acme/app", "", null),
-    ledger: often<unknown>("/ledger.jsonl", "", null),
-    required: fc.constantFrom<unknown>(false, true, true, 1, 0),
-    risk: fc.constantFrom<unknown>(undefined, "low", "high", "", "medium"),
+    implementer: fc.constantFrom("alpha-one", "a1", "alpha-one-mini"),
+    same: fc.boolean(),
+    run_id: fc.constantFrom("r1", "r2"),
+  })
+  .map(({ same, ...fields }) => ({
+    ...fields,
+    full_rebase: true,
+    cap_decision: "land",
+    ref: "PR-7",
+    model: same ? "alpha-two" : "beta-one",
+    family: same ? "alpha" : "beta",
+    provider: "lab",
+    effort: "high",
+    relation: same ? "same-family" : "cross-family",
+    role: "reviewer",
+    author_family: "alpha",
+    dirty: false,
+    evidence: ["clean"],
+    base: C,
+    head: D,
+    result: "clean",
+  }));
+const HARD = { role: "reviewer", complexity: "hard", base: C, head: D };
+const TRIVIAL = { role: "reviewer", complexity: "trivial" };
+/**
+ * Required updates whose same-family review stands only where the reviewer floor leaves no other
+ * family usable: the floor follows the required risk, the scope row of the exact range before the
+ * general one, and the offers, where `routed-9` (52) and `beta.two` (55) sit between tier floors.
+ */
+const floorArb = fc
+  .record({
+    ...FIELDS,
+    rounds: fc.array(update, { minLength: 1, maxLength: 2 }),
+    shadow: fc.constant([true, true, true]),
+    selected: fc.constant([true, true, true]),
+    item: fc.constant("PR-7"),
+    ref: fc.constant("PR-7"),
+    repo: fc.constant("acme/app"),
+    ledger: fc.constant("/ledger.jsonl"),
+    required: fc.constantFrom<unknown>(true, 1),
     discovery: fc.constantFrom<unknown>(
-      undefined,
-      "lab:beta-one,lab:alpha-two",
+      "lab:alpha-two,lab:routed-9",
+      "lab:alpha-two,lab:beta.two",
+      "lab:alpha-two,lab:alpha-one-mini,lab:nofam-1",
+      "lab:routed-9",
       "lab:alpha-two",
-      "lab:beta-one, lab:alpha-one",
-      "",
+      undefined,
     ),
-    available: often<unknown>(undefined, "lab:beta-one"),
-    assets: often<unknown>(
-      { providers: [{ id: "lab" }] },
-      {},
-      { providers: [{ id: "lab" }], preferences: { below_tier: "proceed" } },
-    ),
-    options: often<unknown>(
+    available: fc.constant(undefined),
+    assets: fc.constant({ providers: [{ id: "lab" }] }),
+    options: fc.constantFrom<unknown>(
       OPTIONS,
       { ...OPTIONS, cross_family_high_risk: "strict" },
-      { ...OPTIONS, cross_family_high_risk: true },
-      { ...OPTIONS, scoped_cross_family_requirement: true },
-      { ...OPTIONS, scoped_cross_family_requirement: 1 },
-      { ...OPTIONS, scoped_cross_family_requirement: "strict" },
-      {},
-      { scoped_cross_family_requirement: false },
+      { ...OPTIONS, cross_family_high_risk: "yes" },
+      { ...OPTIONS, scoped_cross_family_requirement: "yes" },
+      { ...OPTIONS, scoped_cross_family_requirement: 2 },
     ),
     parsed: fc.constantFrom<unknown>(
-      {},
       { "Review-options": { cross_family_high_risk: true } },
-      { "Review-options": { cross_family_high_risk: "strict" } },
       { "Review-options": { cross_family_high_risk: 1 } },
-      { "Review-options": { cross_family_high_risk: false } },
-      { "Review-options": "x" },
+      { "Review-options": { cross_family_high_risk: "yes" } },
+      { "Review-options": { cross_family_high_risk: 2 } },
+      {},
     ),
-    scope: often<unknown>(
+    scope: fc.constantFrom<unknown>(
       [],
-      [{ role: "reviewer", complexity: "hard", base: C, head: D }],
-      [{ role: "reviewer", complexity: "trivial" }],
-      [{ role: "implementer", complexity: "hard" }],
-      [{ role: "reviewer", complexity: "frontier", base: A, head: B }],
+      [HARD],
+      [TRIVIAL],
+      [HARD, TRIVIAL],
+      [TRIVIAL, HARD],
+      [{ ...HARD, head: B }, TRIVIAL],
     ),
   })
-  .map((fields) =>
-    json({
-      ...fields,
-      final: { base: A, head: B, cap_decision: "land" },
-      base: C,
-      head: D,
-      catalog: files.catalog,
-      assetsPath: files.assets,
-    }),
-  );
+  .map(toCase);
 
 void test("acceptedUpdate matches Python's _accepted_update and its hook calls", () => {
   const ops: Op[] = sample(caseArb, 900, 617_53).map((item) => ["accepted", item]);
@@ -187,4 +264,9 @@ void test("acceptedUpdate matches Python's _accepted_update and its hook calls",
     '"scopeRows"',
     '["observeDecision","cap-update",true]',
   ]);
+});
+
+void test("acceptedUpdate matches Python where the reviewer floor decides a same-family update", () => {
+  const ops: Op[] = sample(floorArb, 400, 617_54).map((item) => ["accepted", item]);
+  compare(ops, { accepted }, body, ['["ok",[null,', '["ok",[0,', '["ok",[1,', '"scopeRows"']);
 });

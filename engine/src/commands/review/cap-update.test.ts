@@ -19,6 +19,7 @@ writeFileSync(
   - {id: alpha-one, family: alpha, scores: {high: 60}}
   - {id: alpha-two, family: alpha, scores: {high: 58}}
   - {id: beta-one, family: beta, scores: {high: 62}}
+  - {id: beta-mid, family: beta, scores: {high: 52}}
 `,
 );
 const [A, B, C, D] = ["a", "b", "c", "d"].map((char) => char.repeat(40)) as [
@@ -56,6 +57,9 @@ const SAME: Row = {
   role: "reviewer",
 };
 
+/** A selection row `_scope_receipts` yields for the update's scope. */
+type ScopeRow = ReturnType<UpdatePorts["scopeRows"]>[number];
+
 /** `row` without `key`, as a ledger row that never recorded it. */
 const without = (row: Row, key: string): Row =>
   Object.fromEntries(Object.entries(row).filter(([name]) => name !== key));
@@ -84,7 +88,10 @@ function input(rounds: Row[], extra: Partial<UpdateInput> = {}): UpdateInput {
 }
 
 /** Hooks that admit every row unless told otherwise, and record what they were asked. */
-function ports(answers: { shadow?: boolean; selected?: boolean } = {}) {
+function ports(
+  answers: { shadow?: boolean; selected?: boolean } = {},
+  rows: readonly ScopeRow[] = [],
+) {
   const calls: unknown[][] = [];
   const hooks: UpdatePorts = {
     shadowMatch: (row, admitted) => (
@@ -92,7 +99,7 @@ function ports(answers: { shadow?: boolean; selected?: boolean } = {}) {
       answers.shadow ?? admitted
     ),
     selectedReview: (row) => (calls.push(["selected", row.run_id]), answers.selected ?? true),
-    scopeRows: () => (calls.push(["scope"]), []),
+    scopeRows: () => (calls.push(["scope"]), rows),
     observeDecision: (allow) => void calls.push(["observe", allow]),
   };
   return { calls, hooks };
@@ -108,8 +115,10 @@ void test("explicit_cross_family: True, 1 or strict in the policy's own Review-o
     {},
     { "Review-options": "x" },
     { "Review-options": { cross_family_high_risk: false } },
+    { "Review-options": { cross_family_high_risk: "yes" } },
+    { "Review-options": { cross_family_high_risk: 2 } },
   ])
-    assert.equal(explicitCrossFamily(parsed), false);
+    assert.equal(explicitCrossFamily(parsed), false, "only True, 1 or strict");
 });
 
 void test("same_family_allowed: not required, scoped, strict, explicit and the usable families", () => {
@@ -127,6 +136,18 @@ void test("same_family_allowed: not required, scoped, strict, explicit and the u
         "alpha",
       ),
       false,
+    );
+  for (const scoped of ["yes", 2])
+    assert.equal(
+      sameFamilyAllowed(
+        true,
+        { ...OPTIONS, scoped_cross_family_requirement: scoped },
+        false,
+        alpha,
+        "alpha",
+      ),
+      true,
+      "a truthy value other than True or strict leaves the requirement unscoped",
     );
   const strict = { ...OPTIONS, cross_family_high_risk: "strict" };
   assert.equal(sameFamilyAllowed(true, strict, false, alpha, "alpha"), true);
@@ -232,4 +253,33 @@ void test("U11: a same-family update qualifies only where same_family_allowed le
   const offered = { reviewDiscovery: "lab:alpha-two" };
   const only = input([SAME], { required: true, options: strict, discovery: offered });
   assert.equal(acceptedUpdate(only, ports().hooks), SAME);
+});
+
+void test("U11: a required update's floor follows the high risk, the exact range's scope row and the offers", () => {
+  const hard: ScopeRow = new Map([
+    ["role", "reviewer"],
+    ["complexity", "hard"],
+    ["base", C],
+    ["head", D],
+  ]);
+  const trivial: ScopeRow = new Map([
+    ["role", "reviewer"],
+    ["complexity", "trivial"],
+  ]);
+  const policy = {
+    required: true,
+    parsed: { "Review-options": { cross_family_high_risk: true } },
+    discovery: { reviewDiscovery: "lab:alpha-two,lab:beta-mid" },
+  };
+  const verdict = (rows: ScopeRow[], extra: Partial<UpdateInput> = {}) =>
+    acceptedUpdate(input([SAME], { ...policy, ...extra }), ports({}, rows).hooks);
+  // alpha-one is T4: floor 57 leaves beta-mid (52) unusable, so alpha alone may review.
+  assert.equal(verdict([]), SAME);
+  assert.equal(verdict([hard]), SAME, "hard at high risk: T4");
+  assert.equal(verdict([hard], { risk: "low" }), SAME, "a required update reads high risk");
+  assert.equal(verdict([trivial]), undefined, "trivial at high risk: T3, floor 50");
+  assert.equal(verdict([hard, trivial]), SAME, "the exact range's row before the general one");
+  assert.equal(verdict([trivial, hard]), SAME);
+  const both = { reviewDiscovery: "lab:alpha-two,lab:beta-one" };
+  assert.equal(verdict([], { discovery: both }), undefined, "beta-one (62) is usable");
 });

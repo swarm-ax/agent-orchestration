@@ -23,7 +23,12 @@ writeFileSync(
 `,
 );
 const catalog = loadCatalog(join(dir, "catalog.yaml"), join(dir, "home", "assets.yaml"));
-const [A, B, C] = ["a", "b", "c"].map((char) => char.repeat(40)) as [string, string, string];
+const [A, B, C, D] = ["a", "b", "c", "d"].map((char) => char.repeat(40)) as [
+  string,
+  string,
+  string,
+  string,
+];
 const AUTHOR = { model: "alpha-one" };
 
 /** A cross-family review of alpha-one's work on A..B that qualifies. */
@@ -95,6 +100,10 @@ void test("Q3: a same-family review needs the allowed range, its role and the sa
     pick([{ ...SAME, relation: "cross-family" }], { sameFamilyRange: [A, B] }),
     undefined,
   );
+  // Refused without the range, a same-family review covers no range for a later delta.
+  const delta = { ...CROSS, delta_from: B, head: C, run_id: "r2" };
+  assert.equal(pick([SAME, delta]), undefined);
+  assert.equal(pick([SAME, delta], { sameFamilyRange: [A, B] }), delta);
 });
 
 void test("Q4: a delta needs its base range reviewed first, a verified fix, or a verified range diff", () => {
@@ -108,6 +117,10 @@ void test("Q4: a delta needs its base range reviewed first, a verified fix, or a
   assert.equal(pick([delta], { verifiedFixes: new Set([delta]) }), delta);
   const diff = { ...delta, scope: "range-diff" };
   assert.equal(pick([diff], { verifiedTransitions: true }), undefined, "the shape needs old_base");
+  // A range diff with its old range: verified transitions take its delta as it is.
+  const moved = { ...diff, old_base: D, old_head: B };
+  assert.equal(pick([moved], { verifiedTransitions: true }), moved);
+  assert.equal(pick([moved]), undefined);
   const merge = { ...CROSS, scope: "merge-resolution", model: "unknown" };
   assert.equal(pick([merge, delta], { verifiedTransitions: true }), delta);
   assert.equal(pick([merge, delta]), undefined);
@@ -119,6 +132,9 @@ void test("Q5: what Python's Unicode tables or hashing decide defers", () => {
   assert.throws(() => pick([{ ...CROSS, report: "https://r\u00e9.io/1" }]), Defer);
   const merge = { ...CROSS, scope: "merge-resolution", base: [A] };
   assert.throws(() => pick([merge], { verifiedTransitions: true }), Defer);
+  // A row a rule before the pointers already refuses never reaches them, as in Python.
+  const dirty = { ...CROSS, dirty: null, evidence: ["https://x.io/\u00e9"] };
+  assert.equal(pick([dirty]), undefined);
 });
 
 void test("receipt models: the row's family, pool and effort; an author's spelling two ids share", () => {
