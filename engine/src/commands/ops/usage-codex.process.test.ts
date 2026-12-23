@@ -14,8 +14,10 @@ import {
   deferAll,
   flow,
   port,
+  python,
   recorded,
   sandbox,
+  snapshot,
   type Files,
   type Scenario,
 } from "./usage-harness.process.test.ts";
@@ -106,6 +108,17 @@ const codex: Scenario[] = [
     },
   },
   {
+    name: "a cumulative count repeated in the next codex turn",
+    files: rollout(
+      turn("t1", count(10, 7)),
+      started("t2"),
+      model("t2"),
+      tokens(count(10, 7)),
+      tokens(count(15, 10), count(5, 3)),
+      done("t2"),
+    ),
+  },
+  {
     name: "duplicate and out-of-order codex events",
     files: rollout(done("t1"), turn("t1"), done("t1"), model("t1"), turn("t1", count(50))),
   },
@@ -127,11 +140,6 @@ const codexOdd: Scenario[] = [
   ...[["--since", "2026-12-01T00:00:00Z"], ["--skip-incomplete"], ["--map-from", "x"]].map(
     (args) => ({ name: args.join(" "), files: rollout(turn("t1")), args }),
   ),
-  ...["~/x", "in/", "in/../in", "", "missing"].map((path) => ({
-    name: `sessions '${path}'`,
-    files: rollout(turn("t1")),
-    args: ["--sessions", path],
-  })),
   {
     name: "--assets above the working directory",
     files: rollout(turn("t1")),
@@ -189,6 +197,38 @@ const codexOdd: Scenario[] = [
   },
 ];
 const codexDeferred = codexOdd.map((spec) => ({ ...spec, args: [...CODEX, ...(spec.args ?? [])] }));
+
+// One `--sessions` each: a repeated flag defers before the path is looked at.
+for (const [path, recorded] of [
+  ["~/x", true],
+  ["in/", true],
+  ["in/../in", true],
+  ["", false],
+  ["missing", false],
+] as const)
+  await test(`defers sessions '${path}'`, () => {
+    const spec = {
+      name: "",
+      files: { ...rollout(turn("t1")), "home/x/rollout-a.jsonl": meta() + turn("t1") },
+    };
+    const dir = sandbox(spec);
+    try {
+      const args = ["--from", "codex", "--sessions", path, ...NOW];
+      const before = snapshot(dir);
+      const got = port(dir, spec, args);
+      assert.match(
+        got.status === "defer" ? got.reason : "",
+        /blank path|path form|sessions folder/,
+      );
+      assert.deepEqual(snapshot(dir), before);
+      const expected = python(dir, spec, args);
+      assert.ok(expected.status === "handled");
+      assert.equal(expected.stdout.includes("1 recorded"), recorded);
+      assert.equal(expected.exitCode, recorded ? 0 : 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
 await test("a FIFO rollout defers unopened", () => {
   const dir = sandbox({ name: "", files: rollout(turn("t1")) });
