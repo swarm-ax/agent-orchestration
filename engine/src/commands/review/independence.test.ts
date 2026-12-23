@@ -80,22 +80,36 @@ void test("the runs that resolve nothing: authors, disqualified rounds and other
   assert.equal(judged.verifies(recorded, [found, elsewhere, here, disqualified]), false);
 });
 
-void test("an unreadable catalog keeps the authors and counts no identity's review (a1b-r1 F2)", () => {
+void test("a catalog that land-check reads and cannot read certifies nothing (a1b-r2 F4)", () => {
   const missing = join(temp, "missing.yaml");
-  const read = independenceReader({ ledger: LEDGER, catalog: missing, assets: ASSETS });
-  const judged = read(input([found, elsewhere, disqualified, recorded]));
-  assert.deepEqual([...judged.authors].toSorted(), ["a1", "d1", "r9", "s2", "w2", "x1"]);
-  // The reviewer's repro: z is an implementer's run, and y's identity needs the catalog.
+  const reader = (catalog: string) =>
+    independenceReader({ ledger: LEDGER, catalog, assets: ASSETS });
+  // The reviewer's repro: one names a counted pair; two, a clean review of the same range by a
+  // run that is no author's, names none. Land-check reads the catalog for one and holds.
+  const one = review("one", A, B, identity("rev-y", "cross-family"));
+  const two = review("two", A, B);
+  assert.throws(() => reader(missing)(input([one, two])));
+  assert.deepEqual([...reader(CATALOG)(input([one, two])).authors].toSorted(), ["a1", "s2", "w2"]);
+  assert.equal(uncertified(input([one, two]), reader(CATALOG)(input([one, two]))), undefined);
+  // Each row land-check reads the catalog for: a range-diff, a --resolves, unexecuted items.
+  const scoped = review("s9", A, B, { scope: "range-diff", old_base: A, old_head: C });
+  const fixing = review("q9", A, B, { delta_from: C, resolves: ["f1"] });
+  const pending = review("u9", A, B, { unexecuted: ["x"] });
+  for (const row of [scoped, fixing, pending, here])
+    assert.throws(() => reader(missing)(input([row, two])), String(row.run_id));
+  // Counterexamples: rows land-check judges without the catalog leave it unread; a review that
+  // lists no run, and a recorded round with no earlier round, read it no more.
+  const plain = [found, listsNone, review("p1", A, B)];
+  const unread = reader(missing)(input(plain));
+  assert.deepEqual([...unread.authors].toSorted(), ["a1", "s2", "w2"]);
+  assert.equal(uncertified(input([two]), reader(missing)(input([two]))), undefined);
+  // The F2 repro under an unreadable catalog: z is an implementer's run, and y's identity needs it.
   const ledger = join(temp, "author-z.jsonl");
   lines(ledger, { event: "complete", role: "implementer", run_id: "z", repo: "r", ref: "v1" });
   const [y, z] = [review("y", A, B, identity("rev-y", "cross-family")), review("z", A, B)];
-  const rows = input([y, z]);
-  const unread = independenceReader({ ledger, catalog: missing, assets: ASSETS })(rows);
-  assert.equal(uncertified(rows, unread), "a disqualified or author's run");
-  assert.equal(
-    uncertified({ ...rows, row: y, rows: [[0, y]] }, unread),
-    "a disqualified or author's run",
-  );
+  const read = independenceReader({ ledger, catalog: missing, assets: ASSETS });
+  assert.throws(() => read(input([y, z])));
+  assert.equal(uncertified(input([z]), read(input([z]))), "a disqualified or author's run");
 });
 
 void test("an unreadable ledger, or a resolver without a run key elsewhere, throws (a1b-r1 F2)", () => {

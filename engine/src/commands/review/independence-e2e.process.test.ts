@@ -2,8 +2,9 @@
 // reviewer, and the bridge judges them with the independence reader over the same ledger. An
 // eligible reviewer's clean round certifies; after a catalog edit, a same-family pair without its
 // relation and an alias across families certify nothing, as land-check would not count them; an
-// author's run certifies nothing, nor does a delta that only such a review covers; and a --resolves
-// counts only from a review of the round's range.
+// author's run certifies nothing, nor does a delta that only such a review covers, nor a round
+// whose ref land-check cannot judge without a catalog it cannot read; and a --resolves counts only
+// from a review of the round's range.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -122,4 +123,25 @@ void test("a delta that only a disqualified review covers certifies nothing (a1b
   const delta = [...ranged(base, h2), "--delta-from", h1];
   round("v7", "y1", ["--from-report", report, ...counted, ...delta], ONE_FAMILY);
   assert.deepEqual([warned, of("v7")], [[], []]);
+});
+
+void test("an unreadable catalog land-check needs certifies nothing; rounds it does not need it for do (a1b-r2 F4)", () => {
+  const { checkout, report, warned, round, of } = bridged("a1b-catalog");
+  const { base, head } = checkout;
+  const missing = join(temp, "a1b-missing.yaml");
+  const plain = ["--from-report", report, ...ranged(base, head)];
+  // The reviewer's repro: one names a counted pair, then the catalog goes, and two, a clean review
+  // of the same range by a run that is no author's, names none. Land-check holds for a catalog.
+  round("v8", "one", [...plain, ...IDENTITY], missing);
+  round("v8", "two", plain, missing);
+  const skipped = "certified blobs not recorded (the round's reviews could not be read)";
+  assert.deepEqual(
+    [warned.length, warned.every((line) => line.includes(skipped)), of("v8")],
+    [2, true, []],
+  );
+  // Counterexamples: rounds without an identity certify with the catalog gone or present.
+  round("v9", "p1", plain, missing);
+  round("v10", "p2", plain);
+  const at = (ref: string) => paths.map((path) => ["r", ref, path, `${head}?`]);
+  assert.deepEqual([warned.length, of("v9"), of("v10")], [2, at("v9"), at("v10")]);
 });
