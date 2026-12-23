@@ -2,13 +2,14 @@
 // reader of `CertifyPorts.independence` for the bridge and the TypeScript round alike. It fails
 // closed: its runs that resolve and cover nothing are a superset of what land-check unions, and no
 // review verifies an earlier round's unexecuted items, since `check_landing`'s qualifier needs the
-// implementation receipts of each range. Without the catalog, no review that names an identity
-// counts (a1b-r1 F2); where it cannot read the ledger, it throws, so the round certifies nothing.
+// implementation receipts of each range. Where it cannot read the ledger, or a catalog land-check
+// would read (a1b-r2 F4), it throws, so the round certifies nothing.
 import { family, loadCatalog } from "../../reviewer-selection/entry.ts";
 import type { Catalog } from "../../reviewer-selection/entry.ts";
 import { ledgerEntries } from "./ledger-read.ts";
 import { authorKeys } from "./lineage-round.ts";
 import type { CertifyInput } from "./lineage-round.ts";
+import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { runKey } from "./resolutions.ts";
 import type { Independence } from "./resolutions.ts";
@@ -56,25 +57,29 @@ export function disqualifiedRuns(rows: readonly Row[], catalog: () => Catalog): 
 
 const resolves = (row: Row): boolean => Array.isArray(row.resolves) && row.resolves.length > 0;
 
-/** `disqualified_runs` under the catalog, or every round that names an identity when the catalog
- *  or a spelling in it cannot be read: a superset, so certification counts less, never more. */
+/**
+ * A superset of the other reviews land-check reads the catalog for, which holds when it cannot read
+ * it: range-diff evidence (`_checked_range_diffs`), unexecuted items (`check_landing`) and a
+ * --resolves (the fix qualifier). `disqualifiedRuns` reads it for an identity.
+ */
+const readsCatalog = (row: Row): boolean =>
+  ["scope", "old_base", "old_head", "unexecuted"].some((key) => Object.hasOwn(row, key)) ||
+  truthy(row.resolves);
+
+/** `disqualified_runs` under the catalog; it throws when a review needs a catalog it cannot read. */
 function uncountedRuns(rows: readonly Row[], sources: IndependenceSources): unknown[] {
   let models: Catalog | undefined;
   const catalog = () => (models ??= loadCatalog(catalogFile(sources.catalog), sources.assets));
-  try {
-    return disqualifiedRuns(rows, catalog);
-  } catch {
-    return rows.flatMap((row) =>
-      typeof row.implementer === "string" && typeof row.model === "string" ? [row.run_id] : [],
-    );
-  }
+  if (rows.some(readsCatalog)) catalog();
+  return disqualifiedRuns(rows, catalog);
 }
 
 /**
  * The runs of `input`'s ref that resolve nothing: the ledger's author runs, the disqualified
  * rounds, and each review of another range than the recorded round's that lists --resolves, since
  * only git tells whether land-check takes it for that range. No review verifies unexecuted items.
- * It throws when the ledger cannot be read or such a review has no run key.
+ * It throws when the ledger cannot be read, nor a catalog the ref's reviews need, or such a review
+ * has no run key.
  */
 export function independenceReader(
   sources: IndependenceSources,
