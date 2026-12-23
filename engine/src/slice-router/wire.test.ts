@@ -90,7 +90,10 @@ await test("the default engine, a python pin and bad settings never load a handl
 });
 
 await test("AO_ENGINE opts in without an assets file, and a lossy argument is left to the bridge", async () => {
-  const optIn = harness({ read: () => undefined, env: { ...env, AO_ENGINE: "hybrid" } });
+  const optIn = harness({
+    read: () => undefined,
+    env: { ...env, AO_ENGINE: "hybrid", AO_ENGINE_RECORD: "0" },
+  });
   assert.equal(await runPorted(["classify"], optIn.options), 3);
   const lossy = harness();
   assert.equal(await runPorted(["classify", "\uFFFD"], lossy.options), undefined);
@@ -151,7 +154,7 @@ await test("a followed command runs its hook under an opted-in engine, never the
 });
 
 await test("hybrid leaves a form of a later stage, followed commands included, to Python", async () => {
-  const hybrid = { ...env, AO_ENGINE: "hybrid" };
+  const hybrid = { ...env, AO_ENGINE: "hybrid", AO_ENGINE_RECORD: "0" };
   const follow = new Map([["review-round", () => Promise.resolve(4)]]);
   for (const argv of [["operator-turn", "acquire"], ["review-round"]]) {
     const { log, options } = harness({ env: hybrid, read: () => undefined, follow });
