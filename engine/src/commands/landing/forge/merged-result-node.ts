@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 
 import { pythonRegex } from "../../../parity/regex.ts";
-import type { CheckRequest, CheckRun, Holder, TempTree } from "./merged-result.ts";
+import type { CheckOutcome, CheckRequest, CheckRun, Holder, TempTree } from "./merged-result.ts";
 import { CHECK_TAIL } from "./merged-result.ts";
 
 const TOOLS = { PATH: "/usr/sbin:/usr/bin:/bin:/sbin", LC_ALL: "C" };
@@ -18,8 +18,13 @@ const PUMP_WAIT_MS = 10_000;
 /** `_run_check` in a node child, so the pump has an event loop of its own: it starts the request
  * on stdin with stdout and stderr on fd 4, kills it at the timeout, keeps the last `CHECK_TAIL`
  * bytes of fd 3 and, once the check exits, reads at most 16 more times. It prints the outcome and
- * the tail as JSON. */
+ * the tail as JSON. Should its parent die, it exits within 100 ms and leaves the check, as
+ * Python's dying operator does. */
 const PUMP = `
+const parent = process.ppid;
+setInterval(() => {
+  if (process.ppid !== parent) process.exit(1);
+}, 100);
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const { Socket } = require("node:net");
@@ -99,8 +104,23 @@ export const nodeTempTree: TempTree = {
   },
 };
 
-/** The pump's JSON, or null for anything else. An unknown signal's status is null, read as NaN,
- * which the caller defers. */
+const keys = (value: object): string => Object.keys(value).sort().join(" ");
+
+/** The pump's outcome: exactly `kind`, or `kind` and `status` for an exit; null otherwise. */
+function pumpOutcome(outcome: object): CheckOutcome | null {
+  if (!("kind" in outcome)) return null;
+  if ((outcome.kind === "timeout" || outcome.kind === "error") && keys(outcome) === "kind")
+    return { kind: outcome.kind };
+  if (outcome.kind !== "exit" || keys(outcome) !== "kind status" || !("status" in outcome))
+    return null;
+  const { status } = outcome;
+  if (status !== null && typeof status !== "number") return null;
+  return { kind: "exit", status: status ?? NaN };
+}
+
+/** The pump's JSON in a closed world (exactly its keys, canonical base64, at most `CHECK_TAIL`
+ * bytes), or null for anything else. An unknown signal's status is null, read as NaN, which the
+ * caller defers. */
 export function pumped(stdout: string): CheckRun | null {
   let parsed: unknown;
   try {
@@ -108,24 +128,14 @@ export function pumped(stdout: string): CheckRun | null {
   } catch {
     return null;
   }
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    !("outcome" in parsed) ||
-    !("tail" in parsed)
-  )
-    return null;
+  if (typeof parsed !== "object" || parsed === null || keys(parsed) !== "outcome tail") return null;
+  if (!("outcome" in parsed) || !("tail" in parsed)) return null;
   const { outcome, tail } = parsed;
   if (typeof tail !== "string" || typeof outcome !== "object" || outcome === null) return null;
   const output = Buffer.from(tail, "base64");
-  if (output.length > CHECK_TAIL || !("kind" in outcome)) return null;
-  const holders = (): Holder[] => [];
-  if (outcome.kind === "timeout" || outcome.kind === "error")
-    return { outcome: { kind: outcome.kind }, output, holders };
-  if (outcome.kind !== "exit" || !("status" in outcome)) return null;
-  const { status } = outcome;
-  if (status !== null && typeof status !== "number") return null;
-  return { outcome: { kind: "exit", status: status ?? NaN }, output, holders };
+  if (output.length > CHECK_TAIL || output.toString("base64") !== tail) return null;
+  const read = pumpOutcome(outcome);
+  return read === null ? null : { outcome: read, output, holders: () => [] };
 }
 
 const processes = (): Set<number> =>
