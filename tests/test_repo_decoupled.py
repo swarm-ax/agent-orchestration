@@ -65,6 +65,11 @@ class TestMatchesTheScripts(unittest.TestCase):
                     ))
                 texts.append("\n".join(edited))
         texts += ["", "\ufeffa: 1", "a: 1\na: 2", "a: [1, 2", "- a\n- b", "a:\n  - b: 1\n    c: 2", "a: |\n  x", "%YAML 1.2\n---\na: 1\n..."]
+        scalars = ["+10", "-10", "10", "0", "-0", "+0", "010", "1_0", "0x10", "0o7", "1.5", "-1.5", "1e3", ".5", "5.", "true", "True", "false",
+                   "null", "Null", "~", "", "'1'", '"1"', "'+10'", "yes", "no", "on", "off", ".inf", ".nan", "1:2", "2026-01-01", "\u0661\u0660", "1x5", "1,5", "+1.5", "-.5", "1.5.2", "--1", "1 0", "a b", "a #b", "- x",
+                   "[1, +2, -3]", "{a: +1, b: '-2'}", "[]", "{}", "'", '"a\\n"', "a: b"]
+        texts += [f"a: {scalar}\nb:\n  - {scalar}\n  - k: {scalar}" for scalar in scalars]
+        texts += [f"preferences:\n  retry_delta: {scalar}" for scalar in scalars]
         self.assertGreater(len(texts), 200)
         for text in texts:
             self.assertEqual(outcome(repo_yaml.parse_assets_yaml, text), outcome(old, text), text[:200])
@@ -100,7 +105,7 @@ class TestMatchesTheScripts(unittest.TestCase):
     def test_versions_compare_as_the_script_does(self):
         old = script("orch_policy_version")
         values = ["", "0.0.0", "1.2.3", "01.2.3", "1.2", "1.2.3.4", "10.0.0", "9.0.0", ">=1.2.3", ">=", ">=01.2.3",
-                  ">= 1.2.3", "<=1.2.3", None, 3, ["1.2.3"], "1.2.3\n", ">=1.2.3\n", "\u0661.2.3", ">=0.124.0"]
+                  ">= 1.2.3", "<=1.2.3", None, 3, ["1.2.3"], "1.2.3\n", ">=1.2.3\n", "\u0661.2.3", ">=0.124.0", ">=0-124-0", "1-2-3", "1_2_3", "1 2 3", "1.2.\u0663", ">=1,2,3", "x.y.z", "1.2.", "1..3", ".2.3", ">=1.2.", ">=.."]
         for value in values:
             self.assertEqual(repo_terms.installed_version(value), old.installed_version(value), repr(value))
             self.assertEqual(repo_terms.minimum_version(value), old.minimum_version(value), repr(value))
