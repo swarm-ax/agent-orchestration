@@ -615,7 +615,7 @@
   },
   {
     "args": ["item", "harvest", "item-7", "--thread", "t-2", "--note", "señal"],
-    "expect": "deferred: non-ASCII or NUL argument",
+    "expect": "deferred: flag needs argparse",
     "stage": 3
   },
   {

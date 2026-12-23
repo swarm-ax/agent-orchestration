@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 
-import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
+import { pyStrip } from "../../commands-plans/types.ts";
+import { opaqueArgument, pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import type { Rules } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import type { Host } from "./host.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
@@ -25,12 +27,19 @@ const NOW = pythonRegex(
   String.raw`^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,6}))?(?:Z|([+-])(\d\d):(\d\d))\Z`,
 );
 
+/** `item`'s argument rule: text in any admitted script, read and written as UTF-8. */
+export const argumentRules = (env: PlansEnv): Rules => ({
+  token: (token) => opaqueArgument(token, env.env),
+  value: () => true,
+});
+export { pyPrintable } from "../../host/text.ts";
+
 type Opt = string | undefined;
 export type DecisionEntry = { at: string; text: string; source: string | null; question: Opt };
 export const shown = (name: string, n = 80): string =>
   name.length <= n ? name : `${name.slice(0, n - 1)}\u2026`;
 export const isThreadId = (v: string): boolean =>
-  v.length > 0 && v.length <= 200 && isPrintable(v) && !SPACE_OR_SEP.test(v);
+  v.length > 0 && v.length <= 200 && pyPrintable(v) && !SPACE_OR_SEP.test(v);
 export const afterIds = (v: string): string[] =>
   v === "" ? [] : v.split(",").map((p) => pyStrip(p));
 const num = (s: string | undefined): number => Number(s ?? 0);
@@ -169,7 +178,7 @@ export const cellOf = (row: Row, cols: ReadonlyMap<string, number>, key: string)
   cols.has(key) ? unescape(row.cells[cols.get(key) ?? -1] ?? "") : "";
 
 const isOptStr = (v: unknown, allowNull: boolean): v is string | null | undefined =>
-  (allowNull && v === null) || v === undefined || (typeof v === "string" && isPrintable(v));
+  (allowNull && v === null) || v === undefined || (typeof v === "string" && pyPrintable(v));
 
 function toDecision(item: unknown): DecisionEntry {
   if (typeof item !== "object" || item === null || Array.isArray(item))
@@ -179,7 +188,7 @@ function toDecision(item: unknown): DecisionEntry {
   if (key !== '["at","text","source"]' && key !== '["at","text","source","question"]')
     deferNow("extended or reordered Decisions entry");
   const [at, tx, sr, q] = [f.get("at"), f.get("text"), f.get("source"), f.get("question")];
-  if (typeof at !== "string" || typeof tx !== "string" || !isPrintable(at) || !isPrintable(tx))
+  if (typeof at !== "string" || typeof tx !== "string" || !pyPrintable(at) || !pyPrintable(tx))
     deferNow("invalid Decisions entry");
   if (sr === undefined || !isOptStr(sr, true) || !isOptStr(q, false) || q === null)
     deferNow("invalid Decisions entry");

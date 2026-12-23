@@ -2,7 +2,8 @@ import { pythonRegex } from "../parity/regex.ts";
 import { pyStrip } from "./types.ts";
 
 // The Markdown reading `orch_plans.py` does for `plan-check`: sections, fenced blocks and the
-// Items table. Text is ASCII here (the caller defers otherwise), so Python's `str` rules match.
+// Items table. Text is ASCII or the opaque set here (the caller defers otherwise), so Python's
+// `str` rules match.
 
 const heading = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*$`);
 const stateName = pythonRegex(String.raw`^current state(?:\s*\(.*\))?:?$`);

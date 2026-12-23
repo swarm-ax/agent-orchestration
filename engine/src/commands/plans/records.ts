@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 
-import { utf8 } from "../../host/text.ts";
+import { pyPrintable, utf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -51,6 +51,7 @@ export function readRecords(plan: Plan): { index: number | undefined; records: R
   for (const [key, reason] of Object.entries(parsed)) {
     const scoped = key === "plan" || key.startsWith("item ") || key.startsWith("ref ");
     if (!scoped || typeof reason !== "string") deferNow("invalid pause record");
+    pyPrintable(key); // a `\\u` escape can name text the plan's bytes did not
     records.set(key, reason);
   }
   return { index: first[0], records };

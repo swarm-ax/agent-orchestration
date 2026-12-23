@@ -1,11 +1,11 @@
 import { basename, join, relative } from "node:path";
 
 import { runItem } from "../../commands-plans/entry.ts";
-import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
+import { pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
-import { quoted, RULES } from "./hold.ts";
+import { quoted } from "./hold.ts";
 import * as m from "./item-meta.ts";
 import { editPlan, locate, namesPlan, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
 import {
@@ -209,13 +209,14 @@ function changesOf(flags: Flags): Map<string, string> {
 }
 
 /**
- * `orch.py item <plan> <id-or-title>` mutations on an existing row of a plain ASCII plan file.
+ * `orch.py item <plan> <id-or-title>` mutations on an existing row of a UTF-8 plan file.
  * The modes (`ready` is `item-ready.ts`), URL `--ref` (`://`), `--needs-owner`, `--thread*`, `--dispatch`,
  * `--complete-event`, `--from`, `--by-ref`, `--json`, and blocked/needs-owner advisories defer.
  */
 export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
   return guarded(() => {
-    for (const token of argv) RULES.token(token);
+    const rules = m.argumentRules(env);
+    for (const token of argv) rules.token(token);
     const [name, sel, ...rest] = argv;
     if (
       name === undefined ||
@@ -225,7 +226,7 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
       [name, sel].some((s) => s.startsWith("-"))
     )
       return runItem(argv, env);
-    const flags = parseFlagsWith(RULES, SPEC, rest);
+    const flags = parseFlagsWith(rules, SPEC, rest);
     const json = flags.has("--json");
     const fin = (done: CommandResult): CommandResult => (json ? m.jsonRefusal(done) : done);
     const refRaw = flags.get("--ref");
@@ -236,13 +237,13 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     const path = locate(env, name);
     if (path === undefined) return runItem(argv, env);
     const changes = changesOf(flags);
-    if ([...changes.values()].some((v) => v !== "" && !isPrintable(v)))
+    if ([...changes.values()].some((v) => v !== "" && !m.pyPrintable(v)))
       return fin(handled(1, ["action: use single-line item values"]));
     for (const [k, v] of changes) changes.set(k, pyStrip(v));
     if (json && changes.size === 0 && !flags.has("--new"))
       deferNow("item --json without changes reads the row without writing");
     const item = pyStrip(sel);
-    if (item === "" || !isPrintable(sel))
+    if (item === "" || !m.pyPrintable(sel))
       return fin(handled(1, ["action: give the item a single-line title or ID"]));
     try {
       return fin(

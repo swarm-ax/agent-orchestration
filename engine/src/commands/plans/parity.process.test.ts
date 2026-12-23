@@ -236,7 +236,10 @@ cases.push(
     defers: true,
   }),
   pause("a non-ASCII plan", withReason("--reason", "r"), {
-    files: { "p.md": plain + "caf\u00e9\n" },
+    files: { "p.md": plain + "caf\u00e9 \u2014 se\u00f1al \u2192 \u2705\n" },
+  }),
+  pause("a plan outside the admitted text", withReason("--reason", "r"), {
+    files: { "p.md": plain + "cafe\u0301\n" },
     defers: true,
   }),
   pause("a non-UTF-8 plan", withReason("--reason", "r"), {

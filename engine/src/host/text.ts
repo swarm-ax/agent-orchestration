@@ -26,6 +26,21 @@ export const HARNESS_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`)
 
 export const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+const CONTROLS = pythonRegex(String.raw`[\x00-\x1f\x7f]`);
+
+/** Python `str.isprintable` for text inside the opaque set; anything outside it defers. */
+export function pyPrintable(text: string): boolean {
+  if (UNREAD.test(text)) deferNow("a value holds text Python may read differently");
+  return !CONTROLS.test(text);
+}
+
+/** An argument inside the opaque set; non-ASCII only where Python decodes argv as UTF-8 too. */
+export function opaqueArgument(token: string, env: Env): void {
+  if (token.includes("\0") || UNREAD.test(token))
+    deferNow("argument holds text Python may read differently");
+  printable(token, env);
+}
+
 /** The file's text when it is UTF-8 inside the opaque set (a BOM is outside it). */
 export function opaqueText(bytes: Uint8Array, what: string): string {
   let text: string;

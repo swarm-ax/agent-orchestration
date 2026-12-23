@@ -9,7 +9,7 @@ import {
 import { deferNow } from "../shared/result.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
 
-// The Items table `orch_plans.py` reads and rewrites, for the plans this port decides: ASCII, an
+// The Items table `orch_plans.py` reads and rewrites, for the plans this port decides: opaque text, an
 // explicit ID column and every canonical column already present. Anything that would add a column,
 // mint an ID or touch an existing `orch:unblocked` marker defers before a byte is written.
 
@@ -110,7 +110,7 @@ export const isClosed = (plan: Plan): boolean =>
   plan.span !== undefined &&
   plan.plain.slice(plan.span[0] + 1, plan.span[1]).some((line) => CLOSED.test(line));
 
-/** `_items_layout` for ASCII text: the first table under Current state with a "Needs owner" column. */
+/** `_items_layout`: the first table under Current state with a "Needs owner" column. */
 export function itemsLayout(plan: Plan): Layout | undefined {
   const [from, to] = plan.span ?? [0, 0];
   for (let at = from; at < to; at++) {

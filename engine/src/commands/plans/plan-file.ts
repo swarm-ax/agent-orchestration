@@ -11,7 +11,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { stateSpan, unfenced } from "../../commands-plans/plan-table.ts";
 import type { PlansEnv as PlansBase } from "../../commands-plans/types.ts";
-import { opaqueText } from "../../host/text.ts";
+import { opaqueText, printable, utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readStable, replaceChecked } from "../../plan-catalog/files.ts";
 import { holdPlanLock } from "../../plan-catalog/lock.ts";
@@ -30,7 +30,7 @@ const SPELLING = pythonRegex(
 const PRINTED = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
 const SPACE_END = pythonRegex(String.raw`[\t-\r\x1c-\x20]+\Z`);
 
-/** Python `str.rstrip()` for ASCII text. */
+/** Python `str.rstrip()` for text inside the opaque set, which holds no other space. */
 export function rstrip(text: string): string {
   const tail = SPACE_END.exec(text);
   return tail === null ? text : text.slice(0, tail.index);
@@ -149,14 +149,7 @@ function planOf(path: string, base: Plan["base"], text: string): Plan {
   return { path, base, lines, plain, span: stateSpan(plain) };
 }
 
-/** The plan a writer edits: ASCII only, since `writePlan` encodes Latin-1. */
-function readPlan(path: string): Plan {
-  const base = readStable(path, readBounded);
-  if (base.bytes.some((byte) => byte > 0x7f)) deferNow("non-ASCII plan");
-  return planOf(path, base, base.bytes.toString("latin1"));
-}
-
-/** The plan a read-only form shows: UTF-8 inside the host layer's opaque set. Never write it back. */
+/** A plan as the oracle reads it: strict UTF-8 inside the host layer's opaque set. */
 export function viewPlan(path: string): Plan {
   const base = readStable(path, readBounded);
   return planOf(path, base, opaqueText(base.bytes, "plan"));
@@ -164,7 +157,7 @@ export function viewPlan(path: string): Plan {
 
 /** The oracle's `_atomic_text(expected=...)`: staged beside the plan, same mode, replaced only if unchanged. */
 function writePlan(plan: Plan, lines: readonly string[]): void {
-  replaceChecked(plan.path, plan.base, Buffer.from(lines.join(""), "latin1"), readBounded);
+  replaceChecked(plan.path, plan.base, Buffer.from(lines.join(""), "utf8"), readBounded);
 }
 
 /** What a plan edit decided: the command's result and, when the plan changes, its new lines. */
@@ -176,7 +169,14 @@ export type Edit = { result: CommandResult; lines?: readonly string[] | undefine
  * on the locked read and replaces the plan only when `work` returned new lines.
  */
 export function editPlan(env: PlansEnv, path: string, work: (plan: Plan) => Edit): CommandResult {
-  work(readPlan(path));
+  utf8Io(env.env);
+  // Deferrals, the output's encoding included, happen before anything is written.
+  const decided = (plan: Plan): Edit => {
+    const edit = work(plan);
+    if (edit.result.status === "handled") printable(edit.result.stdout, env.env);
+    return edit;
+  };
+  decided(viewPlan(path));
   let release: () => void;
   try {
     release = holdPlanLock(path, env.env);
@@ -184,10 +184,10 @@ export function editPlan(env: PlansEnv, path: string, work: (plan: Plan) => Edit
     return deferNow("plan lock is busy, a link, a special file or not private");
   }
   try {
-    const plan = readPlan(path);
-    const edit = work(plan);
+    const plan = viewPlan(path);
+    const edit = decided(plan);
     if (edit.lines !== undefined) {
-      const bytes = Buffer.from(edit.lines.join(""), "latin1");
+      const bytes = Buffer.from(edit.lines.join(""), "utf8");
       try {
         writePlan(plan, edit.lines);
       } catch (error) {
