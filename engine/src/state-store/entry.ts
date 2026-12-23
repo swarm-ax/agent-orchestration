@@ -44,6 +44,7 @@ export type {
 } from "./lineage-carry.ts";
 export {
   applyScopeRatchet,
+  certifiedHeads,
   isFullOid,
   lineageAccess,
   openLineageReader,

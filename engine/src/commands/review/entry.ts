@@ -20,6 +20,7 @@ export * from "./patch.ts";
 export * from "./projection.ts";
 export * from "./record-review.ts";
 export * from "./record-view.ts";
+export * from "./redesign-close.ts";
 export * from "./refs.ts";
 export * from "./report.ts";
 export * from "./report-cap.ts";
