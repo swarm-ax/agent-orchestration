@@ -1,11 +1,12 @@
-import { parseFlags, text, type Spec } from "./argv.ts";
-import {
-  badPairs,
-  badPairsNote,
-  offeredPairs,
-  parsesAsRung,
-  requireEmptySandbox,
-} from "./inputs.ts";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { strip } from "../core/yaml.ts";
+import * as models from "../reviewer-selection/entry.ts";
+import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { badPairs, badPairsNote, offeredPairs, parseRung, type Rung } from "./inputs.ts";
+import { requireQuietState } from "./quiet-state.ts";
+import { CATALOG } from "./rank.ts";
 import { NO_OFFERS } from "./select.ts";
 import {
   action,
@@ -37,14 +38,113 @@ const ESCALATE: Spec = {
 const fix = (problem: string, what: string): RoutingResult =>
   handled(1, ["error: " + problem, action(`fix ${what} and rerun escalate`)]);
 
+const notInCatalog = (): RoutingResult =>
+  fix(
+    "--current is not a catalog provider:model@effort",
+    "--current (provider:model@effort, as log --requested takes it)",
+  );
+
+/** The flags each role needs, in the order `_escalation_inputs` asks for them. */
+function missing(flags: Flags, catalog: models.Catalog): RoutingResult | null {
+  const role = text(flags, "--role");
+  if (text(flags, "--ref") === "")
+    return fix(
+      "--role, --cause and --ref are required",
+      "--role implementer|reviewer|orchestrator, --cause rework|findings|status and --ref ITEM",
+    );
+  if (role !== "implementer" && text(flags, "--cause") === "findings")
+    return fix(
+      "--findings N is required for --cause findings",
+      "--findings (required for --cause findings)",
+    );
+  if (role === "orchestrator")
+    return text(flags, "--coordination") === ""
+      ? fix(
+          "--coordination 0|1|2 is required for --role orchestrator",
+          "--coordination (0|1|2 required for --role orchestrator)",
+        )
+      : null;
+  if (text(flags, "--complexity") === "" || text(flags, "--risk") === "")
+    return fix(
+      `--complexity and --risk are required for --role ${role}`,
+      `--complexity/--risk (required for --role ${role})`,
+    );
+  if (role !== "reviewer") return null;
+  const implementer = offeredText(text(flags, "--implementer"));
+  if (models.resolveImplementer(catalog, implementer) !== undefined) return null;
+  return fix(
+    "--implementer (the implementing model) is required for --role reviewer and must be in the catalog",
+    "--implementer (required for --role reviewer; the implementing <model-id>)",
+  );
+}
+
+/** Text the model lookup reads; `offeredPairs` owns the non-ASCII and `@file` refusals. */
+function offeredText(value: string): string {
+  offeredPairs(value);
+  return value;
+}
+
+/** `_match_catalog_offer`: the exact route, or the one offer of that catalog model in the provider. */
+function matchOffer(
+  pairs: readonly string[],
+  lookup: models.Resolve,
+  rung: Rung,
+): "one" | "none" | "ambiguous" {
+  const offers = new Map<string, string>();
+  for (const pair of pairs) {
+    const cut = pair.indexOf(":");
+    const advertised = pair.slice(0, cut);
+    if (advertised.toLowerCase() !== rung.provider.toLowerCase()) continue;
+    const raw = strip(pair.slice(cut + 1));
+    if (advertised === rung.provider || !offers.has(raw)) offers.set(raw, pair);
+  }
+  if (offers.has(rung.model)) return "one";
+  const [model, ambiguous] = lookup(rung.model, false, true);
+  if (model === undefined) return ambiguous ? "ambiguous" : "none";
+  const matches = [...offers.keys()].filter((raw) => lookup(raw, true, true)[0] === model);
+  if (matches.length === 1) return "one";
+  return matches.length > 1 ? "ambiguous" : "none";
+}
+
+/** The refusals that need the bundled catalog; anything that passes them is a decision. */
+function catalogRefusal(
+  flags: Flags,
+  pairs: readonly string[],
+  rung: Rung,
+  env: RoutingEnv,
+): RoutingResult | null {
+  try {
+    const catalog = models.loadCatalog(fileURLToPath(CATALOG), resolve(env.cwd, env.assetsPath));
+    const lookup = models.resolver(catalog);
+    if (lookup(rung.model, true, true)[0] === undefined) return notInCatalog();
+    const lacking = missing(flags, catalog);
+    if (lacking !== null) return lacking;
+    const match = matchOffer(pairs, lookup, rung);
+    if (match === "ambiguous")
+      return fix(
+        "--current pair is ambiguous",
+        "--current (an exact provider:model@effort from --available)",
+      );
+    return match === "none"
+      ? fix(
+          "--current does not match current discovery",
+          "--current or run select with current discovery",
+        )
+      : null;
+  } catch (error) {
+    if (error instanceof models.Defer) return deferNow(error.message);
+    throw error;
+  }
+}
+
 /**
- * `orch.py escalate`: argparse errors and the input refusals that come before any catalog lookup.
- * A decision (a rung, a cap, an ask) is logged to the ledger by Python, so it defers.
+ * `orch.py escalate`: argparse errors and the input refusals that write nothing. A decision (a
+ * rung, a cap, an ask) is logged to the ledger by Python, so it defers.
  */
 export function runEscalate(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
     const flags = parseFlags(ESCALATE, argv);
-    requireEmptySandbox(env);
+    requireQuietState(env);
     const pairs = offeredPairs(text(flags, "--available"));
     if (pairs.length === 0) return handled(2, [NO_OFFERS]);
     const bad = badPairs(pairs);
@@ -53,11 +153,11 @@ export function runEscalate(argv: readonly string[], env: RoutingEnv): RoutingRe
         "--available entries are not provider:model: " + badPairsNote(bad),
         "--available (comma-separated <provider>:<model-id> pairs as discovery lists them)",
       );
-    if (!parsesAsRung(text(flags, "--current")))
-      return fix(
-        "--current is not a catalog provider:model@effort",
-        "--current (provider:model@effort, as log --requested takes it)",
-      );
-    return deferNow("the next rung needs the catalog, quota state and ledger");
+    const rung = parseRung(text(flags, "--current"));
+    if (rung === undefined) return notInCatalog();
+    return (
+      catalogRefusal(flags, pairs, rung, env) ??
+      deferNow("the next rung needs the gate, quota state and ledger")
+    );
   });
 }

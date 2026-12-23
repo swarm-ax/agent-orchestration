@@ -14,11 +14,12 @@ const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 
 export type Case = {
   name: string;
+  command?: "select" | "defer" | "escalate";
   args: string[];
-  /** assets.yaml text. */
-  assets: string;
+  /** assets.yaml text; `null` writes none. */
+  assets: string | null;
   /** More files below the assets directory, and below the working directory. */
-  home?: Record<string, string>;
+  home?: Record<string, string | Uint8Array>;
   files?: Record<string, string>;
   links?: Record<string, string>;
   git?: boolean;
@@ -37,7 +38,7 @@ export const pool = (id: string, ...lines: string[]): string =>
 export const assets = (...rows: string[]): string =>
   ["version: 1", "providers:", ...rows, ""].join("\n");
 export const plain = assets(pool("claude"), pool("codex"));
-function lay(dir: string, files: Record<string, string>): void {
+function lay(dir: string, files: Record<string, string | Uint8Array>): void {
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
     writeFileSync(join(dir, name), content);
@@ -57,7 +58,8 @@ function inSandbox(
     const cwd = join(sandbox, "work");
     mkdirSync(home);
     mkdirSync(cwd);
-    lay(home, { "assets.yaml": spec.assets, ...spec.home });
+    lay(home, spec.assets === null ? {} : { "assets.yaml": spec.assets });
+    lay(home, spec.home ?? {});
     lay(cwd, spec.files ?? {});
     for (const [path, target] of Object.entries(spec.links ?? {}))
       symlinkSync(target, join(home, path));
@@ -86,7 +88,7 @@ function inSandbox(
 
 // The product path: the dispatcher resolves the checkout root the ranking reads.
 const port = (spec: Case, cwd: string, env: Record<string, string | undefined>) =>
-  dispatchSliceA("select", spec.args, {
+  dispatchSliceA(spec.command ?? "select", spec.args, {
     cwd,
     route: {
       assets: { preferences: { runtime: { engine: "ts" } } },
@@ -97,7 +99,11 @@ const port = (spec: Case, cwd: string, env: Record<string, string | undefined>) 
   });
 
 const oracle = (spec: Case, cwd: string, env: Record<string, string | undefined>) =>
-  spawnSync("python3", ["-I", orch, "select", ...spec.args], { cwd, encoding: "utf8", env });
+  spawnSync("python3", ["-I", orch, spec.command ?? "select", ...spec.args], {
+    cwd,
+    encoding: "utf8",
+    env,
+  });
 
 export async function compare(ranked: readonly Case[], deferred: readonly Case[]): Promise<void> {
   for (const spec of ranked)
@@ -110,7 +116,7 @@ export async function compare(ranked: readonly Case[], deferred: readonly Case[]
         assert.equal(actual.stdout, expected.stdout);
         assert.equal(actual.stderr, expected.stderr);
         assert.equal(actual.exitCode, expected.status);
-        assert.equal(listing(sandbox), before, "select wrote a file");
+        assert.equal(listing(sandbox), before, "the port or the oracle wrote a file");
       });
     });
 

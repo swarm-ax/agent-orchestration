@@ -2,6 +2,7 @@
 import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { readBounded } from "../commands/ops/files.ts";
 import { parseYaml, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
@@ -116,15 +117,27 @@ function requireReadablePolicy(root: string): void {
   }
 }
 
-export function rankingAssets(env: RoutingEnv): YamlMap {
+/** The active ledger or any file of its history: Python reads them all. */
+export const hasLedger = (dir: string): boolean =>
+  readdirSync(dir).some((name) => name.startsWith("ledger"));
+
+/** The bytes of a regular file as latin1; a FIFO or device is never opened, so nothing blocks. */
+function regularText(path: string): string {
+  const info = statSync(path);
+  if (!info.isFile()) deferNow("assets is not a regular file");
+  const read = readBounded(path, info.size);
+  if (typeof read === "string" || read.length !== info.size) deferNow("assets cannot be read");
+  return read.toString("latin1");
+}
+
+/** assets.yaml in the closed shape, with no ledger beside it. */
+export function plainAssets(env: RoutingEnv): YamlMap {
   const given = env.assetsPath;
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path form");
-  if (readdirSync(dirname(resolve(env.cwd, given))).some((name) => name.startsWith("ledger")))
-    deferNow("ledger history needs Python");
+  if (hasLedger(dirname(resolve(env.cwd, given)))) deferNow("ledger history needs Python");
   // A `..` after a symlink makes the textual cwd name another directory than Python's.
-  if (env.repoRoot === "" || env.cwd.split("/").includes("..")) deferNow("checkout root");
-  requireReadablePolicy(env.repoRoot);
-  const source = readFileSync(resolve(env.cwd, given), "latin1");
+  if (env.cwd.split("/").includes("..")) deferNow("working directory form");
+  const source = regularText(resolve(env.cwd, given));
   if (unsupported.test(source) || decimal.test(source)) deferNow("assets text form");
   const assets = parseYaml(source);
   if (!(assets instanceof Map) || !ASSETS(assets)) deferNow("assets shape");
@@ -132,4 +145,11 @@ export function rankingAssets(env: RoutingEnv): YamlMap {
   const code = source.split("\n").map((line) => line.split(comment)[0] ?? "");
   if (code.join("\n").split(keyToken).length - 1 !== entries(assets)) deferNow("assets key form");
   return assets;
+}
+
+/** `plainAssets` for a ranking, which also reads the checkout's policy. */
+export function rankingAssets(env: RoutingEnv): YamlMap {
+  if (env.repoRoot === "") deferNow("checkout root");
+  requireReadablePolicy(env.repoRoot);
+  return plainAssets(env);
 }
