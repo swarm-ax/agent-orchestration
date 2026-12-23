@@ -1,11 +1,12 @@
 // The open findings `certifyRound` refuses on (CRA #1329 P1-1) against Python. Each case's rounds go
 // into a real ledger with a `complete` row for each implementer run, and `_review_author_runs` reads
 // those runs back. Python's open runs are `_review_resolution_rows` with them, then the
-// `_unresolved_reviews` that are a `_resolution_target` and `blocks_landing`, and the rounds
-// `pending_verification` leaves pending under a qualifier that refuses same-family evidence, as
-// `check_landing`'s does. The rows run on a real checkout, so a delta's resolution of a blocking
-// finding gets Python's git check; the port leaves that finding open, so it certifies less than
-// Python resolves, never more.
+// `_unresolved_reviews` that are a `_resolution_target` and `blocks_landing`, the reviews of the
+// last round's range that `_review_decisions` blocks after `_after_final_review` and
+// `_unresolved_reviews`, and the rounds `pending_verification` leaves pending under a qualifier that
+// refuses same-family evidence, as `check_landing`'s does. The rows run on a real checkout, so a
+// delta's resolution of a blocking finding gets Python's git check; the port leaves that finding
+// open, so it certifies less than Python resolves, never more.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -22,6 +23,7 @@ import {
   MALFORMED,
   OPTIONS,
   round,
+  runsOf,
   UNEXECUTED,
 } from "./lineage-findings-cases.test.ts";
 import { python } from "./turn-harness.process.test.ts";
@@ -29,6 +31,7 @@ import { python } from "./turn-harness.process.test.ts";
 const body = String.raw`
 policy = mod("orch_review_policy")
 verification = mod("orch_review_verification")
+evidence = mod("orch_review_range_evidence")
 
 def authors_of(rows, authors):
     path = os.path.join(tempfile.mkdtemp(), "ledger.jsonl")
@@ -43,13 +46,21 @@ def authors_of(rows, authors):
 def open_runs(rows, options, repo_dir, authors):
     implementers = authors_of(rows, authors)
     checked = rounds._review_resolution_rows(core, rows, options, implementers, repo_dir)
-    blocking = {row["run_id"] for n, row in rounds._unresolved_reviews(core, list(enumerate(checked, 1)))
+    numbered = list(enumerate(checked, 1))
+    blocking = {row["run_id"] for n, row in rounds._unresolved_reviews(core, numbered)
                 if rounds._resolution_target(core, row) and policy.blocks_landing(core, row, n, options)}
+    target = checked[-1]["base"], checked[-1]["head"]
+    matching = evidence._after_final_review(core, [
+        (n, row) for n, row in numbered
+        if row.get("base") and row.get("dirty") is False and (row["base"], row["head"]) == target], target)
+    _, blocked = evidence._review_decisions(core, rounds._unresolved_reviews(core, matching), options)
     qualifies = lambda row, reviewed: row.get("relation") != "same-family"
     pending, _ = verification.pending_verification(
         core, repo_dir, (None, None), checked, [], qualifies, lambda *_: None, options, {})
     held = blocking | {row["run_id"] for row in pending}
-    return [sorted(implementers), [row["run_id"] for row in checked if row["run_id"] in held]]
+    on_range = {id(row) for row in blocked}
+    return [sorted(implementers), [row.get("run_id") or "unrecorded" for row in checked
+                                   if row.get("run_id") in held or id(row) in on_range]]
 
 def ready(row, options):
     return bool(rounds._resolution_source_ready(core, row, 1, options))
@@ -98,11 +109,7 @@ void test("the open findings match Python's, but where the port certifies less (
   for (const [index, entry] of CASES.entries()) {
     const { name, rows, open, python: held = open, options = OPTIONS, authors = [] } = entry;
     const ported = openFindings(rows, options, independence(authors));
-    assert.deepEqual(
-      ported.map((row) => row.run_id),
-      open,
-      name,
-    );
+    assert.deepEqual(runsOf(ported), open, name);
     assert.deepEqual(answers[index], ["ok", [[...authors].sort(), held]], name);
     assert.ok(
       held.every((run) => open.includes(run)),

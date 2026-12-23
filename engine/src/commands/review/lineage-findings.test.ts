@@ -16,6 +16,7 @@ import {
   MALFORMED,
   OPTIONS,
   round,
+  runsOf,
   UNEXECUTED,
 } from "./lineage-findings-cases.test.ts";
 import { Defer } from "./report-text.ts";
@@ -34,11 +35,7 @@ const input = (rows: readonly Row[], options = OPTIONS): CertifyInput => ({
 void test("a clean round certifies nothing while an earlier round's findings stay open (CRA P1-1)", () => {
   for (const { name, rows, open, options = OPTIONS, authors } of CASES) {
     const judged = independence(authors);
-    assert.deepEqual(
-      openFindings(rows, options, judged).map((row) => row.run_id),
-      open,
-      name,
-    );
+    assert.deepEqual(runsOf(openFindings(rows, options, judged)), open, name);
     const why = open.length > 0 ? "an earlier round's open findings" : undefined;
     assert.equal(uncertified(input(rows, options), judged), why, name);
   }
@@ -69,11 +66,7 @@ void test("only the independence of the resolving runs lets a review resolve a f
   const resolved = CASES.filter(({ name }) => names.includes(name));
   assert.equal(resolved.length, names.length);
   for (const { name, rows } of resolved) {
-    assert.deepEqual(
-      openFindings(rows, OPTIONS).map((row) => row.run_id),
-      ["r1"],
-      name,
-    );
+    assert.deepEqual(runsOf(openFindings(rows, OPTIONS)), ["r1"], name);
     const skipped = { kind: "skipped", why: "an earlier round's open findings" };
     assert.deepEqual(certifyRound(input(rows), closed), skipped, name);
     assert.deepEqual(

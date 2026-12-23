@@ -37,6 +37,15 @@ export function round(
 }
 
 const classes = (counts: Row): Row => ({ finding_classes: counts });
+/** How Python's land-check names a round without a run ID. */
+export const UNRECORDED = "unrecorded";
+/** The round without its run ID. */
+const unrecorded = (row: Row): Row =>
+  Object.fromEntries(Object.entries(row).filter(([key]) => key !== "run_id"));
+const clean = round("r2", "clean", [BASE, H1]);
+/** The run IDs of `rows`, as Python's land-check names them. */
+export const runsOf = (rows: readonly Row[]): unknown[] =>
+  rows.map((row) => row.run_id ?? UNRECORDED);
 const r1 = round("r1", "findings", [BASE, H1], classes({ security: 1 }));
 
 export interface FindingsCase {
@@ -118,6 +127,29 @@ export const CASES: readonly FindingsCase[] = [
     ],
     open: ["r1"],
     options: { ...OPTIONS, block_followups_before_cap: true },
+  },
+  {
+    name: "a clean round's follow-ups on the round's range block under block_followups_before_cap",
+    rows: [
+      round("r1", "clean", [BASE, H1], classes({ "follow-up": 1 })),
+      round("r2", "clean", [BASE, H1]),
+    ],
+    open: ["r1"],
+    options: { ...OPTIONS, block_followups_before_cap: true },
+  },
+  {
+    name: "a finding without a run ID on the round's range stays open",
+    rows: [unrecorded(round("r1", "findings", [BASE, H1], classes({ security: 1 }))), clean],
+    open: [UNRECORDED],
+  },
+  {
+    name: "a review of another range resolves no finding on the round's range",
+    rows: [
+      round("r1", "findings", [BASE, H2], classes({ security: 1 })),
+      round("r2", "clean", [REBASED, H3], { resolves: ["r1"] }),
+      round("r3", "clean", [BASE, H2]),
+    ],
+    open: ["r1"],
   },
   {
     name: "an `other` finding blocks",
@@ -273,11 +305,7 @@ export const MALFORMED: readonly Row[] = [[], null].map((unexecuted) =>
 );
 
 /** An earlier round with unexecuted items but no run ID, which `pending_verification` refuses. */
-export const KEYLESS: Row = Object.fromEntries(
-  Object.entries(round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] })).filter(
-    ([key]) => key !== "run_id",
-  ),
-);
+export const KEYLESS: Row = unrecorded(round("r1", "clean", [BASE, H1], { unexecuted: ["tests"] }));
 
 /** Every spelling of `unexecuted` a row may carry: Python's land-check reads only that the key is there. */
 export const UNEXECUTED: readonly unknown[] = [["tests"], true, 1, "x", [], {}, null, false, 0, ""];

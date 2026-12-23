@@ -236,6 +236,33 @@ void test("a clean delta from the findings round's head certifies nothing withou
   assert.deepEqual(certified(stateDb), []);
 });
 
+void test("a clean round certifies nothing while an earlier clean round's follow-ups block before the cap (CRA P1-1 F4)", () => {
+  const { cwd, base, head, keys } = pr("e2e-followups");
+  const stateDb = v4("e2e-followups.sqlite");
+  const env = { AO_DAEMON_STATE_STORE: stateDb };
+  const ref = keys.rows[5]?.[0] ?? "";
+  const flags = ranged(base, head);
+  const [one, two] = oneLedger(cwd, [
+    [...cleanRound("r1", ...flags), "--finding-class", "follow-up=1"],
+    cleanRound("r2", ...flags),
+  ]) as [Row, Row];
+  const plain = stateOf(keys.repo, ref);
+  const options = { ...plain.options.checkout, block_followups_before_cap: true };
+  const state = { ...plain, options: { checkout: options, target: options, none: options } };
+  const range = { cwd, base, head };
+  assert.equal(run(one, state, range, env).rc, 0);
+  const second = run(two, state, range, env);
+  assert.deepEqual([second.rc, second.warned, second.earlier], [0, [], [1]]);
+  assert.deepEqual(
+    second.ledger.map((row) => [row.run_id, row.result, row.finding_classes ?? null]),
+    [
+      ["r1", "clean", { "follow-up": 1 }],
+      ["r2", "clean", null],
+    ],
+  );
+  assert.deepEqual(certified(stateDb), []);
+});
+
 void test("a recorded run ID never certifies again, though its amend writes a row with the earlier range (r1 F1)", () => {
   const { cwd, base, head, keys } = pr("e2e-repeat");
   const range = { cwd, base, head };

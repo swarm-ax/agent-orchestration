@@ -1,1 +1,1 @@
-{"path": "engine/src/commands/review/round-lineage-e2e.process.test.ts", "request": "#617 B4j (CRA #1329 P1-1, r1 F1): the e2e rounds that keep a clean round from certifying over open findings or an implementer's resolution, on one ledger"}
+{"path": "engine/src/commands/review/round-lineage-e2e.process.test.ts", "request": "#617 B4j (CRA #1329 P1-1, r1 F1, r2 F4): the e2e rounds that keep a clean round from certifying over open findings, an implementer's resolution or a clean round's follow-ups, on one ledger"}
