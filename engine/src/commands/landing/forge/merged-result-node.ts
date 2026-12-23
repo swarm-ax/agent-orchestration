@@ -1,11 +1,13 @@
-// Node's ports for `mergedResultCheck`: the temporary tree, the check with its output in a file, and
-// the processes that started during the check and still hold that file once it exits (Linux reads
-// /proc; other platforms ask lsof and ps). The leftover lines are advisory (cases.md D3). scriptc
-// cannot lower spawnSync's file-descriptor stdio, so the native binary cannot carry `nodeRunCheck`.
+// Node's ports for `mergedResultCheck`: the temporary tree, the check writing to Python's pipe (a
+// FIFO that a thread drains as `_pump_check` does while spawnSync waits), and the processes that
+// started during the check and still hold that pipe once it exits (Linux reads /proc; other
+// platforms ask lsof and ps). The leftover lines are advisory (cases.md D3). scriptc cannot lower
+// spawnSync's file-descriptor stdio, so the native binary cannot carry `nodeRunCheck`.
 import { spawnSync } from "node:child_process";
 import type { SpawnSyncReturns } from "node:child_process";
 import * as fs from "node:fs";
 import { constants } from "node:os";
+import { Worker } from "node:worker_threads";
 
 import { pythonRegex } from "../../../parity/regex.ts";
 import type { CheckOutcome, CheckRequest, CheckRun, Holder, TempTree } from "./merged-result.ts";
@@ -14,6 +16,42 @@ import { CHECK_TAIL } from "./merged-result.ts";
 const TOOLS = { PATH: "/usr/sbin:/usr/bin:/bin:/sbin", LC_ALL: "C" };
 const PID = pythonRegex(String.raw`^[0-9]+\Z`);
 const PS_LINE = pythonRegex(String.raw`^ *([0-9]+) (.*)\Z`);
+// The pump's last reads end within a few milliseconds; past this the run defers.
+const PUMP_WAIT_MS = 10_000;
+/** `_pump_check` on a thread: the pipe's last `CHECK_TAIL` bytes; once the check exits (`stop`),
+ * at most 16 more reads. `state` is [stop, done (1, or 2 when a read failed), tail size]. */
+const PUMP = `
+const { workerData: { fd, shared } } = require("node:worker_threads");
+const { readSync } = require("node:fs");
+const state = new Int32Array(shared, 0, 3);
+const chunk = Buffer.alloc(65536);
+let tail = Buffer.alloc(0);
+let drained = 0;
+try {
+  for (;;) {
+    const stop = Atomics.load(state, 0) === 1;
+    if (stop && ++drained > 16) break;
+    let size;
+    try {
+      size = readSync(fd, chunk, 0, chunk.length, null);
+    } catch (error) {
+      if (error.code !== "EAGAIN") throw error;
+      if (stop) break;
+      Atomics.wait(state, 0, 0, 1);
+      continue;
+    }
+    if (size === 0) break;
+    tail = Buffer.concat([tail, chunk.subarray(0, size)]);
+    tail = tail.subarray(Math.max(0, tail.length - ${CHECK_TAIL}));
+  }
+  new Uint8Array(shared, 12).set(tail);
+  Atomics.store(state, 2, tail.length);
+  Atomics.store(state, 1, 1);
+} catch {
+  Atomics.store(state, 1, 2);
+}
+Atomics.notify(state, 1);
+`;
 
 /** `_resetperms` on every directory below `path`, so the second removal can list and unlink. */
 function reset(path: string): void {
@@ -45,31 +83,21 @@ export const nodeTempTree: TempTree = {
 function outcomeOf(result: SpawnSyncReturns<Buffer>): CheckOutcome {
   const error = result.error;
   if (error)
-    return "code" in error && error.code === "ETIMEDOUT"
-      ? { kind: "timeout" }
-      : { kind: "error", message: error.message };
+    return "code" in error && error.code === "ETIMEDOUT" ? { kind: "timeout" } : { kind: "error" };
   // An unknown signal reads NaN, which the caller defers.
   if (result.signal !== null) return { kind: "exit", status: -constants.signals[result.signal] };
   return { kind: "exit", status: result.status ?? NaN };
 }
 
-/** The last `CHECK_TAIL` bytes of the file behind `fd`. */
-function tail(fd: number): Uint8Array {
-  const size = fs.fstatSync(fd).size;
-  const bytes = Buffer.alloc(Math.min(size, CHECK_TAIL));
-  return bytes.subarray(0, fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length));
-}
-
 const processes = (): Set<number> =>
   new Set(fs.readdirSync("/proc").flatMap((entry) => (PID.test(entry) ? [Number(entry)] : [])));
 
-/** The processes absent `before` (which holds this one) that hold `fd`'s file, with their `comm`. */
-function procHolders(before: ReadonlySet<number>, fd: number): Holder[] {
-  const output = fs.fstatSync(fd);
+/** The processes absent `before` (which holds this one) that hold `pipe`, with their `comm`. */
+function procHolders(before: ReadonlySet<number>, pipe: fs.Stats): Holder[] {
   const same = (path: string) => {
     try {
       const file = fs.statSync(path);
-      return file.ino === output.ino && file.dev === output.dev;
+      return file.ino === pipe.ino && file.dev === pipe.dev;
     } catch {
       return false;
     }
@@ -108,29 +136,62 @@ export function lsofHolders(path: string, run = toolOutput): Holder[] {
   return holders;
 }
 
-/** The check under spawnSync: stdin /dev/null, stdout and stderr appended to the output file. */
-export function nodeRunCheck(request: CheckRequest, platform: string = process.platform): CheckRun {
-  const fd = fs.openSync(request.output, "a+", 0o600);
+const close = (fd: number): void => {
   try {
-    const before = platform === "linux" ? processes() : new Set<number>();
-    let outcome: CheckOutcome;
-    try {
-      outcome = outcomeOf(
-        spawnSync(request.file, request.args, {
-          cwd: request.cwd,
-          env: request.env,
-          stdio: ["ignore", fd, fd],
-          timeout: request.timeoutMs,
-          killSignal: "SIGKILL",
-          shell: false,
-        }),
-      );
-    } catch (error) {
-      outcome = { kind: "error", message: error instanceof Error ? error.message : String(error) };
-    }
-    const holders = platform === "linux" ? procHolders(before, fd) : lsofHolders(request.output);
-    return { outcome, output: tail(fd), holders };
-  } finally {
     fs.closeSync(fd);
+  } catch {
+    // Nothing more reads or writes it.
+  }
+};
+
+function spawned(request: CheckRequest, write: number): CheckOutcome {
+  try {
+    return outcomeOf(
+      spawnSync(request.file, request.args, {
+        cwd: request.cwd,
+        env: request.env,
+        stdio: ["ignore", write, write],
+        timeout: request.timeoutMs,
+        killSignal: "SIGKILL",
+        shell: false,
+      }),
+    );
+  } catch {
+    return { kind: "error" };
+  }
+}
+
+/** The check under spawnSync: stdin /dev/null, stdout and stderr on a FIFO at `output`. Any error
+ * of node's own is an error outcome, which the caller defers. */
+export function nodeRunCheck(request: CheckRequest, platform: string = process.platform): CheckRun {
+  const fds: number[] = [];
+  try {
+    if (spawnSync("mkfifo", ["-m", "600", "--", request.output], { env: TOOLS }).status !== 0)
+      throw new Error("no pipe");
+    const read = fs.openSync(request.output, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    fds.push(read);
+    const write = fs.openSync(request.output, fs.constants.O_WRONLY);
+    fds.push(write);
+    const pipe = fs.fstatSync(read);
+    const before = platform === "linux" ? processes() : new Set<number>();
+    const state = new Int32Array(new SharedArrayBuffer(12 + CHECK_TAIL), 0, 3);
+    new Worker(PUMP, { eval: true, workerData: { fd: read, shared: state.buffer } }).unref();
+    // The pump owns `read`: should it not finish, it stays open, so no other file takes its number.
+    fds.length = 0;
+    const outcome = spawned(request, write);
+    close(write);
+    Atomics.store(state, 0, 1);
+    Atomics.notify(state, 0);
+    if (Atomics.wait(state, 1, 0, PUMP_WAIT_MS) === "timed-out") throw new Error("no tail");
+    close(read);
+    if (Atomics.load(state, 1) !== 1) throw new Error("no tail");
+    const output = new Uint8Array(state.buffer, 12, Atomics.load(state, 2)).slice();
+    const holders = () =>
+      platform === "linux" ? procHolders(before, pipe) : lsofHolders(request.output);
+    return { outcome, output, holders };
+  } catch {
+    return { outcome: { kind: "error" }, output: new Uint8Array(), holders: () => [] };
+  } finally {
+    for (const fd of fds) close(fd);
   }
 }

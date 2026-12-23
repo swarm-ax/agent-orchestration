@@ -1,8 +1,8 @@
 // `_merged_result_check` (orch_landing_preflight, cases.md F17): the configured check on a clean
 // checkout of the merged tree. git runs through `Exec` with Python's environment; the check writes
-// its output to a file, so a synchronous run returns at its exit as Python's reader does (Q6), and
-// what still holds that file are the leftovers (D3: those warnings may differ, the result cannot).
-// Where node would spawn, decode or clean up otherwise, the run defers.
+// to a pipe whose last bytes a reader keeps, so a synchronous run returns at its exit as Python's
+// reader does (Q6), and what still holds that pipe are the leftovers (D3: those warnings may
+// differ, the result cannot). Where node would spawn, decode or clean up otherwise, the run defers.
 import { resolve } from "node:path";
 
 import type { Exec } from "../../../core/git-exec.ts";
@@ -28,7 +28,7 @@ const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const replacing = new TextDecoder("utf-8", { ignoreBOM: true });
 const empty = new Uint8Array();
 
-/** The check: argv without a shell, stdin from /dev/null, stdout and stderr appended to `output`. */
+/** The check: argv without a shell, stdin from /dev/null, stdout and stderr on one pipe at `output`. */
 export interface CheckRequest {
   readonly file: string;
   readonly args: readonly string[];
@@ -42,7 +42,7 @@ export interface CheckRequest {
 export type CheckOutcome =
   | { readonly kind: "exit"; readonly status: number }
   | { readonly kind: "timeout" }
-  | { readonly kind: "error"; readonly message: string };
+  | { readonly kind: "error" };
 export interface Holder {
   readonly pid: number;
   readonly name: string;
@@ -51,8 +51,9 @@ export interface CheckRun {
   readonly outcome: CheckOutcome;
   /** The output's last `CHECK_TAIL` bytes. */
   readonly output: Uint8Array;
-  /** Processes the check started that still hold its output once it exits. */
-  readonly holders: readonly Holder[];
+  /** Processes the check started that still hold its output once it exits; asked after the
+   * deadline is read, as Python joins its observer last. */
+  readonly holders: () => readonly Holder[];
 }
 /** `tempfile.TemporaryDirectory`: `make` is `mkdtemp(prefix)`, `remove` is its cleanup. */
 export interface TempTree {
@@ -145,7 +146,7 @@ function gitRun(ports: MergedResultPorts, input: MergedResultInput, env: Record<
       input: empty,
     });
     if (outcome.kind === "timeout") throw new Raised(TIMEOUT);
-    if (outcome.kind === "error") throw new Defer(`Python's OSError decides: ${outcome.message}`);
+    if (outcome.kind === "error") throw new Defer("Python's OSError decides how git fails");
     if (!Number.isInteger(outcome.status))
       throw new Defer("Python numbers this signal; node cannot");
     let stdout: string;
@@ -179,13 +180,14 @@ function runCheck(
   if (launch === "denied") throw new Raised(COULD_NOT_RUN);
   const timeoutMs = Math.max(1, Math.ceil((stop - ports.clock()) * 1000));
   const run = ports.runCheck({ file, args, cwd: checkout, env, timeoutMs, output });
-  const { outcome, holders } = run;
-  if (outcome.kind === "error") throw new Defer(`Python's OSError decides: ${outcome.message}`);
+  const { outcome } = run;
+  if (outcome.kind === "error") throw new Defer("Python's OSError decides how the check fails");
   let skip = 0;
   while (skip < run.output.length && ((run.output[skip] ?? 0) & 0xc0) === 0x80) skip++;
   const tail = run.output.subarray(skip);
-  if (outcome.kind === "timeout" || ports.clock() > stop)
-    return { cause: "timeout", output: tail, holders };
+  const late = outcome.kind === "timeout" || ports.clock() > stop;
+  const holders = run.holders();
+  if (late) return { cause: "timeout", output: tail, holders };
   if (!Number.isInteger(outcome.status)) throw new Defer("Python numbers this signal; node cannot");
   const cause = outcome.status < 0 ? `signal ${-outcome.status}` : `exit ${outcome.status}`;
   return { cause, output: tail, holders };
@@ -226,9 +228,9 @@ function body(
   failed(git(["read-tree", tree]));
   failed(git(["checkout-index", "--all", `--prefix=${checkout}/`]));
   // `check_env`: the configured names the environment holds, then `env` without GIT_INDEX_FILE.
-  const checkEnv: Record<string, string> = {};
-  for (const [name, value] of [...copied(input.env), ...Object.entries(env)])
-    if (name !== "GIT_INDEX_FILE") checkEnv[name] = value;
+  const checkEnv = Object.fromEntries(
+    [...copied(input.env), ...Object.entries(env)].filter(([name]) => name !== "GIT_INDEX_FILE"),
+  );
   const run = runCheck(ports, input, checkout, checkEnv, `${directory}/output`);
   const holders = [...run.holders].sort((left, right) => left.pid - right.pid);
   for (const { pid, name } of holders)
