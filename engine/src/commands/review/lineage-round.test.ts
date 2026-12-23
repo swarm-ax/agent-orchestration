@@ -197,6 +197,24 @@ void test("only a clean, clean-tree, fully covered first-time round at a full he
   assert.equal(uncertified({ ...rebased, coverage: { verifiedRangeDiffs: true } }), undefined);
 });
 
+void test("a run that resolves nothing, or an identity without its catalog, never certifies (A1b)", () => {
+  const identity = { ...row, implementer: "claude-opus-5-5", model: "gpt-6-3-astra" };
+  const judged: CertifyInput = { ...clean, row: identity, rows: [[0, identity]] };
+  const independence = (...authors: string[]) => ({
+    authors: new Set(authors),
+    verifies: () => false,
+  });
+  assert.equal(uncertified(judged), "an identity without its catalog");
+  assert.equal(uncertified(judged, independence("r1")), undefined);
+  assert.equal(uncertified(judged, independence("r9")), "a disqualified or author's run");
+  assert.equal(uncertified(clean, independence("r9")), "a disqualified or author's run");
+  assert.equal(uncertified(clean, independence()), undefined);
+  // A replay and a row that is no round say so first.
+  assert.equal(uncertified({ ...judged, replayed: true }), "a replayed run ID");
+  const listed = { ...identity, event: "self-review" };
+  assert.equal(uncertified({ ...judged, row: listed }), "not a review round");
+});
+
 const blob = (path: string, char: string): ObservedBlob => ({
   path,
   blobSha: sha(char),
