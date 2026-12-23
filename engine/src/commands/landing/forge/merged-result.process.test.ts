@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { pythonRegex } from "../../../parity/regex.ts";
@@ -388,7 +388,8 @@ void test("the pump's JSON reads in a closed world: anything else is no run", ()
 });
 
 void test("a pump that dies is an error outcome, which defers without a path, and no node outlives node (F3)", async () => {
-  const root = mkdtempSync(join(tmpdir(), "b6k-dead-"));
+  // Absolute: the check runs in another cwd than node.
+  const root = resolve(mkdtempSync(join(tmpdir(), "b6k-dead-")));
   const pids: number[] = [];
   try {
     // The check kills the pump that runs it.
@@ -410,7 +411,7 @@ nodeRunCheck({ file: "sh", args: ["-c", 'echo $PPID $$ > "$1.new"; mv "$1.new" "
     };
     const until = async (ready: () => boolean) => {
       for (let waited = 0; !ready() && waited < 10_000; waited += 50)
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await new Promise((wake) => setTimeout(wake, 50));
       return ready();
     };
     assert.ok(await until(() => existsSync(ids)));
