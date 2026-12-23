@@ -14,6 +14,10 @@ import type { RecordPorts, Row } from "./entry.ts";
 import { A, B, C, D, json, mostly, recorder, sha } from "./turn-harness.process.test.ts";
 import type { Op } from "./turn-harness.process.test.ts";
 
+export { A, B, recorder } from "./turn-harness.process.test.ts";
+export { capRecorder };
+export type { CapState };
+
 export const NOW = "2026-01-01T12:30:45";
 /** `uuid.uuid4().hex` on both sides, in order. */
 export const KEYS = Array.from({ length: 4 }, (_, index) => (index + 1).toString(16).repeat(32));
