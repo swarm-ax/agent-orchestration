@@ -1,0 +1,132 @@
+// F15.2-F15.5, `orch_landing_once._confirm_admission`, `_read_admission`, `_save_admission` and
+// `_removed_from_queue`: a queued or merged status settles a reviewed one-call landing only on the
+// admitted range, and a removal names the retry. `a` is the namespace record the landing copies,
+// which these update as Python's do.
+import { isAscii, shellQuote } from "../../../commands-dispatch/pycompat.ts";
+import { Defer } from "../../review/report-text.ts";
+import { admissionPath } from "../args.ts";
+import { landCheckCommand, optStr } from "../command.ts";
+import type { LandArgs } from "../command.ts";
+import type { Admission, AdmissionPorts } from "./admission-ports.ts";
+import { PyOSError, PyValueError } from "./errors.ts";
+import { pyDumps } from "./executable.ts";
+import { isPrintableText } from "./forge-text.ts";
+import { isDict, type PyJson, type PyObject } from "./py-json.ts";
+import { pyEq } from "./py-value.ts";
+
+/** `_LandingSettled(status)`: the forge already reports this invocation's terminal outcome. */
+export class LandingSettled extends Error {
+  readonly status: string;
+  constructor(status: string) {
+    super(status);
+    this.status = status;
+  }
+}
+
+/** `_read_admission`: the admission file as a dict; an unreadable file or another value is empty. */
+export function readAdmission(ports: AdmissionPorts, path: string): PyObject {
+  try {
+    const cached = ports.files.readJson(path);
+    return isDict(cached) ? cached : new Map();
+  } catch (error) {
+    if (error instanceof PyOSError || error instanceof PyValueError) return new Map();
+    throw error;
+  }
+}
+
+/** `_save_admission`: the reviewed head and base branch, or an advisory when the file is not
+ * writable. */
+export function saveAdmission(
+  ports: AdmissionPorts,
+  admission: Admission,
+  current: PyObject,
+): void {
+  const [head, baseRef] = [current.get("head"), current.get("base_ref")];
+  if (head === undefined || baseRef === undefined)
+    throw new Defer("Python raises KeyError for a reviewed range without head or base_ref");
+  const text =
+    pyDumps(
+      new Map([
+        ["head", head],
+        ["base_ref", baseRef],
+      ]),
+    ) + "\n";
+  try {
+    ports.files.atomicText(admissionPath(admission.raw, admission.ledgerRealpath), text);
+  } catch (error) {
+    if (!(error instanceof PyOSError)) throw error;
+    ports.out("advisory: restore ledger write access to remember the admitted reviewed head");
+  }
+}
+
+/** `_review_fix_command(a, _default_repo_dir(a.repo or "."), a.repo_name, a.target, head=head)`. */
+export function reviewFixAt(ports: AdmissionPorts, a: LandArgs, head: PyJson): string {
+  const repo = optStr(a, "repo") ?? "";
+  const root = ports.repoDir(repo === "" ? "." : repo);
+  return ports.reviewFix(a, root, a["repo_name"], a["target"], null, head);
+}
+
+/** A head or base branch Python's f-string prints. */
+function shown(value: PyJson): string {
+  if (typeof value !== "string") throw new Defer("a status head or branch that is not text");
+  return value;
+}
+
+/** `_confirm_admission(core, a, status, head, branch, reviewed)`: an unreviewed status records what
+ * it observed; a reviewed one on the admitted range settles; anything else asks for a review fix. */
+export function confirmAdmission(
+  ports: AdmissionPorts,
+  a: Record<string, unknown>,
+  admission: Admission,
+  status: string,
+  head: PyJson,
+  branch: PyJson,
+  reviewed: PyObject | null,
+): void {
+  const admitted =
+    reviewed !== null && reviewed.size > 0
+      ? reviewed
+      : readAdmission(ports, admissionPath(admission.raw, admission.ledgerRealpath));
+  const requested = optStr(a, "head") ?? "";
+  if (!isAscii(requested)) throw new Defer("a non-ASCII --head");
+  if (requested === "" || pyEq(head, requested.toLowerCase())) {
+    if (reviewed === null) {
+      a["_observed_landing"] = [status, head];
+      return;
+    }
+    const range = [admitted.get("head") ?? null, admitted.get("base_ref") ?? null];
+    if (pyEq(head, range[0] ?? null) && pyEq(branch, range[1] ?? null)) {
+      ports.validateEffect(reviewed);
+      saveAdmission(ports, admission, reviewed);
+      throw new LandingSettled(status);
+    }
+  }
+  const message = `${status} head ${shown(head)} on ${shown(branch)} does not match the admitted reviewed range`;
+  a["_landing_recovery"] = reviewFixAt(ports, a, head);
+  throw new PyValueError(message);
+}
+
+/** `_removed_from_queue(core, a, reason, event_id)`: the retry for a stable removal id, else the
+ * executable adapter to fix. */
+export function removedFromQueue(
+  a: Record<string, unknown>,
+  reason: PyJson,
+  eventId: PyJson,
+): never {
+  if (typeof reason !== "string") throw new Defer("a merge queue removal reason that is not text");
+  let why = reason;
+  if (
+    typeof eventId === "string" &&
+    eventId !== "" &&
+    isPrintableText(eventId) &&
+    !eventId.startsWith("-")
+  )
+    a["_landing_recovery"] = landCheckCommand(a, ["--retry-removed", eventId], ["head", "base"]);
+  else if (a["adapter"] !== "github") {
+    const adapter = a["adapter"];
+    if (typeof adapter !== "string") throw new Defer("shlex.quote needs an adapter that is text");
+    a["_landing_recovery"] = '"${EDITOR:-vi}" ' + shellQuote(adapter);
+    why += "; make the adapter report a stable removal_id before retrying";
+  }
+  throw new PyValueError("removed from the merge queue: " + why);
+}
