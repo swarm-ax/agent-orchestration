@@ -6,10 +6,11 @@
 // executable adapter run with its secret redaction, the forge call with its range check, the
 // CI reports with their advisory cache, the merged-result check, and the checkout's forge remotes
 // with the advertised head land-check's fact reader reads, the landing ref key, the landing locks
-// over the engine's lock database, and the queue receipt's `--status` read and merged reconcile
-// with the PR's lineage closing.
+// over the engine's lock database, the queue receipt's `--status` read and merged reconcile
+// with the PR's lineage closing, and the base invariance with its read-only commit fetch.
 // Every gh, adapter and git run goes through the `Exec` port, after the PATH probe `gh-node.ts` reads.
 export * from "./adapter-call.ts";
+export * from "./base-invariant.ts";
 export * from "./blobs.ts";
 export * from "./checks.ts";
 export * from "./ci-cache.ts";
@@ -25,12 +26,14 @@ export * from "./github-landing.ts";
 export * from "./github-status.ts";
 export * from "./landing-adapter.ts";
 export * from "./landing-state.ts";
+export * from "./local-git.ts";
 export * from "./markers.ts";
 export * from "./merged-lineage.ts";
 export * from "./merged-receipt.ts";
 export * from "./merged-result-node.ts";
 export * from "./merged-result.ts";
 export * from "./node-locks.ts";
+export * from "./policy-blob.ts";
 export * from "./py-json.ts";
 export * from "./py-repr.ts";
 export * from "./py-value.ts";
