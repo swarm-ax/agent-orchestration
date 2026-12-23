@@ -682,6 +682,12 @@ class TestCliRule(unittest.TestCase):
         self.assertEqual(repo.cli_mentions(text), [(1, "orch", "check", ["--full"]), (1, "orch", "select", ["--role"])])
 
 
+    def test_shell_install_is_separate_from_python_cli(self):
+        root = fixture_dir(self)
+        write(root, "AGENTS.md", "Run `sh scripts/orch install` and `scripts/orch check --bogus`.\n")
+        errors = repo.run_checks(root).errors
+        self.assertEqual(errors, ["cli: AGENTS.md:1: scripts/orch check has no flag --bogus"])
+
     def test_mentions_come_from_code_only_with_flags_per_mention(self):
         text = (
             "Prose orch.py nope is ignored. Run `orch.py check --full` then `repo.py release --root X`.\n"
