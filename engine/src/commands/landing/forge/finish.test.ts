@@ -128,15 +128,15 @@ function setup(script: Partial<Record<string, (...args: never[]) => unknown>> = 
       return call("recheck", null)() as ReturnType<FinishPorts["recheck"]>;
     },
     landingAdvice: (_a, head) => `; advice for ${head}`,
-    queueGithub: (queue, _a, current, live, decision, attestation, land, options) => {
-      events.push(["github", current.get("head"), live === current, decision.get("decision")]);
+    queueGithub: (queue, _a, current, live, receipt, attestation, land, options) => {
+      events.push(["github", current.get("head"), live === current, receipt.get("decision")]);
       events.push(["options", attestation, land, options.regime, options.repoDir]);
       queue.out("queued by github");
       options.beforeMutate?.();
       return call("github", "queued")() as string;
     },
-    queueExecutable: (queue, _a, current, saved, decision, _attestation, options) => {
-      events.push(["executable", current.get("head"), saved, decision.get("decision")]);
+    queueExecutable: (queue, _a, current, saved, receipt, _attestation, options) => {
+      events.push(["executable", current.get("head"), saved, receipt.get("decision")]);
       queue.out("queued by the adapter");
       options.beforeMutate?.();
       return call("executable", "queued; run the status command above")() as string;
@@ -332,12 +332,12 @@ void test("F14.5 and F14.6: a receipt must be the decision, and a queued one nee
     held("receipt-or-forge", `receipt does not match current policy or evidence; rerun ${fresh}`),
   );
   assert.deepEqual(other.events, []);
-  const status = statusCommand({ ...SAVED });
-  const queued = decision({ decision: "queued", queue: true });
   const queue = { inputs: { ...INPUTS, enqueue: true } };
+  const queued = decision({ decision: "queued", queue: true }, queue.inputs);
   for (const a of [SAVED, { ...SAVED, adapter: "github" }, { ...SAVED, operation: "queue" }]) {
     const inputs = a === SAVED ? {} : queue;
     const { got } = finish(a, queued, inputs);
+    const status = statusCommand({ ...a });
     assert.deepEqual(
       got,
       held("receipt-or-forge", `already queued; run ${status}`),
@@ -345,6 +345,7 @@ void test("F14.5 and F14.6: a receipt must be the decision, and a queued one nee
     );
   }
   // An executable merge queue confirms the queued receipt under the lock.
+  const status = statusCommand({ ...SAVED });
   const confirmed = finish(SAVED, queued, queue);
   const lock = targetLockPath(setup().ports.queue.files, LEDGER, REF);
   assert.deepEqual(
@@ -396,15 +397,17 @@ void test("F14.7: a live range that moved holds with the fresh receipt, and GitH
 void test("F14.8 and F14.10: the queue prints its status command first, and a recheck hold stops it", () => {
   const status = statusCommand({ ...SAVED });
   const queue = { inputs: { ...INPUTS, enqueue: true, merge_queue_checks: "in-queue" } };
-  const github = finish({ ...SAVED, adapter: "github" }, decision({ queue: true }), queue);
+  const receipt = decision({ queue: true }, queue.inputs);
+  const github = finish({ ...SAVED, adapter: "github" }, receipt, queue);
   assert.deepEqual(github.got, passed("queued; run the status command above; then announce"));
-  assert.deepEqual(github.lines, [`status: ${status}`, "queued by github"]);
+  const shown = statusCommand({ ...SAVED, adapter: "github" });
+  assert.deepEqual(github.lines, [`status: ${shown}`, "queued by github"]);
   assert.deepEqual(github.events.slice(-3), [
     ["github", H, true, "land"],
     ["options", null, "make land", "in-queue", "repo"],
     ["recheck", LEDGER],
   ]);
-  const executable = finish(SAVED, decision({ queue: true }), queue);
+  const executable = finish(SAVED, receipt, queue);
   assert.deepEqual(executable.got, passed("queued; run the status command above; then announce"));
   assert.deepEqual(executable.lines, [`status: ${status}`, "queued by the adapter"]);
   const stop = {
@@ -414,7 +417,7 @@ void test("F14.8 and F14.10: the queue prints its status command first, and a re
     lastReason: "review",
   };
   let rechecks = 0;
-  const before = finish(SAVED, decision({ queue: true }), queue, {
+  const before = finish(SAVED, receipt, queue, {
     recheck: () => (++rechecks === 2 ? stop : null),
   });
   assert.deepEqual(before.got, stop);

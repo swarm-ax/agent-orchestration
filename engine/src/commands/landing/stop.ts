@@ -12,6 +12,8 @@ export type LandingStop = {
   readonly recovery?: string;
   /** `gate.passed()` ran first: the gate records a pass. */
   readonly passed?: true;
+  /** `gate.inputs = None` ran first: the gate records the hold without its input digest. */
+  readonly withoutInputs?: true;
   /** `gate.repo`, `gate.now` and `gate.grants` when the decision set them before the hold. */
   readonly gate?: GateContext;
 };

@@ -5,6 +5,7 @@ import type { LandArgs } from "../command.ts";
 import type { JsonObject, Prepared } from "../ports.ts";
 import { LandingError } from "../stop.ts";
 import { PyValueError } from "./errors.ts";
+import type { LandingPreflight } from "./finish-ports.ts";
 import { rangeOf, toPy } from "./landing-adapter.ts";
 import { prepareRange } from "./prepare.ts";
 import type { PreparePorts } from "./prepare.ts";
@@ -20,13 +21,14 @@ export interface PrepareFactsPorts {
   readonly repoDir: string;
 }
 
-/** `_prepare_landing` after P9: the namespace with the review range, and the preflight. */
+/** `_prepare_landing` after P9: the namespace with the review range, the core's copy of the
+ * range, and the `LandingPreflight` `_finish_landing` takes. */
 export function preparedLanding(
   ports: PrepareFactsPorts,
   a: LandArgs,
   oneCall: boolean,
   saved: JsonObject | null,
-): { readonly a: LandArgs; readonly prepared: Prepared } {
+): { readonly a: LandArgs; readonly prepared: Prepared; readonly preflight: LandingPreflight } {
   const draft: Record<string, unknown> = { ...a };
   const receipt = saved === null ? null : (toPy(saved) as PyObject);
   try {
@@ -34,8 +36,15 @@ export function preparedLanding(
     // The core's copy of the range, made before P10 so that its defers come before any fetch.
     const state = rangeOf(current);
     const input = { repoDir: ports.repoDir, oneCall, item, current, saved: receipt };
-    prepareRange(ports.git, draft, { ...input, freshReceipt: () => freshReceipt(draft) });
-    return { a: draft, prepared: { item, state } };
+    const coordinates = prepareRange(ports.git, draft, {
+      ...input,
+      freshReceipt: () => freshReceipt(draft),
+    });
+    return {
+      a: draft,
+      prepared: { item, state },
+      preflight: { item, current, coordinates, saved: receipt },
+    };
   } catch (error) {
     if (!(error instanceof PyValueError)) throw error;
     const recovery = draft["_landing_recovery"];

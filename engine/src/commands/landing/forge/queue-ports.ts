@@ -53,8 +53,8 @@ export interface QueuePorts {
     live: PyJson,
     check: RangeCheck,
   ) => PyObject;
-  /** `orch_identity_admission.validate_effect(live=live)`. */
-  readonly validateEffect: (live: PyObject) => void;
+  /** `orch_identity_admission.validate_effect(live=live)`; null is the call without `live`. */
+  readonly validateEffect: (live: PyObject | null) => void;
 }
 
 /** The keyword arguments both queue functions take. */
