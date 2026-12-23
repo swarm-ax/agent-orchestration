@@ -22,9 +22,12 @@ import { Buffer } from "node:buffer";
 
 import { shellQuote, shown } from "./text.ts";
 
-/** One fixed action per digest kind, in severity order: S1's alerts plus four digest-only kinds. */
+/**
+ * One fixed action per digest kind, in severity order: S1's alerts plus four digest-only kinds.
+ * `unparsed` ranks last: a Markdown file in the plans dir that is not a readable plan must never
+ * hide an operational alert behind top_k or the token budget (#1631).
+ */
 const ACTIONS = {
-  unparsed: "repair the plan as its stderr note says, so the local tick can read it",
   failed: "inspect the failed thread, then retry or reassign the item",
   quota: "wait for the provider reset or move the item to another provider",
   interrupted: "resume the interrupted thread or reassign the item",
@@ -37,6 +40,7 @@ const ACTIONS = {
   "owner-missing": "set Owner thread: in the plan",
   "snapshot-stale": "refresh the conversation snapshot",
   "repo-unavailable": "restore the plans dir or remove it from fleet.supervisor_plans_dirs",
+  unparsed: "repair the plan as its stderr note says, so the local tick can read it",
 } as const;
 
 type DigestKind = keyof typeof ACTIONS;

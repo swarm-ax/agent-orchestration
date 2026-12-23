@@ -524,14 +524,38 @@ void test("notes: the first 5, each cut to 160 code points, and a count of the r
   assert.equal(doc.notes_more, 3);
 });
 
-void test("byKind follows severity order, unobserved last", () => {
+void test("byKind follows severity order, unparsed after the operational kinds, unobserved last", () => {
   const rows = [
     row({ kind: "stalled" }),
     row({ kind: "unparsed", item: null, thread: null }),
     row({ kind: "failed", item: "I3" }),
   ];
   const { doc } = digest(rows, { unobserved: 2 });
-  assert.deepEqual(Object.keys(doc.totals.byKind), ["unparsed", "failed", "stalled", "unobserved"]);
+  assert.deepEqual(Object.keys(doc.totals.byKind), ["failed", "stalled", "unparsed", "unobserved"]);
+});
+
+void test("unparsed drafts never hide real alerts behind top_k (#1631)", () => {
+  const drafts = many(30, (index) => ({
+    kind: "unparsed",
+    plan: `draft-${String(index).padStart(3, "0")}`,
+    item: null,
+    thread: null,
+    owner: null,
+  }));
+  const alerts = [
+    row({ kind: "not open", plan: "real", item: "I1" }),
+    row({ kind: "owner-missing", plan: "real", item: null, thread: null, owner: null }),
+    row({ kind: "failed", plan: "real", item: "I2" }),
+    row({ kind: "repo-unavailable", plan: null, item: null, thread: null, dir: "/plans" }),
+  ];
+  const { doc } = digest([...drafts, ...alerts], { topK: 4 });
+  assert.deepEqual(
+    doc.items.map((item) => item.kind),
+    ["failed", "not open", "owner-missing", "repo-unavailable"],
+  );
+  assert.equal(doc.omitted.byKind.unparsed, 30);
+  const tight = digest([...drafts, ...alerts], { maxTokens: 500 });
+  assert.ok(tight.doc.items.slice(0, 4).every((item) => item.kind !== "unparsed"));
 });
 
 const kinds = fc.constantFrom(...DIGEST_KINDS);
