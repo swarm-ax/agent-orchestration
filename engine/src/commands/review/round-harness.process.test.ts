@@ -2,8 +2,8 @@
 // review_round_cmd with the recorded turn, the report, the target, the reviewed range, git, the
 // identity router, the options readers and the fix command stubbed to log their inputs, and the ports
 // with the same stubs.
-// The round's own rules, review_result, the report files and the verification hold are real; the
-// gate it holds logs what it would record.
+// The round's own rules, review_result, the report files, the reviewer identity with its catalog and
+// the verification hold are real; the gate it holds logs what it would record.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -166,10 +166,6 @@ def stubbed(st):
         if a_.from_report and written:
             note("store", None, repo_dir, ref)
 
-    def identity(core_, a_, *rest):
-        given = (a_.reviewer, a_.implementer, a_.report, a_.head if a_.base is None else None)
-        return note("identity", ({}, None)) if given != (None,) * 4 else ({}, None)
-
     stubs = dict(
         _assets_at=assets_at, _log_repo=log_repo, _default_repo_dir=lambda: note("defaultRepoDir", "/default"),
         def_assets=lambda: "/assets.yaml", def_ledger=lambda ap: ap + ".jsonl",
@@ -188,7 +184,7 @@ def stubbed(st):
             patched(mod("orch_review_land"), finish_and_land=reached("land", 5)), \
             patched(rounds, _load_selection=lambda core_, a_: note("selection", None) if a_.selection else None,
                     _pr_text_review=reached("textReview", 6), _inspect_review=reached("inspect", 8),
-                    _review_identity=identity, _review_options=review_options, _record_review=record,
+                    _review_options=review_options, _record_review=record,
                     _finish_recording=finish, _store_imported_report=store):
         yield
 

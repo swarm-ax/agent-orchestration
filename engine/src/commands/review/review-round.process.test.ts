@@ -27,14 +27,26 @@ const seldom = (...choices: (readonly string[])[]): fc.Arbitrary<readonly string
     { weight: 30, arbitrary: fc.constant([]) },
     { weight: choices.length * 2, arbitrary: fc.constantFrom(...choices) },
   );
+// A same-model review: Python refuses it from the harness's own thread, which the port does not read.
+const SAME_MODEL = [
+  "--reviewer",
+  "anthropic:claude-opus-5-5@high",
+  "--implementer",
+  "claude-opus-5-5",
+];
+const CROSS = ["--reviewer", "openai:gpt-6-3-astra@high", "--implementer", "claude-opus-5-5"];
+const SAME_FAMILY = [
+  "--reviewer",
+  "anthropic:claude-sonnet-5-5@high",
+  "--implementer",
+  "claude-opus-5-5",
+];
 const DEFERRED = [
-  ["--head", B],
-  ["--reviewer", "p:m@high"],
+  [...SAME_MODEL, "--head", B],
   ["--cap"],
   ["--brief"],
   ["--land", "--adapter", "./a"],
   ["--selection", "sel"],
-  ["--report", URL],
   // Python adds the counts exactly; their JS sum rounds past 2**53 (#1632 r1 F2).
   [
     "--result",
@@ -93,6 +105,14 @@ const roundArgv = fc.record({
     ["--base", A, "--head", B, "--evidence", "ci", "--dirty"],
     ["--base", "abc", "--head", B],
     ["--base", A, "--head", B, "--rebase-from", C],
+  ),
+  identity: seldom(
+    ["--head", B],
+    ["--reviewer", "p:m@high"],
+    ["--report", URL],
+    [...CROSS, "--head", B, "--report", URL],
+    CROSS,
+    SAME_FAMILY,
   ),
   deferred: fc.oneof(
     { weight: 500, arbitrary: fc.constant([]) },
@@ -287,6 +307,8 @@ const EDGES: readonly (readonly [readonly string[], State])[] = [
     fixedState({ ...FRESH, range: RANGE }),
   ],
   [[...REVIEW, "--base", A, "--head", B], fixedState({ ...TIPPED, range: {} })],
+  // The range's head replaces the identity's in place.
+  [[...REVIEW, ...SAME_FAMILY, "--base", A, "--head", B], fixedState({ ...FRESH, range: RANGE })],
   // An empty --base is still given: Python reads the range whenever `a.base is not None`.
   [[...REVIEW, "--base", "", "--head", B], fixedState({ ...FRESH, range: RANGE })],
   [[...REVIEW, "--repo-name", "o-r"], fixedState({ checkout_repo: "o-r" })],
@@ -373,6 +395,13 @@ void test("review-round from the compatibility hold to the report matches the Py
     `"checkout_head":"${B}"}`,
     '["reviewedRange","/default"]',
     `"role":"reviewer","base":"${A}","head":"${B}","dirty":false,"evidence":["ci"],"result":"clean"`,
+    "--head missing: pass --head with the full reviewed commit SHA and rerun review-round",
+    "--reviewer missing: pass --reviewer P:M@E from the dispatch receipt and rerun review-round",
+    `"role":"reviewer","head":"${B}","provider":"openai","model":"gpt-6-3-astra","effort":"high",` +
+      '"implementer":"claude-opus-5-5","family":"openai","author_family":"anthropic",' +
+      `"relation":"cross-family","report":"${URL}"`,
+    `"relation":"same-family","base":"${A}","dirty":false`,
+    '["assets","/assets.yaml"],["record"',
   ]);
 });
 
@@ -389,11 +418,10 @@ void test("a deferred review-round never reaches the write, prints nothing and k
       (flags) =>
         [[...REVIEW.slice(0, 5), ...flags], fixedState({ ...FRESH, warning: "drift" })] as const,
     ),
-    // The report's advisory prints before the reviewer identity, `--land` and `--report`.
+    // The report's advisory prints before a same-model identity and `--land`.
     ...[
-      ["--reviewer", "p:m@high"],
+      [...SAME_MODEL, "--head", B],
       ["--land", "--adapter", "./a"],
-      ["--report", URL],
     ].map(
       (flags) =>
         [[...REVIEW.slice(0, 5), ...report("advised.md"), ...flags], fixedState(FRESH)] as const,
