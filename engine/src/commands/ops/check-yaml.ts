@@ -18,7 +18,11 @@ const marker = pythonRegex(String.raw`^[&!*>|%@?"']`);
 const opener = pythonRegex(String.raw`^[\[{]`);
 const flow = pythonRegex(String.raw`^(?:\[.*\]|\{.*\})$`);
 const anchor = pythonRegex(String.raw`[&!*]`);
-const inexact = pythonRegex(String.raw`[0-9]{15}|[0-9]\.0+(?![0-9])`);
+const numeric = pythonRegex(String.raw`(\.?[0-9][0-9_.]*(?:[eE][+-]?[0-9]+)?)`);
+// Rounding can turn a float, which Python refuses as an integer, into one.
+const inexact = (token: string, at: number): boolean =>
+  at % 2 === 1 &&
+  (token.length >= 15 || (pythonRegex("[.eE]").test(token) && Number.isInteger(Number(token))));
 const SPACES = ["\t", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"];
 
 function balanced(value: string): boolean {
@@ -99,7 +103,7 @@ function plainYaml(text: string): boolean {
     });
     const bare = parts.join("").replace(comment, "").trimEnd();
     if (bare === "") continue;
-    if (inexact.test(bare)) return false;
+    if (bare.split(numeric).some(inexact)) return false;
     const entry = entryOf(bare);
     if (entry === undefined || !plainValue(entry.value) || !place(levels, entry, opened))
       return false;

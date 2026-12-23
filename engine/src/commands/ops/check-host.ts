@@ -53,12 +53,8 @@ function knownKeys(key: string, value: string): boolean {
 }
 
 function checkoutRoot(ctx: OpsContext): string {
-  const git = runGit(spawnTextExec, ["rev-parse", "--show-toplevel"], {
-    cwd: ctx.cwd,
-    env: ctx.env,
-  });
-  const top = git.code === 0 ? git.stdout.trim() : "";
-  return top !== "" && existsSync(top) ? top : ctx.cwd;
+  const git = runGit(spawnTextExec, ["rev-parse", "--show-toplevel"], ctx);
+  return git.code === 0 && existsSync(git.stdout.trim()) ? git.stdout.trim() : ctx.cwd;
 }
 
 export function plainPolicy(ctx: OpsContext): boolean {

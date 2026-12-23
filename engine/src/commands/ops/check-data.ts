@@ -109,8 +109,8 @@ function plainProvider(provider: YamlValue, catalog: YamlMap): boolean {
 export function plainAssets(assets: YamlMap, example: YamlMap, catalog: YamlMap): boolean {
   const top = ["version", "updated", "preferences", "providers", "harnesses"];
   if (![...assets.keys()].every((key) => top.includes(key))) return false;
-  const harnesses = assets.get("harnesses") ?? null;
-  if (harnesses !== null && !isDeepStrictEqual(harnesses, new Map())) return false;
+  if (!isDeepStrictEqual(assets.get("harnesses") ?? new Map<string, YamlValue>(), new Map()))
+    return false;
   const preferences = assets.get("preferences") ?? new Map<string, YamlValue>();
   if (!(preferences instanceof Map) || !within(preferences, example.get("preferences")))
     return false;

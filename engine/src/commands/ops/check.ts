@@ -35,8 +35,7 @@ function rejected(flag: string, bad: string): SelectionResult {
 }
 
 function cleanCheck({ flags }: Parsed, ctx: OpsContext): SelectionResult {
-  if (flags.has("--now")) deferNow("--now needs Python");
-  if (flags.has("--catalog")) deferNow("another catalog needs Python validation");
+  if (flags.has("--now") || flags.has("--catalog")) deferNow("these flags need Python");
   const now = ctx.now?.() ?? Date.now();
   const full = fromCwd(ctx.cwd, assetsFile(ctx, flags.get("--assets")));
   const assets = mapping(full, "catalog and assets checks need Python", MAX_LIST);
@@ -52,8 +51,7 @@ function cleanCheck({ flags }: Parsed, ctx: OpsContext): SelectionResult {
     plainAccounts(ctx, assets.get("providers") ?? []) &&
     recentInstall(ctx, flags.get("--lockfile"), now) &&
     currentGh(ctx);
-  if (!quiet) deferNow("the host has something to report");
-  return handled(0, ["ok: catalog and assets valid"]);
+  return quiet ? handled(0, ["ok: catalog and assets valid"]) : deferNow("host report");
 }
 
 export function runCheck(argv: readonly string[], ctx: OpsContext): OpsCommandResult {

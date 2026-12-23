@@ -116,6 +116,11 @@ const cases: Case[] = [
     "F1 integer rule past double precision",
     providers("{id: a, tpm_limit: 1.0000000000000000001}"),
   ),
+  deferred(
+    "F1 float that rounds to an integer",
+    providers("{id: a, max_concurrent: 99999999999999.001}"),
+  ),
+  deferred("F1 exponent for an integer", providers("{id: a, tpm_limit: 1e3}")),
   deferred("F1 overflowing budget", providers(`{id: a, budget_usd: ${"9".repeat(320)}.0}`)),
   deferred("F1 float preference", prefs("escalation: {max: 2.0}")),
   deferred("F2 quoted flow key", providers("{id: a, 'id': b}")),
@@ -243,33 +248,36 @@ await test("F6 the pinned freshness date follows the oldest catalog index", () =
 // F7: the public entry point. The router takes the engine from the default assets file, which
 // opts in to hybrid, while `--assets` names the file under check. An empty PATH holds no
 // Python, so a bridged run would fail instead of printing the oracle's bytes.
-await test("check through cli.ts answers for a hybrid host", () => {
-  const dir = mkdtempSync(join(tmpdir(), "check-cli-"));
-  try {
-    lay(dir, {
-      name: "cli",
-      files: {
-        "home/.config/agent-orchestration/assets.yaml":
-          "preferences:\n  runtime:\n    engine: hybrid\n",
-      },
-    });
-    const args = ["check", "--assets", example];
-    const options = { cwd: join(dir, "work"), encoding: "utf8", timeout: 60_000 } as const;
-    const home = join(dir, "home");
-    const python = spawnSync("python3", ["-I", orch, ...args], {
-      ...options,
-      env: { HOME: home, PATH: process.env.PATH ?? "" },
-    });
-    const cli = spawnSync(process.execPath, [join(root, "engine/src/cli.ts"), ...args], {
-      ...options,
-      env: { HOME: home, PATH: "" },
-    });
-    assert.deepEqual(
-      [cli.status, cli.stdout, cli.stderr],
-      [python.status, python.stdout, python.stderr],
-    );
-    assert.equal(cli.stdout, "ok: catalog and assets valid\n");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+for (const row of [undefined, "{id: a, max_concurrent: 99999999999999.001}"]) {
+  await test(`check through cli.ts on a hybrid host: ${row ?? "clean"}`, () => {
+    const dir = mkdtempSync(join(tmpdir(), "check-cli-"));
+    try {
+      const hybrid = "preferences:\n  runtime:\n    engine: hybrid\n";
+      const files: Record<string, string> = {
+        "home/.config/agent-orchestration/assets.yaml": hybrid,
+      };
+      if (row !== undefined) files["work/a.yaml"] = `providers:\n  - ${row}\n`;
+      lay(dir, { name: "cli", files });
+      const args = ["check", "--assets", row === undefined ? example : "a.yaml"];
+      const options = { cwd: join(dir, "work"), encoding: "utf8", timeout: 60_000 } as const;
+      const home = join(dir, "home");
+      const path = process.env.PATH ?? "";
+      const python = spawnSync("python3", ["-I", orch, ...args], {
+        ...options,
+        env: { HOME: home, PATH: path },
+      });
+      // Without a PATH a clean run cannot have come from the Python bridge.
+      const cli = spawnSync(process.execPath, [join(root, "engine/src/cli.ts"), ...args], {
+        ...options,
+        env: { HOME: home, PATH: row === undefined ? "" : path },
+      });
+      assert.deepEqual(
+        [cli.status, cli.stdout, cli.stderr],
+        [python.status, python.stdout, python.stderr],
+      );
+      assert.equal(cli.status, row === undefined ? 0 : 1, cli.stderr);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
