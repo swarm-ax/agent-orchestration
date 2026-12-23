@@ -77,7 +77,8 @@ export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerComm
     if (!unquoted.test(report)) deferNow("report path needs quoting");
     // A sidecar refusal reads the ledger first; every other report reads only the assets.
     if (flags.has("--receipt")) requireEmptySandbox(env);
-    else if (!isAbsent(resolve(env.cwd, env.assetsPath))) deferNow("assets present or unreadable");
+    else if (env.assetsPath.startsWith("~") || !isAbsent(resolve(env.cwd, env.assetsPath)))
+      deferNow("assets present or unreadable");
     return handbackReport(env, {
       ref,
       report,

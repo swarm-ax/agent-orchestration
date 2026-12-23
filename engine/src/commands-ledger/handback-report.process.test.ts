@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { runLedgerCommand } from "./entry.ts";
 
 // Differential parity for `handback --report`: each handled case must print what the real orch.py
@@ -42,7 +43,7 @@ function sandbox(report: string | Buffer) {
   ])
     spawnSync("git", args, { cwd: work, env });
   writeFileSync(join(work, "r.md"), report);
-  const paths = { cwd: work, assetsPath: env.AGENT_ORCHESTRATION_ASSETS };
+  const paths = { cwd: work, assetsPath: env.AGENT_ORCHESTRATION_ASSETS, env };
   return { dir, home, work, env, paths };
 }
 
@@ -73,6 +74,56 @@ for (const [name, body] of Object.entries(bodies)) {
       for (const flags of flagSets) compare(`\n${status}\n${body}`, flags);
     });
   }
+}
+
+await test("a byte-order mark is stripped before the status line", () => {
+  compare(`\uFEFFSTATUS: DONE\nPR ${URL_A}, head 0123abc\n`, ["--expect-pr"]);
+  compare("\uFEFF\nSTATUS: ESCALATE\n", []);
+});
+
+// `url.*.insteadOf` set in only one of the two environments: the caller's alone decides which
+// repository `origin` names, and so whether the pull request is this checkout's.
+const REWRITE = {
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "url.git@github.com:o/proj.insteadOf",
+  GIT_CONFIG_VALUE_0: "alias:proj",
+};
+for (const [name, caller, outer, status] of [
+  ["only the caller rewrites", REWRITE, {}, "done"],
+  ["only the process rewrites", {}, REWRITE, "incomplete"],
+] as const) {
+  await test(`expected repository when ${name}`, () => {
+    const box = sandbox(`STATUS: DONE\nPR ${URL_A}, head 0123abc\n`);
+    const saved = { ...process.env };
+    try {
+      spawnSync("git", ["remote", "set-url", "origin", "alias:proj"], {
+        cwd: box.work,
+        env: box.env,
+      });
+      Object.assign(process.env, outer);
+      const env = { ...box.env, ...caller };
+      const args = ["--ref", "task-1", "--report", "r.md", "--expect-pr"];
+      const inputs = { ...box.paths, env, skillVersion: "0.0.0" };
+      const actual = runLedgerMutation("handback", args, inputs);
+      const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
+        cwd: box.work,
+        env,
+        encoding: "utf8",
+      });
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      assert.deepEqual(
+        [actual.exitCode, actual.stdout, actual.stderr],
+        [expected.status, expected.stdout, expected.stderr],
+      );
+      assert.ok(actual.stdout.includes(`handback: ${status} |`), actual.stdout);
+    } finally {
+      for (const key of Object.keys(outer)) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
 }
 
 await test("a missing receipt sidecar is refused like Python", () => {

@@ -41,7 +41,8 @@ function readReport(env: LedgerEnv, path: string): string {
   if (path === "-" || path.startsWith("~")) deferNow("report from stdin or home");
   const text = textOf(readBounded(resolve(env.cwd, path), REPORT_BYTES), REPORT_BYTES);
   if (text === undefined) return deferNow("report present but not a small UTF-8 file");
-  return text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  return body.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 
 type Match = { url: string | undefined; repo: string; sha: string | undefined };
@@ -66,7 +67,7 @@ function scan(text: string): Delivery {
 function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
   if (request.ref.includes("#") || request.ref.includes(":")) deferNow("ref may name a forge item");
   for (const remote of ["upstream", "origin"]) {
-    const url = gitAnswer(env.cwd, ["remote", "get-url", "--", remote]);
+    const url = gitAnswer(env, ["remote", "get-url", "--", remote]);
     const identity = url === undefined ? null : landingRemoteRepo(url);
     if (identity !== null) return identity.toLowerCase();
   }
