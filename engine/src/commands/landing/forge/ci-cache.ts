@@ -65,7 +65,7 @@ export function newCiAdvisories(
     fingerprints.set(createHash("sha256").update(key).digest("hex"), message);
   }
   try {
-    return ports.locks.lock(`${path}.lock`, () => {
+    return ports.locks.lock(`${path}.lock.sqlite`, () => {
       const cached = readCache(files, path);
       const seen = new Set(
         isList(cached) ? cached.filter((entry) => typeof entry === "string") : [],

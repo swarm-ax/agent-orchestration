@@ -86,7 +86,7 @@ def evidence(item, head, *, deadline=None):
     record("evidence", [item.repo, item.item_id], head, deadline)
     return STATE["evidence"]
 
-core._read_json, core._atomic_text, core._file_lock = read, write, lock
+core._read_json, core._atomic_text, core._file_lock, core._sqlite_lock = read, write, lock, lock
 landing.github_check_evidence = evidence
 
 def setup(op, *args):

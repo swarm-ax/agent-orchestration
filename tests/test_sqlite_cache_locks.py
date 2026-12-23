@@ -7,7 +7,6 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 from tests._isolation import isolate_module, run_cli
 from tests._landing_lock_holder import LOCK_TIMEOUT, SCRIPTS, _HOLD

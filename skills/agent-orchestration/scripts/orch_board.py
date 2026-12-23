@@ -544,7 +544,7 @@ def _export_board(core, a, pdir, *, view, records, assets, ap, nudges, skipped, 
             protected = (".md", core._THREAD_SNAPSHOT, ".tick.json", ".catalog.sqlite", ".catalog.sqlite-wal", ".catalog.sqlite-shm",
                          *(name + suffix for name in (".tick.json.lock.sqlite", ".items.lock.sqlite") for suffix in ("", "-journal", "-wal", "-shm")), ".dispatch.json", _NUDGE_STATE, _NUDGE_STATE + ".lock", ".skill-versions.json", ".skill-versions.json.lock")
             if any(os.path.dirname(path) == os.path.realpath(pdir) and path.endswith(protected)
-                   or os.path.basename(path) in (core._FORGE_CACHE, core._FORGE_CACHE + ".lock")
+                   or os.path.basename(path) in (core._FORGE_CACHE, *(core._FORGE_CACHE + ".lock" + suffix for suffix in ("", ".sqlite", ".sqlite-journal")))
                    for path in (local, os.path.realpath(target))):
                 raise OSError("target overlaps plan state")
             core._atomic_text(target, json.dumps(data, ensure_ascii=False, indent=1) + "\n")
