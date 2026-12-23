@@ -27,7 +27,7 @@ const probe: Rule = (value) =>
     ([key, item]) => ["kind", "config_dir", "codex_home"].includes(key) && text(item),
   );
 
-const SHARED = { policy, status, window: scalar, resets_at: scalar, status_note: scalar };
+const SHARED = { status, window: scalar, resets_at: scalar, status_note: scalar };
 const GROUP: Record<string, Rule> = {
   ...SHARED,
   name: text,
@@ -37,6 +37,7 @@ const GROUP: Record<string, Rule> = {
 const PROVIDER: Record<string, Rule> = {
   id: text,
   plan: scalar,
+  policy,
   ...SHARED,
   probe,
   resets: scalar,

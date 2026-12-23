@@ -56,6 +56,14 @@ const record = (value: unknown): Record<string, string> => ({
 const lock = (updatedAt: string): Record<string, string> =>
   record({ skills: { "agent-orchestration": { updatedAt } } });
 
+const overlap = (blocked: string): string =>
+  `{id: a, groups: [{${blocked}, policy: avoid}, {name: quota, used_percent: 1, models: [new-model]}]}`;
+const overlaps = [
+  overlap("name: blocked, models: [vendor/new-model]"),
+  overlap("name: blocked, models: [new-model-2026-12-01]"),
+  overlap("name: new-model"),
+];
+
 const cases: Case[] = [
   handled("example from the repository root, as CI runs it", {
     args: ["--assets", "skills/agent-orchestration/assets/assets.example.yaml"],
@@ -124,6 +132,13 @@ const cases: Case[] = [
   deferred("F9 non-ASCII digit as a model", providers("{id: a, groups: [{name: a, models: [١]}]}")),
   deferred("F9 non-ASCII digit as an id", providers("{id: ١}")),
   deferred("F10 signed literal of 15 characters", providers("{id: a, spent_usd: -00000000000000}")),
+  ...overlaps.map((row, at) => deferred(`F11 policy-only overlap ${at}`, providers(row))),
+  deferred("F12 block field after an inline item", providers("{id: a}\n    budget_usd: -1")),
+  deferred("F12 deeper field after an inline item", providers("{id: a}\n      budget_usd: -1")),
+  deferred(
+    "F12 block field after a scalar item",
+    providers("id: a\n    efforts:\n      - low\n        policy: avoid"),
+  ),
   deferred("F1 overflowing budget", providers(`{id: a, budget_usd: ${"9".repeat(320)}.0}`)),
   deferred("F1 float preference", prefs("escalation: {max: 2.0}")),
   deferred("F2 quoted flow key", providers("{id: a, 'id': b}")),
@@ -255,6 +270,7 @@ for (const row of [
   undefined,
   "{id: a, max_concurrent: 99999999999999.001}",
   "{id: a, groups: [{name: a, models: [١]}]}",
+  ...overlaps,
 ]) {
   await test(`check through cli.ts on a hybrid host: ${row ?? "clean"}`, () => {
     const dir = mkdtempSync(join(tmpdir(), "check-cli-"));
@@ -282,7 +298,7 @@ for (const row of [
         [cli.status, cli.stdout, cli.stderr],
         [python.status, python.stdout, python.stderr],
       );
-      assert.equal(cli.status, row === undefined ? 0 : 1, cli.stderr);
+      assert.equal(cli.stdout === "ok: catalog and assets valid\n", row === undefined, cli.stdout);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

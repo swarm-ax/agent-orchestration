@@ -82,8 +82,8 @@ function place(levels: Level[], entry: Entry, opened: boolean): boolean {
     if (entry.dash) levels.at(-1)?.keys.clear();
   }
   const keys = levels.at(-1)?.keys;
-  if (entry.key === undefined) return entry.dash;
-  if (keys === undefined || keys.has(entry.key)) return false;
+  if (entry.key === undefined) return entry.dash && keys?.add("") !== undefined; // "": a closed item
+  if (keys === undefined || keys.has("") || keys.has(entry.key)) return false;
   keys.add(entry.key);
   return true;
 }
