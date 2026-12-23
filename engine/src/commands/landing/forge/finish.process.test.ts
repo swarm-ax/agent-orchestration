@@ -159,11 +159,10 @@ function fakes(op: FinishOp, model: ReturnType<typeof world>) {
       return typeof got === "string" ? got : "";
     },
     queueExecutable: (held, _a, current, saved, decision, attestation, o) => {
-      const kept = isDict(saved) ? (saved.get("decision") ?? null) : null;
       record(
         "executable",
         headOf(current),
-        kept,
+        sortedDumps(saved),
         sortedDumps(decision),
         attestation,
         ...options(o),

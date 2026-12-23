@@ -427,10 +427,16 @@ void test("F14.8 and F14.10: the queue prints its status command first, and a re
   assert.ok(!first.events.some((event) => event[0] === "effect"));
 });
 
-void test("one-call landing and a --write-receipt that is not text defer before anything", () => {
+void test("one-call landing, a --write-receipt or a retry command that is not text defer first", () => {
   const once = finish({ ...WRITE, write_receipt: null, operation: "merge" }, null);
   assert.ok(once.got instanceof Defer);
   const odd = finish({ ...WRITE, write_receipt: 7 }, null);
   assert.ok(odd.got instanceof Defer);
   assert.deepEqual([once.events, odd.events, odd.lines], [[], [], []]);
+  // A hold after the queue mutation names the retry command, so one Python quotes defers first.
+  const retry = finish({ ...SAVED, _landing_retry_command: 7 }, decision({ queue: true }), {
+    inputs: { ...INPUTS, enqueue: true },
+  });
+  assert.ok(retry.got instanceof Defer);
+  assert.deepEqual([retry.events, retry.lines], [[], []]);
 });

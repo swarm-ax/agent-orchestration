@@ -364,7 +364,7 @@ def github(core_, a, current, live, decision, attestation, land, **kw):
     return step("github")
 
 def executable(core_, a, current, live, saved, decision, attestation, **kw):
-    record("executable", head_of(current), saved.get("decision"),
+    record("executable", head_of(current), json.dumps(saved, sort_keys=True),
            json.dumps(decision, sort_keys=True), attestation, *options(kw))
     print("queued by the adapter")
     kw["before_mutate"]()

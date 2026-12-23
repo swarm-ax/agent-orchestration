@@ -4,7 +4,7 @@
 import { Defer } from "../../review/report-text.ts";
 import { landCheckCommand, named, oneCall } from "../command.ts";
 import type { LandArgs } from "../command.ts";
-import { HOLD, hold, LandingError, stop } from "../stop.ts";
+import { HOLD, hold, stop } from "../stop.ts";
 import type { LandingStop } from "../stop.ts";
 import { LandingRetry, PendingRequiredChecks, PyOSError, PyValueError } from "./errors.ts";
 import { executeQueueOrMerge } from "./finish-execute.ts";
@@ -24,7 +24,7 @@ function landingHold(a: LandArgs, error: unknown): LandingStop {
     const text = unusable ? error.message : "make the landing receipt path writable";
     return { ...hold("receipt-unwritable", HOLD + text), withoutInputs: true };
   }
-  if (!(error instanceof PyValueError || error instanceof LandingError)) throw error;
+  if (!(error instanceof PyValueError)) throw error;
   const retry = landingRetry(a, error);
   const reason = error instanceof PendingRequiredChecks ? "checks-pending" : "receipt-or-forge";
   const action = HOLD + error.message + (retry === null ? "" : "; retry with " + retry);
@@ -40,10 +40,10 @@ export function finishLanding(
 ): LandingStop {
   if (oneCall(a)) throw new Defer("one-call landing runs _execute_one_call (B6i2)");
   const plan = finishPlan(ports, a, preflight, input);
-  // Every command a step or a hold names, made first so that their defers come before any effect.
+  // Every command a step or a hold names, made first so that their defers come before any effect:
+  // a hold after a queue mutation names the retry command too.
   const commands = { fresh: freshReceipt(a), status: statusCommand(a) };
   const confirm = landCheckCommand(a);
-  landingRetry(a, new PyValueError("changed before"));
   landingRetry(a, new LandingRetry(""));
   try {
     if (!plan.useQueue && named(a, "queue_confirmation"))
