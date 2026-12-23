@@ -544,7 +544,7 @@ def queue_admission_status(root, run, pr, active, reason, resume, out):
 
 
 def queued_release(root, run, state, wait_seconds, out, full):
-    deadline = time.monotonic() + wait_seconds
+    deadline = state["deadline"] = time.monotonic() + wait_seconds
     base = fetch_release_base(root, run, state["branch"])
     state["reset_base"] = base
     active = read_queue_release(root, run, state)
@@ -780,7 +780,7 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
         for argv in steps:
             release_step(root, run, argv)
     except EnginePending as exc:
-        out(f"ok: {exc}; action: rerun {resume} to resume")
+        out(f"ok: {exc}; action: update to origin/{state['branch']}, then rerun {resume} to resume")
         return 0
     except (OSError, ValueError) as exc:
         out(f"error: release: {exc}")

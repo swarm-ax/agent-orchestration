@@ -173,7 +173,6 @@ def queue_pins(root, run, state, version, sha, text):
         previous, _ = parse_pins(current)
         if tuple(map(int, previous.split("."))) >= tuple(map(int, version.split("."))):
             raise ValueError(f"{PIN} already names {previous}, reconcile pins before retrying")
-        # Use the same parent on retries even if unrelated changes landed later.
         parent = git_output(root, run, "log", "-1", "--first-parent", "--format=%H", base, "--", PIN).strip()
     target = "pin/engine-v" + version
     head = pin_branch(root, run, target, parent, version, text)
@@ -209,7 +208,7 @@ def admit_pins(root, run, state, active):
     from .repo_release import SavedQueueReleaseError, enqueue_ready_release, release_has_queue, release_pr_status
     url, head = active["url"], active["sha"]
     queued = state.get("queue") or release_has_queue(root, run, state)
-    deadline = time.monotonic() + state["wait_seconds"]
+    deadline = state.setdefault("deadline", time.monotonic() + state["wait_seconds"])
     requested = False
     while True:
         try:
@@ -245,7 +244,7 @@ def publish_engine(root, run, state, version, sha):
         raise ValueError(f"{tag} exists on origin at another commit")
     if not remote:
         git_output(root, run, "push", "--no-follow-tags", "origin", f"{sha}:refs/tags/{tag}")
-    deadline = time.monotonic() + state["wait_seconds"]
+    deadline = state.setdefault("deadline", time.monotonic() + state["wait_seconds"])
     while (assets := assets_for(root, run, state["repo"], tag)) is None:
         if time.monotonic() >= deadline:
             raise EnginePending(f"waiting for {WORKFLOW} to publish {tag}")
