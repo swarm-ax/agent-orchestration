@@ -2,17 +2,17 @@
 // orch_selection_receipts with `_valid_receipt`, `_ttl` and `_stale`, over the review ledger. Read
 // only, it answers the one receipt and the first `select` row that binds a worker run to it, or
 // raises the fixed text of Python's ValueError. A ledger Python alone reads or cannot read, a
-// timestamp `fromisoformat` reads beyond `parseInstant`'s forms, a TTL the YAML reader cannot
-// tell from a float, and text outside ASCII defer.
+// timestamp in any form but the one `select` writes, a TTL the YAML reader cannot tell from a
+// float, and text outside ASCII defer.
 import { serviceTiers } from "../../commands-dispatch/pycompat.ts";
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
-import { parseInstant } from "../../supervision/text.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { isDict, PyFloat } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { LedgerAccessError, ledgerEntries } from "./ledger-read.ts";
-import { Defer, isAscii } from "./report-text.ts";
+import { Defer } from "./report-text.ts";
 import { runKey, sameRun } from "./resolutions.ts";
 import { parsePme } from "./review-identity.ts";
 
@@ -38,13 +38,42 @@ export interface Lookup {
 const numeric = (value: PyJson | undefined): boolean =>
   typeof value === "number" || value instanceof PyFloat;
 
-/** `core._ts(row)` in epoch microseconds, or undefined where Python gives None. */
+/** The form `select` writes: `isoformat(timespec="seconds")` of a datetime with an offset. */
+const WRITTEN = pythonRegex(
+  String.raw`^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})([+-])([0-9]{2}):([0-9]{2})\Z`,
+);
+
+/** Epoch microseconds of a ts in the written form whose fields `fromisoformat` takes as given. */
+function written(ts: string): number | undefined {
+  const match = WRITTEN.exec(ts);
+  if (match === null) return undefined;
+  const field = (index: number): number => Number(match[index]);
+  const [year, month, day] = [field(1), field(2), field(3)];
+  const [hour, minute, second, hours, minutes] = [field(4), field(5), field(6), field(8), field(9)];
+  if (year < 1 || hour > 23 || minute > 59 || second > 59 || hours > 23 || minutes > 59) {
+    return undefined;
+  }
+  const offset = (match[7] === "-" ? -1 : 1) * (hours * 60 + minutes) * 60_000;
+  // setUTCFullYear, unlike Date.UTC, keeps years below 100; a month out of range, or a day past
+  // the month's end, rolls into another month.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (date.getUTCMonth() !== month - 1) return undefined;
+  date.setUTCHours(hour, minute, second);
+  return (date.getTime() - offset) * 1000;
+}
+
+/**
+ * `core._ts(row)` in epoch microseconds, or undefined where Python gives None: no text but the
+ * written form is read, as `fromisoformat` reads forms and hour 24 or a 60-minute offset alone.
+ */
 function stamp(row: PyObject): number | undefined {
   const ts = row.get("ts");
   if (numeric(ts)) throw new Defer("str() of a numeric ts may read as a date");
   if (typeof ts !== "string") return undefined;
-  if (!isAscii(ts) || ts.includes("W")) throw new Defer("fromisoformat reads this ts alone");
-  return parseInstant(ts)?.micros;
+  const at = written(ts);
+  if (at === undefined) throw new Defer("fromisoformat reads this ts alone");
+  return at;
 }
 
 /** `valid_rung`: text `_parse_pme(value, allow_slash=True)` reads. */
