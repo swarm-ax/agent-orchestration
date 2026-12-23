@@ -35,6 +35,7 @@ class EngineAssets(unittest.TestCase):
         self.write(PIN, pins("1.0.0"))
         self.git("tag", "engine-v1.0.0", self.commit())
         self.commit_sha = self.git("rev-parse", "HEAD").strip()
+        self.timeouts = []
         self.calls, self.published, self.trusted, self.engine_txt = [], True, True, pins("1.0.0")
 
     def git(self, *args):
@@ -50,7 +51,8 @@ class EngineAssets(unittest.TestCase):
         self.git("commit", "-qm", "fixture")
         return self.git("rev-parse", "HEAD").strip()
 
-    def command(self, argv, cwd):
+    def command(self, argv, cwd, timeout=None):
+        self.timeouts.append(timeout)
         if argv[0] == "git":
             result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
             return result.returncode, result.stdout + result.stderr
@@ -88,8 +90,17 @@ class EngineAssets(unittest.TestCase):
 
     def test_an_unattested_file_stops_before_anything_is_staged(self):
         self.trusted = False
-        with self.assertRaisesRegex(ValueError, "attestation verify failed"):
-            self.fetch()
+        now, sleeps = [0.0], []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        with mock.patch.object(assets.time, "monotonic", lambda: now[0]), mock.patch.object(assets.time, "sleep", sleep), \
+                self.assertRaisesRegex(ValueError, "attestation verify failed|gave up"):
+            self.fetch(wait_seconds=600)
+        self.assertEqual(sleeps, [], "a rejected attestation was retried")
+        self.assertEqual(sum(call[1:3] == ["attestation", "verify"] for call in self.calls), 1)
         self.assertFalse((self.root / "out").exists())
 
     def test_a_binary_that_differs_from_the_attested_engine_txt_is_refused(self):
@@ -110,12 +121,17 @@ class EngineAssets(unittest.TestCase):
     def test_a_transient_query_or_download_failure_is_retried_within_the_deadline(self):
         real, failures = self.command, {"release view": 1, "release download": 1}
 
-        def flaky(argv, cwd):
+        def flaky(argv, cwd, timeout=None):
             key = " ".join(argv[1:3])
             if failures.get(key):
                 failures[key] -= 1
+                if key == "release download":  # gh leaves what it fetched before the failure, then refuses to overwrite it
+                    (Path(argv[argv.index("--dir") + 1]) / assets.ASSETS[0]).write_bytes(b"partial")
                 return 1, "HTTP 502"
-            return real(argv, cwd)
+            if key == "release download":
+                for name in {**BINARIES, "engine.txt": 0}:
+                    self.assertFalse((Path(argv[argv.index("--dir") + 1]) / name).exists(), f"{name} left over")
+            return real(argv, cwd, timeout)
 
         self.command = flaky
         sleeps = []
@@ -136,11 +152,13 @@ class EngineAssets(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "gave up at the deadline"):
                 self.fetch(wait_seconds=65)
         self.assertEqual(sleeps, [30, 30, 5])
-        self.assertEqual([call[1:3] for call in self.calls].count(["release", "view"]), 4)
+        self.assertEqual([call[1:3] for call in self.calls].count(["release", "view"]), 3, "a query started at the deadline")
+        self.assertLessEqual(max(self.timeouts), 300)
+        self.assertEqual(self.timeouts[0], 65)
 
     def test_the_command_prints_only_the_engine_tag_on_stdout(self):
         out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err), mock.patch.object(assets, "sh", lambda argv, cwd, timeout=None: self.command(argv, cwd)):
+        with redirect_stdout(out), redirect_stderr(err), mock.patch.object(assets, "sh", self.command):
             self.assertEqual(assets.main(["--repo", "acme/widgets", "--release-tag", "v1.0.0",
                                           "--out", str(self.root / "out")], self.repo), 0)
         self.assertEqual(out.getvalue(), "engine-v1.0.0\n")
