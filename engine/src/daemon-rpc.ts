@@ -1,11 +1,12 @@
 import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import process from "node:process";
 
 import { assets } from "./assets-path.ts";
 import { record } from "./contracts.ts";
 import type { Settings } from "./daemon-settings.ts";
-import { dispatch, emitReply, lossy, lossyEnvironment } from "./dispatcher.ts";
+import { bridgePath, dispatch, emitReply, lossy, lossyEnvironment } from "./dispatcher.ts";
 
 export { assets };
 
@@ -78,8 +79,20 @@ export async function rpcDispatch(native?: boolean): Promise<number | undefined>
     } catch {
       return dispatch(["--rpc"], input, native);
     }
-    const { remote } = await import("./daemon-checkout.ts");
-    const reply = await remote(raw);
+    let reply: string | undefined;
+    if (native === true) {
+      const client = await import("./daemon-client.ts");
+      let identity: ReturnType<typeof client.checkoutIdentity>;
+      try {
+        identity = client.checkoutIdentity(dirname(bridgePath(true)));
+      } catch {
+        return dispatch(["--rpc"], input, native);
+      }
+      reply = await client.remote(raw, identity);
+    } else {
+      const { remote } = await import("./daemon-checkout.ts");
+      reply = await remote(raw);
+    }
     if (reply !== undefined) {
       emitReply(reply, true);
       return process.exitCode === 1 ? 1 : 0;

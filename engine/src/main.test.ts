@@ -20,6 +20,7 @@ function runMain(
   env: NodeJS.ProcessEnv,
   platform?: NodeJS.Platform,
   native = false,
+  input?: string,
 ) {
   const override =
     platform === undefined
@@ -33,6 +34,7 @@ function runMain(
   `;
   return spawnSync(process.execPath, ["--input-type=module", "--eval", source], {
     encoding: "utf8",
+    input,
     env: { PATH: process.env.PATH ?? "", ...env },
   });
 }
@@ -140,4 +142,29 @@ else:
   );
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(marker, "utf8"), "yes");
+});
+
+await test("native RPC query falls back when checkout identity cannot be read", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-rpc-query-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const assets = join(dir, "assets.yaml");
+  writeFileSync(assets, "daemon:\n  mode: on\n");
+  writeFileSync(
+    join(dir, "bridge.py"),
+    `import sys
+if "--settings" in sys.argv:
+ print('["on", 1800, null, 4096, 2, "off"]')
+else:
+ print('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"checkout"}}')
+`,
+  );
+  const result = runMain(
+    ["--rpc"],
+    { AO_ENGINE_DIR: dir, AGENT_ORCHESTRATION_ASSETS: assets },
+    undefined,
+    true,
+    '{"jsonrpc":"2.0","id":1,"method":"query"}',
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes("checkout"), result.stdout);
 });
