@@ -1,0 +1,1 @@
+{"path": "engine/src/commands/review/review-cli.ts", "request": "#617 A2b: review-round binds --selection to its worker run and reviewer before the round, as _load_selection does"}

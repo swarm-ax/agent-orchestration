@@ -1,0 +1,1 @@
+{"path": "engine/src/commands/review/review-append.ts", "request": "#617 A2b r2 F2: the writer checks what defers its write before the reviews lock exists"}

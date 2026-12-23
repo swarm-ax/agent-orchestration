@@ -1,7 +1,8 @@
 // The ledger view of one reviewer turn under the reviews lock (_record_review, orch_review_rounds.py):
 // the checkout names, the ref's rounds and peers (`_review_rows`), the turn's position, and the rows
-// the report reads afterwards. The ledger is read once, as Python's ledger snapshot serves every read
-// under the lock.
+// the report reads afterwards. The ledger is read once under the lock, as Python's ledger snapshot
+// serves every read there; `deferBeforeLock` reads it once before, for what defers (a2b-r1 F1).
+import { pyTruthy } from "../landing/forge/py-value.ts";
 import { aliasRepo } from "../landing/identity.ts";
 import type { Aliases } from "../landing/identity.ts";
 import type { Entry } from "./ledger-read.ts";
@@ -106,4 +107,22 @@ export function reviewView(record: Row, aliases: Aliases, ports: ViewPorts): Vie
     n: index < 0 ? found.rows.length + 1 : index + 1,
     report: () => (report ??= reportRows(entries)),
   };
+}
+
+/**
+ * a2b-r1 F1: what the ledger defers on, raised before the folder and the reviews lock exist, since
+ * Python reruns the whole command: the read's own defers, and a review row of any ref with
+ * adjudication IDs (a superset of the ref's rows `reviewRows` defers on under the lock). Any other
+ * error of this read is left to the read under the lock, which reports it as Python does.
+ */
+export function deferBeforeLock(ports: Pick<ViewPorts, "entries">): void {
+  let entries: readonly Entry[];
+  try {
+    entries = ports.entries();
+  } catch (error) {
+    if (error instanceof Defer) throw error;
+    return;
+  }
+  if (entries.some(([, raw]) => pyTruthy(raw.get("adjudication_ids") ?? null)))
+    throw new Defer("adjudicated rounds need the adjudication history");
 }

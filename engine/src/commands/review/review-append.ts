@@ -104,19 +104,38 @@ export interface WriterEnv {
 /** The admission's hold, thrown inside the writers' lock so that nothing is written. */
 class Held extends Error {}
 
+/** The store's append of one review row, and `check`, what defers it with no lock and no row. */
+export interface ReviewWrite {
+  (row: Row, admit: () => string | undefined, ready?: () => void): string | undefined;
+  /** Defers when the skill version needs Python, the host identity is not yet created, or the
+   *  ledger is split, ordered or due to rotate; a ledger folder not created yet holds no ledger. The
+   *  append checks them again under its writers' lock (a2b-r2 F2). */
+  readonly check: () => void;
+}
+
+/** What the store throws before the first byte: its own deferral, or any other failure as one. */
+const deferral = (error: unknown): Defer =>
+  error instanceof Defer ? error : new Defer("the store defers the review row", { cause: error });
+const missing = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+
 /** The store's append of one review row after `admit` passes under its writers' lock, or `admit`'s
  *  hold with nothing written. `Defer` before any byte: the assets set storage options, the ledger is
  *  split, ordered or due to rotate, its writers' lock is busy, the host identity is not yet created,
  *  or `admit` throws. `ready` runs after all of them, right before the first byte, and what it raises
  *  is raised as it is. After the first byte, `AppendFailed`. */
-export function reviewWriter(
-  path: string,
-  assets: YamlMap,
-  env: WriterEnv,
-): (row: Row, admit: () => string | undefined, ready?: () => void) => string | undefined {
+export function reviewWriter(path: string, assets: YamlMap, env: WriterEnv): ReviewWrite {
   if (preference(assets, "ledger") !== undefined)
     throw new Defer("the assets set ledger storage options");
-  return (row, admit, ready) => {
+  const check = () => {
+    try {
+      if (!VERSION.test(env.skillVersion)) throw new Defer("the skill version needs Python");
+      hostId(env.env);
+      ledgerPath(path); // only its realpath of the ledger's folder fails with ENOENT
+    } catch (error) {
+      if (!missing(error)) throw deferral(error);
+    }
+  };
+  const write = (row: Row, admit: () => string | undefined, ready?: () => void) => {
     const store = { begun: false };
     try {
       const real = ledgerPath(path);
@@ -135,8 +154,9 @@ export function reviewWriter(
     } catch (error) {
       if (error instanceof Held) return error.message;
       // Only a failure after the first byte is an AppendFailed; anything earlier wrote nothing.
-      if (store.begun || error instanceof AppendFailed || error instanceof Defer) throw error;
-      throw new Defer("the store defers the review row", { cause: error });
+      if (store.begun || error instanceof AppendFailed) throw error;
+      throw deferral(error);
     }
   };
+  return Object.assign(write, { check });
 }

@@ -4,7 +4,8 @@
 // its own row's repo and ref, for every spelling Python's `_review_checkout_ref` records, the
 // canonical URL's included (#1591). A follow-up PR's first round starts one deeper. Lineage prints
 // nothing on stdout, and without a store it changes no row. A clean round certifies nothing while an
-// earlier round's security finding stays open, whether it reviews the same head or a delta (CRA P1-1).
+// earlier round's security finding stays open, whether it reviews the same head or a delta, or an
+// author's run resolves it (CRA P1-1, A1b D4).
 import assert from "node:assert/strict";
 import { appendFileSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -168,7 +169,7 @@ function oneLedger(cwd: string, argvs: readonly (readonly string[])[]): Row[] {
   return parsed.map((ns) => ({ ...ns, ledger: parsed[0]?.ledger }));
 }
 
-void test("a clean round of the same head certifies nothing while the first round's security finding stays open, nor does one that resolves it while its run's independence goes unread (LW4, CRA P1-1 F1)", () => {
+void test("a clean round of the same head certifies nothing while the first round's security finding stays open, nor does an author's run that resolves it (LW4, CRA P1-1 F1, A1b D4)", () => {
   const { cwd, base, head, keys } = pr("e2e-second");
   const stateDb = v4("e2e-second.sqlite");
   const env = { AO_DAEMON_STATE_STORE: stateDb };
@@ -187,15 +188,16 @@ void test("a clean round of the same head certifies nothing while the first roun
   assert.deepEqual([first.rc, first.earlier, certified(stateDb)], [0, [0], []]);
   const open = run(two, state, range, env);
   assert.deepEqual([open.rc, open.warned, open.earlier, certified(stateDb)], [0, [], [1], []]);
-  // No TypeScript reader of the author runs, the catalog or the scope receipts yet: r3's run may be
-  // the implementer's, as the ledger says of it next, so its resolution counts for nothing.
-  const resolved = run(three, state, range, env);
-  assert.deepEqual([resolved.rc, resolved.warned, resolved.earlier], [0, [], [2]]);
+  // The round reads the ledger's author runs (A1b D4): r3 is the implementer's, so its resolution
+  // counts for nothing, and r1's finding stays open for r4 too.
   const done = { event: "complete", repo: keys.repo, ref, run_id: "r3", role: "implementer" };
   appendFileSync(
     String(one.ledger),
     `${JSON.stringify({ ts: "2026-01-01T00:00:00+00:00", ...done })}\n`,
   );
+  const resolved = run(three, state, range, env);
+  assert.deepEqual([resolved.rc, resolved.warned, resolved.earlier], [0, [], [2]]);
+  assert.deepEqual(certified(stateDb), []);
   const after = run(four, state, range, env);
   assert.deepEqual([after.rc, after.warned, after.earlier], [0, [], [3]]);
   assert.deepEqual(
@@ -203,12 +205,41 @@ void test("a clean round of the same head certifies nothing while the first roun
     [
       ["review-round", "r1", []],
       ["review-round", "r2", []],
-      ["review-round", "r3", ["r1"]],
       ["complete", "r3", []],
+      ["review-round", "r3", ["r1"]],
       ["review-round", "r4", []],
     ],
   );
   assert.deepEqual(certified(stateDb), []);
+});
+
+void test("an author's row written after a resolving round does not retract what it certified (A1b D4, B7)", () => {
+  const { cwd, base, head, keys } = pr("e2e-late-author");
+  const stateDb = v4("e2e-late-author.sqlite");
+  const env = { AO_DAEMON_STATE_STORE: stateDb };
+  const ref = keys.rows[5]?.[0] ?? "";
+  const flags = ranged(base, head);
+  const [one, two, three] = oneLedger(cwd, [
+    findings("r1", ...flags),
+    cleanRound("r2", ...flags, "--resolves", "r1"),
+    cleanRound("r3", ...flags),
+  ]) as [Row, Row, Row];
+  const range = { cwd, base, head };
+  const state = stateOf(keys.repo, ref);
+  assert.equal(run(one, state, range, env).rc, 0);
+  const resolved = run(two, state, range, env);
+  assert.deepEqual([resolved.rc, resolved.warned, resolved.earlier], [0, [], [1]]);
+  const blobs = paths.map((path) => [keys.repo, ref, path, `${head}?`]);
+  assert.deepEqual(certified(stateDb), blobs);
+  // Python judges at landing; B7 must re-judge. The round judged r2 when no row named its author.
+  const done = { event: "complete", repo: keys.repo, ref, run_id: "r2", role: "implementer" };
+  appendFileSync(
+    String(one.ledger),
+    `${JSON.stringify({ ts: "2026-01-01T00:00:00+00:00", ...done })}\n`,
+  );
+  const after = run(three, state, range, env);
+  assert.deepEqual([after.rc, after.warned, after.earlier], [0, [], [2]]);
+  assert.deepEqual(certified(stateDb), blobs);
 });
 
 void test("a clean delta from the findings round's head certifies nothing without --resolves (CRA P1-1)", () => {
@@ -294,29 +325,44 @@ void test("a clean round certifies nothing while a clean round's follow-ups on a
   assert.deepEqual(certified(stateDb), []);
 });
 
-void test("a clean review of another range that resolves r1 certifies nothing while its run's independence goes unread (CRA P1-1)", () => {
+void test("a clean review of another range certifies once a run other than an author's resolves r1 (CRA P1-1, A1b D4)", () => {
   const { cwd, base, head, keys, write, commit } = pr("e2e-resolved");
   write("src/a.ts", "export const a = 2;\n");
   const fixed = commit("fix");
   const stateDb = v4("e2e-resolved.sqlite");
   const env = { AO_DAEMON_STATE_STORE: stateDb };
   const ref = keys.rows[5]?.[0] ?? "";
-  const [one, two] = oneLedger(cwd, [
+  const [one, two, three] = oneLedger(cwd, [
     findings("r1", ...ranged(base, head)),
     cleanRound("r2", ...ranged(base, fixed), "--resolves", "r1"),
-  ]) as [Row, Row];
+    cleanRound("r3", ...ranged(base, fixed), "--resolves", "r1"),
+  ]) as [Row, Row, Row];
   const state = stateOf(keys.repo, ref);
   assert.equal(run(one, state, { cwd, base, head }, env).rc, 0);
-  const resolved = run(two, state, { cwd, base, head: fixed }, env);
-  assert.deepEqual([resolved.rc, resolved.warned, resolved.earlier], [0, [], [1]]);
+  // r2 is the implementer's run: its resolution counts for nothing.
+  const done = { event: "select", repo: keys.repo, ref, run_id: "r2", role: "implementer" };
+  appendFileSync(
+    String(one.ledger),
+    `${JSON.stringify({ ts: "2026-01-01T00:00:00+00:00", ...done })}\n`,
+  );
+  const authored = run(two, state, { cwd, base, head: fixed }, env);
+  assert.deepEqual([authored.rc, authored.warned, authored.earlier], [0, [], [1]]);
+  assert.deepEqual(certified(stateDb), []);
+  const resolved = run(three, state, { cwd, base, head: fixed }, env);
+  assert.deepEqual([resolved.rc, resolved.warned, resolved.earlier], [0, [], [2]]);
   assert.deepEqual(
-    resolved.ledger.map((row) => [row.run_id, row.head, row.resolves ?? []]),
+    resolved.ledger.map((row) => [row.event, row.run_id, row.head, row.resolves ?? []]),
     [
-      ["r1", head, []],
-      ["r2", fixed, ["r1"]],
+      ["review-round", "r1", head, []],
+      ["select", "r2", undefined, []],
+      ["review-round", "r2", fixed, ["r1"]],
+      ["review-round", "r3", fixed, ["r1"]],
     ],
   );
-  assert.deepEqual(certified(stateDb), []);
+  assert.deepEqual(
+    certified(stateDb),
+    paths.map((path) => [keys.repo, ref, path, `${fixed}?`]),
+  );
 });
 
 void test("a recorded run ID never certifies again, though its amend writes a row with the earlier range (r1 F1)", () => {

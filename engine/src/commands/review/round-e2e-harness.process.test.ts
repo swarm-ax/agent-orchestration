@@ -28,7 +28,7 @@ import {
   roundLineage,
   runReviewRound,
 } from "./entry.ts";
-import type { RecordPorts, Row, StartHook } from "./entry.ts";
+import type { RecordPorts, RoundPorts, Row, StartHook } from "./entry.ts";
 import { capRecorder, recorder } from "./record-harness.process.test.ts";
 import type { CapState } from "./record-harness.process.test.ts";
 import { body, roundPorts } from "./round-harness.process.test.ts";
@@ -184,7 +184,8 @@ export type Run = {
  * One review-round in `range`'s checkout: with `env` the real lineage ports run, else none does.
  * `probe` is the v4 store whose certified rows `events` counts at the append and at the report.
  * `out` and `warned` take the printed lines and the lineage warnings, so a test can read what a round
- * that throws printed. `host` is the writer's environment.
+ * that throws printed. `host` is the writer's environment, and `selection` reads `--selection`'s
+ * receipt (A2b).
  */
 export function run(
   a: Row,
@@ -196,6 +197,7 @@ export function run(
   out: string[] = [],
   host = HOST,
   warned: string[] = [],
+  selection: Pick<RoundPorts<unknown>, "selection"> = {},
 ): Run {
   const events: string[] = [];
   const earlier: number[] = [];
@@ -223,6 +225,7 @@ export function run(
     record,
     finish,
     ...lineage,
+    ...selection,
   });
   return { rc, out, warned, events, earlier, ledger: ledgerRows(String(a.ledger)) };
 }

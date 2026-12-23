@@ -1,8 +1,9 @@
 // The review-round command layer before the ledger: `_review_round`'s argument checks up to its
 // ledger snapshot (`validate_land_args`, the self-review and run-ID rules, the Repo-name and checkout
 // checks, the skill hold and the identity admission hold), `review_result` with its repeat command,
-// and `review_report_contract`. The target, the checkout, the repository name and the router run
-// through hooks; the Python command stays authoritative (not wired into cli.ts).
+// `review_report_contract`, and `_load_selection`'s binding of `--selection` (A2b). The target, the
+// checkout, the repository name and the router run through hooks; the Python command stays
+// authoritative (not wired into cli.ts).
 import { strip } from "../../core/yaml.ts";
 import { optStr, orchCommand } from "../landing/command.ts";
 import type { LandArgs } from "../landing/command.ts";
@@ -18,6 +19,13 @@ import {
 } from "./report.ts";
 import type { FindingCounts, ReportItem } from "./report.ts";
 import { runKey } from "./resolutions.ts";
+import { loadSelection } from "./selection-load.ts";
+import type { SelectionPorts } from "./selection-load.ts";
+
+type Args = Readonly<Record<string, unknown>>;
+/** `_load_selection`'s reads for the round's arguments (A2a's SelectionPorts); a round without
+ *  them defers `--selection`. */
+export type SelectionReads = (a: Args) => SelectionPorts;
 
 /** `review_report_contract`: the report headers a reviewer brief asks for. */
 export const reviewReportContract = (): readonly string[] => [
@@ -224,4 +232,20 @@ export function preLedger(a: LandArgs, hooks: PreLedgerHooks): PreLedger {
   const admission = hooks.admissionHold(repo);
   if (admission !== undefined && admission !== "") return action(3, admission);
   return { kind: "round", repo, repoDir };
+}
+
+/**
+ * `_load_selection(core, a) or _review_round(core, a)`'s first half: a copy of `a` with the bound
+ * worker run and reviewer, or the action Python prints with rc 1. It changes no argument, so a
+ * round that defers later hands Python the command as given; without the reads, `--selection`
+ * defers.
+ */
+export function selectedRound<A extends Args>(a: A, reads: SelectionReads | undefined): A | string {
+  if (typeof a.selection !== "string" || a.selection === "") return a;
+  if (reads === undefined) throw new Defer("--selection reads the selection receipts");
+  const loaded = loadSelection(a, reads(a));
+  if (loaded === undefined) return a;
+  return "action" in loaded
+    ? loaded.action
+    : { ...a, run_id: loaded.runId, reviewer: loaded.reviewer };
 }

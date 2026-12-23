@@ -16,11 +16,10 @@ import type { RecordedTurn, RecordInput } from "./record-review.ts";
 import type { Finish } from "./report-round.ts";
 import { Defer, direct, expandUser, held, isAscii } from "./report-text.ts";
 import type { Held, Out } from "./report-text.ts";
-import { preLedger } from "./review-cli.ts";
+import { preLedger, selectedRound, type SelectionReads } from "./review-cli.ts";
 import { escalationThreshold, recordFailure, roundPolicy, roundRow } from "./round-inputs.ts";
 import type { PolicyPorts, RoundAssets, RoundTarget } from "./round-inputs.ts";
-import { lineageRun } from "./round-lineage.ts";
-import type { RoundLineage, StartHook } from "./round-lineage.ts";
+import { judged, lineageRun, type RoundLineage, type StartHook } from "./round-lineage.ts";
 import { need } from "./values.ts";
 import { VERIFICATION, verificationAction } from "./verification-hold.ts";
 
@@ -103,6 +102,7 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly lineage?: (repoDir: string) => RoundLineage;
   /** `decide(...)` for `--cap`, else `_inspect_review`'s `--close-and-redesign`; without it they defer. */
   readonly cap?: (turn: CapTurn) => number;
+  readonly selection?: SelectionReads;
 }
 
 type Print = (line: string) => void;
@@ -302,7 +302,7 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   if (typeof opened === "number") return opened;
   const now = ports.now();
   const gate = ports.gate(opened.repo, now);
-  const lineage = lineageRun(ports.lineage?.(opened.repoDir));
+  const lineage = lineageRun(judged(ports.lineage?.(opened.repoDir), a, opened));
   const taken = guarded(ports, () => recordTurn(a, opened, now, ports, out, lineage.start));
   if (typeof taken === "number") return taken;
   const { turn, options, selfLimit, ref, threshold, retry } = taken;
@@ -352,8 +352,8 @@ function reviewRoundCmd<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   const hold = ports.compatibility(root, ports.print);
   if (hold !== undefined && hold !== "") return action(ports, 3, `hold review-round; ${hold}`);
   try {
-    if (truthy(optional(a.selection))) throw new Defer("--selection reads the selection receipts");
-    return reviewRound(a, ports, out);
+    const bound = selectedRound(a, ports.selection);
+    return typeof bound === "string" ? action(ports, 1, bound) : reviewRound(bound, ports, out);
   } catch (error) {
     if (!(error instanceof SkillVersionHold)) throw error;
     return action(ports, 3, `hold review-round; ${error.message}`);
