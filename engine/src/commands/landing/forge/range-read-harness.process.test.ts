@@ -127,13 +127,17 @@ const ISSUES = [[], [], ["github.com/o/r#5"], ["github.com/o/r#5", "gitlab.com/g
 function range(gen: Gen, target: string): Step {
   const item = gen.next() < 0.9 ? target : gen.pick(["github.com/o/r#13", "PR-12"]);
   const repo = item.includes("#") ? item.slice(0, item.indexOf("#")) : "github.com/o/r";
-  const value: Record<string, unknown> = {
+  const fields: Record<string, unknown> = {
     repo: gen.next() < 0.93 ? repo : "github.com/o/other",
     target: item,
     base: SHA.c,
     base_ref: gen.next() < 0.85 ? "main" : "release/1.0",
     head: gen.next() < 0.85 ? SHA.a : SHA.b,
   };
+  // A read without the head, the base ref or both: Python's tuple names the first one it misses.
+  const drop =
+    gen.maybe(0.05, () => gen.pick([["head"], ["base_ref"], ["head", "base_ref"]])) ?? [];
+  const value = Object.fromEntries(Object.entries(fields).filter(([key]) => !drop.includes(key)));
   const issues = gen.maybe(0.6, () => gen.pick(ISSUES));
   if (issues !== undefined) value["linked_issues"] = issues;
   return { return: value };

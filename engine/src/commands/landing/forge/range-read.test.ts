@@ -8,6 +8,7 @@ import { landCheckCommand } from "../command.ts";
 import {
   LandingRetry,
   pyJsonLoads,
+  PyKeyError,
   PyOSError,
   PyValueError,
   readLandingRange,
@@ -212,4 +213,47 @@ void test("F9.9 and F9.10: a GitHub receipt read takes the closing issues, and -
     () => readLandingRange(unicode.ports, { ...RECEIPT, ref: "caf\u00e9" }, "co", false),
     Defer,
   );
+});
+
+void test("F9.6: a one-call GitHub range without head or base_ref fails on head, which Python reads first", () => {
+  const { head: _head, base_ref: _baseRef, ...bare } = RANGE;
+  const run = world({ range: bare });
+  assert.throws(
+    () => readLandingRange(run.ports, { ...ONCE }, "co", true),
+    (e) => e instanceof PyKeyError && e.message === "'head'",
+  );
+});
+
+void test("a defer leaves the namespace as it was, and a finished read keeps every write", () => {
+  // An executable one-call read whose --ref only Python's Unicode tables can key.
+  const target = "example.test/o/r#12";
+  const a: Record<string, unknown> = { ...ONCE, adapter: "/opt/adapter", target, ref: "caf\u00e9" };
+  const before = structuredClone(a);
+  const range = { ...RANGE, repo: "example.test/o/r", target, linked_issues: [] };
+  assert.throws(() => readLandingRange(world({ range }).ports, a, "co", true), Defer);
+  assert.deepEqual(a, before);
+  // A GitHub read error with a recovery, then a second state read that writes and defers.
+  const b: Record<string, unknown> = { ...ONCE, _landing_recovery: "earlier" };
+  const snapshot = structuredClone(b);
+  const deferring = (fail: boolean) => {
+    let reads = 0;
+    const run = world({ readError: new RecoverableError("linked", '"${EDITOR:-vi}" adapter') });
+    run.ports = {
+      ...run.ports,
+      oneCallState: (args) => {
+        reads += 1;
+        args["_confirmed_retry_removed"] = `seen ${reads}`;
+        if (reads === 2) throw fail ? new Defer("the port defers") : new PyValueError("closed");
+        return [A, "main", [ISSUE]];
+      },
+    };
+    return run.ports;
+  };
+  assert.throws(() => readLandingRange(deferring(true), b, "co", true), Defer);
+  assert.deepEqual(b, snapshot);
+  assert.throws(() => readLandingRange(deferring(false), b, "co", true), { message: "closed" });
+  assert.equal(b["_confirmed_retry_removed"], "seen 2");
+  assert.deepEqual(b["_linked_issues"], [ISSUE]);
+  // `_landing_retry` has no retry for a plain ValueError, so Python's None replaces the recovery.
+  assert.equal(b["_landing_recovery"], null);
 });

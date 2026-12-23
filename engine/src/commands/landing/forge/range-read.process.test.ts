@@ -47,27 +47,38 @@ function kind(error: unknown): string {
 
 const json = (value: unknown): unknown => JSON.parse(JSON.stringify(value ?? null)) as unknown;
 
-/** The op's fakes on the TypeScript side, recording the calls Python's fakes record. */
-function world(op: RangeOp, a: Record<string, unknown>) {
+/** The op's fakes on the TypeScript side, recording the calls Python's fakes record. A recovery goes
+ * on the record the read hands the fake, as Python's fakes set it on the `a` they are given. */
+function world(op: RangeOp) {
   const calls: unknown[][] = [];
   const script = new Map<Fake, Step[]>(
     Object.entries(op.script).map(([name, steps]) => [name as Fake, [...steps]]),
   );
-  const answer = (name: Fake, fallback: unknown, read = false): unknown => {
+  const answer = (
+    name: Fake,
+    fallback: unknown,
+    a?: Record<string, unknown>,
+    read = false,
+  ): unknown => {
     const entry = script.get(name)?.shift() ?? {};
+    const recover = () => {
+      if (entry.recovery === undefined) return;
+      assert.ok(a !== undefined, `the ${name} fake takes no namespace`);
+      a["_landing_recovery"] = entry.recovery;
+    };
     if (entry.raise !== undefined) {
       const [cls, message] = entry.raise;
       if (read && entry.recovery !== undefined) throw new RecoverableError(message, entry.recovery);
-      if (entry.recovery !== undefined) a["_landing_recovery"] = entry.recovery;
+      recover();
       throw (MAKE[cls] ?? ((text: string) => new Error(text)))(message);
     }
-    if (entry.recovery !== undefined) a["_landing_recovery"] = entry.recovery;
+    recover();
     return entry.return === undefined ? fallback : entry.return;
   };
   const ports: RangeReadPorts = {
     read: (args) => {
       calls.push(["read", "read", args["adapter"], args["target"]]);
-      return pyJsonLoads(JSON.stringify(answer("read", null, true))) as PyObject;
+      return pyJsonLoads(JSON.stringify(answer("read", null, args, true))) as PyObject;
     },
     hasForgeRepo: (root, repo) => {
       calls.push(["has", root, repo]);
@@ -75,11 +86,11 @@ function world(op: RangeOp, a: Record<string, unknown>) {
     },
     oneCallState: (args) => {
       calls.push(["state", args["target"]]);
-      return answer("state", ["a".repeat(40), "main", []]) as [PyJson, PyJson, string[]];
+      return answer("state", ["a".repeat(40), "main", []], args) as [PyJson, PyJson, string[]];
     },
-    adapterAdmission: (_args, current) => {
+    adapterAdmission: (args, current) => {
       calls.push(["admission", current.get("head"), json(current.get("linked_issues"))]);
-      answer("admission", null);
+      answer("admission", null, args);
     },
     closingIssues: (ref, head, baseRef) => {
       calls.push(["closing", ref, head, baseRef]);
@@ -91,17 +102,20 @@ function world(op: RangeOp, a: Record<string, unknown>) {
 
 const unset = (value: unknown): unknown => (value === undefined ? "unset" : json(value));
 
-/** One read on the port: `[outcome, [linked issues, recovery], calls]`, or the calls a defer made. */
+/** One read on the port: `[outcome, [linked issues, recovery], calls]`, or what a defer left: its
+ * calls, and the namespace before and after. */
 function typescript(op: RangeOp, plain: Record<string, unknown>, once: boolean) {
   const a: Record<string, unknown> = { ...plain };
   assert.equal(oneCall(a), once, JSON.stringify(op));
-  const run = world(op, a);
+  const run = world(op);
+  const before = json(a);
   let outcome: unknown[];
   try {
     const { item, current } = readLandingRange(run.ports, a, "co", once);
     outcome = ["ok", forgeRef(item), pyDumps(current)];
   } catch (error) {
-    if (error instanceof Defer) return { deferred: json(run.calls) as unknown[] };
+    if (error instanceof Defer)
+      return { deferred: json(run.calls) as unknown[], before, after: json(a) };
     outcome = ["raise", kind(error), error instanceof Error ? error.message : String(error)];
   }
   return json([
@@ -139,10 +153,12 @@ void test("4,000 seeded one-call and receipt range reads match Python (F9.1-F9.1
     ];
     const got = typescript(op, plain, once);
     if (!Array.isArray(got)) {
-      // A defer prints nothing and writes nothing (the read has no output and no writes); the
-      // reads it made are the first ones Python makes, so Python's run repeats them, no other.
+      // A defer prints nothing and writes nothing (the read has no output and no writes), leaves
+      // the namespace Python then reads as it was, and made only the first reads Python makes, so
+      // Python's run repeats them, no other.
       const left = `op ${index} deferred after calls Python does not make: ${JSON.stringify(op)}`;
       assert.deepEqual(got.deferred, (calls as unknown[]).slice(0, got.deferred.length), left);
+      assert.deepEqual(got.after, got.before, `op ${index} deferred after a namespace write`);
       deferred += 1;
       continue;
     }
