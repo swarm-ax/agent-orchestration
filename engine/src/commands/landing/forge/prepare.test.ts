@@ -281,11 +281,15 @@ void test("preparedLanding: the read and P10 on a copy, and their ValueError as 
   const run = git();
   const a = { ...A };
   const facts = { range: reader(), git: run.ports, repoDir: "repo" };
-  const { a: after, prepared } = preparedLanding(facts, a, false, null);
+  const { a: after, prepared, preflight } = preparedLanding(facts, a, false, null);
   assert.deepEqual(a, A);
   assert.deepEqual([after["base"], after["head"]], [R, H]);
   assert.deepEqual(prepared.item, ITEM);
   assert.deepEqual([prepared.state.base, prepared.state.head], [B, H]);
+  // `LandingPreflight(item, current, coordinates, saved)`, as `_finish_landing` takes it.
+  assert.deepEqual(preflight.item, ITEM);
+  assert.deepEqual([preflight.current.get("head"), preflight.saved], [H, null]);
+  assert.deepEqual(preflight.coordinates.at(-1), ["risk", "high"]);
   const reads = { ...ORIGIN, [`merge-base --all ${B} ${H}`]: { rc: 1 } };
   const missing = { ...facts, git: git({ reads }).ports };
   assert.throws(
@@ -324,4 +328,5 @@ void test("preparedLanding: the read and P10 on a copy, and their ValueError as 
     saved,
   );
   assert.equal(queued.a["head"], H);
+  assert.deepEqual(queued.preflight.saved, new Map(Object.entries(saved)));
 });
