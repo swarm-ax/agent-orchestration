@@ -127,7 +127,7 @@ export async function main(
   }
   if (useDaemonClient()) {
     const { rpcDispatch } = await import("./daemon-rpc.ts");
-    return rpcDispatch();
+    return rpcDispatch(native);
   }
   if (process.argv[2] !== "hook") {
     const argv = process.argv.slice(2);

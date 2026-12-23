@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -90,4 +90,54 @@ await test("native fallback uses the launcher checkout bridge", (t) => {
   const result = runMain(["board"], { AO_ENGINE_DIR: dir, AO_NO_DAEMON: "1" }, undefined, true);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "checkout bridge\n");
+});
+
+await test("native RPC without daemon uses the checkout bridge", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-rpc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    join(dir, "bridge.py"),
+    `print('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"checkout"}}')\n`,
+  );
+  const result = runMain(["--rpc"], { AO_ENGINE_DIR: dir }, undefined, true);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes("checkout"), result.stdout);
+});
+
+await test("native bridge resolver ignores relative paths", async () => {
+  const { bridge, bridgePath } = await import("./dispatcher.ts");
+  const saved = process.env.AO_ENGINE_DIR;
+  try {
+    process.env.AO_ENGINE_DIR = ".";
+    assert.equal(bridgePath(true), bridge);
+  } finally {
+    if (saved === undefined) delete process.env.AO_ENGINE_DIR;
+    else process.env.AO_ENGINE_DIR = saved;
+  }
+});
+
+await test("native RPC reads daemon settings through the checkout bridge", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-rpc-settings-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const assets = join(dir, "assets.yaml");
+  const marker = join(dir, "settings-called");
+  writeFileSync(assets, "daemon:\n  mode: on\n");
+  writeFileSync(
+    join(dir, "bridge.py"),
+    `import sys
+if "--settings" in sys.argv:
+ open(${JSON.stringify(marker)}, "w").write("yes")
+ print('["off", 1800, null, 4096, 2, "off"]')
+else:
+ print('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"checkout"}}')
+`,
+  );
+  const result = runMain(
+    ["--rpc"],
+    { AO_ENGINE_DIR: dir, AGENT_ORCHESTRATION_ASSETS: assets },
+    undefined,
+    true,
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(marker, "utf8"), "yes");
 });

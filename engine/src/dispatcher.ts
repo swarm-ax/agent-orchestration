@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { type ChildProcess, spawn } from "node:child_process";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -8,6 +8,11 @@ import { daemonReply, isRpcResponse } from "./contracts.ts";
 import { exitStatus } from "./exit-status.ts";
 
 export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
+
+export function bridgePath(native?: boolean): string {
+  const dir = process.env.AO_ENGINE_DIR ?? "";
+  return native === true && isAbsolute(dir) ? join(dir, "bridge.py") : bridge;
+}
 
 function recoverId(reply: unknown): string | number | null {
   if (typeof reply !== "object" || reply === null || !("id" in reply)) return null;
@@ -63,8 +68,7 @@ export function dispatch(argv: string[], input?: Buffer, native?: boolean): numb
     return 2;
   }
   const rpc = argv.length === 1 && argv[0] === "--rpc";
-  const engineDir = process.env.AO_ENGINE_DIR ?? "";
-  const path = native === true && engineDir !== "" ? join(engineDir, "bridge.py") : bridge;
+  const path = bridgePath(native);
   const args = rpc ? ["-I", path] : ["-I", path, "--cli", ...argv];
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
   let child: ChildProcess | undefined;
