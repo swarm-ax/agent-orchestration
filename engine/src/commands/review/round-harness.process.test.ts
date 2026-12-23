@@ -19,6 +19,7 @@ import {
   SkillVersionHold,
 } from "./entry.ts";
 import type { RecordedTurn, ReviewOptions, RoundPorts, Row } from "./entry.ts";
+import { Defer } from "./report-text.ts";
 import { json, root } from "./turn-harness.process.test.ts";
 
 export const temp = realpathSync(mkdtempSync(join(resolve(tmpdir()), "ao-review-round-")));
@@ -31,6 +32,8 @@ const REPORTS: Readonly<Record<string, string>> = {
   "bad.md": "VERDICT: maybe\n",
   "missing.md": "VERDICT: findings\n",
   "advisory.md": "VERDICT: findings\nFINDINGS: security=1 important=2\nITEMS: F1\n",
+  // A valid report the parser still advises on.
+  "advised.md": "VERDICT: findings\nFINDINGS: security=1 important=1\n",
 };
 for (const [name, text] of Object.entries(REPORTS)) writeFileSync(join(temp, name), text);
 
@@ -374,11 +377,20 @@ export function roundPorts(
 /** The stdout the lines make, one `print` each, compared whole. */
 const printed = (lines: readonly string[]): string => lines.map((line) => line + "\n").join("");
 
+/** The round's answer. A deferred round hands the whole command to Python, which prints it and reads
+ * the arguments as given: one that printed or changed them never matches. */
 export function round(ns: unknown, state: unknown, home: unknown): unknown {
   const [out, calls]: [string[], unknown[][]] = [[], []];
   const a = ns as Row;
-  const rc = runReviewRound(a, roundPorts(a, state as State, home as string, out, calls));
-  return [rc, printed(out), calls];
+  const given = JSON.stringify(a);
+  try {
+    const rc = runReviewRound(a, roundPorts(a, state as State, home as string, out, calls));
+    return [rc, printed(out), calls];
+  } catch (error) {
+    if (error instanceof Defer && (out.length > 0 || JSON.stringify(a) !== given))
+      throw new Error(`a deferred round printed ${JSON.stringify(out)} or changed its arguments`);
+    throw error;
+  }
 }
 
 export function policy(ns: unknown, state: unknown): unknown {

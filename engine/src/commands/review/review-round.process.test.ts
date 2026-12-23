@@ -289,6 +289,9 @@ const EDGES: readonly (readonly [readonly string[], State])[] = [
   [[...REVIEW, "--base", "", "--head", B], fixedState({ ...FRESH, range: RANGE })],
   [[...REVIEW, "--repo-name", "o-r"], fixedState({ checkout_repo: "o-r" })],
   [[...REVIEW.slice(0, 5), ...report("advisory.md")], fixedState()],
+  // Lines printed before a defer: the compatibility warning, then the report's advisory.
+  [[...REVIEW, "--selection", "sel"], fixedState({ warning: "drift" })],
+  [[...REVIEW.slice(0, 5), ...report("advised.md"), "--land", "--adapter", "./a"], fixedState()],
   [[...REVIEW.slice(0, 5), ...report("blocking.md"), "--resolves", "r0"], fixedState()],
   [REVIEW, fixedState({}, { raise: "skill", message: "skill 1.2 needs 1.3" })],
   [REVIEW, fixedState({}, { raise: "type" })],
@@ -372,22 +375,38 @@ void test("review-round from the compatibility hold to the report matches the Py
 });
 
 // The ports in Python's order after the row is written run no deferred rule: a defer there would
-// hand the command back to Python with the row already in the ledger.
-void test("a deferred review-round never reaches the write", () => {
+// hand the command back to Python with the row already in the ledger. Python's rerun prints the
+// whole command and reads its arguments as given, so a deferred round prints and changes nothing.
+void test("a deferred review-round never reaches the write, prints nothing and keeps its arguments", () => {
   const cases: (readonly [readonly string[], State])[] = [
     ...DEFERRED.map((flags) => [[...REVIEW.slice(0, 5), ...flags], fixedState(FRESH)] as const),
     [[...REVIEW, "--base", A, "--head", B], fixedState(TIPPED)],
     ...RARE_ASSETS.map((assets) => [SELF, fixedState({ assets })] as const),
+    // The compatibility warning prints before each of them.
+    ...DEFERRED.map(
+      (flags) =>
+        [[...REVIEW.slice(0, 5), ...flags], fixedState({ ...FRESH, warning: "drift" })] as const,
+    ),
+    // The report's advisory prints before the reviewer identity, `--land` and `--report`.
+    ...[
+      ["--reviewer", "p:m@high"],
+      ["--land", "--adapter", "./a"],
+      ["--report", URL],
+    ].map(
+      (flags) =>
+        [[...REVIEW.slice(0, 5), ...report("advised.md"), ...flags], fixedState(FRESH)] as const,
+    ),
   ];
   const namespaces = parsed(cases.map(([argv]) => argv));
   for (const [at, ns] of namespaces.entries()) {
-    const calls: unknown[][] = [];
+    const [calls, out]: [unknown[][], string[]] = [[], []];
     const state = cases[at]?.[1] ?? fixedState();
-    assert.throws(
-      () => runReviewRound(ns ?? {}, roundPorts(ns ?? {}, state, temp, [], calls)),
-      Defer,
-    );
-    assert.ok(!calls.some(([name]) => name === "record"), JSON.stringify(cases[at]?.[0]));
+    const a = ns ?? {};
+    const given = structuredClone(a);
+    const label = JSON.stringify(cases[at]?.[0]);
+    assert.throws(() => runReviewRound(a, roundPorts(a, state, temp, out, calls)), Defer, label);
+    assert.ok(!calls.some(([name]) => name === "record"), label);
+    assert.deepEqual([out, a], [[], given], label);
   }
 });
 

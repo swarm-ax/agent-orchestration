@@ -4,7 +4,9 @@
 // lock with Python's action, and, after the range, defers where a known target tip's High risk rules
 // (`promote`) could raise the row's risk. It also defers where Python's git would read the checkout
 // differently: replace refs, an fsmonitor or a submodule in its plain `git status`, and an object
-// only a promisor remote holds, which Python's git fetches (b4g-r1 F1).
+// only a promisor remote holds, which Python's git fetches (b4g-r1 F1), including a remote that is a
+// promisor only by its partial clone filter (b4g-r2 F3). A deferred round leaves no lock file
+// (b4g-r2 F5).
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
@@ -311,6 +313,37 @@ void test("a commit only the promisor remote holds defers: Python's git fetches 
     [tsRange(rangeEnv(), clone, byHead), tsRange(rangeEnv(), clone, byDelta)],
     python.map(({ answer }) => answer),
   );
+});
+
+void test("a remote that is a promisor only by its partial clone filter defers too: Python's git fetches through it (b4g-r2 F3)", () => {
+  const source = pr("e2e-promisor-filter");
+  const branch = gitIn(source.cwd, "symbolic-ref", "--short", "HEAD");
+  gitIn(source.cwd, "checkout", "-q", "-b", "side");
+  source.write("side.ts", "export const s = 1;\n");
+  const side = source.commit("side");
+  gitIn(source.cwd, "checkout", "-q", branch);
+  const clone = promisorClone(source);
+  gitIn(clone, "config", "--unset", "remote.origin.promisor");
+  assert.equal(gitIn(clone, "config", "remote.origin.partialclonefilter"), "blob:none");
+  const [ns] = namespaces(clone, [clean("12", ...ranged(source.base, side))]) as [Row];
+  // The checkout's git first: it never fetches. Python's git then fetches the side commit.
+  assert.deepEqual(tsRange(rangeEnv(), clone, ns), ["defer"]);
+  assert.equal((pythonRange(clone, ns, {}).answer as unknown[])[0], "ok");
+});
+
+void test("a rebase or merge range Python lowers by its Unicode tables defers before the reviews lock, which leaves no lock file (b4g-r2 F5)", () => {
+  for (const flag of ["--rebase-from", "--merge-from"]) {
+    const { cwd, base, head, keys } = pr(`e2e-lower${flag}`);
+    const [ns] = namespaces(cwd, [clean("12", ...ranged(base, head), flag, "é")]) as [Row];
+    const state = stateOf(keys.repo, keys.rows[3]?.[0] ?? "");
+    const out: string[] = [];
+    assert.throws(
+      () => run(ns, state, { cwd, base, head }, undefined, null, undefined, out),
+      Defer,
+    );
+    assert.deepEqual(out, [], flag);
+    untouched(String(ns.ledger));
+  }
 });
 
 void test("a status that needs an object only the promisor remote holds defers: Python's git fetches it", () => {
