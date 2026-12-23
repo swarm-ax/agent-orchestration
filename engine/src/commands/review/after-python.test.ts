@@ -282,6 +282,7 @@ void test("an author's run never certifies, whatever repo or ref its complete, s
     { event: "complete", role: "orchestrator", worker_run: "a3" },
     { ...round("s1", H1), event: "self-review", worker_run: "a4" },
     { event: "complete", role: "reviewer", run_id: "ok" },
+    { event: "select", role: "unknown", run_id: "u" },
   ];
   for (const [run, certs] of [
     ["a1", []],
@@ -289,6 +290,7 @@ void test("an author's run never certifies, whatever repo or ref its complete, s
     ["a3", []],
     ["a4", []],
     ["ok", pending(H1)],
+    ["u", pending(H1)],
   ] as const) {
     const { ledger, stateDb, warned, ports, write } = setup(t);
     write(...authored);
@@ -305,6 +307,12 @@ void test("a round with a recorded identity certifies nothing until its independ
   write(round("r1", H1, { implementer: "family-a:model", model: "family-b:model" }));
   afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, ports);
   assert.deepEqual([warned, store(stateDb).certs], [[], []]);
+  // Python's `disqualified_runs` reads only a row with both fields.
+  const half = setup(t);
+  const at = beforePython(half.ledger);
+  half.write(round("r1", H1, { model: "family-b:model" }));
+  afterPython(half.ledger, at, { repo: REPO, ref: REF, runId: "r1" }, half.ports);
+  assert.deepEqual([half.warned, store(half.stateDb).certs], [[], pending(H1)]);
 });
 
 void test("another repository's rows of the ref are never bridged, and its rounds hold certification (l2-r1 F2)", (t) => {
@@ -368,5 +376,33 @@ void test("a reviews lock held past the wait prints one note and certifies nothi
     );
   });
   assert.ok(Date.now() - started < 4000);
+  assert.deepEqual([warned, store(stateDb).certs], [[NOTE("the reviews lock stayed busy")], []]);
+});
+
+void test("another PR's closed lineage in the repository leaves this PR's certification alone (l2-r1 F3)", (t) => {
+  const { ledger, stateDb, warned, ports, write } = setup(t);
+  const other = (row: Row): Row => ({ ...row, ref: "v0" });
+  let mark = beforePython(ledger);
+  write(other(round("p1", H1, findings)), other(capClose));
+  afterPython(ledger, mark, { repo: REPO, ref: "v0" }, ports);
+  mark = beforePython(ledger);
+  write(round("r1", H2));
+  afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, ports);
+  assert.deepEqual([warned, store(stateDb).closed], [[], [["v0", H1, 0]]]);
+  assert.deepEqual(store(stateDb).certs, pending(H2));
+});
+
+void test("the production reviews lock gives up after 5 s (l2-r1 F4)", (t) => {
+  const { root, ledger, stateDb, warned, ports, write } = setup(t);
+  const { locks, ...production } = ports;
+  assert.ok(locks !== undefined);
+  const mark = beforePython(ledger);
+  write(round("r1", H1));
+  const started = Date.now();
+  underReviewsLock(join(realpathSync(root), "ledger.jsonl"), boundedLock(30), () => {
+    afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, production);
+  });
+  const waited = Date.now() - started;
+  assert.ok(waited >= 4500 && waited < 15000, String(waited));
   assert.deepEqual([warned, store(stateDb).certs], [[NOTE("the reviews lock stayed busy")], []]);
 });
