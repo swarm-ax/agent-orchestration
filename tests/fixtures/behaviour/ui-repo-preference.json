@@ -9,7 +9,7 @@
     ]
   },
   "passages": [
-    ["SKILL.md", "`--prefer-family <family>` for a matching repo `Models:` preference.", "37a77559a1c35814616e8d70c69438d41f08ed19502a00cee96798bef21939ea"],
+    ["SKILL.md", "`--prefer-family <family>` for a matching repo `Models:` preference.", "7fdc0d6a910dbf42b5ce5e4adea92c3dfcf9680bbd91671703f23d29b2a08332"],
     ["SKILL.md", "Use when delegating multi-step work, choosing a model or effort, or when a provider hits a quota limit.", "005db3c129f156a25ecff870a3e06f85a2cf4cb1f2778b0167c43bffc46d5412"]
   ],
   "replay": [

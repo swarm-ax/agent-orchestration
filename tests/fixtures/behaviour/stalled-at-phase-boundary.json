@@ -11,13 +11,13 @@
   "passages": [
     [
       "SKILL.md",
-      "Phase boundary: run `orch.py board --mine <your-thread-id>`",
-      "bec0691829c79017026c3e4426f4cdcb17c38e3271c734ac15250e35836ab024"
+      "Phase boundary: run `scripts/orch board --mine <your-thread-id>`",
+      "1803a3153b9edced973809f479476f12726b0315b0e2a69cf4f9a8673452ad9a"
     ],
     [
       "references/supervision.md",
       "## Context refresh at batch boundaries",
-      "60902e6a7818d6c606d77d609446a5780cfe53993fb73d27bba11b26df3530da"
+      "5a9731a09bcbd011e322d5f256f776c920c1c269e9cf41821a2c8401c26fc77c"
     ]
   ],
   "replay": [
