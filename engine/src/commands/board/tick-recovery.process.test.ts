@@ -148,6 +148,27 @@ const cases: Case[] = [
     [thread("owner-1", "completed")],
     { defers: true },
   ),
+  run("a text harness", one([row("a-1", "t-1")]), [thread("t-1", "failed", { harness: "t3" })]),
+  run(
+    "a harness with a lone surrogate",
+    one([row("a-1", "t-1")]),
+    [thread("t-1", "failed", { harness: "\ud800" })],
+    { defers: true },
+  ),
+  run(
+    "an activity time with a lone surrogate",
+    one([row("a-1", "t-1")]),
+    [thread("t-1", "failed", { last_activity_at: "2026-03-04\ud80001:00:00Z" })],
+    { defers: true },
+  ),
+  run(
+    "a claimed key with a lone surrogate",
+    one([row("a-1", "t-1")]),
+    [thread("t-1", "failed")],
+    { defers: true },
+    undefined,
+    claimed("\ud800", "2026-03-04"),
+  ),
   run("a null harness", one([row("a-1", "t-1")]), [thread("t-1", "failed", { harness: null })]),
   run("a false harness", one([row("a-1", "t-1")]), [thread("t-1", "failed", { harness: false })], {
     defers: true,

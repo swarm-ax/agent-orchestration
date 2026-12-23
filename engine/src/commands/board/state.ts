@@ -58,6 +58,8 @@ export function nextState(path: string, when: Time): string {
   if (when.claim === undefined) throw new Error("no evaluation");
   const next = when.claim(days as Days);
   const text = `{"days": ${dump(next.days)}, "observed_at": ${JSON.stringify(when.stamp)}, "alerts": ${dump(next.alerts)}}\n`;
+  // JSON.stringify escapes a lone surrogate, which Python cannot write: look at the raw keys too.
+  if (Object.keys(next.days).some((key) => NON_ASCII.test(key))) throw new Error("non-ASCII key");
   if (NON_ASCII.test(text)) throw new Error("non-ASCII state");
   return text;
 }

@@ -24,6 +24,7 @@ export function requireRecoverable(alerts: readonly Observation[], pdir: string)
     if (alert.harness === "codex") deferNow("Codex recovery steps need Python");
     if (alert.classification === "self-assigned") deferNow("the owner's own thread needs Python");
     const texts = [pdir, alert.plan, alert.item, alert.thread ?? "", alert.owning_thread ?? ""];
+    texts.push(alert.harness ?? "", alert.last_activity_at ?? "");
     if (texts.some((text) => unprintable.test(text))) deferNow("recovery text needs Python");
   }
 }
