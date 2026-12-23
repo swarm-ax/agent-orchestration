@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import type { Host } from "./host.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
 import { unescape, type Layout, type Row } from "./table.ts";
 
@@ -111,10 +112,11 @@ function newId(layout: Layout, title: string): string {
 export const fresh = (
   layout: Layout,
   title: string,
+  pending: string,
 ): { row: Row; title: string; created: true } => {
   const row: Row = {
     id: newId(layout, title),
-    state: "pending",
+    state: pending,
     owner: "no",
     note: "",
     cells: [],
@@ -239,3 +241,17 @@ export const itemData = (
 
 export const dumpDecisions = (entries: readonly DecisionEntry[]): string =>
   `[${entries.map((e) => `{"at": ${JSON.stringify(e.at)}, "text": ${JSON.stringify(e.text)}, "source": ${e.source === null ? "null" : JSON.stringify(e.source)}${e.question === undefined ? "" : `, "question": ${JSON.stringify(e.question)}`}}`).join(", ")}]`;
+
+export { requireHost } from "./host.ts";
+export type { Host } from "./host.ts";
+
+const DIGIT = pythonRegex(String.raw`\d`);
+
+/** Whether the oracle would scan the plans directory for decision routes (a state or owner change, a ref with a number). */
+export function routesDecisions(
+  host: Host,
+  changes: ReadonlyMap<string, string>,
+  ref: string,
+): boolean {
+  return host.assets && (changes.has("state") || changes.has("owner")) && DIGIT.test(ref);
+}

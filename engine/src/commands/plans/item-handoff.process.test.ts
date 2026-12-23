@@ -19,6 +19,12 @@ const rows = [
   row("g", "Done", "done"),
   row("h", "Weird", "weird"),
 ];
+const spanish = [
+  row("a", "First"),
+  row("c", "Running", "en curso"),
+  row("d", "Stuck", "bloqueado"),
+  row("g", "Done", "hecho"),
+];
 const fields = [
   "Phase: build",
   `Verified head: ${SHA}`,
@@ -34,6 +40,12 @@ const many = Array.from({ length: 12 }, (_, i) => `- check ${i}`);
 
 const cases: Case[] = [
   handoff("full plan", plan(rows, fields)),
+  handoff("host: custom words classify the rows", plan(spanish, fields), {
+    home: {
+      "assets.yaml":
+        "preferences:\n  board:\n    state_prefixes:\n      in-progress: [en curso]\n      blocked: [bloqueado]\n      done: [hecho]\n",
+    },
+  }),
   handoff("only ready rows", plan([row("a", "First")])),
   handoff("only active rows", plan([row("c", "Running", "in progress")])),
   handoff("only blocked rows", plan([row("d", "Stuck", "blocked")])),
