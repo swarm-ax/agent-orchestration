@@ -1,11 +1,9 @@
 """Determine breaking-release status and format release notification lines."""
 
 import json
-import shlex
 import subprocess
 
-from .repo_common import VERSIONS_PATH, capped
-from .repo_markdown import load_orch
+from .repo_common import VERSIONS_PATH
 from .repo_versions import SEMVER, find_version, git_output, parse_fragment
 
 
@@ -91,16 +89,8 @@ def is_breaking_release(root, run, state, version=None, *, commit=None, competin
     return False
 
 
-def release_notice_lines(root, full, *, breaking=False):
-    if not breaking:
-        return ["note: pull-on-turn active; 0 push notices emitted for non-breaking release"]
-    orch = load_orch()
-    try:
-        threads = orch.release_notification_threads(root)
-    except orch._policy_module.PolicyReadError:
-        return [f"note: release recipients unavailable; run orch.py policy --check --repo-dir {shlex.quote(str(root))} and repair the policy"]
-    except (orch._AssetsReadError, orch._AssetsChoiceError) as exc:
-        return [f"note: release recipients unavailable; fix {exc.args[0]} before sending notices"]
-    except (OSError, ValueError):
-        return ["note: release recipients unavailable; restore access to the local plans before sending notices"]
-    return capped([f"release notice: {thread}" for thread in threads], full)
+def release_notice_lines(*, breaking=False):
+    """Pull-on-turn only: a release pushes no notices; owners read the skill update on their next board turn."""
+    kind = "breaking" if breaking else "non-breaking"
+    suffix = "; owners pick it up with `orch.py board --mine <thread>` after updating the skill" if breaking else ""
+    return [f"note: pull-on-turn active; 0 push notices emitted for {kind} release{suffix}"]
