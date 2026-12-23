@@ -114,7 +114,7 @@ const cases: Case[] = [
   bad("x", "nothing", { defers: true, home: { "plans/p.md": "# plan\n" } }),
   bad("x", "nothing", { defers: true, files: { "AGENTS.md": "# agents\n" } }),
   bad("x", "nothing", { defers: true, files: { ".agents/orchestration.md": "- Land: x\n" } }),
-  check("selection receipt", ["--ref", "x", "--selection", "run-1"], { defers: true }),
+  check("unknown selection receipt", ["--ref", "x", "--selection", "run-1"]),
   check("observation file", ["--ref", "x", "--expected", "nothing", "--observed", "o.json"], {
     defers: true,
   }),

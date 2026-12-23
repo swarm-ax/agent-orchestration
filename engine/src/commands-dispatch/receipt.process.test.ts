@@ -1,0 +1,358 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { runDispatchCheck } from "./entry.ts";
+
+const root = new URL("../../../", import.meta.url).pathname;
+const oracle = process.env.ORCH_BIN ?? "";
+const orch =
+  oracle !== ""
+    ? { file: oracle, lead: [] as string[] }
+    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+
+const NOW = "2026-03-02T12:00:00+00:00";
+const rung = "claude:claude-opus-5-5@high";
+
+type Fields = Record<string, unknown>;
+const receipt = (over: Fields = {}): Fields => ({
+  event: "select-receipt",
+  ts: "2026-03-02T11:00:00+00:00",
+  repo: "r",
+  ref: "x",
+  run_id: "sel-1",
+  role: "implementer",
+  complexity: "standard",
+  risk: "low",
+  rubric: null,
+  rung,
+  service_tier: "default",
+  candidates: [rung],
+  provider_instance: "claude",
+  score_breakdown: { [rung]: { capability: 1.5, measured_cost: [1, 2.5] } },
+  provisional: false,
+  ...over,
+});
+const lines = (...rows: (Fields | string)[]): string =>
+  rows.map((row) => (typeof row === "string" ? row : JSON.stringify(row)) + "\n").join("");
+const only = (over: Fields = {}): Fields => ({ home: { "ledger.jsonl": lines(receipt(over)) } });
+
+type Case = {
+  name: string;
+  extra?: string[];
+  args?: string[];
+  home?: Record<string, string>;
+  work?: Record<string, string>;
+  git?: boolean;
+  defers?: boolean;
+  tz?: string;
+  oracleSays?: string;
+};
+
+const assets = `version: 1
+preferences:
+  pay_per_use: never
+  ledger:
+    usage_enabled: true
+    rotate_bytes: 25000000
+providers:
+  - id: claude
+    aliases: [claude-alt]
+    models: [claude-opus-5-5]
+  - id: codex
+`;
+const ttl = (value: string): string =>
+  `preferences:\n  selection:\n    receipt_ttl_hours: ${value}\n`;
+const stale = { ts: "2026-02-28T11:00:00+00:00" };
+const bound = { event: "select", run_id: "sel-1", worker_run: "run-1", ts: NOW };
+
+const invalid: [string, Fields][] = [
+  ["no repo", { repo: undefined }],
+  ["numeric repo", { repo: 1 }],
+  ["no ref", { ref: undefined }],
+  ["numeric ref", { ref: 1 }],
+  ["unknown role", { role: "boss" }],
+  ["unknown complexity", { complexity: "medium" }],
+  ["null complexity for a worker", { complexity: null }],
+  ["no risk", { risk: undefined }],
+  ["unknown risk", { risk: "none" }],
+  ["provisional text", { provisional: "no" }],
+  ["unknown tier", { service_tier: "turbo" }],
+  ["no rubric", { rubric: undefined }],
+  ["short rubric", { rubric: { size: 1 } }],
+  ["rubric score out of range", { rubric: scores(3) }],
+  ["rubric bool", { rubric: scores(true) }],
+  ["rung without effort", { rung: "claude:m" }],
+  ["no candidates", { candidates: [] }],
+  ["candidates not a list", { candidates: rung }],
+  ["first candidate differs", { candidates: ["a:b@low", rung] }],
+  ["repeated candidate", { candidates: [rung, rung] }],
+  ["scores for other rungs", { score_breakdown: { "a:b@low": { capability: 1 } } }],
+  ["scores not a map", { score_breakdown: [] }],
+  ["score without capability", { score_breakdown: { [rung]: {} } }],
+  ["capability text", { score_breakdown: { [rung]: { capability: "1" } } }],
+  ["capability bool", { score_breakdown: { [rung]: { capability: true } } }],
+  ["capability null", { score_breakdown: { [rung]: { capability: null } } }],
+  ["cost not a list", { score_breakdown: { [rung]: { capability: 1, measured_cost: 1 } } }],
+  ["cost text", { score_breakdown: { [rung]: { capability: 1, measured_cost: ["1"] } } }],
+];
+
+function scores(value: unknown): Fields {
+  const keys = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
+  return Object.fromEntries(keys.map((key) => [key, value]));
+}
+
+const cases: Case[] = [
+  { name: "no ledger" },
+  { name: "empty ledger", home: { "ledger.jsonl": "" } },
+  { name: "other receipts only", home: { "ledger.jsonl": lines(receipt({ run_id: "other" })) } },
+  { name: "duplicate receipts", home: { "ledger.jsonl": lines(receipt(), receipt()) } },
+  {
+    name: "unparseable lines are skipped",
+    home: { "ledger.jsonl": lines("{oops", "[1]", "", " ") },
+  },
+  { name: "a BOM hides the first row", home: { "ledger.jsonl": "\ufeff" + lines(receipt()) } },
+  { name: "real-shaped assets", home: { "assets.yaml": assets, "ledger.jsonl": "" } },
+  {
+    name: "quiet repository policy in a checkout",
+    git: true,
+    work: { "AGENTS.md": "# a\n\n## Orchestration\n\n- Land: just land\n- Repo-name: r\n" },
+  },
+  ...["", "a b", "a;b", "x".repeat(201), "%20"].map((id) => ({
+    name: `invalid run ID ${JSON.stringify(id.slice(0, 8))}`,
+    args: ["--ref", "x", `--selection=${id}`],
+  })),
+  { name: "encoded run ID", args: ["--ref", "x", "--selection", "a%252Fb"] },
+  { name: "blank ref", args: ["--ref", " ", "--selection", "sel-1"] },
+  { name: "unprintable ref", args: ["--ref", "a\u0001", "--selection", "sel-1"], ...only() },
+  ...invalid.map(([name, over]) => ({ name: `invalid receipt: ${name}`, ...only(over) })),
+  {
+    name: "invalid receipt: float rubric",
+    home: {
+      "ledger.jsonl": lines(
+        JSON.stringify(receipt({ rubric: scores(1) })).replace('"size":1', '"size":1.0'),
+      ),
+    },
+  },
+  { name: "expired receipt", ...only(stale) },
+  { name: "receipt exactly at its TTL", ...only({ ts: "2026-03-01T12:00:00+00:00" }) },
+  { name: "future receipt", ...only({ ts: "2026-03-02T13:00:00+00:00" }) },
+  { name: "naive timestamp is UTC", ...only({ ts: "2026-03-01T11:00:00" }) },
+  { name: "offset timestamp", ...only({ ts: "2026-03-02T14:00:00+01:00" }) },
+  {
+    name: "expired against the real clock",
+    args: ["--ref", "x", "--selection", "sel-1"],
+    ...only(stale),
+  },
+  {
+    name: "short TTL preference",
+    home: { "assets.yaml": ttl("1 # hour"), "ledger.jsonl": lines(receipt()) },
+  },
+  {
+    name: "orchestrator receipt without context",
+    ...only({ ...stale, role: "orchestrator", complexity: null, risk: null, rubric: scores(2) }),
+  },
+  {
+    name: "escalation receipt without capability",
+    ...only({ ...stale, escalation: true, score_breakdown: { [rung]: { capability: null } } }),
+  },
+  {
+    name: "observation flags are not read",
+    extra: [
+      "--worker-run=run-1",
+      "--observed=missing.json",
+      "--resumed",
+      "--harness=t3",
+      "--role=reviewer",
+      "--provider=claude",
+      "--model=m",
+      "--effort=high",
+      "--service-tier=fast",
+    ],
+    ...only(stale),
+  },
+  {
+    name: "explicit ledger",
+    extra: ["--ledger", "other.jsonl"],
+    work: { "other.jsonl": lines(receipt(stale)) },
+  },
+
+  { name: "accepted receipt", defers: true, ...only() },
+  {
+    name: "expired but bound receipt",
+    defers: true,
+    home: { "ledger.jsonl": lines(receipt(stale), bound) },
+  },
+  { name: "odd timestamp", defers: true, ...only({ ts: "2026-03-02" }) },
+  { name: "impossible date", defers: true, ...only({ ts: "2026-02-30T11:00:00+00:00" }) },
+  {
+    name: "odd --now",
+    args: ["--ref", "x", "--selection", "sel-1", "--now", "2026-03-02"],
+    defers: true,
+  },
+  { name: "non-ASCII ref", args: ["--ref", "r\u00e9f", "--selection", "sel-1"], defers: true },
+  { name: "non-ASCII run ID", args: ["--ref", "x", "--selection", "s\u00e9l"], defers: true },
+  { name: "carriage returns", defers: true, home: { "ledger.jsonl": "{}\r\n" } },
+  ...[".order", ".usage.jsonl", ".archive-0000000000000001", ".rollup"].map((suffix) => ({
+    name: `split ledger ${suffix}`,
+    defers: true,
+    home: { "ledger.jsonl": "", [`ledger.jsonl${suffix}`]: "" },
+  })),
+  {
+    name: "ordered layout",
+    defers: true,
+    home: { "assets.yaml": "preferences:\n  ledger:\n    layout: ordered\n" },
+  },
+  { name: "harness overlays", defers: true, home: { "assets.yaml": "harnesses:\n  t3: {}\n" } },
+  {
+    name: "duplicate provider IDs",
+    defers: true,
+    home: { "assets.yaml": "providers:\n  - id: a\n  - id: A\n" },
+  },
+  {
+    name: "zero TTL",
+    defers: true,
+    home: { "assets.yaml": ttl("0"), "ledger.jsonl": lines(receipt()) },
+  },
+  {
+    name: "float TTL",
+    defers: true,
+    home: { "assets.yaml": ttl("2.0"), "ledger.jsonl": lines(receipt()) },
+  },
+  { name: "plans directory", defers: true, home: { "plans/p.md": "# plan\n" } },
+  {
+    name: "version floor",
+    defers: true,
+    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
+  },
+  { name: "--repo-name", extra: ["--repo-name", "r"], defers: true },
+  { name: "--final-review", extra: ["--final-review"], defers: true },
+  { name: "--expected too", extra: ["--expected", "p:m@high"], defers: true },
+  { name: "unknown role choice", extra: ["--role", "boss"], defers: true },
+  { name: "empty observation file", extra: ["--observed", ""], defers: true },
+  {
+    name: "parent directory in the ledger path",
+    extra: ["--ledger", "a/../l.jsonl"],
+    defers: true,
+  },
+  { name: "trailing slash", extra: ["--ledger", "l.jsonl/"], defers: true },
+  { name: "home path", extra: ["--ledger", "~/l.jsonl"], defers: true },
+  { name: "ledger is a directory", defers: true, home: { "ledger.jsonl/x": "" } },
+  {
+    name: "--now without an offset is local time",
+    args: ["--ref", "x", "--selection", "sel-1", "--now", "2026-03-02T08:00:00"],
+    tz: "ABC3:30",
+    defers: true,
+    oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+    ...only({ ts: "2026-03-02T11:00:00Z" }),
+  },
+  {
+    name: "zero TTL with a future receipt",
+    defers: true,
+    oracleSays: "set preferences.selection.receipt_ttl_hours to a positive integer",
+    home: {
+      "assets.yaml": ttl("0"),
+      "ledger.jsonl": lines(receipt({ ts: "2026-03-02T13:00:00+00:00" })),
+    },
+  },
+  {
+    name: "rotated ledger with a blank ref",
+    args: ["--ref", " ", "--selection", "sel-1"],
+    defers: true,
+    home: { "ledger.jsonl.archive-0000000000000001": "" },
+  },
+  {
+    name: "oversized ledger with an unusable run ID",
+    args: ["--ref", "x", "--selection", "bad id"],
+    defers: true,
+    home: { "ledger.jsonl": " ".repeat(1024 * 1024 + 1) },
+  },
+];
+
+function tree(dir: string): [string, string][] {
+  return readdirSync(dir, { recursive: true })
+    .map(String)
+    .filter((name) => !name.split("/").includes(".git"))
+    .sort()
+    .map((name) => {
+      const path = join(dir, name);
+      return [name, statSync(path).isFile() ? readFileSync(path, "latin1") : "/"];
+    });
+}
+
+function lay(dir: string, files: Record<string, string>): void {
+  mkdirSync(dir);
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+}
+
+for (const spec of cases) {
+  await test(`dispatch-check --selection: ${spec.name}`, () => {
+    const sandbox = mkdtempSync("/tmp/dispatch-receipt-");
+    try {
+      const home = join(sandbox, "home");
+      const work = join(sandbox, "work");
+      lay(home, spec.home ?? {});
+      lay(work, spec.work ?? {});
+      const env = {
+        PATH: process.env.PATH,
+        HOME: home,
+        AGENT_ORCHESTRATION_ASSETS: join(home, "assets.yaml"),
+        LANG: "C.UTF-8",
+        PYTHONDONTWRITEBYTECODE: "1",
+      };
+      if (spec.git === true)
+        assert.equal(spawnSync("git", ["init", "-q", work], { env }).status, 0);
+      const args = spec.args ?? [
+        "--ref",
+        "x",
+        "--selection",
+        "sel-1",
+        "--now",
+        NOW,
+        ...(spec.extra ?? []),
+      ];
+      const before = [tree(home), tree(work)];
+      const actual = runDispatchCheck(args, {
+        cwd: work,
+        assetsPath: env.AGENT_ORCHESTRATION_ASSETS,
+        repoRoot: work,
+      });
+      assert.deepEqual([tree(home), tree(work)], before, "the port must not write");
+      const python = () =>
+        spawnSync(orch.file, [...orch.lead, "dispatch-check", ...args], {
+          cwd: work,
+          encoding: "utf8",
+          input: "",
+          timeout: 60_000,
+          env: { ...env, TZ: spec.tz },
+        });
+      if (spec.defers === true) {
+        assert.equal(actual.status, "defer", JSON.stringify(actual));
+        if (spec.oracleSays !== undefined)
+          assert.equal(python().stdout, `action: ${spec.oracleSays}\n`);
+        return;
+      }
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      const expected = python();
+      assert.deepEqual([tree(home), tree(work)], before, "the oracle must not write");
+      assert.equal(actual.stdout, expected.stdout);
+      assert.equal(actual.stderr, expected.stderr);
+      assert.equal(actual.exitCode, expected.status);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+}

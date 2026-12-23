@@ -2,6 +2,7 @@ import { lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
+import { receiptRefusal } from "./receipt-lookup.ts";
 import {
   action,
   deferNow,
@@ -13,11 +14,6 @@ import {
   readArgs,
 } from "./result.ts";
 
-// `dispatch-check` records a gate row and a ledger row for every observation it judges, so the port
-// never judges one. It answers only the two refusals Python makes before any state is read, and only
-// where Python can have no state to read: no assets file, no ledger, no plans directory and no repo
-// policy. Everything else (a well-formed --expected, --selection, --observed, setting flags,
-// --final-review, --resumed, --harness, --assets, --ledger, ...) defers.
 const missing = (path: string): boolean => {
   try {
     return lstatSync(path, { throwIfNoEntry: false }) === undefined;
@@ -55,9 +51,49 @@ function expectedRefusal(expected: string, env: DispatchEnv): string | undefined
     : expectedProblem;
 }
 
+const observation = [
+  "--worker-run",
+  "--observed",
+  "--harness",
+  "--role",
+  "--provider",
+  "--model",
+  "--effort",
+  "--service-tier",
+];
+const roles = ["implementer", "reviewer", "orchestrator"];
+
+function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): DispatchResult {
+  const ref = flagValue(args, "--ref");
+  const selection = flagValue(args, "--selection");
+  if (args.positionals.length > 0 || ref === undefined || selection === undefined)
+    deferNow("argparse decides");
+  if (flagValue(args, "--expected") !== undefined) deferNow("exclusive flags");
+  if (observation.some((name) => flagValue(args, name) === "")) deferNow("empty value");
+  const role = flagValue(args, "--role");
+  if (role !== undefined && !roles.includes(role)) deferNow("argparse choice");
+  const input = {
+    ref,
+    selection,
+    ledger: flagValue(args, "--ledger"),
+    now: flagValue(args, "--now"),
+  };
+  let message: string;
+  try {
+    message = receiptRefusal(input, env);
+  } catch {
+    return deferNow("receipt state needs Python");
+  }
+  return handled(1, [action(message)]);
+}
+
 export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {
   return guarded(() => {
-    const args = readArgs(argv, ["--ref", "--expected"], []);
+    const valued = ["--ref", "--expected", "--selection", "--ledger", "--now", ...observation];
+    const args = readArgs(argv, valued, ["--resumed"]);
+    if (args.flags.has("--selection")) return selectionRefusal(args, env);
+    if ([...args.flags.keys()].some((name) => name !== "--ref" && name !== "--expected"))
+      deferNow("an observation records a gate");
     const ref = flagValue(args, "--ref");
     const expected = flagValue(args, "--expected");
     if (args.positionals.length > 0 || ref === undefined || expected === undefined) {
