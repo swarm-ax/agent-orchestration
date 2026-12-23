@@ -46,7 +46,7 @@ function plain(value: PyJson): Json {
 }
 
 /** The checked read as the core's range: the range check made its fields text, a bool and refs. */
-function rangeOf(read: PyObject): ForgeRange {
+export function rangeOf(read: PyObject): ForgeRange {
   const text = (key: string): string => {
     const value = read.get(key);
     if (typeof value !== "string") throw new Defer(`a ${key} that is not text`);

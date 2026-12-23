@@ -35,6 +35,8 @@ export * from "./merged-result-node.ts";
 export * from "./merged-result.ts";
 export * from "./node-locks.ts";
 export * from "./policy-blob.ts";
+export * from "./prepare-facts.ts";
+export * from "./prepare.ts";
 export * from "./py-json.ts";
 export * from "./py-repr.ts";
 export * from "./py-value.ts";

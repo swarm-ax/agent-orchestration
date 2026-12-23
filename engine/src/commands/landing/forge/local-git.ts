@@ -91,7 +91,7 @@ export function localGit(ports: LocalGitPorts, root: string, timeout: number | n
 
 /** `next(core._checkout_forge_remotes(root, repo), None)`: Python's generator stops at the first
  * remote that names `repo`, so later remotes are not read. */
-function firstForgeRemote(ports: LocalGitPorts, root: string, repo: string): string | null {
+export function firstForgeRemote(ports: LocalGitPorts, root: string, repo: string): string | null {
   const plain: Git = (args) => runLocalGit(ports, root, args);
   const listing = plain(["remote"]);
   if (listing.code !== 0) return null;
