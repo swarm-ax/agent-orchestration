@@ -1,6 +1,6 @@
 // `log` on a configured host: a present assets file, a derived repository name, the friction
 // defaults and `--event revert`, each against the real orch.py. A `d` case defers.
-import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -62,10 +62,10 @@ const underivable = (name: string, url: string): Case =>
   d(name, [sel({ repo: null })], { setup: origin(url) });
 
 const UNICODE_CAP = "providers:\n  - id: openai\n    max_concurrent: \u0662\n";
-/** A ledger that has rotated: an empty or absent active file beside its older segments. */
+/** A ledger that has rotated: an absent active file beside its older segments; a rollup defers. */
 const rotated = (name: string, run: string[], setup?: (box: Box) => void): Case[] =>
   ["archive-0000000000000001", "rollup", "rollup-0000000000000001"].map((segment) =>
-    d(`${name} next to ${segment}`, [run], {
+    (segment.startsWith("archive") ? c : d)(`${name} next to ${segment}`, [run], {
       home: { [`ledger.jsonl.${segment}`]: "{}\n", ...(setup && { "assets.yaml": POOLS }) },
       ...(setup && { setup }),
     }),
@@ -87,6 +87,10 @@ const linked = (real: string): Partial<Case> => ({
   },
   env: (box) => ({ [ASSETS]: `${box.home}/logical-link/../assets.yaml` }),
 });
+
+const ROTATE = "preferences:\n  ledger:\n    rotate_bytes: ";
+const rotateAt = (size: string): Partial<Case> => assets(`${ROTATE}${size}\n`);
+const ITEM = { ref: "item-1" };
 
 const cases: Case[] = [
   c("a cap at Python's limit stamps the instance", [sel()], {
@@ -127,7 +131,7 @@ const cases: Case[] = [
     sel({ repo: null }),
     origin("https://github.com/t/widget"),
   ),
-  d("a select with assets next to an archive", [sel()], {
+  c("a select with assets next to an archive", [sel()], {
     home: { "assets.yaml": POOLS, "ledger.jsonl.archive-0000000000000001": "{}\n" },
   }),
   d(
@@ -196,7 +200,48 @@ const cases: Case[] = [
   d("a revert flag on an attempt", [args({}, "--pr-head", "abcdef1")]),
 
   d("a split layout", [sel()], assets("preferences:\n  ledger:\n    layout: split\n")),
-  d("another rotation size", [sel()], assets("preferences:\n  ledger:\n    rotate_bytes: 100\n")),
+  // `ledger.rotate_bytes`: the tree comparison covers the archive names, modes and rows.
+  c("three rows over a small rotation size", [sel(), fin(), sel()], rotateAt("100")),
+  c("a rotation size a row does not reach", [sel(), fin()], rotateAt("5000")),
+  c("a rotation size of one row and a half", [sel(), fin(), sel()], rotateAt("600 # small")),
+  c("rotation switched off", [sel(), sel()], {
+    home: { "assets.yaml": ROTATE + "0\n", "ledger.jsonl": "x".repeat(2 ** 21) + "\n" },
+  }),
+  c("the largest rotation size", [sel()], rotateAt("2147483647")),
+  c("the next number follows the last archive", [sel()], {
+    home: {
+      "assets.yaml": ROTATE + "3\n",
+      "ledger.jsonl": "{}\n",
+      "ledger.jsonl.archive-0000000000000002": "{}\n",
+      "ledger.jsonl.archive-0000000000000041": "",
+      "ledger.jsonl.archive-0000000000000099.bak": "",
+      "ledger.jsonl.archive-7": "",
+    },
+  }),
+  c("a rotation keeps the mode and an unfinished row", [sel()], {
+    home: { "assets.yaml": ROTATE + "3\n", "ledger.jsonl": '{"half":' },
+    setup: (box) => chmodSync(join(box.home, "ledger.jsonl"), 0o640),
+  }),
+  c("a complete reads the select it rotates away", [sel(ITEM), fin(ITEM)], rotateAt("1")),
+  ...["", "x".repeat(2 ** 21)].map((body) =>
+    d(`a plain select of ${body.length} bytes next to a rollup`, [sel()], {
+      home: { "ledger.jsonl": body, "ledger.jsonl.rollup": "{}" },
+    }),
+  ),
+  d("a rotation next to a rollup", [sel()], {
+    home: { "assets.yaml": ROTATE + "3\n", "ledger.jsonl": "{}\n", "ledger.jsonl.rollup": "{}" },
+  }),
+  ...[
+    "-1",
+    "1.0",
+    "&n 100.0",
+    "&n 100",
+    '"100"',
+    "true",
+    "2147483648",
+    "9".repeat(4301),
+    "1e3",
+  ].map((size) => d(`a rotation size of ${size.slice(0, 12)}`, [sel()], rotateAt(size))),
   d("repo aliases", [sel()], assets("preferences:\n  ledger:\n    repo_aliases:\n      r: s\n")),
   d("an invalid index setting", [sel()], assets("preferences:\n  ledger:\n    index: 3\n")),
   d("a float cap", [sel()], assets("providers:\n  - id: openai\n    max_concurrent: 2.0\n")),

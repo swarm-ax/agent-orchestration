@@ -1,8 +1,7 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
-
 import { pythonRegex } from "../../parity/regex.ts";
+import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
-import { rotated, ROTATE_BYTES } from "./store.ts";
+import { ledgerSegments } from "./store.ts";
 
 /** A ledger row as a `Map`: keys come from the file, so they are never read as object properties. */
 export type Row = ReadonlyMap<string, unknown>;
@@ -45,44 +44,17 @@ export const localIdentity = (repo: string, ref: string): Identity => ({
   local_id: ref,
 });
 
-function ledgerText(real: string): string {
-  if (rotated(real)) deferNow("rotated ledger segments");
-  let fd: number;
-  try {
-    fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "" : deferNow("ledger unreadable");
-  }
-  try {
-    const info = fstatSync(fd);
-    if (!info.isFile() || info.size >= ROTATE_BYTES) deferNow("ledger is not a plain file");
-    const bytes = readFileSync(fd);
-    if (bytes.length >= ROTATE_BYTES) deferNow("ledger needs rotation");
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return deferNow("ledger needs Python to read");
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /**
- * `_ledger_attempt`: the latest select of `ref` by `role` and the complete logged after it. A
- * ledger Python would read differently (carriage returns, bad UTF-8, a row that is not JSON,
- * rotated segments) defers; rows that are valid JSON but not objects are skipped as Python does.
+ * `_ledger_attempt`: the latest select of `ref` by `role` and the complete logged after it, over the
+ * archives and the active file. A ledger Python would read differently (carriage returns, bad UTF-8,
+ * a row that is not JSON, a rollup) defers; rows that are valid JSON but not objects are skipped as Python does.
  */
 export function priorAttempt(real: string, repo: string, ref: string, role: string): Attempt {
-  const text = ledgerText(real);
-  if (text.includes("\r")) deferNow("ledger has carriage returns");
   const current: Attempt = {};
-  for (const line of text.split("\n")) {
+  for (const line of ledgerSegments(real).flatMap((text) => text.split("\n"))) {
     if (line.trim() === "") continue;
-    let row: unknown;
-    try {
-      row = JSON.parse(line);
-    } catch {
-      return deferNow("ledger row needs Python to read");
-    }
+    const row = parseJson(line);
+    if (row === undefined) return deferNow("ledger row needs Python to read");
     if (typeof row !== "object" || row === null || Array.isArray(row)) continue;
     const seen: Seen = { row: new Map(Object.entries(row)), line };
     const event = seen.row.get("event");

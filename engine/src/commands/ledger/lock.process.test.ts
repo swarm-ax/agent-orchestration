@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 
@@ -109,4 +109,16 @@ await test("a release that fails after the row is written neither throws nor rep
   assert.equal(readFileSync(real, "utf8"), "{}\n");
   assert.equal(readdirSync("/proc/self/fd").length, before);
   holdLockDb(real + LEDGER_LOCK).release();
+});
+
+await test("a rotation that Python must decide leaves the full ledger in place", (t) => {
+  const real = join(sandbox(t), "ledger.jsonl");
+  for (const beside of [".archive-9999999999999999", ".rollup"]) {
+    writeFileSync(real, "{}\n");
+    writeFileSync(real + beside, "");
+    assert.throws(() => appendLine(real, "{}\n", true, undefined, undefined, 1));
+    assert.equal(readFileSync(real, "utf8"), "{}\n");
+    assert.equal(readdirSync(dirname(real)).length, 3, "the ledger, its lock and the segment");
+    rmSync(real + beside);
+  }
 });

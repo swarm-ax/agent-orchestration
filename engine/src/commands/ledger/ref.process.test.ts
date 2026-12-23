@@ -285,9 +285,43 @@ const cases: Case[] = [
   d("complete reads a byte order mark", [close()], {
     home: { "ledger.jsonl": "\ufeff" + row({}) },
   }),
-  d("complete reads next to an archive", [close()], {
+  c("complete reads next to an archive", [close()], {
     home: { "ledger.jsonl": row({}), "ledger.jsonl.archive-0000000000000001": row({}) },
   }),
+  c("complete finds its select in the newest archive", [close()], {
+    home: {
+      "ledger.jsonl.archive-0000000000000002": row({ model: "newest" }).trimEnd(),
+      "ledger.jsonl.archive-0000000000000001": row({ model: "oldest" }),
+      "ledger.jsonl.archive-3": row({ model: "misnamed" }),
+    },
+    has: rx`"model":"newest"`,
+  }),
+  c("complete warns about a complete in an archive", [close()], {
+    home: {
+      "ledger.jsonl.archive-0000000000000001": row({}) + row({ event: "complete", outcome: "ok" }),
+      "ledger.jsonl": row({ ref: "item-2" }),
+    },
+  }),
+  d("complete reads a damaged archive", [close()], {
+    home: { "ledger.jsonl": row({}), "ledger.jsonl.archive-0000000000000001": "\r\n" },
+  }),
+  d("complete reads an integer past Python's digit limit", [close()], {
+    ...ledger(
+      row({}).replace('"quota_multiplier":1', `"quota_multiplier":1,"x":${"9".repeat(4301)}`),
+    ),
+  }),
+  ...(
+    [
+      ["a FIFO", (path) => fifo(path)],
+      ["a directory", (path) => mkdirSync(path)],
+      ["a link", (path) => symlinkSync("ledger.jsonl", path)],
+    ] as [string, (path: string) => void][]
+  ).map(([what, make]) =>
+    d(`complete with an archive that is ${what}`, [close()], {
+      ...ledger(row({})),
+      setup: (box) => make(join(box.home, "ledger.jsonl.archive-0000000000000001")),
+    }),
+  ),
   d("complete reads next to a rollup", [close()], {
     home: { "ledger.jsonl.rollup": "{}", "ledger.jsonl": row({}) },
   }),

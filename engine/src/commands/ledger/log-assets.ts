@@ -1,5 +1,5 @@
 // The part of assets.yaml that decides what `log` writes. Everything the port does not mirror
-// (split or rotating layout, repo aliases, ledger settings in a harness overlay) defers.
+// (split layout, repo aliases, ledger settings in a harness overlay) defers.
 import { resolve } from "node:path";
 
 import { parseYaml, preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
@@ -7,21 +7,31 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { fromCwd, readBounded, textOf } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
+import { ROTATE_BYTES } from "./store.ts";
 
-export type LogAssets = { path: string; present: boolean; assets: YamlMap; text: string };
+export type LogAssets = {
+  path: string;
+  present: boolean;
+  assets: YamlMap;
+  text: string;
+  /** `ledger.rotate_bytes`: the size at which the ledger rotates; 0 is never. */
+  rotateAt: number;
+};
 
 const MAX_BYTES = 1024 * 1024;
 /** `_positive_int`: Python ignores a cap above this. */
 const MAX_CAP = 2 ** 31 - 1;
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 /** The parser reads `2.0` as 2; Python keeps the float and rejects it where it wants an int. */
-const FLOAT = pythonRegex(
-  String.raw`(?:max_concurrent|rotate_bytes|index_[a-z_]+)["']?\s*:\s*\d+\.`,
+const FLOAT = pythonRegex(String.raw`(?:max_concurrent|index_[a-z_]+)["']?\s*:\s*\d+\.`);
+/** A rotation size that is not plain digits (a float, an anchor, text) before any comment. */
+const ODD_ROTATE = pythonRegex(
+  String.raw`^[^#\n]*rotate_bytes(?!["']?[ \t]*:[ \t]*[0-9]+[ \t]*(?=[#,}\r\n]|$))`,
+  "m",
 );
 /** Ledger settings that must be absent or hold the value the port behaves as. */
 const FIXED: readonly (readonly [string, readonly YamlValue[]])[] = [
   ["layout", ["single"]],
-  ["rotate_bytes", [2 * 1024 * 1024]],
   ["index", [true, false]],
   ["index_timeout_ms", [5000]],
   ["index_retry_min_us", [50]],
@@ -37,6 +47,13 @@ function checkLedger(assets: YamlMap): void {
   const aliases = preference(assets, "ledger.repo_aliases");
   if (aliases !== undefined && !(aliases instanceof Map && aliases.size === 0))
     deferNow("repo aliases need Python");
+}
+
+function rotateAt(assets: YamlMap): number {
+  const value = preference(assets, "ledger.rotate_bytes") ?? ROTATE_BYTES;
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_CAP
+    ? value
+    : deferNow("ledger.rotate_bytes needs Python");
 }
 
 /** A harness overlay is merged over the preferences: one that touches the ledger defers. */
@@ -86,15 +103,17 @@ export function logAssets(
   if (given.startsWith("~") || given.startsWith("//")) deferNow("assets path needs Python");
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? "")) deferNow("AO_LEDGER_INDEX is invalid");
   const opened = fromCwd(cwd, given);
-  if (isAbsent(opened)) return { path, present: false, assets: new Map(), text: "" };
+  if (isAbsent(opened))
+    return { path, present: false, assets: new Map(), text: "", rotateAt: ROTATE_BYTES };
   const content = textOf(readBounded(opened, MAX_BYTES), MAX_BYTES);
-  if (content === undefined || FLOAT.test(content)) deferNow("assets need Python to read");
+  if (content === undefined || FLOAT.test(content) || ODD_ROTATE.test(content))
+    deferNow("assets need Python to read");
   const assets = parseYaml(content, { pythonNumerals: true });
   if (!(assets instanceof Map)) deferNow("assets are not a mapping");
   checkLedger(assets);
   checkOverlays(assets);
   checkProviders(assets);
-  return { path, present: true, assets, text: content };
+  return { path, present: true, assets, text: content, rotateAt: rotateAt(assets) };
 }
 
 /** `canonicalize_receipt`: the `provider_instance` a select carries, if any. */

@@ -223,7 +223,7 @@ const cases: Case[] = [
   d("a ledger that is a directory", [sel()], {
     setup: (box) => mkdirSync(join(box.home, "ledger.jsonl")),
   }),
-  d("a ledger at the rotation size", [sel()], {
+  c("a ledger at the rotation size", [sel()], {
     setup: (box) => {
       writeFileSync(join(box.home, "ledger.jsonl"), "");
       truncateSync(join(box.home, "ledger.jsonl"), 2 * 1024 * 1024);
