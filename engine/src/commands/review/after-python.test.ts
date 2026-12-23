@@ -4,7 +4,7 @@
 // again, the ref's earlier rows judge the round, a closing review-cap row closes the PR, the ledger
 // is read under the reviews lock and released before any store write, and each failure is one note.
 import assert from "node:assert/strict";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -78,7 +78,7 @@ function setup(t: TestContext) {
   const ports: BridgePorts = { locks, options: () => OPTIONS, lineage };
   const write = (...rows: Row[]) =>
     writeFileSync(ledger, rows.map((row) => `${JSON.stringify(row)}\n`).join(""), { flag: "a" });
-  return { root, ledger, stateDb, events, warned, ports, write };
+  return { root, ledger, stateDb, events, warned, lineage, ports, write };
 }
 
 function store(stateDb: string) {
@@ -206,4 +206,63 @@ void test("lineage off reads nothing; each failure prints one fixed note and wri
   ]);
   assert.deepEqual(odd.warned, [NOTE("the ledger cannot be read")]);
   assert.deepEqual([store(stateDb).certs, store(odd.stateDb).certs], [[], []]);
+});
+
+void test("the ledger is locked at its real path, as Python's recorder locks it", (t) => {
+  const { root, stateDb, ports, write } = setup(t);
+  const link = join(root, "link");
+  symlinkSync(root, link);
+  const ledger = join(link, "ledger.jsonl");
+  const locked: string[] = [];
+  const locks = {
+    lock: <T>(path: string, work: () => T): T => (locked.push(path), work()),
+  };
+  const mark = beforePython(ledger);
+  write(round("r1", H1));
+  afterPython(ledger, mark, { ref: REF, runId: "r1" }, { ...ports, locks });
+  assert.deepEqual(locked, [join(realpathSync(root), "ledger.jsonl.reviews.lock.sqlite")]);
+  assert.deepEqual(store(stateDb).certs, pending(H1));
+});
+
+void test("the ref's earlier self-reviews judge the round, and its review-cap rows do not", (t) => {
+  const self: Row = { ...round("s1", H1, findings), event: "self-review" };
+  const ranged: Row = { ...capClose, decision: "continue", base: BASE, head: H1 };
+  for (const [prior, certs] of [
+    [self, []],
+    [ranged, pending(H1)],
+  ] as const) {
+    const { ledger, stateDb, warned, ports, write } = setup(t);
+    write(prior);
+    const mark = beforePython(ledger);
+    write(round("r1", H1));
+    afterPython(ledger, mark, { ref: REF, runId: "r1" }, ports);
+    assert.deepEqual([warned, store(stateDb).certs], [[], certs]);
+  }
+});
+
+void test("the ports' notes print, and a round it cannot judge is one note before the next row", (t) => {
+  const { ledger, stateDb, warned, lineage, ports, write } = setup(t);
+  const broken = () => {
+    throw new Error("/abs/path\n");
+  };
+  const failing: RoundLineage = {
+    ...lineage,
+    certify: { ...lineage.certify, writer: broken },
+    close: { ...lineage.close, writer: broken },
+  };
+  let mark = beforePython(ledger);
+  write(round("r1", H1), capClose);
+  afterPython(ledger, mark, { ref: REF }, { ...ports, lineage: failing });
+  assert.deepEqual(
+    warned.map((line) => line.split(" (")[0]),
+    ["certified blobs not recorded", "lineage: redesign close not recorded"],
+  );
+  assert.deepEqual(store(stateDb).closed, []);
+  // A null `_cap_round` stops judging that round only: the review-cap close after it still closes.
+  const odd = setup(t);
+  mark = beforePython(odd.ledger);
+  odd.write(round("r1", H1, { _cap_round: null }), capClose);
+  afterPython(odd.ledger, mark, { ref: REF }, odd.ports);
+  assert.deepEqual(odd.warned, [NOTE("a round's outcome cannot be judged")]);
+  assert.deepEqual(store(odd.stateDb).closed, [[REF, H1, 0]]);
 });
