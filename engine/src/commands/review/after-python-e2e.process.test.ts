@@ -5,7 +5,7 @@
 // `--cap --close-and-redesign` at the cap closes v1 at its certified head, so v2 starts one deeper.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -156,4 +156,95 @@ void test("an author's run and another repository's rounds of the ref never cert
   assert.equal(theirs.status, 0, `${theirs.stdout}${theirs.stderr}`);
   afterPython(ledger, mark, { repo: "r", ref: "v7" }, ports);
   assert.deepEqual([warned, certified(stateDb), store()], [[], [], []]);
+});
+
+const TORN = '{"event":"complete",';
+const MALFORMED =
+  "lineage: rounds not bridged (a ledger line is malformed); Python's round stands without cross-PR lineage";
+
+/** A checkout, a temp ledger and v4 store, Python's review-round in it, and the bridge's ports. */
+function torn(name: string) {
+  const checkout = pr(name);
+  const ledger = join(temp, `${name}.jsonl`);
+  const home = join(temp, `${name}-home`);
+  mkdirSync(home);
+  const report = join(home, "report.md");
+  writeFileSync(report, "VERDICT: clean\n");
+  const stateDb = v4(`${name}.sqlite`);
+  const warned: string[] = [];
+  const lineage = roundLineage(
+    { ...gitEnv, AO_DAEMON_STATE_STORE: stateDb },
+    () => 2,
+    (line) => {
+      warned.push(line);
+    },
+  )(checkout.cwd);
+  const ports = { options: () => OPTIONS, lineage };
+  const state = { HOME: home, XDG_STATE_HOME: join(home, "state"), AO_NO_DAEMON: "1" };
+  const python = (argv: readonly string[]) => {
+    const args = ["-B", orch, "review-round", ...argv, "--repo-dir", checkout.cwd];
+    const py = spawnSync("python3", [...args, "--ledger", ledger], {
+      encoding: "utf8",
+      env: rangeEnv(state),
+    });
+    assert.equal(py.status, 0, `${py.stdout}${py.stderr}`);
+  };
+  /** The ledger without the torn line at its end. */
+  const repair = () => writeFileSync(ledger, readFileSync(ledger, "utf8").slice(0, -TORN.length));
+  return { checkout, ledger, report, stateDb, warned, ports, python, repair };
+}
+
+void test("a torn ledger line after Python's clean round certifies nothing (l2-r2 F7)", () => {
+  const { checkout, ledger, report, stateDb, warned, ports, python, repair } = torn("l2-torn");
+  const { base, head: h1 } = checkout;
+  // The reviewer's repro: the mark, Python's clean round a1 over the full range, then a torn line.
+  const mark = beforePython(ledger);
+  python(["--ref", "v1", "--run-id", "a1", "--from-report", report, ...ranged(base, h1)]);
+  appendFileSync(ledger, TORN);
+  afterPython(ledger, mark, { repo: "r", ref: "v1", runId: "a1" }, ports);
+  assert.deepEqual([warned, certified(stateDb)], [[MALFORMED], []]);
+  // Without the torn line, the same round certifies.
+  repair();
+  afterPython(ledger, mark, { repo: "r", ref: "v1", runId: "a1" }, ports);
+  const pending = paths.map((path) => ["r", "v1", path, `${h1}?`]);
+  assert.deepEqual([warned, certified(stateDb)], [[MALFORMED], pending]);
+});
+
+void test("a torn ledger line after Python's divergence close neither closes nor seals (l2-r2 F7)", () => {
+  const { checkout, ledger, report, stateDb, warned, ports, python, repair } = torn("l2-torn-carb");
+  const { base, head: h1 } = checkout;
+  let mark = beforePython(ledger);
+  python(["--ref", "v1", "--run-id", "r1", "--from-report", report, ...ranged(base, h1)]);
+  afterPython(ledger, mark, { repo: "r", ref: "v1", runId: "r1" }, ports);
+  const pending = paths.map((path) => ["r", "v1", path, `${h1}?`]);
+  assert.deepEqual([warned, certified(stateDb)], [[], pending]);
+  // Two rounds with one security finding each do not converge, so Python records r3 with
+  // `carb_decision: redesign-required`.
+  const blocked = ["--result", "findings", "--finding-class", "security=1"];
+  checkout.write("lib/b.ts", "export const b = 1;\nexport const grown = 1;\n");
+  const h2 = checkout.commit("v1 grows");
+  python(["--ref", "v1", "--run-id", "r2", ...blocked, ...ranged(base, h2)]);
+  checkout.write("lib/b.ts", "export const b = 1;\nexport const grown = 2;\n");
+  const h3 = checkout.commit("v1 grows again");
+  mark = beforePython(ledger);
+  python(["--ref", "v1", "--run-id", "r3", ...blocked, ...ranged(base, h3)]);
+  const lines = readFileSync(ledger, "utf8").trimEnd().split("\n");
+  const rows = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  const r3 = rows.find((row) => row.event === "review-round" && row.run_id === "r3");
+  assert.equal(r3?.carb_decision, "redesign-required", lines.slice(-3).join("\n"));
+  appendFileSync(ledger, TORN);
+  afterPython(ledger, mark, { repo: "r", ref: "v1", runId: "r3" }, ports);
+  const closed = () => {
+    const store = openStateStore(stateDb, { nowMs: 1 });
+    try {
+      return listRecentPrLineage(store, "r", 0).map((entry) => [entry.prRef, entry.closedHeadSha]);
+    } finally {
+      store.close();
+    }
+  };
+  assert.deepEqual([warned, certified(stateDb), closed()], [[MALFORMED], pending, []]);
+  // Without the torn line, the same close records v1 at its certified head.
+  repair();
+  afterPython(ledger, mark, { repo: "r", ref: "v1", runId: "r3" }, ports);
+  assert.deepEqual([warned, closed()], [[MALFORMED], [["v1", h1]]]);
 });

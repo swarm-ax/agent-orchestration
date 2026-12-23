@@ -406,3 +406,37 @@ void test("the production reviews lock gives up after 5 s (l2-r1 F4)", (t) => {
   assert.ok(waited >= 4500 && waited < 15000, String(waited));
   assert.deepEqual([warned, store(stateDb).certs], [[NOTE("the reviews lock stayed busy")], []]);
 });
+
+const TORN = '{"event":"complete",';
+const MALFORMED = NOTE("a ledger line is malformed");
+
+void test("a torn or malformed ledger line certifies nothing (l2-r2 F7)", (t) => {
+  // The reviewer's repro: the mark, a clean round over the full range, then a torn line.
+  const { ledger, stateDb, warned, ports, write } = setup(t);
+  const mark = beforePython(ledger);
+  write(round("a1", H1));
+  writeFileSync(ledger, TORN, { flag: "a" });
+  afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "a1" }, ports);
+  assert.deepEqual([warned, store(stateDb).certs], [[MALFORMED], []]);
+  // An older line that is not a JSON object stops it too, as it stops Python's validated reader.
+  for (const line of ["not json", "[1]"]) {
+    const old = setup(t);
+    writeFileSync(old.ledger, `${line}\n`);
+    const at = beforePython(old.ledger);
+    old.write(round("r1", H1));
+    afterPython(old.ledger, at, { repo: REPO, ref: REF, runId: "r1" }, old.ports);
+    assert.deepEqual([old.warned, store(old.stateDb).certs], [[MALFORMED], []]);
+  }
+});
+
+void test("a divergence close with a torn line after it neither closes nor seals (l2-r2 F7)", (t) => {
+  const { ledger, stateDb, warned, ports, write } = setup(t);
+  let mark = beforePython(ledger);
+  write(round("r1", H1));
+  afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, ports);
+  mark = beforePython(ledger);
+  write(round("r2", H2, { ...findings, carb_decision: "redesign-required" }));
+  writeFileSync(ledger, TORN, { flag: "a" });
+  afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r2" }, ports);
+  assert.deepEqual([warned, store(stateDb)], [[MALFORMED], { certs: pending(H1), closed: [] }]);
+});
