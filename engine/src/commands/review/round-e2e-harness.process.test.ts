@@ -176,6 +176,7 @@ export type Run = {
 /**
  * One review-round in `range`'s checkout: with `env` the real lineage ports run, else none does.
  * `probe` is the v4 store whose certified rows `events` counts at the append and at the report.
+ * `out` takes the printed lines, so a test can read what a round that throws printed.
  */
 export function run(
   a: Row,
@@ -184,8 +185,9 @@ export function run(
   env?: Readonly<Record<string, string>>,
   probe: string | null = env?.AO_DAEMON_STATE_STORE ?? null,
   locks?: RecordPorts["locks"],
+  out: string[] = [],
 ): Run {
-  const [out, warned, events]: [string[], string[], string[]] = [[], [], []];
+  const [warned, events]: [string[], string[]] = [[], []];
   const earlier: number[] = [];
   const ports = roundPorts(a, state, temp, out, []);
   const count = () => (probe === null ? "-" : String(certified(probe).length));

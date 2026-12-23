@@ -328,7 +328,7 @@ void test("a status that needs an object only the promisor remote holds defers: 
   assert.deepEqual(python.answer, ["ok", fields, ""]);
 });
 
-void test("a base at a known tip off the head's line prints Python's merge-base move, then asks for the evidence (b4g-r1 F2)", () => {
+void test("a base at a known tip off the head's line prints Python's merge-base move, then asks for the evidence; with evidence promote defers and nothing is printed (b4g-r1 F2, b4g-r2 F2)", () => {
   const checkout = pr("e2e-tip-merge-base");
   const { cwd, base, head, keys } = checkout;
   // The target moved on from the PR's base: its tip is a commit the head does not contain.
@@ -347,4 +347,14 @@ void test("a base at a known tip off the head's line prints Python's merge-base 
   const state = stateOf(keys.repo, keys.rows[3]?.[0] ?? "");
   const got = run(ns, { ...state, target }, { cwd, base, head });
   assert.deepEqual([got.rc, got.out, got.ledger], [1, [moved.trimEnd(), `action: ${message}`], []]);
+  // With evidence the range answers, and promote defers: Python prints the move itself (b4g-r2 F2).
+  const [proven] = namespaces(cwd, [clean("12", ...ranged(tip, head))]) as [Row];
+  assert.equal((pythonRange(cwd, proven, {}, tip).answer as string[])[2], moved);
+  const out: string[] = [];
+  const ranges = { cwd, base, head };
+  assert.throws(
+    () => run(proven, { ...state, target }, ranges, undefined, null, undefined, out),
+    Defer,
+  );
+  assert.deepEqual([out, readFileSync(String(proven.ledger), "utf8")], [[], ""]);
 });
