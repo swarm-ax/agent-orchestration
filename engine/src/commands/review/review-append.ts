@@ -18,7 +18,7 @@ const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
 const DROPPED = ["idempotency_key", "_adjudications"];
 
 /** `inherited_ref(previous)`: a repeated turn keeps its first row's identity, never the checkout's. */
-function inheritedRef(previous: Row): unknown {
+export function inheritedRef(previous: Row): unknown {
   if (Object.hasOwn(previous, "ref_identity")) return previous.ref_identity;
   const value = previous.ref;
   if (typeof value !== "string" || value === "")

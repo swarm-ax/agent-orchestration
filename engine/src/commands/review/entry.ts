@@ -7,6 +7,7 @@
 // and the row writer; the lock, git, the report's ledger reads, the gate, the target and the identity
 // router run through injected hooks.
 export * from "./candidate.ts";
+export * from "./cap-decide.ts";
 export * from "./cap-flow.ts";
 export * from "./coverage.ts";
 export * from "./final-review.ts";
