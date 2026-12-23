@@ -3,7 +3,15 @@
 // newer or broken store never create, migrate or change the file; the observation is the range's
 // production blobs at head; the start reads the row's own repo and ref over its range's metrics.
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -12,6 +20,7 @@ import {
   isFullOid,
   openLineageReader,
   openStateStore,
+  recordCertifiedBlob,
   recordInferredLineage,
   resolveLineageStart,
   STATE_STORE_SCHEMA_DDL,
@@ -267,19 +276,49 @@ type Connection = {
   prepare: (sql: string) => ReturnType<DatabaseSync["prepare"]>;
 };
 const sqlite: Connection = DatabaseSync.prototype;
+const round = { event: "review-round", run_id: "r1", base: sha("a"), head: sha("b"), dirty: false };
+const clean = {
+  repo: "o/r",
+  prRef: "topic",
+  outcome: "clean",
+  replayed: false,
+  row: round,
+  rows: [[0, round]],
+} as const;
+const blob = { path: "src/a.ts", blobSha: sha("c"), depsFingerprint: "d".repeat(64) };
+/** The PRs with a certified blob in the store at `path`, read without changing its schema. */
+function certifiedRefs(path: string): string[] {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT pr_ref FROM certified_blobs ORDER BY pr_ref").all();
+    return rows.map((row) => String(row.pr_ref));
+  } finally {
+    db.close();
+  }
+}
+/** A valid v4 store that holds another PR's certification. */
+function foreignStore(name: string): string {
+  const path = v4(name);
+  const store = openStateStore(path, { nowMs: 1 });
+  const foreign = { repo: "o/r", prRef: "foreign", path: "lib/f.ts", blobSha: sha("f") };
+  const verified = { verifiedHeadSha: sha("e"), createdAtMs: 1 };
+  recordCertifiedBlob(store, { ...foreign, depsFingerprint: "f".repeat(64), ...verified });
+  store.close();
+  return path;
+}
 
-void test("a store swapped after the writer checks it is never created or migrated (r1 F2)", () => {
-  const row = { event: "review-round", run_id: "r1", base: sha("a"), head: sha("b"), dirty: false };
-  const input = { repo: "o/r", prRef: "topic", outcome: "clean", replayed: false } as const;
-  const blob = { path: "src/a.ts", blobSha: sha("c"), depsFingerprint: "d".repeat(64) };
+void test("a store swapped after the writer checks it is never created, migrated or written (r1 F2, r2 F4)", () => {
   const older = v3Bytes("race-fixture-v3.sqlite");
   const { close } = sqlite;
-  for (const swap of ["absent", "v3"] as const) {
+  for (const swap of ["absent", "v3", "foreign"] as const) {
     const path = v4(`race-${swap}.sqlite`);
+    const source = swap === "foreign" ? foreignStore("race-foreign-source.sqlite") : undefined;
     let swapped = false;
     const replace = () => {
       if (swapped) return;
       swapped = true;
+      // os.replace() of a valid v4: the WAL auxiliaries the writer opened stay in place.
+      if (source !== undefined) return renameSync(source, path);
       for (const file of [path, `${path}-wal`, `${path}-shm`]) rmSync(file, { force: true });
       if (swap === "v3") writeFileSync(path, older);
     };
@@ -289,16 +328,51 @@ void test("a store swapped after the writer checks it is never created or migrat
       close.call(this);
       replace();
     };
+    let got;
     try {
       const ports = { writer: lineageWriter(path, {}), observe: () => (replace(), [blob]) };
-      certifyRound({ ...input, row, rows: [[0, row]] }, { ...ports, nowMs: () => 2 });
+      got = certifyRound(clean, { ...ports, nowMs: () => 2 });
     } finally {
       sqlite.close = close;
     }
-    assert.ok(swapped, swap);
-    if (swap === "absent") assert.equal(existsSync(path), false);
+    assert.deepEqual([swapped, got.kind], [true, "warning"], swap);
+    if (swap === "foreign") assert.deepEqual(certifiedRefs(path), ["foreign"]);
+    else if (swap === "absent") assert.equal(existsSync(path), false);
     // Compared as bytes: a diff of two whole store images is too slow to print.
     else assert.equal(Buffer.compare(readFileSync(path), older), 0, "the v3 store changed");
+  }
+});
+
+const BUMP = `const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv.at(-1));
+db.exec("UPDATE meta SET schema_version = 5");
+db.close();`;
+
+void test("a schema bump committed while the round observes its blobs refuses the write (r2 F5)", () => {
+  const bumps: [string, (path: string) => void][] = [
+    [
+      "hook",
+      (path) => {
+        const db = new DatabaseSync(path);
+        db.exec("UPDATE meta SET schema_version = 5");
+        db.close();
+      },
+    ],
+    [
+      "process",
+      (path) => {
+        const child = spawnSync(process.execPath, ["-e", BUMP, path], { encoding: "utf8" });
+        assert.equal(child.status, 0, child.stderr);
+      },
+    ],
+  ];
+  const cause = "certified blobs not recorded (the state store has a newer or unknown schema)";
+  for (const [how, bump] of bumps) {
+    const path = v4(`bump-${how}.sqlite`);
+    const ports = { writer: lineageWriter(path, {}), observe: () => (bump(path), [blob]) };
+    const got = certifyRound(clean, { ...ports, nowMs: () => 2 });
+    assert.ok(got.kind === "warning" && got.message.startsWith(cause), `${how} ${got.kind}`);
+    assert.deepEqual(certifiedRefs(path), [], how);
   }
 });
 
