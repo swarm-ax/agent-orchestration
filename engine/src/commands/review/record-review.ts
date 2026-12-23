@@ -75,8 +75,9 @@ export interface RecordPorts extends ViewPorts {
   readonly decorate: (row: Row) => Row;
   /** `validate_effect`: why the identity admission holds the write, else undefined. */
   readonly admit: () => string | undefined;
-  /** The store's append; it takes the ledger's writers' lock inside the reviews lock. */
-  readonly write: (row: Row) => void;
+  /** The store's append inside the reviews lock: it runs `admit` under the ledger's writers' lock, as
+   *  `commit` does, and returns its hold with nothing written. */
+  readonly write: (row: Row, admit: () => string | undefined) => string | undefined;
 }
 
 /** `(ci_lines, failed_checks, ci_fixes)`. */
@@ -115,11 +116,7 @@ type Appending = Pick<TakenTurn, "effective" | "previous" | "added">;
 /** `_append_review` and `_append_ledger`: the returned row, or why the admission holds the write. */
 function append(now: string, ports: RecordPorts, turn: Appending): Row | string {
   const { effective, row } = appendedReview(turn.effective, turn.previous, turn.added, now);
-  const decorated = ports.decorate(row);
-  const held = ports.admit();
-  if (held !== undefined) return held;
-  ports.write(decorated);
-  return effective;
+  return ports.write(ports.decorate(row), ports.admit) ?? effective;
 }
 
 /** A first self-review below the limit: the row as given with the checkout head. */
