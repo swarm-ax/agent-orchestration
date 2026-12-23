@@ -303,7 +303,7 @@ void test("an author's run never certifies, whatever repo or ref its complete, s
   }
 });
 
-void test("a round with a recorded identity certifies nothing until its independence is ported (l2-r1 F1)", (t) => {
+void test("a round with a recorded identity certifies nothing without the independence port (l2-r1 F1)", (t) => {
   const { ledger, stateDb, warned, ports, write } = setup(t);
   const mark = beforePython(ledger);
   write(round("r1", H1, { implementer: "family-a:model", model: "family-b:model" }));
@@ -315,6 +315,32 @@ void test("a round with a recorded identity certifies nothing until its independ
   half.write(round("r1", H1, { model: "family-b:model" }));
   afterPython(half.ledger, at, { repo: REPO, ref: REF, runId: "r1" }, half.ports);
   assert.deepEqual([half.warned, store(half.stateDb).certs], [[], pending(H1)]);
+});
+
+void test("the independence port certifies an identity round it counts, and holds it for another repository (A1b)", (t) => {
+  const identity = { implementer: "family-a:model", model: "family-b:model" };
+  const judged = (lineage: RoundLineage, ...authors: string[]): BridgePorts => {
+    const independence = () => ({ authors: new Set(authors), verifies: () => false });
+    return {
+      options: () => OPTIONS,
+      lineage: { ...lineage, certify: { ...lineage.certify, independence } },
+    };
+  };
+  const counted = setup(t);
+  let mark = beforePython(counted.ledger);
+  counted.write(round("r1", H1, identity));
+  afterPython(counted.ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, judged(counted.lineage));
+  assert.deepEqual([counted.warned, store(counted.stateDb).certs], [[], pending(H1)]);
+  // Another repository records the ref: the counted round holds; a disqualified one says nothing.
+  const { ledger, stateDb, warned, lineage, write } = setup(t);
+  mark = beforePython(ledger);
+  write(round("r1", H1, identity), { ...round("o1", H2), repo: "other" });
+  afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, judged(lineage, "r1"));
+  assert.deepEqual([warned, store(stateDb).certs], [[], []]);
+  afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, judged(lineage));
+  const held =
+    "lineage: round not certified (another repository records rounds of this ref); Python's round stands without its certified blobs";
+  assert.deepEqual([warned, store(stateDb).certs], [[held], []]);
 });
 
 void test("another repository's rows of the ref are never bridged, and its rounds hold certification (l2-r1 F2)", (t) => {

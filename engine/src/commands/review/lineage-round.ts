@@ -25,7 +25,7 @@ import type { ReviewOptions, ReviewOutcome } from "./outcome.ts";
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { isCommitSha } from "./refs.ts";
-import { openFindings } from "./resolutions.ts";
+import { openFindings, runKey } from "./resolutions.ts";
 import type { Independence } from "./resolutions.ts";
 
 const REPAIR =
@@ -131,6 +131,50 @@ export type Certification =
   | { readonly kind: "warning"; readonly message: string };
 
 /**
+ * The run keys `_review_author_runs` could name, as a superset: the `run_id` and `worker_run` of
+ * every self-review and of every complete or select row whose `_entry_role` is implementer or
+ * orchestrator (a role other than reviewer or unknown), whatever repository or ref it names.
+ */
+export function authorKeys(raw: { get: (key: string) => unknown }): string[] {
+  const role = raw.get("role");
+  const reviewer = typeof role === "string" && (role === "reviewer" || role === "unknown");
+  if (raw.get("event") !== "self-review" && reviewer) return [];
+  return ["run_id", "worker_run"].flatMap((field) => runKey(raw.get(field)) ?? []);
+}
+
+/** Whether the review names the identity that only the catalog judges. */
+const identified = (row: Row): boolean =>
+  typeof row.implementer === "string" && typeof row.model === "string";
+
+/** A1b: whether the review is one land-check counts nothing from: a run that resolves nothing (an
+ *  author's or a disqualified round's), or, without the independence port, an identity. */
+function uncounted(row: Row, independence?: Independence): boolean {
+  if (independence === undefined) return identified(row);
+  const key = runKey(row.run_id);
+  return key !== undefined && independence.authors.has(key);
+}
+
+/** A1b: the round itself counts nothing. */
+function unjudgedRun(row: Row, independence?: Independence): string | undefined {
+  if (!uncounted(row, independence)) return undefined;
+  return independence === undefined
+    ? "an identity without its catalog"
+    : "a disqualified or author's run";
+}
+
+/**
+ * a1b-r1 F1: the ref's reviews as `_has_full_coverage` reads them after land-check marks each
+ * `_implementer_run`: an uncounted review covers no range, so a delta from it covers nothing either.
+ */
+function counted(rows: CertifyInput["rows"], independence?: Independence) {
+  return rows.map(([index, review]) =>
+    uncounted(review, independence)
+      ? ([index, { ...review, _implementer_run: true }] as const)
+      : ([index, review] as const),
+  );
+}
+
+/**
  * LW5: why the round certifies nothing, or undefined when it certifies (LW4, CRA #1329 P1-1). It
  * throws when it cannot judge a round of the ref.
  */
@@ -148,7 +192,14 @@ export function uncertified(input: CertifyInput, independence?: Independence): s
   const reviews = input.rows.map(([, review]) => review);
   if (openFindings(reviews, input.options, independence).length > 0)
     return "an earlier round's open findings";
-  return hasFullCoverage(input.rows, row.base, row.head, input.coverage ?? {})
+  const unjudged = unjudgedRun(row, independence);
+  if (unjudged !== undefined) return unjudged;
+  return hasFullCoverage(
+    counted(input.rows, independence),
+    row.base,
+    row.head,
+    input.coverage ?? {},
+  )
     ? undefined
     : "partial coverage";
 }

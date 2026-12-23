@@ -38,6 +38,10 @@ const REPORT = pythonRegex(String.raw`^[a-z][a-z0-9+.-]*://\S+\Z`);
 const CATALOG = new URL("../../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
 const DIFFERENT = "run select --role reviewer with a different model and rerun review-round";
 
+/** `_opt_str(a, "catalog") or DEF_CATALOG`: the catalog file the models are read from. */
+export const catalogFile = (value: unknown): string =>
+  typeof value === "string" && value !== "" ? value : fileURLToPath(CATALOG);
+
 /** What the identity reads around the command's arguments. */
 export interface IdentityPorts {
   readonly repoDir: string;
@@ -222,9 +226,7 @@ export function reviewIdentity(a: Fields, repo: string, ref: string, ports: Iden
     const rule = "pass --reviewer P:M@E from the dispatch receipt and rerun review-round";
     throw new PyValueError(`--reviewer ${shown(a.reviewer)}: ${rule}`);
   }
-  const path =
-    typeof a.catalog === "string" && a.catalog !== "" ? a.catalog : fileURLToPath(CATALOG);
-  const catalog = loadCatalog(path, ports.ap);
+  const catalog = loadCatalog(catalogFile(a.catalog), ports.ap);
   const pools = configuredPools(ports.assets);
   const implemented = reviewModel(catalog, "implementer", a.implementer, undefined, pools);
   const reviewed = reviewerModel(catalog, a, selection, implemented);

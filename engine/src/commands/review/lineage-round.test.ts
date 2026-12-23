@@ -197,6 +197,58 @@ void test("only a clean, clean-tree, fully covered first-time round at a full he
   assert.equal(uncertified({ ...rebased, coverage: { verifiedRangeDiffs: true } }), undefined);
 });
 
+void test("a run that resolves nothing, or an identity without its catalog, never certifies (A1b)", () => {
+  const identity = { ...row, implementer: "claude-opus-5-5", model: "gpt-6-3-astra" };
+  const judged: CertifyInput = { ...clean, row: identity, rows: [[0, identity]] };
+  const independence = (...authors: string[]) => ({
+    authors: new Set(authors),
+    verifies: () => false,
+  });
+  assert.equal(uncertified(judged), "an identity without its catalog");
+  assert.equal(uncertified(judged, independence("r1")), undefined);
+  assert.equal(uncertified(judged, independence("r9")), "a disqualified or author's run");
+  assert.equal(uncertified(clean, independence("r9")), "a disqualified or author's run");
+  assert.equal(uncertified(clean, independence()), undefined);
+  // A replay and a row that is no round say so first.
+  assert.equal(uncertified({ ...judged, replayed: true }), "a replayed run ID");
+  const listed = { ...identity, event: "self-review" };
+  assert.equal(uncertified({ ...judged, row: listed }), "not a review round");
+});
+
+void test("a disqualified or author's review, or an unjudged identity, covers no range (a1b-r1 F1)", () => {
+  // y is a delta of A..C from B, so only x's review of A..B covers it, as land-check reads it.
+  const x = { ...row, run_id: "x1" };
+  const y = { ...row, run_id: "y1", head: sha("c"), delta_from: B };
+  const judged: CertifyInput = {
+    ...clean,
+    row: y,
+    rows: [
+      [0, x],
+      [1, y],
+    ],
+  };
+  const independence = (...authors: string[]) => ({
+    authors: new Set(authors),
+    verifies: () => false,
+  });
+  assert.equal(uncertified(judged, independence()), undefined);
+  // `_implementer_run` marks x when its run is an author's or disqualified: it covers nothing.
+  assert.equal(uncertified(judged, independence("x1")), "partial coverage");
+  // Without the port, only the catalog judges an identity x names.
+  const named = { ...x, implementer: "impl-x", model: "rev-y" };
+  assert.equal(
+    uncertified({
+      ...judged,
+      rows: [
+        [0, named],
+        [1, y],
+      ],
+    }),
+    "partial coverage",
+  );
+  assert.equal(uncertified(judged), undefined);
+});
+
 const blob = (path: string, char: string): ObservedBlob => ({
   path,
   blobSha: sha(char),
