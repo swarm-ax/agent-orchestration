@@ -2,7 +2,9 @@
 // and review_evidence in orch_review_inputs.py. git answers through the checkout context
 // (`checkoutGit`; `checkoutRange` in production), as Python's `core._git` does. What needs the
 // forge or a long diagnosis defers to Python: a tree SHA as the head (a staged candidate), a base
-// that cannot be verified against the target, and an evidence value that is not a pointer.
+// that cannot be verified against the target, and an evidence value that is not a pointer. So does
+// what the checkout's git reads unlike Python's: a plain `git status` with replace refs, an
+// fsmonitor or a submodule, and an object only a promisor remote holds (Python's git fetches it).
 import { pyRepr } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -19,6 +21,8 @@ const POINTER = pythonRegex(
   String.raw`\A(?:[A-Za-z0-9][A-Za-z0-9._:-]*|https?://[^\s/@?#]+(?:/[^\s?#]*)?)\Z`,
 );
 const GIT_DIR_CHECK = "use a readable review checkout so its dirty-tree status can be recorded";
+// git's spellings of a false boolean, as `core.fsmonitor` reads them.
+const OFF = new Set(["false", "no", "off", "0", ""]);
 
 const shown = (value: unknown): string => (typeof value === "string" ? pyRepr(value) : "None");
 const lower = (value: unknown): string => (typeof value === "string" ? value.toLowerCase() : "");
@@ -70,7 +74,44 @@ function evidencePointers(evidence: unknown, report: unknown): string[] {
   return pointers;
 }
 
-function missing(flag: string, value: unknown): never {
+/** A promisor remote: Python's git fetches an object the checkout lacks; the checkout's never does. */
+function promisor(git: Git): boolean {
+  const remotes = git([
+    "config",
+    "--get-regexp",
+    String.raw`^(extensions\.partialclone|remote\..*\.promisor)$`,
+  ]);
+  return remotes.code === 0 && strip(remotes.stdout) !== "";
+}
+
+/**
+ * Why the checkout's git may read another status than Python's plain `git status`, which follows
+ * replace refs, asks a configured fsmonitor and runs each submodule's own git; the checkout's does
+ * none of these.
+ */
+function unlikePython(git: Git): string | undefined {
+  const replaced = git(["replace", "-l"]);
+  if (replaced.code !== 0 || strip(replaced.stdout) !== "") return "replace refs";
+  const monitors = git(["config", "--get-all", "core.fsmonitor"]).stdout.split("\n");
+  if (monitors.some((value) => !OFF.has(value.trim().toLowerCase()))) return "an fsmonitor";
+  const modules = git(["submodule", "status"]);
+  if (modules.code !== 0 || strip(modules.stdout) !== "") return "a submodule";
+  return undefined;
+}
+
+/** The recorded dirty state: `--dirty`, else the status of a checkout at the reviewed head. */
+function dirtyState(git: Git, a: Row, head: string): boolean {
+  if (truthy(a.dirty) || reviewCommit(git, "HEAD") !== head) return a.dirty === true;
+  const unlike = unlikePython(git);
+  if (unlike !== undefined) throw new Defer(`${unlike} change what Python's git status reads`);
+  const status = git(["status", "--porcelain=v1", "--untracked-files=no"]);
+  if (status.code === 0) return strip(status.text) !== "";
+  if (promisor(git)) throw new Defer("Python's git status fetches from the promisor remote");
+  throw new PyValueError(GIT_DIR_CHECK);
+}
+
+function missing(git: Git, flag: string, value: unknown): never {
+  if (promisor(git)) throw new Defer("Python's git fetches the commit from the promisor remote");
   throw new PyValueError(
     `--${flag} ${shown(value)}: commit unavailable; point --repo-dir at a checkout containing ` +
       `${shown(value)} and rerun review-round`,
@@ -99,25 +140,21 @@ export function reviewedRange(
     const kind = git(["cat-file", "-t", lower(a.head)]);
     if (kind.code === 0 && kind.text === "tree\n") throw new Defer("a tree SHA is a candidate");
   }
-  if (base === undefined) return missing("base", a.base);
-  if (head === undefined) return missing("head", a.head);
+  if (base === undefined) return missing(git, "base", a.base);
+  if (head === undefined) return missing(git, "head", a.head);
   const resolved = resolvedBase(git, base, head, tip);
   if (resolved !== base) print(`review base: ${base} -> ${resolved} (merge-base)`);
   const wanted = typeof a.delta_from === "string" && a.delta_from !== "";
   const delta = wanted ? reviewCommit(git, a.delta_from) : undefined;
+  if (wanted && delta === undefined && isCommitSha(lower(a.delta_from)) && promisor(git))
+    throw new Defer("Python's git fetches the commit from the promisor remote");
   if (wanted && (delta === undefined || delta === head || !isCommitSha(lower(a.delta_from))))
     throw new PyValueError("pass a distinct reviewed commit SHA with --delta-from");
   const evidence = evidencePointers(a.evidence, a.report);
-  let dirty = a.dirty === true;
-  if (!truthy(a.dirty) && reviewCommit(git, "HEAD") === head) {
-    const status = git(["status", "--porcelain=v1", "--untracked-files=no"]);
-    if (status.code !== 0) throw new PyValueError(GIT_DIR_CHECK);
-    dirty = strip(status.text) !== "";
-  }
   return {
     base: resolved,
     head,
-    dirty,
+    dirty: dirtyState(git, a, head),
     evidence,
     ...(delta === undefined ? {} : { delta_from: delta }),
   };
