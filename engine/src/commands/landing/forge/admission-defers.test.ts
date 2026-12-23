@@ -31,6 +31,7 @@ import {
 } from "./entry.ts";
 import type { PyJson } from "./entry.ts";
 import { PyOSError } from "./errors.ts";
+import { PyFloat } from "./py-json.ts";
 
 const GITHUB: LandArgs = { ...A, adapter: "github" };
 const EDITOR = '"${EDITOR:-vi}" /opt/adapter';
@@ -93,8 +94,13 @@ void test("F15-R1: Python's str.strip decides a non-ASCII base_ref or reason", (
   const spaces = status({ status: "removed", reason: "\u00a0\u2003", removal_id: "r-1" });
   assert.ok(spaces.got instanceof PyValueError);
   assert.ok(spaces.got.message.startsWith("check the adapter status operation"));
-  const named = status({ status: "removed", reason: "冲突", removal_id: "r-1" });
-  valueError(named.got, "removed from the merge queue: 冲突");
+  const separator = status({ status: "removed", reason: "\x1c", removal_id: "r-1" });
+  assert.ok(separator.got instanceof PyValueError);
+  assert.ok(separator.got.message.startsWith("check the adapter status operation"));
+  for (const reason of ["冲突", "\ufeff"]) {
+    const named = status({ status: "removed", reason, removal_id: "r-1" });
+    valueError(named.got, "removed from the merge queue: " + reason);
+  }
 });
 
 void test("F15-R2: a revalidation defers before it changes the namespace or reads", () => {
@@ -165,6 +171,14 @@ void test("F15-R3: what Python reads after the forge call defers before it", () 
       (a) =>
         attempt((p, c) => adapterAdmission(p, c, ADMISSION, STATE, { reviewed: new Map() }), a),
     ],
+    [
+      A,
+      (a) =>
+        attempt(
+          (p, c) => adapterAdmission(p, c, ADMISSION, STATE, { reviewed: dict({ base_ref: "m" }) }),
+          a,
+        ),
+    ],
   ];
   for (const [a, run] of cases) untouched(run(a), a);
 });
@@ -183,6 +197,8 @@ void test("F15-R4: a removal reason that is not text raises Python's TypeError",
   typeError(listed.got, 'can only concatenate str (not "list") to str');
   const flag = attempt((_ports, a) => removedFromQueue(a, true, "ev-1"));
   typeError(flag.got, 'can only concatenate str (not "bool") to str');
+  const float = attempt((_ports, a) => removedFromQueue(a, new PyFloat(1.5), null));
+  typeError(float.got, "unsupported operand type(s) for +=: 'float' and 'str'");
   const state = attempt((ports, a) => githubOneCallState(ports, a, ADMISSION), GITHUB, {
     state: () => [H, "main", "removed", dict({ reason: 7, id: "ev-1" })],
   });
@@ -194,4 +210,8 @@ void test("F15-R5: the mismatch message prints a branch that is not text as Pyth
     confirmAdmission(ports, a, ADMISSION, "queued", H, null, STATE),
   );
   valueError(none.got, `queued head ${H} on None does not match the admitted reviewed range`);
+  const headless = attempt((ports, a) =>
+    confirmAdmission(ports, a, ADMISSION, "queued", null, "main", STATE),
+  );
+  valueError(headless.got, "queued head None on main does not match the admitted reviewed range");
 });
