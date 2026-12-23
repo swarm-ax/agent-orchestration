@@ -76,7 +76,7 @@ function findMatch(host: m.Host, layout: Layout, sel: string, creates: boolean) 
     return "ambiguous" as const;
   if (found !== undefined) return found;
   if (creates && !m.GENERATED_ID.test(sel))
-    return m.fresh(layout, sel, m.writtenWord(host, "pending", "pending"));
+    return m.fresh(layout, sel, host.prefixes.pending?.[0] ?? "pending");
   return deferNow("missing item needs Python");
 }
 

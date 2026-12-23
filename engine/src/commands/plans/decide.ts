@@ -5,7 +5,7 @@ import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { quoted, RULES } from "./hold.ts";
-import { requireHost, writtenWord, type Host } from "./host.ts";
+import { requireHost, type Host } from "./host.ts";
 import * as meta from "./item-meta.ts";
 import { editPlan, locate, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
 import { isClosed, itemsLayout, OWNER, render, stateKind, Unsupported } from "./table.ts";
@@ -74,7 +74,7 @@ function deciding(
         ["decisions", meta.dumpDecisions([...decisions, entry])],
       ]);
       if (stateKind(row.state, host.folded) === "needs-owner")
-        changes.set("state", writtenWord(host, "blocked", "blocked"));
+        changes.set("state", host.prefixes.blocked?.[0] ?? "blocked");
       lines = render(plan, layout, new Map([[row, changes]]), stamp, undefined, {
         extra,
         addColumns: ["decisions"],

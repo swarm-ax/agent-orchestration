@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { loadAssets, preference } from "../../core/assets.ts";
@@ -23,7 +23,7 @@ export type Host = {
   readonly folded: StatePrefixes;
   /** Whether an assets file exists (the plans directory beside it may hold other plans). */
   readonly assets: boolean;
-  /** Whether `ledger.jsonl` exists beside the assets file (done-transitions read it for the retro advisory). */
+  /** Whether a ledger (active, rotated or its gate index) sits beside the assets (done-transitions read it for the retro advisory). */
   readonly ledger: boolean;
 };
 
@@ -31,7 +31,15 @@ const HARNESS = ["T3CODE_THREAD_ID", "CODEX_THREAD_ID", "AGENT_ORCHESTRATION_HAR
 
 function readAssets(path: string): YamlMap {
   if (!lstatSync(path).isFile()) return deferNow("assets file is a link or special file");
-  const loaded = loadAssets(path, (file) => readFileSync(file));
+  const bytes = readFileSync(path);
+  // ASCII only: the two YAML readers type Unicode digits and spaces differently, and plans are written in Latin-1.
+  if (
+    bytes.some(
+      (byte) => byte >= 0x80 || (byte < 0x20 && byte !== 0x0a && byte !== 0x09 && byte !== 0x0d),
+    )
+  )
+    deferNow("assets hold bytes beyond plain ASCII text");
+  const loaded = loadAssets(path, () => bytes);
   if (!loaded.ok) return deferNow("assets unreadable or not a mapping");
   return loaded.assets;
 }
@@ -48,7 +56,7 @@ function checkAssets(assets: YamlMap, env: PlansEnv): StatePrefixes {
   const state = preference(assets, "plans.state");
   if (state !== undefined && state !== "markdown") deferNow("plans.state is not markdown");
   const chars = preference(assets, "board.thread_id_max_chars");
-  if (typeof chars === "number" && Number.isInteger(chars) && chars > 0 && chars !== 200)
+  if (chars !== undefined && chars !== 200)
     deferNow("board.thread_id_max_chars is not the default");
   return validPrefixes(preference(assets, "board.state_prefixes")) ?? defaultStatePrefixes;
 }
@@ -63,6 +71,11 @@ function checkPolicy(env: PlansEnv): void {
   const policy = loadPolicy(env.repoRoot, read);
   if (policy.errors.length > 0) deferNow("repository policy has errors");
   if (policy.fields.has("Board")) deferNow("repository policy overrides Board options");
+}
+
+/** Any `ledger.jsonl*` beside the assets file: the active ledger, its rotated archives or its gate index. */
+function hasLedger(dir: string): boolean {
+  return !isAbsent(dir) && readdirSync(dir).some((name) => name.startsWith("ledger.jsonl"));
 }
 
 /** `os.path.realpath(ledger) + ".gates.json"`, the ledger being `ledger.jsonl` beside the assets file. */
@@ -87,8 +100,6 @@ export function requireHost(env: PlansEnv, opts: { policy: boolean; gates: boole
   else requireNoAssetsOrLedger(assets);
   if (opts.policy) checkPolicy(env);
   if (opts.gates && gateIndexExists(assets)) deferNow("gate index present");
-  const ledger = present && !isAbsent(join(dirname(assets), "ledger.jsonl"));
+  const ledger = present && hasLedger(dirname(assets));
   return { prefixes, folded: fold(prefixes), assets: present, ledger };
 }
-
-export { writtenWord } from "./state-prefixes.ts";

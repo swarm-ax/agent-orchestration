@@ -242,7 +242,7 @@ export const itemData = (
 export const dumpDecisions = (entries: readonly DecisionEntry[]): string =>
   `[${entries.map((e) => `{"at": ${JSON.stringify(e.at)}, "text": ${JSON.stringify(e.text)}, "source": ${e.source === null ? "null" : JSON.stringify(e.source)}${e.question === undefined ? "" : `, "question": ${JSON.stringify(e.question)}`}}`).join(", ")}]`;
 
-export { requireHost, writtenWord } from "./host.ts";
+export { requireHost } from "./host.ts";
 export type { Host } from "./host.ts";
 
 /** Whether the oracle would scan the plans directory for decision routes (a state or owner change on a row with a ref). */
