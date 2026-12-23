@@ -23,7 +23,8 @@ const COLUMNS = SOURCES.map(
   ([key, pattern]) => [key, pythonRegex(String.raw`\b(?:${pattern})\b`)] as const,
 );
 const REQUIRED = ["owner", "id", "item", "state", "ref", "note", "after", "updated"];
-const STATES: ReadonlyArray<readonly [string, readonly string[]]> = [
+/** The default `board.state_prefixes`, in the oracle's order. */
+export const STATES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["needs-owner", ["needs owner", "needs-owner", "owner decision"]],
   ["in-progress", ["in progress", "in-progress", "running", "review", "implementing", "queued"]],
   [

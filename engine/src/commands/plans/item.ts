@@ -23,12 +23,13 @@ import {
   stateKind,
   Unsupported,
   type Layout,
+  type Row,
 } from "./table.ts";
 
 const MODES = new Set(["sync", "handoff", "ready", "lifecycle"]);
 const SPEC: Spec = {
   command: "item",
-  valued: { "--state": null, "--note": null, "--ref": null, "--now": null },
+  valued: { "--state": null, "--note": null, "--ref": null, "--after": null, "--now": null },
   switches: ["--no-needs-owner"],
   required: [],
 };
@@ -85,6 +86,26 @@ function findMatch(layout: Layout, sel: string) {
   return found ?? deferNow("missing item needs Python");
 }
 
+/** `_apply_item`'s `--after` checks: distinct IDs of existing rows that keep the graph acyclic. */
+function checkAfter(layout: Layout, target: Row, changes: Map<string, string>): string | undefined {
+  const value = changes.get("after");
+  if (value === undefined) return undefined;
+  const deps = m.afterIds(value);
+  const unique = new Set(deps).size === deps.length;
+  const counts = layout.rows.filter((r) => deps.includes(r.id)).map((r) => r.id);
+  if (!unique || deps.some((d) => !m.ITEM_ID.test(d) || counts.filter((c) => c === d).length !== 1))
+    return "give --after a comma-separated list of distinct existing IDs";
+  const edges = layout.rows.map((r) => ({
+    id: r.id,
+    after: r === target ? deps : m.afterIds(m.cellOf(r, layout.columns, "after")),
+  }));
+  const own = edges[layout.rows.indexOf(target)];
+  if (own !== undefined && m.dependsOnSelf(own, edges))
+    return "choose --after IDs that keep the dependency graph acyclic";
+  changes.set("after", deps.join(", "));
+  return undefined;
+}
+
 function validateItem(plan: Plan, layout: Layout, sel: string, changes: Map<string, string>) {
   const found = findMatch(layout, sel);
   if (found === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
@@ -95,6 +116,8 @@ function validateItem(plan: Plan, layout: Layout, sel: string, changes: Map<stri
     return {
       result: handled(1, ["action: repair the item's column count or ID, then rerun item"]),
     };
+  const bad = checkAfter(layout, found.row, changes);
+  if (bad !== undefined) return { result: handled(1, [`action: ${bad}`]) };
   const nextKind = stateKind(state ?? found.row.state);
   if (nextKind === "blocked" || nextKind === "needs-owner")
     deferNow("blocked advisory needs repo discovery");
@@ -139,7 +162,7 @@ function applyItem(env: PlansEnv, sel: string, changes: Map<string, string>, sta
 
 /**
  * `orch.py item <plan> <id-or-title>` mutations on an existing row of a plain ASCII plan file.
- * Modes, `--new`, `--after`, URL `--ref` (`://`), `--needs-owner`, `--thread*`, `--dispatch`,
+ * The modes (`ready` is `item-ready.ts`), `--new`, URL `--ref` (`://`), `--needs-owner`, `--thread*`, `--dispatch`,
  * `--complete-event`, `--from`, `--by-ref`, `--json`, and blocked/needs-owner advisories defer.
  */
 export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
@@ -163,7 +186,7 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     const path = locate(env, name);
     if (path === undefined) return runItem(argv, env);
     const changes = new Map<string, string>();
-    for (const k of ["state", "note", "ref"] as const)
+    for (const k of ["state", "note", "ref", "after"] as const)
       if (typeof flags.get(`--${k}`) === "string") changes.set(k, String(flags.get(`--${k}`)));
     if (flags.has("--no-needs-owner")) changes.set("owner", "no");
     if ([...changes.values()].some((v) => v !== "" && !isPrintable(v)))

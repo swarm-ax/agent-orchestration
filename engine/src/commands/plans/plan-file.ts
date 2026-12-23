@@ -110,7 +110,7 @@ function readBounded(path: string): Buffer {
   }
 }
 
-function readPlan(path: string): Plan {
+export function readPlan(path: string): Plan {
   const base = readStable(path, readBounded);
   if (base.bytes.some((byte) => byte > 0x7f)) deferNow("non-ASCII plan");
   const lines = splitLines(base.bytes.toString("latin1"));
