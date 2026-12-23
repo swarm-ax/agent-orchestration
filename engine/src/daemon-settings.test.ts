@@ -61,6 +61,11 @@ const scalars = [
   "5 # comment",
   "5# not-a-comment",
 ];
+// Text that is not an unquoted number: keys, quoted strings, words and comments.
+const untouched =
+  daemon("mode: on # release-٠\n    group_commit_ms: ٥") +
+  'other: {"٥": "release-٠", "5": "release-0", label: build٥, quoted: "٥", zero: -0}\n';
+
 // One input per script. Python lists them: Node's newer Unicode tables can add scripts that the
 // reference does not read yet.
 const listZeros =
@@ -127,6 +132,7 @@ const corpus = [
   daemon("mode: on\n    http_port: 1") + "other:\n" + "  - item\n".repeat(20_000),
   `${"# daemon\n".repeat(20_000)}${daemon("mode: auto")}`,
   daemon("mode: on\n    group_commit_ms: ٥"),
+  untouched,
   "preferences: {daemon: {group_commit_ms: -0, idle_exit_seconds: ١٢}}\n",
   ...zeros.flatMap((zero) => {
     const [nought, five] = [String.fromCodePoint(zero), String.fromCodePoint(zero + 5)];

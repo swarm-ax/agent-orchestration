@@ -5,6 +5,11 @@ import { pythonRegex } from "../parity/regex.ts";
 
 export type YamlValue = null | boolean | number | string | YamlValue[] | YamlMap;
 export type YamlMap = Map<string, YamlValue>;
+/**
+ * `pythonNumerals` reads unquoted numbers as Python does: any Unicode decimal digit, and no
+ * negative integer zero. Off by default: ported commands defer to Python on such spellings.
+ */
+type YamlOptions = { pythonNumerals?: boolean };
 type Line = [indent: number, content: string];
 
 // Python str.isspace() code points, the set str.strip() removes; all are single UTF-16 units.
@@ -18,6 +23,9 @@ const flowKeyPrefix = pythonRegex(String.raw`^(?:\?\s+|(?:&\S+|!\S*)\s+)+`);
 const nodePrefix = pythonRegex(String.raw`^(?:(?:&\S+|!\S+)\s+)+`);
 const flowNodePrefix = pythonRegex(String.raw`^(?:(?:&\S+|!\S+)\s+)+(?=[\[{])`);
 const nestedItem = pythonRegex(String.raw`^[^\s"'{\[][^:]*:(\s|$)`);
+const anyDigit = pythonRegex(String.raw`\d`);
+const unicodeInteger = pythonRegex(String.raw`^-?\d+\Z`);
+const unicodeDecimal = pythonRegex(String.raw`^-?\d+\.\d+\Z`);
 const indentSpaces = pythonRegex("^ +");
 const closing: Record<string, string> = { "]": "[", "}": "{" };
 
@@ -78,12 +86,28 @@ function stripComment(line: string): string {
   return stripSides(hash === undefined ? line : line.slice(0, hash), false, true);
 }
 
-function scalar(raw: string): YamlValue {
+// Each script encodes 0 to 9 contiguously from its zero, so a decimal digit's value is its
+// offset in the run of digit code points, modulo 10.
+function asciiDigit(char: string): string {
+  const code = char.codePointAt(0) ?? 0;
+  let start = code;
+  while (anyDigit.test(String.fromCodePoint(start - 1))) start--;
+  return String((code - start) % 10);
+}
+
+const unicodeNumber = (text: string): number =>
+  Number(Array.from(text, (char) => (anyDigit.test(char) ? asciiDigit(char) : char)).join(""));
+
+function scalar(raw: string, options: YamlOptions): YamlValue {
   const text = strip(raw);
   if (text === "" || text === "null" || text === "~") return null;
   const first = text[0] ?? "";
   if (`"'`.includes(first) && text.endsWith(first) && text.length > 1) return text.slice(1, -1);
   if (text === "true" || text === "false") return text === "true";
+  if (options.pythonNumerals === true) {
+    if (unicodeInteger.test(text)) return unicodeNumber(text) || 0;
+    if (unicodeDecimal.test(text)) return unicodeNumber(text);
+  }
   return integer.test(text) || decimal.test(text) ? Number(text) : text;
 }
 
@@ -127,23 +151,23 @@ function flowPair(raw: string): [string, string] | undefined {
     : undefined;
 }
 
-function value(raw: string): YamlValue {
+function value(raw: string, options: YamlOptions): YamlValue {
   const text = strip(raw).replace(flowNodePrefix, "");
   if (text.startsWith("{") && text.endsWith("}")) {
     const map: YamlMap = new Map();
     for (const part of splitFlow(text.slice(1, -1))) {
       const [key, item] = splitKey(part);
-      map.set(flowKey(key), value(item));
+      map.set(flowKey(key), value(item, options));
     }
     return map;
   }
   if (text.startsWith("[") && text.endsWith("]")) {
     return splitFlow(text.slice(1, -1)).map((part) => {
       const pair = flowPair(part);
-      return pair ? new Map([[pair[0], value(pair[1])]]) : value(part);
+      return pair ? new Map([[pair[0], value(pair[1], options)]]) : value(part, options);
     });
   }
-  return scalar(text);
+  return scalar(text, options);
 }
 
 function flowValue(content: string): string {
@@ -245,28 +269,39 @@ function joinFlowLines(lines: Line[]): Line[] {
   return joined;
 }
 
-function blockList(lines: Line[], start: number, indent: number): [YamlValue, number] {
+function blockList(
+  lines: Line[],
+  start: number,
+  indent: number,
+  options: YamlOptions,
+): [YamlValue, number] {
   const items: YamlValue[] = [];
   let i = start;
   for (let line = lines[i]; line?.[0] === indent && line[1].startsWith("- "); line = lines[i]) {
     const body = line[1].slice(2);
     lines[i] = [indent + 2, body];
     if (nestedItem.test(body)) {
-      const [item, next] = block(lines, i, indent + 2);
+      const [item, next] = block(lines, i, indent + 2, options);
       items.push(item);
       i = next;
     } else {
-      items.push(value(body));
+      items.push(value(body, options));
       i++;
     }
   }
   return [items, i];
 }
 
-function block(lines: Line[], start: number, indent: number): [YamlValue, number] {
+function block(
+  lines: Line[],
+  start: number,
+  indent: number,
+  options: YamlOptions,
+): [YamlValue, number] {
   const content = lines[start]?.[1] ?? "";
-  if (ownLineFlow(content, "[") || ownLineFlow(content, "{")) return [value(content), start + 1];
-  if (content.startsWith("- ")) return blockList(lines, start, indent);
+  if (ownLineFlow(content, "[") || ownLineFlow(content, "{"))
+    return [value(content, options), start + 1];
+  if (content.startsWith("- ")) return blockList(lines, start, indent, options);
   const map: YamlMap = new Map();
   let i = start;
   for (let line = lines[i]; line?.[0] === indent && !line[1].startsWith("- "); line = lines[i]) {
@@ -275,9 +310,9 @@ function block(lines: Line[], start: number, indent: number): [YamlValue, number
     const text = strip(rawValue);
     const next = lines[++i];
     if (text !== "") {
-      map.set(key, value(text));
+      map.set(key, value(text, options));
     } else if (next && (next[0] > indent || (next[0] === indent && next[1].startsWith("- ")))) {
-      const [child, after] = block(lines, i, next[0]);
+      const [child, after] = block(lines, i, next[0], options);
       map.set(key, child);
       i = after;
     } else {
@@ -287,7 +322,7 @@ function block(lines: Line[], start: number, indent: number): [YamlValue, number
   return [map, i];
 }
 
-export function parseYaml(text: string): YamlValue {
+export function parseYaml(text: string, options: YamlOptions = {}): YamlValue {
   const raw: Line[] = [];
   for (const source of splitLines(text.startsWith("\ufeff") ? text.slice(1) : text)) {
     const line = stripComment(source);
@@ -301,7 +336,7 @@ export function parseYaml(text: string): YamlValue {
   const [indent, first] = lines[0] ?? [0, ""];
   if (lines.length === 0) return new Map();
   if (opensFlow(first) || (!first.startsWith("- ") && splitKey(first)[0] === first)) {
-    return value(first);
+    return value(first, options);
   }
-  return block(lines, 0, indent)[0];
+  return block(lines, 0, indent, options)[0];
 }
