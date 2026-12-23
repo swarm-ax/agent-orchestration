@@ -3,9 +3,10 @@
 // the row, the retry commands and the error reports are ported; the checkout policy, the target, the
 // reviewed range, git, the identity router, the gate, the recorded turn and the report run through
 // ports. Every deferred rule runs before the turn is recorded, so a defer never follows a written
-// row, and the round's lines wait until the write: a round that defers prints nothing. Cross-PR
-// lineage (TypeScript only) starts the first round in the cap step and certifies a clean round
-// after the append. Not wired into cli.ts: the Python command stays authoritative.
+// row, and the round's lines wait until the store can no longer defer, right before its first byte:
+// a round that defers prints nothing. Cross-PR lineage (TypeScript only) starts the first round in
+// the cap step and certifies a clean round after the append. Not wired into cli.ts: the Python
+// command stays authoritative.
 import { repoAliases } from "../landing/identity.ts";
 import type { Aliases } from "../landing/identity.ts";
 import { truthy } from "./projection.ts";
@@ -230,6 +231,10 @@ function recordTurn<G>(
     options,
     adjudicate,
     coordinates,
+    // Python holds a row with unexecuted items for its verification after the write (b4i-r1 F1).
+    writing: (row: Row) => {
+      if (truthy(row.unexecuted)) throw new Defer("the verification hold is not ported");
+    },
     beforeWrite: out.commit,
   };
   const context = { repoDir, assets, retry: retry.retry };
@@ -265,7 +270,8 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   const recorded = turn.row;
   if (!turn.written && truthy(recorded.candidate_sha256) && !truthy(recorded.unexecuted))
     return action(ports, 0, "candidate already recorded for this reviewer run");
-  // Only a replayed turn reaches here with an unexecuted list: Python's rerun would print the same.
+  // Only a replayed turn reaches here with an unexecuted list (a written one deferred before its
+  // write): Python's rerun would print the same.
   if (truthy(recorded.unexecuted)) throw new Defer("the verification hold is not ported");
   const { snapshot, total, rung } = turn.report;
   const { repo, repoDir: root, assets, path } = opened;

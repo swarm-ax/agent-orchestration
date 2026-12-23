@@ -176,13 +176,21 @@ const release = (fd: number): void => {
  * the journal commit while each still returns only once its own row is on stable storage. Before
  * the first byte every failure defers; after it, `AppendFailed` is thrown instead. `guard` runs
  * under the lock before the ledger is opened (Python's `validate_effect` in `commit`); what it
- * throws leaves the ledger untouched.
+ * throws leaves the ledger untouched. `ready` runs once the ledger is open, after every check that
+ * defers and right before the first byte.
  */
-export function appendLine(real: string, line: string, durable: boolean, guard?: () => void): void {
+export function appendLine(
+  real: string,
+  line: string,
+  durable: boolean,
+  guard?: () => void,
+  ready?: () => void,
+): void {
   const fd = withLedgerLock(real, () => {
     guard?.();
     const opened = openLedger(real, durable);
     try {
+      ready?.();
       writeRow(opened, line);
       return opened;
     } catch (error) {

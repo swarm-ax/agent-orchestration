@@ -38,8 +38,8 @@ export interface Held extends Out {
  * Runs `work` with its lines and writes held in order. A defer drops them, so a deferred command
  * printed and changed nothing and Python can run it whole. Any other end passes them on to `out` in
  * order, as Python printed and made them before it returned or raised; a write that fails there
- * raises in place of a later error, as Python's raised first. `commit` passes them on early, before
- * a change that cannot wait.
+ * raises in place of a later error, as Python's raised first. `commit` passes them on early, once
+ * nothing can defer, before a change that cannot wait.
  */
 export function held<T>(out: Out, work: (held: Held) => T): T {
   const queue: (string | (() => void))[] = [];
