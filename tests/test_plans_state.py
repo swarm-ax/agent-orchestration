@@ -261,6 +261,19 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         self.assertEqual(empty.returncode, 0, empty.stdout + empty.stderr)
         self.assertIn("report", empty.stdout)
 
+    @staticmethod
+    def _scan_cpu(qmod, sample):
+        """CPU time of a scan of `sample` and the matched IDs; a slow scan is repeated twice and the best kept."""
+        best = None
+        for _ in range(3):
+            t0 = time.process_time()
+            got = [r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": sample}], "acme/alpha#42", default_repo="other/beta")]
+            elapsed = time.process_time() - t0
+            best = elapsed if best is None else min(best, elapsed)
+            if best < 0.25:
+                break
+        return best, got
+
     def test_non_github_urls_ports_and_spoofed_hosts_never_coerce_or_fallback(self) -> None:
         spec = importlib.util.spec_from_file_location("orch_plan_queries_test", ROOT / "skills" / "agent-orchestration" / "scripts" / "orch_plan_queries.py")
         assert spec and spec.loader
@@ -414,11 +427,16 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             ("https://example.com/" + "]" * 40000, []),
             ("https://example.com/" + "}" * 40000, []),
         ):
-            t0 = time.process_time()
-            got = [r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": sample}], "acme/alpha#42", default_repo="other/beta")]
-            elapsed = time.process_time() - t0
-            self.assertLess(elapsed, 0.5, f"scan used {elapsed:.3f}s CPU on {sample[:40]!r}")
+            elapsed, got = self._scan_cpu(qmod, sample)
+            # The largest sample takes ~0.13 s CPU when idle and ~0.5 s on a throttled CI runner;
+            # quadratic backtracking on it takes far longer than this limit.
+            self.assertLess(elapsed, 1.0, f"scan used {elapsed:.3f}s CPU on {sample[:40]!r}")
             self.assertEqual(got, expected_ids, sample[:40])
+
+        # Linear growth is checked as a ratio, which a slow runner scales on both sides.
+        small, _ = self._scan_cpu(qmod, "a/b#1 " * 16000)
+        large, _ = self._scan_cpu(qmod, "a/b#1 " * 64000)
+        self.assertLess(large, 8 * max(small, 0.005), f"4x the input took {large / max(small, 0.005):.1f}x the CPU")
 
         for idx, (cell, extra_tail) in enumerate((
             ('[acme/alpha#42](https://gitlab/team/app "Bug")', ""),
