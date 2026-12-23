@@ -219,7 +219,14 @@ void test("a disqualified or author's review, or an unjudged identity, covers no
   // y is a delta of A..C from B, so only x's review of A..B covers it, as land-check reads it.
   const x = { ...row, run_id: "x1" };
   const y = { ...row, run_id: "y1", head: sha("c"), delta_from: B };
-  const judged: CertifyInput = { ...clean, row: y, rows: [[0, x], [1, y]] };
+  const judged: CertifyInput = {
+    ...clean,
+    row: y,
+    rows: [
+      [0, x],
+      [1, y],
+    ],
+  };
   const independence = (...authors: string[]) => ({
     authors: new Set(authors),
     verifies: () => false,
@@ -229,7 +236,16 @@ void test("a disqualified or author's review, or an unjudged identity, covers no
   assert.equal(uncertified(judged, independence("x1")), "partial coverage");
   // Without the port, only the catalog judges an identity x names.
   const named = { ...x, implementer: "impl-x", model: "rev-y" };
-  assert.equal(uncertified({ ...judged, rows: [[0, named], [1, y]] }), "partial coverage");
+  assert.equal(
+    uncertified({
+      ...judged,
+      rows: [
+        [0, named],
+        [1, y],
+      ],
+    }),
+    "partial coverage",
+  );
   assert.equal(uncertified(judged), undefined);
 });
 

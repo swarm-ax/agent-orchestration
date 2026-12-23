@@ -1,9 +1,9 @@
 // The independence a certification judges a ref's rounds under (A1b, Part of #617), the production
 // reader of `CertifyPorts.independence` for the bridge and the TypeScript round alike. It fails
-// closed: its runs that resolve nothing are a superset of what land-check unions, and no review
-// verifies an earlier round's unexecuted items, since `check_landing`'s qualifier needs the
-// implementation receipts of each range. Where it cannot read the ledger or the catalog, it answers
-// nothing, so no --resolves counts.
+// closed: its runs that resolve and cover nothing are a superset of what land-check unions, and no
+// review verifies an earlier round's unexecuted items, since `check_landing`'s qualifier needs the
+// implementation receipts of each range. Without the catalog, no review that names an identity
+// counts (a1b-r1 F2); where it cannot read the ledger, it throws, so the round certifies nothing.
 import { family, loadCatalog } from "../../reviewer-selection/entry.ts";
 import type { Catalog } from "../../reviewer-selection/entry.ts";
 import { ledgerEntries } from "./ledger-read.ts";
@@ -56,34 +56,42 @@ export function disqualifiedRuns(rows: readonly Row[], catalog: () => Catalog): 
 
 const resolves = (row: Row): boolean => Array.isArray(row.resolves) && row.resolves.length > 0;
 
+/** `disqualified_runs` under the catalog, or every round that names an identity when the catalog
+ *  or a spelling in it cannot be read: a superset, so certification counts less, never more. */
+function uncountedRuns(rows: readonly Row[], sources: IndependenceSources): unknown[] {
+  let models: Catalog | undefined;
+  const catalog = () => (models ??= loadCatalog(catalogFile(sources.catalog), sources.assets));
+  try {
+    return disqualifiedRuns(rows, catalog);
+  } catch {
+    return rows.flatMap((row) =>
+      typeof row.implementer === "string" && typeof row.model === "string" ? [row.run_id] : [],
+    );
+  }
+}
+
 /**
  * The runs of `input`'s ref that resolve nothing: the ledger's author runs, the disqualified
  * rounds, and each review of another range than the recorded round's that lists --resolves, since
  * only git tells whether land-check takes it for that range. No review verifies unexecuted items.
- * Undefined when the ledger or the catalog cannot be read, or such a review has no run key.
+ * It throws when the ledger cannot be read or such a review has no run key.
  */
 export function independenceReader(
   sources: IndependenceSources,
-): (input: CertifyInput) => Independence | undefined {
+): (input: CertifyInput) => Independence {
   return (input) => {
-    try {
-      const rows = input.rows.map(([, row]) => row);
-      const { base, head } = input.row;
-      const elsewhere = rows.filter(
-        (row) => resolves(row) && (row.base !== base || row.head !== head),
-      );
-      if (elsewhere.some((row) => runKey(row.run_id) === undefined)) return undefined;
-      const authors = ledgerAuthors(sources.ledger);
-      let models: Catalog | undefined;
-      const catalog = () => (models ??= loadCatalog(catalogFile(sources.catalog), sources.assets));
-      const runs = [...disqualifiedRuns(rows, catalog), ...elsewhere.map((row) => row.run_id)];
-      for (const run of runs) {
-        const key = runKey(run);
-        if (key !== undefined) authors.add(key);
-      }
-      return { authors, verifies: () => false };
-    } catch {
-      return undefined;
+    const rows = input.rows.map(([, row]) => row);
+    const { base, head } = input.row;
+    const elsewhere = rows.filter(
+      (row) => resolves(row) && (row.base !== base || row.head !== head),
+    );
+    if (elsewhere.some((row) => runKey(row.run_id) === undefined))
+      throw new Error("a review of another range resolves without a run ID");
+    const authors = ledgerAuthors(sources.ledger);
+    for (const run of [...uncountedRuns(rows, sources), ...elsewhere.map((row) => row.run_id)]) {
+      const key = runKey(run);
+      if (key !== undefined) authors.add(key);
     }
+    return { authors, verifies: () => false };
   };
 }

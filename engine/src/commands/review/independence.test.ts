@@ -73,7 +73,6 @@ const input = (rows: readonly Row[]): CertifyInput => ({
 void test("the runs that resolve nothing: authors, disqualified rounds and other ranges' resolvers (A1b)", () => {
   const read = independenceReader({ ledger: LEDGER, catalog: CATALOG, assets: ASSETS });
   const judged = read(input([found, elsewhere, listsNone, here, disqualified, recorded]));
-  assert.ok(judged !== undefined);
   // The ledger's author runs in any repository or ref, the disqualified round, and the resolver of
   // another range than the recorded round's; a review there that lists no run, the resolver of the
   // round's own range and the round itself resolve.
@@ -85,7 +84,7 @@ void test("an unreadable catalog keeps the authors and counts no identity's revi
   const missing = join(temp, "missing.yaml");
   const read = independenceReader({ ledger: LEDGER, catalog: missing, assets: ASSETS });
   const judged = read(input([found, elsewhere, disqualified, recorded]));
-  assert.deepEqual([...(judged?.authors ?? [])].toSorted(), ["a1", "d1", "r9", "s2", "w2", "x1"]);
+  assert.deepEqual([...judged.authors].toSorted(), ["a1", "d1", "r9", "s2", "w2", "x1"]);
   // The reviewer's repro: z is an implementer's run, and y's identity needs the catalog.
   const ledger = join(temp, "author-z.jsonl");
   lines(ledger, { event: "complete", role: "implementer", run_id: "z", repo: "r", ref: "v1" });
@@ -93,7 +92,10 @@ void test("an unreadable catalog keeps the authors and counts no identity's revi
   const rows = input([y, z]);
   const unread = independenceReader({ ledger, catalog: missing, assets: ASSETS })(rows);
   assert.equal(uncertified(rows, unread), "a disqualified or author's run");
-  assert.equal(uncertified({ ...rows, row: y, rows: [[0, y]] }, unread), "a disqualified or author's run");
+  assert.equal(
+    uncertified({ ...rows, row: y, rows: [[0, y]] }, unread),
+    "a disqualified or author's run",
+  );
 });
 
 void test("an unreadable ledger, or a resolver without a run key elsewhere, throws (a1b-r1 F2)", () => {
@@ -118,16 +120,15 @@ void test("an unreadable ledger, or a resolver without a run key elsewhere, thro
   };
   const got = certifyRound(input([review("r8", A, D)]), ports);
   const cause = "certified blobs not recorded (the round's reviews could not be read)";
-  assert.deepEqual([got.kind, got.kind === "warning" && got.message.startsWith(cause), opened], [
-    "warning",
-    true,
-    false,
-  ]);
+  assert.deepEqual(
+    [got.kind, got.kind === "warning" && got.message.startsWith(cause), opened],
+    ["warning", true, false],
+  );
 });
 
 void test("a ledger Python never created names no author (A1b)", () => {
   // The bundled catalog stands in for none given.
   const fresh = independenceReader({ ledger: join(temp, "none.jsonl"), assets: ASSETS });
   const plain = review("r8", A, D);
-  assert.deepEqual([...(fresh(input([found, here, plain]))?.authors ?? ["?"])], []);
+  assert.deepEqual([...fresh(input([found, here, plain])).authors], []);
 });

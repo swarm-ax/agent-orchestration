@@ -142,20 +142,36 @@ export function authorKeys(raw: { get: (key: string) => unknown }): string[] {
   return ["run_id", "worker_run"].flatMap((field) => runKey(raw.get(field)) ?? []);
 }
 
-/**
- * A1b: a run that resolves nothing (an author's or a disqualified round's) never certifies, and
- * without the independence port neither does a round that names its identity, which only the
- * catalog judges.
- */
-function unjudgedRun(row: Row, independence?: Independence): string | undefined {
-  if (independence === undefined)
-    return typeof row.implementer === "string" && typeof row.model === "string"
-      ? "an identity without its catalog"
-      : undefined;
+/** Whether the review names the identity that only the catalog judges. */
+const identified = (row: Row): boolean =>
+  typeof row.implementer === "string" && typeof row.model === "string";
+
+/** A1b: whether the review is one land-check counts nothing from: a run that resolves nothing (an
+ *  author's or a disqualified round's), or, without the independence port, an identity. */
+function uncounted(row: Row, independence?: Independence): boolean {
+  if (independence === undefined) return identified(row);
   const key = runKey(row.run_id);
-  return key !== undefined && independence.authors.has(key)
-    ? "a disqualified or author's run"
-    : undefined;
+  return key !== undefined && independence.authors.has(key);
+}
+
+/** A1b: the round itself counts nothing. */
+function unjudgedRun(row: Row, independence?: Independence): string | undefined {
+  if (!uncounted(row, independence)) return undefined;
+  return independence === undefined
+    ? "an identity without its catalog"
+    : "a disqualified or author's run";
+}
+
+/**
+ * a1b-r1 F1: the ref's reviews as `_has_full_coverage` reads them after land-check marks each
+ * `_implementer_run`: an uncounted review covers no range, so a delta from it covers nothing either.
+ */
+function counted(rows: CertifyInput["rows"], independence?: Independence) {
+  return rows.map(([index, review]) =>
+    uncounted(review, independence)
+      ? ([index, { ...review, _implementer_run: true }] as const)
+      : ([index, review] as const),
+  );
 }
 
 /**
@@ -178,7 +194,12 @@ export function uncertified(input: CertifyInput, independence?: Independence): s
     return "an earlier round's open findings";
   const unjudged = unjudgedRun(row, independence);
   if (unjudged !== undefined) return unjudged;
-  return hasFullCoverage(input.rows, row.base, row.head, input.coverage ?? {})
+  return hasFullCoverage(
+    counted(input.rows, independence),
+    row.base,
+    row.head,
+    input.coverage ?? {},
+  )
     ? undefined
     : "partial coverage";
 }
