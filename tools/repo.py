@@ -332,6 +332,8 @@ def build_parser():
     shards.add_argument("--with-ruff", action="store_true", help="include shards that can run without Ruff in the plan")
     shards.add_argument("--run", action="store_true", help="also run each selected shard with the CI CPU budget")
     perf = add("perf", "guard offline CLI latency or unit suite wall time", "perf --runs 7")
+    perf.usage = "%(prog)s [options]"
+    perf.formatter_class = lambda prog: argparse.RawDescriptionHelpFormatter(prog, width=154, max_help_position=32)
     perf.add_argument("--runs", type=int, default=7, help="samples per command after one warmup (default: 7)")
     perf.add_argument("--tolerance-percent", type=float, default=20, metavar="N", help="baseline tolerance percent (default: 20)")
     perf.add_argument("--absolute-ms", type=float, metavar="N", default=150, help="per-command median budget in ms (default: 150)")
@@ -342,6 +344,8 @@ def build_parser():
     comparison.add_argument("--baseline", metavar="FILE", help="use this file instead of a Git ref (fallback: tools/perf-baseline.json)")
     mode = perf.add_mutually_exclusive_group()
     mode.add_argument("--record-baseline", action="store_true", help="write measured medians to the baseline file")
+    mode.add_argument("--launcher", action="store_true", help="compare pinned launcher with direct execution")
+    perf.add_argument("--launcher-ms", type=float, default=5, help="launcher median overhead budget (default: 5 ms)")
     mode.add_argument("--suite", action="store_true", help="profile the full unittest suite instead of CLI calls")
     perf.add_argument("--shard", default="1/1", metavar="INDEX/COUNT",
                       help="one-based test partition with --suite (default: 1/1)")
@@ -388,7 +392,58 @@ def build_parser():
     return ap
 
 
+def perf_launcher(args, out):
+    import hashlib
+    import platform
+    import shutil
+    import statistics
+    import tempfile
+    import time
+
+    arch = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
+    target = f"linux-{arch}-musl" if sys.platform == "linux" else f"darwin-{arch}"
+    if args.runs < 1 or args.launcher_ms < 0:
+        out("error: use --runs 1 or more and a non-negative --launcher-ms")
+        return 1
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve() / "scripts"
+        root.mkdir(mode=0o700)
+        for name in ("orch", "orch-launcher.sh"):
+            shutil.copy(Path(__file__).resolve().parents[1] / "skills/agent-orchestration/scripts" / name, root)
+        payload = b"#!/bin/sh\necho engine\n"
+        digest = hashlib.sha256(payload).hexdigest()
+        (root / "engine.txt").write_text(f"1 {target} {digest}\n")
+        (root / "payload").write_bytes(payload)
+        (root / "curl").write_text('#!/bin/sh\ncat "$HOME/payload"\n')
+        (root / "curl").chmod(0o700)
+        env = dict(PATH=f"{root}:/usr/bin:/bin", HOME=str(root), AO_BIN_CACHE_DIR=str(root / "cache"), AO_ENGINE="ts")
+        launcher = root / "orch"
+        binary = root / f"cache/1/{target}-{digest[:12]}/orch"
+        subprocess.run([launcher, "install"], env=env, check=True, stdout=subprocess.DEVNULL)
+        samples = []
+        for index in range(args.runs + 1):
+            pair = {}
+            for path in ((binary, launcher) if index % 2 else (launcher, binary)):
+                start = time.perf_counter_ns()
+                result = subprocess.run([path], env=env, capture_output=True)
+                pair[path] = time.perf_counter_ns() - start
+                if result.returncode or result.stdout != b"engine\n":
+                    out("error: launcher failed to run fixture; action: check the host target and cache permissions")
+                    return 1
+            if index:
+                samples.append((pair[launcher] - pair[binary]) / 1e6)
+    delta = statistics.median(samples)
+    out(f"launcher: paired median overhead {delta:.2f} ms, budget {args.launcher_ms:g} ms")
+    if delta > args.launcher_ms:
+        out("error: reduce launcher overhead and rerun python3 tools/repo.py perf --launcher")
+        return 1
+    out("ok: launcher within budget")
+    return 0
+
+
 def cmd_perf(args, out=print):
+    if getattr(args, "launcher", False):
+        return perf_launcher(args, out)
     return load_repo_tool("performance").run(args, out)
 
 

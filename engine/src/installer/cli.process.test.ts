@@ -171,7 +171,6 @@ await test("a refused install fails when native is required, and otherwise only 
 await test("orch install and orch gc explain unusable arguments and files", async (t) => {
   const box = await sandbox(t);
   for (const args of [
-    ["install"],
     ["install", "--manifest", ""],
     ["install", "--manifest", box.manifest, "--cache-dir", ""],
     ["install", box.manifest],

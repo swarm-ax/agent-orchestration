@@ -1,10 +1,11 @@
 # Native engine installer
 
-`bin/orch` starts the native engine from the host cache. `orch install` fills that cache from a
-pinned manifest, and `orch gc` removes old releases. Each engine release carries that manifest; see
-[Engine releases](#engine-releases).
+The bundled skill and `bin/orch` default to Python. Run `sh scripts/orch install` from the skill
+to download and verify its pinned engine, then set `AO_ENGINE=ts` to use it. With this opt-in,
+`AO_NATIVE=0` selects Python and `AO_NATIVE=require` refuses fallback. Python selection and hosts
+without a published build always keep the Python route. The skill looks up the exact pin on disk.
 
-## Launcher
+## Legacy checkout and manifest workflow
 
 `bin/orch` is a POSIX `sh` script. It runs `<cache>/current/orch` when that is a non-empty
 executable file with an `orch.verified` marker beside it. When there is an `engine.txt` beside

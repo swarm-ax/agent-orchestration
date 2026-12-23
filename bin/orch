@@ -17,14 +17,8 @@ pinned() {
   return 1
 }
 
-os=$(uname -s 2>/dev/null) || os=unknown
-case $os in
-  Linux | Darwin) ;;
-  MINGW* | MSYS* | CYGWIN* | Windows* | win32)
-    fail 'Windows is not supported; supported platforms are Linux and macOS' 2 ;;
-  *) fail "unsupported platform $os; supported platforms are Linux and macOS" 2 ;;
-esac
-
+platform=$(if command -v busybox >/dev/null; then exec busybox uname -sm; else exec uname -sm; fi) || platform=unknown
+os=${platform%% *}
 if [ -n "${AO_BIN_CACHE_DIR:-}" ]; then
   cache=$AO_BIN_CACHE_DIR
 elif [ -n "${XDG_CACHE_HOME:-}" ]; then
@@ -53,7 +47,9 @@ case $self in
   *) pins=./engine.txt ;;
 esac
 
-root=$(CDPATH='' cd -P -- "$(dirname -- "$self")/.." && pwd -P) || fail "cannot resolve $self" 1
+case $self in */*) here=${self%/*} ;; *) here=. ;; esac
+case $here in /*/scripts) ;; *) here=$(CDPATH='' cd -P -- "$here" && pwd -P) || exit 1 ;; esac
+root=${here%/*}
 run_native() {
   if [ -f "$root/engine/bridge.py" ]; then
     AO_ENGINE_DIR=$root/engine
@@ -63,6 +59,32 @@ run_native() {
   fi
   exec "$@"
 }
+
+scripts=$here
+checkout=false
+if [ "${here##*/}" = bin ]; then
+  scripts=$root/skills/agent-orchestration/scripts
+  checkout=true
+fi
+
+if ! "$checkout" || [ -f "$scripts/orch" ]; then
+  . "$scripts/orch-launcher.sh"
+fi
+if ! "$checkout"; then
+  skill_main "$@"
+elif [ -f "$scripts/orch" ]; then
+  case ${1:-}:${2:-}:${AO_NATIVE:-} in
+    install:?*:*|gc:*:*|--self-check:*:require) ;;
+    *) [ "${AO_ENGINE:-}" = node ] || skill_main "$@" ;;
+  esac
+fi
+
+case $os in
+  Linux | Darwin) ;;
+  MINGW* | MSYS* | CYGWIN* | Windows* | win32)
+    fail 'Windows is not supported; supported platforms are Linux and macOS' 2 ;;
+  *) fail "unsupported platform $os; supported platforms are Linux and macOS" 2 ;;
+esac
 
 native=$cache/current/orch
 if [ "${1:-}" = install ] || [ "${1:-}" = gc ]; then

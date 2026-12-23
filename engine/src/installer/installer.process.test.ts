@@ -83,7 +83,7 @@ await test("bin/orch is an executable POSIX script and runs the real engine", (t
   const env = { PATH: `${shims}:/usr/bin:/bin`, AO_BIN_CACHE_DIR: cache };
   const run = spawnSync(launcher, ["hook", "probe"], { input: "{}", encoding: "utf8", env });
   assert.equal(run.status, 0, run.stderr);
-  assert.ok(run.stderr.includes("(absent: "), run.stderr);
+  assert.equal(run.stderr, "");
 });
 
 await test("dispatches current/orch with its arguments and exit status", (t) => {
@@ -297,6 +297,7 @@ await test("Windows and other non-POSIX hosts fail before anything runs", (t) =>
     ["CYGWIN_NT-10.0", "Windows is not supported; supported platforms are Linux and macOS"],
     ["Plan9", "unsupported platform Plan9; supported platforms are Linux and macOS"],
   ] as const) {
+    script(join(box.shims, "busybox"), 'exec "$@"');
     script(join(box.shims, "uname"), `echo ${name}`);
     assert.deepEqual(box.run(), { status: 2, stdout: "", stderr: `orch: ${message}\n` });
   }

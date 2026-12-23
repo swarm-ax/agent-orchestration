@@ -1,0 +1,140 @@
+#!/bin/sh
+fail() {
+  printf 'orch: %s\n' "$1" >&2
+  exit "$2"
+}
+
+usable() {
+  [ -f "$1" ] && [ -x "$1" ] && [ -s "$1" ]
+}
+
+pinned() {
+  [ -e "$1" ] || [ -h "$1" ] || return 0
+  IFS= read -r digest <"$native.verified" && [ -n "$digest" ] || return 1
+  while IFS=' ' read -r _ _ sha256; do
+    [ "$sha256" != "$digest" ] || return 0
+  done <"$1"
+  return 1
+}
+
+platform=$(if command -v busybox >/dev/null; then exec busybox uname -sm; else exec uname -sm; fi) || platform=unknown
+os=${platform%% *}
+if [ -n "${AO_BIN_CACHE_DIR:-}" ]; then
+  cache=$AO_BIN_CACHE_DIR
+elif [ -n "${XDG_CACHE_HOME:-}" ]; then
+  cache=$XDG_CACHE_HOME/agent-orchestration/bin
+elif [ -z "${HOME:-}" ]; then
+  cache=
+elif [ "$os" = Darwin ]; then
+  cache=$HOME/Library/Caches/agent-orchestration/bin
+else
+  cache=$HOME/.cache/agent-orchestration/bin
+fi
+
+self=$0
+hops=0
+while [ -h "$self" ]; do
+  hops=$((hops + 1))
+  [ "$hops" -le 40 ] || fail "cannot resolve $0: more than 40 links" 1
+  link=$(readlink "$self") || fail "cannot resolve $self" 1
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname -- "$self")/$link ;;
+  esac
+done
+case $self in
+  */*) pins=${self%/*}/engine.txt ;;
+  *) pins=./engine.txt ;;
+esac
+
+case $self in */*) here=${self%/*} ;; *) here=. ;; esac
+case $here in /*/scripts) ;; *) here=$(CDPATH='' cd -P -- "$here" && pwd -P) || exit 1 ;; esac
+root=${here%/*}
+run_native() {
+  if [ -f "$root/engine/bridge.py" ]; then
+    AO_ENGINE_DIR=$root/engine
+    export AO_ENGINE_DIR
+  else
+    unset AO_ENGINE_DIR
+  fi
+  exec "$@"
+}
+
+scripts=$here
+checkout=false
+if [ "${here##*/}" = bin ]; then
+  scripts=$root/skills/agent-orchestration/scripts
+  checkout=true
+fi
+
+if ! "$checkout" || [ -f "$scripts/orch" ]; then
+  . "$scripts/orch-launcher.sh"
+fi
+if ! "$checkout"; then
+  skill_main "$@"
+elif [ -f "$scripts/orch" ]; then
+  case ${1:-}:${2:-}:${AO_NATIVE:-} in
+    install:?*:*|gc:*:*|--self-check:*:require) ;;
+    *) [ "${AO_ENGINE:-}" = node ] || skill_main "$@" ;;
+  esac
+fi
+
+case $os in
+  Linux | Darwin) ;;
+  MINGW* | MSYS* | CYGWIN* | Windows* | win32)
+    fail 'Windows is not supported; supported platforms are Linux and macOS' 2 ;;
+  *) fail "unsupported platform $os; supported platforms are Linux and macOS" 2 ;;
+esac
+
+native=$cache/current/orch
+if [ "${1:-}" = install ] || [ "${1:-}" = gc ]; then
+  reason="node-only: $1"
+elif [ "${AO_ENGINE:-}" = node ] || [ "${AO_ENGINE:-}" = python ]; then
+  reason="override: AO_ENGINE=$AO_ENGINE"
+elif [ "${AO_NATIVE:-}" = 0 ]; then
+  reason='disabled: AO_NATIVE=0'
+elif [ -n "${AO_BIN_PATH:-}" ]; then
+  [ "${AO_BIN_PATH#-}" = "$AO_BIN_PATH" ] && [ "${AO_BIN_PATH#*/}" != "$AO_BIN_PATH" ] && usable "$AO_BIN_PATH" && run_native "$AO_BIN_PATH" "$@"
+  reason="invalid: AO_BIN_PATH=$AO_BIN_PATH is not an executable file path that has a / and no leading -"
+elif [ -z "$cache" ]; then
+  reason='absent: HOME is unset; set HOME or AO_BIN_CACHE_DIR'
+elif [ -h "$cache/current.blocked" ]; then
+  reason="blocked: the host refused to run the binary in $cache/current.blocked"
+elif usable "$native" && [ ! -h "$native" ] &&
+  [ -f "$native.verified" ] && [ ! -h "$native.verified" ] && [ -s "$native.verified" ]; then
+  pinned "$pins" && run_native "$native" "$@"
+  reason="skew: $pins does not pin the binary at $native"
+elif [ -e "$cache/current" ] || [ -h "$cache/current" ]; then
+  reason="invalid: $native is missing or not a verified executable file"
+elif [ "${AO_OFFLINE:-}" = 1 ]; then
+  reason="offline: no binary at $native"
+elif [ -d "$cache" ] && [ ! -w "$cache" ]; then
+  reason="sandbox: no binary at $native and the cache is read-only"
+else
+  reason="absent: no binary at $native"
+fi
+
+case ${AO_NATIVE:-}:${1:-} in
+  require:install | require:gc) ;;
+  require:*) fail "AO_NATIVE=require, but the native engine cannot run ($reason); action: correct the reason, or run bin/orch install --manifest <file>" 1 ;;
+esac
+
+cli=$root/engine/src/cli.ts
+python=$root/skills/agent-orchestration/scripts/orch.py
+
+version=$(node --version 2>/dev/null) || version=none
+major=${version#v}
+major=${major%%.*}
+minimum=26
+case ${1:-} in install | gc) minimum=24 ;; esac
+if [ -f "$cli" ] && [ "$major" -ge "$minimum" ] 2>/dev/null; then
+  printf 'orch: native engine not used (%s); running on Node %s\n' "$reason" "$version" >&2
+  [ "${AO_ENGINE:-}" != node ] || export AO_ENGINE=ts
+  exec node "$cli" "$@"
+fi
+if [ "${AO_ENGINE:-}" = python ] && [ -f "$python" ] && command -v python3 >/dev/null; then
+  printf 'orch: native engine not used (%s); running on Python\n' "$reason" >&2
+  exec python3 "$python" "$@"
+fi
+[ -f "$cli" ] || fail "native engine not used ($reason) and $cli is missing; action: run bin/orch from a full checkout or set AO_BIN_PATH" 1
+fail "native engine not used ($reason) and Node $minimum+ is not on PATH (found: $version); action: install Node $minimum or set AO_ENGINE=python" 1
