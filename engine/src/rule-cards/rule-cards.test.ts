@@ -211,7 +211,8 @@ void test("orders prerelease identifiers and ignores build metadata in precedenc
 void test("compiles review guidance and summarizes the repository changelog", () => {
   const references = new URL("../../../skills/agent-orchestration/references/", import.meta.url);
   const review = readFileSync(new URL("review.md", references), "utf8");
-  const changelog = readFileSync(new URL("changelog.md", references), "utf8");
+  // A release moves old entries to this archive, which never changes afterwards.
+  const changelog = readFileSync(new URL("changelog-archive-0.144.1.md", references), "utf8");
   const cards = compileRuleCards([{ file: "review.md", markdown: review }]);
   assert.ok(lookupRuleCard(cards, { topic: "reviewer-selection" }).length > 0);
   assert.ok(cards.every((card) => card.estTokens <= DEFAULT_CARD_MAX_TOKENS));
