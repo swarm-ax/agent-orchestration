@@ -92,5 +92,5 @@ def is_breaking_release(root, run, state, version=None, *, commit=None, competin
 def release_notice_lines(*, breaking=False):
     """Pull-on-turn only: a release pushes no notices; owners read the skill update on their next board turn."""
     kind = "breaking" if breaking else "non-breaking"
-    suffix = "; owners pick it up with `orch.py board --mine` after updating the skill" if breaking else ""
+    suffix = "; owners pick it up with `orch.py board --mine <thread>` after updating the skill" if breaking else ""
     return [f"note: pull-on-turn active; 0 push notices emitted for {kind} release{suffix}"]
