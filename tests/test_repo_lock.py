@@ -1,4 +1,4 @@
-"""tools/repo_lock.file_lock answers as the ledger's `_file_lock` does while that function exists."""
+"""tools/repo_lock.file_lock keeps its recorded behaviour, and answers as the ledger's `_file_lock` does while that function exists."""
 
 import errno
 import fcntl
@@ -58,29 +58,31 @@ def release_probe(path):
             return False
 
 
-@unittest.skipUnless(LEDGER.is_file(), "the scripts are gone: nothing left to match")
-class TestMatchesTheLedgerLock(unittest.TestCase):
+class TestFileLock(unittest.TestCase):
     def setUp(self):
-        self.old = old_lock()
+        self.old = old_lock() if LEDGER.is_file() else None
+        self.locks = tuple(lock for lock in (file_lock, self.old) if lock)
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
 
     def path(self, name):
         return os.path.join(self.dir.name, name)
 
-    def both(self, name, **kwargs):
-        """The outcome of each implementation on its own fresh path, with the same body and umask."""
+    def same(self, name, **kwargs):
+        """The outcome of `file_lock` (and of the ledger's lock while it exists, which must agree) on a fresh path, with the same body and umask."""
         old_umask = os.umask(0o027)
         self.addCleanup(os.umask, old_umask)
-        return [outcome(lock, self.path(f"{name}-{index}"), **kwargs) for index, lock in enumerate((file_lock, self.old))]
+        found = [outcome(lock, self.path(f"{name}-{index}"), **kwargs) for index, lock in enumerate(self.locks)]
+        for other in found[1:]:
+            self.assertEqual(found[0], other)
+        return found[0]
 
     def test_free_lock_yields_true_or_none_and_leaves_the_same_file_and_is_released(self):
         for blocking in (False, True):
-            new, old = self.both(f"free-{blocking}", blocking=blocking)
-            self.assertEqual(new, old)
+            new = self.same(f"free-{blocking}", blocking=blocking)
             self.assertEqual(new[0], [True if not blocking else None])
             self.assertEqual(new[1], "0o640")
-        for lock in (file_lock, self.old):
+        for lock in self.locks:
             path = self.path("probe")
             with lock(path, blocking=False):
                 self.assertFalse(release_probe(path))
@@ -90,16 +92,15 @@ class TestMatchesTheLedgerLock(unittest.TestCase):
         def boom():
             raise RuntimeError("body")
 
-        new, old = self.both("raising", blocking=False, body=boom)
-        self.assertEqual(new, old)
+        new = self.same("raising", blocking=False, body=boom)
         self.assertEqual(new[0], [True, ("RuntimeError", None)])
-        for lock in (file_lock, self.old):
+        for lock in self.locks:
             path = self.path("after-error")
             outcome(lock, path, blocking=False, body=boom)
             self.assertTrue(release_probe(path))
 
     def test_an_existing_file_keeps_its_bytes_and_mode(self):
-        for lock in (file_lock, self.old):
+        for lock in self.locks:
             path = self.path("existing")
             Path(path).write_bytes(b"keep me")
             os.chmod(path, 0o600)
@@ -109,7 +110,7 @@ class TestMatchesTheLedgerLock(unittest.TestCase):
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
     def test_a_lock_held_by_another_process_yields_false_when_not_blocking(self):
-        for lock in (file_lock, self.old):
+        for lock in self.locks:
             path = self.path("held")
             with subprocess.Popen([sys.executable, "-c", HOLDER, path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holder:
                 try:
@@ -135,10 +136,9 @@ class TestMatchesTheLedgerLock(unittest.TestCase):
                     raise OSError(code, "x")
 
                 with patch.object(fcntl, "flock", failing):
-                    new, old = self.both(f"errno-{code}-{blocking}", blocking=blocking)
-                self.assertEqual(new, old, (code, blocking))
+                    new = self.same(f"errno-{code}-{blocking}", blocking=blocking)
                 expected = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
-                self.assertEqual(modes, [expected, expected], (code, blocking))
+                self.assertEqual(modes, [expected] * len(self.locks), (code, blocking))
                 if code in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) and not blocking:
                     self.assertEqual(new[0], [False], (code, blocking))
                 else:
@@ -146,7 +146,7 @@ class TestMatchesTheLedgerLock(unittest.TestCase):
 
     def test_a_file_replaced_after_the_lock_is_taken_is_noticed_with_the_real_stat_check(self):
         real_flock = fcntl.flock
-        for lock in (file_lock, self.old):
+        for lock in self.locks:
             path = self.path("swapped")
             opens, pending = [], [True]
             real_open = open
@@ -197,7 +197,7 @@ class TestMatchesTheLedgerLock(unittest.TestCase):
         return len(opens)
 
     def test_a_retired_or_replaced_lock_file_is_opened_again(self):
-        for lock in (file_lock, self.old):
+        for lock in self.locks:
             for failure in ("replaced", "removed"):
                 self.assertEqual(self.retired(lock, failure), 2, (lock, failure))
 
