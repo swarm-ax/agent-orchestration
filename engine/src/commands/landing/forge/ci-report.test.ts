@@ -80,7 +80,6 @@ void test("a name or status Python's Unicode tables decide defers; known punctua
 /** Cache ports on `files`, with each lock edge and file call in `events`. */
 function cachePorts(events: string[], fail: boolean, out: string[], busy = false): CiPorts {
   const files = nodeStateFiles("/");
-  let now = 0;
   return {
     files: {
       ...files,
@@ -95,7 +94,7 @@ function cachePorts(events: string[], fail: boolean, out: string[], busy = false
       },
     },
     locks: {
-      lock: () => assert.fail("the cache waits at most 30 s: tryLock"),
+      lock: () => assert.fail("the cache never waits for its lock: tryLock"),
       tryLock: (path, work) => {
         events.push(`lock ${path}`);
         if (busy) return undefined;
@@ -106,7 +105,6 @@ function cachePorts(events: string[], fail: boolean, out: string[], busy = false
         }
       },
     },
-    clock: { monotonic: () => now, sleep: (seconds) => (now += seconds) },
     env: {},
     full: false,
     out: (line) => out.push(line),
@@ -197,16 +195,13 @@ void test("a forge state under another user's home defers", () => {
   );
 });
 
-void test("an advisory cache lock held past 30 s gives up with every message and no cache access", () => {
+void test("a busy advisory cache lock prints every unseen message without writing the cache", () => {
   const events: string[] = [];
-  const ports = cachePorts(events, false, [], true);
+  const out: string[] = [];
+  const ports = cachePorts(events, false, out, true);
   const seen = newCiAdvisories(ports, "/l/ledger.jsonl", state([]), new Map([["m", "fix"]]));
   assert.deepEqual(seen, ["m"]);
-  assert.ok(Math.abs(ports.clock.monotonic() - 30) < 0.1, "the wait ended at the 30 s bound");
-  assert.ok(
-    events.every((event) => event.startsWith("lock ")),
-    String(events),
-  );
+  assert.ok(!events.includes("write"), String(events));
 });
 
 void test("a cache limit below 1 or int() cannot read keeps the newest 500 fingerprints", () => {

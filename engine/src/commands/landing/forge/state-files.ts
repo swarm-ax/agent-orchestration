@@ -234,9 +234,6 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
   };
 }
 
-/** `core._sqlite_lock` gives up after this long with `OSError(EIO)`; callers that bound a lock wait use it. */
-export const LOCK_WAIT_SECONDS = 30;
-
 /** `bounded_file_lock`: the plain lock without a deadline, else a try every 50 ms until it passes. */
 export function boundedLock<T>(
   locks: Locks,

@@ -102,7 +102,7 @@ def _new_forge_ci_advisories(core, ledger_path, state, advisories):
         for message in advisories
     }
     try:
-        with core._sqlite_lock(path + ".lock.sqlite"):
+        with core._sqlite_lock(path + ".lock.sqlite", blocking=False) as held:
             try:
                 cached = core._read_json(path)
             except (OSError, ValueError, RecursionError):
@@ -110,7 +110,7 @@ def _new_forge_ci_advisories(core, ledger_path, state, advisories):
             seen = dict.fromkeys(entry for entry in cached if isinstance(entry, str)) if isinstance(cached, list) else {}
             new = [digest for digest in fingerprints if digest not in seen]
             updated = [*seen, *new][-limit:]
-            if updated != cached:
+            if held and updated != cached:
                 core._atomic_text(path, json.dumps(updated) + "\n", mode=0o600)
             return [message for digest, message in fingerprints.items() if digest not in seen or core._FULL]
     except OSError:

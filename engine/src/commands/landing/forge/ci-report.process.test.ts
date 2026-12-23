@@ -71,7 +71,7 @@ function ports(
       },
     },
     locks: {
-      lock: () => assert.fail("the cache waits at most 30 s: tryLock"),
+      lock: () => assert.fail("the cache never waits for its lock: tryLock"),
       tryLock: (path, work) => {
         calls.push(["lock", path]);
         if (op.lock !== null) throw new PyOSError(op.lock);
@@ -82,7 +82,6 @@ function ports(
         }
       },
     },
-    clock: { monotonic: () => 0, sleep: () => {} },
     env,
     full: op.full,
     out,

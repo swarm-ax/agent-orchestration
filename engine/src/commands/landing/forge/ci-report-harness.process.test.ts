@@ -78,7 +78,7 @@ def lock(path, *args, **kw):
     if STATE["lock"] is not None:
         raise OSError(STATE["lock"])
     try:
-        yield
+        yield True
     finally:
         record("unlock", path)
 
