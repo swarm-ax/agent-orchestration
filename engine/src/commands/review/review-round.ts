@@ -27,6 +27,15 @@ import { VERIFICATION, verificationAction } from "./verification-hold.ts";
 /** `SkillVersionHold`: the target policy needs a newer skill than this installation. */
 export class SkillVersionHold extends Error {}
 
+/** What `decide(core, a, root, repo, ref, path, assets, options, now, receipt_fields)` reads, and the
+ * round's held output: its `commit` passes the lines on before the cap's ledger row. */
+export type CapTurn = Readonly<Record<"root" | "repo" | "ref" | "path" | "now", string>> & {
+  readonly a: Row;
+  readonly assets: RoundAssets;
+  readonly options: Row;
+  readonly out: Held;
+};
+
 /** `_review_fix_command(a, repo_dir, repo, ref, base, head, delta=, rebase=, resolves=)`. */
 export interface FixSpec {
   readonly repoDir: string;
@@ -90,6 +99,8 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly finish: (input: Finishing, gate: Gate, retries: Retries, out: Out) => number;
   /** Cross-PR lineage for the round's checkout; without it the round is Python's. */
   readonly lineage?: (repoDir: string) => RoundLineage;
+  /** `decide(...)` for `--cap`, else `_inspect_review`'s `--close-and-redesign`; without it they defer. */
+  readonly cap?: (turn: CapTurn) => number;
 }
 
 type Print = (line: string) => void;
@@ -203,8 +214,11 @@ function recordTurn<G>(
   const selfLimit = options.max_self_passes;
   if (typeof selfLimit !== "number") throw new Defer("max_self_passes is not a number");
   const ref = ports.checkoutRef(repoDir, text(a, "ref"));
-  if (truthy(a.cap)) throw new Defer("--cap decides in orch_review_cap");
-  if (["text_only", "brief", "close_and_redesign"].some((name) => truthy(a[name])))
+  if (truthy(a.cap) || truthy(a.close_and_redesign)) {
+    if (ports.cap === undefined) throw new Defer("the cap step is not wired");
+    return ports.cap({ a, root: repoDir, repo, ref, path, assets, options, now, out });
+  }
+  if (["text_only", "brief"].some((name) => truthy(a[name])))
     throw new Defer("the review inspection is not ported");
   const identity = {
     repoDir,
