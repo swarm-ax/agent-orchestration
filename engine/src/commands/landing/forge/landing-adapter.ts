@@ -14,13 +14,14 @@ import { isDict, isList, PyFloat, pyJsonLoads } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { RecoverableError } from "./range-check.ts";
 
-/** An array index, which a JavaScript object lists before its other keys. */
+/** An integer key without leading zeros; an array index is also below 2**32 - 1. */
 const INDEX = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
+const isIndex = (key: string): boolean => INDEX.test(key) && Number(key) < 2 ** 32 - 1;
 
 /** Whether a JSON object holds an array index as a key, which a JavaScript object lists first. */
 function reordered(value: PyJson): boolean {
   if (isList(value)) return value.some(reordered);
-  return isDict(value) && [...value].some(([key, item]) => INDEX.test(key) || reordered(item));
+  return isDict(value) && [...value].some(([key, item]) => isIndex(key) || reordered(item));
 }
 
 /** A `ReadJson` value as `json.loads` gave it: its integers stay ints, other numbers are floats. */

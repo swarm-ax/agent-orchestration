@@ -7,6 +7,10 @@ import { pythonRegex } from "../../parity/regex.ts";
 const CHUNK = 8192;
 const SPACES = pythonRegex(String.raw`\s+`);
 const INTEGER = pythonRegex(String.raw`^[+-]?[0-9]+(?:_[0-9]+)*\Z`);
+// int() strips ASCII whitespace and the Unicode spaces it maps to " ", but not these.
+const INT_REJECTS = pythonRegex("[\x1c-\x1f]");
+// sys.get_int_max_str_digits() unless PYTHONINTMAXSTRDIGITS or -X int_max_str_digits sets it.
+const MAX_STR_DIGITS = 4300;
 
 /** The caller must let Python decide this input. */
 export class Defer extends Error {}
@@ -24,12 +28,17 @@ export function pySplit(text: string): string[] {
   return trimmed === "" ? [] : trimmed.split(SPACES);
 }
 
-/** `int(text)`, or undefined for a ValueError; Unicode digits and values past 2**53 defer. */
+/** `int(text)`, or undefined for a ValueError; Unicode digits, values past 2**53 and texts past
+ * Python's digit limit defer. */
 export function pyInt(text: string): number | undefined {
+  if (INT_REJECTS.test(text)) return undefined;
   const value = strip(text);
   if (!isAscii(value)) throw new Defer("non-ASCII integer");
   if (!INTEGER.test(value)) return undefined;
-  return safe(Number(value.replaceAll("_", "")));
+  const number = value.replaceAll("_", "");
+  if (number.length - (number.startsWith("+") || number.startsWith("-") ? 1 : 0) > MAX_STR_DIGITS)
+    throw new Defer("Python's int digit limit decides");
+  return safe(Number(number));
 }
 
 export function safe(value: number): number {
