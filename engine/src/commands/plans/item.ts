@@ -7,7 +7,14 @@ import { deferNow, guarded, handled, type CommandResult } from "../shared/result
 import { isAbsent } from "../shared/sandbox.ts";
 import { quoted } from "./hold.ts";
 import * as m from "./item-meta.ts";
-import { editPlan, locate, namesPlan, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
+import {
+  editPlan,
+  locateNamed,
+  namesPlan,
+  type Edit,
+  type Plan,
+  type PlansEnv,
+} from "./plan-file.ts";
 import {
   isClosed,
   itemsLayout,
@@ -23,7 +30,14 @@ const JSON_LIMIT = 16_384;
 const MODES = new Set(["sync", "handoff", "ready", "lifecycle"]);
 const SPEC: Spec = {
   command: "item",
-  valued: { "--state": null, "--note": null, "--ref": null, "--after": null, "--now": null },
+  valued: {
+    "--state": null,
+    "--note": null,
+    "--ref": null,
+    "--after": null,
+    "--thread": null,
+    "--now": null,
+  },
   switches: ["--no-needs-owner", "--new", "--json"],
   required: [],
 };
@@ -148,6 +162,16 @@ function validateItem(
   return { found, nextState: state ?? found.row.state, nextKind };
 }
 
+/** The optional columns of the table, once the flags need none the table lacks. */
+function columnsFor(layout: Layout, changes: Map<string, string>, json: boolean) {
+  const extra = m.extraColumns(layout);
+  // The oracle keeps a tag per thread in that column; only the Threads cell is rewritten here.
+  if ((json || changes.has("threads")) && m.hasHarnessColumn(layout))
+    deferNow("Thread harnesses column");
+  if (changes.has("threads") && !extra.has("threads")) deferNow("no Threads column to add");
+  return extra;
+}
+
 function applyItem(
   env: PlansEnv,
   host: m.Host,
@@ -166,13 +190,12 @@ function applyItem(
     const c = validateItem(host, plan, layout, sel, changes, creates);
     if (c.result !== undefined) return { result: c.result };
     const ref = changes.get("ref") ?? m.cellOf(c.found.row, layout.columns, "ref");
-    if (!json && m.routesDecisions(host, changes, ref))
-      deferNow("decision route scans the plans directory");
-    const extra = m.extraColumns(layout);
-    if (json && m.hasHarnessColumn(layout)) deferNow("Thread harnesses column");
+    if (!json && (changes.has("state") || changes.has("owner")))
+      m.requireNoRoute(env, plan, ref, host.folded);
+    const extra = columnsFor(layout, changes, json);
     const raw = m.cellOf(c.found.row, extra, "decisions");
     const decisions = changes.size === 0 || json ? m.parseDecisions(raw) : [];
-    const threads = m.afterIds(m.cellOf(c.found.row, extra, "threads"));
+    const threads = m.afterIds(changes.get("threads") ?? m.cellOf(c.found.row, extra, "threads"));
     const created = c.found.created ? { row: c.found.row, title: c.found.title } : undefined;
     const lines = render(plan, layout, new Map([[c.found.row, changes]]), stamp, undefined, {
       extra,
@@ -204,13 +227,26 @@ function changesOf(flags: Flags): Map<string, string> {
   const changes = new Map<string, string>();
   for (const k of ["state", "note", "ref", "after"] as const)
     if (typeof flags.get(`--${k}`) === "string") changes.set(k, String(flags.get(`--${k}`)));
+  const thread = flags.get("--thread");
+  if (typeof thread === "string") changes.set("threads", thread);
   if (flags.has("--no-needs-owner")) changes.set("owner", "no");
   return changes;
 }
 
+/** The first flag value the oracle refuses, before it strips them. */
+function badValue(changes: Map<string, string>): string | undefined {
+  const thread = changes.get("threads");
+  if (thread !== undefined && thread !== "" && !m.isThreadId(thread))
+    return "give --thread a valid ID (up to 200 characters) or pass --thread '' to clear assignments";
+  if ([...changes.values()].some((v) => v !== "" && !m.pyPrintable(v)))
+    return "use single-line item values";
+  return undefined;
+}
+
 /**
  * `orch.py item <plan> <id-or-title>` mutations on an existing row of a UTF-8 plan file.
- * The modes (`ready` is `item-ready.ts`), URL `--ref` (`://`), `--needs-owner`, `--thread*`, `--dispatch`,
+ * The modes (`ready` is `item-ready.ts`), URL `--ref` (`://`), `--needs-owner`, `--thread-harness`,
+ * `--replace-thread`, a repeated `--thread`, `--dispatch`,
  * `--complete-event`, `--from`, `--by-ref`, `--json`, and blocked/needs-owner advisories defer.
  */
 export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
@@ -233,12 +269,12 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     if (typeof refRaw === "string" && refRaw.includes("://"))
       deferNow("--ref URL needs Python credential sanitizer");
     const { stamp } = m.parseNow(flags.get("--now"), env);
-    const host = m.requireHost(env, { policy: true, gates: false });
-    const path = locate(env, name);
+    const host = m.itemHost(env);
+    const path = locateNamed(env, name);
     if (path === undefined) return runItem(argv, env);
     const changes = changesOf(flags);
-    if ([...changes.values()].some((v) => v !== "" && !m.pyPrintable(v)))
-      return fin(handled(1, ["action: use single-line item values"]));
+    const bad = badValue(changes);
+    if (bad !== undefined) return fin(handled(1, [`action: ${bad}`]));
     for (const [k, v] of changes) changes.set(k, pyStrip(v));
     if (json && changes.size === 0 && !flags.has("--new"))
       deferNow("item --json without changes reads the row without writing");

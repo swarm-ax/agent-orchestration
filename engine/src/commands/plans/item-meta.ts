@@ -5,7 +5,6 @@ import { opaqueArgument, pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import type { Rules } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import type { Host } from "./host.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
 import { unescape, type Layout, type Row } from "./table.ts";
 
@@ -251,14 +250,6 @@ export const itemData = (
 export const dumpDecisions = (entries: readonly DecisionEntry[]): string =>
   `[${entries.map((e) => `{"at": ${JSON.stringify(e.at)}, "text": ${JSON.stringify(e.text)}, "source": ${e.source === null ? "null" : JSON.stringify(e.source)}${e.question === undefined ? "" : `, "question": ${JSON.stringify(e.question)}`}}`).join(", ")}]`;
 
-export { requireHost } from "./host.ts";
+export { itemHost } from "./read-host.ts";
+export { requireNoRoute } from "./routes.ts";
 export type { Host } from "./host.ts";
-
-/** Whether the oracle would scan the plans directory for decision routes (a state or owner change on a row with a ref). */
-export function routesDecisions(
-  host: Host,
-  changes: ReadonlyMap<string, string>,
-  ref: string,
-): boolean {
-  return host.assets && (changes.has("state") || changes.has("owner")) && ref !== "";
-}

@@ -88,7 +88,10 @@ function build(c: Case): Box {
   const [home, work] = [join(dir, "home"), join(dir, "work")];
   mkdirSync(home);
   mkdirSync(work);
-  for (const [name, body] of Object.entries(c.home ?? {})) writeFileSync(join(home, name), body);
+  for (const [name, body] of Object.entries(c.home ?? {})) {
+    mkdirSync(dirname(join(home, name)), { recursive: true });
+    writeFileSync(join(home, name), body);
+  }
   for (const [name, body] of Object.entries(c.files ?? {})) writeFileSync(join(work, name), body);
   if (c.link !== undefined) symlinkSync(c.link[1], join(work, c.link[0]));
   if (c.dir !== undefined) mkdirSync(join(work, c.dir));

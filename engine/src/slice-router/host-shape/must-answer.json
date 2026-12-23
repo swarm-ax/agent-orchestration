@@ -605,17 +605,17 @@
   },
   {
     "args": ["item", "harvest", "item-7", "--state", "in progress"],
-    "expect": "deferred: assets hold bytes beyond plain ASCII text",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["item", "harvest", "Prune the hedge", "--new", "--state", "pending"],
-    "expect": "deferred: assets hold bytes beyond plain ASCII text",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["item", "harvest", "item-7", "--thread", "t-2", "--note", "señal"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1084,12 +1084,12 @@
   },
   {
     "args": ["item", "harvest", "item-7"],
-    "expect": "deferred: assets hold bytes beyond plain ASCII text",
+    "expect": "handled",
     "stage": 2
   },
   {
     "args": ["item", "harvest", "item-7", "--json"],
-    "expect": "deferred: assets hold bytes beyond plain ASCII text",
+    "expect": "deferred: item --json without changes reads the row without writing",
     "stage": 2
   },
   {
@@ -1133,7 +1133,7 @@
   },
   {
     "args": ["item", "harvest", "item-7", "--thread", "t-2"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1148,7 +1148,7 @@
   },
   {
     "args": ["item", "harvest", "item-7", "--no-needs-owner", "--ref", "#7", "--after", "item-8"],
-    "expect": "deferred: assets hold bytes beyond plain ASCII text",
+    "expect": "handled",
     "stage": 3
   },
   {

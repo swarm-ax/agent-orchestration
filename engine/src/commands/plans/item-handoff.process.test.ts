@@ -151,6 +151,12 @@ const cases: Case[] = [
     },
     defers: true,
   }),
+  handoff("receipts with non-ASCII state and target words", plan(rows, fields), {
+    files: {
+      "p.md": plan(rows, fields),
+      "p.md.dispatch.json": `{"launch-${"1".repeat(32)}": {"item": "a", "step": "implement", "state": "en revisi\u00f3n \u2192 se\u00f1al", "thread": "t-1", "harness": "t3", "run": "r-1"}, "complete-${"2".repeat(32)}": {"item": "a", "step": "review", "state": "a\u00f1adido", "target": "se\u00f1alado \u2265 1", "thread": "t-1", "applied": true}}`,
+    },
+  }),
   handoff("--json defers", plan(rows, fields), {
     args: ["handoff", "p.md", "--json"],
     defers: true,

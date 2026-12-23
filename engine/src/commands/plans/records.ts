@@ -106,10 +106,10 @@ export function itemHolds(file: Plan, layout: Layout | undefined): Records {
 export const held = (records: Records, id: string): boolean =>
   records.has("plan") || records.has(`item ${id}`);
 
-// `orch_item_dispatch._dispatch_receipts` for launch and completion records in printable ASCII.
+// `orch_item_dispatch._dispatch_receipts` for launch and completion records. Python only asks that
+// the fields be strings; `item` and `step` are printed, so those stay printable text.
 const MAX_BYTES = 1024 * 1024;
 const REQUEST_KEY = pythonRegex(String.raw`^(?:launch|complete)-[0-9a-f]{32}\Z`);
-const PRINTED = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const RETIRED = ["item closed", "no child found"];
 
 export type Request = { key: string; item: string; step: string };
@@ -125,7 +125,9 @@ function request(key: string, record: unknown): Request | undefined {
   const texts = ["item", "step", "state", ...optional, ...needed].map((name) => fields.get(name));
   if (
     !REQUEST_KEY.test(key) ||
-    !texts.every((value) => typeof value === "string" && PRINTED.test(value)) ||
+    !texts.every((value) => typeof value === "string") ||
+    !pyPrintable(String(item)) ||
+    !pyPrintable(String(step)) ||
     (fields.has("applied") && typeof applied !== "boolean") ||
     (fields.has("retired") && (typeof retired !== "string" || !RETIRED.includes(retired)))
   )
