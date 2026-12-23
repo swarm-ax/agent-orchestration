@@ -1,7 +1,7 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
-import { ledgerSegments } from "./store.ts";
+import { ledgerLines } from "./reader.ts";
 
 /** A ledger row as a `Map`: keys come from the file, so they are never read as object properties. */
 export type Row = ReadonlyMap<string, unknown>;
@@ -51,17 +51,17 @@ export const localIdentity = (repo: string, ref: string): Identity => ({
  */
 export function priorAttempt(real: string, repo: string, ref: string, role: string): Attempt {
   const current: Attempt = {};
-  for (const line of ledgerSegments(real).flatMap((text) => text.split("\n"))) {
+  for (const { text: line } of ledgerLines(real)) {
     if (line.trim() === "") continue;
     const row = parseJson(line);
     if (row === undefined) return deferNow("ledger row needs Python to read");
     if (typeof row !== "object" || row === null || Array.isArray(row)) continue;
-    const seen: Seen = { row: new Map(Object.entries(row)), line };
-    const event = seen.row.get("event");
-    const stored = seen.row.get("role");
+    // Judged before the row becomes a `Map`: a large ledger is mostly other items' rows.
+    const { event, role: stored, repo: named, ref: item } = row as Record<string, unknown>;
     const owner = typeof stored === "string" && ROLES.includes(stored) ? stored : "implementer";
     if ((event !== "select" && event !== "complete") || owner !== role) continue;
-    if (seen.row.get("repo") !== repo || seen.row.get("ref") !== ref) continue;
+    if (named !== repo || item !== ref) continue;
+    const seen: Seen = { row: new Map(Object.entries(row)), line };
     if (event === "select") {
       delete current.complete;
       current.select = seen;

@@ -195,7 +195,11 @@ const GATE_VIEWS: [string, string[]][] = [
   ["all refusal first", ["--all"]],
 ];
 
+/** Longer than the reader's first buffer. */
+const LONG_ROW = `{"note":"${"x".repeat(2 ** 20)}"}\n`;
+
 const handled: [string, string[], Setup][] = [
+  ["a long row", [], ledger(LONG_ROW)],
   ...GATE_VIEWS.map(([name, args]): [string, string[], Setup] => [
     `gates ${name}`,
     ["--gates", ...args],
@@ -311,7 +315,6 @@ const deferred: [string, string[], Setup][] = [
   ["split usage", [], { home: { "ledger.jsonl": many, "ledger.jsonl.usage.jsonl": "" } }],
   ["ordered", [], { home: { "ledger.jsonl": many, "ledger.jsonl.order": "" } }],
   ["rollup", [], { home: { "ledger.jsonl.rollup.json": "{}" } }],
-  ["oversized", [], ledger(Buffer.alloc(2 ** 25 + 1, "\n"))],
   ["archive with a torn line", [], { home: { [`${ARCHIVE}1`]: '{"event":' } }],
   ["archive that is a link", [], { home: { real: many }, links: { [`${ARCHIVE}1`]: "real" } }],
   ["linked ledger", [], { home: { real: many }, links: { "ledger.jsonl": "real" } }],

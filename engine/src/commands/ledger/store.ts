@@ -6,7 +6,6 @@ import {
   fsyncSync,
   lstatSync,
   openSync,
-  readdirSync,
   readSync,
   realpathSync,
   renameSync,
@@ -20,14 +19,12 @@ import { readBounded, textOf } from "../ops/files.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
+import { archivesOf, suffixesOf } from "./reader.ts";
 
 /** `DECISION_BYTES` in orch_ledger.py: where an active ledger rotates unless the assets say else. */
 export const ROTATE_BYTES = 2 * 1024 * 1024;
-/** The most bytes of archives and active ledger one command reads; Python reads a larger ledger. */
-const READ_BYTES = 32 * 1024 * 1024;
-const CHUNK = 1024 * 1024;
-const ARCHIVE = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const ID = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,128}\Z`);
+const ARCHIVE = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const WRITABLE = constants.R_OK | constants.W_OK;
 
 /** Open once, never through a link and never blocking; modes follow the umask as Python's `a+`. */
@@ -76,12 +73,6 @@ function allow(path: string, mode: number): void {
   }
 }
 
-/** What follows the ledger's own name in every file beside it, such as `.order`. */
-const suffixesOf = (real: string): string[] =>
-  readdirSync(dirname(real))
-    .filter((entry) => entry.startsWith(`${basename(real)}.`))
-    .map((entry) => entry.slice(basename(real).length));
-
 /** Rollup files beside `real`: only Python reads or extends a ledger that retention has compacted. */
 export const rolledUp = (real: string): boolean =>
   suffixesOf(real).some((suffix) => suffix.startsWith(".rollup"));
@@ -89,22 +80,6 @@ export const rolledUp = (real: string): boolean =>
 function requireSingle(real: string): void {
   if (!isAbsent(real + ".order") || !isAbsent(real + ".usage.jsonl"))
     deferNow("split or ordered ledger");
-}
-
-/**
- * `_ledger_archives` without a rollup: the numbered archives, oldest first; other names are not
- * segments. One listing decides the layout and the archives: retention may replace archives with a
- * rollup between two.
- */
-function archivesOf(real: string): string[] {
-  const suffixes = suffixesOf(real);
-  if (suffixes.some((suffix) => suffix.startsWith(".rollup"))) deferNow("rotated ledger segments");
-  if (suffixes.includes(".order") || suffixes.includes(".usage.jsonl"))
-    deferNow("split or ordered ledger");
-  return suffixes
-    .filter((suffix) => ARCHIVE.test(suffix))
-    .sort()
-    .map((suffix) => real + suffix);
 }
 
 /** An archive name `segment_names` may ask to repair. */
@@ -140,74 +115,6 @@ function openPlain(path: string): number {
   }
   if (fd >= 0) closeSync(fd);
   return deferNow("ledger path is not a plain file");
-}
-
-/** A segment opened without following a link or blocking; `undefined` when it does not exist. */
-function openSegment(path: string): number | undefined {
-  try {
-    return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT"
-      ? undefined
-      : deferNow("ledger unreadable");
-  }
-}
-
-function readSegment(fd: number, budget: number): { text: string; size: number } {
-  if (!fstatSync(fd).isFile()) deferNow("ledger segment is not a plain file");
-  const chunks: Buffer[] = [];
-  let size = 0;
-  // Another writer may append meanwhile, so the bytes read decide, not the size at the start.
-  for (;;) {
-    const chunk = Buffer.alloc(Math.min(CHUNK, budget + 1 - size));
-    const read = readSync(fd, chunk, 0, chunk.length, null);
-    if (read === 0) break;
-    size += read;
-    if (size > budget) deferNow("ledger is too large to read");
-    chunks.push(chunk.subarray(0, read));
-  }
-  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-    Buffer.concat(chunks),
-  );
-  if (text.includes("\r")) deferNow("ledger has carriage returns");
-  return { text, size };
-}
-
-/**
- * `_ledger_snapshot` and `_ledger_lines`: the text of each archive, oldest first, then of the active
- * file. The active file is opened before the archives are listed and must still have its name after
- * that, so a rotation in between can neither hide a segment nor repeat one: it defers. The layout is
- * checked again after the read, because a listing is not atomic and can miss both an archive and the
- * rollup that replaced it. Takes no lock and writes nothing.
- */
-export function ledgerSegments(real: string): string[] {
-  const active = openSegment(real);
-  try {
-    const archives = archivesOf(real);
-    const named = lstatSync(real, { throwIfNoEntry: false });
-    const opened = active === undefined ? undefined : fstatSync(active);
-    if (named?.ino !== opened?.ino || named?.dev !== opened?.dev)
-      deferNow("ledger rotated while reading");
-    let budget = READ_BYTES;
-    const take = (fd: number): string => {
-      const { text, size } = readSegment(fd, budget);
-      budget -= size;
-      return text;
-    };
-    const texts = archives.map((archive) => {
-      const fd = openSegment(archive) ?? deferNow("ledger archive is gone");
-      try {
-        return take(fd);
-      } finally {
-        closeSync(fd);
-      }
-    });
-    if (active !== undefined) texts.push(take(active));
-    archivesOf(real);
-    return texts;
-  } finally {
-    if (active !== undefined) closeSync(active);
-  }
 }
 
 /**

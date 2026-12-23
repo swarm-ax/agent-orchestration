@@ -2,7 +2,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { sortedText } from "../landing/forge/py-value.ts";
 import { deferNow } from "../shared/result.ts";
 import { gateLabel, gateRepoLabel, instant } from "./gate-rows.ts";
-import type { Row } from "./history-rows.ts";
+import { retention, type Row } from "./history-rows.ts";
 
 const MANUAL = ["followups-done", "exception", "association", "override", "unchanged"];
 const RESOLUTIONS: ReadonlyMap<string, "auto" | "manual" | "unclassified"> = new Map([
@@ -47,6 +47,7 @@ function entryOf(row: Row, prefix: string, label: string): Entry | undefined {
 export function gateStats(rows: Iterable<Row>, filter: GateFilter): Map<string, GateMetrics> {
   const stats = new Map<string, GateMetrics>();
   const pending = new Map<string, number>();
+  const keep = retention();
   const { since, repo, ref, routes } = filter;
   const prefix = repo === "" || routes.size > 0 ? "" : `${gateRepoLabel(repo)}/`;
   const label = ref === "" ? "" : gateLabel(ref);
@@ -58,7 +59,7 @@ export function gateStats(rows: Iterable<Row>, filter: GateFilter): Map<string, 
     const outcome = RESOLUTIONS.get(reason);
     const held = pending.get(key);
     if (outcome !== undefined) {
-      pending.delete(key);
+      if (pending.delete(key)) keep(-key.length);
       const metrics = stats.get(gate);
       if (held === undefined || (since !== null && held < since) || !metrics) continue;
       metrics[outcome]++;
@@ -66,6 +67,7 @@ export function gateStats(rows: Iterable<Row>, filter: GateFilter): Map<string, 
       metrics.waits.push(Math.max(0, (micros - held) / 1e6));
     } else if (held === undefined) {
       if (routes.size > 0 && !matchesRetro(row, repo, routes)) continue;
+      keep(key.length);
       pending.set(key, micros);
       if (since !== null && micros < since) continue;
       const zero = { holds: 0, auto: 0, manual: 0, unchanged: 0, unclassified: 0 };
