@@ -7,15 +7,7 @@ import { deferNow, guarded, handled, type CommandResult } from "../shared/result
 import { isAbsent } from "../shared/sandbox.ts";
 import { quoted, RULES } from "./hold.ts";
 import * as m from "./item-meta.ts";
-import {
-  editPlan,
-  locate,
-  namesPlan,
-  requireSandbox,
-  type Edit,
-  type Plan,
-  type PlansEnv,
-} from "./plan-file.ts";
+import { editPlan, locate, namesPlan, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
 import {
   isClosed,
   itemsLayout,
@@ -63,7 +55,7 @@ function inProgressAction(plan: Plan, env: PlansEnv, id: string): string {
   return `fill <id> and <harness> from the dispatch and run orch.py item ${quoted(target)} ${quoted(id)} '--thread=<id>' '--thread-harness=<harness>'`;
 }
 
-function findMatch(layout: Layout, sel: string, creates: boolean) {
+function findMatch(host: m.Host, layout: Layout, sel: string, creates: boolean) {
   const counts = new Map<string, number>();
   for (const r of layout.rows) counts.set(r.id, (counts.get(r.id) ?? 0) + 1);
   const infos = layout.rows.map((row) => {
@@ -83,7 +75,8 @@ function findMatch(layout: Layout, sel: string, creates: boolean) {
   if (hit.length > 1 || (found !== undefined && (counts.get(found.row.id) ?? 0) !== 1))
     return "ambiguous" as const;
   if (found !== undefined) return found;
-  if (creates && !m.GENERATED_ID.test(sel)) return m.fresh(layout, sel);
+  if (creates && !m.GENERATED_ID.test(sel))
+    return m.fresh(layout, sel, host.prefixes.pending?.[0] ?? "pending");
   return deferNow("missing item needs Python");
 }
 
@@ -108,17 +101,39 @@ function checkAfter(layout: Layout, target: Row, changes: Map<string, string>): 
   return undefined;
 }
 
+/** The side effects of a state change the oracle runs beyond the row edit; those not ported defer. */
+function deferStateEffects(
+  host: m.Host,
+  plan: Plan,
+  row: Row,
+  changes: Map<string, string>,
+  nextKind: string | undefined,
+): void {
+  const wasDone = stateKind(row.state, host.folded) === "done";
+  if (
+    wasDone &&
+    nextKind !== "done" &&
+    OWNER.exec(changes.get("owner") ?? row.owner)?.[2] !== undefined
+  )
+    deferNow("reopening owner question writes local asked_at");
+  if (nextKind !== "done") return;
+  if (host.ledger && !wasDone)
+    deferNow("completing an item reads the ledger for the retro advisory");
+  if (!isAbsent(`${plan.path}.dispatch.json`)) deferNow("dispatch receipts present");
+}
+
 function validateItem(
+  host: m.Host,
   plan: Plan,
   layout: Layout,
   sel: string,
   changes: Map<string, string>,
   creates: boolean,
 ) {
-  const found = findMatch(layout, sel, creates);
+  const found = findMatch(host, layout, sel, creates);
   if (found === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
   const state = changes.get("state");
-  if (state !== undefined && stateKind(state) === undefined)
+  if (state !== undefined && stateKind(state, host.folded) === undefined)
     return { result: handled(1, ["action: use a state from preferences.board.state_prefixes"]) };
   if (!m.ITEM_ID.test(found.row.id))
     return {
@@ -126,20 +141,16 @@ function validateItem(
     };
   const bad = checkAfter(layout, found.row, changes);
   if (bad !== undefined) return { result: handled(1, [`action: ${bad}`]) };
-  const nextKind = stateKind(state ?? found.row.state);
+  const nextKind = stateKind(state ?? found.row.state, host.folded);
   if (nextKind === "blocked" || nextKind === "needs-owner")
     deferNow("blocked advisory needs repo discovery");
-  const reopen =
-    state !== undefined && stateKind(found.row.state) === "done" && nextKind !== "done";
-  if (reopen && OWNER.exec(changes.get("owner") ?? found.row.owner)?.[2] !== undefined)
-    deferNow("reopening owner question writes local asked_at");
-  if (state !== undefined && nextKind === "done" && !isAbsent(`${plan.path}.dispatch.json`))
-    deferNow("dispatch receipts present");
+  if (state !== undefined) deferStateEffects(host, plan, found.row, changes, nextKind);
   return { found, nextState: state ?? found.row.state, nextKind };
 }
 
 function applyItem(
   env: PlansEnv,
+  host: m.Host,
   sel: string,
   changes: Map<string, string>,
   stamp: string,
@@ -152,8 +163,11 @@ function applyItem(
     const layout = itemsLayout(plan);
     if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
       deferNow("unsupported Items table");
-    const c = validateItem(plan, layout, sel, changes, creates);
+    const c = validateItem(host, plan, layout, sel, changes, creates);
     if (c.result !== undefined) return { result: c.result };
+    const ref = changes.get("ref") ?? m.cellOf(c.found.row, layout.columns, "ref");
+    if (!json && m.routesDecisions(host, changes, ref))
+      deferNow("decision route scans the plans directory");
     const extra = m.extraColumns(layout);
     if (json && m.hasHarnessColumn(layout)) deferNow("Thread harnesses column");
     const raw = m.cellOf(c.found.row, extra, "decisions");
@@ -163,6 +177,7 @@ function applyItem(
     const lines = render(plan, layout, new Map([[c.found.row, changes]]), stamp, undefined, {
       extra,
       created,
+      folded: host.folded,
     });
     const act =
       c.nextKind === "in-progress" && threads.length === 0
@@ -217,7 +232,7 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     if (typeof refRaw === "string" && refRaw.includes("://"))
       deferNow("--ref URL needs Python credential sanitizer");
     const { stamp } = m.parseNow(flags.get("--now"), env);
-    requireSandbox(env, true);
+    const host = m.requireHost(env, { policy: true, gates: false });
     const path = locate(env, name);
     if (path === undefined) return runItem(argv, env);
     const changes = changesOf(flags);
@@ -231,7 +246,7 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
       return fin(handled(1, ["action: give the item a single-line title or ID"]));
     try {
       return fin(
-        editPlan(env, path, applyItem(env, item, changes, stamp, flags.has("--new"), json)),
+        editPlan(env, path, applyItem(env, host, item, changes, stamp, flags.has("--new"), json)),
       );
     } catch (error) {
       if (error instanceof Unsupported) return runItem(argv, env);

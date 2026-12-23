@@ -5,15 +5,9 @@ import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { quoted, RULES } from "./hold.ts";
+import { requireHost, type Host } from "./host.ts";
 import * as meta from "./item-meta.ts";
-import {
-  editPlan,
-  locate,
-  requireSandbox,
-  type Edit,
-  type Plan,
-  type PlansEnv,
-} from "./plan-file.ts";
+import { editPlan, locate, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
 import { isClosed, itemsLayout, OWNER, render, stateKind, Unsupported } from "./table.ts";
 
 const SPEC: Spec = {
@@ -41,6 +35,7 @@ function routeLines(
 }
 
 function deciding(
+  host: Host,
   item: string,
   text: string,
   source: string | undefined,
@@ -78,10 +73,12 @@ function deciding(
         ["owner", "no"],
         ["decisions", meta.dumpDecisions([...decisions, entry])],
       ]);
-      if (stateKind(row.state) === "needs-owner") changes.set("state", "blocked");
+      if (stateKind(row.state, host.folded) === "needs-owner")
+        changes.set("state", host.prefixes.blocked?.[0] ?? "blocked");
       lines = render(plan, layout, new Map([[row, changes]]), stamp, undefined, {
         extra,
         addColumns: ["decisions"],
+        folded: host.folded,
       });
     }
     return { result: handled(0, routeLines(file, item, text, source, owner)), lines };
@@ -108,7 +105,7 @@ export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandR
     const sourceRaw = flags.get("--source");
     const source = typeof sourceRaw === "string" ? sourceRaw : undefined;
     const { stamp, micro } = meta.parseNow(flags.get("--now"), env);
-    requireSandbox(env, true);
+    const host = requireHost(env, { policy: true, gates: true });
     const path = locate(env, name);
     if (path === undefined) return runDecide(argv, env);
     if (!meta.ITEM_ID.test(item)) return handled(1, ["action: pass an existing item ID"]);
@@ -118,7 +115,7 @@ export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandR
         "action: pass a nonempty single-line decision and a valid source thread ID",
       ]);
     try {
-      return editPlan(env, path, deciding(item, text, source, stamp, micro));
+      return editPlan(env, path, deciding(host, item, text, source, stamp, micro));
     } catch (error) {
       if (error instanceof Unsupported) return runDecide(argv, env);
       throw error;

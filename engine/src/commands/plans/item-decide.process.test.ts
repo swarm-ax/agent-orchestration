@@ -71,6 +71,8 @@ const base10 = plan(
   ],
   { head: HEAD10, sep: SEP10 },
 );
+const HOST =
+  "preferences:\n  board:\n    state_prefixes: {needs-owner: [te necesita], blocked: [bloqueado, blocked]}\n";
 const closedMark = "<!-- orch:closed 2026-01-02T03:04:05+00:00 -->";
 const unblockMark = '<!-- orch:unblocked {"b":"2026-01-02T03:04:05+00:00"} -->';
 
@@ -304,9 +306,25 @@ const cases: Case[] = [
     defers: true,
   }),
   item("--json flag defers", ["p.md", "a", "--json", ...NOW], { defers: true }),
-  item("assets.yaml present defers", ["p.md", "a", "--note", "x", ...NOW], {
+  decide("gate index beside the ledger defers", ["p.md", "b", "yes", "--source", "t-9", ...NOW], {
     defers: true,
-    home: { "assets.yaml": "providers: {}\n" },
+    home: { "assets.yaml": HOST, "ledger.jsonl.gates.json": "{}" },
+  }),
+  decide("host: blocked word after an answer", ["p.md", "c", "yes", "--source", "t-9", ...NOW], {
+    home: { "assets.yaml": HOST },
+    files: { "p.md": plan([needOwnerRow.replace("needs owner", "te necesita")]) },
+  }),
+  decide(
+    "host: a blocked word beyond ASCII defers",
+    ["p.md", "c", "yes", "--source", "t-9", ...NOW],
+    {
+      defers: true,
+      home: { "assets.yaml": HOST.replace("[bloqueado,", "[bloqué,") },
+      files: { "p.md": plan([needOwnerRow.replace("needs owner", "te necesita")]) },
+    },
+  ),
+  decide("host: answer without a gate index", ["p.md", "b", "yes", "--source", "t-9", ...NOW], {
+    home: { "assets.yaml": HOST },
   }),
   item("multiline Owner thread defers", ["p.md", "a", "--note", "x", ...NOW], {
     defers: true,

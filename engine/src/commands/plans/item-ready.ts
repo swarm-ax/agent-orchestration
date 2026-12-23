@@ -4,16 +4,15 @@ import { isAbsent } from "../shared/sandbox.ts";
 import { handoffText } from "./handoff-text.ts";
 import { RULES } from "./hold.ts";
 import { graphRows, heights, project, type GraphRow } from "./item-graph.ts";
-import { jsonPage, shown } from "./item-meta.ts";
-import { locate, readPlan, requireSandbox, type Plan, type PlansEnv } from "./plan-file.ts";
+import { jsonPage, requireHost, shown, type Host } from "./item-meta.ts";
+import { locate, readPlan, type Plan, type PlansEnv } from "./plan-file.ts";
 import { readRecords } from "./records.ts";
-import { isClosed, itemsLayout, STATES } from "./table.ts";
+import { isClosed, itemsLayout } from "./table.ts";
 
 const SPEC: Spec = { command: "item", valued: {}, switches: [], required: [] };
 const CAP = 10;
 const JSON_LIMIT = 16_384;
 const compact = (value: unknown): string => JSON.stringify(value);
-const prefixes = compact(Object.fromEntries(STATES));
 
 /** The refusal as the oracle prints it: a line, or under `--json` an `ok: false` schema-1 page. */
 function refuse(advice: string, json: boolean): CommandResult {
@@ -26,9 +25,9 @@ export function readQueue(
   rest: readonly string[],
   env: PlansEnv,
   switches: readonly string[],
-): { path: string; file: Plan; rows: GraphRow[]; flags: Flags } | CommandResult {
+): { path: string; file: Plan; rows: GraphRow[]; flags: Flags; host: Host } | CommandResult {
   const flags = parseFlagsWith(RULES, { ...SPEC, switches }, rest);
-  requireSandbox(env, true);
+  const host = requireHost(env, { policy: true, gates: false });
   const path = locate(env, plan) ?? deferNow("item mode");
   if (!isAbsent(`${path}.dispatch.json`)) deferNow("dispatch receipts present");
   const file = readPlan(path);
@@ -39,21 +38,21 @@ export function readQueue(
   if (layout !== undefined && (!layout.columns.has("id") || layout.rows.some((r) => !r.wide)))
     deferNow("unsupported Items table");
   const rows = layout === undefined ? [] : graphRows(layout);
-  project(rows);
-  return { path, file, rows, flags };
+  project(rows, host.folded);
+  return { path, file, rows, flags, host };
 }
 
 /** `orch.py item ready <plan> [--json]`: the ready queue of a plain plan in a sandbox without receipts or pauses. */
 export function runReady(plan: string, rest: readonly string[], env: PlansEnv): CommandResult {
   const queue = readQueue(plan, rest, env, ["--json"]);
   if ("status" in queue) return queue;
-  const { path, rows, flags } = queue;
+  const { path, rows, flags, host } = queue;
   const height = heights(rows);
   const ready = rows
     .filter((row) => row.readiness === "ready")
     .sort((a, b) => (height.get(b.id) ?? 0) - (height.get(a.id) ?? 0));
   if (flags.has("--json")) {
-    const data = `{"plan":${compact(path)},"ready":${compact(ready.map((r) => ({ id: r.id, title: r.title, height: height.get(r.id) ?? 0 })))},"pending":[],"state_prefixes":${prefixes},"state_prefixes_folded":${prefixes}}`;
+    const data = `{"plan":${compact(path)},"ready":${compact(ready.map((r) => ({ id: r.id, title: r.title, height: height.get(r.id) ?? 0 })))},"pending":[],"state_prefixes":${compact(host.prefixes)},"state_prefixes_folded":${compact(host.folded)}}`;
     const out = `{"schema":1,"ok":true,"decision":{"kind":"ok","code":0,"summary":"","next":null},"warnings":[],"data":${data},"truncated":false,"next_cursor":null}`;
     if (Buffer.byteLength(out + "\n") > JSON_LIMIT) deferNow("JSON page past the byte budget");
     return handled(0, [out]);

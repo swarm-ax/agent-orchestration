@@ -3,7 +3,7 @@ import { pythonRegex } from "../parity/regex.ts";
 export type StatePrefixes = Readonly<Record<string, readonly string[]>>;
 
 /** Python's `_BOARD_PREFIXES`; a configured group replaces its default list. */
-const defaultStatePrefixes: StatePrefixes = {
+export const defaultStatePrefixes: StatePrefixes = {
   "needs-owner": ["needs owner", "needs-owner", "owner decision"],
   "in-progress": ["in progress", "in-progress", "running", "review", "implementing", "queued"],
   pending: [
@@ -41,11 +41,16 @@ function foldChar(ch: string): string {
   return ch.toUpperCase().toLowerCase().replaceAll("ß", "ss");
 }
 
-/** Python `" ".join(text.casefold().split())`, folding one code point at a time (no final-sigma context). */
-function foldState(text: string): string {
+/** Python `text.casefold()`, folding one code point at a time (no final-sigma context). */
+export function casefold(text: string): string {
   let folded = "";
   for (const ch of text) folded += foldChar(ch);
-  return folded
+  return folded;
+}
+
+/** Python `" ".join(text.casefold().split())`. */
+function foldState(text: string): string {
+  return casefold(text)
     .split(whitespace)
     .filter((part) => part !== "")
     .join(" ");
@@ -78,7 +83,7 @@ export function parseStatePrefixes(json: string | undefined): StatePrefixes {
   return fold({ ...defaultStatePrefixes, ...(groups as Record<string, string[]>) });
 }
 
-function fold(prefixes: StatePrefixes): StatePrefixes {
+export function fold(prefixes: StatePrefixes): StatePrefixes {
   return Object.fromEntries(
     Object.entries(prefixes).map(([kind, list]) => [kind, list.map(foldState)]),
   );
