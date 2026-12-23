@@ -79,7 +79,12 @@ class BridgeChecks(unittest.TestCase):
         (skill / "SKILL.md").write_text(re.sub(r'(?m)^( {2}version: *)"[0-9.]+"', r'\1"9.9.9"', text, count=1))
         assets = self.root / "assets.yaml"
         assets.write_text("version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n")
-        self.env.update(AO_ENGINE="ts", AO_HOST_ID="0" * 32, AO_PYTHON_CLI=str(skill / "scripts/orch.py"),
+        alias = self.root / "alias"
+        alias.mkdir()
+        (alias / "scripts").symlink_to(skill / "scripts")
+        (alias / "SKILL.md").write_text((skill / "SKILL.md").read_text().replace('"9.9.9"', '"1.1.1"'))
+        shutil.copy(skill / "catalog.yaml", alias / "catalog.yaml")
+        self.env.update(AO_ENGINE="ts", AO_HOST_ID="0" * 32, AO_PYTHON_CLI=str(alias / "scripts/orch.py"),
                         AGENT_ORCHESTRATION_ASSETS=str(assets))
         select = ["select", "--available", "codex:gpt-6-2-sol", "--complexity", "standard", "--risk", "low"]
         status, out, errors = self.invoke(ENTRY, select, 0)
