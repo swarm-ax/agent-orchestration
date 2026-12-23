@@ -83,7 +83,7 @@ function run(a: Row, state: State = {}, throwing?: keyof DecideHooks) {
     correctionPolicy: (options) => asked("correctionPolicy", () => state.policy ?? options),
     observeDecision: () => asked("observeDecision", () => undefined),
     patchHold: () => asked("patchHold", () => state.hold),
-    updatedRangeAction: (_final, base, head) =>
+    updatedRangeAction: (_ref, _final, base, head) =>
       asked("updatedRangeAction", () => `review ${String(base)}..${String(head)}`),
     pinRange: () => asked("pinRange", () => state.pin ?? ([A, B] as const)),
     redesignRounds: () =>

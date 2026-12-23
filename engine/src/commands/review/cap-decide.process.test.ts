@@ -66,14 +66,14 @@ def decide_op(ns, st):
         return options
 
     def pin(core_, a_, root, repo, ref, assets, decision):
-        note("pinRange", None)
+        note("pinRange", None, ref)
         if isinstance(st["pin"], str):
             core._action(st["pin"])
             return None
         return tuple(st["pin"])
 
     def redesign(core_, path, assets, repo, ref):
-        note("redesignRounds", None)
+        note("redesignRounds", None, ref)
         if isinstance(st["redesign"], str):
             raise ValueError(st["redesign"])
         return copy.deepcopy(st["redesign"])
@@ -86,11 +86,11 @@ def decide_op(ns, st):
         with patched(core, _reviews_lock=lock, _append_ledger=lambda path, row: note("append", None, row)), \
                 patched(cap, history=history, refresh_locked_scope=lambda core_: note("refreshScope", None),
                         updated_range_action=lambda core_, a_, root, repo, ref, final, base, head:
-                            note("updatedRangeAction", f"review {base}..{head}", base, head),
+                            note("updatedRangeAction", f"review {base}..{head}", ref, base, head),
                         redesign_rounds=redesign, uuid4=lambda: note("cycleId", types.SimpleNamespace(hex="c1"))), \
                 patched(correction, policy=policy), \
                 patched(update, pin_range=pin, patch_hold=lambda core_, a_, root, repo, ref, final, base, head:
-                            note("patchHold", st["hold"], base, head)), \
+                            note("patchHold", st["hold"], ref, base, head)), \
                 patched(router, observe_decision=lambda core_, reader, **kw: note("observeDecision", None, kw["active_allow"])), \
                 contextlib.redirect_stdout(out):
             if a.cap:
@@ -316,12 +316,13 @@ function decideOp(ns: Row, state: CapState): Row {
     },
     correctionPolicy: (options) => note(state.policy ?? options, "correctionPolicy"),
     observeDecision: (allow) => note(undefined, "observeDecision", allow),
-    patchHold: (_final, base, head) => note(state.hold ?? undefined, "patchHold", base, head),
-    updatedRangeAction: (_final, base, head) =>
-      note(`review ${String(base)}..${String(head)}`, "updatedRangeAction", base, head),
-    pinRange: () => note(state.pin, "pinRange"),
-    redesignRounds: () => {
-      note(undefined, "redesignRounds");
+    patchHold: (ref, _final, base, head) =>
+      note(state.hold ?? undefined, "patchHold", ref, base, head),
+    updatedRangeAction: (ref, _final, base, head) =>
+      note(`review ${String(base)}..${String(head)}`, "updatedRangeAction", ref, base, head),
+    pinRange: (ref) => note(state.pin, "pinRange", ref),
+    redesignRounds: (ref) => {
+      note(undefined, "redesignRounds", ref);
       if (typeof state.redesign === "string") throw new PyValueError(state.redesign);
       return plain(state.redesign);
     },
@@ -365,13 +366,13 @@ function decideOp(ns: Row, state: CapState): Row {
 }
 
 /**
- * The calls without the redesign read, and how many there were: Python's report reads the rounds
- * after its row, the port before it, so the read moves and nothing else does.
+ * The calls without the redesign reads, then those reads: Python's report reads the rounds after its
+ * row, the port before it, so the read moves and nothing else does.
  */
 const ordered = (calls: unknown) => {
   const list = calls as readonly (readonly unknown[])[];
-  const reads = list.filter(([name]) => name === "redesignRounds").length;
-  return [list.filter(([name]) => name !== "redesignRounds"), reads];
+  const read = ([name]: readonly unknown[]) => name === "redesignRounds";
+  return [list.filter((call) => !read(call)), list.filter(read)];
 };
 
 const FAMILY: Readonly<Record<string, string>> = { UnicodeDecodeError: "ValueError" };
