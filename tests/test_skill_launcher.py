@@ -190,6 +190,24 @@ exec /bin/mv "$@"
         self.assertNotEqual(self.call("install").returncode, 0)
         self.assertTrue(self.final.is_symlink())
 
+    def test_recovery_when_corrupt_binary_and_abandoned_lock_coexist(self):
+        self.assertEqual(self.call("install").returncode, 0)
+        self.final.write_text("corrupt")
+        lock = self.final.parent / ".install"
+        lock.mkdir()
+        sleeper = self.bin / "sleep"
+        sleeper.write_text("#!/bin/sh\nexit 0\n")
+        sleeper.chmod(0o755)
+        result = self.call("install")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("if no other installer is running", result.stderr.decode())
+        self.assertIn(f'rmdir "{lock}"', result.stderr.decode())
+        self.assertIn(f'sh "{self.launcher}" install', result.stderr.decode())
+        self.assertEqual(self.final.read_text(), "corrupt")
+        lock.rmdir()
+        self.assertEqual(self.call("install").returncode, 0)
+        self.assertEqual(self.call("classify", AO_NATIVE="require").returncode, 0)
+
     def test_download_timeouts(self):
         for name in ("dirname", "uname", "stat", "id", "mkdir", "mktemp", "rm", "rmdir"):
             (self.bin / name).symlink_to(shutil.which(name))
