@@ -1,0 +1,179 @@
+// #1701 F15-R1 and F15-R2 and their kin: an admission Defer comes before the first forge call and
+// leaves the namespace as it was, and what the forge answers is decided here.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { Defer } from "../../review/report-text.ts";
+import { receiptPreflight } from "../args.ts";
+import { landCheckCommand } from "../command.ts";
+import type { LandArgs } from "../command.ts";
+import {
+  A,
+  ADMISSION,
+  attempt,
+  dict,
+  H,
+  LEDGER,
+  REF,
+  STATE,
+  valueError,
+} from "./admission-fakes.test.ts";
+import type { Attempt } from "./admission-fakes.test.ts";
+import {
+  adapterAdmission,
+  confirmAdmission,
+  effectCoordinates,
+  githubOneCallState,
+  PyTypeError,
+  PyValueError,
+  removedFromQueue,
+  revalidateSettled,
+} from "./entry.ts";
+import type { PyJson } from "./entry.ts";
+
+const GITHUB: LandArgs = { ...A, adapter: "github" };
+const EDITOR = '"${EDITOR:-vi}" /opt/adapter';
+const STABLE = "; make the adapter report a stable removal_id before retrying";
+const retry = (a: LandArgs, id: string) =>
+  landCheckCommand(a, ["--retry-removed", id], ["head", "base"]);
+const typeError = (got: unknown, message: string) => {
+  assert.ok(got instanceof PyTypeError, String(got));
+  assert.equal(got.message, message);
+};
+/** A Defer that made no forge call, wrote nothing, printed nothing and left `a` as it started. */
+const untouched = (run: Attempt, start: Record<string, unknown>) => {
+  assert.ok(run.got instanceof Defer, String(run.got));
+  assert.deepEqual(run.events, []);
+  assert.deepEqual(run.lines, []);
+  assert.deepEqual(run.a, start);
+};
+
+void test("F15-R1: Python's isprintable decides a non-ASCII removal id", () => {
+  for (const id of ["é", "ид", "\u{1F600}"]) {
+    const named = attempt((_ports, a) => removedFromQueue(a, "conflict", id));
+    valueError(named.got, "removed from the merge queue: conflict");
+    assert.equal(named.a["_landing_recovery"], retry(A, id));
+  }
+  for (const id of ["\u00a0x", "x\u200b", "a\u2028", "\ue000"]) {
+    const unstable = attempt((_ports, a) => removedFromQueue(a, "conflict", id));
+    valueError(unstable.got, "removed from the merge queue: conflict" + STABLE);
+    assert.equal(unstable.a["_landing_recovery"], EDITOR);
+  }
+  const status = attempt((ports, a) => adapterAdmission(ports, a, ADMISSION, STATE), A, {
+    forge: () => dict({ status: "removed", reason: "flaky", removal_id: "é" }),
+  });
+  valueError(status.got, "removed from the merge queue: flaky");
+  assert.equal(status.a["_landing_recovery"], retry(A, "é"));
+  const github = attempt((ports, a) => githubOneCallState(ports, a, ADMISSION), GITHUB, {
+    state: () => [H, "main", "removed", dict({ reason: "CI", id: "ид" })],
+  });
+  valueError(github.got, "removed from the merge queue: CI");
+  assert.equal(github.a["_landing_recovery"], retry(GITHUB, "ид"));
+});
+
+void test("F15-R1: Python's str.strip decides a non-ASCII base_ref or reason", () => {
+  const status = (answer: Record<string, PyJson>) =>
+    attempt((ports, a) => adapterAdmission(ports, a, ADMISSION, STATE), A, {
+      forge: () => dict(answer),
+    });
+  const blank = status({ status: "merged", head: H, base_ref: "\u3000" });
+  valueError(
+    blank.got,
+    "make the forge adapter report the queued or merged head and base_ref in status",
+  );
+  assert.equal(blank.a["_landing_recovery"], receiptPreflight(A, LEDGER, ["--plan"]));
+  const moved = status({ status: "merged", head: H, base_ref: "é" });
+  valueError(moved.got, `forge status head ${H} on é differs from the live PR range`);
+  const spaces = status({ status: "removed", reason: "\u00a0\u2003", removal_id: "r-1" });
+  assert.ok(spaces.got instanceof PyValueError);
+  assert.ok(spaces.got.message.startsWith("check the adapter status operation"));
+  const named = status({ status: "removed", reason: "冲突", removal_id: "r-1" });
+  valueError(named.got, "removed from the merge queue: 冲突");
+});
+
+void test("F15-R2: a revalidation defers before it changes the namespace or reads", () => {
+  const url = { ...A, target: "https://github.com/o/r/pull/12" };
+  const approved = effectCoordinates(STATE);
+  // Python compares the recorded draft as an exact int; a JS number past 2**53 lost digits.
+  const lossy = { ...url, _approved_range: new Map(approved).set("draft", 2 ** 53 + 2) };
+  untouched(
+    attempt((ports, a) => revalidateSettled(ports, a, "previous"), lossy),
+    lossy,
+  );
+  // `expanduser` of another user's home defers in the adapter check, after Python set the target.
+  const home = { ...url, adapter: "~other/adapter", _approved_range: approved };
+  untouched(
+    attempt((ports, a) => revalidateSettled(ports, a, "previous"), home),
+    home,
+  );
+  // A read the port could not have returned still defers, but on a namespace Python's never saw.
+  const odd = { ...url, _approved_range: approved };
+  const read = attempt((ports, a) => revalidateSettled(ports, a, "previous"), odd, {
+    forge: () => 7,
+  });
+  assert.ok(read.got instanceof Defer);
+  assert.deepEqual(read.a, odd);
+  // What the forge call wrote on the way to its error stays, as on Python's shared namespace.
+  const recovered = attempt((ports, a) => revalidateSettled(ports, a, "previous"), odd, {
+    forge: (_operation: string, a: Record<string, unknown>) => {
+      a["_landing_recovery"] = "edit the adapter";
+      throw new PyValueError("make the forge adapter return linked_issues as canonical strings");
+    },
+  });
+  assert.equal((recovered.got as { status: number }).status, 3);
+  assert.equal(recovered.a["_landing_recovery"], "edit the adapter");
+  assert.equal(recovered.a["target"], REF);
+});
+
+void test("F15-R3: what Python reads after the forge call defers before it", () => {
+  const unlinked = Object.fromEntries(
+    Object.entries(GITHUB).filter(([key]) => key !== "_linked_issues"),
+  );
+  const cases: [LandArgs, (a: Record<string, unknown>) => Attempt][] = [
+    [{ ...GITHUB, head: "é" }, (a) => attempt((p, c) => githubOneCallState(p, c, ADMISSION), a)],
+    [
+      unlinked,
+      (a) => attempt((p, c) => githubOneCallState(p, c, ADMISSION, { reviewed: STATE }), a),
+    ],
+    [
+      GITHUB,
+      (a) =>
+        attempt((p, c) => githubOneCallState(p, c, ADMISSION, { reviewed: dict({ head: H }) }), a),
+    ],
+    [{ ...A, head: "é" }, (a) => attempt((p, c) => adapterAdmission(p, c, ADMISSION, STATE), a)],
+    [A, (a) => attempt((p, c) => adapterAdmission(p, c, ADMISSION, dict({ head: H })), a)],
+    [
+      A,
+      (a) =>
+        attempt((p, c) => adapterAdmission(p, c, ADMISSION, STATE, { reviewed: new Map() }), a),
+    ],
+  ];
+  for (const [a, run] of cases) untouched(run(a), a);
+});
+
+void test("F15-R4: a removal reason that is not text raises Python's TypeError", () => {
+  const named = attempt((_ports, a) => removedFromQueue(a, 7, "ev-1"), GITHUB);
+  typeError(named.got, 'can only concatenate str (not "int") to str');
+  assert.equal(named.a["_landing_recovery"], retry(GITHUB, "ev-1"));
+  const adapter = attempt((_ports, a) => removedFromQueue(a, 7, null));
+  typeError(adapter.got, "unsupported operand type(s) for +=: 'int' and 'str'");
+  assert.equal(adapter.a["_landing_recovery"], EDITOR);
+  const none = attempt((_ports, a) => removedFromQueue(a, null, null));
+  typeError(none.got, "unsupported operand type(s) for +=: 'NoneType' and 'str'");
+  // A list extends by the text's characters, then fails the concatenation.
+  const listed = attempt((_ports, a) => removedFromQueue(a, ["x"], null));
+  typeError(listed.got, 'can only concatenate str (not "list") to str');
+  const flag = attempt((_ports, a) => removedFromQueue(a, true, "ev-1"));
+  typeError(flag.got, 'can only concatenate str (not "bool") to str');
+  const state = attempt((ports, a) => githubOneCallState(ports, a, ADMISSION), GITHUB, {
+    state: () => [H, "main", "removed", dict({ reason: 7, id: "ev-1" })],
+  });
+  typeError(state.got, 'can only concatenate str (not "int") to str');
+});
+
+void test("F15-R5: the mismatch message prints a branch that is not text as Python's str does", () => {
+  const none = attempt((ports, a) =>
+    confirmAdmission(ports, a, ADMISSION, "queued", H, null, STATE),
+  );
+  valueError(none.got, `queued head ${H} on None does not match the admitted reviewed range`);
+});

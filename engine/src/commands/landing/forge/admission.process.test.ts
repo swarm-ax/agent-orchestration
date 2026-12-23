@@ -2,7 +2,7 @@
 // runs on seeded namespaces, arguments and fake scripts (admission-harness.process.test.ts). Both
 // sides must give the same outcome (a return, a settled status or the raised class and text), the
 // same namespace writes, the same fake calls with their arguments and the same printed lines. A
-// deferred op wrote nothing and printed nothing.
+// deferred op left its namespace as it was, called no forge port, wrote nothing and printed nothing.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -48,7 +48,15 @@ const WRITES = [
 type Python = [Record<string, unknown>, unknown[], unknown[], unknown[][], string[]];
 type Row =
   | { readonly got: unknown }
-  | { readonly deferred: string; readonly calls: unknown[][]; readonly lines: string[] };
+  | {
+      readonly deferred: string;
+      readonly calls: unknown[][];
+      readonly lines: string[];
+      readonly a: Record<string, unknown>;
+      readonly start: Record<string, unknown>;
+    };
+// The ports that reach the forge: the executable adapter or GitHub.
+const FORGE_CALLS = new Set(["forge", "state", "closing"]);
 
 /** The op's fakes on the TypeScript side, recording what Python's fakes record. */
 function fakes(op: AdmissionOp) {
@@ -122,6 +130,7 @@ function typescript(op: AdmissionOp, entry: Record<string, unknown>): Row {
   const { ports, calls, lines } = fakes(op);
   const a: Record<string, unknown> = { ...entry };
   if ("_approved_range" in a) a["_approved_range"] = py(a["_approved_range"]);
+  const start = { ...a };
   const admission = { ledgerRealpath: op.ledger, raw: { target: op.rawTarget } };
   const reviewed = op.reviewed === null ? null : (py(op.reviewed) as PyObject);
   const state = py(op.state) as PyObject;
@@ -158,7 +167,7 @@ function typescript(op: AdmissionOp, entry: Record<string, unknown>): Row {
       result = ["ok", ["hold", stop.rc, [[stop.lastReason, stop.action, stop.recorded !== null]]]];
     } else result = ["ok", plain(revalidateSettled(ports, a, op.previous))];
   } catch (error) {
-    if (error instanceof Defer) return { deferred: error.message, calls, lines };
+    if (error instanceof Defer) return { deferred: error.message, calls, lines, a, start };
     const text = error instanceof Error ? error.message : String(error);
     result = error instanceof LandingSettled ? ["settled", text] : ["raise", pyKind(error), text];
   }
@@ -253,9 +262,10 @@ void test("4,000 seeded one-call admissions match Python's orch_landing_once (F1
     const got = typescript(op, entry);
     if ("deferred" in got) {
       assert.ok(
-        !got.calls.some((call) => call[0] === "write"),
-        `${where}: ${JSON.stringify(got.calls)}`,
+        !got.calls.some((call) => call[0] === "write" || FORGE_CALLS.has(String(call[0]))),
+        `${where}: ${got.deferred}: ${JSON.stringify(got.calls)}`,
       );
+      assert.deepEqual(got.a, got.start, `${where}: ${got.deferred}`);
       assert.deepEqual(
         [got.lines, got.calls],
         [[], json(theirs.slice(0, got.calls.length))],
