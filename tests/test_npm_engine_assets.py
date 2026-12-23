@@ -37,6 +37,7 @@ class EngineAssets(unittest.TestCase):
         self.commit_sha = self.git("rev-parse", "HEAD").strip()
         self.timeouts = []
         self.calls, self.published, self.trusted, self.engine_txt = [], True, True, pins("1.0.0")
+        self.served, self.listed = dict(BINARIES), dict(DIGESTS)  # the bytes gh downloads, the digests GitHub lists
 
     def git(self, *args):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=self.repo,
@@ -62,9 +63,9 @@ class EngineAssets(unittest.TestCase):
                 return 1, "release not found"
             names = (*assets.ASSETS, "engine.txt")
             return 0, json.dumps({"isDraft": False, "assets": [
-                {"name": name, "digest": "sha256:" + DIGESTS.get(name, "0" * 64)} for name in names]})
+                {"name": name, "digest": "sha256:" + self.listed.get(name, "0" * 64)} for name in names]})
         if argv[1:3] == ["release", "download"]:
-            for name, data in {**BINARIES, "engine.txt": self.engine_txt.encode()}.items():
+            for name, data in {**self.served, "engine.txt": self.engine_txt.encode()}.items():
                 (Path(argv[argv.index("--dir") + 1]) / name).write_bytes(data)
             return 0, ""
         if argv[1:3] == ["attestation", "verify"]:
@@ -103,8 +104,14 @@ class EngineAssets(unittest.TestCase):
         self.assertEqual(sum(call[1:3] == ["attestation", "verify"] for call in self.calls), 1)
         self.assertFalse((self.root / "out").exists())
 
-    def test_a_binary_that_differs_from_the_attested_engine_txt_is_refused(self):
-        self.engine_txt = pins("1.0.0").replace(DIGESTS["agent-orchestration-darwin-arm64"], "f" * 64)
+    def test_a_downloaded_binary_that_differs_from_the_attested_engine_txt_is_refused(self):
+        name = "agent-orchestration-darwin-arm64"
+        self.served[name] = b"tampered\n"  # GitHub's listing and engine.txt still agree with each other
+        with self.assertRaisesRegex(ValueError, "darwin-arm64 differs"):
+            self.fetch()
+
+    def test_a_github_digest_that_differs_from_the_attested_engine_txt_is_refused(self):
+        self.listed["agent-orchestration-darwin-arm64"] = "f" * 64  # the bytes and engine.txt still agree
         with self.assertRaisesRegex(ValueError, "darwin-arm64 differs"):
             self.fetch()
 
