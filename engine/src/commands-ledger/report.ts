@@ -40,21 +40,24 @@ function recorded(ledger: string, repo: string, event: string): boolean {
 }
 
 /**
- * Python opens `<ledger>.reports.lock` before it reads a row and refuses when it cannot. A lock that
- * is absent (Python creates it), not a plain file or not openable for writing is Python's to answer.
+ * Python opens `<ledger>.reports.lock`, then the SQLite lock `<ledger>.reports.lock.sqlite`, before
+ * it reads a row and refuses when it cannot. A lock that is absent (Python creates it), not a plain
+ * file or not openable for writing is Python's to answer.
  */
 function requireReportsLock(ledger: string): void {
   const { O_RDWR, O_APPEND, O_NOFOLLOW, O_NONBLOCK } = constants;
-  let fd = -1;
-  let plain = false;
-  try {
-    fd = openSync(`${ledger}.reports.lock`, O_RDWR | O_APPEND | O_NOFOLLOW | O_NONBLOCK);
-    plain = fstatSync(fd).isFile();
-  } catch {
-    // ENOENT, EISDIR, ELOOP, EACCES, ...: all end in the deferral below
+  for (const lock of [`${ledger}.reports.lock`, `${ledger}.reports.lock.sqlite`]) {
+    let fd = -1;
+    let plain = false;
+    try {
+      fd = openSync(lock, O_RDWR | O_APPEND | O_NOFOLLOW | O_NONBLOCK);
+      plain = fstatSync(fd).isFile();
+    } catch {
+      // ENOENT, EISDIR, ELOOP, EACCES, ...: all end in the deferral below
+    }
+    if (fd >= 0) closeSync(fd);
+    if (!plain) deferNow("the report lock needs Python");
   }
-  if (fd >= 0) closeSync(fd);
-  if (!plain) deferNow("the report lock needs Python");
 }
 
 export function runReport(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {

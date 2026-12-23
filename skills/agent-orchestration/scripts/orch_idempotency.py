@@ -28,7 +28,7 @@ def execute(core, args, invoke):
     fingerprint = _fingerprint(args)
     group = core._ledger._group
     durable = group or _local_durable(core)
-    with core._file_lock(_receipt_lock(root, name)):
+    with core._file_lock(_receipt_lock(root, name)), core._sqlite_lock(_receipt_lock(root, name) + ".lock.sqlite"):
         receipt = _read_receipt(path)
         if receipt is not None and not _expired_result(path, receipt, expiry):
             _check_fingerprint(receipt, fingerprint)
@@ -161,7 +161,7 @@ def _sweep(core, root, now, expiry):
     stamp = os.path.join(root, ".sweep")
     if _recent_sweep(stamp, now):
         return
-    with core._file_lock(stamp + ".lock"):
+    with core._file_lock(stamp + ".lock"), core._sqlite_lock(stamp + ".lock.sqlite"):
         if _recent_sweep(stamp, now):
             return
         core._atomic_text(stamp, "", mode=0o600)
@@ -181,10 +181,11 @@ def _recent_sweep(stamp, now):
 def _prune(core, root, entry, expiry):
     try:
         if entry.stat().st_mtime <= expiry:
-            with core._file_lock(_receipt_lock(root, entry.name), blocking=False) as acquired:
-                if acquired and _expired_result(entry.path, _read_receipt(entry.path), expiry):
+            lock = _receipt_lock(root, entry.name)
+            with core._file_lock(lock, blocking=False) as acquired, core._sqlite_lock(lock + ".lock.sqlite", blocking=False) as engine:
+                if acquired and engine and _expired_result(entry.path, _read_receipt(entry.path), expiry):
                     os.unlink(entry.path)
-    except (FileNotFoundError, ValueError):
+    except (OSError, ValueError):
         pass
 
 

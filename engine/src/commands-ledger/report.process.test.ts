@@ -193,6 +193,22 @@ await test("a report lock Python cannot open, or must create, defers", () => {
     });
 });
 
+await test("a report SQLite lock Python cannot open, or must create, defers", () => {
+  const replace: Array<(lock: string) => void> = [
+    (lock) => mkdirSync(lock),
+    (lock) => symlinkSync("missing/target", lock),
+    () => {},
+  ];
+  for (const put of replace)
+    inSandbox((box) => {
+      python(box, "e1", "update");
+      const lock = `${box.ledger}.reports.lock.sqlite`;
+      rmSync(lock, { recursive: true, force: true });
+      put(lock);
+      defers(box, "e1", "update");
+    });
+});
+
 const RECORDED = '{"event":"report","repo":"proj","ref":"e1"}\n';
 const POLICY = { "AGENTS.md": "## Orchestration\n- Report-acks: true\n" };
 const deferred: Array<[string, string, string, Record<string, string>]> = [

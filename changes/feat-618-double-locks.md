@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- The skill-version notes, the board nudge state, the report lock, the idempotency receipts and the forge cache writers take two locks, in this order: the `flock` file earlier releases use, then a SQLite lock file beside it (`<file>.lock.sqlite`, receipts: `<receipt lock>.lock.sqlite`) that the engine will share. A process of this release waits for an earlier release and for an engine writer, and the three exclude each other. The forge cache writers take the SQLite lock without waiting: while an engine writer holds it they skip the cache update, as an unwritable cache does, so a board run never waits 30 s three times. A SQLite lock that stays busy for 30 s fails the other commands with the `OSError` an unusable lock file already gave; the receipt sweep treats it as "not acquired". An earlier release running beside this one takes only the `flock`, so update every copy before the engine starts writing these files. `board --publish` refuses any `.lock.sqlite` target, and the engine's `report` defers until `<ledger>.reports.lock.sqlite` exists as a plain file.
