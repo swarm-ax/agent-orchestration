@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
+import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { Defer } from "../../review/report-text.ts";
 import type { MergedClosing } from "../ports.ts";
 import { nodeStateFiles, pyJsonLoads, receiptQueueStatus, statusCommand } from "./entry.ts";
@@ -134,7 +135,7 @@ void test("F12.5 and D5: a merged receipt closes the newest accepted round at it
     },
   ]);
   assert.deepEqual(run.lines, [
-    `action: merged at ${D}; git -C ${join(run.dir, "co")} fetch --all; retire it`,
+    `action: merged at ${D}; git -C ${shellQuote(join(run.dir, "co"))} fetch --all; retire it`,
   ]);
 });
 
