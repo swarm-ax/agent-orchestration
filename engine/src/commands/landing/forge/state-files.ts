@@ -1,6 +1,6 @@
 // The files land-check keeps beside the ledger and the receipt (Q21), with Python's path rules
 // (`os.path.realpath`, `abspath`, `os.makedirs`, `os.unlink`, `core._atomic_text`) and errors.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 
 import { pyRepr } from "../../../core/policy-text.ts";
@@ -99,6 +99,24 @@ export function pySplit(path: string): [string, string] {
 /** `posixpath.join(a, b)`. */
 export const pyJoin = (a: string, b: string): string =>
   b.startsWith("/") ? b : a === "" || a.endsWith("/") ? a + b : `${a}/${b}`;
+
+/** `lock_file_path`: `name` in the real `directory`, or in its nearest ancestor where SQLite can
+ * open it (504 bytes: 512 less `-journal`). */
+export function lockFilePath(directory: string, name: string): string {
+  let parent = directory;
+  while (Buffer.byteLength(pyJoin(parent, name)) > 504) parent = pySplit(parent)[0];
+  return pyJoin(parent, name);
+}
+
+/** `reviews_lock_path` of a ledger whose real path is `real`: `<real>.reviews.lock.sqlite`, or
+ * `reviews.<sha256(real)>.lock.sqlite` by `lockFilePath` when the path passes 504 bytes or the
+ * name with `-journal` passes 255. */
+export function reviewsLockPath(real: string): string {
+  const lock = `${real}.reviews.lock.sqlite`;
+  if (Buffer.byteLength(lock) <= 504 && Buffer.byteLength(pySplit(lock)[1]) <= 255 - 8) return lock;
+  const name = `reviews.${createHash("sha256").update(real, "utf8").digest("hex")}.lock.sqlite`;
+  return lockFilePath(pySplit(real)[0], name);
+}
 
 /** `posixpath.normpath`: two leading slashes stay, `..` is lexical. */
 export function pyNormpath(path: string): string {

@@ -705,7 +705,7 @@ def select(core, a):
         try:
             path = os.path.realpath(gate.path)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with core._file_lock(path + ".reviews.lock"):
+            with core._reviews_lock(path):
                 core._sibling_module("orch_review_cap").refresh_locked_scope(core)
                 return _select_with_history(core, a, plan, receipts, gate, ref)
         except OSError:

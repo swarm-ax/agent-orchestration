@@ -102,7 +102,7 @@ def revalidate_key(core, args, invoke, previous):
         if not hold and (core._opt_bool(args, "final_review") or args.cmd == "review-round"):
             correction = core._sibling_module("orch_review_correction")
             try:
-                with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
+                with core._reviews_lock(path):
                     refresh_locked_scope(core)
                     hold = correction.revalidate(core, args, root, repo, path, assets, options)
             except ValueError as exc:
@@ -274,7 +274,7 @@ def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=
         return cap_action(core, a, canonical, repo, options, checkout, decision.get("decision"))
 
     if final_flag and now is not None:
-        with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
+        with core._reviews_lock(path):
             refresh_locked_scope(core)
             hold = check()
     else:
@@ -296,7 +296,7 @@ def decide(core, a, root, repo, ref, path, assets, options, now, receipt_fields)
         core._action("run " + cap_command(core, a, ref, repo, root))
         return 1
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
+    with core._reviews_lock(path):
         refresh_locked_scope(core)
         snapshots = []
         rounds, decision, final = history(core, path, repo, ref, assets, snapshots=snapshots)

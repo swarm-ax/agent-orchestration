@@ -5,7 +5,7 @@
 // (X1/B4g4), the first-round manifest (B4g3) and the CI read (B6).
 import { dirname, resolve } from "node:path";
 
-import type { Locks } from "../landing/forge/state-files.ts";
+import { reviewsLockPath, type Locks } from "../landing/forge/state-files.ts";
 import { capStep } from "./cap-flow.ts";
 import type { CapHistory, CapHooks, Coordinates } from "./cap-flow.ts";
 import { put, truthy } from "./projection.ts";
@@ -188,10 +188,10 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
   return { kind: "recorded", n, row, record: turn.record, ci, report, written, fixRound };
 }
 
-/** `_record_review`: one turn under `<ledger realpath>.reviews.lock`, appended when it changed. */
+/** `_record_review`: one turn under the ledger's reviews lock (`reviewsLockPath`), appended when it changed. */
 export function recordReview(input: RecordInput, ports: RecordPorts): RecordedTurn {
   ports.makedirs(dirname(resolve(input.path)));
-  return ports.locks.lock(`${ports.realpath(input.path)}.reviews.lock`, () => {
+  return ports.locks.lock(reviewsLockPath(ports.realpath(input.path)), () => {
     ports.refresh();
     const view = reviewView(input.record, input.aliases, ports);
     if (view.kind === "invalid") return invalid(view.message);

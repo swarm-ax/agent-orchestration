@@ -107,7 +107,7 @@ def _check_landing(core, a):
             try:
                 path = os.path.realpath(policy.ledger_path)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
-                with landing_base.bounded_file_lock(core, path + ".reviews.lock", deadline=vars(a).get("_wait_checks_deadline")):
+                with landing_base.reviews_lock(core, path, vars(a).get("_wait_checks_deadline")):
                     store = core._ledger.backend(policy.ledger_path)
                     refreshed = core._sibling_module("orch_review_cap").refresh_locked_scope(core)
                     if refreshed or snap.refresh_if_changed(store):

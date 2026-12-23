@@ -533,7 +533,7 @@ def dispatch_check_cmd(core, a):
             if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo, run=run, now=now, bind=bind):
                 return reporting.stop(core, hold)
         elif receipt:
-            with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
+            with core._reviews_lock(path):
                 if cap.refresh_locked_scope(core) and role == "orchestrator":
                     if hold := router.admission_hold(core, repo=project, path=path, reader="dispatch"):
                         return reporting.stop(core, hold)

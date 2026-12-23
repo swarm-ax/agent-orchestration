@@ -356,6 +356,19 @@ def queue_lock_path(attempt):
     return lock_file_path(os.path.dirname(attempt), f"land-queue.{sha256(os.fsencode(attempt)).hexdigest()}.lock.sqlite")
 
 
+def reviews_lock_path(ledger_path):
+    """`<realpath(ledger)>.reviews.lock.sqlite`, or `reviews.<sha256(realpath)>.lock.sqlite` by `lock_file_path` where SQLite cannot open that."""
+    lock = (real := os.path.realpath(ledger_path)) + ".reviews.lock.sqlite"
+    if len(os.fsencode(lock)) <= 504 and len(os.fsencode(os.path.basename(lock))) <= 255 - len("-journal"):
+        return lock
+    return lock_file_path(os.path.dirname(real), f"reviews.{sha256(os.fsencode(real)).hexdigest()}.lock.sqlite")
+
+
+def reviews_lock(core, ledger_path, deadline=None):
+    """The ledger's reviews lock, shared with the engine and waited for as `bounded_file_lock` waits."""
+    return bounded_file_lock(core, reviews_lock_path(ledger_path), deadline)
+
+
 @contextmanager
 def bounded_file_lock(core, path, deadline=None):
     """Exclusive lock; a `.lock.sqlite` one is polled every 50 ms and, as `flock` was, waited for unless `deadline` bounds it."""
@@ -415,13 +428,13 @@ def ledger_revision(store):
 
 
 def recheck_ledger_before_execution(core, a, ledger_path, *, deadline=None, on_stable=None):
-    """Verify under a brief .reviews.lock that ledger evidence has not changed; loop on concurrent writes."""
+    """Verify under a brief reviews lock that ledger evidence has not changed; loop on concurrent writes."""
     if vars(a).get("_landing_evidence_revision") is None or vars(a).get("_revalidate_ledger_decision") is None:
         if on_stable is not None:
             on_stable()
         return None
     store = core._ledger.backend(ledger_path)
-    lock_path = os.path.realpath(ledger_path) + ".reviews.lock"
+    lock_path = reviews_lock_path(ledger_path)
     for _ in range(8):
         with bounded_file_lock(core, lock_path, deadline=deadline):
             current_rev = ledger_revision(store)
@@ -449,9 +462,9 @@ def recheck_ledger_before_execution(core, a, ledger_path, *, deadline=None, on_s
 
 
 def append_merge_chain_checked(core, a, policy, gate, decision, evidence):
-    """Append merge-review-chain only while .reviews.lock confirms revision stability."""
+    """Append merge-review-chain only while the reviews lock confirms revision stability."""
     store = core._ledger.backend(policy.ledger_path)
-    lock_path = os.path.realpath(policy.ledger_path) + ".reviews.lock"
+    lock_path = reviews_lock_path(policy.ledger_path)
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
     appended_chain = [evidence.chain]
 
