@@ -1,0 +1,191 @@
+// The real ports of a round's cross-PR lineage (CRA #1329 P1-1; cases.md LW1, LW2, LW4, LW5, LW6b):
+// the writer opens only a v4 store a reader accepts, so lineage turned off and a missing, older,
+// newer or broken store never create, migrate or change the file; the observation is the range's
+// production blobs at head; the start reads the row's own repo and ref over its range's metrics.
+import assert from "node:assert/strict";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { openStateStore, recordInferredLineage } from "../../state-store/entry.ts";
+import { gitEnv, repository, temp } from "../landing/forge/merged-lineage-harness.process.test.ts";
+import { lineageStart, lineageWriter, rangeObserve } from "./entry.ts";
+import type { LineageWriter, Row } from "./entry.ts";
+
+const v4 = (name: string): string => {
+  const path = join(temp, name);
+  openStateStore(path, { nowMs: 1 }).close();
+  return path;
+};
+/** A v4 store whose meta claims `version`. */
+const claiming = (name: string, version: number): string => {
+  const path = v4(name);
+  const store = openStateStore(path, { nowMs: 1 });
+  store.db.prepare("UPDATE meta SET schema_version = ? WHERE singleton = 1").run(version);
+  store.close();
+  return path;
+};
+const reasonOf = (writer: () => LineageWriter): string => {
+  const access = writer();
+  if (access.ok) access.store.close();
+  return access.ok ? "ok" : access.reason;
+};
+
+void test("the writer refuses lineage turned off and any store it would create or migrate, and leaves it as it was (LW5, LW6b)", () => {
+  const ok = v4("writer-ok.sqlite");
+  const missing = join(temp, "writer-missing.sqlite");
+  const older = claiming("writer-older.sqlite", 3);
+  const newer = claiming("writer-newer.sqlite", 5);
+  const broken = join(temp, "writer-broken.sqlite");
+  writeFileSync(broken, "not a database\n");
+  const files = [older, newer, broken];
+  const before = files.map((path) => readFileSync(path));
+  const cases: [string | undefined, Readonly<Record<string, string>>, string][] = [
+    [ok, {}, "ok"],
+    [ok, { AO_NO_DAEMON: "1" }, "daemon-disabled"],
+    [ok, { AO_ENGINE: "python" }, "python-engine"],
+    [broken, { AO_NO_DAEMON: "1" }, "daemon-disabled"],
+    [ok, { AO_NO_DAEMON: "0", AO_ENGINE: "typescript" }, "ok"],
+    [undefined, {}, "no-state-store"],
+    ["", {}, "no-state-store"],
+    [missing, {}, "state-store-unavailable"],
+    [older, {}, "state-store-outdated"],
+    [newer, {}, "state-store-unsupported"],
+    [broken, {}, "state-store-unavailable"],
+  ];
+  for (const [path, env, reason] of cases)
+    assert.equal(
+      reasonOf(lineageWriter(path, env)),
+      reason,
+      `${String(path)} ${JSON.stringify(env)}`,
+    );
+  assert.equal(existsSync(missing), false);
+  assert.deepEqual(
+    files.map((path) => readFileSync(path)),
+    before,
+  );
+  // The store it opens is the writer's: a certified row lands in it.
+  const access = lineageWriter(ok, {})();
+  assert.ok(access.ok);
+  try {
+    access.store.db.prepare("SELECT count(*) AS n FROM certified_blobs").get();
+  } finally {
+    access.store.close();
+  }
+});
+
+/** A checkout with a base commit and a head that adds production, test and doc files. */
+function pr(name: string) {
+  const checkout = repository(name);
+  checkout.write("README.md", "# r\n");
+  const base = checkout.commit("base");
+  checkout.write("src/a.ts", "export const a = 1;\n");
+  checkout.write("lib/b.ts", "export const b = 1;\n");
+  checkout.write("src/a.test.ts", "test\n");
+  checkout.write("docs/x.md", "notes\n");
+  const head = checkout.commit("PR 12");
+  return { ...checkout, base, head };
+}
+const git = (cwd: string) => ({ cwd, env: gitEnv });
+
+void test("the observation is the range's production blobs at head; a non-UTF-8 range is none (LW4)", () => {
+  const { cwd, base, head } = pr("observe");
+  const observed = rangeObserve(git(cwd))(base, head);
+  assert.deepEqual(
+    observed?.map((blob) => blob.path),
+    ["lib/b.ts", "src/a.ts"],
+  );
+  for (const blob of observed ?? []) {
+    assert.match(blob.blobSha, /^[0-9a-f]{40}$/);
+    assert.match(blob.depsFingerprint, /^[0-9a-f]{64}$/);
+  }
+  const latin = repository("observe-latin1");
+  latin.write("README.md", "# r\n");
+  const from = latin.commit("base");
+  writeFileSync(Buffer.concat([Buffer.from(join(latin.cwd, "é")), Buffer.from([0xe9])]), "x");
+  const to = latin.commit("PR");
+  assert.equal(rangeObserve(git(latin.cwd))(from, to), undefined);
+});
+
+const NOTICE = "lineage: v1 r1 without cross-PR lineage";
+const rowOf = (ref: string, base: unknown, head: unknown): Row => ({
+  event: "review-round",
+  repo: "o/r",
+  ref,
+  base,
+  head,
+});
+
+void test("the first round's start reads the row's own keys over its range, and says why there is none (LW1, LW2)", () => {
+  const { cwd, base, head } = pr("start");
+  const stateDb = v4("start.sqlite");
+  const start = (path: string | undefined, env: Row = {}, dir = cwd) =>
+    lineageStart(path, env as Record<string, string>, git(dir));
+  const url = "https:-github.com-o-r-pull-12";
+  assert.deepEqual(start(undefined)(rowOf(url, base, head)), {
+    notice: `${NOTICE} (no state store is configured)`,
+  });
+  // The environment refuses before git runs: a directory that is no checkout is never read.
+  const nowhere = join(temp, "not-a-checkout");
+  assert.deepEqual(start(stateDb, { AO_NO_DAEMON: "1" }, nowhere)(rowOf(url, base, head)), {
+    notice: `${NOTICE} (AO_NO_DAEMON=1 turns lineage off)`,
+  });
+  assert.deepEqual(start(stateDb)(rowOf(url, null, head)), {
+    notice: `${NOTICE} (the round has no range)`,
+  });
+  assert.deepEqual(start(stateDb, {}, nowhere)(rowOf(url, base, head)), {
+    notice: `${NOTICE} (the git range failed)`,
+  });
+  const broken = join(temp, "start-broken.sqlite");
+  writeFileSync(broken, "not a database\n");
+  assert.deepEqual(start(broken)(rowOf(url, base, head)), {
+    notice: `${NOTICE} (the state store cannot be opened)`,
+  });
+  const bytes = readFileSync(stateDb);
+  const root = start(stateDb)(rowOf(url, base, head));
+  assert.deepEqual(Object.keys(root), ["start"]);
+  assert.ok(root.start?.status === "lineage");
+  assert.deepEqual([root.start.depth, root.start.version, root.start.scopeRatchet], [0, 1, false]);
+  assert.deepEqual(readFileSync(stateDb), bytes);
+
+  // A's closing (B6g2b stands in) records its lineage under the row's own spelling of its ref.
+  const store = openStateStore(stateDb, { nowMs: 3 });
+  const closing = { repo: "o/r", prRef: url, prodFiles: ["lib/b.ts", "src/a.ts"], prodLoc: 2 };
+  recordInferredLineage(store, { ...closing, linkedIssues: [], closedHeadSha: head, nowMs: 3 });
+  store.close();
+  const follow = repository("start-follow-up");
+  follow.write("README.md", "# r\n");
+  const from = follow.commit("base");
+  follow.write("src/a.ts", "export const a = 2;\n");
+  follow.write("lib/b.ts", "export const b = 2;\n");
+  const to = follow.commit("PR 13");
+  const next = lineageStart(stateDb, {}, git(follow.cwd))(rowOf("PR-13", from, to));
+  assert.ok(next.start?.status === "lineage", JSON.stringify(next));
+  assert.deepEqual(
+    [next.start.depth, next.start.version, next.start.scopeRatchet, next.start.parent?.prRef],
+    [1, 2, true, url],
+  );
+  assert.equal(next.notice, undefined);
+  // A closed PR's own row is never its parent: a later first round of A stays at the root.
+  const again = lineageStart(stateDb, {}, git(cwd))(rowOf(url, base, head));
+  assert.ok(again.start?.status === "lineage");
+  assert.equal(again.start.depth, 0);
+});
+
+void test("a hostile range names its fixed cause in the start's notice (#1604 design)", () => {
+  const stateDb = v4("start-hostile.sqlite");
+  const { cwd, base, head } = pr("start-hostile");
+  const bad = join(temp, "start-bad-include.config");
+  writeFileSync(bad, "[[[ not a config\n");
+  appendFileSync(join(cwd, ".git/config"), `[include]\n\tpath = ${bad}\n`);
+  const got = lineageStart(stateDb, {}, git(cwd))(rowOf("12", base, head));
+  assert.deepEqual(got, { notice: `${NOTICE} (the git range failed)` });
+  const latin = repository("start-latin1");
+  latin.write("README.md", "# r\n");
+  const from = latin.commit("base");
+  writeFileSync(Buffer.concat([Buffer.from(join(latin.cwd, "é")), Buffer.from([0xe9])]), "x");
+  const to = latin.commit("PR");
+  assert.deepEqual(lineageStart(stateDb, {}, git(latin.cwd))(rowOf("12", from, to)), {
+    notice: `${NOTICE} (a changed path is not UTF-8)`,
+  });
+});
