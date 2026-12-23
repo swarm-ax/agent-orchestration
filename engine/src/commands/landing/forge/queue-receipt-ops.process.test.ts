@@ -4,6 +4,7 @@
 import { b64, generator } from "./gh-harness.process.test.ts";
 import type { Gen } from "./gh-harness.process.test.ts";
 import type { Prepare, QueueOp, Step } from "./queue-receipt-harness.process.test.ts";
+import { RARE_NAME } from "./unicode-checks-harness.process.test.ts";
 
 const SHA = { a: "a".repeat(40), b: "b".repeat(40), c: "c".repeat(40) };
 const TARGETS = ["github.com/o/r#12", "gitlab.com/g/p#3", "o/r#x"];
@@ -17,12 +18,14 @@ const RECEIPTS = [
 ];
 const json = (value: unknown): string => JSON.stringify(value);
 
-/** Checks whose name or status is not ASCII: a Latin name the port reads, a name past U+036F it
- * defers on, and statuses whose casefold Python never matches. */
+/** Checks whose name or status is not ASCII: Latin and Cyrillic names the port reads, a rare name
+ * whose printability Python's Unicode version decides, which it defers on, and statuses whose
+ * casefold Python never matches. */
 const UNICODE_CHECKS: unknown[][] = [
   [{ name: "Compilaci\u00f3n", required: true, status: "pending" }],
   [{ name: "Compilaci\u00f3n", required: true, status: "success" }],
   [{ name: "\u0421\u0431\u043e\u0440\u043a\u0430", required: true, status: "pending" }],
+  [{ name: RARE_NAME, required: true, status: "pending" }],
   [{ name: "ci", required: true, status: "P\u00c9NDING" }],
   [{ name: "na\u00efve", required: true, status: "fa\u0131led" }],
 ];

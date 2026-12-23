@@ -34,6 +34,7 @@ import {
 import type { LandingState, OneCallPorts, PyJson, PyObject } from "./entry.ts";
 import { ONCE_CALLS, onceOperations } from "./once-harness.process.test.ts";
 import type { OnceOp, Step } from "./once-harness.process.test.ts";
+import { RARE_NAME, UNICODE_CHECKS } from "./unicode-checks-harness.process.test.ts";
 
 const py = (value: unknown): PyJson => pyJsonLoads(JSON.stringify(value ?? null));
 const plain = (value: unknown): unknown =>
@@ -71,11 +72,13 @@ const ERRORS: Readonly<Record<string, (message: unknown) => Error>> = {
   TypeError: (message) => new PyTypeError(String(message)),
 };
 
-/** The defers of the ports the call runs that can only come after its reads: git output Python's
- * text pipe cannot decode (local-git.ts). The call's own defers all come before its first call. */
+/** The defers that can only come after the reads: git output Python's text pipe cannot decode
+ * (local-git.ts) and a required check's name whose printability Python's Unicode version decides
+ * (forge-text.ts). The call's own defers all come before its first call. */
+const UNSTABLE = "Python's Unicode version decides whether this text is printable";
 const RESIDUAL = new Set([
   "Python's text pipe raises UnicodeDecodeError on this git output",
-  "Python's Unicode tables decide whether this text is printable",
+  UNSTABLE,
 ]);
 const EFFECTS = new Set(["write", "unlink", "advice"]);
 const effect = (call: readonly unknown[]): boolean => EFFECTS.has(String(call[0]));
@@ -376,6 +379,49 @@ const RARE = [
   "base check",
 ];
 
+type Compared =
+  | {
+      readonly deferred: string;
+      /** The fake calls the defer came after, whether it came after a fake or git call, and whether
+       * Python went on to remove a marker. */
+      readonly fakes: unknown[][];
+      readonly after: boolean;
+      readonly kept: boolean;
+    }
+  | { readonly keys: string[] };
+
+/** `op` against Python's row: what a defer left, or the labels a matching row counts toward. */
+function compare(
+  op: OnceOp,
+  index: number,
+  row: [unknown[], Call[], string[]] | undefined,
+): Compared {
+  const [result, calls, local] = row ?? [[], [], []];
+  const where = `op ${index}: ${JSON.stringify(op)}`;
+  assert.equal(result[0], "ok", `${where}: ${JSON.stringify(result)}`);
+  const [entry, outcome, gate, dropped, writes, theirs, printed] = result[1] as Python;
+  const got = typescript(op, entry);
+  if ("deferred" in got) {
+    const reason = `${where}: ${got.deferred}`;
+    assert.deepEqual([got.lines, got.a], [[], got.start], reason);
+    const after = got.fakes.length > 0 || got.calls.length > 0;
+    if (after) {
+      // Only a port's own defer may come after the reads, and never after an effect.
+      assert.ok(RESIDUAL.has(got.deferred), `${reason}: ${JSON.stringify(got.fakes)}`);
+      assert.ok(!got.mutated && !got.fakes.some(effect), `${reason}: ${JSON.stringify(got.fakes)}`);
+      assert.deepEqual(got.fakes, theirs.slice(0, got.fakes.length), reason);
+      const git = json(got.calls) as Call[];
+      if (!op.cache) assert.deepEqual(git, calls.slice(0, git.length), reason);
+    }
+    const kept = after && theirs.some((call) => call[0] === "unlink");
+    return { deferred: got.deferred, fakes: got.fakes, after, kept };
+  }
+  assert.deepEqual(got.got, json([outcome, gate, dropped, writes, theirs, printed]), where);
+  assert.deepEqual(got.local, local, where);
+  if (!op.cache) assert.deepEqual(got.calls, calls, where);
+  return { keys: [label(outcome, gate), ...facts(theirs, printed, gate)] };
+}
+
 void test("4,000 seeded one-call executions match Python's _execute_one_call (F15.12-F15.20)", (t) => {
   const ops = onceOperations(617_82, 4000);
   const expected = python(ops, ONCE_CALLS);
@@ -383,38 +429,17 @@ void test("4,000 seeded one-call executions match Python's _execute_one_call (F1
   const why = new Map<string, number>();
   let [cached, deferred, residual, kept] = [0, 0, 0, 0];
   for (const [index, op] of ops.entries()) {
-    const [result, calls, local] = expected[index] ?? [[], [], []];
-    const where = `op ${index}: ${JSON.stringify(op)}`;
-    assert.equal(result[0], "ok", `${where}: ${JSON.stringify(result)}`);
-    const [entry, outcome, gate, dropped, writes, theirs, printed] = result[1] as Python;
-    const got = typescript(op, entry);
+    const got = compare(op, index, expected[index]);
     if ("deferred" in got) {
-      const reason = `${where}: ${got.deferred}`;
-      assert.deepEqual([got.lines, got.a], [[], got.start], reason);
-      if (got.fakes.length > 0 || got.calls.length > 0) {
-        // Only a port's own defer may come after the reads, and never after an effect.
-        assert.ok(RESIDUAL.has(got.deferred), `${reason}: ${JSON.stringify(got.fakes)}`);
-        assert.ok(
-          !got.mutated && !got.fakes.some(effect),
-          `${reason}: ${JSON.stringify(got.fakes)}`,
-        );
-        assert.deepEqual(got.fakes, theirs.slice(0, got.fakes.length), reason);
-        const git = json(got.calls) as Call[];
-        if (!op.cache) assert.deepEqual(git, calls.slice(0, git.length), reason);
-        residual += 1;
-        // Python went on to remove the marker this defer keeps.
-        if (theirs.some((call) => call[0] === "unlink")) kept += 1;
-      }
+      if (got.after) residual += 1;
+      // Python went on to remove the marker this defer keeps.
+      if (got.kept) kept += 1;
       deferred += 1;
       why.set(got.deferred, (why.get(got.deferred) ?? 0) + 1);
       continue;
     }
-    assert.deepEqual(got.got, json([outcome, gate, dropped, writes, theirs, printed]), where);
-    assert.deepEqual(got.local, local, where);
     if (op.cache) cached += 1;
-    else assert.deepEqual(got.calls, calls, where);
-    for (const key of [label(outcome, gate), ...facts(theirs, printed, gate)])
-      seen.set(key, (seen.get(key) ?? 0) + 1);
+    for (const key of got.keys) seen.set(key, (seen.get(key) ?? 0) + 1);
   }
   const stats = JSON.stringify([...seen].sort(([x], [y]) => (x < y ? -1 : 1)));
   assert.deepEqual(
@@ -432,5 +457,84 @@ void test("4,000 seeded one-call executions match Python's _execute_one_call (F1
   assert.ok(deferred < ops.length * 0.05, `deferred ${deferred}: ${JSON.stringify([...why])}`);
   t.diagnostic(
     `deferred ${deferred} (after reads ${residual}, marker kept ${kept}) ${JSON.stringify([...why])}; cached ${cached}; ${stats}`,
+  );
+});
+
+/** `op` with every live read reporting `checks`, queued (`enqueue`) or merged. */
+function withChecks(op: OnceOp, checks: unknown, queue: boolean): OnceOp {
+  const read = (op.script.read ?? []).map((entry): Step => {
+    const value = entry.return;
+    if (typeof value !== "object" || value === null) return entry;
+    return { return: { ...value, checks } };
+  });
+  const { enqueue: _enqueue, ...inputs } = op.inputs;
+  return {
+    ...op,
+    useQueue: queue,
+    inputs: queue ? { ...inputs, enqueue: true } : inputs,
+    script: { ...op.script, read },
+  };
+}
+const ADAPTER_CALLS = new Set(["forge", "state", "closing"]);
+const github = (op: OnceOp): boolean => op.argv.includes("--adapter=github");
+
+// #1737 R1: an executable adapter queued with a pending required check named Сборка deferred after
+// its read and status, which Python then repeated on its way to a checks-pending hold.
+void test("non-ASCII required checks defer before any adapter call or match Python, queued or merged (#1737 R1)", (t) => {
+  const cases = onceOperations(617_1737, 800).flatMap((op, index) => {
+    const tag = index % UNICODE_CHECKS.length;
+    const checks = UNICODE_CHECKS[tag];
+    const rare = JSON.stringify(checks).includes(RARE_NAME);
+    return [true, false].map((queue) => ({ op: withChecks(op, checks, queue), queue, rare, tag }));
+  });
+  const expected = python(
+    cases.map(({ op }) => op),
+    ONCE_CALLS,
+  );
+  const seen = new Map<string, number>();
+  const residual = new Map<string, number>();
+  let before = 0;
+  for (const [index, { op, queue, rare, tag }] of cases.entries()) {
+    const got = compare(op, index, expected[index]);
+    const where = `${github(op) ? "github" : "executable"} ${queue ? "queue" : "merge"}`;
+    if ("deferred" in got) {
+      if (!got.after) before += 1;
+      const calls = got.fakes.filter((call) => ADAPTER_CALLS.has(String(call[0])));
+      // Of the names, only the rare one's queue may defer after the reads, past which it calls
+      // nothing; git output Python cannot decode may too (compare checks both).
+      if (got.after && got.deferred === UNSTABLE) {
+        assert.ok(rare && queue, `op ${index}: ${got.deferred}`);
+        const shown = calls.map((call) =>
+          call[0] === "forge" ? String(call[1]) : String(call[0]),
+        );
+        const key = `${where}: ${shown.join(", ")}`;
+        residual.set(key, (residual.get(key) ?? 0) + 1);
+      }
+      continue;
+    }
+    const key = `${where} ${tag} ${got.keys[0] ?? ""}`;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  const stats = JSON.stringify([...seen].sort(([x], [y]) => (x < y ? -1 : 1)));
+  // The reviewer's case holds for Сборка as Python does, on either adapter; every list is compared.
+  const cyrillic = UNICODE_CHECKS.findIndex(
+    (checks) => JSON.stringify(checks) === '[{"name":"Сборка","status":"pending","required":true}]',
+  );
+  for (const where of ["executable queue", "github queue"])
+    assert.ok(
+      (seen.get(`${where} ${cyrillic} checks-pending: wait for required checks`) ?? 0) > 0,
+      stats,
+    );
+  for (const where of ["executable queue", "github queue", "executable merge", "github merge"])
+    for (const tag of UNICODE_CHECKS.keys())
+      assert.ok(
+        [...seen.keys()].some((key) => key.startsWith(`${where} ${tag} `)),
+        `${where} ${tag}: ${stats}`,
+      );
+  const late = [...residual.values()].reduce((sum, count) => sum + count, 0);
+  assert.ok(late > 0, "the rare name never reached the required checks");
+  assert.ok(late < cases.length * 0.05, `deferred after the reads ${late}`);
+  t.diagnostic(
+    `deferred before any call ${before}, after the reads ${late} of ${cases.length}: ${JSON.stringify([...residual])}; ${stats}`,
   );
 });

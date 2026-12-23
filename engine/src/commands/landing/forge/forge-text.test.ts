@@ -9,7 +9,9 @@ import {
   commandError,
   DupKeyError,
   forgeMessage,
+  isPrintableName,
   isPrintableText,
+  isUnstablePoint,
   JsonDecodeError,
   PendingRequiredChecks,
   PyFloat,
@@ -17,6 +19,8 @@ import {
   PyOSError,
   PyUnicodeError,
   PyValueError,
+  printableText,
+  readsUnicode17,
   redactSecretValues,
   regexSafe,
   secretCut,
@@ -143,13 +147,57 @@ void test("_command_error names the failure the way Python prints it", () => {
   );
 });
 
-void test("isprintable and regex guards answer for ASCII and defer on Python's Unicode tables", () => {
-  for (const text of ["abc", "", " ~", "\u2019\u2014"])
-    assert.equal(isPrintableText(text), true, text);
-  for (const text of ["a\x00", "a\x7f", "\u2028", "\u202f", "\xa0", "\xad", "\ufeff", "\u00e9\x00"])
-    assert.equal(isPrintableText(text), false, JSON.stringify(text));
-  for (const text of ["\u00e9", "\u65e5", "\u{1f600}"])
-    assert.throws(() => isPrintableText(text), Defer);
+const UNSTABLE_TEXT = {
+  message: "Python's Unicode version decides whether this text is printable",
+};
+const TABLES_TEXT = { message: "Python's Unicode tables decide whether this text is printable" };
+
+void test("isprintable reads the engine's Unicode tables but for code points Python's version decides (#1737 R1)", () => {
+  for (const check of [isPrintableText, isPrintableName]) {
+    const printable = ["abc", "", " ~", "\u2019\u2014", "\u00e9", "\u65e5", "\u{1f600}", "Сборка"];
+    for (const text of [...printable, "ci-Сборка-\u2705", "\u0370", "\u{1fad6}", "\u{1f469}"])
+      assert.equal(check(text), true, text);
+    // Control, format, space, separator, private-use, surrogate and unassigned code points, and a
+    // stable unprintable one after a code point Python's version decides.
+    const unprintable = ["a\x00", "a\x7f", "\u2028", "\u2029", "\u202f", "\xa0", "\xad", "\u3000"];
+    const other = ["\ufeff", "\u200b", "\u{1f469}\u200d\u{1f4bb}", "\ue000", "\ud800", "\u0378"];
+    for (const text of [...unprintable, ...other, "\u{e0001}", "\u00e9\x00", "\u0558\u200b"])
+      assert.equal(check(text), false, JSON.stringify(text));
+    for (const text of ["\u0558", "\u088f", "ok \u{1fae8}", "\u{1fae8}\u00e9"])
+      assert.throws(() => check(text), UNSTABLE_TEXT, JSON.stringify(text));
+  }
+  assert.deepEqual([0x557, 0x558, 0x559, 0x1fae8, 0x3fc3f, 0x3fc40].map(isUnstablePoint), [
+    false,
+    true,
+    false,
+    true,
+    true,
+    false,
+  ]);
+});
+
+void test("isprintable keeps its ASCII, punctuation and Latin answers on another Unicode version", () => {
+  // The engine reads Unicode 17.0: U+088F is assigned and U+0558 is not yet.
+  const cn = (assigned: string) => (char: string) => !assigned.includes(char);
+  assert.equal(readsUnicode17(cn("\u088f")), true);
+  assert.deepEqual([cn(""), cn("\u088f\u0558"), cn("\u0558")].map(readsUnicode17), [
+    false,
+    false,
+    false,
+  ]);
+  for (const latin of [true, false]) {
+    for (const text of ["abc", "\u2019\u2014"])
+      assert.equal(printableText(text, latin, false), true);
+    for (const text of ["a\x00", "\xad", "\u3000", "\u00e9\x00"])
+      assert.equal(printableText(text, latin, false), false, JSON.stringify(text));
+    for (const text of ["\u65e5", "Сборка", "\u0558"])
+      assert.throws(() => printableText(text, latin, false), TABLES_TEXT, JSON.stringify(text));
+  }
+  assert.equal(printableText("Compilaci\u00f3n", true, false), true);
+  assert.throws(() => printableText("Compilaci\u00f3n", false, false), TABLES_TEXT);
+});
+
+void test("regex guards answer for ASCII and defer on Python's Unicode tables", () => {
   for (const text of ["abc", "\u2028\xa0\ufeff\x85", "\u2019\u02bc\u2014\u2018\u2032"])
     assert.equal(regexSafe(text), text);
   for (const text of ["\u00e9", "\u0130", "\u0131", "\u017f", "\u212a", "\u{1f600}"])

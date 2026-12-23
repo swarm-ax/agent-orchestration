@@ -373,18 +373,18 @@ void test("O24: a fresh retry's queue decides its required checks before the mar
       },
     );
   const fresh = dict({ state: "pending", retry_removed: "ev-0" });
-  // Python's Unicode tables decide a name past U+036F: the marker stays.
+  // Python's Unicode version decides U+1FAE8 and U+0558 (#1737 R1): the marker stays.
   for (const check of [
-    { name: "Сборка", status: "pending" },
-    { name: "构建", status: "success" },
+    { name: "\u{1fae8} flaky e2e", status: "pending" },
+    { name: "\u0558", status: "success" },
   ]) {
     const run = attempt(fresh, check);
     assert.ok(run.got instanceof Defer, check.name);
     assert.ok(!run.events.some((event) => event[0] === "unlink"), check.name);
     assert.deepEqual([run.lines, run.a], [[], retried]);
   }
-  // Python clears the marker before the pending checks hold, a Latin name's too (B6l).
-  for (const name of ["ci", "Compilación"]) {
+  // Python clears the marker before the pending checks hold, a Latin or Cyrillic name's too.
+  for (const name of ["ci", "Compilación", "Сборка"]) {
     const holding = attempt(fresh, { name, status: "pending" });
     assert.equal((holding.got as LandingStop).recorded, "checks-pending", name);
     assert.ok(

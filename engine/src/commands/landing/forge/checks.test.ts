@@ -78,7 +78,7 @@ void test("a falsy name reads the context and the state; bad names and entries r
       normalized([{ name, context: "s", conclusion: "FAILURE", state: "SUCCESS" }]),
       [{ name: "s", status: "passed" }],
     );
-  const names = [5, " ", "\t", "\u3000", "a\0", "x\u2028", undefined];
+  const names = [5, " ", "\t", "\u3000", "a\0", "x\u2028", "\u200b", undefined];
   for (const name of names) {
     const error = thrown(() => normalized([{ name, conclusion: "SUCCESS" }]));
     assert.ok(error instanceof PyValueError);
@@ -87,7 +87,11 @@ void test("a falsy name reads the context and the state; bad names and entries r
   assert.deepEqual(normalized([{ name: " a\u2014b ", conclusion: "SUCCESS" }]), [
     { name: " a\u2014b ", status: "passed" },
   ]);
-  assert.throws(() => normalized([{ name: "\u00e9" }]), Defer);
+  assert.deepEqual(normalized([{ name: "\u00e9 \u0421\u0431", conclusion: "SUCCESS" }]), [
+    { name: "\u00e9 \u0421\u0431", status: "passed" },
+  ]);
+  // Python's Unicode version decides U+0558, assigned in 18.0 (#1737 R1).
+  assert.throws(() => normalized([{ name: "\u0558" }]), Defer);
   for (const entry of ["x", 5, null, []])
     assert.equal(thrown(() => normalized([entry])).message, "invalid check entry");
   for (const runs of [null, {}, "x"]) {

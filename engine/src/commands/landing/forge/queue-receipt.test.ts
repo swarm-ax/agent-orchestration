@@ -362,8 +362,9 @@ void test("a removed attempt goes only once the live read and its checks end as 
       ],
     ]);
   const cases: [string, PyObject | Error, string | null, string[]][] = [
-    // A name Python's tables decide defers before the attempt goes.
-    ["defer", live("Сборка", "pending"), null, ["forge read"]],
+    // A name Python's Unicode version decides defers before the attempt goes (#1737 R1).
+    ["defer", live("\u{1fae8} flaky e2e", "pending"), null, ["forge read"]],
+    ["cyrillic", live("Сборка", "pending"), "PendingRequiredChecks", ["forge read", "unlink"]],
     [
       "passed",
       live("Compilación", "success"),
@@ -413,7 +414,7 @@ void test("a removed attempt Python cannot unlink ends as Python's, a Defer befo
     ["status", "removed"],
     ["reason", "gone"],
   ]);
-  for (const name of ["ci", "Сборка"]) {
+  for (const name of ["ci", "\u{1fae8} flaky e2e"]) {
     const { dir, ports } = world((operation) =>
       operation === "status"
         ? removed
