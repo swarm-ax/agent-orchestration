@@ -211,7 +211,7 @@ void test("the list covers every dispatcher command and every documented form", 
     );
 });
 
-for (const { args, expect } of forms) {
+for (const { args, expect, stage } of forms) {
   void test(args.join(" "), () => {
     const shas = build();
     const [command = "", ...argv] = args.map((arg) =>
@@ -229,6 +229,7 @@ for (const { args, expect } of forms) {
       };
     });
     assert.ok(result);
+    if (stage === 1) assert.deepEqual(tree(box), initial, "a stage 1 form must write nothing");
     if (result.status === "defer") {
       const why = result.reason.replaceAll(box, "<box>");
       assert.ok(
