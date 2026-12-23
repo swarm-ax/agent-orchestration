@@ -194,13 +194,21 @@ function prepare(here: string, op: StatusOp, a: Args, ports: StatusPorts): PyObj
   return saved;
 }
 
+/** The entries of `now` that differ from `was`: `[path, before, after]`, null where absent. */
+function changed(was: Record<string, string>, now: Record<string, string>) {
+  const paths = [...new Set([...Object.keys(was), ...Object.keys(now)])].sort();
+  return paths
+    .filter((path) => was[path] !== now[path])
+    .map((path) => [path, was[path] ?? null, now[path] ?? null] as const);
+}
+
 /** One operation on the port: `[outcome, stdout, calls, gate]` and its closings, or what a defer
- * left behind: its printed text, its closings and whether the files are as prepared. */
+ * left behind: its printed text, its closings and the entries it changed in the files. */
 function typescript(here: string, op: StatusOp, a: Args) {
   let saved: PyObject | null = null;
   const run = world(here, op, a, () => saved);
   saved = prepare(here, op, a, run.ports);
-  const before = JSON.stringify(tree(here));
+  const before = tree(here);
   let outcome: unknown[];
   let gate: unknown[] | null = null;
   try {
@@ -218,7 +226,11 @@ function typescript(here: string, op: StatusOp, a: Args) {
   } catch (error) {
     if (error instanceof Defer)
       return {
-        deferred: [run.printed, run.closings.length, JSON.stringify(tree(here)) === before],
+        deferred: {
+          printed: run.printed,
+          closings: run.closings.length,
+          changes: changed(before, tree(here)),
+        },
       };
     outcome = raised(error);
   }
@@ -253,9 +265,18 @@ void test("4,000 seeded --status reads and merged receipt reconciles match Pytho
       parsed += 1;
       const result = typescript(here, op, want[0] as Args);
       if ("deferred" in result) {
-        // #1646 F1: a defer leaves no line, no closing and no file change, whatever Python did.
+        // #1646 F1: a defer leaves no line, no closing and no file change, whatever Python did,
+        // but the ledger directory `attempt_marker_path` makes before the same point (Python
+        // makes it too, so its run gives the same tree).
+        const { printed: lines, closings, changes } = result.deferred;
+        const strays = changes.filter(
+          ([path, was, now]) =>
+            was !== null ||
+            now?.startsWith("dir ") !== true ||
+            pythonTree[`./op${index}${path.slice(1)}`] !== now,
+        );
         const left = `op ${index} deferred after output or writes: ${JSON.stringify(op)}`;
-        assert.deepEqual(result.deferred, ["", 0, true], left);
+        assert.deepEqual([lines, closings, strays], ["", 0, []], left);
         deferred += 1;
         skipped.add(`./op${index}`);
         continue;

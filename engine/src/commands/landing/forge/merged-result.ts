@@ -10,7 +10,7 @@ import { splitLines, strip } from "../../../core/yaml.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import { Defer } from "../../review/report-text.ts";
 import type { MergedResultCheck } from "../ports.ts";
-import { printable } from "./forge-text.ts";
+import { heldOutput, printable } from "./forge-text.ts";
 import { launchOf } from "./gh.ts";
 import type { Launch } from "./gh.ts";
 
@@ -239,8 +239,12 @@ function body(
   return { cause: run.cause, output: run.output };
 }
 
-/** `_merged_result_check(root, tip, head, command, env, deadline=...)`: whether the check passed. */
-export function mergedResultCheck(ports: MergedResultPorts, input: MergedResultInput): boolean {
+/** `_merged_result_check(root, tip, head, command, env, deadline=...)`: whether the check passed.
+ * Its lines wait for the cleanup, which can defer (#1646 F1). */
+export const mergedResultCheck = (ports: MergedResultPorts, input: MergedResultInput): boolean =>
+  heldOutput(ports.out, (out) => check({ ...ports, out }, input));
+
+function check(ports: MergedResultPorts, input: MergedResultInput): boolean {
   if (input.command.length === 0) return false;
   for (const text of [...input.command, input.root, input.tip, input.head])
     if (!passable(text)) throw new Defer("Python's Popen decides this argument");

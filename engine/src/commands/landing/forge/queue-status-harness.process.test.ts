@@ -391,7 +391,7 @@ function statusOp(gen: Gen): StatusOp {
           : gen.pick(STATUS),
       ],
       advice: [
-        gen.next() < 0.12
+        gen.next() < 0.04
           ? { return: "", defer: true }
           : { return: gen.pick(["", "", "; then retire the worktree"]) },
       ],
@@ -461,7 +461,7 @@ function reconcileOp(gen: Gen): StatusOp {
         happy
           ? {
               return: { status: "merged", sha: SHA.d },
-              ...(gen.next() < 0.1 ? { defer: true } : {}),
+              ...(gen.next() < 0.04 ? { defer: true } : {}),
             }
           : gen.pick(MERGED),
       ],

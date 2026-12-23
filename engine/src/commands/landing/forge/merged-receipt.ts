@@ -5,6 +5,7 @@ import type { ForgeItem } from "../forge-item.ts";
 import { hold } from "../stop.ts";
 import type { LandingStop } from "../stop.ts";
 import { PyValueError } from "./errors.ts";
+import { heldOutput } from "./forge-text.ts";
 import { clearAttemptMarker, COMMIT_SHA, saveQueuedReceipt } from "./markers.ts";
 import { isDict } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
@@ -21,12 +22,15 @@ export type Unchanged = {
   readonly pending: boolean;
 };
 
-/** The forge's status for the receipt; a merge with its SHA is saved and passes, else null. */
-export function recordMerged(
+/** The forge's status for the receipt; a merge with its SHA is saved and passes, else null. Its
+ * lines wait until no step can defer (#1646 F1). */
+export const recordMerged = (
   ports: StatusPorts,
   a: LandArgs,
   found: Unchanged,
-): LandingStop | null {
+): LandingStop | null => heldOutput(ports.out, (out) => merged({ ...ports, out }, a, found));
+
+function merged(ports: StatusPorts, a: LandArgs, found: Unchanged): LandingStop | null {
   const { item, saved, marker, pending } = found;
   const state = new Map(saved).set("base", saved.get("base_tip") ?? null);
   let result: PyJson;

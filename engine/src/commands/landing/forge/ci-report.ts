@@ -4,7 +4,7 @@
 import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { strip } from "../../../core/yaml.ts";
 import { PyOSError, PyValueError } from "./errors.ts";
-import { isPrintableText } from "./forge-text.ts";
+import { heldOutput, isPrintableText } from "./forge-text.ts";
 import { expandUser } from "./markers.ts";
 import { isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
@@ -166,13 +166,21 @@ function reviewState(
   return state;
 }
 
-/** `_review_forge_ci(core, path, ref, head, emit=...)`. */
-export function reviewForgeCi(
+/** `_review_forge_ci(core, path, ref, head, emit=...)`. Its lines wait until no step can defer
+ * (#1646 F1). */
+export const reviewForgeCi = (
   files: StateFiles,
   env: Env,
   path: string | null,
   ref: string,
   head: string | null,
+  emit: Emit,
+): ReviewCi => heldOutput(emit, (held) => review(files, env, [path, ref, head], held));
+
+function review(
+  files: StateFiles,
+  env: Env,
+  [path, ref, head]: readonly [string | null, string, string | null],
   emit: Emit,
 ): ReviewCi {
   if (path === null) return { failed: [], fixes: [], redCi: null };

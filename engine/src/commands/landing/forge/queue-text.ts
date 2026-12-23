@@ -1,6 +1,6 @@
 // The retry and status commands a landing prints, and the manual queue route (`_landing_retry`,
 // `_fresh_receipt`, `_status_command`, `manual_queue`, `_forge_queue_check`, `_manual_queue_check`),
-// with the texts `queue_status` prints for an answer.
+// with the texts `queue_status` prints for an answer, held until no step can defer.
 import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import { shown as cut } from "../../../supervision/text.ts";
@@ -11,6 +11,9 @@ import type { LandArgs } from "../command.ts";
 import { parseForgeItem } from "../forge-item.ts";
 import { LandingRetry, QueueOutcomeUnknown } from "./errors.ts";
 import { forgeMessage } from "./forge-text.ts";
+
+// queue_status holds its lines with the same helper (#1646 F1).
+export { heldOutput } from "./forge-text.ts";
 import { isDict, isList } from "./py-json.ts";
 import type { PyJson } from "./py-json.ts";
 

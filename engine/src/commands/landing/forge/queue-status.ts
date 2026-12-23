@@ -174,7 +174,10 @@ function read(ports: StatusPorts, seen: Seen, item: ForgeItem): string {
 }
 
 /** `queue_status(core, a)` (`land-check --status`): prints the `action:` line and returns the rc. */
-export function receiptQueueStatus(ports: StatusPorts, args: LandArgs): number {
+export const receiptQueueStatus = (ports: StatusPorts, args: LandArgs): number =>
+  text.heldOutput(ports.out, (out) => queueStatus({ ...ports, out }, args));
+
+function queueStatus(ports: StatusPorts, args: LandArgs): number {
   const seen: Seen = { a: args, state: null, outstanding: false, marker: undefined };
   let action: string;
   try {
