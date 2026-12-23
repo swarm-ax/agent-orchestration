@@ -197,6 +197,19 @@ function closingLine(shown: number, waiting: number, unreferenced: number): stri
   return `${tail}; ${unreferenced} ledger entr${entries} no ref (log with --ref to track them)`;
 }
 
+/** The runs to list, newest first: those of `role`, and of the `last` refs. */
+function listedRuns<K extends [string, string, { pos: number }]>(
+  runs: ReadonlyMap<string, K>,
+  role: string,
+  last: number | null,
+): K[] {
+  const all = [...runs.values()].sort((a, b) => b[2].pos - a[2].pos);
+  const keys = role === "" ? all : all.filter((key) => key[1] === role);
+  if (last === null) return keys;
+  const keep = [...new Set(keys.map((key) => key[0]))].slice(0, last);
+  return keys.filter((key) => keep.includes(key[0]));
+}
+
 /** The listing `orch.py history` prints, and its exit code. */
 export function listHistory(
   assets: HistoryAssets,
@@ -208,12 +221,7 @@ export function listHistory(
   const pending = new Map<string, string[]>();
   for (const { ref, kind } of assets.followups)
     pending.set(ref, [...(pending.get(ref) ?? []), kind]);
-  let keys = [...runs.values()].sort((a, b) => b[2].pos - a[2].pos);
-  if (role !== "") keys = keys.filter((key) => key[1] === role);
-  if (last !== null) {
-    const keep = [...new Set(keys.map((key) => key[0]))].slice(0, last);
-    keys = keys.filter((key) => keep.includes(key[0]));
-  }
+  const keys = listedRuns(runs, role, last);
   const shown = new Set<string>();
   const lines = keys.map(([ref, part, run]) => {
     const own = shown.has(ref) ? [] : (pending.get(ref) ?? []);
