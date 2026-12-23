@@ -480,17 +480,17 @@
   },
   {
     "args": ["history"],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 2
   },
   {
     "args": ["history", "--ref", "item-7"],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 2
   },
   {
     "args": ["history", "--last", "5"],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -505,7 +505,7 @@
   },
   {
     "args": ["history", "--gates"],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 2
   },
   {

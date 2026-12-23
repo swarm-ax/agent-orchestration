@@ -16,6 +16,8 @@ const NON_ATTEMPTS = (
   "dispatch-exempt dispatch-hold instance-hold filing review-round review-cap merge-review-chain " +
   "self-review report implementation revert"
 ).split(" ");
+/** `orch_usage.RUN_ID`: only a usage row with such a `tier_thread` is weighed. */
+const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const SPACE = pythonRegex(String.raw`\s`);
 const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
@@ -114,7 +116,12 @@ function historyLine(
   return `${ref}: ${parts.join("; ")}`;
 }
 
-type Runs = { runs: Map<string, [string, string, Run]>; unreferenced: number; used: boolean };
+type Runs = {
+  runs: Map<string, [string, string, Run]>;
+  unreferenced: number;
+  used: boolean;
+  tiered: boolean;
+};
 
 /** Whether a usage row by `only` (any role when "") names `want`. */
 const names = (row: Row, want: string, only: string): boolean =>
@@ -143,19 +150,24 @@ function applyRow(run: Run, row: Row, chars: number, keep: (chars: number) => vo
   }
 }
 
+/** A tier on a tracked run that is not standard: Python weighs its approval and may record it. */
+function fastTier({ service_tier: tier, tier_thread: thread }: Row): boolean {
+  if (typeof tier !== "string" || typeof thread !== "string" || !RUN_ID.test(thread)) return false;
+  const name = pyStrip(tier).toLowerCase();
+  return name !== "" && !["default", "standard", "auto"].includes(name);
+}
+
 /** `read_ledger_refs`, and whether a usage row of the same read by `only` names `want`. */
 function readRefs(folder: string, want: string, only: string): Runs {
-  const found: Runs = { runs: new Map(), unreferenced: 0, used: false };
+  const found: Runs = { runs: new Map(), unreferenced: 0, used: false, tiered: false };
   const keep = retention();
   for (const [pos, row, chars] of entriesOf(folder)) {
     const { event } = row;
     if (event === "usage") {
-      // Python then weighs unapproved fast tiers against the catalog and repository policy.
-      if (row.service_tier !== undefined) deferNow("tiered usage rows need Python");
+      if (fastTier(row)) deferNow("a fast service tier needs Python");
+      found.tiered ||= row.service_tier !== undefined;
       found.used ||= names(row, want, only);
     }
-    // `log` never writes a select without its model, so such a ledger stays Python's.
-    if (event === "select" && !truthy(row.model)) deferNow("select row without a model");
     if (typeof event === "string" && NON_ATTEMPTS.includes(event)) continue;
     if (typeof row.ref !== "string" || pyStrip(row.ref) === "") {
       found.unreferenced++;
@@ -191,7 +203,8 @@ export function listHistory(
   query: HistoryQuery,
 ): { code: number; lines: string[] } {
   const { want, last, role, full } = query;
-  const { runs, unreferenced, used } = readRefs(assets.folder, want, role);
+  const { runs, unreferenced, used, tiered } = readRefs(assets.folder, want, role);
+  if (tiered) assets.checkTiers();
   const pending = new Map<string, string[]>();
   for (const { ref, kind } of assets.followups)
     pending.set(ref, [...(pending.get(ref) ?? []), kind]);
