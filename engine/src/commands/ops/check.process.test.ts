@@ -144,6 +144,11 @@ const cases: Case[] = [
     "F13 explicit preference key in a flow map",
     prefs("review: {warn_red_ci_on_clean: true, ? warn_red_ci_on_clean: false}"),
   ),
+  deferred("F15 flow entry without a colon", providers("{id, id: a}")),
+  deferred(
+    "F16 unindented dash after a map",
+    assets("preferences:\n  report_acks: true\n- id: a\n"),
+  ),
   deferred("F1 overflowing budget", providers(`{id: a, budget_usd: ${"9".repeat(320)}.0}`)),
   deferred("F1 float preference", prefs("escalation: {max: 2.0}")),
   deferred("F2 quoted flow key", providers("{id: a, 'id': b}")),

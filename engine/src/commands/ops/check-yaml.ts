@@ -12,7 +12,7 @@ const quoted = pythonRegex(String.raw`(?<![^\s[{,:])("(?:\\.|[^"\\])*"|'(?:''|[^
 const line = pythonRegex(
   String.raw`^( *)(- )?(?:(?P<key>[A-Za-z0-9_.-]+):(?P<value>| .*)|(?P<item>[^\s:&!*>|%@?].*))\Z`,
 );
-const innermost = pythonRegex(String.raw`\{[^{}]*\}`);
+const innermost = pythonRegex(String.raw`\{[^{}\[\]]*\}|\[[^{}\[\]]*\]`);
 const comment = pythonRegex(String.raw`(?: +|^)#.*$| +$`);
 const marker = pythonRegex(String.raw`^[&!*>|%@?"']`);
 const opener = pythonRegex(String.raw`^[\[{]`);
@@ -39,24 +39,22 @@ function balanced(value: string): boolean {
 function uniqueFlowKeys(value: string): boolean {
   let rest = value;
   for (let inner = innermost.exec(rest); inner; inner = innermost.exec(rest)) {
-    const parts = inner[0].slice(1, -1).split(",");
-    const keys = parts
-      .filter((part) => part.includes(":"))
-      .map((part) => part.slice(0, part.indexOf(":")).trim());
-    if (new Set(keys).size !== keys.length) return false;
+    const body = inner[0].startsWith("{") ? inner[0].slice(1, -1) : "";
+    const parts = body.split(",").filter((part) => part.trim() !== "");
+    const keys = parts.map((part) => part.slice(0, part.indexOf(":")).trim());
+    if (parts.some((part) => !part.includes(":")) || new Set(keys).size < keys.length) return false;
     rest = rest.slice(0, inner.index) + "0" + rest.slice(inner.index + inner[0].length);
   }
   return true;
 }
 
 function plainValue(value: string): boolean {
-  if (value === "") return true;
   if (marker.test(value)) return false;
   if (!opener.test(value)) return true;
   return flow.test(value) && balanced(value) && !anchor.test(value) && uniqueFlowKeys(value);
 }
 
-type Level = { indent: number; keys: Set<string> };
+type Level = { indent: number; keys: Set<string>; seq: boolean };
 type Entry = { indent: number; dash: boolean; key: string | undefined; value: string };
 
 function entryOf(text: string): Entry | undefined {
@@ -75,15 +73,16 @@ function place(levels: Level[], entry: Entry, opened: boolean): boolean {
   const top = levels.at(-1)?.indent ?? -1;
   if (entry.indent > top) {
     if (levels.length > 0 && !opened) return false;
-    levels.push({ indent: entry.indent, keys: new Set() });
+    levels.push({ indent: entry.indent, keys: new Set(), seq: entry.dash });
   } else {
     while ((levels.at(-1)?.indent ?? -1) > entry.indent) levels.pop();
-    if (levels.at(-1)?.indent !== entry.indent) return false;
-    if (entry.dash) levels.at(-1)?.keys.clear();
+    const level = levels.at(-1);
+    if (level?.indent !== entry.indent || (entry.dash && !level.seq)) return false;
+    if (entry.dash) level.keys.clear();
   }
-  const keys = levels.at(-1)?.keys;
-  if (entry.key === undefined) return entry.dash && keys?.add("") !== undefined; // "": a closed item
-  if (keys === undefined || keys.has("") || keys.has(entry.key)) return false;
+  const keys = levels.at(-1)?.keys ?? new Set<string>();
+  if (entry.key === undefined) return entry.dash && keys.add("").size > 0; // "": a closed item
+  if (keys.has("") || keys.has(entry.key)) return false;
   keys.add(entry.key);
   return true;
 }
