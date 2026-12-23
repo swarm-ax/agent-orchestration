@@ -39,6 +39,7 @@ export * from "./queue-receipt.ts";
 export * from "./queue-status.ts";
 export * from "./queue-text.ts";
 export * from "./range-check.ts";
+export * from "./range-read.ts";
 export * from "./receipt-closing.ts";
 export * from "./reconcile.ts";
 export * from "./redact.ts";
