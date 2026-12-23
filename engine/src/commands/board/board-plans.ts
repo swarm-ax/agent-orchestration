@@ -1,17 +1,21 @@
 // `orch.py board`'s reading of one plan (`_read_plan`, `_items_layout`, `_project_items`). It takes
 // the common table shape only: anything Python would read in a way not ported here defers.
-import { closeSync, fstatSync, openSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { pauseView } from "../../plan-catalog/pauses.ts";
 import { scanFieldValues, trimNoBom } from "../../plan-catalog/queries.ts";
 import { owner } from "../../supervision/plan-fields.ts";
-import { readRegular } from "../../supervision/plans.ts";
+import { readBounded } from "../../supervision/plans.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 import { THREAD_ID_MAX } from "./args.ts";
 
 const OTHER_URL = pythonRegex(String.raw`://(?!github\.com/)`);
+const INSTANT = pythonRegex(
+  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,6})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?\Z`,
+);
+const MAX_BYTES = 1024 * 1024;
 const HEADERS = new Map([
   ["id", "id"],
   ["item id", "id"],
@@ -232,16 +236,23 @@ function project(rows: readonly Row[]): void {
   for (const row of rows) addDependencyBlockers(row, ids, finished);
 }
 
+/** Content and modification time (seconds) from one descriptor, never a link or FIFO. */
+function snapshotOf(path: string): { bytes: Buffer; mtime: number } {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    const bytes = info.isFile() ? readBounded(fd, MAX_BYTES) : undefined;
+    if (bytes === undefined) return deferNow("plan is not a small regular file");
+    return { bytes, mtime: info.mtimeMs / 1000 };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** `read_pause_plan` of one regular file; links, odd bytes and pause records defer. */
 export function readBoardPlan(path: string, slug: string): Plan {
-  const read = readRegular(path, 1024 * 1024);
-  if ("skip" in read) return deferNow("plan is not a small regular file");
-  const fd = openSync(path, "r");
-  const mtime = fstatSync(fd).mtimeMs / 1000;
-  closeSync(fd);
-  const view = pauseView(
-    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(read.bytes),
-  );
+  const { bytes, mtime } = snapshotOf(path);
+  const view = pauseView(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
   if (view.keys.length > 0) deferNow("pause records need Python");
   const plan: Plan = {
     slug,
@@ -264,8 +275,10 @@ export function readBoardPlan(path: string, slug: string): Plan {
   return plan;
 }
 
-/** An instant in seconds, as `_ts` reads it (naive means UTC). */
+/** An instant in seconds, as `_ts` reads it (naive means UTC); Python has no year 0. */
 export function seconds(value: string): number | undefined {
   const at = parseInstant(value);
-  return at === undefined ? undefined : at.micros / 1e6;
+  if (at === undefined || value.startsWith("0000")) return undefined;
+  if (!INSTANT.test(value)) return deferNow("timestamp form needs Python");
+  return at.micros / 1e6;
 }

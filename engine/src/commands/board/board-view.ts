@@ -24,6 +24,9 @@ const STALE_HOURS = 24;
 const CLOSE_AFTER_DAYS = 2;
 const DIGIT = pythonRegex(String.raw`[0-9]`);
 const NOT_DIGITS = pythonRegex(String.raw`[^0-9]+`);
+/** A leading zero or a range: refs Python matches that equal digit runs do not show. */
+const AMBIGUOUS = pythonRegex(String.raw`(?:^|[^0-9])0[0-9]|[0-9]\s*[-–—]\s*#?[0-9]`);
+const OFFSET = pythonRegex(String.raw`(?:Z|[+-][0-9]{2}:[0-9]{2})\Z`);
 
 type Status = { plan: Plan; rows: Row[]; path: string; age: number; stale: boolean };
 type Ctx = { now: number; full: boolean };
@@ -59,9 +62,11 @@ function peers(all: readonly Plan[], plan: Plan, row: Row): void {
     DIGIT.test(ref) ? ref.split(NOT_DIGITS).filter((part) => part !== "") : [ref];
   if (row.ref === "") return;
   const mine = new Set(keys(row.ref));
+  if (AMBIGUOUS.test(row.ref)) deferNow("ref ranges need Python");
   for (const other of all)
     for (const found of other.rows ?? [])
-      if (
+      if (AMBIGUOUS.test(found.ref)) deferNow("ref ranges need Python");
+      else if (
         (found !== row || other !== plan) &&
         found.ref !== "" &&
         keys(found.ref).some((k) => mine.has(k))
@@ -80,6 +85,7 @@ function noAlerts(pdir: string): void {
     !Array.isArray(alerts) ||
     alerts.length > 0 ||
     typeof at !== "string" ||
+    !OFFSET.test(at) ||
     seconds(at) === undefined
   )
     deferNow("conversation recovery needs Python");
@@ -120,7 +126,9 @@ export function planBoard(
   names: readonly string[],
 ): SelectionResult {
   const vars = env.env ?? process.env;
-  checkCaller(vars, parsed);
+  // `AO_BIN_CACHE_DIR` only locates the health record; it does not steer the report.
+  const steering = Object.entries(vars).filter(([name]) => name !== "AO_BIN_CACHE_DIR");
+  checkCaller(Object.fromEntries(steering), parsed);
   if (names.some(legacySnapshot)) deferNow("legacy thread snapshots need Python");
   const forge = join(resolve(env.cwd, env.assetsPath, ".."), ".forge-states.json");
   if (!absent(forge)) deferNow("forge cache needs Python");
@@ -129,7 +137,8 @@ export function planBoard(
   const all = names
     .filter(planFile)
     .map((name) => name.slice(0, -3))
-    .sort()
+    // Python orders by code point, which is UTF-8 byte order.
+    .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
     .map((slug) => readBoardPlan(join(pdir, slug + ".md"), slug));
   const views = all
     .filter((plan) => plan.span && !plan.closed)

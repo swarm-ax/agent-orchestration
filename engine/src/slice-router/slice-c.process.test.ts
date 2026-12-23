@@ -386,12 +386,7 @@ const specs: Spec[] = [
   ro("board with a plans folder holding no plan", [["board"]], {
     home: { "plans/notes.txt": "x\n" },
   }),
-  dfr(
-    "board with a plan in the plans folder",
-    "plans folder holds plans, snapshots or conversation state",
-    [["board"]],
-    { home: { "plans/p.md": plan() } },
-  ),
+  ro("board with a plan in the plans folder", [["board"]], { home: { "plans/p.md": plan() } }),
   mut(
     "tick of a listing over a plans folder",
     [["tick", "--from", "t3", "l.json", ...words("--now 2026-03-04T05:06:07Z")]],

@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
+import fs, {
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { readBoardPlan } from "./board-plans.ts";
 import { runBoard } from "./entry.ts";
 
 // Differential parity of `board` over plans: the port and `python3 -I orch.py board` read the same
@@ -117,6 +120,11 @@ function check(spec: Spec): void {
   }
 }
 
+const pending = (ref: string, other: string) =>
+  plan("", [row("a1", "pending", ref, "yes: which?"), row("b1", "pending", other)]);
+const dated = (updated: string) => ({
+  "x.md": plan("", [row("a1", "done", "", "no", "", updated)]),
+});
 const state = (text: string) => ({ ...mixed, ".conversations.tick.json": text });
 /** The differential plans without `Repo:`, which defers until AC-3b. */
 const cases: Spec[] = [
@@ -157,6 +165,39 @@ const cases: Spec[] = [
     files: { ...mixed, "dup.md": plan("", [row("d1", "pending", "#13")]) },
     defers: true,
   },
+  ...["#10-14", "#10 – #14", "#012"].map((ref) => ({
+    name: `a pending ref against ${ref}`,
+    args: SOON,
+    files: { "x.md": pending("acme/widgets#12", "acme/widgets" + ref) },
+    defers: true,
+  })),
+  {
+    name: "a pending range",
+    args: SOON,
+    files: { "x.md": pending("#10-14", "#99") },
+    defers: true,
+  },
+  {
+    name: "conversation state without an offset",
+    args: SOON,
+    files: state('{"alerts": [], "observed_at": "2026-03-04T00:00:00"}'),
+    defers: true,
+  },
+  {
+    name: "a close date in year 0",
+    args: ["--now", "2026-03-04T12:00:00Z"],
+    files: dated("0000-03-01"),
+  },
+  { name: "a close date that does not exist", args: LATER, files: dated("2026-02-30") },
+  { name: "an unusual close date", args: SOON, files: dated("20260301T000000"), defers: true },
+  {
+    name: "names in code point order",
+    args: SOON,
+    files: {
+      "\u{1F9EA}-test.md": plan("", [row("a1", "pending")]),
+      "\uFF21-plan.md": plan("", [row("b1", "pending")]),
+    },
+  },
   {
     name: "legacy table",
     args: SOON,
@@ -168,3 +209,57 @@ const cases: Spec[] = [
 ];
 
 for (const spec of cases) void test(`board plans: ${spec.name}`, () => check(spec));
+
+/** The plan read once: a rename right after the first close must not lend it a new mtime. */
+void test("board plans: content and mtime come from one descriptor", (t) => {
+  const box = mkdtempSync(join(tmpdir(), "board-race-"));
+  try {
+    const path = join(box, "p.md");
+    writeFileSync(path, plan("", [row("a1", "pending")]));
+    utimesSync(path, MTIME, MTIME);
+    writeFileSync(path + ".new", "# replaced\n");
+    const close = fs.closeSync;
+    let swapped = false;
+    t.mock.method(fs, "closeSync", (fd: number) => {
+      close(fd);
+      if (!swapped) renameSync(path + ".new", path);
+      swapped = true;
+    });
+    syncBuiltinESMExports();
+    const read = readBoardPlan(path, "p");
+    assert.equal(read.mtime, MTIME.getTime() / 1000);
+    assert.equal(read.rows?.length, 1);
+    assert.ok(swapped);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("board plans: a real plan keeps the health note with AO_BIN_CACHE_DIR", () => {
+  const box = mkdtempSync(join(tmpdir(), "board-note-"));
+  try {
+    const home = join(box, "home");
+    mkdirSync(join(home, "plans"), { recursive: true });
+    writeFileSync(join(home, "plans", "p.md"), plan("", [row("a1", "pending")]));
+    const health = {
+      schema: 1,
+      status: "installed",
+      engine: "native",
+      reason: null,
+      version: "0.144.0",
+      target: "linux-x64-gnu",
+      sha256: "a".repeat(64),
+      updated_at: "2026-12-22T10:00:00.000Z",
+    };
+    writeFileSync(join(box, "native.health.json"), JSON.stringify(health));
+    const env = { PATH: process.env.PATH, HOME: home, AO_BIN_CACHE_DIR: box };
+    const assetsPath = join(home, "assets.yaml");
+    const got = runBoard(SOON, { cwd: box, assetsPath, home, env });
+    assert.equal(got.status, "handled", JSON.stringify(got));
+    assert.ok(got.stderr.startsWith("note: native engine installed:"));
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
