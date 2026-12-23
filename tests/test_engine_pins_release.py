@@ -35,6 +35,8 @@ class EnginePins(unittest.TestCase):
         self.queued = False
         self.url = ""
         self.changed = False
+        self.draft = False
+        self.finish = True
         self.ready = True
         self.trusted = True
         self.content = pins("1.0.1")
@@ -53,7 +55,10 @@ class EnginePins(unittest.TestCase):
         if argv[1:3] == ["release", "view"]:
             if not self.ready:
                 return 1, "release not found"
-            return 0, json.dumps({"assets": [
+            if self.draft:
+                self.draft = False
+                return 0, json.dumps({"isDraft": True, "assets": []})
+            return 0, json.dumps({"isDraft": False, "assets": [
                 {"name": "agent-orchestration-" + target, "digest": "sha256:" + str(index) * 64}
                 for index, target in enumerate(TARGETS)
             ]})
@@ -78,7 +83,7 @@ class EnginePins(unittest.TestCase):
                 entry = {"id": "entry", "enqueuedAt": "2026-01-01T00:00:00Z"}
                 return 0, json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": entry}}})
             branch = "pin/" + TAG
-            pr = dict(id="pin", state="OPEN", headRefName=branch, baseRefName="trunk", isCrossRepository=False,
+            pr = dict(id="pin", state="MERGED" if self.queued and self.finish else "OPEN", headRefName=branch, baseRefName="trunk", isCrossRepository=False,
                       headRefOid=self.sha if self.changed else git(self.remote, "rev-parse", branch).strip(), mergeStateStatus="CLEAN",
                       mergeQueueEntry={"id": "entry"} if self.queued else None)
             return 0, json.dumps({"data": {"repository": {"pullRequest": pr}}})
@@ -98,7 +103,7 @@ class EnginePins(unittest.TestCase):
 
     def test_publish_and_retry_match_verified_commit(self):
         self.ready = False
-        with self.assertRaisesRegex(ValueError, "engine-v1.0.1"):
+        with self.assertRaisesRegex(repo.repo_release.EnginePending, "engine-v1.0.1"):
             self.publish()
         self.assertEqual(git(self.remote, "rev-parse", "refs/tags/" + TAG).strip(), self.sha)
         self.ready = True
@@ -168,3 +173,45 @@ class EnginePins(unittest.TestCase):
             release.publish_landed_release(self.root, self.run_command, self.state, "1.0.1", self.sha, self.sha)
         self.assertTrue(self.queued)
         self.assertEqual(self.calls[-1], ["git", "status"])
+
+    def test_wait_for_draft_to_be_published(self):
+        self.state["wait_seconds"] = 60
+        self.draft = True
+        with patch("time.sleep"):
+            self.publish()
+        self.assertTrue(self.queued)
+        self.assertEqual(sum(c[:3] == ["gh", "release", "download"] for c in self.calls), 1)
+
+    def test_removed_pin_can_resume_before_skill_publication(self):
+        self.finish = False
+        with self.assertRaisesRegex(repo.repo_release.EnginePending, "pull/42"):
+            self.publish()
+        self.assertTrue(self.queued)
+        self.queued = False
+        self.finish = True
+        self.publish()
+        self.assertTrue(self.queued)
+        self.assertEqual(sum(c[:3] == ["gh", "pr", "create"] for c in self.calls), 1)
+
+    def test_older_pins_landing_during_build_become_parent(self):
+        self.commit(PIN, pins("0.9.0"))
+        self.sha = self.commit("engine/a", "third")
+        parent = self.commit(PIN, pins("1.0.0"))
+        with patch.dict(repo.repo_release.publish_engine.__globals__, release_version_at=lambda *args: "1.0.1"):
+            self.publish()
+        self.assertEqual(git(self.remote, "rev-parse", "pin/" + TAG + "^").strip(), parent)
+
+    def test_pending_build_reports_success_and_resume(self):
+        release = repo.repo_release
+        state = dict(self.state, version="1.0.1", steps=[["git", "status"]], notes=[], problems=[],
+                     head=self.sha, candidate_commit=self.sha, plan=None)
+        self.ready = False
+        for queue in (False, True):
+            state["queue"] = queue
+            lines = []
+            with (patch.object(release, "release_state", return_value=state),
+                  patch.object(release, "queued_release", side_effect=lambda *args: self.publish())):
+                rc = release.cmd_release(self.root, True, self.run_command, out=lines.append, wait_seconds=0)
+            self.assertEqual(rc, 0, lines)
+            self.assertIn("action: rerun", lines[-1])
+            self.assertNotIn(["git", "status"], self.calls)
