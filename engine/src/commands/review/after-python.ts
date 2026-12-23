@@ -66,20 +66,16 @@ function refRows(ledger: string, mark: number, ref: string, locks?: ReviewsLock)
   );
 }
 
-/** The round `row` is in the ref's reviews before it: its run's place, else one past them. */
-function roundOf(row: Row, earlier: readonly Row[]): number {
-  const rounds = earlier.filter((review) => review.event === "review-round");
-  const at = rounds.findIndex((review) => sameRun(review.run_id, row.run_id));
-  return at < 0 ? rounds.length + 1 : at + 1;
-}
-
 function bridge(row: Row, earlier: readonly Row[], options: ReviewOptions, lineage: RoundLineage) {
   const { repo, ref } = row;
   if (typeof repo !== "string" || typeof ref !== "string") return;
   if (row.event === "review-round") {
     // Python's amend of a recorded run appends a row too; it never certifies again (r1 F1).
     const replayed = earlier.some((review) => sameRun(review.run_id, row.run_id));
-    const outcome = reviewOutcome(row, roundOf(row, earlier), options);
+    // A new run is one past the ref's rounds. The number only moves the cap, which never makes a
+    // round clean, and a replayed run certifies nothing.
+    const n = earlier.filter((review) => review.event === "review-round").length + 1;
+    const outcome = reviewOutcome(row, n, options);
     const rows = [...earlier, row].map((review, index) => [index, review] as const);
     const input = { repo, prRef: ref, row, outcome, replayed, rows, options };
     const certified = certifyRound(input, lineage.certify);
