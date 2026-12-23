@@ -1,6 +1,7 @@
 """The skill-version check reads the repository policy without the skill's scripts.
 
-While scripts/ still exists, `tools.repo_policy` must answer exactly as `orch._load_repo_policy` does for the fields the check reads.
+While scripts/ still exists, `tools.repo_policy` must answer exactly as `orch._load_repo_policy` does for the fields the check reads;
+the recorded answers (tests/fixtures/oracle/repo_policy.json) keep that comparison after scripts/ is gone.
 """
 
 import ast
@@ -17,6 +18,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 from tests._isolation import isolate_module  # noqa: E402
+from tests._oracle import ABSENT, Oracle  # noqa: E402
 from tools import repo_checks, repo_markdown, repo_policy  # noqa: E402
 from tools.repo_common import Report  # noqa: E402
 from tools.repo_terms import installed_version, minimum_version  # noqa: E402
@@ -116,17 +118,24 @@ def option_line(rng):
 class TestMatchesTheScripts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.orch = repo_markdown.load_orch()
+        cls.orch = repo_markdown.load_orch() if (SCRIPTS / "orch.py").is_file() else None
+        cls.oracle = Oracle("repo_policy")
 
-    def compare(self, root, label):
-        old = self.orch._load_repo_policy(os.fspath(root), check_fs=False)
+    @classmethod
+    def tearDownClass(cls):
+        cls.oracle.save()
+
+    def compare(self, root, label, *, frozen=True):
         new = repo_policy.load_repo_policy(root)
-        self.assertEqual(seen(new), seen(old), label)
-        new_report, old_report = Report(), Report()
+        new_report = Report()
         repo_checks.check_skill_version_policy(root, new_report)
-        old_check(root, old_report, old)
-        self.assertEqual(new_report.render(), old_report.render(), label)
-        return old
+        answer, old_answer = (seen(new), new_report.render()), ABSENT
+        if self.orch:
+            old = self.orch._load_repo_policy(os.fspath(root), check_fs=False)
+            old_report = Report()
+            old_check(root, old_report, old)
+            old_answer = (seen(old), old_report.render())
+        self.oracle.check(self, self.id(), label, answer, old_answer, frozen=frozen)
 
     def policy_in(self, tmp, name, text, *, dot=False):
         root = Path(tmp, name)
@@ -161,8 +170,7 @@ class TestMatchesTheScripts(unittest.TestCase):
             for index, option in enumerate(OPTIONS):
                 for extra in ("", ', "post_cap_fix_review": "once"'):
                     body = f"- Review-options: {{{option}{extra}}}\n"
-                    old = self.compare(self.policy_in(tmp, f"o{index}{len(extra)}", body), body)
-                    self.assertIn(old["parsed"]["Review-options"] is None, (True, False))
+                    self.compare(self.policy_in(tmp, f"o{index}{len(extra)}", body), body)
 
     def test_values_over_several_lines_and_marked_up_keys_read_the_same(self):
         once = '{"post_cap_fix_review": "once"}'
@@ -258,7 +266,7 @@ class TestMatchesTheScripts(unittest.TestCase):
                     path.parent.mkdir(exist_ok=True)
                     path.write_text(("## Orchestration\n" if name == "agents" else "") + option, encoding="utf-8")
                     path.chmod(mode)
-                    self.compare(root, f"{rel} mode {mode:o}")
+                    self.compare(root, f"{rel} mode {mode:o}", frozen=os.geteuid() != 0)
                     path.chmod(0o644)
             root = make("agents-dir")
             (root / "AGENTS.md").mkdir()
