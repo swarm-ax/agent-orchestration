@@ -57,12 +57,13 @@ exit "${{FAIL:-0}}"
 """)
         self.curl.chmod(0o755)
 
-    def call(self, *args, **env):
+    def call(self, *args, trace=None, **env):
         return subprocess.run(
-            ["/bin/sh", self.launcher, *args],
+            ["/bin/sh", *(["-x"] if trace else []), self.launcher, *args],
             env=self.env | env,
             cwd=self.root,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=trace or subprocess.PIPE,
             timeout=20,
         )
 
@@ -221,22 +222,33 @@ exec /bin/mv "$@"
                 self.assertIn(expected, calls[0])
                 self.assertNotIn("--max-time", calls[0])
 
+    def traced_install(self, index):
+        # POSIX sh sends both xtrace and diagnostics to stderr. Keep each
+        # stream in its own file so a timeout preserves the last command.
+        trace = self.root / f"trace.{index}"
+        with trace.open("wb") as stderr:
+            try:
+                result = self.call("install", trace=stderr)
+                return result.returncode, result.stdout
+            except subprocess.TimeoutExpired as exc:
+                return "timeout", exc.stdout
+
     def parallel_install(self):
         with ThreadPoolExecutor(2) as pool:
-            jobs = [pool.submit(self.call, "install") for _ in range(2)]
+            results = list(pool.map(self.traced_install, (1, 2)))
         reports = []
-        failed = False
-        for index, job in enumerate(jobs, 1):
-            try:
-                result = job.result()
-                rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-            except subprocess.TimeoutExpired as exc:
-                rc, stdout, stderr = "timeout", exc.stdout, exc.stderr
-            failed |= rc != 0
-            reports.append(f"installer {index}: rc={rc} stdout={stdout!r} stderr={stderr!r}")
-        entries = sorted(str(path.relative_to(self.cache)) for path in self.cache.rglob("*"))
-        details = "\n".join([*reports, f"cache {self.cache}: {entries}"])
-        self.assertFalse(failed, details)
+        for index, (rc, stdout) in enumerate(results, 1):
+            trace = self.root / f"trace.{index}"
+            reports.append(
+                f"installer {index}: rc={rc} stdout={stdout!r} stderr ({trace.name}):\n"
+                + trace.read_text(errors="replace")
+            )
+        listing = subprocess.run(
+            ["ls", "-la", self.final.parent], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        reports.append(f"ls -la {self.final.parent}\n" + listing.stdout.decode(errors="replace"))
+        details = "\n".join(reports)
+        self.assertEqual([rc for rc, _ in results], [0, 0], details)
         return details
 
     def test_parallel_failure_reports_both_traces_and_pin_directory(self):
@@ -273,25 +285,26 @@ exec /bin/mv "$@"
         details = self.parallel_install()
         self.assertTrue(self.final.is_file(), details)
         self.assertEqual(self.final.read_bytes(), self.payload.read_bytes(), details)
-        self.assertFalse((self.cache / "current").exists())
+        self.assertFalse((self.cache / "current").exists(), details)
         self.assertEqual(
-            self.call("a b").stdout.strip(), f"{self.scripts}/orch.py|a b".encode()
+            self.call("a b").stdout.strip(), f"{self.scripts}/orch.py|a b".encode(), details
         )
         self.assertIn(
             b"usage:",
             self.call("--help", AO_ENGINE="python", AO_BIN_PATH=str(self.final)).stdout,
+            details,
         )
-        self.assertIn(b"usage:", self.call("--help", AO_ENGINE="").stdout)
+        self.assertIn(b"usage:", self.call("--help", AO_ENGINE="").stdout, details)
         self.final.rename(self.root / "other")
         (self.cache / "current").symlink_to(self.root)
         (self.root / "orch").symlink_to(self.root / "other")
-        self.assertIn(b"usage:", self.call("--help").stdout)
+        self.assertIn(b"usage:", self.call("--help").stdout, details)
         self.final.symlink_to(self.root / "other")
-        self.assertIn(b"usage:", self.call("--help").stdout)
+        self.assertIn(b"usage:", self.call("--help").stdout, details)
         self.final.unlink()
         self.final.write_text("#!/bin/sh\necho corrupt\n")
         self.final.chmod(0o755)
-        self.assertIn(b"usage:", self.call("--help").stdout)
+        self.assertIn(b"usage:", self.call("--help").stdout, details)
         self.assertEqual((self.root / "log").read_text().count("fetch"), 1, details)
 
     def test_bad_download_and_retry(self):
