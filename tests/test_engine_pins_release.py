@@ -214,5 +214,13 @@ class EnginePins(unittest.TestCase):
                   patch.object(release, "queued_release", side_effect=lambda *args: self.publish())):
                 rc = release.cmd_release(self.root, True, self.run_command, out=lines.append, wait_seconds=0)
             self.assertEqual(rc, 0, lines)
-            self.assertIn("action: rerun", lines[-1])
+            self.assertIn("action: rerun" if queue else "update to origin/trunk, then rerun", lines[-1])
             self.assertNotIn(["git", "status"], self.calls)
+
+    def test_elapsed_queue_budget_does_not_restart_for_engine(self):
+        self.state.update(wait_seconds=900, deadline=0)
+        with patch("time.sleep", side_effect=AssertionError("budget already spent")):
+            for self.ready in (False, True):
+                self.finish = False
+                with self.assertRaises(repo.repo_release.EnginePending):
+                    self.publish()
