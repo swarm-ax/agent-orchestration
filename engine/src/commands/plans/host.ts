@@ -21,6 +21,8 @@ export type Host = {
   readonly prefixes: StatePrefixes;
   /** The same lists casefolded, for `_state_kind`. */
   readonly folded: StatePrefixes;
+  /** `plans.warn_blocked_without_friction`: a row that stops being blocked leaves an `orch:unblocked` marker. */
+  readonly unblocks: boolean;
   /** Whether an assets file exists (the plans directory beside it may hold other plans). */
   readonly assets: boolean;
   /** Whether a ledger (active, rotated or its gate index) sits beside the assets (done-transitions read it for the retro advisory). */
@@ -44,7 +46,7 @@ function readAssets(path: string): YamlMap {
   return loaded.assets;
 }
 
-function checkAssets(assets: YamlMap, env: PlansEnv): StatePrefixes {
+function checkAssets(assets: YamlMap, env: PlansEnv): Pick<Host, "prefixes" | "unblocks"> {
   if (assets.has("harnesses")) deferNow("assets define harness overlays");
   const providers = assets.get("providers");
   if (Array.isArray(providers)) {
@@ -58,7 +60,10 @@ function checkAssets(assets: YamlMap, env: PlansEnv): StatePrefixes {
   const chars = preference(assets, "board.thread_id_max_chars");
   if (chars !== undefined && chars !== 200)
     deferNow("board.thread_id_max_chars is not the default");
-  return validPrefixes(preference(assets, "board.state_prefixes")) ?? defaultStatePrefixes;
+  return {
+    prefixes: validPrefixes(preference(assets, "board.state_prefixes")) ?? defaultStatePrefixes,
+    unblocks: preference(assets, "plans.warn_blocked_without_friction") !== false,
+  };
 }
 
 export function checkPolicy(env: PlansEnv): void {
@@ -87,12 +92,12 @@ function gateIndexExists(assets: string): boolean {
  */
 export function requireHost(env: PlansEnv, opts: { policy: boolean; gates: boolean }): Host {
   const assets = resolve(env.cwd, env.assetsPath);
-  let prefixes: StatePrefixes = defaultStatePrefixes;
+  let read = { prefixes: defaultStatePrefixes, unblocks: true };
   const present = !isAbsent(assets);
-  if (present) prefixes = checkAssets(readAssets(assets), env);
+  if (present) read = checkAssets(readAssets(assets), env);
   else requireNoAssetsOrLedger(assets);
   if (opts.policy) checkPolicy(env);
   if (opts.gates && gateIndexExists(assets)) deferNow("gate index present");
   const ledger = present && hasLedger(dirname(assets));
-  return { prefixes, folded: fold(prefixes), assets: present, ledger };
+  return { ...read, folded: fold(read.prefixes), assets: present, ledger };
 }

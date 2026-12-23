@@ -167,6 +167,13 @@ const cases: Case[] = [
     files: { "p.md": plan([numbered]) },
     link: ["../home/plans/gone.md", "../missing.md"],
   }),
+  // Only a literal `false` turns the unblock marker off; any other value keeps it.
+  ...["false", "False", "true", "no", '"false"', "0"].map((value) =>
+    item(`an unblocked row with warn_blocked_without_friction ${value}`, ["--state", "pending"], {
+      ...assets(`# se\u00f1al\npreferences:\n  plans:\n    warn_blocked_without_friction: ${value}\n`),
+      files: { "p.md": plan([free.replace("pendiente", "blocked")]) },
+    }),
+  ),
   ...["#1", "o/r#1", "#001", "#1-3", "https://github.com/o/r/pull/1"].map((ref) =>
     defers(`a route to another plan waiting on ${ref}`, ["--state", "done"], {
       home: {

@@ -201,6 +201,7 @@ function applyItem(
       extra,
       created,
       folded: host.folded,
+      unblocks: host.unblocks,
     });
     const act =
       c.nextKind === "in-progress" && threads.length === 0

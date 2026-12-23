@@ -143,6 +143,7 @@ export function openAssets(input: HostInput): AssetsView {
     board: {
       prefixes,
       folded: fold(prefixes),
+      unblocks: preference(assets, "plans.warn_blocked_without_friction") !== false,
       threadIdMax: preference(assets, "board.thread_id_max_chars"),
     },
     repoKey: (name) => {

@@ -68,6 +68,8 @@ export type RenderOpts = {
   created?: { row: Row; title: string } | undefined;
   /** The casefolded `board.state_prefixes` (the defaults when absent). */
   folded?: StatePrefixes;
+  /** False when the host turns the `orch:unblocked` marker off. */
+  unblocks?: boolean;
 };
 
 const starts = (line: string | undefined): boolean => pyStrip(line ?? "", false).startsWith("|");
@@ -218,7 +220,7 @@ export function render(
       !blocked(now?.get("state") ?? row.state, now?.get("owner") ?? row.owner, folded)
     );
   });
-  if (moved.length > 0) {
+  if (moved.length > 0 && opts?.unblocks !== false) {
     const ids = [...new Set(moved.map((row) => row.id))];
     const marks = plan.plain.slice(open + 1, start).some((line) => UNBLOCKED.test(rstrip(line)));
     if (marks || !ids.every((id) => PLAIN_ID.test(id)))

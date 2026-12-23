@@ -103,6 +103,12 @@ const cases: Case[] = [
     args: ["p.md", "b", "yes", "--source", "t-9", ...NOW],
   },
   {
+    name: "decide leaves no unblock marker when the warning is off",
+    command: "decide",
+    args: ["p.md", "b", "yes", "--source", "t-9", ...NOW],
+    assets: "preferences:\n  plans:\n    warn_blocked_without_friction: false\n",
+  },
+  {
     name: "decide routes to a non-ASCII owner thread",
     command: "decide",
     args: ["p.md", "b", "yes", ...NOW],

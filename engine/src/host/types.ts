@@ -11,6 +11,8 @@ export type AssetsView = {
   board: {
     prefixes: StatePrefixes;
     folded: StatePrefixes;
+    /** False only where `plans.warn_blocked_without_friction` is literally false. */
+    unblocks: boolean;
     /** `board.thread_id_max_chars` as written; undefined when unset. */
     threadIdMax: YamlValue | undefined;
   };
