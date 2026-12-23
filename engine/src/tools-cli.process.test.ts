@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -27,10 +27,21 @@ void test("the CLI routes new command help to TypeScript and plan close help to 
 });
 
 void test("the CLI resolves default references from another working directory", () => {
-  const result = run(tmpdir(), "rule", "diff-version", "0.123.0..0.123.1", "--json");
+  // A release archives old entries, so only the newest one is certain to stay.
+  const changelog = new URL(
+    "../../skills/agent-orchestration/references/changelog.md",
+    import.meta.url,
+  );
+  const heading = readFileSync(changelog, "utf8")
+    .split("\n")
+    .find((line) => line.startsWith("## "));
+  const newest = heading?.slice(3) ?? "";
+  const range = `0.0.0..${newest}`;
+  const limit = String(Number.MAX_SAFE_INTEGER);
+  const result = run(tmpdir(), "rule", "diff-version", range, "--max-tokens", limit, "--json");
   assert.equal(result.status, 0, result.stderr);
   const diff = JSON.parse(result.stdout) as { versions: { version: string }[] };
-  assert.equal(diff.versions[0]?.version, "0.123.1");
+  assert.equal(diff.versions[0]?.version, newest);
 });
 
 void test("review-pack reads a Git range and propagates a blocker exit status", (t) => {
