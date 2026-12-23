@@ -1,5 +1,5 @@
 // The independence reader (A1b, Part of #617): which runs of a ref resolve nothing when a round
-// certifies, and when the reader answers nothing at all, so that no resolution counts.
+// certifies, what it keeps when the catalog cannot be read, and when it cannot judge at all.
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { independenceReader } from "./independence.ts";
+import { certifyRound, uncertified } from "./lineage-round.ts";
 import type { CertifyInput } from "./lineage-round.ts";
 import type { Row } from "./projection.ts";
 
@@ -80,18 +81,52 @@ void test("the runs that resolve nothing: authors, disqualified rounds and other
   assert.equal(judged.verifies(recorded, [found, elsewhere, here, disqualified]), false);
 });
 
-void test("an unreadable ledger or catalog, or a resolver without a run key elsewhere, answers nothing (A1b)", () => {
-  const rows = [found, elsewhere, recorded];
+void test("an unreadable catalog keeps the authors and counts no identity's review (a1b-r1 F2)", () => {
+  const missing = join(temp, "missing.yaml");
+  const read = independenceReader({ ledger: LEDGER, catalog: missing, assets: ASSETS });
+  const judged = read(input([found, elsewhere, disqualified, recorded]));
+  assert.deepEqual([...(judged?.authors ?? [])].toSorted(), ["a1", "d1", "r9", "s2", "w2", "x1"]);
+  // The reviewer's repro: z is an implementer's run, and y's identity needs the catalog.
+  const ledger = join(temp, "author-z.jsonl");
+  lines(ledger, { event: "complete", role: "implementer", run_id: "z", repo: "r", ref: "v1" });
+  const [y, z] = [review("y", A, B, identity("rev-y", "cross-family")), review("z", A, B)];
+  const rows = input([y, z]);
+  const unread = independenceReader({ ledger, catalog: missing, assets: ASSETS })(rows);
+  assert.equal(uncertified(rows, unread), "a disqualified or author's run");
+  assert.equal(uncertified({ ...rows, row: y, rows: [[0, y]] }, unread), "a disqualified or author's run");
+});
+
+void test("an unreadable ledger, or a resolver without a run key elsewhere, throws (a1b-r1 F2)", () => {
   const torn = join(temp, "torn.jsonl");
   writeFileSync(torn, '{"event":"complete","role":"implementer","run_id":"a1"}\n{"event":');
-  const reader = (ledger: string, catalog = CATALOG) =>
-    independenceReader({ ledger, catalog, assets: ASSETS })(input(rows));
-  assert.equal(reader(torn), undefined);
-  assert.equal(reader(LEDGER, join(temp, "missing.yaml")), undefined);
+  const reader = (ledger: string) =>
+    independenceReader({ ledger, catalog: CATALOG, assets: ASSETS })(input([found, recorded]));
+  assert.throws(() => reader(torn));
   const unkeyed = review("bad id", A, C, { resolves: ["f1"] });
   const read = independenceReader({ ledger: LEDGER, catalog: CATALOG, assets: ASSETS });
-  assert.equal(read(input([found, unkeyed, recorded])), undefined);
-  // A ledger Python never created names no author; the bundled catalog stands in for none given.
+  assert.throws(() => read(input([found, unkeyed, recorded])));
+  // certifyRound turns the throw into its fixed warning: a round that would certify opens no store.
+  let opened = false;
+  const ports = {
+    writer: () => {
+      opened = true;
+      return { ok: false, reason: "no-state-store", detail: "" } as const;
+    },
+    observe: () => [],
+    nowMs: () => 0,
+    independence: independenceReader({ ledger: torn, assets: ASSETS }),
+  };
+  const got = certifyRound(input([review("r8", A, D)]), ports);
+  const cause = "certified blobs not recorded (the round's reviews could not be read)";
+  assert.deepEqual([got.kind, got.kind === "warning" && got.message.startsWith(cause), opened], [
+    "warning",
+    true,
+    false,
+  ]);
+});
+
+void test("a ledger Python never created names no author (A1b)", () => {
+  // The bundled catalog stands in for none given.
   const fresh = independenceReader({ ledger: join(temp, "none.jsonl"), assets: ASSETS });
   const plain = review("r8", A, D);
   assert.deepEqual([...(fresh(input([found, here, plain]))?.authors ?? ["?"])], []);

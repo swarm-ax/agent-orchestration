@@ -2,7 +2,8 @@
 // reviewer, and the bridge judges them with the independence reader over the same ledger. An
 // eligible reviewer's clean round certifies; after a catalog edit, a same-family pair without its
 // relation and an alias across families certify nothing, as land-check would not count them; an
-// author's run certifies nothing; and a --resolves counts only from a review of the round's range.
+// author's run certifies nothing, nor does a delta that only such a review covers; and a --resolves
+// counts only from a review of the round's range.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -25,8 +26,9 @@ const catalog = (name: string, ...lines: string[]): string => {
 };
 const IMPL = "  - {id: impl-x, family: f1}";
 // The catalog the rounds are recorded under, and two edits of it the bridge may judge them under.
-const RECORDED = catalog("a1b-recorded.yaml", IMPL, "  - {id: rev-y, family: f2}");
-const ONE_FAMILY = catalog("a1b-one-family.yaml", IMPL, "  - {id: rev-y, family: f1}");
+const OTHER = "  - {id: rev-z, family: f3}";
+const RECORDED = catalog("a1b-recorded.yaml", IMPL, "  - {id: rev-y, family: f2}", OTHER);
+const ONE_FAMILY = catalog("a1b-one-family.yaml", IMPL, "  - {id: rev-y, family: f1}", OTHER);
 const ALIASED = catalog("a1b-aliased.yaml", IMPL, "  - {id: rev-y, family: f2, aliases: [impl-x]}");
 const IDENTITY = ["--reviewer", "openai:rev-y@high", "--implementer", "impl-x"];
 
@@ -105,4 +107,19 @@ void test("a --resolves clears an earlier finding only from a review of the roun
   const h2 = checkout.commit("v6 grows");
   round("v6", "g3", ["--from-report", report, ...IDENTITY, ...ranged(base, h2)]);
   assert.deepEqual([warned, of("v6")], [[], at("v6", h1)]);
+});
+
+void test("a delta that only a disqualified review covers certifies nothing (a1b-r1 F1)", () => {
+  const { checkout, report, warned, round, of } = bridged("a1b-coverage");
+  const { base, head: h1 } = checkout;
+  // x1 reviews H1 cross-family as recorded; under the catalog the bridge judges it by, its pair
+  // shares a family, so land-check disqualifies it and covers nothing with it.
+  round("v7", "x1", ["--from-report", report, ...IDENTITY, ...ranged(base, h1)], ONE_FAMILY);
+  checkout.write("lib/b.ts", "export const b = 1;\nexport const grown = 1;\n");
+  const h2 = checkout.commit("v7 grows");
+  // y1, a counted reviewer's delta from H1, covers H2 only through x1's review of H1.
+  const counted = ["--reviewer", "openai:rev-z@high", "--implementer", "impl-x"];
+  const delta = [...ranged(base, h2), "--delta-from", h1];
+  round("v7", "y1", ["--from-report", report, ...counted, ...delta], ONE_FAMILY);
+  assert.deepEqual([warned, of("v7")], [[], []]);
 });
