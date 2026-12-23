@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- Continue the TypeScript port of `land-check` under `engine/src/commands/landing/` (not yet wired into `cli.ts`; the Python command stays authoritative). It adds `receiptQueueStatus`, Python's `queue_status` (`land-check --status`): the queue receipt's status at the forge, the one next step it prints, and the recovery after an error. It also adds `reconcileMergedGithubReceipt`, Python's `reconcile_merged_github_receipt`: under the target lock, a GitHub merge the queue already made is saved in the receipt and the gate passes. Once a receipt says merged, the TypeScript port also records the PR's lineage under the newest accepted review round at the receipt head, or prints a fixed note naming why it did not. A merged closing whose fields throw is now that note too. A receipt it cannot decode and a pending check list Python cannot join defer, and the worktree advice is a port whose production side defers until it is ported. A differential compares 4,000 seeded status reads and reconciles with Python's functions (part of `#617`).
