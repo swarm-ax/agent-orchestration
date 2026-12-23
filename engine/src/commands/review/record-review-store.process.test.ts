@@ -287,7 +287,8 @@ void test("a turn the port does not record defers inside the lock and writes not
 });
 
 void test("the store's writer runs `ready` under its writers' lock with the ledger open, after every check that defers, right before the row's bytes (b4i-r1 F2)", () => {
-  const path = ledger();
+  // A ledger not yet created: `ready` finds it open, and empty.
+  const path = join(dirname(ledger()), "fresh.jsonl");
   const seen: string[] = [];
   const admit = () => (seen.push("admit"), undefined);
   const ready = () => void seen.push(`ready ${busy(path)} ${readFileSync(path).length}`);

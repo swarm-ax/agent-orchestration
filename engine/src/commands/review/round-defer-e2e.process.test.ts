@@ -79,6 +79,14 @@ void test("a classification of a round Python holds for its unexecuted items def
     [null, ["test pending"]],
     [{ other: 1 }, ["test pending"]],
   ]);
+  // Rerun with lineage on, the round replays the classified row: it defers, and nothing warns.
+  const replayed = readFileSync(ledger, "utf8");
+  const [out, warned]: [string[], string[]] = [[], []];
+  const env = {};
+  const rerun = () =>
+    run(ns, state, { cwd, base, head }, env, null, undefined, out, undefined, warned);
+  assert.throws(rerun, Defer);
+  assert.deepEqual([out, warned, readFileSync(ledger, "utf8") === replayed], [[], [], true]);
 });
 
 void test("a self-review on a host without an identity defers before the round's lines: Python makes the identity, then writes (b4i-r1 F2)", () => {

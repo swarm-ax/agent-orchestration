@@ -180,8 +180,8 @@ export type Run = {
 /**
  * One review-round in `range`'s checkout: with `env` the real lineage ports run, else none does.
  * `probe` is the v4 store whose certified rows `events` counts at the append and at the report.
- * `out` takes the printed lines, so a test can read what a round that throws printed. `host` is the
- * writer's environment.
+ * `out` and `warned` take the printed lines and the lineage warnings, so a test can read what a round
+ * that throws printed. `host` is the writer's environment.
  */
 export function run(
   a: Row,
@@ -192,8 +192,9 @@ export function run(
   locks?: RecordPorts["locks"],
   out: string[] = [],
   host = HOST,
+  warned: string[] = [],
 ): Run {
-  const [warned, events]: [string[], string[]] = [[], []];
+  const events: string[] = [];
   const earlier: number[] = [];
   const ports = roundPorts(a, state, temp, out, []);
   const count = () => (probe === null ? "-" : String(certified(probe).length));
