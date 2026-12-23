@@ -40,13 +40,19 @@ def outcome(call, *args, **kwargs):
         return "raises", type(exc).__name__, str(exc)
 
 
+class Exactly(unittest.TestCase):
+    def assertSame(self, new, old, message=None):
+        """Equal including the type of every nested value (True is not 1, 10 is not 10.0)."""
+        self.assertEqual(repr(new), repr(old), message)
+
+
 def tracked(*patterns):
     out = subprocess.run(["git", "ls-files", "-z", "--", *patterns], cwd=REPO_ROOT, capture_output=True, text=True, check=True)
     return sorted(path for path in out.stdout.split("\0") if path)
 
 
 @unittest.skipUnless((SCRIPTS / "orch_assets_yaml.py").is_file(), "the scripts are gone: nothing left to match")
-class TestMatchesTheScripts(unittest.TestCase):
+class TestMatchesTheScripts(Exactly):
     def test_yaml_parses_every_tracked_file_and_its_edits_as_the_script_does(self):
         old = script("orch_assets_yaml").parse_assets_yaml
         rng = random.Random(618)
@@ -66,17 +72,17 @@ class TestMatchesTheScripts(unittest.TestCase):
                 texts.append("\n".join(edited))
         texts += ["", "\ufeffa: 1", "a: 1\na: 2", "a: [1, 2", "- a\n- b", "a:\n  - b: 1\n    c: 2", "a: |\n  x", "%YAML 1.2\n---\na: 1\n..."]
         scalars = ["+10", "-10", "10", "0", "-0", "+0", "010", "1_0", "0x10", "0o7", "1.5", "-1.5", "1e3", ".5", "5.", "true", "True", "false",
-                   "null", "Null", "~", "", "'1'", '"1"', "'+10'", "yes", "no", "on", "off", ".inf", ".nan", "1:2", "2026-01-01", "\u0661\u0660", "1x5", "1,5", "+1.5", "-.5", "1.5.2", "--1", "1 0", "a b", "a #b", "- x",
+                   "null", "Null", "~", "", "'1'", '"1"', "'+10'", "yes", "no", "on", "off", ".inf", ".nan", "1:2", "2026-01-01", "\u0661.\u0665", "1.\u0665", "\u0661.5", "-\u0661.5", "\u0661\u0662\u0663", "-\u0661", "\u0661\u0660", "1x5", "1,5", "+1.5", "-.5", "1.5.2", "--1", "1 0", "a b", "a #b", "- x",
                    "[1, +2, -3]", "{a: +1, b: '-2'}", "[]", "{}", "'", '"a\\n"', "a: b"]
         texts += [f"a: {scalar}\nb:\n  - {scalar}\n  - k: {scalar}" for scalar in scalars]
         texts += [f"preferences:\n  retry_delta: {scalar}" for scalar in scalars]
         self.assertGreater(len(texts), 200)
         for text in texts:
-            self.assertEqual(outcome(repo_yaml.parse_assets_yaml, text), outcome(old, text), text[:200])
+            self.assertSame(outcome(repo_yaml.parse_assets_yaml, text), outcome(old, text), text[:200])
             seen_new, seen_old = [], []
-            self.assertEqual(outcome(repo_yaml.parse_assets_yaml, text, diagnostics=seen_new),
-                             outcome(old, text, diagnostics=seen_old), text[:200])
-            self.assertEqual(seen_new, seen_old, text[:200])
+            self.assertSame(outcome(repo_yaml.parse_assets_yaml, text, diagnostics=seen_new),
+                            outcome(old, text, diagnostics=seen_old), text[:200])
+            self.assertSame(seen_new, seen_old, text[:200])
 
     def test_terms_are_read_and_matched_as_the_script_does(self):
         old = script("orch_private_terms")
@@ -87,28 +93,28 @@ class TestMatchesTheScripts(unittest.TestCase):
             for name, body in bodies.items():
                 path = home / name
                 path.write_text(body, encoding="utf-8")
-                self.assertEqual(outcome(repo_terms.load_terms, str(path)), outcome(old.load_terms, str(path)), name)
+                self.assertSame(outcome(repo_terms.load_terms, str(path)), outcome(old.load_terms, str(path)), name)
             bad = home / "bad"
             bad.write_bytes(b"\xff\xfe\x00bad")
-            self.assertEqual(outcome(repo_terms.load_terms, str(bad)), outcome(old.load_terms, str(bad)))
+            self.assertSame(outcome(repo_terms.load_terms, str(bad)), outcome(old.load_terms, str(bad)))
             missing = str(home / "missing")
-            self.assertEqual(outcome(repo_terms.load_terms, missing), outcome(old.load_terms, missing))
-            self.assertEqual(outcome(repo_terms.load_terms, str(home)), outcome(old.load_terms, str(home)))
+            self.assertSame(outcome(repo_terms.load_terms, missing), outcome(old.load_terms, missing))
+            self.assertSame(outcome(repo_terms.load_terms, str(home)), outcome(old.load_terms, str(home)))
             for env in ({"AO_PRIVATE_TERMS": str(home / "plain")}, {"AO_PRIVATE_TERMS": ""}):
                 with patch.dict(os.environ, {"HOME": str(home), **env}):
-                    self.assertEqual(outcome(repo_terms.load_terms), outcome(old.load_terms), env)
+                    self.assertSame(outcome(repo_terms.load_terms), outcome(old.load_terms), env)
         terms = {"alpha", "stra\u00dfe"}
         for text in ("an ALPHA here", "STRASSE", "Stra\u00dfe", "none", "", "ALP\u0048A"):
-            self.assertEqual(repo_terms.contains_term(text, terms), old.contains_term(text, terms), text)
-            self.assertEqual(repo_terms.contains_term(text, set()), old.contains_term(text, set()), text)
+            self.assertSame(repo_terms.contains_term(text, terms), old.contains_term(text, terms), text)
+            self.assertSame(repo_terms.contains_term(text, set()), old.contains_term(text, set()), text)
 
     def test_versions_compare_as_the_script_does(self):
         old = script("orch_policy_version")
         values = ["", "0.0.0", "1.2.3", "01.2.3", "1.2", "1.2.3.4", "10.0.0", "9.0.0", ">=1.2.3", ">=", ">=01.2.3",
                   ">= 1.2.3", "<=1.2.3", None, 3, ["1.2.3"], "1.2.3\n", ">=1.2.3\n", "\u0661.2.3", ">=0.124.0", ">=0-124-0", "1-2-3", "1_2_3", "1 2 3", "1.2.\u0663", ">=1,2,3", "x.y.z", "1.2.", "1..3", ".2.3", ">=1.2.", ">=.."]
         for value in values:
-            self.assertEqual(repo_terms.installed_version(value), old.installed_version(value), repr(value))
-            self.assertEqual(repo_terms.minimum_version(value), old.minimum_version(value), repr(value))
+            self.assertSame(repo_terms.installed_version(value), old.installed_version(value), repr(value))
+            self.assertSame(repo_terms.minimum_version(value), old.minimum_version(value), repr(value))
 
 
 class TestWorksWithoutTheScripts(unittest.TestCase):
