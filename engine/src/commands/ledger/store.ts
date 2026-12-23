@@ -220,12 +220,12 @@ function* snapshot<T>(real: string, take: (fd: number) => Iterable<T>): Generato
     for (const archive of archives) {
       const fd = openSegment(archive) ?? deferNow("ledger archive is gone");
       try {
-        yield* take(fd);
+        for (const item of take(fd)) yield item;
       } finally {
         closeSync(fd);
       }
     }
-    if (active !== undefined) yield* take(active);
+    if (active !== undefined) for (const item of take(active)) yield item;
     archivesOf(real);
   } finally {
     if (active !== undefined) closeSync(active);
