@@ -4,7 +4,7 @@
 import type { ForgeItem } from "../forge-item.ts";
 import { isBaseInvariant } from "./base-invariant.ts";
 import { validPolicyBlobOid } from "./blobs.ts";
-import { PyValueError } from "./errors.ts";
+import { PyTypeError, PyValueError } from "./errors.ts";
 import { sameIssues } from "./live-range.ts";
 import type { LocalGitPorts } from "./local-git.ts";
 import { isList } from "./py-json.ts";
@@ -92,6 +92,18 @@ export function checkPreflightReceipt(
   const moved = ([key, value]: readonly [string, PyJson]) =>
     (key !== "base_tip" || !baseOk) && !pyEq(saved.get(key) ?? null, value);
   if (coordinates.some(moved)) throw rerun(check, "receipt does not match the forge range or item");
+}
+
+/** The defer `checkPreflightReceipt`'s linked issue comparison can raise (an astral ref), for P10
+ * to raise before its fetch; a `TypeError` stays where Python raises it, after the fetch. */
+export function receiptIssuesSortable(current: PyObject, saved: PyObject): void {
+  const issues = saved.get("linked_issues") ?? null;
+  if (!pyEq(saved.get("decision") ?? null, "land") || !isList(issues)) return;
+  try {
+    sameIssues(issues, dictGet(current, "linked_issues"));
+  } catch (error) {
+    if (!(error instanceof PyTypeError)) throw error;
+  }
 }
 
 /** `align_saved_receipt`'s keyword arguments. */

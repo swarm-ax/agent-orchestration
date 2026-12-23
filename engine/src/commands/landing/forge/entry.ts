@@ -7,7 +7,8 @@
 // CI reports with their advisory cache, the merged-result check, and the checkout's forge remotes
 // with the advertised head land-check's fact reader reads, the landing ref key, the landing locks
 // over the engine's lock database, the queue receipt's `--status` read and merged reconcile
-// with the PR's lineage closing, and the base invariance with its read-only commit fetch.
+// with the PR's lineage closing, the base invariance with its read-only commit fetch, and the
+// landing finish that writes, checks and executes the receipt.
 // Every gh, adapter and git run goes through the `Exec` port, after the PATH probe `gh-node.ts` reads.
 export * from "./adapter-call.ts";
 export * from "./base-invariant.ts";
@@ -19,6 +20,8 @@ export * from "./ci-report.ts";
 export * from "./classify.ts";
 export * from "./errors.ts";
 export * from "./executable.ts";
+export type * from "./finish-ports.ts";
+export * from "./finish.ts";
 export * from "./forge-text.ts";
 export * from "./gh-node.ts";
 export * from "./gh.ts";
