@@ -62,6 +62,8 @@ function derivedRepo(where: Where): string {
   const named = checkoutPolicy(where).fields.get("Repo-name");
   if (named !== undefined) return REPO.test(named) ? named : deferNow("Repo-name needs Python");
   const remote = git(where, ["config", "--get", "remote.origin.url"]);
+  // JS `trim` strips U+FEFF; Python's `strip` keeps it.
+  if (remote.stdout.includes("\ufeff")) deferNow("origin URL needs Python");
   const last = remote.code === 0 ? (ORIGIN.exec(remote.stdout.trim())?.[1] ?? "") : "";
   const name = last.endsWith(".git") ? last.slice(0, -4) : last;
   return REPO.test(name) && !SUSPICIOUS.test(name)

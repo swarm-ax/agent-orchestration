@@ -55,10 +55,16 @@ type Case = {
   ref?: string;
   receipt?: Fields;
   ledger?: Fields[];
+  /** Lines appended to the ledger as they are. */
+  raw?: string;
   repoName?: string;
   origin?: string;
   git?: boolean;
   assets?: string;
+  /** The command runs from this folder of the checkout. */
+  sub?: string;
+  /** Extra environment for the port and for Python. */
+  vars?: Record<string, string>;
   defers?: boolean;
   /** Python gets past the scope check, so the port must hand the command back. */
   passes?: boolean;
@@ -108,6 +114,24 @@ const refused: Case[] = [
     ref: "#6",
     ledger: [{ event: "complete", ts: NOW, repo: "r", ref: "#5" }],
   },
+  {
+    name: "a review preference",
+    ref: "#6",
+    assets: "preferences:\n  review:\n    max_rounds: 2\n",
+  },
+  { name: "a malformed ledger line", ref: "#6", raw: "{oops\n" },
+  { name: "a non-object ledger line", ref: "#6", raw: "[1]\n\n" },
+  {
+    name: "rows of other items",
+    ref: "#6",
+    ledger: [
+      { event: "implementation", run_id: "x1", repo: "a", ref: "#7", ts: NOW },
+      { event: "select", run_id: "x3", repo: "r", ref: "acme/r#8", ts: NOW, cap_decision: "land" },
+      { event: "complete", run_id: "x4", repo: "r", ref: "#9", ts: NOW, blocking: true },
+      { event: "friction", repo: "r", ref: "https://github.com/acme/r/issues/10", ts: NOW },
+      { event: "complete", repo: "r", ts: NOW },
+    ],
+  },
 ];
 
 const allowed: Case[] = [
@@ -133,6 +157,48 @@ const deferred: Case[] = [
     origin: "https://github.com/acme/wt-abc.git",
   },
   { name: "a non-ASCII ref", ref: "#5\u00e9" },
+  {
+    name: "a steered git directory",
+    sub: "sub",
+    repoName: "",
+    origin: "https://github.com/acme/app.git",
+    receipt: { repo: "work" },
+    vars: { GIT_DIR: "../.git", GIT_WORK_TREE: ".." },
+    passes: true,
+  },
+  {
+    name: "an origin ending in U+FEFF",
+    repoName: "",
+    origin: "https://github.com/acme/app.git\ufeff",
+    receipt: { repo: "app.git\ufeff" },
+    passes: true,
+  },
+  { name: "any git variable", vars: { GIT_CONFIG_NOSYSTEM: "1" }, passes: true },
+  {
+    name: "an invalid review.repo_transfers",
+    ref: "#6",
+    assets: "preferences:\n  review:\n    repo_transfers: bad\n",
+    passes: true,
+  },
+  {
+    name: "a valid review.repo_transfers map",
+    ref: "#6",
+    assets:
+      "preferences:\n  review:\n    repo_transfers:\n      github.com/acme/r: github.com/acme/s\n",
+    ledger: [{ event: "select", run_id: "other", repo: "s", ref: "#6", ts: NOW }],
+  },
+  {
+    name: "rows that spell the requested item otherwise",
+    ref: "#6",
+    passes: true,
+    ledger: [
+      { event: "implementation", run_id: "x1", repo: "a", ref: "#6", ts: NOW },
+      { event: "implementation", run_id: "x2", repo: "b", ref: "#6", ts: NOW },
+      { event: "select", run_id: "x3", repo: "r", ref: "acme/r#6", ts: NOW, cap_decision: "land" },
+      { event: "complete", run_id: "x4", repo: "r", ref: "#6", ts: NOW, blocking: true },
+      { event: "friction", repo: "r", ref: "https://github.com/acme/r/issues/6", ts: NOW },
+    ],
+  },
   {
     name: "a review round on the ledger",
     ledger: [{ event: "review-round", repo: "r", ref: "#9", ts: NOW }],
@@ -219,24 +285,27 @@ for (const spec of cases) {
             0,
           );
       }
+      if (spec.sub !== undefined) mkdirSync(join(work, spec.sub));
+      const cwd = spec.sub === undefined ? work : join(work, spec.sub);
+      const run = { ...env, ...spec.vars };
       const args = ["--ref", spec.ref ?? "#5", "--selection", "sel-1", "--now", NOW];
       const before = [written(home), written(work)];
       const actual = runDispatchCheck(
         args,
         {
-          cwd: work,
+          cwd,
           assetsPath: env.AGENT_ORCHESTRATION_ASSETS,
           repoRoot: work,
         },
-        env,
+        run,
       );
       assert.deepEqual([written(home), written(work)], before, "the port must not write");
       const expected = spawnSync(orch.file, [...orch.lead, "dispatch-check", ...args], {
-        cwd: work,
+        cwd,
         encoding: "utf8",
         input: "",
         timeout: 60_000,
-        env,
+        env: run,
       });
       if (spec.defers === true) {
         assert.equal(actual.status, "defer", JSON.stringify(actual));

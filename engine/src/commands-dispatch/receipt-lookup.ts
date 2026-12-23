@@ -187,10 +187,10 @@ function ledgerEntries(ledger: string): Entry[] {
     .flatMap((line) => parseRows(line).map((row) => ({ row, line })));
 }
 
-/** What the caller decides about an accepted receipt (and the ledger's events) before Python records it. */
+/** What the caller decides about an accepted receipt (and the ledger's rows) before Python records it. */
 export type Scope = (
   receipt: Fields,
-  events: readonly unknown[],
+  rows: readonly Fields[],
   assets: YamlMap,
 ) => string | undefined;
 
@@ -238,7 +238,7 @@ export function receiptRefusal(input: Selection, env: DispatchEnv, scope: Scope)
   const entries = ledgerEntries(literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`));
   if (!isAscii(input.ref)) deferNow("non-ASCII ref");
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
-  const events = entries.map((entry) => get(entry.row, "event"));
-  const admit = (receipt: Fields): string | undefined => scope(receipt, events, assets);
+  const rows = entries.map((entry) => entry.row);
+  const admit = (receipt: Fields): string | undefined => scope(receipt, rows, assets);
   return lookup(entries, input.selection, () => ttlHours(assets, assetsPath), now, admit);
 }

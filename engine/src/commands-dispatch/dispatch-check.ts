@@ -85,8 +85,8 @@ function selectionRefusal(
   };
   let message: string;
   try {
-    message = receiptRefusal(input, env, (receipt, events, assets) =>
-      shorthandScope(receipt, ref, events, assets, env, vars),
+    message = receiptRefusal(input, env, (receipt, rows, assets) =>
+      shorthandScope(receipt, ref, rows, assets, env, vars),
     );
   } catch {
     return deferNow("receipt state needs Python");
