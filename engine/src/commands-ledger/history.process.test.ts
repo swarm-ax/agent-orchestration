@@ -295,8 +295,6 @@ const deferred: [string, string[], Setup][] = [
     ["--gates", "--repo", "demo"],
     { home: { "assets.yaml": "preferences:\n  ledger:\n    repo_aliases:\n      demo: other\n" } },
   ],
-  ["context", ["--context", "--role", "orchestrator"], rich],
-  ["context quality events", ["--context", "--quality-events"], rich],
   ["usage", ["--usage"], rich],
   ["by", ["--by", "model,effort", "--role", "implementer"], rich],
   ["json", ["--json"], rich],

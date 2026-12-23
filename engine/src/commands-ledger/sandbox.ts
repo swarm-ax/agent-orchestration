@@ -19,3 +19,5 @@ export function isMissingPath(env: LedgerEnv, path: string): boolean {
 
 /** `resolve` drops `x/..` as text; the oracle opens the path, where `x` may be a link or absent. */
 export const climbs = (path: string): boolean => path.split("/").includes("..");
+
+export { isAbsent };

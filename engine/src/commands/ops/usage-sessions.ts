@@ -33,7 +33,7 @@ const COUNTERS = words(
 const ASCII = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
 const RUN = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
-const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
+export const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
 /** The YAML reader folds `1234.0` into an integer, unlike Python: only `: 1234` on one line passes. */
 const ODD_WINDOW = pythonRegex(
   String.raw`context_window(?!["']?[ \t]*:[ \t]*[0-9]+[ \t]*(?:[,}\]#\r\n]|\Z))`,
@@ -97,7 +97,7 @@ function readLocal(path: string): string | undefined {
 type Lookup = (model: string) => models.CatalogModel | undefined;
 
 /** `_usage_model_resolver`: the catalog is loaded only when a model has to be looked up. */
-function lookupIn(assets: string): Lookup {
+export function lookupIn(assets: string): Lookup {
   let resolve: models.Resolve | undefined;
   const load = (): models.Resolve =>
     models.resolver(models.loadCatalog(fileURLToPath(CATALOG), assets, readLocal));
