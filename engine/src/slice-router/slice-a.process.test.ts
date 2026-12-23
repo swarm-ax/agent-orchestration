@@ -87,6 +87,7 @@ const cases: Case[] = [
     args: ["--check-brief", "b.txt"],
     files: { "b.txt": brief },
   },
+  { name: "policy --check", command: "policy", args: ["--check"] },
   // Mutating or unported cases hand over to Python.
   { name: "classify help", command: "classify", args: ["--help"], defers: true },
   {
@@ -95,7 +96,6 @@ const cases: Case[] = [
     args: ["--phases", "3"],
     defers: true,
   },
-  { name: "policy --check", command: "policy", args: ["--check"], defers: true },
   {
     name: "select needs the ranking",
     command: "select",

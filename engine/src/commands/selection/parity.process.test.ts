@@ -22,7 +22,7 @@ const oracle = process.env.ORCH_BIN ?? "";
 const orch =
   oracle !== ""
     ? { file: oracle, lead: [] as string[] }
-    : { file: "python3", lead: [join(skill, "scripts/orch.py")] };
+    : { file: "python3", lead: ["-I", join(skill, "scripts/orch.py")] };
 
 type Kind = "classify" | "surface" | "policy";
 type Case = {
@@ -73,6 +73,70 @@ const policyCase = (
   ...(files === undefined ? {} : { files }),
   ...extra,
 });
+
+const typedPolicies: [string, string[]][] = [
+  [
+    "high risk",
+    ["- High risk: a/**; b.txt; class:release publishing; source:.agents/orchestration.md"],
+  ],
+  [
+    "high risk long list",
+    ["- High risk: " + Array.from({ length: 30 }, (_, at) => `dir${at}/**`).join("; ")],
+  ],
+  [
+    "known failures",
+    ["- Known failures: /ETIMEDOUT/ => rerun; /a\\/b.*c+/ => `make x`; /^x\\d\\.$|y/ => rerun"],
+  ],
+  [
+    "choices",
+    ["- Merge-queue: on", "- Rebalance: never", "- Worker-self-review: full", "- Report-acks: yes"],
+  ],
+  ["names", ["- Repo-name: my.repo", "- Owner-language: es-ES"]],
+  [
+    "maps",
+    [
+      '- Surface: {"orchestrator_min_hours": 2}',
+      '- Refusal: {"retries": 0, "reword_first": true}',
+      '- Context: {"refresh_tokens": null, "refresh_percent": 50}',
+    ],
+  ],
+  ["bad maps", ['- Refusal: {"retries": 1.0}', "- Context: [1]"]],
+  [
+    "retro",
+    [
+      '- Retro lanes: {"default": "direct", "src/**": "owner-decision"}',
+      '- Retro: {"gate_manual_clear_ratio": 0.5, "max_groups_per_day": 8}',
+      "- Retro land: `tool land --ref X`",
+      '- Priority: {"default_reach": "skill"}',
+      '- Review-options: {"followup_target": "#1", "post_cap_fix_review": "once", "changelog_fragment_dir": "changes"}',
+    ],
+  ],
+];
+
+const unsure: [string, string][] = [
+  ["production patterns", "- Prod: deploy* prod/*"],
+  ["usage map", '- Usage: {"flag_unapproved_fast": false}'],
+  ["missing source", "- High risk: source:src/missing.ts"],
+  ["known failures free text", "- Known failures: flaky things"],
+  [
+    "known failure errors",
+    "- Known failures: /a/i => rerun; a => rerun; /x/ => later; /y/ => ` `; // => rerun",
+  ],
+  ["high risk free text", "- High risk: anything that touches money"],
+  [
+    "high risk errors",
+    "- High risk: /abs; a/../b; x***; z:q; a[; {a,b}; class:; source:~/x; source:a*b",
+  ],
+  ["skill version", "- Skill-version: >=0.1.0"],
+  ["model routing without a catalog", "- Models: ui → family:openai"],
+  ["auto-activating risk", "- High risk: class:auto-activating"],
+  ["negated glob", "- High risk: a[!b]/**"],
+  ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
+  ["invalid publish mode", "- Publish-mode: now"],
+  ["invalid retro", '- Retro: {"max_groups_per_day": 0}'],
+  ["duplicate retro key", '- Retro: {"max_groups_per_day": 1, "max_groups_per_day": 2}'],
+  ["unported option map", '- Board: {"stale_hours": 2}'],
+];
 
 const cases: Case[] = [
   classify("trivial", rubric(0, 0, 0, 0, 0, 0)),
@@ -156,9 +220,8 @@ const cases: Case[] = [
   surface("invalid asset values fall back", ["--phases", "3", "--approved"], {
     assets: prefs("surface:", "  orchestrator_min_phases: 0", "  orchestrator_on_stacked: yes"),
   }),
-  surface("decimal asset threshold needs the Python reader", ["--phases", "3", "--approved"], {
+  surface("decimal asset threshold is invalid", ["--phases", "3", "--approved"], {
     assets: prefs("surface:", "  orchestrator_min_phases: 1.5"),
-    defers: true,
   }),
   surface("policy overrides assets", ["--phases", "3", "--approved"], {
     assets: prefs("surface:", "  orchestrator_min_phases: 2"),
@@ -172,18 +235,15 @@ const cases: Case[] = [
   surface("negative hours", ["--expected-hours", "-2"]),
   surface("invalid Surface policy", ["--phases", "3"], {
     files: policy('- Surface: {"orchestrator_min_phases": 0}'),
-    defers: true,
   }),
-  surface("malformed Surface policy", [], { files: policy("- Surface: not json"), defers: true }),
+  surface("malformed Surface policy", [], { files: policy("- Surface: not json") }),
   surface("duplicate Surface policy", [], {
     files: policy("- Surface: {}", "- Surface: {}"),
-    defers: true,
   }),
   surface("non-UTF-8 policy", [], {
     files: {
       ".agents/orchestration.md": invalid,
     },
-    defers: true,
   }),
   surface("non-ASCII policy text", ["--phases", "3", "--approved"], {
     files: policy("- Implement: héllo → wörld"),
@@ -198,7 +258,7 @@ const cases: Case[] = [
     home: { "ledger.jsonl.gates.json": "{}" },
     defers: true,
   }),
-  surface("nan hours", ["--expected-hours", "nan"], { defers: true }),
+  surface("nan hours", ["--expected-hours", "nan"]),
   surface("negative zero hours", ["--expected-hours", "-0"]),
   surface("negative one hour", ["--expected-hours", "-1"]),
   surface("negative fractional hours", ["--expected-hours=-0.5"]),
@@ -210,10 +270,9 @@ const cases: Case[] = [
   surface("empty expected hours", ["--expected-hours="], { defers: true }),
   surface("dangling policy link", ["--phases", "3", "--approved"], {
     links: { ".agents/orchestration.md": "missing.md" },
-    defers: true,
   }),
-  surface("dangling AGENTS.md link", [], { links: { "AGENTS.md": "missing.md" }, defers: true }),
-  surface("agents path is a file", [], { files: { ".agents": "not a directory\n" }, defers: true }),
+  surface("dangling AGENTS.md link", [], { links: { "AGENTS.md": "missing.md" } }),
+  surface("agents path is a file", [], { files: { ".agents": "not a directory\n" } }),
 
   policyCase("missing", undefined),
   policyCase("empty agents directory", { ".agents/README.md": "x\n" }),
@@ -271,7 +330,7 @@ const cases: Case[] = [
     },
   ),
   policyCase("agents file without a section", { "AGENTS.md": "# A\n\nplain\n" }),
-  // Everything below is deferred: the oracle prints diagnostics or needs machinery the port lacks.
+  // Diagnostics and typed fields; `defers` marks what only Python can reproduce.
   policyCase(
     "typed fields",
     policy("- Skill-version: >=0.1.0", "- High risk: a/**", "- Models: ui → family:openai"),
@@ -281,31 +340,200 @@ const cases: Case[] = [
   policyCase("fenced block", {
     ".agents/orchestration.md": "```\n- Implement: a\n```\n- Land: b\n",
   }),
-  policyCase("unknown key", policy("- Implement: a", "- Frobnicate: b"), { defers: true }),
-  policyCase("nested bullet", policy("- Implement: a", "  - nested: b"), { defers: true }),
-  policyCase("plus bullet", policy("+ Land: c"), { defers: true }),
-  policyCase("bullet without a colon", policy("- not a key value"), { defers: true }),
-  policyCase("stray text after a bullet", policy("- Implement: a", "", "stray text"), {
-    defers: true,
-  }),
-  policyCase("duplicate key", policy("- Implement: a", "- Implement: b"), { defers: true }),
-  policyCase("empty value", policy("- Land:"), { defers: true }),
-  policyCase("invalid Surface", policy('- Surface: {"orchestrator_on_stacked": 3}'), {
-    defers: true,
-  }),
+  policyCase("unknown key", policy("- Implement: a", "- Frobnicate: b")),
+  policyCase("nested bullet", policy("- Implement: a", "  - nested: b")),
+  policyCase("plus bullet", policy("+ Land: c")),
+  policyCase("bullet without a colon", policy("- not a key value")),
+  policyCase("stray text after a bullet", policy("- Implement: a", "", "stray text")),
+  policyCase("duplicate key", policy("- Implement: a", "- Implement: b")),
+  policyCase("empty value", policy("- Land:")),
+  policyCase("invalid Surface", policy('- Surface: {"orchestrator_on_stacked": 3}')),
   policyCase("unknown Surface option", policy('- Surface: {"nope": 1}'), { defers: true }),
   policyCase("agents section", { "AGENTS.md": "# A\n\n## Orchestration\n- Implement: a\n" }),
-  policyCase("retro settings", policy('- Retro lanes: {"default": "direct"}'), { defers: true }),
-  policyCase("review gate settings", policy("- Review-options: {}"), { defers: true }),
+  policyCase("retro settings", policy('- Retro lanes: {"default": "direct"}')),
+  policyCase("review gate settings", policy("- Review-options: {}")),
   policyCase("check mode", policy("- Implement: a"), {
     args: ["--repo", ".", "--check"],
-    defers: true,
   }),
   policyCase("review required mode", policy("- Implement: a"), {
     args: ["--repo", ".", "--review-required", "yes"],
-    defers: true,
   }),
   policyCase("repo directory missing", undefined, { args: ["--repo", "absent"], defers: true }),
+  surface("decimal hours", ["--expected-hours", "4.5", "--approved"]),
+  surface("exponent hours", ["--expected-hours", "4e0", "--approved"]),
+  surface("underscored hours", ["--expected-hours", "1_0.0", "--approved"]),
+  surface("padded dot hours", ["--expected-hours", " .5 "]),
+  surface("infinite hours", ["--expected-hours", "inf"]),
+  surface("overflowing hours", ["--expected-hours", "1e999"]),
+  surface("word hours", ["--expected-hours", "soon"], { defers: true }),
+  surface("trailing underscore hours", ["--expected-hours", "1_"], { defers: true }),
+  surface("exponent after dash", ["--expected-hours", "-1e3"], { defers: true }),
+  surface("float Surface count", [], {
+    files: policy('- Surface: {"orchestrator_min_phases": 3.0}'),
+  }),
+  // F1-F8 of the #1648 review; a `defers` case must never be answered by the port.
+  ...["NaN", "-Infinity", "-NaN", "Infinity", '{"orchestrator_min_phases": Infinity}'].map((raw) =>
+    surface("F3 non-finite " + raw, ["--stacked", "--approved"], {
+      files: policy("- Surface: " + raw),
+      defers: true,
+    }),
+  ),
+  ...["-inf", "invalid"].map((bad) =>
+    surface(
+      "F2 repeated hours " + bad,
+      ["--expected-hours", bad, "--expected-hours", "4", "--approved"],
+      {
+        defers: true,
+      },
+    ),
+  ),
+  surface("F2 repeated hours after", ["--expected-hours", "1", "--expected-hours", "-inf"], {
+    defers: true,
+  }),
+  policyCase(
+    "F3 float wrapper key",
+    policy('- Retro: {"gate_manual_clear_ratio": {"\\u0000float": 1}}'),
+    {
+      defers: true,
+    },
+  ),
+  ...[
+    '- Context: {"refresh_tokens": N}',
+    '- Refusal: {"max_families": N}',
+    '- Review-options: {"max_rounds": N}',
+    '- Retro: {"gate_min_resolved": N}',
+    '- Retro: {"max_groups_per_day": N}',
+    '- Refusal: {"retries": N}',
+  ].flatMap((line) =>
+    ["2147483647", "2147483648"].map((n) =>
+      policyCase(`F4 ${line} ${n}`, policy(line.replace("N", n)), {
+        // These two fields' diagnostics stay Python's.
+        defers: n === "2147483648" && ["Review-options", "Retro"].some((key) => line.includes(key)),
+      }),
+    ),
+  ),
+  ...['"\u00a0"', '" "', '"a\\n"'].map((raw) =>
+    policyCase("F5 followup " + raw, policy(`- Review-options: {"followup_target": ${raw}}`), {
+      defers: true,
+    }),
+  ),
+  ...['"one\\n/two"', '"one\\n"', '"one\\n/"'].map((raw) =>
+    policyCase(
+      "F5 directory " + raw,
+      policy(`- Review-options: {"changelog_fragment_dir": ${raw}}`),
+      {
+        defers: true,
+      },
+    ),
+  ),
+  ...['" default"', '""', '"a "', '"a\\u0001b"', '"a;b"'].map((key) =>
+    policyCase("F6 lane key " + key, policy(`- Retro lanes: {${key}: "direct"}`), { defers: true }),
+  ),
+  policyCase(
+    "F7 source starting with dots",
+    { ...policy("- High risk: source:..example"), "..example": "x\n" },
+    { defers: true },
+  ),
+  ...[
+    ["double", 'surface:\n    "orchestrator_min_phases": 2.0'],
+    ["single", "surface:\n    'orchestrator_min_phases': 2.0"],
+    ["flow double", 'surface: {"orchestrator_min_phases": 2.0}'],
+    ["flow single", "surface: {'orchestrator_min_phases' : 2.0}"],
+    ["signed", "surface:\n    orchestrator_min_phases: +2.0"],
+  ].map(([name, yaml]) =>
+    surface("F8 " + name + " quoted float", ["--phases", "2", "--approved"], {
+      assets: `preferences:\n  ${yaml}\n`,
+    }),
+  ),
+  ...["2.0", "1e0", "0.0"].map((raw) =>
+    surface("F3 float Surface root " + raw, ["--stacked", "--approved"], {
+      files: policy("- Surface: " + raw),
+      defers: true,
+    }),
+  ),
+  ...[
+    ["trailing U+00A0", "orchestrator_min_phases: 2.0\u00a0"],
+    ["trailing U+2028", "orchestrator_min_phases: 2.0\u2028"],
+    ["leading U+00A0", "orchestrator_min_phases: \u00a02.0"],
+  ].map(([name, line]) =>
+    surface("F8 " + name, ["--phases", "2", "--approved"], {
+      assets: prefs("surface:", "  " + line),
+      defers: true,
+    }),
+  ),
+  ...[
+    ["between entries", "\n    orchestrator_min_phases: 2.0\r    orchestrator_min_hours: 4\n"],
+    ["as every line end", "\r    orchestrator_min_phases: 2.0\r    orchestrator_min_hours: 4\r"],
+  ].map(([name, rest]) =>
+    surface("F8 bare CR " + name, ["--phases", "2", "--approved"], {
+      assets: "preferences:\n  surface:" + rest,
+      defers: true,
+    }),
+  ),
+  policyCase("F11 repeated review-required", policy("- Publish-mode: queue-on-publish"), {
+    args: ["--repo", ".", "--review-required", "bogus", "--review-required=yes"],
+    defers: true,
+  }),
+  surface("F8 anchored threshold defers", ["--phases", "2", "--approved"], {
+    assets: prefs("x: &two 2.0", "surface:", "  orchestrator_min_phases: *two"),
+    defers: true,
+  }),
+  surface("unknown Surface option is ignored", ["--phases", "3", "--approved"], {
+    files: policy('- Surface: {"nope": 1.5, "orchestrator_min_phases": 3}'),
+  }),
+  surface("policy diagnostics are silent", ["--phases", "3", "--approved"], {
+    files: policy("- Implement: a", "- Frobnicate: b", "- Land:"),
+  }),
+  surface("duplicate Conversations denies", ["--phases", "3"], {
+    assets: prefs("new_conversations: allow"),
+    files: policy("- Conversations: allow", "- Conversations: allow"),
+    defers: true,
+  }),
+  surface("float threshold forms", ["--phases", "3", "--approved"], {
+    assets: prefs(
+      "surface:",
+      "  orchestrator_min_phases: 9.0  # float",
+      "  orchestrator_min_hours: 1.5",
+    ),
+  }),
+  classify("float threshold in assets", rubric(0, 0, 0, 0, 0, 0), {
+    assets: prefs("surface:", "  orchestrator_min_phases: 2.0"),
+  }),
+  ...typedPolicies.flatMap(([name, lines]) => [
+    policyCase(name, policy(...lines)),
+    policyCase(name + " (full)", policy(...lines), { args: ["--repo", ".", "--full"] }),
+  ]),
+  ...unsure.map(([name, line]) => policyCase(name, policy(line), { defers: true })),
+  policyCase("source file exists", {
+    ...policy("- High risk: source:src/a.ts"),
+    "src/a.ts": "x\n",
+  }),
+  policyCase("review required with default", policy("- Land: queue"), {
+    args: ["--repo", ".", "--review-required", "no"],
+  }),
+  policyCase(
+    "review required overrides queue-on-publish",
+    policy("- Publish-mode: queue-on-publish"),
+    {
+      args: ["--repo", ".", "--review-required=yes"],
+    },
+  ),
+  policyCase("review required with errors", policy("- Frobnicate: b"), {
+    args: ["--repo", ".", "--review-required", "yes"],
+  }),
+  policyCase("review required without policy", undefined, {
+    args: ["--repo", ".", "--review-required", "no"],
+  }),
+  policyCase("check without policy", undefined, { args: ["--repo", ".", "--check"] }),
+  policyCase("check with a link", policy("- Implement: [x](missing.md)"), {
+    args: ["--repo", ".", "--check"],
+    defers: true,
+  }),
+  policyCase("context tokens", policy("- Land: queue"), {
+    args: ["--repo", ".", "--context-tokens", "5"],
+    defers: true,
+  }),
+  policyCase("repo is a file", { file: "x\n" }, { args: ["--repo", "file"], defers: true }),
 ];
 
 function listing(dir: string): string[] {
@@ -375,4 +603,46 @@ for (const spec of cases) {
       rmSync(sandbox, { recursive: true, force: true });
     }
   });
+}
+
+// This repository's own policy.
+for (const full of [[], ["--full"]]) {
+  await test("policy of this repository " + full.join(), () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "selection-parity-"));
+    try {
+      const assets = join(sandbox, "assets.yaml");
+      const env = { PATH: process.env.PATH, HOME: sandbox, AGENT_ORCHESTRATION_ASSETS: assets };
+      for (const args of [full, ["--review-required", "yes", ...full]]) {
+        const actual = runPolicy(["--repo", root, ...args], { cwd: sandbox, assetsPath: assets });
+        compare("policy", ["--repo", root, ...args], sandbox, env, actual);
+      }
+      const surfaced = runSurface(["--phases", "3", "--approved", ...full], {
+        cwd: root,
+        assetsPath: assets,
+      });
+      compare("surface", ["--phases", "3", "--approved", ...full], root, env, surfaced);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+}
+
+function compare(
+  kind: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  actual: SelectionResult,
+): void {
+  const expected = spawnSync(orch.file, [...orch.lead, kind, ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { ...env, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1" },
+  });
+  assert.equal(actual.kind, "handled", JSON.stringify(actual));
+  assert.deepEqual(
+    [actual.stdout, actual.stderr, actual.exitCode],
+    [expected.stdout, expected.stderr, expected.status],
+    args.join(" "),
+  );
 }
