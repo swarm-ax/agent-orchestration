@@ -27,6 +27,7 @@ export * from "./markers.ts";
 export * from "./merged-lineage.ts";
 export * from "./merged-result-node.ts";
 export * from "./merged-result.ts";
+export * from "./node-locks.ts";
 export * from "./py-json.ts";
 export * from "./py-repr.ts";
 export * from "./py-value.ts";
