@@ -206,12 +206,16 @@ function ports(path: string, state: RecordState, calls: unknown[][]): RecordPort
       return found ? { ...row } : { ...row, ref_identity: json(state.identity) };
     },
     admit: () => undefined,
-    write: reviewWriter(path, new Map(), {
-      env: { AO_HOST_ID: "host-1" },
-      skillVersion: "1.2.3",
-      durable: false,
-      key: () => keys.shift() ?? "",
-    }),
+    write: reviewWriter(
+      path,
+      { map: new Map(), text: "" },
+      {
+        env: { AO_HOST_ID: "host-1" },
+        skillVersion: "1.2.3",
+        durable: false,
+        key: () => keys.shift() ?? "",
+      },
+    ),
   };
 }
 

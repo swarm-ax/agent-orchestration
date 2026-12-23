@@ -57,8 +57,10 @@ const input = (path: string, record: Row): RecordInput => ({
   adjudicate: false,
   coordinates: { base: A, head: B },
 });
+/** No assets file: no ledger preferences, and Python's 2 MB rotation. */
+const NO_ASSETS = { map: new Map(), text: "" };
 const writer = (path: string) =>
-  reviewWriter(path, new Map(), {
+  reviewWriter(path, NO_ASSETS, {
     env: { AO_HOST_ID: "host-1" },
     skillVersion: "1.2.3",
     durable: false,
@@ -303,13 +305,18 @@ void test("the store's writer runs `ready` under its writers' lock with the ledg
   assert.equal(writer(path)(self, admit, ready), undefined);
   assert.deepEqual(seen, ["admit", "ready true 0"]);
   assert.equal(readFileSync(path, "utf8").split("\n").length, 2);
-  // A host without an identity, a ledger due to rotate and a hold never get there.
+  // A host without an identity and a hold never get there.
   const never = () => assert.fail("ready ran before the writer could still defer or hold");
-  const unknown = reviewWriter(ledger(), new Map(), { env: {}, skillVersion: "1.2.3" });
+  const unknown = reviewWriter(ledger(), NO_ASSETS, { env: {}, skillVersion: "1.2.3" });
   assert.throws(() => unknown(self, admit, never), Defer);
+  // A ledger at ROTATE_BYTES rotates under the lock, as Python's does, and `ready` finds it empty.
   const full = ledger();
-  writeFileSync(full, Buffer.alloc(2 * 1024 * 1024, 0x0a)); // ROTATE_BYTES, where Python rotates
-  assert.throws(() => writer(full)(self, admit, never), Defer);
+  writeFileSync(full, Buffer.alloc(2 * 1024 * 1024, 0x0a));
+  const rotated: string[] = [];
+  const empty = () => void rotated.push(`ready ${readFileSync(full).length}`);
+  assert.equal(writer(full)(self, admit, empty), undefined);
+  assert.deepEqual(rotated, ["ready 0"]);
+  assert.equal(statSync(`${full}.archive-0000000000000001`).size, 2 * 1024 * 1024);
   assert.equal(
     writer(ledger())(self, () => "held", never),
     "held",
@@ -325,18 +332,22 @@ void test("the store's writer runs `ready` under its writers' lock with the ledg
   );
 });
 
-void test("the store's writer defers on storage options, split or ordered ledgers", () => {
+void test("the store's writer defers on storage it does not mirror, split or ordered ledgers", () => {
   const path = ledger();
-  const assets: Parameters<typeof reviewWriter>[1] = new Map([
-    ["preferences", new Map([["ledger", new Map()]])],
-  ]);
-  assert.throws(() => reviewWriter(path, assets, { env: {}, skillVersion: "1.2.3" }), Defer);
+  const split = new Map([["preferences", new Map([["ledger", new Map([["layout", "split"]])]])]]);
+  const assets = { map: split, text: "" };
+  const splitting = reviewWriter(path, assets, {
+    env: { AO_HOST_ID: "host-1" },
+    skillVersion: "1.2.3",
+  });
+  assert.throws(() => splitting.check(), Defer);
+  assert.throws(() => splitting({ event: "review-round" }, () => assert.fail("admitted")), Defer);
   writeFileSync(`${path}.order`, "");
   const pass = () => undefined;
   assert.throws(() => writer(path)({ event: "review-round" }, pass), Defer);
   assert.equal(readFileSync(path, "latin1"), "");
   const host = ledger();
-  const unknown = reviewWriter(host, new Map(), { env: {}, skillVersion: "1.2.3" });
+  const unknown = reviewWriter(host, NO_ASSETS, { env: {}, skillVersion: "1.2.3" });
   assert.throws(() => unknown({}, pass), Defer);
 });
 
@@ -372,8 +383,11 @@ void test("the lockless read defers only on what defers, and leaves the rest to 
 
 void test("the writer's check defers on what defers its write and needs no row, before any lock or file (a2b-r2 F2)", () => {
   const seal = { env: { AO_HOST_ID: "host-1" }, skillVersion: "1.2.3" };
-  const check = (path: string, env: Parameters<typeof reviewWriter>[2] = seal) =>
-    reviewWriter(path, new Map(), env).check();
+  const check = (
+    path: string,
+    env: Parameters<typeof reviewWriter>[2] = seal,
+    assets = NO_ASSETS,
+  ) => reviewWriter(path, assets, env).check();
   // A ledger whose folder does not exist yet: only the skill version and the host are checked.
   const fresh = join(temp, `fresh-${made++}`, "ledger.jsonl");
   assert.equal(check(fresh), undefined);
@@ -385,24 +399,47 @@ void test("the writer's check defers on what defers its write and needs no row, 
     assert.throws(() => check(fresh, env), Defer, JSON.stringify(env));
   const version = { message: "the skill version needs Python" };
   assert.throws(() => check(fresh, { ...seal, skillVersion: "dev" }), version);
+  // Ledger preferences the append does not mirror defer too: a key outside its list, a split
+  // layout, a harness overlay.
+  const preferences = (storage: Map<string, unknown>) => ({
+    map: new Map([["preferences", new Map([["ledger", storage]])]]),
+    text: "",
+  });
+  for (const assets of [
+    preferences(new Map([["optimistic_attempts", 3]])),
+    preferences(new Map([["layout", "split"]])),
+    {
+      map: new Map([
+        [
+          "harnesses",
+          new Map([["h", new Map([["preferences", new Map([["ledger", new Map()]])]])]]),
+        ],
+      ]),
+      text: "",
+    },
+  ])
+    assert.throws(() => check(fresh, seal, assets), Defer, JSON.stringify([...assets.map.keys()]));
+  // The assets' own rotation size passes.
+  assert.equal(check(fresh, seal, preferences(new Map([["rotate_bytes", 25_000_000]]))), undefined);
   assert.equal(existsSync(dirname(fresh)), false);
-  // A split or ordered ledger, or one due to rotate, defers as its write would, and stays as it was.
+  // A split or ordered ledger defers as its write would, and stays as it was.
   const ordered = ledger();
   writeFileSync(`${ordered}.order`, "");
   const usage = ledger();
   writeFileSync(`${usage}.usage.jsonl`, "");
-  const full = ledger();
-  writeFileSync(full, Buffer.alloc(2 * 1024 * 1024, 0x0a)); // ROTATE_BYTES, where Python rotates
-  for (const path of [ordered, usage, full]) {
+  for (const path of [ordered, usage]) {
     const before = readFileSync(path);
     assert.throws(() => check(path), Defer, path);
     assert.deepEqual(readFileSync(path), before, path);
     assert.deepEqual(readdirSync(dirname(path)).sort(), [basename(path), ...extra(path)], path);
   }
-  // Just under the rotation size it passes: the write rechecks under its writers' lock.
-  const under = ledger();
-  writeFileSync(under, Buffer.alloc(2 * 1024 * 1024 - 1, 0x0a));
-  assert.equal(check(under), undefined);
+  // A ledger at the rotation size passes and stays as it was: the write rotates it under its
+  // writers' lock, as Python's does.
+  const full = ledger();
+  writeFileSync(full, Buffer.alloc(2 * 1024 * 1024, 0x0a)); // ROTATE_BYTES, where Python rotates
+  assert.equal(check(full), undefined);
+  assert.equal(readFileSync(full).length, 2 * 1024 * 1024);
+  assert.deepEqual(readdirSync(dirname(full)), [basename(full)]);
   // A failure outside the store's own deferrals defers too, as the write's does.
   const file = ledger();
   assert.throws(() => check(join(file, "ledger.jsonl")), Defer);
@@ -417,9 +454,17 @@ const extra = (path: string): string[] =>
 void test("a turn whose write the writer's check defers takes no lock and reads nothing (a2b-r2 F2)", () => {
   const path = ledger();
   const seen: string[] = [];
-  const unknown = reviewWriter(path, new Map(), { env: {}, skillVersion: "1.2.3" });
+  const unknown = reviewWriter(path, NO_ASSETS, { env: {}, skillVersion: "1.2.3" });
   const deferring = ports(path, seen, { write: unknown });
   assert.throws(() => recordReview(input(path, self), deferring), Defer);
   assert.deepEqual(seen, []);
   assert.equal(existsSync(`${path}.reviews.lock.sqlite`), false);
+  // Assets the append does not mirror defer the same way, in a folder not created yet.
+  const fresh = join(temp, `fresh-${made++}`, "ledger.jsonl");
+  const split = new Map([["preferences", new Map([["ledger", new Map([["layout", "split"]])]])]]);
+  const env = { env: { AO_HOST_ID: "host-1" }, skillVersion: "1.2.3" };
+  const storing = ports(fresh, seen, { write: reviewWriter(fresh, { map: split, text: "" }, env) });
+  assert.throws(() => recordReview(input(fresh, self), storing), Defer);
+  assert.deepEqual(seen, []);
+  assert.equal(existsSync(dirname(fresh)), false);
 });
