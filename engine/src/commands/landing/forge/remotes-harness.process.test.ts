@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { after } from "node:test";
 
 import { splitLines } from "../../../core/yaml.ts";
@@ -17,7 +17,8 @@ export { generator };
 export type { Gen };
 
 const SCRIPTS = join(import.meta.dirname, "../../../../../skills/agent-orchestration/scripts");
-export const top = mkdtempSync(join(tmpdir(), "b6f0-remotes-"));
+// Absolute, as Python's `gettempdir` makes it: git runs with this tree as its cwd.
+export const top = mkdtempSync(join(resolve(tmpdir()), "b6f0-remotes-"));
 after(() => rmSync(top, { recursive: true, force: true }));
 export const ENV = {
   PATH: process.env["PATH"] ?? "/usr/bin:/bin",
@@ -53,7 +54,7 @@ export function python(ops: readonly unknown[], env: Record<string, string> = EN
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 0, String(run.error ?? run.stderr));
   return JSON.parse(run.stdout) as unknown[];
 }
 
@@ -70,7 +71,7 @@ export function ported<T>(run: () => T): T | string {
 /** Git in `cwd` under the scratch environment; its trimmed stdout. */
 export function git(cwd: string, args: readonly string[]): string {
   const run = spawnSync("git", args, { cwd, env: ENV, encoding: "utf8" });
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 0, String(run.error ?? run.stderr));
   return run.stdout.trim();
 }
 
