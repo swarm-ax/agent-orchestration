@@ -531,7 +531,6 @@ const cases: Case[] = [
   }),
   policyCase("context tokens", policy("- Land: queue"), {
     args: ["--repo", ".", "--context-tokens", "5"],
-    defers: true,
   }),
   policyCase("repo is a file", { file: "x\n" }, { args: ["--repo", "file"], defers: true }),
 ];

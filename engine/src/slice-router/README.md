@@ -71,8 +71,8 @@ Node, and a command the native binary lacks runs on the Python bridge.
 ## Slice A dispatcher
 
 `dispatchSliceA(command, argv, ctx)` (`slice-a.ts`) runs the ported `classify`,
-`surface`, `policy`, `select`, `defer`, `escalate`, `dispatch-check` and
-`launch` commands behind `routeCommand`. It returns `{ status: "handled",
+`surface`, `policy`, `severity`, `select`, `defer`, `escalate`, `dispatch-check`
+and `launch` commands behind `routeCommand`. It returns `{ status: "handled",
 exitCode, stdout, stderr }` or `{ status: "defer", reason }`; `defer` means
 run the Python command. A command routed to `python-bridge` defers before any
 TypeScript handler runs, so the default `python` engine changes nothing. It

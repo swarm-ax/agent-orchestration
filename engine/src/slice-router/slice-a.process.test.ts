@@ -192,6 +192,7 @@ const cases: Case[] = [
     files: policy,
     cwd: "pkg",
   },
+  { name: "severity", command: "severity", args: [] },
 ];
 
 const listing = (dir: string): string[] => readdirSync(dir, { recursive: true }).map(String).sort();

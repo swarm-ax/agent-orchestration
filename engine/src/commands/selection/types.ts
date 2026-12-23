@@ -5,6 +5,8 @@ export type SelectionEnv = {
   cwd: string;
   /** assets.yaml (`$AGENT_ORCHESTRATION_ASSETS` or the per-user default). */
   assetsPath: string;
+  /** Harness detection; without it, assets with harness overlays defer. */
+  env?: Readonly<Record<string, string | undefined>>;
 };
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */

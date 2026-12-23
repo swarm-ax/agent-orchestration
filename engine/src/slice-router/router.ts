@@ -16,6 +16,7 @@ export const PORTED_COMMANDS: readonly string[] = [
   "classify",
   "surface",
   "policy",
+  "severity",
   "select",
   "defer",
   "escalate",
