@@ -4,7 +4,7 @@
 // and range checks, which take the returned (round, target) pairs, and the findings no review resolves.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { numberedRounds, reviewOutcome, validFindingClasses } from "./outcome.ts";
+import { numberedRounds, refRounds, reviewOutcome, validFindingClasses } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import { isMap, projectedCounts, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
@@ -193,9 +193,9 @@ function notReady(
 }
 
 /**
- * `_validate_resolutions` for the review `row` at ledger position `n` (1-based) over the ref's `rows`:
- * the source check, then each --resolves value in order. The caller still runs the empty-delta and
- * range checks on the returned pairs.
+ * `_validate_resolutions` for the review `row` at ledger position `n` (1-based) over the ref's `rows`
+ * and their `counts` (`numbered_rounds`, the row's last): the source check, then each --resolves
+ * value in order. The caller still runs the empty-delta and range checks on the returned pairs.
  */
 export function checkResolutions(
   row: Row,
@@ -204,11 +204,11 @@ export function checkResolutions(
   runs: readonly string[],
   rows: readonly Row[],
   retry: Retry,
+  counts: readonly number[] = numberedRounds([...rows.slice(0, n - 1), row], options),
 ): ResolutionCheck {
   if (!Object.hasOwn(row, "run_id")) throw new TypeError("a resolving review needs a run_id");
   const runId = row.run_id;
   const invalid = (message: string): ResolutionCheck => ({ kind: "invalid", message });
-  const counts = numberedRounds([...rows.slice(0, n - 1), row], options);
   const round = counts.at(-1) ?? 0;
   if (!resolutionSourceReady(row, round, options))
     return invalid(
@@ -264,6 +264,18 @@ export interface Independence {
   readonly verifies: (row: Row, reviewed: readonly Row[]) => boolean;
 }
 
+/** #1716: the rows are a PR's and its linked issues' rounds in ledger order. */
+export interface LinkedRounds {
+  /** The range the PR lands, which stands for the last round's. */
+  readonly landing?: { readonly base?: unknown; readonly head?: unknown };
+  /** Each row's ref: a round counts, a verifier reads, and a row under the PR's rule clears and
+   *  verifies, only through its own ref's rows. */
+  readonly refs?: readonly unknown[];
+  /** A row's own rule in place of the PR's: whether it holds, whatever its range, outcome or items,
+   *  until a --resolves of its run under any ref clears it; undefined keeps the PR's rule. */
+  readonly blocking?: (index: number) => boolean | undefined;
+}
+
 /**
  * `pending_verification` without a landing range, accepted reviews or rebase errors: the runs whose
  * unexecuted items no later qualifying review of the same range verifies.
@@ -271,24 +283,29 @@ export interface Independence {
 function pending(
   checked: readonly Numbered[],
   options: ReviewOptions,
+  refs: readonly unknown[],
   independence?: Independence,
 ) {
-  const gaps = new Map<string, Row>();
-  for (const [row, n] of checked) {
+  const gaps = new Map<string, readonly [Row, unknown]>();
+  for (const [index, [row, n]] of checked.entries()) {
     const key = runKey(row.run_id);
     if (Object.hasOwn(row, "unexecuted")) {
       if (key === undefined) throw new Error("repair the malformed required verification");
-      gaps.set(key, row);
+      gaps.set(key, [row, refs[index]]);
       continue;
     }
     if (gaps.size === 0 || row._implementer_run === true) continue;
     if (!resolutionSourceReady(row, n, options)) continue;
     const full = row.result === "clean" && !truthy(row.delta_from) && !ranged(row);
     const explicit = new Set(listed(row).map(runKey));
-    const verified = [...gaps].filter(
-      ([run, gap]) => row.base === gap.base && row.head === gap.head && (full || explicit.has(run)),
-    );
-    const reviewed = checked.slice(0, n).map(([review]) => review);
+    const verified = [...gaps].filter(([run, [gap, ref]]) => {
+      const same = ref === refs[index] && row.base === gap.base && row.head === gap.head;
+      return same && (full || explicit.has(run));
+    });
+    const reviewed = checked
+      .slice(0, n)
+      .filter((_, at) => refs[at] === refs[index])
+      .map(([review]) => review);
     if (verified.length > 0 && independence?.verifies(row, reviewed) === true)
       for (const [run] of verified) gaps.delete(run);
   }
@@ -308,15 +325,17 @@ function pending(
  * run resolves anything. A delta keeps only its resolutions of non-blocking targets
  * (`_filter_delta_resolutions` checks the others in git), and neither a full review of a later range
  * nor a final cap decision (`_after_final_review`) clears a review. A round whose shape the strict
- * ledger read refuses throws.
+ * ledger read refuses throws. `linked` reads a PR's and its linked issues' rounds (#1716).
  */
 export function openFindings(
   rows: readonly Row[],
   options: ReviewOptions,
   independence?: Independence,
+  linked: LinkedRounds = {},
 ): Row[] {
   if (!rows.every(reviewRowShape)) throw new Error("repair the malformed review round");
-  const counts = numberedRounds(rows, options);
+  const refs = linked.refs ?? [];
+  const counts = refRounds(rows, refs, options);
   const author = (run: unknown) => {
     const key = runKey(run);
     return independence === undefined || (key !== undefined && independence.authors.has(key));
@@ -341,18 +360,26 @@ export function openFindings(
     if (typeof raw.run_id === "string" && resolutionTarget(row)) earlier.set(raw.run_id, [row, n]);
     return [row, n];
   });
-  const last = rows.at(-1);
+  const last = linked.landing ?? rows.at(-1);
   const bound = ([row]: Numbered) => truthy(row.base) && row.dirty === false;
   const onRange = (numbered: Numbered) =>
     bound(numbered) && numbered[0].base === last?.base && numbered[0].head === last?.head;
-  const [resolved, resolvedOnRange] = [resolvedBy(checked), resolvedBy(checked.filter(onRange))];
-  const held = pending(checked, options, independence);
+  const cleared = (reviews: readonly Numbered[]) =>
+    [resolvedBy(reviews), resolvedBy(reviews.filter(onRange))] as const;
+  const across = cleared(checked);
+  const within = new Map(
+    [...new Set(refs)].map((ref) => [ref, cleared(checked.filter((_, at) => refs[at] === ref))]),
+  );
+  const held = pending(checked, options, refs, independence);
   return checked
-    .filter((numbered) => {
+    .filter((numbered, index) => {
       const run = runKey(numbered[0].run_id);
-      if (held.has(run)) return true;
-      if (!bound(numbered) || !blocks(numbered, options)) return false;
-      return !(onRange(numbered) ? resolvedOnRange : resolved).has(run);
+      const rule = linked.blocking?.(index) ?? (held.has(run) ? "held" : undefined);
+      if (rule === "held") return true;
+      if (!(rule ?? (bound(numbered) && blocks(numbered, options)))) return false;
+      const [resolved, onLanding] =
+        (rule === undefined ? within.get(refs[index]) : across) ?? across;
+      return !(onRange(numbered) ? onLanding : resolved).has(run);
     })
     .map(([row]) => row);
 }

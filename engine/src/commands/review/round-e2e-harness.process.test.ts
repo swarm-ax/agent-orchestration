@@ -28,7 +28,7 @@ import {
   roundLineage,
   runReviewRound,
 } from "./entry.ts";
-import type { RecordPorts, RoundPorts, Row, StartHook } from "./entry.ts";
+import type { RecordPorts, RoundPorts, Row, StartHook, TailHooks } from "./entry.ts";
 import { capRecorder, recorder } from "./record-harness.process.test.ts";
 import type { CapState } from "./record-harness.process.test.ts";
 import { body, roundPorts } from "./round-harness.process.test.ts";
@@ -113,6 +113,7 @@ function recordPorts(
   locks?: RecordPorts["locks"],
   env = HOST,
   rounds: readonly Row[] = [],
+  evidence: TailHooks["evidence"] = () => undefined,
 ): RecordPorts {
   const observed = { source: "checkout", supplied: base, target: null };
   const cap = capRecorder({ ...CAP, observed, rounds: [...rounds] }).hooks;
@@ -131,7 +132,7 @@ function recordPorts(
     cap: lineageStart === undefined ? cap : { ...cap, lineageStart },
     tail: {
       adjudications: () => [],
-      evidence: () => undefined,
+      evidence,
       manifest: () => ({}),
       ci: () => ({ failed: [], fixes: [] }),
     },
@@ -163,12 +164,14 @@ export const ledgerRows = (path: string): Row[] =>
     });
 
 /** The PR's checkout and the base its cap step observes; the argv says whether a round has a range.
- *  `rounds` are the earlier rounds the cap step's history reads (none by default). */
+ *  `rounds` are the earlier rounds the cap step's history reads (none by default), and `evidence`
+ *  is the turn's evidence check (none holds by default). */
 export type Range = {
   readonly cwd: string;
   readonly base: string;
   readonly head: string;
   readonly rounds?: readonly Row[];
+  readonly evidence?: TailHooks["evidence"];
 };
 export type Run = {
   readonly rc: number;
@@ -206,7 +209,15 @@ export function run(
   const record: typeof ports.record = (input, context) => {
     const turn = recordReview(
       input,
-      recordPorts(input.path, range.base, context.lineageStart, locks, host, range.rounds),
+      recordPorts(
+        input.path,
+        range.base,
+        context.lineageStart,
+        locks,
+        host,
+        range.rounds,
+        range.evidence,
+      ),
     );
     events.push(`appended ${count()}`);
     if (turn.kind === "recorded") earlier.push(turn.earlier.length);
