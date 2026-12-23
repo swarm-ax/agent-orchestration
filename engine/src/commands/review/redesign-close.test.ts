@@ -26,7 +26,8 @@ const REF = "PR-12";
 const sha = (char: string) => char.repeat(40);
 const [BASE, H1, H2, H3] = [sha("a"), sha("1"), sha("2"), sha("3")];
 const FILES = ["lib/b.ts", "src/a.ts"];
-const METRICS: LineageMetrics = { prodFiles: FILES, allFiles: FILES, prodLoc: 2, effectiveLoc: 2 };
+// The closing records the effective LOC, as review-pack's start compares it with the parent's.
+const METRICS: LineageMetrics = { prodFiles: FILES, allFiles: FILES, prodLoc: 5, effectiveLoc: 2 };
 const NOT_RECORDED = (cause: string) =>
   `lineage: redesign close not recorded (${cause}); the round stands, and the redesign starts without this PR's lineage`;
 const CLOSED =
@@ -88,6 +89,7 @@ function state(path: string) {
       entry.depth,
       entry.lineageId,
       entry.updatedAtMs,
+      entry.prodLoc,
     ]);
     const sql = "SELECT path, verified_head_sha AS v FROM certified_blobs ORDER BY pr_ref, path";
     const certs = store.db
@@ -133,8 +135,8 @@ void test("the close seals the newest round's certified head, not the closing ro
   assert.equal(close(rows, given), undefined);
   assert.deepEqual(calls, ["open", "metrics a..1", "close"]);
   const { rows: lineage, certs } = state(path);
-  const [[prRef, head, depth, key, updated] = []] = lineage;
-  assert.deepEqual([lineage.length, prRef, head, depth, updated], [1, REF, H1, 0, 7]);
+  const [[prRef, head, depth, key, updated, loc] = []] = lineage;
+  assert.deepEqual([lineage.length, prRef, head, depth, updated, loc], [1, REF, H1, 0, 7, 2]);
   assert.ok(isKey(key), String(key));
   assert.deepEqual(
     certs,
@@ -312,5 +314,38 @@ void test("a store write that fails names a fixed cause, and a locked store says
   assert.equal(close(rows, plain), NOT_RECORDED("the state store write failed"));
   const locked = { ...base, writer: writer(lockedError) };
   assert.equal(close(rows, locked), NOT_RECORDED("the state store is locked"));
+  assert.deepEqual(state(path).rows, []);
+});
+
+void test("only a review round's head is the closed head: a self-review certifies nothing", (t) => {
+  const path = storeFile(t);
+  certify(path, H1, ["lib/b.ts"]);
+  certify(path, H3, ["src/a.ts"]);
+  const { calls, ports: given } = ports(path);
+  const self = { event: "self-review", repo: REPO, ref: REF, base: BASE, head: H3, dirty: false };
+  assert.equal(close([review("r1", H1), self, closing(H2)], given), undefined);
+  assert.deepEqual(calls, ["open", "metrics a..1", "close"]);
+  assert.equal(state(path).rows[0]?.[1], H1);
+});
+
+void test("a store read that fails names a fixed cause, and a locked store says so", (t) => {
+  const path = storeFile(t);
+  const base = ports(path).ports;
+  const writer = (thrown: unknown) => () => {
+    const opened = base.writer();
+    if (!opened.ok) return opened;
+    const read = () => {
+      throw thrown;
+    };
+    return { ok: true as const, store: { ...opened.store, read } };
+  };
+  const rows = [closing(H2)];
+  const plain = { ...base, writer: writer(new Error("boom /abs/path\n")) };
+  assert.equal(close(rows, plain), NOT_RECORDED("the state store read failed"));
+  const busy = Object.assign(new Error("database is busy /abs/path"), { errcode: 5 });
+  assert.equal(
+    close(rows, { ...base, writer: writer(busy) }),
+    NOT_RECORDED("the state store is locked"),
+  );
   assert.deepEqual(state(path).rows, []);
 });
