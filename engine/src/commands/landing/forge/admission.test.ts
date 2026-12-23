@@ -190,6 +190,21 @@ void test("F15.4: a reviewed admission that matches is checked, saved and settle
   valueError(moved.got, `queued head ${H} on dev does not match the admitted reviewed range`);
   assert.equal(moved.a["_landing_recovery"], fix(null, H));
   assert.deepEqual(moved.events, []);
+  // `reviewed or _read_admission(...)` reads the file for an empty range, and `_save_admission`'s
+  // `current[key]` raises KeyError for a range without head or base_ref: both defer before the write.
+  const empty = attempt((ports, a) =>
+    confirmAdmission(ports, a, ADMISSION, "queued", H, "main", new Map()),
+  );
+  assert.ok(empty.got instanceof Defer, String(empty.got));
+  assert.deepEqual(empty.events, [
+    ["read", PATH],
+    ["effect", undefined],
+  ]);
+  const partial = attempt((ports, a) =>
+    confirmAdmission(ports, a, ADMISSION, "queued", H, null, dict({ head: H })),
+  );
+  assert.ok(partial.got instanceof Defer, String(partial.got));
+  assert.deepEqual(partial.events, [["effect", H]]);
 });
 
 void test("F15.4: the admission file reads as a dict, else as empty", () => {
@@ -224,6 +239,20 @@ void test("F15.1, F15.5 and F15.6: GitHub's one-call state", () => {
   assert.deepEqual(observed.events, [
     ["state", REF, null, 1005],
     ["read", PATH],
+  ]);
+  // Python passes `on_retry_removed` only with a retry id.
+  const keys: string[][] = [];
+  for (const retry of [null, "ev-1"]) {
+    const record = (options: Record<string, unknown>) => {
+      keys.push(Object.keys(options).sort());
+      return [H, "main", "open", []];
+    };
+    const a = { ...github, retry_removed: retry };
+    attempt((ports, copy) => githubOneCallState(ports, copy, ADMISSION), a, { state: record });
+  }
+  assert.deepEqual(keys, [
+    ["deadline", "retryRemoved", "timeout"],
+    ["deadline", "onRetryRemoved", "retryRemoved", "timeout"],
   ]);
   const removed = attempt((ports, a) => githubOneCallState(ports, a, ADMISSION), github, {
     state: () => [H, "main", "removed", dict({ reason: "conflict", id: "ev-1" })],
