@@ -18,6 +18,8 @@ import type { Op } from "./turn-harness.process.test.ts";
 
 const URL = "https://github.com/o/r/pull/7";
 const CANDIDATE = { written: false, extra: { candidate_sha256: "f".repeat(64) } };
+/** What `reviewed_range` returns for a range on the checkout. */
+const RANGE = { base: A, head: B, dirty: false, evidence: ["ci"] };
 const pick = <T>(...values: T[]) => fc.constantFrom(...values);
 /** Mostly no flag, sometimes one of the choices. */
 const seldom = (...choices: (readonly string[])[]): fc.Arbitrary<readonly string[]> =>
@@ -26,7 +28,6 @@ const seldom = (...choices: (readonly string[])[]): fc.Arbitrary<readonly string
     { weight: choices.length * 2, arbitrary: fc.constantFrom(...choices) },
   );
 const DEFERRED = [
-  ["--base", A, "--head", B],
   ["--head", B],
   ["--reviewer", "p:m@high"],
   ["--cap"],
@@ -86,6 +87,12 @@ const roundArgv = fc.record({
     ["--merge-from", A, "--delta-from", C],
     ["--adjudicate"],
     ["--forge-state", "s.json"],
+  ),
+  range: seldom(
+    ["--base", A, "--head", B],
+    ["--base", A, "--head", B, "--evidence", "ci", "--dirty"],
+    ["--base", "abc", "--head", B],
+    ["--base", A, "--head", B, "--rebase-from", C],
   ),
   deferred: fc.oneof(
     { weight: 500, arbitrary: fc.constant([]) },
@@ -198,6 +205,7 @@ const stateArb = fc.record({
   project_error: rare(null, "Review-options.max_rounds: expected an integer"),
   options: fc.constantFrom(...OPTIONS),
   checkout_ref: pick(null, "https:-github.com-o-r-pull-7"),
+  range: pick(null, RANGE),
   turn: turnArb,
   rc: pick(0, 2),
 });
@@ -257,6 +265,8 @@ const SELF = ["review-round", "--ref", "PR-1", "--self", "--run-id", "r1"];
 const REVIEW = ["review-round", "--ref", "PR-1", "--run-id", "r1", "--result", "clean"];
 const FRESH = { target: { skill: null, reviewable: true, policy: { name: "target" } } };
 const SKILL = { target: { skill: "skill 1.2 needs 1.3", reviewable: true, policy: {} } };
+// A known target tip: Python's `promote` may raise a ranged row's risk by its High risk rules.
+const TIPPED = { target: { ...FRESH.target, tip: C }, range: RANGE };
 // Python answers these before any deferred rule: TypeScript answers them too, so the comparison
 // checks them rather than counting a defer.
 const ANSWERED: readonly (readonly [readonly string[], State])[] = [
@@ -270,6 +280,11 @@ const EDGES: readonly (readonly [readonly string[], State])[] = [
   [REVIEW, fixedState({}, CANDIDATE)],
   [REVIEW, fixedState({ compat: "skill 2.0 required", warning: "drift" })],
   [[...REVIEW, "--base", A, "--head", B], fixedState(FRESH)],
+  [
+    [...REVIEW, "--base", A, "--head", B, "--evidence", "ci"],
+    fixedState({ ...FRESH, range: RANGE }),
+  ],
+  [[...REVIEW, "--base", A, "--head", B], fixedState({ ...TIPPED, range: {} })],
   [[...REVIEW, "--repo-name", "o-r"], fixedState({ checkout_repo: "o-r" })],
   [[...REVIEW.slice(0, 5), ...report("advisory.md")], fixedState()],
   [[...REVIEW.slice(0, 5), ...report("blocking.md"), "--resolves", "r0"], fixedState()],
@@ -286,11 +301,23 @@ const EDGES: readonly (readonly [readonly string[], State])[] = [
   ...ANSWERED,
 ];
 
+/**
+ * A flag TypeScript defers before the turn never meets the stubbed turn's KeyError: Python raises it
+ * inside `_record_review`, after the point where TypeScript hands the command back.
+ */
+function withoutKeyError<T extends { readonly turn: object }>(
+  argv: { readonly deferred: readonly string[] },
+  state: T,
+): T {
+  if (argv.deferred.length === 0) return state;
+  return { ...state, turn: { ...state.turn, retries: [] } };
+}
+
 void test("review-round from the compatibility hold to the report matches the Python oracle", () => {
   const rounds = [
     ...EDGES.map(([argv, state]) => [argv, state, temp] as const),
     ...sample(fc.tuple(roundArgv, stateArb, homeArb), 2400, 617_62).map(
-      ([argv, state, home]) => [flatten(argv), state, home] as const,
+      ([argv, state, home]) => [flatten(argv), withoutKeyError(argv, state), home] as const,
     ),
   ];
   const namespaces = parsed(rounds.map(([argv]) => argv));
@@ -337,6 +364,8 @@ void test("review-round from the compatibility hold to the report matches the Py
     ',3,"o-r","2026-12-22T09:30:15+00:00",[',
     '"2026-12-22T09:30:15+00:00",["preferences"]]',
     `"checkout_head":"${B}"}`,
+    '["reviewedRange","/default"]',
+    `"role":"reviewer","base":"${A}","head":"${B}","dirty":false,"evidence":["ci"],"result":"clean"`,
   ]);
 });
 
@@ -345,6 +374,7 @@ void test("review-round from the compatibility hold to the report matches the Py
 void test("a deferred review-round never reaches the write", () => {
   const cases: (readonly [readonly string[], State])[] = [
     ...DEFERRED.map((flags) => [[...REVIEW.slice(0, 5), ...flags], fixedState(FRESH)] as const),
+    [[...REVIEW, "--base", A, "--head", B], fixedState(TIPPED)],
     ...RARE_ASSETS.map((assets) => [SELF, fixedState({ assets })] as const),
   ];
   const namespaces = parsed(cases.map(([argv]) => argv));

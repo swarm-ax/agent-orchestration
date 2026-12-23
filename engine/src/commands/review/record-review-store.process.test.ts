@@ -161,7 +161,7 @@ void test("the reviews lock comes first and only the write takes the ledger's wr
     locks: {
       lock: (lock, work) => {
         assert.equal(busy(path), false, "the writers' lock is free when the reviews lock is taken");
-        return base.locks.lock(lock, work);
+        return (base.locks ?? assert.fail("the ports take the reviews lock")).lock(lock, work);
       },
     },
   });
