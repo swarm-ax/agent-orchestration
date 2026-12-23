@@ -4,3 +4,4 @@ assets.yaml
 catalog.local.yaml
 .venv/
 node_modules/
+skills/agent-orchestration/scripts/engine.mjs

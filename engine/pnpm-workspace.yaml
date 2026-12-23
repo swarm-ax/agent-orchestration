@@ -9,5 +9,7 @@ minimumReleaseAgeExclude:
   - "@swarm-ax/swarmready-tools-linux-arm64-musl"
   - "@swarm-ax/swarmready-tools-darwin-arm64"
 allowBuilds:
+  # The platform package carries the binary; the script only re-checks it.
+  esbuild@0.28.2: false
   node@runtime:26.15.0: true
   scriptc@0.5.2: true

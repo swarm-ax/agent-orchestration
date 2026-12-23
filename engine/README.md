@@ -101,6 +101,13 @@ to exercise these decisions. Set `AO_TEST_COMPILER_COMPARE` to a different exact
 running the process test to opt into a real comparison. The CLI exits 2 when
 the requested version equals the baseline.
 
+## Node bundle
+
+`pnpm build:bundle [output]` writes `scripts/engine.mjs` in the skill folder: one readable file
+built from `src/native.ts`, the binary's entry, for a host with Node 26 and no native binary (#618).
+The file is generated and ignored by git. `--self-check` reports the binary's identity fields plus
+`"runtime": "node-bundle"`. Nothing routes to it yet.
+
 ## Local JSON-RPC daemon
 
 Run `node /path/to/engine/src/cli.ts daemon --foreground` in the caller's working directory.

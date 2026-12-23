@@ -58,7 +58,7 @@ function hostTarget(): Target {
   return host;
 }
 
-function inputDigest(): string {
+export function inputDigest(): string {
   // tooling/guard is compiled into the binary through the `hook pre-tool-use` entry.
   const files = ["src", "tooling/guard"]
     .flatMap((root) => readdirSync(root, { recursive: true, withFileTypes: true }))
@@ -185,7 +185,8 @@ function commitTree(root: string): string {
   );
 }
 
-function stampDefines(fallbackTree: string): string[] {
+/** The build identity as compile-time constants; `--self-check` reads them. */
+export function stampValues(fallbackTree: string): Record<string, string> {
   const rawVersion = process.env.AO_BUILD_ENGINE_VERSION;
   const skillPath = new URL("../../skills/agent-orchestration/SKILL.md", import.meta.url);
   const frontMatter =
@@ -207,10 +208,12 @@ function stampDefines(fallbackTree: string): string[] {
   if (!gitTreePattern.test(sourceTree)) {
     throw new Error(`Invalid AO_BUILD_SOURCE_TREE: ${JSON.stringify(sourceTree)}`);
   }
-  return [
-    `--define=process.env.AO_BUILD_ENGINE_VERSION=${JSON.stringify(engineVersion)}`,
-    `--define=process.env.AO_BUILD_SOURCE_TREE=${JSON.stringify(sourceTree)}`,
-  ];
+  return {
+    "process.env.AO_BUILD_ENGINE_VERSION": JSON.stringify(engineVersion),
+    "process.env.AO_BUILD_SOURCE_TREE": JSON.stringify(sourceTree),
+    // The Node bundle replaces this one; stamped here too so the environment cannot claim it.
+    "process.env.AO_BUILD_RUNTIME": JSON.stringify("native"),
+  };
 }
 
 function buildOptions(args: string[], host: Target) {
@@ -308,7 +311,10 @@ function main(): void {
         Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
       }
       const binary = join(state, "orch");
-      compile("build", [...stampDefines(before), "--strip", "--no-keep-llvm", "-o", binary], env);
+      const defines = Object.entries(stampValues(before)).map(
+        ([name, value]) => `--define=${name}=${value}`,
+      );
+      compile("build", [...defines, "--strip", "--no-keep-llvm", "-o", binary], env);
       verifyHeader(binary, target);
       if (inputDigest() !== before)
         throw new Error("Native build inputs changed; rerun the build.");
@@ -324,9 +330,11 @@ function main(): void {
   }
 }
 
-try {
-  main();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  }
 }

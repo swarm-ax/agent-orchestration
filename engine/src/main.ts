@@ -66,14 +66,17 @@ function selfCheck(): number {
     );
     return 1;
   }
+  const report = {
+    schema: 1,
+    engine_version: engineVersion,
+    source_tree: sourceTree,
+    platform: process.platform,
+    arch: process.arch,
+  };
   console.log(
-    JSON.stringify({
-      schema: 1,
-      engine_version: engineVersion,
-      source_tree: sourceTree,
-      platform: process.platform,
-      arch: process.arch,
-    }),
+    process.env.AO_BUILD_RUNTIME === "node-bundle"
+      ? JSON.stringify({ ...report, runtime: "node-bundle" })
+      : JSON.stringify(report),
   );
   return 0;
 }
