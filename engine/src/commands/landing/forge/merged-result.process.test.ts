@@ -104,6 +104,8 @@ void test("the merged-result check decides and prints as _merged_result_check", 
       for (const line of theirs.lines) seen.add(line);
       if (theirs.result === true) seen.add("passed");
       if (own.result === "defer") {
+        // #1646 F1: a defer prints nothing, so Python's run of it prints each line once.
+        assert.deepEqual(own.lines, [], `op ${index} deferred after output: ${JSON.stringify(op)}`);
         deferred++;
         continue;
       }

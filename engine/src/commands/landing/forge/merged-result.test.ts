@@ -215,10 +215,14 @@ void test("what node would pass or order otherwise defers", () => {
     { check: EXITED(1, `${"x".repeat(199)}\xf0\x9f\x98\x80`) },
     { check: EXITED(0, "", [{ pid: 7, name: "caf\u00e9" }]) },
     { removed: false },
+    // #1646 F1: a cleanup that defers drops what the check already printed.
+    { git: { "merge-tree": out(1) }, removed: false },
+    { check: EXITED(2, "last\n", [{ pid: 7, name: "sleep" }]), removed: false },
   ];
   for (const script of cases) {
     const done = run(script);
     assert.ok(done.result instanceof Defer, JSON.stringify(script));
+    assert.deepEqual(done.lines, [], JSON.stringify(script));
     // Once the directory exists, it goes.
     if (done.tree.length > 0 && !script.make) assert.equal(done.tree.at(-1), `remove ${DIR}`);
   }

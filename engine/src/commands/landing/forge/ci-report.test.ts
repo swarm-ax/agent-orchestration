@@ -142,6 +142,28 @@ void test("the advisory cache is read and written inside its lock, a failed writ
   );
 });
 
+void test("#1646 F1: an advisory cache that defers drops the draft's lines printed before it", () => {
+  const range: ForgeRange = {
+    repo: "github.com/o/r",
+    target: "github.com/o/r#12",
+    base: "c".repeat(40),
+    base_ref: "main",
+    head: SHA,
+    draft: true,
+    checks: [{ name: "lint", status: "skipped", required: 1.5 }],
+  };
+  const printed: string[] = [];
+  reportRangeCi(cachePorts([], false, printed), "/l/ledger.jsonl", range);
+  assert.equal(printed.length, 2);
+  assert.ok(printed[0]?.startsWith(`CI at ${SHA}: `) === true);
+  // Past 4,300 digits the cache limit defers, after the summary line.
+  const env = { AGENT_ORCHESTRATION_CI_ADVISORY_CACHE_LIMIT: `${"0".repeat(4300)}1` };
+  const lines: string[] = [];
+  const ports = { ...cachePorts([], false, lines), env };
+  assert.throws(() => reportRangeCi(ports, "/l/ledger.jsonl", range), Defer);
+  assert.deepEqual(lines, []);
+});
+
 void test("a GitHub rollup is read once per replay and reused only for its item and head", () => {
   const calls: unknown[] = [];
   const rollup: Check[] = [{ name: "lint", status: "failed", required: true }];
