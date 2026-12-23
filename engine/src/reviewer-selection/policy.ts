@@ -152,8 +152,10 @@ export function modelPolicy(
   if (named && avoid(mid)) return "avoid";
   const covering = named ? coveringGroups(pool, modelKeys(mid, model)) : [];
   if (group !== undefined) covering.push(group);
-  const policies =
-    covering.length > 0 ? covering.map((item) => groupPolicy(pool, item)) : [groupPolicy(pool)];
+  const policies: YamlValue[] =
+    covering.length > 0
+      ? covering.map((item): YamlValue => groupPolicy(pool, item))
+      : [groupPolicy(pool)];
   if (named && unreadableGroups(pool)) policies.push("avoid");
   return restrictive(policies);
 }

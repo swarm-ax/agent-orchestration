@@ -1,5 +1,7 @@
 import { parseFlags, text, usageError, type Spec } from "./argv.ts";
+import { assetsPresent } from "./assets-shape.ts";
 import { badPairs, badPairsNote, offeredPairs, requireEmptySandbox } from "./inputs.ts";
+import { selectRanked } from "./rank.ts";
 import {
   action,
   deferNow,
@@ -27,12 +29,10 @@ const SELECT: Spec = {
   required: [],
 };
 
-const stop = (rc: number, line: string, next: string): RoutingResult =>
-  handled(rc, [line, action(next)]);
-
 /**
- * `orch.py select`: argparse and argument-validation outcomes only. A selection that reaches the
- * catalog, quota state, ledger or a receipt defers to Python.
+ * `orch.py select`: argparse and argument-validation outcomes without an assets.yaml, and the
+ * implementer or reviewer ranking over one `rankingAssets` accepts. The orchestrator ladder, the
+ * ledger, receipts and every stop or question defer to Python.
  */
 export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
@@ -42,9 +42,14 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
         SELECT,
         "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
       );
-    requireEmptySandbox(env);
+    // With an assets.yaml Python validates it before anything, so only a ranking is answered.
+    const present = assetsPresent(env);
+    if (!present) requireEmptySandbox(env);
+    const decided = (rc: number, ...lines: string[]): RoutingResult =>
+      present ? deferNow("assets present: Python validates it first") : handled(rc, lines);
+    const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
     const pairs = offeredPairs(text(flags, "--available"));
-    if (pairs.length === 0) return handled(2, [NO_OFFERS]);
+    if (pairs.length === 0) return decided(2, NO_OFFERS);
     const bad = badPairs(pairs);
     if (bad.length > 0)
       return stop(
@@ -88,6 +93,17 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
         `error: --complexity and --risk are required for --role ${effective}`,
         `fill --complexity and --risk from classify for --role ${effective}, then rerun select`,
       );
-    return deferNow("ranking needs the catalog, assets and quota state");
+    if (!present || flags.has("--coordination")) return deferNow("ranking needs assets alone");
+    return selectRanked(
+      {
+        role: effective,
+        explicit: role !== "",
+        implementer,
+        complexity: text(flags, "--complexity"),
+        risk: text(flags, "--risk"),
+        pairs,
+      },
+      env,
+    );
   });
 }
