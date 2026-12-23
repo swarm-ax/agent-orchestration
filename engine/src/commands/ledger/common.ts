@@ -7,7 +7,8 @@ import { ASSETS_ENV } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
 import { flagStamp, localStamp } from "./clock.ts";
-import { AppendFailed, appendLine, hostId, ledgerPath } from "./store.ts";
+import type { LogAssets } from "./log-assets.ts";
+import { AppendFailed, appendLine, hostId, ledgerPath, rotated } from "./store.ts";
 
 export type LedgerMutationEnv = LedgerEnv & {
   /** The caller's environment: HOME, XDG_STATE_HOME, AO_HOST_ID, the assets variable, GIT_*. */
@@ -32,10 +33,15 @@ export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
   return localStamp(env.now?.() ?? new Date());
 }
 
-/** The ledger beside the assets file, and its real path once it passed the pre-write checks. */
-export function ledgerBeside(assets: string): { ledger: string; real: string } {
-  const ledger = join(dirname(assets), "ledger.jsonl");
-  return { ledger, real: ledgerPath(ledger) };
+/**
+ * The ledger beside the assets file, and its real path once it passed the pre-write checks. Only a
+ * `plain` run (`--repo` and every class given, no assets file) still writes beside rotated segments.
+ */
+export function ledgerBeside(assets: LogAssets, plain: boolean): { ledger: string; real: string } {
+  const ledger = join(dirname(assets.path), "ledger.jsonl");
+  const real = ledgerPath(ledger);
+  if ((!plain || assets.present) && rotated(real)) deferNow("rotated ledger segments");
+  return { ledger, real };
 }
 
 /** One append under the lock; once the first byte may be written a failure is loud, never a defer. */

@@ -60,7 +60,42 @@ const derived = (name: string, url: string, has = rx`"repo":"widget"`): Case =>
 const underivable = (name: string, url: string): Case =>
   d(name, [sel({ repo: null })], { setup: origin(url) });
 
+const UNICODE_CAP = "providers:\n  - id: openai\n    max_concurrent: \u0662\n";
+/** A ledger that has rotated: an empty or absent active file beside its older segments. */
+const rotated = (name: string, run: string[], setup?: (box: Box) => void): Case[] =>
+  ["archive-0000000000000001", "rollup", "rollup-0000000000000001"].map((segment) =>
+    d(`${name} next to ${segment}`, [run], {
+      home: { [`ledger.jsonl.${segment}`]: "{}\n", ...(setup && { "assets.yaml": POOLS }) },
+      ...(setup && { setup }),
+    }),
+  );
+
 const cases: Case[] = [
+  c("a cap in Unicode digits stamps its instance", [sel()], {
+    ...assets(UNICODE_CAP),
+    has: rx`"provider_instance":"openai"`,
+  }),
+  d(
+    "a float cap in Unicode digits",
+    [sel()],
+    assets(UNICODE_CAP.replace("\u0662", "\u0662.\u0660")),
+  ),
+  ...rotated("a revert", revert()),
+  ...rotated("friction with default classes", note("--repo", "r")),
+  ...rotated("friction with a derived repository", note(), origin("https://github.com/t/widget")),
+  ...rotated(
+    "a select with a derived repository",
+    sel({ repo: null }),
+    origin("https://github.com/t/widget"),
+  ),
+  d("a select with assets next to an archive", [sel()], {
+    home: { "assets.yaml": POOLS, "ledger.jsonl.archive-0000000000000001": "{}\n" },
+  }),
+  d(
+    "classified friction with assets next to a rollup",
+    [note("--repo", "r", "--category", "unknown", "--severity", "P2")],
+    { home: { "assets.yaml": POOLS, "ledger.jsonl": "", "ledger.jsonl.rollup": "{}" } },
+  ),
   c("the example assets file", [sel(), fin()], assets(EXAMPLE)),
   c("the example assets file, friction", [note("--repo", "r")], assets(EXAMPLE)),
   c("an empty assets file", [sel()], assets("")),

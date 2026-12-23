@@ -3,7 +3,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { localIdentity, safeNote } from "./attempt.ts";
 import { ledgerBeside, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
-import { frictionDefault, logAssets } from "./log-assets.ts";
+import { frictionDefault, logAssets, type LogAssets } from "./log-assets.ts";
 import { checkoutPolicy, repoOf } from "./log-repo.ts";
 
 const ISSUE = pythonRegex(String.raw`^#[1-9][0-9]{0,8}\Z`);
@@ -20,11 +20,12 @@ const SEVERITIES = ["P0", "P1", "P2", "P3"];
 function append(
   flags: Flags,
   env: LedgerMutationEnv,
-  assets: string,
+  assets: LogAssets,
+  plain: boolean,
   row: (ts: string) => Record<string, unknown>,
 ): void {
   const ts = stampOf(flags, env);
-  const { ledger, real } = ledgerBeside(assets);
+  const { ledger, real } = ledgerBeside(assets, plain);
   write(real, ledger, JSON.stringify({ ...row(ts), ...sealed(env) }) + "\n", env);
 }
 
@@ -32,7 +33,7 @@ function append(
 function classify(
   flags: Flags,
   env: LedgerMutationEnv,
-  assets: ReturnType<typeof logAssets>,
+  assets: LogAssets,
   categories: readonly string[],
 ): { category: string; severity: string; notes: string[] } {
   const defaults: string[] = [];
@@ -80,7 +81,8 @@ export function logFriction(
   const repo = repoOf(text(flags, "--repo"), env);
   const { category, severity, notes } = classify(flags, env, assets, categories);
   const ref = text(flags, "--ref");
-  append(flags, env, assets.path, (ts) => {
+  const plain = flags.has("--repo") && notes.length === 0;
+  append(flags, env, assets, plain, (ts) => {
     const row: Record<string, unknown> = {
       ts,
       event: "friction",
@@ -114,7 +116,7 @@ export function logRevert(flags: Flags, env: LedgerMutationEnv): CommandResult {
   if (flags.has("--note") && !safeNote(note)) deferNow("note needs the redaction rules");
   const assets = logAssets(env.cwd, env.assetsPath, env.env);
   const repo = repoOf(text(flags, "--repo"), env);
-  append(flags, env, assets.path, (ts) => ({
+  append(flags, env, assets, false, (ts) => ({
     ts,
     event: "revert",
     repo,

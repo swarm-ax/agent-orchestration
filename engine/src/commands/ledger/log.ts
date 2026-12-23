@@ -235,7 +235,7 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     const repo = repoOf(text(flags, "--repo"), env);
     requireSelection(flags, event, ref);
     const ts = stampOf(flags, env);
-    const { ledger, real } = ledgerBeside(assets.path);
+    const { ledger, real } = ledgerBeside(assets, flags.has("--repo"));
     const attempt = attemptOf(real, flags, event, repo, ref);
     const prior = attempt.select?.row;
     const role =

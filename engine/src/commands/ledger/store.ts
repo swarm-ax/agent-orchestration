@@ -6,6 +6,7 @@ import {
   fsyncSync,
   lstatSync,
   openSync,
+  readdirSync,
   readSync,
   realpathSync,
   writeSync,
@@ -66,6 +67,14 @@ function allow(path: string, mode: number): void {
   } catch {
     deferNow("ledger path is not writable");
   }
+}
+
+/** Archive or rollup segments beside `real`: the ledger has rotated, which only Python handles. */
+export function rotated(real: string): boolean {
+  const name = basename(real);
+  return readdirSync(dirname(real)).some(
+    (entry) => entry.startsWith(`${name}.archive-`) || entry.startsWith(`${name}.rollup`),
+  );
 }
 
 /** Everything Python reads before its first write; any surprise defers while nothing is written. */

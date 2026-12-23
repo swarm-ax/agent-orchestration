@@ -8,13 +8,13 @@ import { readBounded, textOf } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
-export type LogAssets = { path: string; assets: YamlMap };
+export type LogAssets = { path: string; present: boolean; assets: YamlMap };
 
 const MAX_BYTES = 1024 * 1024;
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 /** The parser reads `2.0` as 2; Python keeps the float and rejects it where it wants an int. */
 const FLOAT = pythonRegex(
-  String.raw`(?:max_concurrent|rotate_bytes|index_[a-z_]+)["']?\s*:\s*[0-9]+\.`,
+  String.raw`(?:max_concurrent|rotate_bytes|index_[a-z_]+)["']?\s*:\s*\d+\.`,
 );
 /** Ledger settings that must be absent or hold the value the port behaves as. */
 const FIXED: readonly (readonly [string, readonly YamlValue[]])[] = [
@@ -79,15 +79,15 @@ export function logAssets(
   const path = resolve(cwd, given);
   if (given.startsWith("~") || given.startsWith("//")) deferNow("assets path needs Python");
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? "")) deferNow("AO_LEDGER_INDEX is invalid");
-  if (isAbsent(path)) return { path, assets: new Map() };
+  if (isAbsent(path)) return { path, present: false, assets: new Map() };
   const content = textOf(readBounded(path, MAX_BYTES), MAX_BYTES);
   if (content === undefined || FLOAT.test(content)) deferNow("assets need Python to read");
-  const assets = parseYaml(content);
+  const assets = parseYaml(content, { pythonNumerals: true });
   if (!(assets instanceof Map)) deferNow("assets are not a mapping");
   checkLedger(assets);
   checkOverlays(assets);
   checkProviders(assets);
-  return { path, assets };
+  return { path, present: true, assets };
 }
 
 /** `canonicalize_receipt`: the `provider_instance` a select carries, if any. */
