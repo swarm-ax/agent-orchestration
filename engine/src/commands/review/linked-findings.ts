@@ -1,16 +1,21 @@
 // #1716 for B7: a finding belongs to the code, not to the ref it was recorded under. The PR's and its
 // linked issues' reviews are judged together in ledger order under the PR's rule (`openFindings`)
 // on the landing range: a blocking finding clears only through an eligible --resolves of its run,
-// recorded under the PR or the issue, and a later clean round alone clears nothing. An issue's
-// finding leaves the verdict only when the caller proves it is another PR's; a head missing from the
-// branch is no proof, as a rebase drops heads too. Python keeps every blocking linked-issue row
-// (`_issue_collect_blockers`, the retired identity layer); this replaces it, and is not wired yet.
+// recorded under the PR or the issue, and a later clean round alone clears nothing. Each round counts
+// only its own ref's rounds, so an issue's rounds never move a PR finding to the cap. An issue keeps
+// every row Python's linked-issue check calls blocking (`_is_blocking_row`, which
+// `_issue_collect_blockers` keeps across ranges) until a --resolves clears it or the caller proves
+// it is another PR's; a head missing from the branch is no proof, as a rebase drops heads too. A
+// recorded --resolves counts as it stands: a round records one over linked rounds only through
+// `linkedResolutions`, whose range check is a required port. This replaces the retired identity
+// layer's collection and is not wired yet.
+import { refRounds } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import type { Row } from "./projection.ts";
 import { isCommitSha } from "./refs.ts";
-import { Defer } from "./report-text.ts";
-import { openFindings, runKey } from "./resolutions.ts";
-import type { Independence } from "./resolutions.ts";
+import { Defer, isAscii } from "./report-text.ts";
+import { checkResolutions, openFindings, runKey } from "./resolutions.ts";
+import type { Independence, Retry } from "./resolutions.ts";
 
 /** A review row at its ledger position `at`, under the ref the caller read it for. */
 export interface Recorded {
@@ -48,6 +53,28 @@ export interface LinkedVerdict {
 export const linkedRows = (pr: readonly Recorded[], issues: readonly Recorded[]): Recorded[] =>
   [...pr, ...issues].sort((left, right) => left.at - right.at);
 
+/** A run recorded under two refs defers: a --resolves of it names no one finding. */
+function distinctRuns(rows: readonly Pick<Recorded, "ref" | "row">[]): void {
+  const owners = new Map<string, string>();
+  for (const { ref, row } of rows) {
+    const key = runKey(row.run_id);
+    if (key === undefined) continue;
+    if ((owners.get(key) ?? ref) !== ref) throw new Defer("a run is recorded under two refs");
+    owners.set(key, ref);
+  }
+}
+
+/** `_BLOCKING_RESULTS`, lowered. */
+const BLOCKING = ["findings", "blocking", "blocked", "fail", "failed", "redesign"];
+/** `_is_blocking_row`; a result that is not ASCII, which Python might lower otherwise, blocks too. */
+function pythonBlocking(row: Row): boolean {
+  const { result, findings } = row;
+  if (row.blocking === true || (Array.isArray(findings) && findings.length > 0)) return true;
+  return (
+    typeof result === "string" && (!isAscii(result) || BLOCKING.includes(result.toLowerCase()))
+  );
+}
+
 /** Each row's `Recorded`, carried through `openFindings`' copies under a key no ledger row has. */
 const SOURCE = Symbol("recorded");
 type Sourced = Row & { readonly [SOURCE]: Recorded };
@@ -58,11 +85,18 @@ export function linkedFindings(
   foreign?: (finding: Recorded) => boolean,
 ): LinkedVerdict {
   const own = new Set(input.pr);
-  const rows = linkedRows(input.pr, input.issues).map((source) => ({
-    ...source.row,
-    [SOURCE]: source,
-  }));
-  const open = openFindings(rows, input.options, input.independence, input.landing) as Sourced[];
+  const linked = linkedRows(input.pr, input.issues);
+  distinctRuns(linked);
+  const rows = linked.map((source) => ({ ...source.row, [SOURCE]: source }));
+  const issueBlocker = (index: number) => {
+    const source = linked[index];
+    return source !== undefined && !own.has(source) && pythonBlocking(source.row);
+  };
+  const open = openFindings(rows, input.options, input.independence, {
+    landing: input.landing,
+    refs: linked.map(({ ref }) => ref),
+    blocking: issueBlocker,
+  }) as Sourced[];
   const [holds, ignored]: [Finding[], Finding[]] = [[], []];
   for (const { [SOURCE]: source } of open) {
     const { ref, row } = source;
@@ -70,6 +104,42 @@ export function linkedFindings(
     (theirs ? ignored : holds).push({ ref, run: row.run_id, base: row.base, head: row.head });
   }
   return { holds, ignored };
+}
+
+/**
+ * `_validate_resolutions` for the PR round `turn`'s --resolves over the PR's and its linked issues'
+ * rounds before it, in ledger order: each round counts only its own ref's rounds, and a run recorded
+ * under two refs defers. `ranges` takes the accepted (round, target) pairs and must run Python's
+ * empty-delta and range checks (`empty_delta_resolution_action`, `_validate_resolution_ranges`);
+ * without them a review of another range would clear a finding. Its refusal, else undefined.
+ */
+export function linkedResolutions(
+  turn: Pick<Recorded, "ref" | "row">,
+  runs: readonly string[],
+  linked: readonly Recorded[],
+  options: ReviewOptions,
+  retry: Retry,
+  ranges: (pairs: readonly (readonly [number, Row])[]) => string | undefined,
+): string | undefined {
+  if (runs.length === 0) return undefined;
+  const rounds = [...linked, turn];
+  distinctRuns(rounds);
+  const rows = rounds.map(({ row }) => row);
+  const counts = refRounds(
+    rows,
+    rounds.map(({ ref }) => ref),
+    options,
+  );
+  const check = checkResolutions(
+    turn.row,
+    rows.length,
+    options,
+    runs,
+    rows.slice(0, -1),
+    retry,
+    counts,
+  );
+  return check.kind === "invalid" ? check.message : ranges(check.resolutions);
 }
 
 const commit = (value: unknown) => typeof value === "string" && isCommitSha(value);

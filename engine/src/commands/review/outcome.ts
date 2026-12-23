@@ -66,6 +66,26 @@ export function numberedRounds(
   return counts;
 }
 
+/** `numberedRounds` with each row counted among the rows of its `refs` entry (#1716): one ref when none. */
+export function refRounds(
+  rows: readonly Row[],
+  refs: readonly unknown[],
+  options: Pick<ReviewOptions, "round_counting">,
+): number[] {
+  const groups = new Map<unknown, number[]>();
+  for (const index of rows.keys())
+    groups.set(refs[index], [...(groups.get(refs[index]) ?? []), index]);
+  const counts: number[] = [];
+  for (const indexes of groups.values()) {
+    const rounds = numberedRounds(
+      indexes.map((index) => rows[index] ?? {}),
+      options,
+    );
+    for (const [at, index] of indexes.entries()) counts[index] = rounds[at] ?? 0;
+  }
+  return counts;
+}
+
 /** `ordinary_budget`: the rounds left before the cap; a limit below one asks for a policy repair. */
 export function ordinaryBudget(
   rows: readonly Row[],
