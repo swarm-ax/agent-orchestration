@@ -1,14 +1,17 @@
 // review-round end to end on a real range and the real reviews lock (B4g): the command reads the
-// range of a temp checkout against --base as reviewed_range does, waits for the ledger's SQLite
-// reviews lock while Python holds it, refuses an unusable lock with Python's action, and defers where
-// a known target tip's High risk rules (`promote`) could raise the row's risk.
+// range of a temp checkout against --base as reviewed_range does, with git in the caller's
+// environment, waits for the ledger's SQLite reviews lock while Python holds it, refuses an unusable
+// lock with Python's action, and, after the range, defers where a known target tip's High risk rules
+// (`promote`) could raise the row's risk.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
+import { PyValueError } from "../landing/forge/errors.ts";
 import { nodeLocks } from "../landing/forge/node-locks.ts";
+import { checkoutRange } from "./entry.ts";
 import type { Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 import {
@@ -16,6 +19,7 @@ import {
   clean,
   namespaces,
   pr,
+  pythonRange,
   ranged,
   run,
   stateOf,
@@ -40,6 +44,9 @@ else:
         with base.reviews_lock(orch_ledger, ledger): print("held")
     except base.LandingLockUnusable: print("unusable")`;
 const ACCESS = "action: restore ledger access before recording the review round";
+const unavailable = (sha: string) =>
+  `action: --base '${sha}': commit unavailable; point --repo-dir at a checkout containing ` +
+  `'${sha}' and rerun review-round`;
 const pause = new Int32Array(new SharedArrayBuffer(4));
 
 /** A Python process that holds the ledger's reviews lock until it is killed, or for `seconds`. */
@@ -130,11 +137,36 @@ void test("a base the checkout does not have refuses the round with Python's act
   // A missing base is told first, whether or not the head is there.
   for (const argv of [ns, fixed]) {
     const got = run(argv, state, range);
-    const refused =
-      `action: --base '${missing}': commit unavailable; point --repo-dir at a checkout ` +
-      `containing '${missing}' and rerun review-round`;
-    assert.deepEqual([got.rc, got.out, got.ledger], [1, [refused], []]);
+    assert.deepEqual([got.rc, got.out, got.ledger], [1, [unavailable(missing)], []]);
   }
+});
+
+void test("a known target tip still lets the range refuse a missing base first, as Python reads the range before promote", () => {
+  const missing = "e".repeat(40);
+  const { ns, state, range, head } = round("e2e-tip-no-base", ...ranged(missing, "0".repeat(40)));
+  const target = { skill: null, reviewable: true, policy: { name: "target" }, tip: head };
+  const got = run(ns, { ...state, target }, range);
+  assert.deepEqual([got.rc, got.out, got.ledger], [1, [unavailable(missing)], []]);
+});
+
+void test("the range runs git in the caller's environment, as Python's git inherits it", () => {
+  const { ns, range } = round("e2e-env");
+  const answer = (env: Record<string, string>): unknown => {
+    try {
+      return ["ok", checkoutRange(env)(range.cwd, ns, undefined, () => {})];
+    } catch (error) {
+      if (error instanceof PyValueError) return ["raises", error.message];
+      throw error;
+    }
+  };
+  // GIT_DIR points git away from the checkout, so neither end of the range is found.
+  const elsewhere = pythonRange(range.cwd, ns, { GIT_DIR: `${range.cwd}/no-such-git-dir` });
+  const here = pythonRange(range.cwd, ns, {});
+  assert.deepEqual([answer(elsewhere.env), answer(here.env)], [elsewhere.answer, here.answer]);
+  assert.deepEqual(
+    [(elsewhere.answer as unknown[])[0], (here.answer as unknown[])[0]],
+    ["raises", "ok"],
+  );
 });
 
 void test("a dirty checkout at the reviewed head records the round as dirty and certifies nothing", () => {

@@ -3,7 +3,9 @@
 // the checkout's git (`checkoutRange`), the real recordReview on a temp ledger with the SQLite reviews
 // lock Python shares, the real cap step and, given an environment, the real lineage ports over a temp
 // v4 store. Stand-ins: the closing (B6g2b), the cap and turn hooks, and the ports around the turn.
+// `pythonRange` runs Python's reviewed_range in a given environment, to compare `checkoutRange`.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -234,6 +236,37 @@ export function namespaces(cwd: string, rounds: readonly (readonly string[])[]):
     writeFileSync(String(ns.ledger), "");
     return ns;
   });
+}
+const scripts = new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url)
+  .pathname;
+// Python's reviewed_range for a parsed namespace; its git inherits this process's environment.
+const PYTHON_RANGE = `import json, sys, types
+sys.path.insert(0, ${JSON.stringify(scripts)})
+import orch
+core = orch._review_outcome.args[0]
+a = types.SimpleNamespace(**json.loads(sys.argv[2]))
+try:
+    got = core._sibling_module("orch_review_inputs").reviewed_range(core, a, sys.argv[1], "clean", {})
+    print(json.dumps(["ok", got]))
+except ValueError as exc:
+    print(json.dumps(["raises", str(exc)]))`;
+
+/**
+ * Python's reviewed range of `a` in `cwd`, with `extra` over the tests' git environment, and that
+ * environment for TypeScript's `checkoutRange`.
+ */
+export function pythonRange(
+  cwd: string,
+  a: Row,
+  extra: Readonly<Record<string, string>>,
+): { readonly env: Record<string, string>; readonly answer: unknown } {
+  const env = { ...gitEnv, ...extra };
+  const py = spawnSync("python3", ["-B", "-c", PYTHON_RANGE, cwd, JSON.stringify(a)], {
+    encoding: "utf8",
+    env: { ...env, AO_NO_DAEMON: "1" },
+  });
+  assert.equal(py.status, 0, py.stderr);
+  return { env, answer: JSON.parse(py.stdout.trim().split("\n").at(-1) ?? "null") as unknown };
 }
 export const v4 = (name: string): string => {
   const path = join(temp, name);

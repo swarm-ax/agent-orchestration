@@ -285,6 +285,8 @@ const EDGES: readonly (readonly [readonly string[], State])[] = [
     fixedState({ ...FRESH, range: RANGE }),
   ],
   [[...REVIEW, "--base", A, "--head", B], fixedState({ ...TIPPED, range: {} })],
+  // An empty --base is still given: Python reads the range whenever `a.base is not None`.
+  [[...REVIEW, "--base", "", "--head", B], fixedState({ ...FRESH, range: RANGE })],
   [[...REVIEW, "--repo-name", "o-r"], fixedState({ checkout_repo: "o-r" })],
   [[...REVIEW.slice(0, 5), ...report("advisory.md")], fixedState()],
   [[...REVIEW.slice(0, 5), ...report("blocking.md"), "--resolves", "r0"], fixedState()],
