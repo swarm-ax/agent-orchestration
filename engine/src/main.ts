@@ -87,6 +87,7 @@ function useDaemonClient(): boolean {
 /** `ported` runs a command in TypeScript when the settings opt in (`slice-router/wire.ts`). */
 export async function main(
   ported?: (argv: string[]) => Promise<number | undefined>,
+  native?: boolean,
 ): Promise<number | undefined> {
   if (process.platform === "win32") {
     console.error("Windows is not supported; supported platforms are Linux and macOS");
@@ -130,7 +131,7 @@ export async function main(
   }
   if (process.argv[2] !== "hook") {
     const argv = process.argv.slice(2);
-    return (await ported?.(argv)) ?? dispatch(argv);
+    return (await ported?.(argv)) ?? dispatch(argv, undefined, native);
   }
   return hook();
 }

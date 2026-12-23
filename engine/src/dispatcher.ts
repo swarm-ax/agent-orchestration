@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { type ChildProcess, spawn } from "node:child_process";
+import { join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -54,7 +55,7 @@ export function lossyEnvironment(): boolean {
   );
 }
 
-export function dispatch(argv: string[], input?: Buffer): number | undefined {
+export function dispatch(argv: string[], input?: Buffer, native?: boolean): number | undefined {
   if (argv.some(lossy) || lossyEnvironment()) {
     console.error(
       "action: use UTF-8 arguments and environment without U+FFFD or run python3 skills/agent-orchestration/scripts/orch.py directly",
@@ -62,7 +63,9 @@ export function dispatch(argv: string[], input?: Buffer): number | undefined {
     return 2;
   }
   const rpc = argv.length === 1 && argv[0] === "--rpc";
-  const args = rpc ? ["-I", bridge] : ["-I", bridge, "--cli", ...argv];
+  const engineDir = process.env.AO_ENGINE_DIR ?? "";
+  const path = native === true && engineDir !== "" ? join(engineDir, "bridge.py") : bridge;
+  const args = rpc ? ["-I", path] : ["-I", path, "--cli", ...argv];
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
   let child: ChildProcess | undefined;
   let cancelled: number | undefined;

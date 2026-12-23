@@ -260,6 +260,34 @@ await test("without Node 26 it names the fix, and only an explicit override runs
   assert.ok(python.stderr.includes("running on Python"), python.stderr);
 });
 
+await test("installer commands accept Node 24 but reject Node 22", (t) => {
+  const box = sandbox(t);
+  rmSync(join(box.shims, "node"));
+  for (const major of [22, 24]) {
+    script(
+      join(box.shims, "node"),
+      `if [ "$1" = --version ]; then echo v${major}.0.0; else echo launched; fi`,
+    );
+    for (const command of ["install", "gc"]) {
+      const result = box.run({}, [command]);
+      assert.equal(result.status, major === 24 ? 0 : 1, result.stderr);
+      if (major === 24) assert.equal(result.stdout, "launched\n");
+      else assert.ok(result.stderr.includes("Node 24+"));
+    }
+    assert.equal(box.run({}, ["board"]).status, 1);
+  }
+});
+
+await test("native launcher passes only its checkout engine directory", (t) => {
+  const box = sandbox(t);
+  const entry = box.native();
+  const engine = join(box.root, "repo with space", "engine");
+  script(join(entry, "orch"), 'printf "%s\\n" "${AO_ENGINE_DIR-unset}"');
+  assert.equal(box.run({ AO_ENGINE_DIR: "/untrusted" }).stdout, "unset\n");
+  writeFileSync(join(engine, "bridge.py"), "");
+  assert.equal(box.run({ AO_ENGINE_DIR: "/untrusted" }).stdout, `${engine}\n`);
+});
+
 await test("Windows and other non-POSIX hosts fail before anything runs", (t) => {
   const box = sandbox(t);
   box.native();

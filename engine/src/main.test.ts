@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
@@ -12,7 +15,12 @@ const versionPattern = pythonRegex(
 );
 const gitTreePattern = pythonRegex("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\Z");
 
-function runMain(args: string[], env: NodeJS.ProcessEnv, platform?: NodeJS.Platform) {
+function runMain(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  platform?: NodeJS.Platform,
+  native = false,
+) {
   const override =
     platform === undefined
       ? ""
@@ -21,7 +29,7 @@ function runMain(args: string[], env: NodeJS.ProcessEnv, platform?: NodeJS.Platf
     ${override}
     process.argv = [process.argv[0], "main.ts", ...${JSON.stringify(args)}];
     const { main } = await import(${JSON.stringify(mainUrl)});
-    process.exitCode = await main();
+    process.exitCode = await main(undefined, ${native});
   `;
   return spawnSync(process.execPath, ["--input-type=module", "--eval", source], {
     encoding: "utf8",
@@ -73,4 +81,13 @@ await test("win32 check runs before --self-check", () => {
   assert.equal(result.status, 2);
   assert.equal(result.stdout, "");
   assert.ok(result.stderr.includes("Windows is not supported"), result.stderr);
+});
+
+await test("native fallback uses the launcher checkout bridge", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-bridge-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "bridge.py"), 'print("checkout bridge")\n');
+  const result = runMain(["board"], { AO_ENGINE_DIR: dir, AO_NO_DAEMON: "1" }, undefined, true);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "checkout bridge\n");
 });
