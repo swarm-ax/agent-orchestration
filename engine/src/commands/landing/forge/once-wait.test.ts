@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { LandArgs } from "../command.ts";
-import { LandingRetry } from "./entry.ts";
+import { LandingRetry, PendingRequiredChecks } from "./entry.ts";
 import type { ForgeCallOptions } from "./entry.ts";
 import { A, dict, execute, GITHUB, H, PASSED, RANGE } from "./once-fakes.test.ts";
 
@@ -129,4 +129,93 @@ void test("O17: a GitHub queue that may advance its base checks the live base", 
     const plain = execute(a, input);
     assert.ok(plain.forges.every(([, options]) => options.verifyBase === undefined));
   }
+});
+
+void test("O21: a deadline that passes during an attempt holds before its next step", () => {
+  // The lock frees just as the deadline passes: the attempt reads nothing.
+  let polls = 0;
+  const locked = execute(
+    { ...WAITING, _wait_checks_deadline: 0.05 },
+    {},
+    { lock: () => ++polls > 1 },
+  );
+  assert.deepEqual(locked.got, hold(waitFor("required checks")));
+  assert.deepEqual(
+    locked.events.map((event) => event[0]),
+    ["try", "sleep", "try"],
+  );
+  // A slow read: the queue does not run, and the hold names the checks in-queue found pending.
+  const slow = (
+    operation: string,
+    _a: LandArgs,
+    _o: ForgeCallOptions,
+    advance: (s: number) => void,
+  ) => {
+    if (operation === "read") advance(2);
+    if (operation === "status") return dict({ status: "not admitted" });
+    return operation === "read" ? PENDING : dict(RANGE);
+  };
+  const queued = execute(
+    { ...WAITING, _wait_checks_deadline: 1 },
+    { useQueue: true, inputs: { merge_queue_checks: "in-queue" } },
+    { forge: slow },
+  );
+  assert.deepEqual(queued.got, hold(waitFor("ci")));
+  assert.ok(!queued.forges.some(([operation]) => operation === "queue"));
+  // GitHub's base check and before_mutate check the deadline first, before the pending marker.
+  for (const step of ["verify", "before"] as const) {
+    const raised: unknown[] = [];
+    const late = (
+      operation: string,
+      _a: LandArgs,
+      options: ForgeCallOptions,
+      advance: (s: number) => void,
+    ) => {
+      if (operation !== "queue") return dict(RANGE);
+      advance(2);
+      try {
+        if (step === "verify") options.verifyBase?.(RANGE["base"] ?? null, null);
+        else options.beforeMutate?.();
+      } catch (error) {
+        raised.push(error);
+        throw error;
+      }
+      return dict(RANGE);
+    };
+    const github = { ...GITHUB, wait_checks: true, _wait_checks_deadline: 1 };
+    const run = execute(github, { useQueue: true }, { forge: late });
+    assert.ok(raised[0] instanceof PendingRequiredChecks, `${step}: ${String(raised[0])}`);
+    assert.deepEqual(run.got, hold(waitFor("required checks")), step);
+    assert.ok(!run.events.some((event) => event[0] === "write"), step);
+  }
+});
+
+void test("O23: the hold names the pending checks and head the last attempt raised", () => {
+  // The lock stays taken after a pending attempt: the timeout names what that attempt saw.
+  let polls = 0;
+  const pending = (operation: string) =>
+    operation === "status" ? dict({ status: "not admitted" }) : PENDING;
+  const locked = execute(
+    { ...WAITING, _wait_checks_deadline: 6 },
+    { useQueue: true },
+    { lock: () => ++polls === 1, forge: pending },
+  );
+  assert.deepEqual(locked.got, hold(waitFor("ci")));
+  assert.equal(sleeps(locked.events)[0], 5);
+  // A deadline that passes in the backoff's sleep raises the forge's own error.
+  const other = execute(
+    { ...WAITING, _wait_checks_deadline: 3 },
+    { useQueue: true },
+    {
+      forge: (operation: string) => {
+        if (operation === "queue") throw new PendingRequiredChecks("other", ["ci"]);
+        return operation === "status" ? dict({ status: "not admitted" }) : dict(RANGE);
+      },
+    },
+  );
+  assert.deepEqual(
+    other.got,
+    hold("wait for required checks on other, then rerun this command (pending: ci)"),
+  );
+  assert.deepEqual(sleeps(other.events), [3]);
 });

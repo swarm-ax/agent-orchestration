@@ -13,6 +13,7 @@ import {
   attemptMarkerPath,
   LandingLockUnusable,
   LandingSettled,
+  PyOSError,
   PyValueError,
   QueueOutcomeUnknown,
   sortedDumps,
@@ -297,6 +298,8 @@ void test("O18: what Python reads before its first effect defers first, with not
     [unlinked, {}],
     [GITHUB, { useQueue: true, inputs: { merge_queue_checks: ["in-queue"] } }],
     [A, { attestation: { signal: 7 } }],
+    // The retry a hold may name.
+    [{ ...A, _landing_retry_command: 7 }, {}],
   ];
   for (const [a, input] of cases) {
     const run = execute(a, input);
@@ -320,4 +323,36 @@ void test("O18: what Python reads before its first effect defers first, with not
   assert.ok(late.got instanceof Defer);
   assert.deepEqual(late.a, A);
   assert.deepEqual(late.lines, []);
+});
+
+void test("O20: what only GitHub or the queue reads does not defer an executable merge", () => {
+  const unlinked = Object.fromEntries(
+    Object.entries(A).filter(([key]) => key !== "_linked_issues"),
+  );
+  const cases: [LandArgs, Parameters<typeof execute>[1]][] = [
+    [unlinked, {}],
+    [A, { inputs: { merge_queue_checks: ["in-queue"] } }],
+  ];
+  for (const [a, input] of cases) assert.deepEqual(execute(a, input).got, PASSED);
+});
+
+void test("O22: the worktree advice prints only when it says something; a late Defer prints nothing", () => {
+  const quiet = execute(A, {}, { advice: () => "" });
+  assert.deepEqual([quiet.got, quiet.lines], [PASSED, ["merged"]]);
+  // The admission file's advisory waits for the end of the call, so a Defer discards it.
+  const late = execute(
+    A,
+    {},
+    {
+      write: (path: string) => {
+        if (path === SAVED[1]) throw new PyOSError("EACCES");
+      },
+      advice: () => {
+        throw new Defer("a late defer");
+      },
+    },
+  );
+  assert.ok(late.got instanceof Defer);
+  assert.ok(late.events.some((event) => event[0] === "write" && event[1] === SAVED[1]));
+  assert.deepEqual([late.lines, late.a], [[], A]);
 });

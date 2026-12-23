@@ -29,7 +29,7 @@ function valueHold(a: Record<string, unknown>, error: PyValueError): LandingStop
   const reason = error instanceof PendingRequiredChecks ? "checks-pending" : "receipt-or-forge";
   const stop: LandingStop = { ...hold(reason, HOLD + error.message), withoutInputs: true };
   const recovery = a["_landing_recovery"];
-  return typeof recovery === "string" && recovery !== "" ? { ...stop, recovery } : stop;
+  return typeof recovery === "string" ? { ...stop, recovery } : stop;
 }
 
 function execute(

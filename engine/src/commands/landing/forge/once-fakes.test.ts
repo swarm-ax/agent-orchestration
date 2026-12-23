@@ -70,10 +70,11 @@ export interface Fakes {
   readonly now: () => number;
 }
 
-/** The ports; `script.forge(operation, a, options)` answers the forge, `script.state()` GitHub's
+/** The ports; `script.forge(operation, a, options, advance)` answers the forge (`advance(seconds)`
+ * moves the clock as a slow call does), `script.state()` GitHub's
  * landing state, `script.marker()` the marker read, `script.recheck()` the recheck,
  * `script.lock()` whether a bounded lock is free (true by default) and `script.blocking()` runs as
- * a blocking lock is taken. */
+ * a blocking lock is taken, and `script.advice(head)` gives the worktree advice. */
 export function setup(
   script: Script = {},
   spec: WorldSpec = { local: [B, H], reads: {}, fetches: {} },
@@ -109,7 +110,10 @@ export function setup(
       events.push(["forge", operation, current === null ? null : current.get("head")]);
       forges.push([operation, options]);
       const fallback = operation === "status" ? dict({ status: "not admitted" }) : dict(RANGE);
-      return call("forge", fallback)(operation, a, options) as PyJson;
+      const advance = (seconds: number) => {
+        now += seconds;
+      };
+      return call("forge", fallback)(operation, a, options, advance) as PyJson;
     },
     repoDir: (directory) => (directory === "." ? "repo" : directory),
     validateEffect: (live) => {
@@ -147,7 +151,7 @@ export function setup(
       events.push(["recheck", ledger, deadline ?? null]);
       return call("recheck", null)() as LandingStop | null;
     },
-    landingAdvice: (_a, head) => `; advice for ${head}`,
+    landingAdvice: (_a, head) => call("advice", `; advice for ${head}`)(head) as string,
   };
   return { ports, events, lines, forges, now: () => now };
 }

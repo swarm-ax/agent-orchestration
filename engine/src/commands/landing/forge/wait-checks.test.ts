@@ -34,6 +34,8 @@ void test("wait_checks_config: the defaults, and each value clamped to its bound
     // NaN compares false, so `min(high, nan)` keeps the bound.
     ["nan", [60, 120, 3600]],
     ["NaN", [60, 120, 3600]],
+    // A sign does not change it.
+    ["-NaN", [60, 120, 3600]],
   ] as const)
     assert.deepEqual(waitChecksConfig(all(value)), expected, value);
 });
