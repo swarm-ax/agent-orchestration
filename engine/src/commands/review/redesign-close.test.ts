@@ -349,3 +349,13 @@ void test("a store read that fails names a fixed cause, and a locked store says 
   );
   assert.deepEqual(state(path).rows, []);
 });
+
+void test("a review-cap close has no range: without a certification it closes at the newest round's (L2)", (t) => {
+  const path = storeFile(t);
+  const cap = { event: "review-cap", repo: REPO, ref: REF, decision: "close-and-redesign" };
+  const { calls, ports: given } = ports(path);
+  const rows = [review("r1", H1, blocked), review("r2", H3, blocked), cap];
+  assert.equal(close(rows, given), undefined);
+  assert.deepEqual(calls, ["open", "metrics a..3", "close"]);
+  assert.equal(state(path).rows[0]?.[1], H3);
+});
