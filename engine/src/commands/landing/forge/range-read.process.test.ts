@@ -91,7 +91,7 @@ function world(op: RangeOp, a: Record<string, unknown>) {
 
 const unset = (value: unknown): unknown => (value === undefined ? "unset" : json(value));
 
-/** One read on the port: `[outcome, [linked issues, recovery], calls]`, or "deferred". */
+/** One read on the port: `[outcome, [linked issues, recovery], calls]`, or the calls a defer made. */
 function typescript(op: RangeOp, plain: Record<string, unknown>, once: boolean) {
   const a: Record<string, unknown> = { ...plain };
   assert.equal(oneCall(a), once, JSON.stringify(op));
@@ -101,10 +101,14 @@ function typescript(op: RangeOp, plain: Record<string, unknown>, once: boolean) 
     const { item, current } = readLandingRange(run.ports, a, "co", once);
     outcome = ["ok", forgeRef(item), pyDumps(current)];
   } catch (error) {
-    if (error instanceof Defer) return "deferred";
+    if (error instanceof Defer) return { deferred: json(run.calls) as unknown[] };
     outcome = ["raise", kind(error), error instanceof Error ? error.message : String(error)];
   }
-  return json([outcome, [unset(a["_linked_issues"]), unset(a["_landing_recovery"])], run.calls]);
+  return json([
+    outcome,
+    [unset(a["_linked_issues"]), unset(a["_landing_recovery"])],
+    run.calls,
+  ]) as unknown[];
 }
 
 const MESSAGES = [
@@ -134,7 +138,11 @@ void test("4,000 seeded one-call and receipt range reads match Python (F9.1-F9.1
       unknown,
     ];
     const got = typescript(op, plain, once);
-    if (got === "deferred") {
+    if (!Array.isArray(got)) {
+      // A defer prints nothing and writes nothing (the read has no output and no writes); the
+      // reads it made are the first ones Python makes, so Python's run repeats them, no other.
+      const left = `op ${index} deferred after calls Python does not make: ${JSON.stringify(op)}`;
+      assert.deepEqual(got.deferred, (calls as unknown[]).slice(0, got.deferred.length), left);
       deferred += 1;
       continue;
     }
