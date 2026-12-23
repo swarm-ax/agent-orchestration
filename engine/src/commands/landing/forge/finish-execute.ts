@@ -1,6 +1,7 @@
 // F14.7-F14.11, `orch_landing_base.execute_queue_or_merge`: under the target's landing lock, the
 // live range read and checked again, the ledger rechecked, the effect guard, then the queued
-// receipt's confirmation, the queue or the merge. The identity observer is a no-op until B7.
+// receipt's confirmation, the queue or the merge. The identity observer is a no-op: Python retires
+// that layer.
 import { Defer } from "../../review/report-text.ts";
 import type { LandArgs } from "../command.ts";
 import type { LandingStop } from "../stop.ts";
