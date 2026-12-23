@@ -2,7 +2,7 @@
 // where SQLite cannot open that path), so a gate pass in one waits for a holder in the other.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -79,13 +79,28 @@ void test("the engine and Python name the gate index lock alike, over long names
   }
 });
 
-function ports(ledger: string, sleep: (seconds: number) => void): GatePorts {
+/** A clock that only counts: `sleep` advances `monotonic`, so the 30 s bound passes at once. */
+function ports(
+  ledger: string,
+  sleep: (seconds: number) => void,
+  rows: unknown[] = [],
+  printed: string[] = [],
+): GatePorts {
+  let now = 0;
+  const clock = {
+    monotonic: () => now,
+    sleep: (seconds: number) => {
+      now += seconds;
+      sleep(seconds);
+    },
+  };
   return {
     files: nodeStateFiles(root),
-    locks: nodeLocks({ sleep }),
+    locks: nodeLocks(clock),
+    clock,
     ledger,
-    append: () => {},
-    print: () => {},
+    append: (row) => rows.push(row),
+    print: (line) => printed.push(line),
   };
 }
 const gate = (label: string): Gate => ({
@@ -116,9 +131,50 @@ void test("an engine gate hold waits while Python holds the lock file, then reco
     if (slept === 2) holder.kill("SIGKILL"); // the event loop is blocked: end the holder synchronously
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60);
   };
-  recordGate(ports(ledger, sleep), gate("#12"), { reason: "review-required" });
+  const rows: unknown[] = [];
+  const printed: string[] = [];
+  try {
+    recordGate(ports(ledger, sleep, rows, printed), gate("#12"), { reason: "review-required" });
+  } finally {
+    holder.kill("SIGKILL"); // a run that never waited must not leave the holder blocking the test
+  }
   await closed;
   assert.ok(slept >= 2, `the hold did not wait for the lock (${slept})`);
+  assert.deepEqual(printed, []);
+  assert.equal(rows.length, 1, "the hold was not recorded after the wait");
+  assert.ok(existsSync(`${index}`), "the gate index was not written after the wait");
+});
+
+void test("an engine gate pass gives up after 30 s of a held lock with the telemetry note", async () => {
+  const ledger = join(root, "engine-gives-up", "ledger.jsonl");
+  mkdirSync(join(root, "engine-gives-up"));
+  const index = `${realpathSync(join(root, "engine-gives-up"))}/ledger.jsonl.gates.json`;
+  const holder = spawn("python3", ["-I", "-B", "-c", HOLD, scripts, gatesLockPath(index)], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  await new Promise<void>((done) => holder.stdout.once("data", () => done()));
+  const closed = new Promise<void>((done) => holder.once("close", () => done()));
+  let slept = 0;
+  const rows: unknown[] = [];
+  const printed: string[] = [];
+  try {
+    recordGate(
+      ports(ledger, () => (slept += 1), rows, printed),
+      gate("#13"),
+      {
+        reason: "review-required",
+      },
+    );
+  } finally {
+    holder.kill("SIGKILL");
+  }
+  await closed;
+  assert.ok(slept >= 599 && slept <= 601, `waited ${slept} polls of 50 ms, not 30 s`);
+  assert.deepEqual(printed, [
+    "note: gate telemetry could not be recorded; restore the local ledger and gate index",
+  ]);
+  assert.deepEqual(rows, []);
+  assert.equal(existsSync(index), false);
 });
 
 void test("a Python gate pass waits while the engine holds the lock file", () => {

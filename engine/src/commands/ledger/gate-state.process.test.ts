@@ -235,7 +235,12 @@ function ports(dir: string, ledger: string, rows: unknown[], printed: string[]):
         closeSync(openSync(path, "a"));
         return work();
       },
+      tryLock: (path, work) => {
+        closeSync(openSync(path, "a"));
+        return { value: work() };
+      },
     },
+    clock: { monotonic: () => 0, sleep: () => {} },
     ledger,
     append: (row, companion) => rows.push([row, companion ?? null]),
     print: (line) => printed.push(line),

@@ -7,10 +7,12 @@ import { isDict, isList, pyJsonLoads } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { sameItem, sortedText } from "../landing/forge/py-value.ts";
 import {
+  boundedLock,
   gatesLockPath,
   PyFileNotFoundError,
   pySplit,
   type Locks,
+  type SleepClock,
   type StateFiles,
 } from "../landing/forge/state-files.ts";
 import { deferNow } from "../shared/result.ts";
@@ -32,7 +34,8 @@ const GATE_RECORD_WARNING =
 
 export type GatePorts = {
   files: Pick<StateFiles, "realpath" | "exists" | "makedirs" | "unlink" | "atomicText">;
-  locks: Pick<Locks, "lock">;
+  locks: Pick<Locks, "lock" | "tryLock">;
+  clock: SleepClock;
   ledger: string;
   append: Append;
   print: (line: string) => void;
@@ -63,13 +66,17 @@ function compact(value: PyJson): string {
   return `{${[...value].map(([key, item]) => `${pyDumps(key)}:${compact(item)}`).join(",")}}`;
 }
 
+/** `core._sqlite_lock` gives up after this long with `OSError(EIO)`; here it is a `PyTimeoutError`, the same note. */
+const LOCK_WAIT_SECONDS = 30;
+
 type State = Map<string, PyJson>; // every value passed `validEntry`
 function withState(ports: GatePorts, create: boolean, work: (state: State | null) => void): void {
   const { files } = ports;
   const index = `${files.realpath(ports.ledger)}.gates.json`;
   if (create) files.makedirs(pySplit(index)[0]);
   else if (!files.exists(index)) return work(null);
-  ports.locks.lock(gatesLockPath(index), () => {
+  const deadline = ports.clock.monotonic() + LOCK_WAIT_SECONDS;
+  boundedLock(ports.locks, ports.clock, gatesLockPath(index), deadline, () => {
     const loaded = load(index);
     const state = new Map<string, PyJson>();
     if (isDict(loaded))
