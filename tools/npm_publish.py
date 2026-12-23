@@ -17,7 +17,7 @@ from .npm_bootstrap import (ANSI_ESCAPE, DEFAULT_MANIFEST, DEFAULT_SWITCH, Hold,
                             error_code, has_provenance, load_npm_manifest, manifest_arguments, npm_failure,
                             view, view_records, wait_for_registry)
 from .npm_manifest import exports_targets, launcher_path
-from .repo_markdown import load_orch
+from .repo_lock import file_lock
 
 SEMVER_CORE = r"(0|[1-9][0-9]*)"
 SEMVER_IDENTIFIER = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
@@ -436,7 +436,7 @@ def main(argv=None):
                 check_assets(batch, packages, args.release_assets or root / "assets", inspect)
             lock = release_lock_path()
             lock.parent.mkdir(parents=True, exist_ok=True)
-            with load_orch()._file_lock(lock, blocking=False) as acquired:
+            with file_lock(lock, blocking=False) as acquired:
                 if not acquired:
                     raise Hold("release lock busy", retry)
                 publish_batch(npm, batch, version, retry, options, target["propagation_timeout_seconds"],

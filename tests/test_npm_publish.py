@@ -16,6 +16,7 @@ from unittest.mock import patch
 from tests.fixtures.npm_bootstrap.publish_payloads import BYPASS_PAYLOADS, BYPASS_SECRETS, PUT_PATH
 from tools import npm_publish as publish
 from tools.npm_bootstrap import DEFAULT_MANIFEST, OIDC_MARKER, load_npm_manifest
+from tools.repo_markdown import load_orch
 
 
 
@@ -138,7 +139,7 @@ class PackCases:
         self.assertEqual(self.writes, self.names)
 
     def test_verify(self):
-        with patch.object(publish, "load_orch") as lock, patch.dict(os.environ, {}, clear=True):
+        with patch.object(publish, "file_lock") as lock, patch.dict(os.environ, {}, clear=True):
             self.assertIn("not reserved yet", self.invoke("verify")[0])
             self.assertEqual(self.reads, self.names)
             self.assertEqual(self.dry_packs, self.names)
@@ -400,8 +401,7 @@ class PublishTests(PackCases, unittest.TestCase):
                 self.invoke("check", 1)
 
     def test_lock(self):
-        with patch.object(publish, "load_orch") as load:
-            lock = load.return_value._file_lock
+        with patch.object(publish, "file_lock") as lock:
             lock.return_value = contextlib.nullcontext(False)
             self.assertIn("gh run rerun 123", self.invoke(expected=1)[-1])
             self.assertEqual(lock.call_args.args[0], self.lock)
@@ -478,7 +478,7 @@ class PublishTests(PackCases, unittest.TestCase):
         target = load_npm_manifest(DEFAULT_MANIFEST)[1]
         branch, pattern = target["branch"], target["tag_pattern"]
         root = Path(".github/workflows")
-        loader = publish.load_orch().load_yaml
+        loader = load_orch().load_yaml
         workflow = loader((root / target["file"]).read_text())
         pack = loader((root / "npm-pack.yml").read_text())
         disabled, job = (workflow["jobs"][name] for name in ("disabled", "publish"))
