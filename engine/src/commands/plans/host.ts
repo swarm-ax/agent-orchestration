@@ -61,7 +61,7 @@ function checkAssets(assets: YamlMap, env: PlansEnv): StatePrefixes {
   return validPrefixes(preference(assets, "board.state_prefixes")) ?? defaultStatePrefixes;
 }
 
-function checkPolicy(env: PlansEnv): void {
+export function checkPolicy(env: PlansEnv): void {
   const read = (file: PolicyFile): Uint8Array | undefined => {
     const path = join(env.repoRoot, file);
     if (isAbsent(path)) return undefined;

@@ -2,7 +2,8 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { shown } from "./item-meta.ts";
 
 // `orch_item_handoff._handoff_text`: the redactions applied to every plan line a handoff or a ready
-// queue prints. Each pattern is the oracle's, applied in its order; plans here are ASCII.
+// queue prints. Each pattern is the oracle's, applied in its order; plan text is ASCII or admitted
+// opaque text, which is all printable.
 const QUOTES = String.raw`[\"'*` + "`" + String.raw`]*`;
 const VALUE = String.raw`(?:"[^"]*"|'[^']*'|\S+)`;
 const PEM = pythonRegex(
@@ -41,7 +42,7 @@ const REDACTED = "<redacted>";
 /** Removes the PEM blocks only (a handoff redacts the whole Current state this way before parsing). */
 export const withoutPem = (text: string): string => text.replace(PEM, REDACTED);
 
-/** `_handoff_text(value, limit)`: redacted, printable ASCII only, cut to `limit` characters. */
+/** `_handoff_text(value, limit)`: redacted, printable characters only, cut to `limit` characters. */
 export function handoffText(value: string, limit = 155): string {
   let text = withoutPem(value)
     .replace(SECRET_FIELD, REDACTED)
@@ -56,7 +57,7 @@ export function handoffText(value: string, limit = 155): string {
     .replace(SECRETISH, REDACTED);
   text = text
     .split("")
-    .filter((ch) => (ch >= " " && ch <= "~") || ch === "\u2026")
+    .filter((ch) => (ch >= " " && ch <= "~") || ch >= "\u00a1")
     .join("");
   return shown(text, limit);
 }

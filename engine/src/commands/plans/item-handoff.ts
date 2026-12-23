@@ -2,12 +2,13 @@ import { isAbsolute, resolve } from "node:path";
 
 import { pyStrip } from "../../commands-plans/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import { deferNow, type CommandResult } from "../shared/result.ts";
 import { handoffText, withoutPem } from "./handoff-text.ts";
 import { readQueue } from "./item-ready.ts";
 import type { PlansEnv } from "./plan-file.ts";
+import { show } from "./read-host.ts";
 
-// `orch_item_handoff._handoff` for a plain plan in a sandbox without receipts or pauses.
+// `orch_item_handoff._handoff` for a plain plan without pauses or open dispatch requests.
 const CAP = 10;
 const FIELDS = new Map([
   ["verified head", "head"],
@@ -83,7 +84,10 @@ const capped = (items: readonly string[]): string[] =>
 export function runHandoff(plan: string, rest: readonly string[], env: PlansEnv): CommandResult {
   const queue = readQueue(plan, rest, env, []);
   if ("status" in queue) return queue;
-  const { path, file, rows } = queue;
+  const { path, file, rows, paused, pending } = queue;
+  // The oracle records a `dispatch-reconcile` gate hold for an open request.
+  if (pending.length > 0) deferNow("an open dispatch request records a gate hold");
+  if (paused.size > 0) deferNow("pause records present");
   if (env.home === "") deferNow("home folder not in the environment");
   const [from, to] = file.span ?? [0, 0];
   const fields = planFields(withoutPem(file.plain.slice(from, to).join("\n")).split("\n"));
@@ -132,5 +136,5 @@ export function runHandoff(plan: string, rest: readonly string[], env: PlansEnv)
           : blocked.length > 0
             ? "resolve the first blocker"
             : "no remaining work recorded";
-  return handled(0, [...out, `action: ${next}`]);
+  return show(env, [...out, `action: ${next}`]);
 }

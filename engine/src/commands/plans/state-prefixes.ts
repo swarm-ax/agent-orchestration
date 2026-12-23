@@ -2,9 +2,10 @@ import type { YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold, defaultStatePrefixes, type StatePrefixes } from "../../plan-catalog/states.ts";
 
-// The assets bytes are ASCII here (`requireHost`), so `isprintable` and `isalnum` are the ASCII ones.
-const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]+$`);
-const LEAD = pythonRegex(String.raw`^[A-Za-z0-9]`);
+// The callers admit only ASCII bytes (`requireHost`) or interpreted text (`openAssets`): no `ß`,
+// non-ASCII digit or space, so `isprintable` and `isalnum` are the Latin-1 ones.
+const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e\xc0-\xd6\xd8-\xf6\xf8-\xff]+$`);
+const LEAD = pythonRegex(String.raw`^[A-Za-z0-9\xc0-\xd6\xd8-\xf6\xf8-\xff]`);
 
 /** One state word: a trimmed, printable string that starts alphanumerically. */
 const validWord = (word: string): boolean =>

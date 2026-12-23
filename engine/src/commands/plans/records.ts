@@ -1,7 +1,12 @@
+import { lstatSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 
+import { utf8 } from "../../host/text.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
+import { isAbsent } from "../shared/sandbox.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
+import type { Layout } from "./table.ts";
 
 const MARKER = "<!-- orch:paused ";
 const END = " -->";
@@ -16,6 +21,9 @@ const ESCAPES = new Map([
 ]);
 
 export type Records = Map<string, string>;
+
+// A Ref cell no pause lookup can match to a row ID.
+const LOCAL_REF = pythonRegex(String.raw`^(?:#[0-9]+|-)?\Z`);
 
 /**
  * `orch_pause._records`: the one `<!-- orch:paused {...} -->` line inside Current state. A broken
@@ -81,3 +89,64 @@ export function scopeOf(path: string, key: string): string {
 
 export const holdOf = (path: string, key: string): string =>
   `hold ${scopeOf(path, key)} until the owner resumes it`;
+
+/** The pause records `plan_hold` can apply by item ID alone: plan and item scopes over local refs. */
+export function itemHolds(file: Plan, layout: Layout | undefined): Records {
+  const { records } = readRecords(file);
+  if (records.size === 0) return records;
+  const ref = layout?.columns.get("ref") ?? -1;
+  const rows = layout?.rows ?? [];
+  const foreign = rows.some((row) => !LOCAL_REF.test(row.cells[ref] ?? ""));
+  if (foreign || [...records.keys()].some((key) => key.startsWith("ref ")))
+    deferNow("pause records need ref matching");
+  return records;
+}
+
+export const held = (records: Records, id: string): boolean =>
+  records.has("plan") || records.has(`item ${id}`);
+
+// `orch_item_dispatch._dispatch_receipts` for launch and completion records in printable ASCII.
+const MAX_BYTES = 1024 * 1024;
+const REQUEST_KEY = pythonRegex(String.raw`^(?:launch|complete)-[0-9a-f]{32}\Z`);
+const PRINTED = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+const RETIRED = ["item closed", "no child found"];
+
+export type Request = { key: string; item: string; step: string };
+
+function request(key: string, record: unknown): Request | undefined {
+  const map = typeof record === "object" && record !== null && !Array.isArray(record);
+  const fields = new Map<string, unknown>(map ? Object.entries(record) : []);
+  const [item, step, applied, retired] = ["item", "step", "applied", "retired"].map((name) =>
+    fields.get(name),
+  );
+  const optional = ["thread", "harness", "run", "repo"].filter((name) => fields.has(name));
+  const needed = key.startsWith("complete-") ? ["target", "thread"] : [];
+  const texts = ["item", "step", "state", ...optional, ...needed].map((name) => fields.get(name));
+  if (
+    !REQUEST_KEY.test(key) ||
+    !texts.every((value) => typeof value === "string" && PRINTED.test(value)) ||
+    (fields.has("applied") && typeof applied !== "boolean") ||
+    (fields.has("retired") && (typeof retired !== "string" || !RETIRED.includes(retired)))
+  )
+    return deferNow("dispatch receipt needs Python");
+  return fields.has("thread") || fields.has("retired")
+    ? undefined
+    : { key, item: String(item), step: String(step) };
+}
+
+/** The requests of `<plan>.dispatch.json` that no thread or retirement has settled. */
+export function openRequests(plan: string): Request[] {
+  const path = `${plan}.dispatch.json`;
+  if (isAbsent(path)) return [];
+  const info = lstatSync(path);
+  if (!info.isFile() || info.size > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(utf8.decode(readFileSync(path)));
+  } catch {
+    return deferNow("dispatch receipts need Python");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    deferNow("invalid dispatch receipts");
+  return Object.entries(parsed).flatMap(([key, record]) => request(key, record) ?? []);
+}

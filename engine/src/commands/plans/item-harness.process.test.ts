@@ -66,7 +66,7 @@ export const plan = (
 export type Case = {
   name: string;
   args: string[];
-  files?: Record<string, string>;
+  files?: Record<string, string | Uint8Array>;
   home?: Record<string, string>;
   defers?: boolean;
   /** With `defers`: text the deferral reason must contain. */
