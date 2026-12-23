@@ -39,6 +39,13 @@ def append_distinct_key(path, barrier, index, telemetry):
             store.append_decision(row)
 
 
+def create_host_id(root, barrier, results):
+    os.environ['XDG_STATE_HOME'] = root
+    store = orch._ledger.backend(Path(root) / 'ledger')
+    barrier.wait(30)
+    results.put(store._read_host_id())
+
+
 class FleetIdentity(unittest.TestCase):
     def test_identity_persists_locally_and_differs_between_state_dirs(self):
         with tempfile.TemporaryDirectory() as root:
@@ -185,3 +192,34 @@ class FleetIdentity(unittest.TestCase):
                 rows = [row for _, row in orch._ledger.backend(path).iter_entries(strict=True)]
                 self.assertEqual({row['idempotency_key'] for row in rows}, {f'key-{i}' for i in range(8)})
                 self.assertEqual(len(rows), 8)
+
+    def test_host_identity_creators_keep_the_first_identity_without_a_lock(self):
+        with tempfile.TemporaryDirectory() as root:
+            ctx = multiprocessing.get_context('fork')
+            barrier, results = ctx.Barrier(8), ctx.Queue()
+            workers = [ctx.Process(target=create_host_id, args=(root, barrier, results)) for _ in range(8)]
+            for worker in workers:
+                worker.start()
+            seen = {results.get(timeout=30) for _ in workers}
+            for worker in workers:
+                worker.join(30)
+                self.assertEqual(worker.exitcode, 0)
+            directory = Path(root) / 'agent-orchestration'
+            self.assertEqual(seen, {(directory / 'host-id').read_text().strip()})
+            self.assertEqual(sorted(path.name for path in directory.iterdir()), ['host-id'], 'no lock or temporary file is left')
+
+    def test_a_host_identity_created_meanwhile_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'XDG_STATE_HOME': root}):
+            identity = Path(root) / 'agent-orchestration' / 'host-id'
+            store = orch._ledger.backend(Path(root) / 'ledger')
+            real = tempfile.mkstemp
+
+            def meanwhile(*args, **kwargs):
+                made = real(*args, **kwargs)
+                identity.write_text('winner\n')  # another creator finished while this one prepared its file
+                return made
+
+            with patch('tempfile.mkstemp', side_effect=meanwhile):
+                self.assertEqual(store._read_host_id(), 'winner')
+            self.assertEqual(identity.read_text(), 'winner\n')
+            self.assertEqual([path.name for path in identity.parent.iterdir()], ['host-id'])
