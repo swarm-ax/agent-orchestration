@@ -294,3 +294,15 @@ await test("history reads no data without the caller's environment", () => {
     assert.equal(actual.status, "defer", JSON.stringify(actual));
   });
 });
+
+// Python answers `history` with a hold when it cannot read the checkout's policy.
+await test("history defers: unreadable repository policy", () => {
+  inBox(rich, (home, work, assetsPath) => {
+    mkdirSync(join(work, "AGENTS.md"));
+    const env = environment(home, assetsPath);
+    const python = spawnSync("python3", ["-I", orch, "history"], { cwd: work, env });
+    assert.equal(python.status, 1);
+    const actual = runLedgerCommand("history", [], { cwd: work, assetsPath, env });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+  });
+});

@@ -6,6 +6,7 @@ import type { YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { plainPool } from "../ops/check-data.ts";
+import { checkoutRoot, readPolicy } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
 import { logAssets } from "./log-assets.ts";
 
@@ -46,5 +47,9 @@ export function historyAssets(
   const pools = assets.get("providers") ?? [];
   if (!Array.isArray(pools) || !pools.every(plainPool) || ODD_LIMIT.test(text))
     deferNow("provider validation may warn");
+  // Python holds the listing when the checkout's repository policy cannot be read.
+  const { errors } = readPolicy(checkoutRoot(cwd, env), () => [], true);
+  if (errors.some((error) => error.startsWith("cannot read ")))
+    deferNow("repository policy is unreadable");
   return { folder: dirname(path), followups: followupsOf(assets) };
 }
