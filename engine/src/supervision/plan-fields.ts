@@ -108,10 +108,10 @@ export function refState(table: Table): PlanState {
 }
 
 /** The same from each item ID and its PR / issue cell (undefined without that column). */
-export function refsState(rows: Iterable<readonly [string, string | undefined]>): PlanState {
+export function refsState(rows: readonly (readonly [string, string | undefined])[]): PlanState {
   const clock = nextClock("markdown-import", 0);
   return Object.fromEntries(
-    [...rows].map(([id, ref]) => {
+    rows.map(([id, ref]) => {
       const item = emptyItem();
       if (ref !== undefined) item.fields.prIssue = { value: ref, clock };
       return [id, item];

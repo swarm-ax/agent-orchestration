@@ -309,14 +309,14 @@ function tickView(text: string): ReturnType<typeof pauseView> {
  */
 function holdsOf(plan: Plan, text: string, keys: readonly string[]): void {
   if (keys.length === 0) return;
-  const refs = new Map<string, string>();
+  const refs = new Map<string, string | undefined>();
   for (const row of plan.rows ?? []) {
     if ((refs.get(row.id) ?? row.ref) !== row.ref)
       deferNow("pause records over repeated item IDs need Python");
     refs.set(row.id, row.ref);
   }
   plan.holds = (keys.includes("plan") ? ["plan"] : keys).map((key) => hold(plan.slug, key));
-  plan.held = heldItems(text, refsState(refs), [...refs.keys()]);
+  plan.held = heldItems(text, refsState([...refs]), [...refs.keys()]);
 }
 
 /**

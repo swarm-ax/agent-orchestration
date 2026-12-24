@@ -13,11 +13,11 @@ const STALL_MINUTES = 60;
 /** `_conversation_observations`' plans: the board's reader in tick use, as Python reads both. */
 function tickPlans(env: BoardEnv, pdir: string): PlanInput[] {
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
-  return (openPlans(input, undefined, pdir, "tick").plans ?? []).map((plan) => ({
+  return (openPlans(input, undefined, pdir, "tick").plans ?? []).map((plan): PlanInput => ({
     slug: plan.slug,
     owner: plan.owner,
     holds: plan.holds,
-    items: (plan.rows ?? []).map((row) => {
+    items: (plan.rows ?? []).map((row): PlanInput["items"][number] => {
       // Python names an empty ID in its refresh decision; the shared evaluator drops it.
       if (row.needs === false && row.threads.includes(""))
         deferNow("an empty thread ID needs Python");
