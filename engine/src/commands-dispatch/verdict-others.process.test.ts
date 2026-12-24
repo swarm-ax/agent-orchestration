@@ -131,6 +131,45 @@ await runCases([
     ledger: lines(receipt(), round({ repo: " ", ref: "#12", ref_identity: undefined })),
     defers: true,
   },
+  // Python's `^[\w.-]+\Z` reads each of these as naming no project.
+  ...["other\t", "other\u00a0", "oth\u200ber", "other\n", "ot her", "org/other"].map((repo) => ({
+    name: `a row whose repository is not a plain name: ${JSON.stringify(repo)}`,
+    ledger: lines(receipt(), round({ repo, ref: "#12", ref_identity: undefined })),
+    defers: true,
+  })),
+  ...["#12", "12", "pr-12"].map((label) => ({
+    name: `a round whose identity alone names the number, as ${label}`,
+    ledger: lines(
+      receipt(),
+      round({
+        ref: "item-x",
+        ref_identity: { version: 1, kind: "local", namespace: "r", local_id: label },
+      }),
+    ),
+    defers: true,
+  })),
+  {
+    name: "another repository's round whose identity names the number",
+    ledger: lines(
+      receipt(),
+      round({
+        repo: "other",
+        ref: "item-x",
+        ref_identity: { version: 1, kind: "local", namespace: "other", local_id: "#12" },
+      }),
+    ),
+    defers: true,
+  },
+  {
+    name: "a round whose identity names another number",
+    ledger: lines(
+      receipt(),
+      round({
+        ref: "item-x",
+        ref_identity: { version: 1, kind: "local", namespace: "r", local_id: "#123" },
+      }),
+    ),
+  },
   {
     name: "the skill's friction signal",
     ledger: lines(receipt(), {

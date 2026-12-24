@@ -14,6 +14,8 @@ const SUFFIXED = pythonRegex(String.raw`^(?:pr-|#)?[0-9]+-[a-z0-9-]+\Z`, "i");
 const SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 // The fields by which Python ties a row to a checkout that holds its commits.
 const RANGE = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
+// A repository name Python prints: anything else, it reads as naming no project.
+const PLAIN = pythonRegex(String.raw`^[\w.-]+\Z`);
 const DECLARED = pythonRegex(String.raw`repo-name(.*)`, "i");
 // What `Repo-name` does not allow: Python's `\w` covers every alphabet.
 const NAME = pythonRegex(String.raw`[^\w.-]+`);
@@ -76,7 +78,7 @@ export function otherItems({ repo, number, alias, where }: Checkout) {
   return (row: Record<string, unknown>): boolean | undefined => {
     const { ref: label, repo: other, ref_identity: held, event } = row;
     if (typeof other !== "string" || typeof label !== "string" || held !== undefined) return;
-    if (other.trim() === "" || event === "review-cap") return;
+    if (!PLAIN.test(other) || event === "review-cap") return;
     const own = fold(other);
     if (own === fold(repo)) return;
     const short = SHORT.exec(label);

@@ -36,11 +36,14 @@ const signal = (row: Record<string, unknown>): boolean =>
   row.event === "gate" ||
   (row.event === "friction" && row.component === "skill:agent-orchestration");
 
-/** Whether the row's ref or identity names the number. */
+/** Whether the row's ref, or its identity's item or local label, names the number. */
 function spelled(row: Record<string, unknown>, names: RegExp, number: string): boolean {
-  const { ref, ref_identity: held } = row;
-  const item = (held as { item_id?: unknown } | null | undefined)?.item_id;
-  return (typeof ref === "string" && names.test(ref)) || item === number;
+  const held = row.ref_identity as Record<string, unknown> | null | undefined;
+  const labels = [row.ref, held?.local_id];
+  return (
+    labels.some((label) => typeof label === "string" && names.test(label)) ||
+    held?.item_id === number
+  );
 }
 
 /** Whether the row names another repository, ref or identity than the subject's. */
