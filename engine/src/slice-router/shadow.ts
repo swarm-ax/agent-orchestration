@@ -40,6 +40,7 @@ const FORMS: ReadonlyMap<string, { accepts: Accepts; n: number }> = new Map([
       n: 10,
     },
   ],
+  ["check", { accepts: every, n: 10 }],
 ]);
 
 function shadowed([command = "", ...argv]: readonly string[]): boolean {
@@ -65,10 +66,14 @@ function marker(env: Env, command: string): string | undefined {
 /**
  * Could reading this argument consume what Python would read: stdin, a pipe, a device, or a
  * `/dev` or `/proc` name, which another process resolves to another file? `/dev/shm` holds
- * ordinary files, so it is judged by what is there.
+ * ordinary files, so it is judged by what is there. A value after `@` also names a file to read.
  */
 function consumable(arg: string, cwd: string): boolean {
   const value = arg.startsWith("-") ? arg.slice(arg.indexOf("=") + 1) : arg;
+  return unsafe(value, cwd) || (value.startsWith("@") && unsafe(value.slice(1).trimStart(), cwd));
+}
+
+function unsafe(value: string, cwd: string): boolean {
   if (value === "-") return true;
   const path = resolve(cwd, value);
   const under = (root: string) => `${path}/`.startsWith(root);

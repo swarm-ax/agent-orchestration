@@ -1,8 +1,8 @@
 /**
  * Progress of the shadow comparison toward the cutover thresholds (#618), per compared form, for a
- * maintainer: `node tooling/shadow-counts.ts [--replay FILE]`. Live rows come from the local record;
- * `--replay` compares earlier calls (`{"argv":[...],"cwd":"..."}` per line) offline first. The two
- * are never added into one column, and only names are read, written or printed (README.md).
+ * maintainer: `node tooling/shadow-counts.ts [--replay FILE] [--since ISO]`. Live rows come from the
+ * local record; `--replay` compares earlier calls (`{"argv":[...],"cwd":"..."}` per line) offline
+ * first; `--since` ignores older records. Only names are read, written or printed (README.md).
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -16,12 +16,25 @@ import { due } from "../src/slice-router/shadow.ts";
 import { approved } from "../src/slice-router/stages.ts";
 import { runNodePorted } from "../src/slice-router/wire-node.ts";
 
-const FORMS = ["classify", "policy", "plan-check", "operator-turn status", "item ready", "history"];
-const THRESHOLD = { 1: 50, 2: 300 } as const;
+const FORMS = [
+  "classify",
+  "policy",
+  "plan-check",
+  "operator-turn status",
+  "item ready",
+  "history",
+  "check",
+];
+const MATCHES = 50;
+const NOTES = [
+  "argument sets: only those --replay saw (live records hold no values)",
+  "must-answer rows: not counted here; must-answer.process.test.ts must pass at the cited head",
+];
 const COUNTED = ["same", "different", "unstable", "defer", "paused", "sampled-out"] as const;
 const REPLAYS = "engine-shadow-replays.jsonl";
 
-type Tally = Record<(typeof COUNTED)[number], number>;
+/** `rows` in the kept replays is one per distinct argument set. */
+type Tally = Record<(typeof COUNTED)[number] | "rows", number>;
 
 /** Python's answers by design, so not engine defers. */
 const BY_DESIGN: ReadonlySet<unknown> = new Set(["stage not approved", "form not proven"]);
@@ -33,11 +46,12 @@ type Row = Records["records"][number];
 function tally({ records: rows }: Records): Map<string, Tally> {
   const forms = new Map<string, Tally>();
   for (const form of FORMS)
-    forms.set(form, Object.fromEntries(COUNTED.map((name) => [name, 0])) as Tally);
+    forms.set(form, Object.fromEntries([...COUNTED, "rows"].map((name) => [name, 0])) as Tally);
   for (const row of rows) {
     const sub = typeof row.sub === "string" ? ` ${row.sub}` : "";
     const counts = forms.get(`${row.command}${sub}`);
     if (counts === undefined) continue;
+    counts.rows += 1;
     for (const name of COUNTED) if (row.shadow === name) counts[name] += 1;
     if (row.defer !== undefined && !BY_DESIGN.has(row.defer)) counts.defer += 1;
   }
@@ -47,36 +61,31 @@ function tally({ records: rows }: Records): Map<string, Tally> {
 const columns = (counts: Tally, names: readonly (typeof COUNTED)[number][]) =>
   names.map((name) => `${name}=${counts[name]}`).join(" ");
 
-/** Stage 1 may include replays; whether stage 2 may is undecided, so it gets no sum. */
-function toward(stage: 1 | 2, live: number, replay: number, different: number): string {
-  if (different > 0) return `toward ${THRESHOLD[stage]}: blocked by ${different} different`;
-  const count =
-    stage === 1
-      ? `${live + replay} (live ${live} + replay ${replay})`
-      : `live ${live}; replay ${replay}, not summed`;
-  return `toward ${THRESHOLD[stage]}: ${count}`;
+/** Met by 50 matching runs, or else by a match for every argument set replay saw; never with a difference. */
+function toward(live: Tally, again: Tally): string {
+  const different = live.different + again.different;
+  if (different > 0) return `blocked by ${different} different`;
+  const runs = live.same + again.same;
+  if (runs >= MATCHES)
+    return `met: ${runs} matching runs (live ${live.same} + replay ${again.same})`;
+  if (again.rows === 0) return `not met: ${runs} of ${MATCHES} matching, no argument set replayed`;
+  if (again.same === again.rows) return `met: all ${again.rows} argument sets replay saw matched`;
+  return `not met: ${runs} of ${MATCHES} matching, ${again.same} of ${again.rows} argument sets replay saw`;
 }
 
 function table(now: Records, before: Records): string {
   const live = tally(now);
   const replays = tally(before);
-  const total = { live: 0, replay: 0, different: 0 };
   const lines = FORMS.map((form) => {
     const stage = approved(form.split(" ")) ? 1 : 2;
     const ran = live.get(form) as Tally;
     const again = replays.get(form) as Tally;
-    if (stage === 2) {
-      total.live += ran.same;
-      total.replay += again.same;
-      total.different += ran.different + again.different;
-    }
     return (
       `${form.padEnd(20)} stage ${stage}  live ${columns(ran, COUNTED)} | ` +
-      `replay ${columns(again, COUNTED.slice(0, 4))} | ${toward(stage, ran.same, again.same, ran.different + again.different)}`
+      `replay ${columns(again, COUNTED.slice(0, 4))} | ${toward(ran, again)}`
     );
   });
-  lines.push(`stage 2 total        ${toward(2, total.live, total.replay, total.different)}`);
-  lines.push(`skipped record lines: live ${now.skipped}, replay ${before.skipped}`);
+  lines.push(...NOTES, `skipped record lines: live ${now.skipped}, replay ${before.skipped}`);
   return lines.join("\n") + "\n";
 }
 
@@ -96,11 +105,12 @@ function python(argv: readonly string[], cwd: string, env: NodeJS.ProcessEnv) {
 
 /**
  * Runs one earlier call through the `hybrid` comparison with a state folder of its own, removed
- * after: its record row (names only), or `undefined` when the call is not one to compare. Python
- * runs only after the engine handled the call, so a form that would write never reaches it.
+ * after: its record row (names only), if any, or `undefined` when the call is not one to compare.
+ * Python runs only after the engine handled the call, so a form that would write never reaches it.
  */
-async function replayed(argv: string[], cwd: string): Promise<Row | undefined> {
+async function replayed(argv: string[], cwd: string): Promise<{ row?: Row } | undefined> {
   const state = mkdtempSync(join(tmpdir(), "ao-replay-"));
+  let comparable = false;
   try {
     const env = {
       ...process.env,
@@ -109,6 +119,7 @@ async function replayed(argv: string[], cwd: string): Promise<Row | undefined> {
       XDG_STATE_HOME: state,
     };
     if (due(env, argv, cwd, () => 0) !== "compare") return undefined;
+    comparable = true;
     await runNodePorted(argv, {
       env,
       cwd,
@@ -116,18 +127,27 @@ async function replayed(argv: string[], cwd: string): Promise<Row | undefined> {
       stdout: () => {},
       stderr: () => {},
     });
-    return readRecords(env).records[0];
+    const [row] = readRecords(env).records;
+    return row === undefined || BY_DESIGN.has(row.defer) ? {} : { row };
   } catch {
-    return undefined;
+    return comparable ? {} : undefined;
   } finally {
     rmSync(state, { recursive: true, force: true });
   }
+}
+
+/** The row of a comparable set that gave none, so that it stays unmatched. Names only. */
+function unmatched([command = "", first = ""]: readonly string[]): string {
+  const sub = FORMS.includes(`${command} ${first}`) ? first : undefined;
+  const at = new Date().toISOString();
+  return JSON.stringify({ v: 1, at, command, sub, flags: [], ms: 0 }) + "\n";
 }
 
 async function replayFile(input: string, dir: string): Promise<void> {
   const seen = new Set<string>();
   const kept: string[] = [];
   const different: number[] = [];
+  let compared = 0;
   let skipped = 0;
   let repeated = 0;
   for (const [at, line] of readFileSync(input, "utf8").split("\n").entries()) {
@@ -139,28 +159,48 @@ async function replayFile(input: string, dir: string): Promise<void> {
       continue;
     }
     seen.add(key);
-    const row = await replayed(argv, cwd);
-    if (row === undefined || BY_DESIGN.has(row.defer)) skipped += 1;
-    else kept.push(JSON.stringify(row) + "\n");
+    const done = await replayed(argv, cwd);
+    const row = done?.row;
+    if (row === undefined) skipped += 1;
+    else compared += 1;
+    if (done !== undefined) kept.push(row ? JSON.stringify(row) + "\n" : unmatched(argv));
     if (row?.shadow === "different") different.push(at + 1);
   }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // The latest replay replaces the earlier one, so running it twice cannot count a call twice.
   writeFileSync(join(dir, REPLAYS), kept.join(""), { mode: 0o600 });
   process.stdout.write(
-    `replayed ${kept.length} calls, skipped ${skipped} not comparable and ${repeated} repeated\n`,
+    `replayed ${compared} calls, skipped ${skipped} not comparable and ${repeated} repeated\n`,
   );
   if (different.length > 0)
     process.stdout.write(`different: input lines ${different.join(", ")}\n`);
 }
 
-const [flag, input] = process.argv.slice(2);
+const USAGE = "usage: [--replay FILE] [--since ISO-8601 time]";
+
+function options(args: readonly string[]): { input?: string; since?: number } {
+  const found: { input?: string; since?: number } = {};
+  for (let at = 0; at < args.length; at += 2) {
+    const [flag, value] = [args[at], args[at + 1]];
+    if (value === undefined) throw new Error(USAGE);
+    if (flag === "--replay") found.input = value;
+    else if (flag === "--since" && value[4] === "-" && !Number.isNaN(Date.parse(value)))
+      found.since = Date.parse(value);
+    else throw new Error(USAGE);
+  }
+  return found;
+}
+
+const { input, since } = options(process.argv.slice(2));
 const dir = recordDir(process.env);
 if (dir === undefined) throw new Error("set HOME or XDG_STATE_HOME to an absolute path");
-if (flag !== undefined) {
-  if (flag !== "--replay" || input === undefined) throw new Error("usage: [--replay FILE]");
-  await replayFile(input, dir);
-}
+if (input !== undefined) await replayFile(input, dir);
 const kept = join(dir, REPLAYS);
 const before = existsSync(kept) ? readRows(kept) : { records: [], skipped: 0 };
-process.stdout.write(table(readRecords(process.env), before));
+const recent = ({ records, skipped }: Records): Records => ({
+  records: since === undefined ? records : records.filter((row) => Date.parse(row.at) >= since),
+  skipped,
+});
+if (since !== undefined)
+  process.stdout.write(`records older than ${new Date(since).toISOString()} are ignored\n`);
+process.stdout.write(table(recent(readRecords(process.env)), recent(before)));
