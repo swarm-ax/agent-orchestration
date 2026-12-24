@@ -291,7 +291,7 @@ await test("a claim another tick makes while this one waits for the lock is not 
     cwd: join(dir, "work"),
     assetsPath: join(dir, "home/assets.yaml"),
     home: join(dir, "home"),
-    env: { PATH: process.env.PATH, TZ: process.env.TZ },
+    env: { PATH: process.env.PATH, TZ: process.env.TZ, HOME: join(dir, "user") },
   };
   const key = '["owner-1", "p", "a-1"]';
   const args = [state + ".lock.sqlite", state, claimed(key, "2026-03-04")];

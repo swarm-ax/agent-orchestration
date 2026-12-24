@@ -9,6 +9,7 @@
     "tooling/projection-parity.ts",
     "tooling/daemon-client-probe.ts",
     "tooling/policy-native-probe.ts",
+    "tooling/parity/tick-runs-native-probe.ts",
     "tooling/test-timing/rules.ts",
     "**/*.test.ts"
   ],

@@ -94,8 +94,12 @@ export function report(
         (Object.hasOwn(claimed, claimKey(alert)) ? claimed[claimKey(alert)] : undefined) !==
           when.day,
     );
-    const active = found.observations.some(
-      (row) => row.thread !== null && ids.has(row.thread) && !DONE.has(row.classification),
+    const active = new Set(
+      found.observations.flatMap((row) =>
+        row.thread !== null && ids.has(row.thread) && !DONE.has(row.classification)
+          ? [row.thread]
+          : [],
+      ),
     );
     return { days: found.days, alerts: found.alerts, stalled, active };
   };

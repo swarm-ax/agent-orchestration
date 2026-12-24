@@ -1,0 +1,6 @@
+{
+  "path": "src/commands/board/tick-runs-native.process.test.ts",
+  "rule": "no-skipped-node-tests",
+  "line": 21,
+  "request": "#617"
+}

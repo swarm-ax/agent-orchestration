@@ -13,6 +13,10 @@ class Finished extends Error {
   }
 }
 
+/** The reason of a deferral thrown here, for a caller that settles another module's results. */
+export const deferralReason = (error: unknown): string | undefined =>
+  error instanceof Deferral ? error.message : undefined;
+
 export function deferNow(reason: string): never {
   throw new Deferral(reason);
 }
