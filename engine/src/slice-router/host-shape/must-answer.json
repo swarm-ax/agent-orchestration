@@ -1217,7 +1217,7 @@
   },
   {
     "args": ["item", "harvest", "item-7", "extra", "--state", "done"],
-    "expect": "handled",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
