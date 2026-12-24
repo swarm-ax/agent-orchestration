@@ -56,6 +56,8 @@ await test("live rows are counted per form, from every day file", () => {
       line("item", { sub: "handoff", defer: "repeated flag" }) +
       line("item", { shadow: "same" }) +
       line("policy", { defer: "stage not approved" }) +
+      line("classify", { defer: "handler failed" }) +
+      line("item", { defer: "handler failed" }).repeat(2) +
       "not json\nnull\n",
   );
   writeFileSync(
@@ -69,7 +71,7 @@ await test("live rows are counted per form, from every day file", () => {
   const of = (name: string) => rows.find((row) => row.startsWith(`${name} `)) ?? "";
   assert.match(
     of("classify"),
-    /stage 1 +live same=2 different=1 unstable=1 defer=0 paused=1 sampled-out=1 \| replay same=1 different=0 unstable=0 defer=0 \| blocked by 1 different$/u,
+    /stage 1 +live same=2 different=1 unstable=1 failed=1 defer=0 paused=1 sampled-out=1 \| replay same=1 different=0 unstable=0 failed=0 defer=0 \| blocked by 1 different$/u,
   );
   assert.match(
     of("history"),
@@ -77,12 +79,13 @@ await test("live rows are counted per form, from every day file", () => {
   );
   assert.match(of("item ready"), /live same=1 /u);
   assert.equal(of("item handoff"), "");
-  assert.match(of("policy"), /live same=0 different=0 unstable=0 defer=0 paused=0 /u);
+  assert.match(of("policy"), /live same=0 different=0 unstable=0 failed=0 defer=0 paused=0 /u);
   assert.equal(of("stage 2 total"), "");
   assert.match(of("item ready"), /\| not met: 1 of 50 matching, no argument set replayed$/u);
   assert.match(out, /^argument sets: only those --replay saw/mu);
   assert.match(out, /^must-answer rows: not counted here/mu);
   assert.match(out, /^skipped record lines: live 2, replay 0$/mu);
+  assert.match(out, /^handler failed: live classify=1 item=2 \| replay none$/mu);
 });
 
 await test("a threshold is 50 matching runs, or every argument set replay saw", () => {
@@ -222,10 +225,14 @@ await test("a replay compares only write-free calls with Python and keeps names 
   assert.equal(asked.length, compared.length + 1);
   const rows = out.split("\n");
   const of = (name: string) => rows.find((row) => row.startsWith(`${name} `)) ?? "";
-  assert.match(of("classify"), /replay same=2 different=0 unstable=0 defer=0 /u);
-  assert.match(of("policy"), /replay same=1 different=1 unstable=0 defer=0 /u);
+  assert.match(of("classify"), /replay same=2 different=0 unstable=0 failed=0 defer=0 /u);
+  assert.match(of("policy"), /replay same=1 different=1 unstable=0 failed=0 defer=0 /u);
   for (const name of ["plan-check", "operator-turn status", "item ready", "history"])
-    assert.match(of(name), /live same=0 .*replay same=1 different=0 unstable=0 defer=0 /u, name);
+    assert.match(
+      of(name),
+      /live same=0 .*replay same=1 different=0 unstable=0 failed=0 defer=0 /u,
+      name,
+    );
   assert.equal(of("item handoff"), "");
   assert.match(out, /^replayed 8 calls, skipped 9 not comparable and 1 repeated$/mu);
   assert.match(of("classify"), /\| met: all 2 argument sets replay saw matched$/u);
