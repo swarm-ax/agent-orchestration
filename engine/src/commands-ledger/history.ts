@@ -1,7 +1,7 @@
 import { dirname, join, resolve } from "node:path";
 
 import { flagStamp } from "../commands/ledger/clock.ts";
-import { historyAssets, type HistoryAssets } from "../commands/ledger/history-assets.ts";
+import { historyAssets, repoKey, type HistoryAssets } from "../commands/ledger/history-assets.ts";
 import { listHistory } from "../commands/ledger/history-views.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -75,9 +75,16 @@ function modelView(flags: Flags, env: LedgerEnv): LedgerCommandResult {
 
 /** Without the caller's environment only a sandbox with nothing to read is decided. */
 function sourceOf(env: LedgerEnv): HistoryAssets {
-  if (env.env !== undefined) return historyAssets(env.cwd, env.assetsPath, env.env);
+  if (env.env !== undefined)
+    return historyAssets(env.cwd, env.assetsPath, env.env, undefined, true);
   requireEmptySandbox(env);
-  return { folder: dirname(resolve(env.cwd, env.assetsPath)), followups: [] };
+  const folder = dirname(resolve(env.cwd, env.assetsPath));
+  return {
+    folder,
+    followups: [],
+    repoKey,
+    checkTiers: () => deferNow("tiers need the environment"),
+  };
 }
 
 /**

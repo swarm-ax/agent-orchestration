@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       run_suite: ${{ steps.changes.outputs.run_suite }}
+      run_references: ${{ steps.changes.outputs.run_references }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: validation-source
@@ -56,11 +57,13 @@ jobs:
         run: |
           if [ "$PRIOR" = true ]; then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"
+            echo 'run_references=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -z "$CANDIDATE_BASE" ]; then
             echo "::warning::Candidate base SHA is missing; running the full suite."
             echo 'run_suite=true' >> "$GITHUB_OUTPUT"
+            echo 'run_references=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Only an empty diff on the actual checked-out candidate opts out.
@@ -269,12 +272,19 @@ jobs:
           then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"
             echo 'No suite paths changed.'
+            # Engine tests read these skill files, so a change to them runs only those tests.
+            if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- 'skills/agent-orchestration/references/' 'skills/agent-orchestration/SKILL.md'; then
+              echo 'run_references=false' >> "$GITHUB_OUTPUT"
+            else
+              echo 'run_references=true' >> "$GITHUB_OUTPUT"
+            fi
           else
             status=$?
             if [ "$status" -ne 1 ]; then
               echo "::warning::Could not compare candidate paths (git diff exited $status); running the full suite."
             fi
             echo 'run_suite=true' >> "$GITHUB_OUTPUT"
+            echo 'run_references=false' >> "$GITHUB_OUTPUT"
           fi
 
   ts-unit-and-gates:
@@ -439,8 +449,25 @@ jobs:
       AO_PROCESS_SHARD: 4/4
     steps: *process-steps
 
+  # Runs only the engine tests that read references/ or SKILL.md when just those skill files changed.
+  ts-references:
+    needs: ts-selection
+    if: needs.ts-selection.outputs.run_references == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults: *engine-defaults
+    steps:
+      - *checkout
+      - *node
+      - *pnpm
+      - *pnpm-paths
+      - *pnpm-restore
+      - *install
+      - name: Run tests that read skill files
+        run: pnpm exec node tooling/run-tests.ts --group references
+
   typescript:
-    needs: [ts-selection, ts-unit-and-gates, ts-bridge, ts-process-1, ts-process-2, ts-process-3, ts-process-4]
+    needs: [ts-selection, ts-references, ts-unit-and-gates, ts-bridge, ts-process-1, ts-process-2, ts-process-3, ts-process-4]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -451,15 +478,18 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           RUN_SUITE: ${{ needs.ts-selection.outputs.run_suite }}
+          RUN_REFERENCES: ${{ needs.ts-selection.outputs.run_references }}
         run: |
-          case "$RUN_SUITE" in
-            true) expected=success ;;
-            false) expected=skipped ;;
+          case "$RUN_SUITE/$RUN_REFERENCES" in
+            true/false) expected=success references=skipped ;;
+            false/false) expected=skipped references=skipped ;;
+            false/true) expected=skipped references=success ;;
             *) echo "::error::Missing or invalid TypeScript suite selection."; exit 1 ;;
           esac
-          jq -e --arg expected "$expected" '
+          jq -e --arg expected "$expected" --arg references "$references" '
             .["ts-selection"].result == "success" and
-            (del(.["ts-selection"]) | length == 6 and all(.[]; .result == $expected))
+            .["ts-references"].result == $references and
+            (del(.["ts-selection"], .["ts-references"]) | length == 6 and all(.[]; .result == $expected))
           ' <<< "$RESULTS"
       - name: Check vendored CI recovery
         if: needs.ts-selection.outputs.run_suite == 'true'

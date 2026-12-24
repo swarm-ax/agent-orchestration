@@ -193,7 +193,27 @@
       "--current",
       "claude:claude-opus-5-5@high"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: ranking needs assets alone",
+    "stage": 3
+  },
+  {
+    "args": ["select", "--rubric"],
+    "expect": "handled: refusal",
+    "stage": 3
+  },
+  {
+    "args": [
+      "select",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--role",
+      "orchestrator",
+      "--phase",
+      "supervise",
+      "--current",
+      "claude:claude-opus-5-5@high"
+    ],
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
@@ -224,7 +244,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: plans or a local catalog need Python",
+    "expect": "deferred: the gate verdict needs",
     "stage": 3
   },
   {
@@ -243,7 +263,26 @@
       "--pool-cap",
       "2"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: the gate verdict needs",
+    "stage": 3
+  },
+  {
+    "args": [
+      "defer",
+      "--ref",
+      "item-7",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--pool-busy",
+      "bramble=2",
+      "--pool-cap",
+      "2"
+    ],
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
@@ -480,17 +519,17 @@
   },
   {
     "args": ["history"],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 2
   },
   {
     "args": ["history", "--ref", "item-7"],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 2
   },
   {
     "args": ["history", "--last", "5"],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -505,7 +544,7 @@
   },
   {
     "args": ["history", "--gates"],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -1203,7 +1242,7 @@
   },
   {
     "args": ["log", "--help"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1303,12 +1342,12 @@
   },
   {
     "args": ["dispatch-check", "--help"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["retro-check", "--help"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {

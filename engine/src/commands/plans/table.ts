@@ -31,7 +31,11 @@ const COLUMNS = SOURCES.map(
 const REQUIRED = ["owner", "id", "item", "state", "ref", "note", "after", "updated"];
 const PIPE = pythonRegex(String.raw`(?<!\\)((?:\\\\)*)\|`);
 const SEPARATOR = pythonRegex(String.raw`^:?-+:?\Z`);
-const EXTRA_HEADERS = new Map([["decisions", "Decisions"]]);
+const EXTRA_HEADERS = new Map([
+  ["threads", "Threads"],
+  ["thread_harnesses", "Thread harnesses"],
+  ["decisions", "Decisions"],
+]);
 export const OWNER = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
 const CLOSED = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
 const UNBLOCKED = pythonRegex(String.raw`^<!-- orch:unblocked (.+) -->\Z`);
@@ -217,6 +221,8 @@ export function render(
     const changes = changed.get(row);
     if (changes === undefined && same) return plan.lines[row.line] ?? "";
     const parts = [...row.cells, ...Array<string>(head.length - row.cells.length).fill("")];
+    // A new header makes the oracle write every row's parsed ID back into its cell.
+    if (!same) parts[columns.get("id") ?? -1] = row.id;
     if (made?.row === row)
       for (const [key, value] of [
         [columns.has("what") ? "what" : "item", made.title],

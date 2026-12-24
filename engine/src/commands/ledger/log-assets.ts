@@ -1,5 +1,6 @@
 // The part of assets.yaml that decides what `log` writes. Everything the port does not mirror
-// (split layout, repo aliases, ledger settings in a harness overlay) defers.
+// (split layout, repo aliases, ledger settings in a harness overlay) defers. The storage checks are
+// shared with the review append, which takes repo aliases as they are.
 import { resolve } from "node:path";
 
 import { parseYaml, preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
@@ -39,17 +40,29 @@ const FIXED: readonly (readonly [string, readonly YamlValue[]])[] = [
   ["index_rebuild_attempts", [2]],
 ];
 
-function checkLedger(assets: YamlMap): void {
+/** Text the parser reads differently from Python where the storage settings are concerned. */
+export const oddStorageText = (content: string): boolean =>
+  FLOAT.test(content) || ODD_ROTATE.test(content);
+
+/** The ledger settings that must be absent or hold the value the port behaves as. */
+export function checkStorage(assets: YamlMap): void {
   for (const [key, allowed] of FIXED) {
     const value = preference(assets, `ledger.${key}`);
     if (value !== undefined && !allowed.includes(value)) deferNow(`ledger.${key} needs Python`);
   }
+}
+
+/** The ledger keys `checkStorage` and `rotateAt` decide. */
+export const STORAGE_KEYS: readonly string[] = ["rotate_bytes", ...FIXED.map(([key]) => key)];
+
+function checkLedger(assets: YamlMap, reader: boolean): void {
+  checkStorage(assets);
   const aliases = preference(assets, "ledger.repo_aliases");
-  if (aliases !== undefined && !(aliases instanceof Map && aliases.size === 0))
+  if (!reader && aliases !== undefined && !(aliases instanceof Map && aliases.size === 0))
     deferNow("repo aliases need Python");
 }
 
-function rotateAt(assets: YamlMap): number {
+export function rotateAt(assets: YamlMap): number {
   const value = preference(assets, "ledger.rotate_bytes") ?? ROTATE_BYTES;
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_CAP
     ? value
@@ -57,7 +70,7 @@ function rotateAt(assets: YamlMap): number {
 }
 
 /** A harness overlay is merged over the preferences: one that touches the ledger defers. */
-function checkOverlays(assets: YamlMap): void {
+export function checkOverlays(assets: YamlMap): void {
   if (!assets.has("harnesses")) return;
   const scopes = assets.get("harnesses");
   if (!(scopes instanceof Map)) deferNow("harness overlays need Python");
@@ -79,11 +92,11 @@ const pools = (assets: YamlMap): [string, YamlMap][] => {
 };
 
 /** Aliases and repeated or non-ASCII ids make Python's provider mapping more than a lookup. */
-function checkProviders(assets: YamlMap): void {
+function checkProviders(assets: YamlMap, reader: boolean): void {
   const seen = new Set<string>();
   for (const [id, pool] of pools(assets)) {
     const key = id.toLowerCase();
-    if (pool.has("aliases") || seen.has(key) || !PRINTABLE.test(id))
+    if ((!reader && pool.has("aliases")) || seen.has(key) || !PRINTABLE.test(id))
       deferNow("provider mapping needs Python");
     seen.add(key);
   }
@@ -92,12 +105,14 @@ function checkProviders(assets: YamlMap): void {
 /**
  * The assets file next to the ledger: absent reads as empty, any surprise defers. Like Python, it
  * opens the name as given (a `..` follows the link before it) and puts the ledger beside `path`,
- * the normalized name.
+ * the normalized name. A `reader` takes repo and provider aliases, which the host layer must then
+ * admit.
  */
 export function logAssets(
   cwd: string,
   given: string,
   env: Readonly<Record<string, string | undefined>>,
+  reader = false,
 ): LogAssets {
   const path = resolve(cwd, given);
   if (given.startsWith("~") || given.startsWith("//")) deferNow("assets path needs Python");
@@ -106,13 +121,12 @@ export function logAssets(
   if (isAbsent(opened))
     return { path, present: false, assets: new Map(), text: "", rotateAt: ROTATE_BYTES };
   const content = textOf(readBounded(opened, MAX_BYTES), MAX_BYTES);
-  if (content === undefined || FLOAT.test(content) || ODD_ROTATE.test(content))
-    deferNow("assets need Python to read");
+  if (content === undefined || oddStorageText(content)) deferNow("assets need Python to read");
   const assets = parseYaml(content, { pythonNumerals: true });
   if (!(assets instanceof Map)) deferNow("assets are not a mapping");
-  checkLedger(assets);
+  checkLedger(assets, reader);
   checkOverlays(assets);
-  checkProviders(assets);
+  checkProviders(assets, reader);
   return { path, present: true, assets, text: content, rotateAt: rotateAt(assets) };
 }
 

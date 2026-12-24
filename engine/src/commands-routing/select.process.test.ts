@@ -183,6 +183,8 @@ const ranked: Case[] = [
     assets: plain,
     home: { "plans/a.md": "# a\n" },
   },
+  { name: "a refusal with assets", args: ["--available", offers], assets: plain },
+  { name: "empty offers with assets", args: ["--available", ","], assets: plain },
 ];
 
 const deferred: Case[] = [
@@ -278,8 +280,6 @@ const deferred: Case[] = [
     assets: plain,
     links: { "ledger.jsonl": "x" },
   },
-  { name: "a refusal with assets", args: ["--available", offers], assets: plain },
-  { name: "empty offers with assets", args: ["--available", ","], assets: plain },
   { name: "ignored coordination", args: work("hard", "low", "--coordination", "1"), assets: plain },
   { name: "recording flags", args: work("standard", "low", "--ref", "PR-1"), assets: plain },
   { name: "run id", args: work("standard", "low", "--run-id", "auto"), assets: plain },
