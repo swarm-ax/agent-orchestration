@@ -1,0 +1,262 @@
+import { deferNow } from "../commands/shared/result.ts";
+import { strip } from "../core/yaml.ts";
+// `Dataset.fit`, `Fit` and `Counts` of orch_calibration.py: how often a rung's work passes review,
+// measured against its tier and shrunk towards it.
+import { catalogModels } from "../reviewer-selection/catalog.ts";
+import type { Catalog, CatalogModel } from "../reviewer-selection/catalog.ts";
+import { CLEAN, epochOf, SEVERE } from "./samples.ts";
+import type { Dataset, Sample } from "./samples.ts";
+import type { Settings } from "./settings.ts";
+
+const BASELINE_WEIGHT = 5;
+export const VERSION_WEIGHT = 0.3;
+
+/** Clean rate, severe rate and mean rounds; or the residuals of the three. */
+export type Rates = readonly [clean: number, severe: number, rounds: number];
+export type Stratum = readonly [complexity: string | null, risk: string | null];
+
+export type Estimate = {
+  n: number;
+  weight: number;
+  raw: Rates;
+  rates: Rates;
+  baseline: Rates;
+  secondary: readonly [rounds: number, severe: number];
+  lineageFrom: string | null;
+  score: number;
+};
+
+export const quality = (rates: Rates): number => 0.5 * (1 + rates[0] - rates[1]);
+
+class Counts {
+  weight = 0;
+  clean = 0;
+  severe = 0;
+  roundWeight = 0;
+  rounds = 0;
+  n = 0;
+
+  add(sample: Sample, base: number): void {
+    const weight = base * sample.weightFactor;
+    const soft = sample.softValue;
+    const clean =
+      soft === null
+        ? weight * Number(sample.state === CLEAN)
+        : weight * Math.max(0, Math.min(1, 2 * (soft - 0.5)));
+    this.weight += weight;
+    this.clean += clean;
+    // Only a fixed attempt carries a soft value, so it adds nothing here.
+    this.severe += weight * Number(sample.state === SEVERE);
+    if (sample.rounds !== null) {
+      this.roundWeight += weight;
+      this.rounds += weight * sample.rounds;
+    }
+    this.n += 1;
+  }
+
+  rates(prior: Rates, weight = 0): Rates {
+    const denominator = this.weight + weight;
+    const rounded = this.roundWeight + weight;
+    const [clean, severe, rounds] = prior;
+    return [
+      denominator !== 0 ? (this.clean + weight * clean) / denominator : clean,
+      denominator !== 0 ? (this.severe + weight * severe) / denominator : severe,
+      rounded !== 0 ? (this.rounds + weight * rounds) / rounded : rounds,
+    ];
+  }
+}
+
+type Cell = { stratum: Stratum; counts: Counts };
+type Cells = Map<string, Cell>;
+
+function cellOf(cells: Cells, stratum: Stratum): Counts {
+  const key = JSON.stringify(stratum);
+  const cell = cells.get(key) ?? { stratum, counts: new Counts() };
+  cells.set(key, cell);
+  return cell.counts;
+}
+
+/** Each count's distance from its tier's baseline, and the weight behind it. */
+type Residual = { sum: [number, number, number]; weight: [number, number, number] };
+
+const residual = (): Residual => ({ sum: [0, 0, 0], weight: [0, 0, 0] });
+
+function addResidual(into: Residual, counts: Counts, anchor: Rates): void {
+  const totals = [counts.clean, counts.severe, counts.rounds];
+  const weights = [counts.weight, counts.weight, counts.roundWeight];
+  for (const at of [0, 1, 2] as const) {
+    const weight = weights[at] ?? 0;
+    into.sum[at] += (totals[at] ?? 0) - weight * anchor[at];
+    into.weight[at] += weight;
+  }
+}
+
+/** `_probability_rates`: the estimate brought back into the three-state simplex. */
+function probabilities(clean: number, severe: number, rounds: number): Rates {
+  const difference = Math.min(1, Math.max(-1, clean - severe));
+  const mass = Math.min(1, Math.max(Math.abs(difference), clean + severe));
+  return [(mass + difference) / 2, (mass - difference) / 2, Math.max(0, rounds)];
+}
+
+/** Python's `round` of a float: halves go to the even neighbour. */
+export function roundHalfEven(value: number): number {
+  const low = Math.floor(value);
+  const rest = value - low;
+  return rest > 0.5 || (rest === 0.5 && low % 2 !== 0) ? low + 1 : low;
+}
+
+function modelsById(catalog: Catalog): Map<string, CatalogModel> {
+  const models = new Map<string, CatalogModel>();
+  for (const model of catalogModels(catalog)) {
+    const id = model.get("id");
+    models.set(typeof id === "string" ? id : deferNow("a catalog model without a text id"), model);
+  }
+  return models;
+}
+
+const unsure = (model: CatalogModel | undefined): boolean =>
+  model?.get("confidence") === "low" || model?.get("rating") === "estimated";
+
+export type Fit = {
+  /** Samples discounted for predating a model change, by pool and model. */
+  discounts: ReadonlyMap<string, number>;
+  /** False when too few samples name their effort and tier. */
+  covered: boolean;
+  estimate: (model: string, effort: string, stratum: Stratum) => Estimate;
+};
+
+export const discountKey = (provider: string | null, model: string | null): string =>
+  JSON.stringify([provider, model]);
+
+class Evidence {
+  readonly discounts = new Map<string, number>();
+  private readonly total = new Counts();
+  private readonly strata: Cells = new Map();
+  private readonly rungs = new Map<string, Cells>();
+  private readonly models: Map<string, CatalogModel>;
+  private readonly settings: Settings;
+  private totalItems = 0;
+  private knownItems = 0;
+
+  constructor(catalog: Catalog, settings: Settings) {
+    this.models = modelsById(catalog);
+    this.settings = settings;
+  }
+
+  get covered(): boolean {
+    return this.totalItems === 0 || this.knownItems / this.totalItems >= this.settings.coverage;
+  }
+
+  add(sample: Sample, now: number, boundary: number | undefined): void {
+    const { provider, model, effort, complexity, risk } = sample;
+    this.totalItems += 1;
+    const known = Boolean(effort) && Boolean(complexity) && Boolean(risk);
+    this.knownItems += Number(known);
+    if (!known || model === null || model === "" || sample.state === null) return;
+    const age = (now - sample.observed) / 1_000_000 / 86_400;
+    let weight = 2 ** (-age / this.settings.halfLife);
+    const versionAt = sample.versionAt ?? sample.started;
+    const epoch = epochOf(this.models.get(model)?.get("prior_epoch"));
+    if ([boundary, epoch].some((at) => at !== undefined && versionAt < at && at <= now)) {
+      const key = discountKey(provider, model);
+      this.discounts.set(key, (this.discounts.get(key) ?? 0) + 1);
+      weight *= VERSION_WEIGHT;
+    }
+    const stratum: Stratum = [complexity, risk];
+    this.total.add(sample, weight);
+    cellOf(this.strata, stratum).add(sample, weight);
+    const rung = JSON.stringify([model, effort]);
+    const cells = this.rungs.get(rung) ?? new Map<string, Cell>();
+    this.rungs.set(rung, cells);
+    cellOf(cells, stratum).add(sample, weight);
+  }
+
+  private baseline(stratum: Stratum): Rates {
+    const counts = this.strata.get(JSON.stringify(stratum))?.counts ?? new Counts();
+    return counts.rates(this.total.rates([0, 0, 0]), BASELINE_WEIGHT);
+  }
+
+  private priorWeight(model: CatalogModel | undefined): number {
+    const k = this.settings.prior;
+    return unsure(model) ? Math.max(1, k / 2) : k;
+  }
+
+  /** `_lineage_prior`: what the model this one replaces did beyond its tier. */
+  private lineage(model: string, effort: string, stratum: Stratum): [Rates, string | null] {
+    const none: [Rates, null] = [[0, 0, 0], null];
+    const before = this.models.get(model)?.get("replaces");
+    if (typeof before !== "string" || strip(before) === "" || before === model) return none;
+    if (!this.models.has(before)) return none;
+    const old = residual();
+    for (const { stratum: cell, counts } of this.rungs
+      .get(JSON.stringify([before, effort]))
+      ?.values() ?? [])
+      if (cell[0] === stratum[0]) addResidual(old, counts, this.baseline(cell));
+    if (!old.weight.some((weight) => weight !== 0)) return none;
+    const k = this.priorWeight(this.models.get(before));
+    const shrunk = (at: 0 | 1 | 2): number => VERSION_WEIGHT * (old.sum[at] / (k + old.weight[at]));
+    return [[shrunk(0), shrunk(1), shrunk(2)], before];
+  }
+
+  estimate(model: string, effort: string, stratum: Stratum): Estimate {
+    const baseline = this.baseline(stratum);
+    const cells = this.rungs.get(JSON.stringify([model, effort]));
+    const k = this.priorWeight(this.models.get(model));
+    const [prior, lineageFrom] = this.lineage(model, effort, stratum);
+    const other = residual();
+    const same = residual();
+    const local = new Counts();
+    for (const { stratum: cell, counts } of cells?.values() ?? []) {
+      const level = cell[0] === stratum[0];
+      addResidual(level ? same : other, counts, this.baseline(cell));
+      if (!level) continue;
+      local.n += counts.n;
+      local.weight += counts.weight;
+      local.clean += counts.clean;
+      local.severe += counts.severe;
+    }
+    const shifted = (at: 0 | 1 | 2): number =>
+      baseline[at] +
+      (same.sum[at] + k * ((other.sum[at] + k * prior[at]) / (k + other.weight[at]))) /
+        (k + same.weight[at]);
+    const rates =
+      cells !== undefined || lineageFrom !== null
+        ? probabilities(shifted(0), shifted(1), shifted(2))
+        : baseline;
+    const secondary = local.weight >= this.settings.minItems ? rates : baseline;
+    return {
+      n: local.n,
+      weight: local.weight,
+      raw: local.rates(baseline),
+      rates,
+      baseline,
+      secondary: [roundHalfEven(secondary[2] / 0.05), roundHalfEven(secondary[1] / 0.02)],
+      lineageFrom,
+      score: quality(rates),
+    };
+  }
+}
+
+/** `Dataset.fit(now)`: what was known at `now`, the reverted work counted as severe. */
+export function calibrationFit(
+  dataset: Dataset,
+  catalog: Catalog,
+  settings: Settings,
+  now: number,
+): Fit {
+  const boundaries = new Map<string, number>();
+  for (const [stamp, provider, model] of dataset.snapshots)
+    if (stamp <= now) boundaries.set(discountKey(provider, model), stamp);
+  const evidence = new Evidence(catalog, settings);
+  for (const [sample, reverted] of dataset.samples) {
+    if (sample.observed > now) continue;
+    const taken = reverted !== null && reverted <= now;
+    const seen = taken ? { ...sample, state: SEVERE, weightFactor: 1, softValue: null } : sample;
+    evidence.add(seen, now, boundaries.get(discountKey(sample.provider, sample.model)));
+  }
+  return {
+    discounts: evidence.discounts,
+    covered: evidence.covered,
+    estimate: (model, effort, stratum) => evidence.estimate(model, effort, stratum),
+  };
+}

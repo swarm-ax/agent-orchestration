@@ -7,3 +7,5 @@ export { calibrationDataset, CLEAN, epochOf, FIXED, SEVERE } from "./samples.ts"
 export type { Boundary, Dataset, Revised, Sample } from "./samples.ts";
 export { calibrationSettings } from "./settings.ts";
 export type { Settings } from "./settings.ts";
+export { calibrationFit, discountKey, quality, roundHalfEven, VERSION_WEIGHT } from "./fit.ts";
+export type { Estimate, Fit, Rates, Stratum } from "./fit.ts";

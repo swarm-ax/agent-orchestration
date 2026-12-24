@@ -1,15 +1,35 @@
 // Synthetic ledgers for the outcome differentials: small fixed pools per field, so rows collide.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { loadCatalog, norm, resolver } from "../reviewer-selection/entry.ts";
+import type { Catalog } from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import type { Canonical, JoinOptions, Row } from "./entry.ts";
 
+/** The shipped catalog with the `catalog.local.yaml` of `base`. */
+export const catalogOf = (base: string): Catalog =>
+  loadCatalog(skillFile("catalog.yaml"), join(base, "assets.yaml"));
+
+/** Run Python's side over the skill's scripts and `base`, and read its JSON. */
+export function python(code: string, base: string, input: unknown): unknown {
+  const done = spawnSync("python3", ["-c", code, skillFile("scripts"), base], {
+    encoding: "utf8",
+    input: JSON.stringify(input),
+    maxBuffer: 256 * 1024 * 1024,
+    timeout: 120_000,
+    env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+  });
+  assert.equal(done.status, 0, done.stderr);
+  return JSON.parse(done.stdout) as unknown;
+}
+
 /** The join options both languages use, with the shipped catalog and no local one. */
 export function options(base: string): JoinOptions {
-  const match = resolver(loadCatalog(skillFile("catalog.yaml"), join(base, "assets.yaml")));
+  const match = resolver(catalogOf(base));
   const canonical: Canonical = (raw) => {
     if (raw === null) return null;
     const id = match(raw, true, true)[0]?.get("id");
