@@ -58,11 +58,7 @@ const cases: Case[] = [
     friction("x"),
     line({ event: "friction", repo: "r" }),
   ]),
-  done("rows of no known severity print no counts", [
-    friction("x"),
-    friction("p1"),
-    friction(""),
-  ]),
+  done("rows of no known severity print no counts", [friction("x"), friction("p1"), friction("")]),
   done(
     "rows of another repository are not counted",
     THREE.map((r) => r.replace('"r"', '"s"')),

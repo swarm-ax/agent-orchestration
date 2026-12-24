@@ -89,10 +89,7 @@ function checkAfter(layout: Layout, target: Row, changes: Map<string, string>): 
   return undefined;
 }
 
-/**
- * The side effects of a state change the oracle runs beyond the row edit; those not ported defer.
- * True when the change completes the row beside a ledger, which reads it for the retro advisory.
- */
+/** Defers unported state-change side effects; true when the retro advisory reads the ledger. */
 function stateEffects(
   host: m.Host,
   plan: Plan,
@@ -212,10 +209,9 @@ function jsonAnswer(
   threads: string[],
   decisions: m.DecisionEntry[],
   action: string,
-  tags?: ReadonlyMap<string, string>,
-  advisory?: string,
+  extra?: m.ItemExtra,
 ): CommandResult {
-  const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions, tags, advisory);
+  const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions, extra);
   const page = m.jsonPage(true, action, data);
   if (Buffer.byteLength(page) >= JSON_LIMIT) deferNow("JSON page past the byte budget");
   return handled(0, [page]);
@@ -232,7 +228,7 @@ function answerOf(
   advisory: string | undefined,
 ): CommandResult {
   const act = nextAction(plan, env, c, threads);
-  if (json) return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act), undefined, advisory);
+  if (json) return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act), { advisory });
   const last = decisions[decisions.length - 1];
   return handled(0, [
     ...(advisory === undefined ? [] : [`advisory: ${advisory}`]),
@@ -289,7 +285,7 @@ function readItem(host: m.Host, plan: Plan, env: PlansEnv, sel: string): Command
   const decisions = m.parseDecisions(m.cellOf(found.row, extra, "decisions"));
   const { state } = found.row;
   const c = { found, nextState: state, nextKind: stateKind(state, host.folded) };
-  return jsonAnswer(c, threads, decisions, nextAction(plan, env, c, threads), tags);
+  return jsonAnswer(c, threads, decisions, nextAction(plan, env, c, threads), { tags });
 }
 
 /** The refusal for a plan that does not exist, the row `--json` reads unchanged, or the edit. */
