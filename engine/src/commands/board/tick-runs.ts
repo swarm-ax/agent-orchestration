@@ -6,7 +6,7 @@ import { PROVIDER_ID } from "../../host/text.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
-import { pyJsonLoads } from "../landing/forge/py-json.ts";
+import { isDict, pyJsonLoads } from "../landing/forge/py-json.ts";
 import { checkStorage } from "../ledger/log-assets.ts";
 import { BRACKETS, ledgerLines } from "../ledger/reader.ts";
 import { Defer } from "../review/report-text.ts";
@@ -45,12 +45,20 @@ function rowOf(text: string, nested: boolean): Row | null | undefined {
     }
   try {
     const value = pyJsonLoads(text);
-    return value instanceof Map ? Object.fromEntries(value) : undefined;
+    return isDict(value) ? Object.fromEntries(value) : undefined;
   } catch (error) {
     if (error instanceof JsonDecodeError) return undefined;
     if (error instanceof Defer) return deferNow(error.message);
     throw error;
   }
+}
+
+/** The usage row a line holds, or undefined where Python reads none from it. */
+function usageRow(text: string): Row | undefined {
+  const nested = deep(text);
+  if (!nested && !MAYBE.test(text)) return undefined;
+  const row = rowOf(text, nested);
+  return row?.event === "usage" ? row : undefined;
 }
 
 export function requireNoFastRuns(
@@ -68,10 +76,8 @@ export function requireNoFastRuns(
     if (Array.isArray(family) || family instanceof Map) deferNow("catalog family needs Python");
   }
   for (const { text } of ledgerLines(ledger, { events: ["usage"] })) {
-    const nested = deep(text);
-    if (!nested && !MAYBE.test(text)) continue;
-    const row = rowOf(text, nested);
-    if (row?.event !== "usage") continue;
+    const row = usageRow(text);
+    if (row === undefined) continue;
     const { tier_thread: thread, service_tier: tier, provider } = row;
     if (typeof thread !== "string" || !active.has(thread) || typeof tier !== "string") continue;
     if (tier === "") continue;
