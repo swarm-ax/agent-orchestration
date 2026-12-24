@@ -38,6 +38,7 @@ const routes = (name: string, ref: string, other: string, extra: Partial<Case> =
 const board = (line: string, other: string): Partial<Case> => ({
   home: { "assets.yaml": `${HOST}    ${line}\n`, "plans/other.md": other },
 });
+const CLOSED = "<!-- orch:closed 2026-01-02T03:04:05+00:00 -->";
 const historyRepo = plan(["| a | First | pending | #1 | no |  |  |  |  |"]).replace(
   "- x\n",
   "- x\n\nRepo: o/r\n",
@@ -61,14 +62,47 @@ const cases: Case[] = [
   beside("a plan without a repo names no forge issue", "#1", waiting("o/r#1"), {
     files: { "p.md": mineIn(["Owner thread: t-1"])("#1") },
   }),
-  beside("an invalid repo field names no forge issue", "#1", waiting("o/r#1"), {
-    files: { "p.md": mineIn(["Owner thread: t-1", "Repo: o/."])("#1") },
+  ...["o/.", "o/..", "o/r/x"].map((bad) =>
+    beside(`a repo field ${bad} names no forge issue`, "#1", waiting("#1", repo(bad)), {
+      files: { "p.md": mineIn(["Owner thread: t-1", `Repo: ${bad}`])("#1") },
+    }),
+  ),
+  beside("two plans without a repo share no forge issue", "#1", waiting("#1"), {
+    files: { "p.md": mineIn(["Owner thread: t-1"])("#1") },
+  }),
+  beside("issue zero names nothing", "#0", waiting("#0", repo("o/r"))),
+  beside("a number past 2**31 names nothing", "#2147483648", waiting("#2147483648", repo("o/r"))),
+  beside("a range as wide as the batch size", "#2", waiting("#1-101", repo("o/r"))),
+  beside("an empty ref beside a waiting row without one", "", waiting("", repo("o/r"))),
+  beside("a closed plan beside it", "#1", waiting("#1", [...repo("o/r"), CLOSED])),
+  beside("a directory named like a plan beside it", "#1", "", {
+    home: { "assets.yaml": HOST, "plans/x.md/keep": "" },
+  }),
+  // No key, no index: the oracle reads no other plan, so one the engine cannot read is no matter.
+  beside("a row without a decision key reads no other plan", "#1", waiting("Me\u017fsage"), {
+    files: { "p.md": mineIn(["Owner thread: t-1"])("#1") },
+  }),
+  beside("the edited plan beside the assets shares its own owner", "#1", "", {
+    args: ["p", "a", "--state", "done", ...NOW],
+    home: {
+      "assets.yaml": HOST,
+      "plans/p.md": plan(
+        [
+          "| a | First | pending | #1 | no |  |  |  |  |",
+          "| b | Second | pending | #1 | yes: pick |  |  |  |  |",
+        ],
+        ["Owner thread: t-1", "Repo: o/r"],
+      ),
+    },
+    files: {},
   }),
   beside("another text", "Shared", waiting("Shared2")),
   beside("a text that differs only in case", "Shared", waiting("shared")),
   routes("the same forge issue in the same repo", "#1", waiting("#1", repo("o/r"))),
   routes("a repo field in backticks and capitals", "#1", waiting("#1", repo("`O/R`"))),
   routes("a repo field as a bullet", "#1", waiting("#1", ["Owner thread: t-2", "- Repo: o/r"])),
+  routes("a Forge repo field", "#1", waiting("#1", ["Owner thread: t-2", "Forge repo: o/r"])),
+  routes("the last repo field counts", "#1", waiting("#1", [...repo("x/y"), "Repo: o/r"])),
   routes(
     "a repo given below its field",
     "#1",
@@ -102,12 +136,16 @@ const cases: Case[] = [
     "",
     board("default_repo: nope", waiting("#1")),
   ),
-  beside(
+  routes(
     "a board batch size beside single numbers",
     "#1",
     "",
-    board("forge_batch_size: 1", waiting("#1")),
+    board("forge_batch_size: 1", waiting("#1", repo("o/r"))),
   ),
+  routes("a board default repo gives the edited plan its repo", "#1", "", {
+    ...board("default_repo: o/r", waiting("#1", repo("o/r"))),
+    files: { "p.md": mineIn(["Owner thread: t-1"])("#1") },
+  }),
   beside("a board batch size beside a range is not modelled", "#1", "", {
     ...board("forge_batch_size: 500", waiting("#1-3", repo("o/r"))),
     defers: true,
