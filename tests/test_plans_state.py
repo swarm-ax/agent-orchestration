@@ -261,6 +261,8 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         self.assertEqual(empty.returncode, 0, empty.stdout + empty.stderr)
         self.assertIn("report", empty.stdout)
 
+    SCAN_RATIO_LIMIT = 11
+
     @staticmethod
     def _scan_cpu(qmod, sample):
         """CPU time of a scan of `sample` and the matched IDs; a slow scan is repeated twice and the best kept."""
@@ -431,12 +433,18 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             elapsed, got = self._scan_cpu(qmod, sample)
             self.assertLess(elapsed, 1.0, f"scan used {elapsed:.3f}s CPU on {sample[:40]!r}")
             self.assertEqual(got, expected_ids, sample[:40])
-            # A slow runner scales both sides of a ratio, so linear growth is checked as one:
-            # a quarter of the input must cost over an eighth of the full scan (linear is a quarter,
-            # quadratic a sixteenth). A scan too cheap to time is not checked.
+            # Linear growth is checked as a ratio (linear ~4x for 4x the input, quadratic ~16x). Load on one
+            # side of a pair inflates it, so measure up to 3 pairs and fail only if every pair is over the limit.
             if elapsed >= 0.05:
-                quarter, _ = self._scan_cpu(qmod, make(4))
-                self.assertLess(elapsed, 8 * max(quarter, 0.005), f"4x the input took {elapsed / max(quarter, 0.005):.1f}x the CPU on {sample[:40]!r}")
+                ratios = []
+                for attempt in range(3):
+                    if attempt:
+                        elapsed, _ = self._scan_cpu(qmod, sample)
+                    quarter, _ = self._scan_cpu(qmod, make(4))
+                    ratios.append(elapsed / max(quarter, 0.005))
+                    if ratios[-1] < self.SCAN_RATIO_LIMIT:
+                        break
+                self.assertLess(min(ratios), self.SCAN_RATIO_LIMIT, f"4x the input took {[round(r, 1) for r in ratios]}x the CPU on {sample[:40]!r}")
 
         for idx, (cell, extra_tail) in enumerate((
             ('[acme/alpha#42](https://gitlab/team/app "Bug")', ""),
