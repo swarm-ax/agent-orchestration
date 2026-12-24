@@ -72,7 +72,7 @@ export const EVIDENCE: JsonObject = { selected: { reviews: [] }, rounds: [] };
 const ACTION = "land now; then announce";
 export const dict = (fields: Record<string, PyJson>): PyObject => new Map(Object.entries(fields));
 
-type Event = readonly unknown[];
+export type Event = readonly unknown[];
 
 /** The ports and what they saw: each port call, the printed lines and the git calls. */
 export interface Fakes {
@@ -127,7 +127,7 @@ export function setup(
       verifyLiveRange: () => assert.fail("the queue functions are faked"),
       validateEffect: (live) => {
         events.push(["effect", live === null ? null : live.get("head")]);
-        call("effect", undefined)();
+        call("effect", undefined)(live);
       },
     },
     git: { exec: git.exec, env: { PATH: "/usr/bin" }, clock: git.clock, gitDeadline: null },

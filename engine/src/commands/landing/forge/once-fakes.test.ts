@@ -76,7 +76,7 @@ export interface Fakes {
  * landing state, `script.marker()` the marker read, `script.recheck()` the recheck,
  * `script.lock()` whether a bounded lock is free (true by default) and `script.blocking()` runs as
  * a blocking lock is taken, `script.plan(a)` reads the worktree advice's settings and
- * `script.advice(head, plan)` gives the advice. */
+ * `script.advice(head, plan)` gives the advice; `script.effect(live)` runs as the effect guard. */
 export function setup(
   script: Script = {},
   spec: WorldSpec = { local: [B, H], reads: {}, fetches: {} },
@@ -120,7 +120,7 @@ export function setup(
     repoDir: (directory) => (directory === "." ? "repo" : directory),
     validateEffect: (live) => {
       events.push(["effect", live.get("head")]);
-      call("effect", undefined)();
+      call("effect", undefined)(live);
     },
     landingState: (target, options) => {
       events.push(["state", target, options.retryRemoved ?? null]);

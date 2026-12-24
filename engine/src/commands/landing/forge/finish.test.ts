@@ -5,10 +5,13 @@ import { test } from "node:test";
 
 import { Defer } from "../../review/report-text.ts";
 import { landCheckCommand } from "../command.ts";
+import type { LandArgs } from "../command.ts";
 import type { JsonObject } from "../ports.ts";
 import type { Answer } from "./base-world-harness.process.test.ts";
 import {
+  effectGuard,
   freshReceipt,
+  IDENTITY_CHANGED,
   LandingLockUnusable,
   PendingRequiredChecks,
   policyBlobDigest,
@@ -18,7 +21,7 @@ import {
   statusCommand,
   targetLockPath,
 } from "./entry.ts";
-import type { PyJson } from "./entry.ts";
+import type { PyJson, PyObject } from "./entry.ts";
 import {
   A1,
   B,
@@ -40,6 +43,7 @@ import {
   passed,
   setup,
 } from "./finish-fakes.test.ts";
+import type { Event } from "./finish-fakes.test.ts";
 
 void test("F14.2 and F14.4: the decision becomes the --write-receipt receipt after the effect guard", () => {
   const { got, events, lines } = finish(WRITE, null);
@@ -230,6 +234,58 @@ void test("F14.7: a live range that moved holds with the fresh receipt, and GitH
   assert.equal((closing.got as { rc: number }).rc, 3);
   assert.deepEqual(closing.events[2], ["closing", REF, H, "main"]);
   assert.equal((finish(github, decision()).got as { rc: number }).rc, 0);
+});
+
+void test("B7: an F14 merge never reaches its effect from a live range that drifted after admission", () => {
+  // The assets land-check decided from, unchanged before the effect (effect-guard.test.ts).
+  const SAME = { decided: "", read: () => "" };
+  const merge = (a: LandArgs, read: PyObject | Error) =>
+    finish(
+      a,
+      decision(),
+      {},
+      {
+        effect: (live: PyObject | null) => effectGuard(a, SAME)(live),
+        forge: (operation: string) => {
+          if (operation !== "read") return dict(RANGE);
+          if (read instanceof Error) throw read;
+          return read;
+        },
+      },
+    );
+  const live = (fields: Record<string, PyJson> = {}) => dict({ ...RANGE, ...fields });
+  const effects = (events: readonly Event[]) =>
+    events.filter((event) => event[0] === "forge" && event[1] !== "read");
+  const rows: [string, LandArgs, PyObject | Error][] = [
+    ["moved head", SAVED, live({ head: N })],
+    ["closed", SAVED, new PyValueError("the pull request is closed")],
+    ["draft", SAVED, live({ draft: true })],
+    ["linked issue changed", SAVED, live({ linked_issues: ["github.com/o/r#1"] })],
+    ["failed read", SAVED, new PyValueError("forge adapter read failed")],
+    ["unreadable", SAVED, new PyOSError("forge adapter unreachable")],
+    ["--head drift", { ...SAVED, head: H.toUpperCase() }, live()],
+  ];
+  for (const [name, a, read] of rows) {
+    const { got, events } = merge(a, read);
+    assert.notDeepEqual(got, passed(`merged; then announce; advice for ${H}`), name);
+    assert.deepEqual(effects(events), [], name);
+    if (name === "--head drift") assert.ok(JSON.stringify(got).includes(IDENTITY_CHANGED));
+  }
+  // The same range merges once, a reordered set of the same linked issues too.
+  for (const read of [live(), live({ linked_issues: ["github.com/o/r#1", "github.com/o/r#2"] })]) {
+    const { got, events } = merge(SAVED, read);
+    assert.deepEqual(got, passed(`merged; then announce; advice for ${H}`));
+    assert.deepEqual(
+      effects(events).map((event) => event.slice(0, 3)),
+      [["forge", "merge", H]],
+    );
+    // The guard runs after the live read, and the merge follows it with nothing between.
+    const at = (operation: string) =>
+      events.findIndex((event) => event[0] === "forge" && event[1] === operation);
+    const guard = events.findIndex((event) => event[0] === "effect");
+    assert.ok(at("read") !== -1 && at("read") < guard, JSON.stringify(events));
+    assert.equal(at("merge"), guard + 1, JSON.stringify(events));
+  }
 });
 
 void test("F14.8 and F14.10: the queue prints its status command first, and a recheck hold stops it", () => {
