@@ -276,7 +276,7 @@ const deferred: Case[] = [
   },
   ...["--ref", "--run-id", "--rubric", "--phase"].map((flag) => ({
     name: `recording flag ${flag}`,
-    args: ladder("1", offers, flag, "x"),
+    args: ladder("1", offers, flag, flag === "--phase" ? "plan" : "x"),
     assets: plain,
   })),
 ];

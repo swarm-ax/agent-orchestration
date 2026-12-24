@@ -3,12 +3,12 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import process from "node:process";
 import test, { after } from "node:test";
 
 import { runDispatchCheck } from "../../commands-dispatch/entry.ts";
 import { runLedgerCommand } from "../../commands-ledger/entry.ts";
 import { runRetroCommand } from "../../commands-retro/entry.ts";
+import { runSelect } from "../../commands-routing/entry.ts";
 
 // Differential parity for the static help texts: the real orch.py says what `--help` prints, so an
 // edit to a Python flag or help string fails here until `help.ts` follows it.
@@ -26,7 +26,7 @@ const assets = join(box, "assets.yaml");
 writeFileSync(assets, "\0not: [yaml");
 mkdirSync(join(box, "ledger.jsonl"));
 
-const commands = ["log", "dispatch-check", "retro-check"] as const;
+const commands = ["select", "log", "dispatch-check", "retro-check"] as const;
 type Command = (typeof commands)[number];
 type Vars = Readonly<Record<string, string>>;
 
@@ -43,6 +43,12 @@ function engine(command: Command, argv: string[], vars: Vars = {}, tty = false) 
   try {
     const scope = { cwd: box, assetsPath: assets };
     const env = { ...baseEnv, ...vars };
+    if (command === "select") {
+      const found = runSelect(argv, { cwd: box, assetsPath: assets, repoRoot: box, env });
+      if (found.kind === "defer") return { status: "defer" };
+      const { exitCode, stdout, stderr } = found;
+      return { status: "handled", exitCode, stdout, stderr };
+    }
     if (command === "log") return runLedgerCommand(command, argv, { ...scope, env });
     if (command === "retro-check") return runRetroCommand(command, argv, { ...scope, env });
     return runDispatchCheck(argv, { ...scope, repoRoot: box });

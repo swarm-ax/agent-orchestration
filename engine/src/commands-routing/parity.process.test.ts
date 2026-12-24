@@ -138,7 +138,7 @@ const cases: Case[] = [
     defers: true,
   }),
   sel("abbreviated flag", ["--avail", known], { defers: true }),
-  sel("help", ["--help"], { defers: true }),
+  sel("help", ["--help"], {}),
   sel("positional", [known], { defers: true }),
   sel("recording flags", ["--available", known, ...worker, "--ref", "PR-1"], { defers: true }),
   sel("full output", ["--available", known, "--full"], { defers: true }),

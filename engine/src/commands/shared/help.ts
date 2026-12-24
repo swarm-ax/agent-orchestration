@@ -5,6 +5,32 @@
  */
 
 const TEXTS = {
+  select: `usage: orch.py select [options] [--repo-dir DIR]
+options:
+  -h, --help                                     show this help message and exit
+  --full                                         print every detail line and remove the list caps
+  --assets ASSETS
+  --catalog CATALOG
+  --surface-rule RULE                            from surface (choices: owner-steers|other-repo|stacked|phases|children|hours|bounded-work|harness)
+  --run-id ID                                    record a selection receipt (use auto to generate a fresh ID)
+  --rubric SCORES                                the six classify scores for the receipt
+  --role {implementer,reviewer,orchestrator}     default: implementer; reviewer with --implementer
+  --complexity {trivial,standard,hard,frontier}
+  --risk {low,medium,high}
+  --coordination {0,1,2}
+  --available AVAILABLE                          discovered P:M pairs (required for reviews or without override)
+  --override P:M@E                               record a rung override (with --reason)
+  --reason TEXT                                  why the override is needed
+  --fallback {proceed,defer,ask}
+  --below-tier {stage,wait,proceed}
+  --ref REF                                      item label; use --repo NAME for the selection ledger
+  --fail-on-low
+  --implementer IMPLEMENTER
+  --phase {plan,review,supervise}                orchestrator: effort for this phase (with --current)
+  --current P:M@E                                orchestrator: its base rung (with --phase)
+  --paths PATH [PATH ...]                        changed paths for Review-skip rules
+example: python3 scripts/orch.py select --complexity standard --risk low --available claude:claude-opus-5-5,codex:gpt-6-2-sol
+`,
   log: `usage: orch.py log [options] [--event select|complete|friction|retro|revert] [--handback] [--failure-stage dispatch|delegate] [--category SLUG --severity P0-P3 --note TEXT [--issue REF | --unlinked]] [--phase start [--if-due [--closed-issue REF]] | --claim ID [--defer-rows N,...]] [--ui] [--surface subagent|conversation] [--surface-rule RULE] [--service-tier default|fast|ultrafast] [--repo NAME] [--repo-dir DIR] [--assets F] [--catalog F] [--ledger F] [--now ISO] [--full] (scale: --full --help)
 
 options:
