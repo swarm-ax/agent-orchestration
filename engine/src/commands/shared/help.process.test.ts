@@ -120,7 +120,7 @@ for (const command of commands) {
     for (const argv of [
       ["--full", "--help"],
       ["--help", "--full"],
-      ["--help", "extra"],
+      ...(command === "item" ? [] : [["--help", "extra"]]),
       ["--help", "--help"],
       ["--he"],
       ["--help=1"],
@@ -128,3 +128,36 @@ for (const command of commands) {
       assert.equal(engine(command, argv).status, "defer", argv.join(" "));
   });
 }
+
+// `item` takes two positionals: argparse prints the help once it reaches the flag, whatever plain
+// words come before or after it.
+void test("item help among plain words prints Python's bytes", () => {
+  for (const argv of [
+    ["p", "--help"],
+    ["p", "a", "-h"],
+    ["p", "a", "b", "--help"],
+    ["--help", "p"],
+    ["p", "--help", "a"],
+    ["ready", "-h"],
+  ])
+    for (const vars of plain)
+      assert.deepEqual(
+        engine("item", argv, vars),
+        python("item", argv, vars),
+        `${argv.join(" ")} ${JSON.stringify(vars)}`,
+      );
+});
+
+void test("item help beside another flag, or that Python may colour, defers", () => {
+  for (const argv of [
+    ["p", "--state", "x", "--help"],
+    ["p", "--help", "--json"],
+    ["p", "--json", "-h"],
+    ["p", "-h", "--help"],
+    ["p", "--he"],
+    ["p", "--help=1"],
+  ])
+    assert.equal(engine("item", argv).status, "defer", argv.join(" "));
+  assert.equal(engine("item", ["p", "--help"], { FORCE_COLOR: "1" }).status, "defer");
+  assert.equal(engine("item", ["p", "a", "--help"], {}, true).status, "defer", "terminal");
+});

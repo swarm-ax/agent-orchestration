@@ -59,7 +59,42 @@ const cases: Case[] = [
   one("multi-line note is refused as text", ["a", "--note", "x\ny"], base),
   one("blank title is refused as text", ["  ", "--note", "x"], base),
   one("long title is cut in the page", ["a", "--note", "x"], plan([row("a", "word ".repeat(60))])),
-  one("no changes defers", ["a"], base, { defers: true }),
+  // --- no change: the row is read, unlocked, and nothing is written ---
+  one("read a row", ["a"], base),
+  one("read an in-progress row without threads", ["c"], base),
+  one("read a row's threads", ["a"], withThreads),
+  one("read a row's decisions", ["a"], withDecisions(DEC)),
+  one("read a row by title", ["First"], base),
+  one("read a blocked row", ["a"], plan([row("a", "A", "blocked")])),
+  one("read a done row", ["a"], plan([row("a", "A", "done")])),
+  one("read without an Owner thread", ["a"], plan([row("a", "A")], ["Phase: x"])),
+  one("read an ambiguous ID", ["a"], plan([row("a", "A"), row("a", "B")])),
+  one(
+    "read a closed plan defers",
+    ["a"],
+    plan([row("a", "A")], ["<!-- orch:closed 2026-01-01T00:00:00+00:00 -->"]),
+    { defers: true, reason: "item --json reads" },
+  ),
+  one("read a missing row defers", ["zz"], base, { defers: true }),
+  one("read beside a short row defers", ["a"], plan([row("a", "A"), "| b | B |"]), {
+    defers: true,
+    reason: "item --json reads",
+  }),
+  one("read a row whose ID the port does not model defers", ["_a"], plan([row("_a", "A")]), {
+    defers: true,
+    reason: "item ID",
+  }),
+  one("read under a non-UTF-8 Python output defers", ["a"], base, {
+    defers: true,
+    env: { PYTHONIOENCODING: "latin-1" },
+  }),
+  one("read a non-ASCII row in a Latin-1 locale defers", ["a"], plan([row("a", "Señal")]), {
+    defers: true,
+    env: { LC_ALL: "en_US.ISO-8859-1" },
+  }),
+  one("read a thread harnesses column defers", ["a"], withDecisions("t-1", "Thread harnesses"), {
+    defers: true,
+  }),
   one("missing row defers", ["zz", "--note", "x"], base, { defers: true }),
   one("blocked state defers", ["a", "--state", "blocked"], base, { defers: true }),
   one(
