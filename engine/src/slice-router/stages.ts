@@ -8,7 +8,7 @@ type Accepts = (argv: readonly string[]) => boolean;
 const every: Accepts = () => true;
 
 /** argparse accepts a prefix of a long flag, so `--ch` is `--check` too. */
-const noCheck: Accepts = (argv) =>
+export const noCheck: Accepts = (argv) =>
   argv.every((arg) => !(arg.startsWith("--c") && "--check".startsWith(arg.split("=")[0] ?? "")));
 
 const STAGE_1: ReadonlyMap<string, Accepts> = new Map([

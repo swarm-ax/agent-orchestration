@@ -42,7 +42,13 @@ const modeOf = (path: string) => statSync(path).mode & 0o777;
 function box() {
   const dir = mkdtempSync(join(tmpdir(), "ao-record-"));
   const folder = join(dir, "state/agent-orchestration/engine-calls");
-  const env = { HOME: join(dir, "home"), XDG_STATE_HOME: join(dir, "state"), AO_ENGINE: "hybrid" };
+  // The comparison has its own tests (`shadow*.test.ts`); here the engine's answer is recorded.
+  const env = {
+    HOME: join(dir, "home"),
+    XDG_STATE_HOME: join(dir, "state"),
+    AO_ENGINE: "hybrid",
+    AO_ENGINE_SHADOW: "0",
+  };
   return {
     dir,
     folder,
