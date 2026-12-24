@@ -42,6 +42,7 @@ class EnginePinCheck(unittest.TestCase):
         self.tag_commit = "c" * 40
         self.tags = {"engine-v1.0.0": "a" * 40, "engine-v1.0.1": self.tag_commit}
         self.annotated = {}
+        self.starts, self.hang = [], False
         self.served = {t: binary("1.0.1", t) for t in TARGETS}
         self.download_results = {}
         self.attest_result = (0, "")
@@ -70,6 +71,13 @@ class EnginePinCheck(unittest.TestCase):
         return self.git("rev-parse", "HEAD").strip()
 
     def run_command(self, argv, cwd, timeout=None):
+        if argv[0] != "git" or argv[1] == "ls-remote":
+            self.starts.append((self.now, timeout))
+        if argv[1:3] == ["release", "download"] and self.hang:
+            self.now += timeout
+            if self.hang == "fail":
+                self.network.append(argv)
+                return 124, f"gh timed out after {timeout} seconds"
         if argv[:2] == ["git", "ls-remote"]:
             self.network.append(argv)
             tag = argv[-2].removeprefix("refs/tags/")
@@ -93,9 +101,9 @@ class EnginePinCheck(unittest.TestCase):
             return self.attest_result
         self.fail(argv)
 
-    def check(self, base=None):
+    def check(self, base=None, **kwargs):
         report = Report()
-        check.check_engine_pins(str(self.root), report, base or self.base, self.run_command)
+        check.check_engine_pins(str(self.root), report, base or self.base, self.run_command, **kwargs)
         return report
 
     def calls(self, kind, target=None):
@@ -130,6 +138,7 @@ class EnginePinCheck(unittest.TestCase):
             self.assertIn(part, errors[0])
         self.assertEqual(len(self.calls(["release", "download"], "linux-x64-musl")), 1)
         self.assertEqual(self.now, 0)
+        self.assertEqual(len(self.calls(["release", "download"])), len(TARGETS))
 
     def test_failed_attestation_is_an_error_and_not_retried(self):
         self.write(PIN, pins("1.0.1"))
@@ -149,11 +158,11 @@ class EnginePinCheck(unittest.TestCase):
 
     def test_bad_gateway_until_the_deadline_is_an_error(self):
         self.write(PIN, pins("1.0.1"))
-        self.download_results["linux-x64-gnu"] = [(1, "HTTP 502: Bad Gateway")]
+        self.download_results["darwin-arm64"] = [(1, "HTTP 502: Bad Gateway")]
         errors = self.check().errors
         self.assertEqual(len(errors), 1)
         self.assertIn("gave up at the deadline", errors[0])
-        self.assertIn("1.0.1 linux-x64-gnu", errors[0])
+        self.assertIn("1.0.1 darwin-arm64", errors[0])
         self.assertGreaterEqual(self.now, check.WAIT_SECONDS)
 
     def test_missing_release_is_an_error_with_the_action(self):
@@ -195,6 +204,51 @@ class EnginePinCheck(unittest.TestCase):
         self.base = self.commit()
         self.assertEqual(self.check().lines, [])
         self.assertEqual(self.network, [])
+
+    def test_deleted_engine_txt_must_be_restored(self):
+        (self.root / PIN).unlink()
+        errors = self.check().errors
+        self.assertEqual(len(errors), 1)
+        self.assertIn(f"engine.txt must exist; action: restore it with git checkout {self.base} -- {PIN}", errors[0])
+        self.assertEqual(self.network, [])
+
+    def test_launcher_and_installer_format_is_required_without_network(self):
+        rows = pins("1.0.0")
+        first = rows.splitlines()[0]
+        cases = {
+            "crlf": (rows.replace("\n", "\r\n"), "line 1"),
+            "no final newline": (rows[:-1], "the last line has no newline"),
+            "tab": (rows.replace(first, first.replace(" ", "\t", 1)), "line 1"),
+            "two spaces": (rows.replace(first, first.replace(" ", "  ", 1)), "line 1"),
+            "uppercase digest": (rows.replace(first, first.upper().replace("LINUX-X64-GNU", "linux-x64-gnu")), "line 1"),
+            "empty line": (rows + "\n", "line 6"),
+        }
+        for name, (text, where) in cases.items():
+            with self.subTest(name):
+                (self.root / PIN).write_bytes(text.encode())
+                errors = self.check().errors
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(where, errors[0])
+                self.assertIn("'<version> <target> <sha256>'", errors[0])
+                self.assertEqual(self.network, [])
+
+    def test_no_call_starts_after_the_deadline_and_none_outlives_it(self):
+        self.write(PIN, pins("1.0.1"))
+        self.hang = "fail"
+        errors = self.check(wait_seconds=5).errors
+        self.assertEqual(len(errors), len(TARGETS))
+        self.assertLessEqual(self.now, 5)
+        for started, timeout in self.starts:
+            self.assertLess(started, 5)
+            self.assertLessEqual(started + timeout, 5)
+        self.assertIn("not checked, the deadline passed", errors[-1])
+
+    def test_no_step_of_a_row_starts_at_the_deadline(self):
+        self.write(PIN, pins("1.0.1"))
+        self.hang = "succeed"
+        errors = self.check(wait_seconds=5).errors
+        self.assertIn("not started: the deadline passed", errors[0])
+        self.assertEqual(self.calls(["attestation", "verify"]), [])
 
     def test_only_the_changed_row_is_downloaded(self):
         self.tags["engine-v1.0.0"] = self.tag_commit

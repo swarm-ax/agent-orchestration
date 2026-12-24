@@ -14,11 +14,12 @@ import tempfile
 import time
 
 from .npm_engine_assets import attest, retry_until
-from .repo_common import read_text
 from .repo_engine_release import PIN, WORKFLOW, engine_step, parse_pins
 from .repo_versions import git_output
 
 WAIT_SECONDS = 300
+ROW = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*) [a-z0-9-]+ [0-9a-f]{64}")
+FORMAT = "'<version> <target> <sha256>' rows separated by single spaces, each ending in LF"
 TRANSIENT = re.compile(r"HTTP 5\d\d|returned error: 5\d\d|timed out|timeout|connection reset|release not found", re.I)
 
 
@@ -26,21 +27,37 @@ class PinError(Exception):
     """A row disagrees with its release, or GitHub refused for a reason a retry cannot fix."""
 
 
+def strict_rows(text):
+    """The rows of `text` in the format the launcher reads and the installer accepts (engine/src/installer/pin.ts)."""
+    if not text.endswith("\n"):
+        raise ValueError(f"the last line has no newline; action: write {FORMAT}")
+    rows = text[:-1].split("\n")
+    for number, row in enumerate(rows, 1):
+        if not ROW.fullmatch(row):
+            raise ValueError(f"line {number} is not in the format; action: write {FORMAT}")
+    try:
+        parse_pins(text)
+    except ValueError as error:
+        raise ValueError(f"{error}; action: pin one version and each of the five targets once") from None
+    return rows
+
+
 def changed_rows(root, run, base):
     """Rows of the working-tree engine.txt that the merge-base with `base` lacks (all rows of a new file)."""
     merge_base = git_output(root, run, "merge-base", base, "HEAD").strip()
     rc, before = run(["git", "show", f"{merge_base}:{PIN}"], root)
     if rc and "does not exist" not in before and "exists on disk, but not in" not in before:
-        raise ValueError(f"cannot read {PIN} at {merge_base[:12]}: {before.strip()[:200]}")
+        raise ValueError(f"cannot read {PIN} at {merge_base[:12]}: {before.strip()[:200]}; action: run git fetch origin")
     try:
-        after = read_text(root, PIN)
+        after = Path(root, PIN).read_bytes().decode("utf-8")
     except FileNotFoundError:
-        return []
+        if rc:
+            return []
+        raise ValueError(f"engine.txt must exist; action: restore it with git checkout {merge_base} -- {PIN}") from None
     if not rc and before == after:
         return []
-    parse_pins(after)
     old = set() if rc else set(before.splitlines())
-    return [row for row in after.splitlines() if row not in old]
+    return [row for row in strict_rows(after) if row not in old]
 
 
 def origin_tag(root, run, tag):
@@ -96,7 +113,7 @@ def check_engine_pins(root, report, base, run, wait_seconds=WAIT_SECONDS):
     try:
         rows = changed_rows(root, run, base)
     except ValueError as error:
-        report.error("engine-pins", f"{PIN}: {error}; action: fix {PIN}, then {rerun}")
+        report.error("engine-pins", f"{PIN}: {error}, then {rerun}")
         return
     if not rows:
         return
@@ -104,7 +121,10 @@ def check_engine_pins(root, report, base, run, wait_seconds=WAIT_SECONDS):
     plain = run
 
     def run(argv, cwd):
-        return plain(argv, cwd, timeout=max(10, min(300, deadline - time.monotonic())))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return 124, f"{argv[0]} not started: the deadline passed"
+        return plain(argv, cwd, timeout=min(300, remaining))
 
     tag = "engine-v" + rows[0].split()[0]
     try:
@@ -117,6 +137,9 @@ def check_engine_pins(root, report, base, run, wait_seconds=WAIT_SECONDS):
         report.error("engine-pins", f"{PIN} row '{rows[0]}': {error}; then {rerun}")
         return
     for row in rows:
+        if time.monotonic() >= deadline:
+            report.error("engine-pins", f"{PIN} row '{row}': not checked, the deadline passed; action: {rerun}")
+            continue
         try:
             verify_row(root, run, repo, row, commit, deadline)
         except PinError as error:
