@@ -1,9 +1,9 @@
 // Every `handled` row of host-shape/must-answer.json through a native binary, on the host that
 // must-answer.process.test.ts builds. The binary runs as the skill launcher runs it: `AO_PYTHON_CLI`
 // names a copy of the skill whose orch.py only exits 97, so exit 97 means the row fell to Python.
-// A retired row runs first and must reach that stub. A handled row that falls, crashes or exits with
-// a code its kind does not allow must be listed in host-shape/native-gaps.json, and a listed row that
-// answers must leave the list.
+// A retired row runs first and must reach that stub. A handled row that falls, crashes, exits with a
+// code its kind does not allow, or refuses with other lines fails the step. host-shape/native-gaps.json
+// excuses only a listed row that still falls to Python, and a listed row that answers must leave it.
 //
 //   node tooling/parity/must-native.ts <binary> [--row '<args as JSON>']
 import { spawnSync } from "node:child_process";
@@ -22,18 +22,12 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { buildHost } from "../../src/slice-router/host-shape/tree.ts";
+import { buildHost, refusal, type Outcome } from "../../src/slice-router/host-shape/tree.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
 export type Row = { args: string[]; expect: string; stage?: number };
 export type Gap = { args: string[]; reason: string; owner: string };
-type Ran = {
-  row: Row;
-  failure: string | undefined;
-  code: number | null;
-  stdout: string;
-  stderr: string;
-};
+type Ran = Outcome & { row: Row; failure: string | undefined };
 
 const shape = fileURLToPath(new URL("../../src/slice-router/host-shape/", import.meta.url));
 const skill = fileURLToPath(new URL("../../../skills/agent-orchestration/", import.meta.url));
@@ -73,13 +67,19 @@ function setUp(): { root: string; env: Record<string, string> } {
 }
 
 /** Why the binary did not answer `row` itself, or undefined when it did. */
-function failure(row: Row, done: ReturnType<typeof spawnSync>): string | undefined {
+function failure(
+  row: Row,
+  done: ReturnType<typeof spawnSync>,
+  outcome: Outcome,
+): string | undefined {
   if (done.error !== undefined) return `binary error: ${done.error.message}`;
   if (done.status === null) return `binary error: killed by ${done.signal ?? "a signal"}`;
   if (done.status === 97) return "fell to Python (exit 97)";
   const allowed = row.expect === "handled: refusal" ? [1, 2] : [0];
   if (!allowed.includes(done.status))
     return `binary error: exit ${done.status}, not ${allowed.join(" or ")}`;
+  if (row.expect === "handled: refusal" && !refusal(outcome))
+    return `binary error: exit ${done.status} with lines a refusal does not print`;
   return undefined;
 }
 
@@ -99,8 +99,8 @@ function runRow(binary: string, row: Row, root: string, env: Record<string, stri
   });
   // A spawn error leaves both streams null, though Node's types say string.
   const streams: { stdout: string | null; stderr: string | null } = done;
-  const [stdout, stderr] = [streams.stdout ?? "", streams.stderr ?? ""];
-  return { row, failure: failure(row, done), code: done.status, stdout, stderr };
+  const outcome = { code: done.status, stdout: streams.stdout ?? "", stderr: streams.stderr ?? "" };
+  return { row, failure: failure(row, done, outcome), ...outcome };
 }
 
 /** Lines naming each problem; empty when the binary answers every row the gaps list does not name. */
@@ -116,11 +116,9 @@ export function check(binary: string, rows: readonly Row[], gaps: readonly Gap[]
       );
     const listed = new Map(gaps.map((gap) => [key(gap.args), gap]));
     for (const ran of handled.map((row) => runRow(binary, row, root, env))) {
-      const gap = listed.get(key(ran.row.args));
+      const found = verdict(binary, ran, listed.has(key(ran.row.args)));
       listed.delete(key(ran.row.args));
-      if (ran.failure !== undefined && gap === undefined) problems.push(unlisted(binary, ran));
-      if (ran.failure === undefined && gap !== undefined)
-        problems.push(`${ran.row.args.join(" ")}: answers natively now; remove it from ${GAPS}`);
+      if (found !== undefined) problems.push(found);
     }
     for (const gap of listed.values())
       problems.push(
@@ -132,13 +130,26 @@ export function check(binary: string, rows: readonly Row[], gaps: readonly Gap[]
   }
 }
 
-function unlisted(binary: string, { row, failure: why, stderr }: Ran): string {
+/** What is wrong with one handled row, given whether the gaps list names it. */
+function verdict(binary: string, ran: Ran, listed: boolean): string | undefined {
+  if (ran.failure === undefined)
+    return listed
+      ? `${ran.row.args.join(" ")}: answers natively now; remove it from ${GAPS}`
+      : undefined;
+  if (!listed) return named(binary, ran, `or list it in ${GAPS} with a reason and an owner`);
+  // The list holds a known fall to Python; a crash or another exit there is a new failure.
+  if (ran.code !== 97)
+    return named(binary, ran, `${GAPS} lists it, but only for a fall to Python (exit 97)`);
+  return undefined;
+}
+
+function named(binary: string, { row, failure: why, stderr }: Ran, hint: string): string {
   const head = stderr.trim().split("\n").slice(0, 3).join(" ~ ").slice(0, 300);
   return [
     `${row.args.join(" ")} [${row.expect}, stage ${row.stage ?? "?"}]: ${why}`,
     `  stderr: ${head === "" ? "(empty)" : head}`,
     `  repeat: cd engine && node tooling/parity/must-native.ts ${binary} --row '${key(row.args)}'`,
-    `  or list it in ${GAPS} with a reason and an owner`,
+    `  ${hint}`,
   ].join("\n");
 }
 

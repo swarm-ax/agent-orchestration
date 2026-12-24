@@ -17,9 +17,11 @@ import { documentedForms, formWords } from "./host-shape/documented.ts";
 import {
   buildHost,
   comparableFile,
+  refusal,
   scrub,
   tree,
   written,
+  type Outcome,
   type Ran,
   type Tree,
 } from "./host-shape/tree.ts";
@@ -97,7 +99,6 @@ function port(command: string, argv: string[]): SliceCResult {
   return dispatch(command, argv, { cwd: work, route });
 }
 
-type Outcome = { code: number | null; stdout: string; stderr: string };
 type Run = { outcome: Outcome; files: Tree; ran: Ran };
 
 /** Runs `act` on the built host, and keeps what it left and when it ran. */
@@ -140,22 +141,6 @@ function comparable({ outcome, files, ran }: Run): Pick<Run, "outcome" | "files"
         .map(([name, text]) => [name, comparableFile(name, text, ran)]),
     ),
   };
-}
-
-const REFUSAL_LINES = ["error:", "action:", "note:", "usage:"];
-
-/** Exit 1 or 2 with nothing but error, usage and next-step lines: the command answered nothing. */
-function refusal({ code, stdout, stderr }: Outcome): boolean {
-  if (code !== 1 && code !== 2) return false;
-  return `${stdout}${stderr}`
-    .split("\n")
-    .every(
-      (line) =>
-        line === "" ||
-        REFUSAL_LINES.some((start) => line.startsWith(start)) ||
-        line.startsWith("orch.py ") ||
-        line.startsWith(" "),
-    );
 }
 
 void test("the list covers every dispatcher command and every documented form", () => {

@@ -61,6 +61,39 @@ void test("a crash or an exit code the row's kind does not allow is a binary err
   assert.match(killed, /^policy .*: binary error: killed by SIGSEGV/u);
 });
 
+void test("a refusal row that prints more than refusal lines is a binary error", () => {
+  const noisy = binary(
+    "noisy",
+    `policy) echo answered ;;\nreport) printf 'TypeError: x\\n    at run\\n' >&2; exit 2 ;;\n*) ${fallsBack} ;;`,
+  );
+  const [report = "", ...rest] = check(noisy, rows, []);
+  assert.deepEqual(rest, []);
+  assert.match(report, /^report .*: binary error: exit 2 with lines a refusal does not print\n/u);
+  assert.match(report, /\n {2}stderr: TypeError: x ~ {5}at run\n/u);
+});
+
+void test("a listed row stays listed only while it falls to Python", () => {
+  const changed = binary(
+    "changed",
+    `policy) kill -SEGV $$ ;;\nreport) exit 3 ;;\n*) ${fallsBack} ;;`,
+  );
+  const listed = [gap(["policy"]), gap(["report"])];
+  const [policy = "", report = "", ...rest] = check(changed, rows, listed);
+  assert.deepEqual(rest, []);
+  const only =
+    "src/slice-router/host-shape/native-gaps.json lists it, but only for a fall to Python \\(exit 97\\)";
+  assert.match(
+    policy,
+    new RegExp(`^policy .*: binary error: killed by SIGSEGV\n.*\n.*\n  ${only}`, "u"),
+  );
+  assert.match(
+    report,
+    new RegExp(`^report .*: binary error: exit 3, not 1 or 2\n.*\n.*\n  ${only}`, "u"),
+  );
+  const falls = binary("falls", `report) exit 2 ;;\n*) ${fallsBack} ;;`);
+  assert.deepEqual(check(falls, rows, [gap(["policy"])]), []);
+});
+
 void test("a listed row that answers, and a listed row that is not handled, must leave the list", () => {
   const problems = check(native, rows, [gap(["policy"]), gap(["usage"])]);
   assert.deepEqual(problems, [

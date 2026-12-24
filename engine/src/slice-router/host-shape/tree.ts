@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { pythonRegex } from "../../parity/regex.ts";
 
 export type Tree = Record<string, string>;
+export type Outcome = { code: number | null; stdout: string; stderr: string };
 
 /** Type, mode and bytes of everything below `dir`; nothing is left out. */
 export function tree(dir: string): Tree {
@@ -103,6 +104,22 @@ export function comparableFile(name: string, text: string, ran: Ran): string {
   const version = Buffer.from(text.slice(start + 96, start + 100), "latin1");
   if (version.length !== 4 || Math.floor(version.readUInt32BE() / 1_000_000) !== 3) return text;
   return `${text.slice(0, start + 96)}<library>${text.slice(start + 100)}`;
+}
+
+const REFUSAL_LINES = ["error:", "action:", "note:", "usage:"];
+
+/** Exit 1 or 2 with nothing but error, usage and next-step lines: the command answered nothing. */
+export function refusal({ code, stdout, stderr }: Outcome): boolean {
+  if (code !== 1 && code !== 2) return false;
+  return `${stdout}${stderr}`
+    .split("\n")
+    .every(
+      (line) =>
+        line === "" ||
+        REFUSAL_LINES.some((start) => line.startsWith(start)) ||
+        line.startsWith("orch.py ") ||
+        line.startsWith(" "),
+    );
 }
 
 /**
