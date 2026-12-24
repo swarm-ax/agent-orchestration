@@ -16,6 +16,9 @@ const free = "| a | First | pendiente |  | no |  |  |  |  |";
 const numbered = "| a | First | pending | #1 | no |  |  |  |  |";
 const named = "| a | First | pending | Shared | no |  |  |  |  |";
 const one = { "p.md": plan([free]) };
+// A plan that names its repo, and another plan of the same repo with another owner.
+const ROUTED = ["Owner thread: t-1", "Repo: o/r"];
+const OTHER = ["Owner thread: t-2", "Repo: o/r"];
 const threadId = "t".repeat(200);
 // One more cell on every table line.
 const harnessPlan = plan([free])
@@ -154,9 +157,9 @@ const cases: Case[] = [
     home: {
       "assets.yaml": HOST,
       "plans/notes.md": "",
-      "target.md": plan(["| z | Other | pending | #1 | yes: pick |  |  |  |  |"]),
+      "target.md": plan(["| z | Other | pending | #1 | yes: pick |  |  |  |  |"], OTHER),
     },
-    files: { "p.md": plan([numbered]) },
+    files: { "p.md": plan([numbered], ROUTED) },
     link: ["../home/plans/linked.md", "../target.md"],
     reason: "decision route",
   }),
@@ -178,16 +181,16 @@ const cases: Case[] = [
     defers(`a route to another plan waiting on ${ref}`, ["--state", "done"], {
       home: {
         "assets.yaml": HOST,
-        "plans/other.md": plan([`| z | Other | pending | ${ref} | yes: pick |  |  |  |  |`]),
+        "plans/other.md": plan([`| z | Other | pending | ${ref} | yes: pick |  |  |  |  |`], OTHER),
       },
-      files: { "p.md": plan([numbered]) },
+      files: { "p.md": plan([numbered], ROUTED) },
       reason: "decision route",
     }),
   ),
   defers("a route on a textual ref", ["--no-needs-owner"], {
     home: {
       "assets.yaml": HOST,
-      "plans/other.md": plan(["| z | Other | te necesita | Shared | no |  |  |  |  |"]),
+      "plans/other.md": plan(["| z | Other | te necesita | Shared | no |  |  |  |  |"], OTHER),
     },
     files: { "p.md": plan([named]) },
     reason: "decision route",

@@ -120,6 +120,18 @@ const envOf = (
   env: { PATH, ...extra },
 });
 
+const oracleRun = (c: Case, refBox: Box) =>
+  spawnSync(orch.file, [...orch.lead, "item", ...c.args], {
+    cwd: c.cwd === "home" ? refBox.home : refBox.work,
+    encoding: "utf8",
+    env: {
+      HOME: refBox.home,
+      PATH,
+      ...c.env,
+      AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
+    },
+  });
+
 export async function runCases(cases: readonly Case[]): Promise<void> {
   for (const c of cases) {
     await test(c.name, { timeout: 10000 }, () => {
@@ -132,18 +144,16 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
           if (c.reason !== undefined)
             assert.ok(JSON.stringify(res).includes(c.reason), JSON.stringify(res));
           assert.deepEqual([tree(box.home), tree(box.work)], before);
+          // A route deferral stands for a line the oracle prints, so the oracle must print one.
+          if (c.reason === "decision route")
+            assert.ok(
+              oracleRun(c, refBox)
+                .stdout.split("\n")
+                .some((l) => l.startsWith("decision route: ")),
+            );
           return;
         }
-        const py = spawnSync(orch.file, [...orch.lead, "item", ...c.args], {
-          cwd: c.cwd === "home" ? refBox.home : refBox.work,
-          encoding: "utf8",
-          env: {
-            HOME: refBox.home,
-            PATH,
-            ...c.env,
-            AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
-          },
-        });
+        const py = oracleRun(c, refBox);
         const ts = runPlansItem(c.args, envOf(box, c.cwd, c.noHome, c.env));
         assert.equal(ts.status, "handled", JSON.stringify(ts));
         // The JSON page names the plan's real path, which differs between the two sandboxes.
