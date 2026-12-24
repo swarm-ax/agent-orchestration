@@ -160,6 +160,16 @@ const ranked: Case[] = [
     assets: plain,
     home: { "plans/a.md": "# a\n" },
   },
+  {
+    name: "implementer conflict",
+    args: ladder("1", offers, "--implementer", "claude-opus-5-5"),
+    assets: plain,
+  },
+  {
+    name: "missing coordination",
+    args: ["--available", offers, "--role", "orchestrator"],
+    assets: plain,
+  },
 ];
 
 const deferred: Case[] = [
@@ -269,18 +279,6 @@ const deferred: Case[] = [
     args: ladder("1", offers, flag, "x"),
     assets: plain,
   })),
-  {
-    name: "implementer conflict",
-    args: ladder("1", offers, "--implementer", "claude-opus-5-5"),
-    assets: plain,
-    python: "--implementer cannot be used",
-  },
-  {
-    name: "missing coordination",
-    args: ["--available", offers, "--role", "orchestrator"],
-    assets: plain,
-    python: "--coordination 0|1|2 is required",
-  },
 ];
 
 await compare(ranked, deferred);

@@ -2,10 +2,11 @@
 // nothing; every verdict, and any state Python reads first, hands over.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
+import { dispatchSliceA } from "../slice-router/entry.ts";
 import { assets, compare, plain, pool, type Case } from "./select-sandbox.process.test.ts";
 
 const known = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
@@ -50,6 +51,14 @@ const esc = (name: string, over: Over, extra: Partial<Case> = {}): Case => ({
 
 const reviewer = { role: "reviewer", more: [...worker, "--implementer", "claude-opus-5-5"] };
 
+const paused = (key: string): Partial<Case> => ({
+  home: {
+    "plans/a.md": `# a\n\n## Current state\n\n- Owner thread: t\n\n<!-- orch:paused {"${key}": "wait"} -->\n`,
+  },
+});
+const quiet = (name: string, extra: string): Case =>
+  dfr(name, ["--ref", "X"], { assets: assets(pool("codex", extra)) });
+
 const handled: Case[] = [
   dfr("ref required", ["--ref", ""]),
   dfr("needs without user-hold", ["--ref", "X", "--needs", "T2"]),
@@ -78,6 +87,13 @@ const handled: Case[] = [
       assets(pool("codex", "exhausted_until: 2099-01-01T00:00:00+00:00")) +
       "preferences:\n  tier_floors:\n    T2: 30\n",
   }),
+  dfr("pool busy names no offer", [...verdict, "--pool-busy", "zz=2"]),
+  dfr("pool busy entry", [...verdict, "--pool-busy", "codex=a"]),
+  dfr("pool busy group entry", [...verdict, "--pool-busy", "codex/=1"]),
+  dfr("pool busy without entries", [...verdict, "--pool-busy", ","]),
+  dfr("pool cap", [...verdict, "--pool-cap", "0"]),
+  dfr("flag without a value", [...verdict, "--pool-busy"]),
+  dfr("pause of another item", [...verdict, "--pool-busy", "zz=2"], paused("item item-9")),
   esc("no offers", { available: "," }),
   esc("bad entry", { available: known + ",broken" }),
   esc("unparseable rung", { current: "codex:gpt-6-2-sol" }),
@@ -109,6 +125,13 @@ const handled: Case[] = [
       env: { T3CODE_THREAD_ID: "t", GIT_DIR: "/no-such", GIT_COMMON_DIR: "/no-such" },
     },
   ),
+  dfr("plans directory", ["--ref", "X"], { home: { "plans/a.md": "# a\n" } }),
+  dfr("ledger", ["--ref", "X"], { home: { "ledger.jsonl": "" } }),
+  dfr("rotated ledger", ["--ref", "X"], { home: { "ledger-2026.jsonl": "" } }),
+  dfr("local catalog", ["--ref", "X"], { home: { "catalog.local.yaml": "models: []\n" } }),
+  dfr("large tier floor", ["--ref", "X"], {
+    assets: plain + "preferences:\n  tier_floors:\n    T2: 2147483648\n",
+  }),
 ];
 
 const history = "ledger.jsonl.archive-2026010100000000";
@@ -146,16 +169,9 @@ const deferred: Case[] = [
   esc("a parent segment behind a link", {}, { ...behindLink, python: "tpm_limit" }),
   dfr("a verdict runs the gate", verdict),
   dfr("user hold writes", ["--ref", "X", "--user-hold", "--needs", "T2"]),
-  dfr("plans directory", ["--ref", "X"], { home: { "plans/a.md": "# a\n" } }),
-  dfr("ledger", ["--ref", "X"], { home: { "ledger.jsonl": "" } }),
-  dfr("rotated ledger", ["--ref", "X"], { home: { "ledger-2026.jsonl": "" } }),
-  dfr("local catalog", ["--ref", "X"], { home: { "catalog.local.yaml": "models: []\n" } }),
   dfr("provider warning", ["--ref", "X"], { assets: assets(pool("codex", "tpm_limit: 0")) }),
   dfr("duplicate provider", ["--ref", "X", "--available", known], {
     assets: assets(pool("codex"), pool("Codex")),
-  }),
-  dfr("large tier floor", ["--ref", "X"], {
-    assets: plain + "preferences:\n  tier_floors:\n    T2: 2147483648\n",
   }),
   dfr("trailing slash", ["--ref", "X"], { assetsAt: "assets.yaml/" }),
   dfr("parent in the assets path", ["--ref", "X"], { assetsAt: "x/../assets.yaml" }),
@@ -164,6 +180,20 @@ const deferred: Case[] = [
     files: { "sub/a": "" },
   }),
   dfr("assets is a directory", ["--ref", "X"], { assetsAt: "." }),
+  dfr("the item is paused", ["--ref", "item-7"], paused("item item-7")),
+  dfr("the plan is paused", ["--ref", "item-7"], paused("plan")),
+  dfr("a forge ref beside pauses", ["--ref", "#7"], paused("item item-9")),
+  dfr("broken preferences.models", ["--ref", "X"], {
+    assets: plain + "preferences:\n  models: nope\n",
+  }),
+  dfr("an approval", ["--ref", "X"], {
+    assets: plain + "preferences:\n  approved_fast: nope\n",
+  }),
+  quiet("an unknown status", "status_note: x\n    groups: [{name: g, status: maybe}]"),
+  quiet("a manual reset", "manual_reset: true"),
+  quiet("a bad effort", "efforts: [huge]"),
+  dfr("a pool busy quota group", [...verdict, "--pool-busy", "codex/g=1,zz=1"]),
+  dfr("an empty pool flag", [...verdict, "--pool-busy="]),
   esc("a rung is a decision", { more: worker }),
   esc("an equivalent spelling is offered", { current: "codex/GPT-6.2 Sol@high", more: worker }),
   esc("reviewer decision", reviewer),
@@ -176,6 +206,33 @@ const deferred: Case[] = [
   esc("ledger", {}, { home: { "ledger.jsonl": "" } }),
   esc("provider warning", {}, { assets: assets(pool("codex", "tpm_limit: 0")) }),
 ];
+
+const supervise = [
+  "--available=codex:gpt-6-2-sol",
+  "--role=orchestrator",
+  "--phase=supervise",
+  "--current=codex:gpt-6-2-sol@high",
+];
+const url = "--ref=https://github.com/example/example/pull/42?tab=files";
+const sel = (name: string, args: string[], extra: Partial<Case>): Case => ({
+  name: "select " + name,
+  args,
+  assets: plain,
+  ...extra,
+});
+
+deferred.push(
+  dfr("a URL ref loses its query", [url, "--ref=X", "--pool-busy"], {
+    python: "removed URL credentials",
+  }),
+  sel("an unreadable policy without assets", supervise, {
+    assets: null,
+    files: { "AGENTS.md": "# policy\n" },
+    locked: ["AGENTS.md"],
+    git: true,
+    python: "policy --check",
+  }),
+);
 
 await compare(handled, deferred);
 
@@ -190,16 +247,21 @@ const route = {
   nativeAvailable: true,
   nodeAvailable: true,
 };
-const argv = command === "select" ? ["--available", "a:b", "--complexity", "hard", "--risk", "low"] : ["--ref", "X"];
+const argv = command === "select" ? ["--available", "a:b", "--role", "orchestrator"] : ["--ref", "X"];
 process.stdout.write(dispatchSliceA(command, argv, { cwd, route }).status);
 `;
 
-for (const command of ["defer", "select"])
-  await test(`${command}: an assets FIFO without a writer defers without blocking`, () => {
+for (const [command, name] of [
+  ["defer", "assets.yaml"],
+  ["select", "assets.yaml"],
+  ["select", "catalog.local.yaml"],
+] as const)
+  await test(`${command}: a ${name} FIFO without a writer defers without blocking`, () => {
     const sandbox = mkdtempSync("/tmp/fifo-assets-");
     try {
       const path = join(sandbox, "assets.yaml");
-      assert.equal(spawnSync("mkfifo", [path]).status, 0);
+      if (name !== "assets.yaml") writeFileSync(path, plain);
+      assert.equal(spawnSync("mkfifo", [join(sandbox, name)]).status, 0);
       const child = spawnSync(
         process.execPath,
         ["--input-type=module", "-e", script, command, sandbox, path],
@@ -211,3 +273,21 @@ for (const command of ["defer", "select"])
       rmSync(sandbox, { recursive: true, force: true });
     }
   });
+
+await test("without git, the policy of the working directory is still read", () => {
+  const sandbox = mkdtempSync("/tmp/no-git-policy-");
+  try {
+    writeFileSync(join(sandbox, "AGENTS.md"), "# policy\n", { mode: 0 });
+    const env = { AGENT_ORCHESTRATION_ASSETS: join(sandbox, "none/assets.yaml") };
+    const argv = ["--available", "a:b", "--role", "orchestrator"];
+    const route = { assets: { preferences: { runtime: { engine: "ts" } } }, env };
+    const answer = dispatchSliceA("select", argv, {
+      cwd: sandbox,
+      repoRoot: "",
+      route: { ...route, nativeAvailable: true, nodeAvailable: true },
+    });
+    assert.equal(answer.status, "defer");
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});

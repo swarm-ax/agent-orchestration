@@ -9,7 +9,13 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { runDispatchCheck, runLaunch, type DispatchResult } from "../commands-dispatch/entry.ts";
-import { runDefer, runEscalate, runSelect, type RoutingResult } from "../commands-routing/entry.ts";
+import {
+  runDefer,
+  runEscalate,
+  runSelect,
+  type RoutingEnv,
+  type RoutingResult,
+} from "../commands-routing/entry.ts";
 import {
   runClassify,
   runPolicy,
@@ -65,7 +71,7 @@ export interface SliceAContext {
   exec?: Exec;
 }
 
-export type SliceAEnv = { cwd: string; assetsPath: string; repoRoot: string };
+export type SliceAEnv = RoutingEnv;
 type Handler = (
   argv: readonly string[],
   env: SliceAEnv,
@@ -79,6 +85,13 @@ const selectionEnv = (env: SliceAEnv, vars: RouteContext["env"]): SelectionEnv =
   env: vars,
 });
 
+/** A record of its own: scriptc cannot narrow the routing env in place. */
+const dispatchEnv = (env: SliceAEnv) => ({
+  cwd: env.cwd,
+  assetsPath: env.assetsPath,
+  repoRoot: env.repoRoot,
+});
+
 const HANDLERS: Record<SliceACommand, Handler> = {
   classify: runClassify,
   surface: runSurface,
@@ -87,8 +100,8 @@ const HANDLERS: Record<SliceACommand, Handler> = {
   select: runSelect,
   defer: runDefer,
   escalate: runEscalate,
-  "dispatch-check": runDispatchCheck,
-  launch: runLaunch,
+  "dispatch-check": (argv, env) => runDispatchCheck(argv, dispatchEnv(env)),
+  launch: (argv, env) => runLaunch(argv, dispatchEnv(env)),
 };
 
 const defer = (reason: string): SliceAResult => ({ status: "defer", reason });
@@ -121,7 +134,7 @@ export function resolveEnv(ctx: SliceAContext, needsRepo: boolean): SliceAEnv | 
     if (top === undefined) return "git unavailable for the checkout root";
     repoRoot = top;
   }
-  return { cwd: ctx.cwd, assetsPath: assets, repoRoot };
+  return { cwd: ctx.cwd, assetsPath: assets, repoRoot, env: ctx.route.env };
 }
 
 /** The shared result shape of the three command groups (`kind` for A1/A3, `status` for A4). */
