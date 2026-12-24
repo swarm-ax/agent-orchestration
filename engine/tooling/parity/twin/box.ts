@@ -1,8 +1,12 @@
 // #617 twin replay T2: the bwrap box one side of a call runs in. The root is read-only, the side's
 // copy is mounted over the real config and state folders, its own TMPDIR is the only other writable
-// folder, the environment is only the call's, and the box has no network and dies with the replay.
+// folder, and the user's runtime folder (the daemon's and other sockets) is an empty tmpfs. The
+// environment is only the call's and goes to bwrap as its environment, never on its command line.
+// The box has no network and its own PID namespace, so all it started dies with it.
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import process from "node:process";
 
 /** One engine's copy: `root` holds `config` and `state`; `tmp` is its TMPDIR. */
 export interface Copy {
@@ -34,22 +38,25 @@ export const REFUSAL =
 
 /** The bwrap arguments that run `call.command` in `copy`'s box. */
 export function boxArgs(copy: Copy, real: Real, call: Boxed): string[] {
-  const env = Object.entries(call.env).flatMap(([name, value]) => ["--setenv", name, value]);
+  const runtime = `/run/user/${process.getuid?.() ?? 0}`;
   return [
     ["--ro-bind", "/", "/", "--dev", "/dev", "--ro-bind-try", "/dev/shm", "/dev/shm"],
-    ["--proc", "/proc", "--tmpfs", "/tmp"],
+    ["--proc", "/proc", ...(existsSync(runtime) ? ["--tmpfs", runtime] : [])],
     ["--bind", join(copy.root, "config"), real.config],
     ["--bind", join(copy.root, "state"), real.state],
-    ["--bind", copy.tmp, copy.tmp, "--clearenv", ...env, "--setenv", "TMPDIR", copy.tmp],
-    ["--chdir", call.cwd, "--unshare-net", "--new-session", "--die-with-parent"],
+    ["--bind", copy.tmp, copy.tmp, "--chdir", call.cwd],
+    ["--unshare-net", "--unshare-pid", "--new-session", "--die-with-parent"],
     ["--", ...call.command],
   ].flat();
 }
 
-/** Runs bwrap until `timeoutMs`. The name sits in a variable: knip reads a literal as a package binary. */
-function bwrap(args: readonly string[], timeoutMs: number) {
+/** Runs bwrap until `timeoutMs`, found on this process's PATH. The name sits in a variable: knip
+ *  reads a literal as a package binary. */
+function bwrap(args: readonly string[], timeoutMs: number, env?: Readonly<Record<string, string>>) {
   const program = "bwrap";
-  return spawnSync(program, args, {
+  const found = (process.env["PATH"] ?? "").split(":").map((dir) => join(dir, program));
+  return spawnSync(found.find((path) => existsSync(path)) ?? program, args, {
+    env,
     encoding: "utf8",
     timeout: timeoutMs,
     killSignal: "SIGKILL",
@@ -63,6 +70,6 @@ export const bwrapWorks = (): boolean =>
 
 /** Runs one side of a call in its box; the box dies with the run at `timeoutMs`. */
 export function inBox(copy: Copy, real: Real, call: Boxed, timeoutMs: number): Ran {
-  const done = bwrap(boxArgs(copy, real, call), timeoutMs);
+  const done = bwrap(boxArgs(copy, real, call), timeoutMs, { ...call.env, TMPDIR: copy.tmp });
   return { stdout: done.stdout, stderr: done.stderr, exit: done.status ?? -1 };
 }

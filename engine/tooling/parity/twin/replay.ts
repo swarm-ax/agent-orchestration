@@ -3,7 +3,9 @@
 // wrote, or diverged. `--now` is pinned to one instant where the form takes it; elsewhere the call's
 // window lets the normalizer hide its times. After each call the engine's copy is made Python's
 // again on the touched paths, so every call starts from equal copies. The work folder goes away.
-import { existsSync, readFileSync } from "node:fs";
+// Both sides run with `AO_NO_DAEMON=1`, so neither asks the real daemon, and real folders behind
+// links are copied and covered at the folders they lead to.
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -112,12 +114,14 @@ function addIds(ids: Set<string>, root: string, tree: Tree, paths: Iterable<stri
 /** Replays `calls` in order; it refuses before copying anything when bwrap cannot run. */
 export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
   if (!bwrapWorks()) throw new Error(REFUSAL);
-  const work = workdir(options.real, options.scratch);
+  const resolved = (path: string) => (existsSync(path) ? realpathSync(path) : path);
+  const real = { config: resolved(options.real.config), state: resolved(options.real.state) };
+  const work = workdir(real, options.scratch);
   const timeout = options.timeoutMs ?? 60_000;
   try {
     let python = snapshot(work.python.root);
     let engine = snapshot(work.engine.root);
-    const ids = new Set<string>();
+    const ids = new Set(uuids(Object.values(options.env).join("\n")));
     addIds(ids, work.python.root, python, python.keys());
     const takes = new Map<string, boolean>();
     const rows: Row[] = [];
@@ -134,7 +138,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
         continue;
       }
       const run = (copy: Copy, line: readonly string[], env = options.env) =>
-        inBox(copy, options.real, { cwd, env, command: line }, timeout);
+        inBox(copy, real, { cwd, env: { ...env, AO_NO_DAEMON: "1" }, command: line }, timeout);
       const onPython = (argv: readonly string[]) =>
         run(work.python, ["python3", "-I", options.orch, ...argv]);
       // argparse refuses the probe before the command runs, so it writes nothing.
