@@ -3,7 +3,6 @@
  * texts are argparse's output at its fixed width, copied from Python; `help.process.test.ts`
  * fails when `orch_cli.py` or `orch_cli_options.py` changes one.
  */
-import process from "node:process";
 
 const TEXTS = {
   log: `usage: orch.py log [options] [--event select|complete|friction|retro|revert] [--handback] [--failure-stage dispatch|delegate] [--category SLUG --severity P0-P3 --note TEXT [--issue REF | --unlinked]] [--phase start [--if-due [--closed-issue REF]] | --claim ID [--defer-rows N,...]] [--ui] [--surface subagent|conversation] [--surface-rule RULE] [--service-tier default|fast|ultrafast] [--repo NAME] [--repo-dir DIR] [--assets F] [--catalog F] [--ledger F] [--now ISO] [--full] (scale: --full --help)
@@ -85,6 +84,10 @@ example: python3 scripts/orch.py retro-check --repo my-app
 
 type Vars = Readonly<Record<string, string | undefined>>;
 
+// The global, not `node:process`: that module's ESM facade opens stdin and leaves a piped fd
+// non-blocking, so a later synchronous read of it fails with EAGAIN.
+const host = globalThis.process;
+
 /**
  * Python 3.14 colours help for a terminal or on request; that output is not modelled. The bridge
  * runs Python with `-I`, which ignores `PYTHON_COLORS=0`, so it never counts as turning colour off.
@@ -99,8 +102,8 @@ const mayColour = (env: Vars, terminal: boolean): boolean =>
 export function helpText(
   command: keyof typeof TEXTS,
   argv: readonly string[],
-  env: Vars = process.env,
+  env: Vars = host.env,
 ): string | undefined {
   if (argv.length !== 1 || (argv[0] !== "--help" && argv[0] !== "-h")) return undefined;
-  return mayColour(env, process.stdout.isTTY === true) ? undefined : TEXTS[command];
+  return mayColour(env, host.stdout.isTTY === true) ? undefined : TEXTS[command];
 }
