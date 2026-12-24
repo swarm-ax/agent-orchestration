@@ -203,7 +203,7 @@ class Evidence {
 
   /** `_lineage_prior`: what the model this one replaces did beyond its tier. */
   private lineage(model: string, effort: string, stratum: Stratum): [Rates, string | null] {
-    const none: [Rates, null] = [[0, 0, 0], null];
+    const none: [Rates, string | null] = [[0, 0, 0], null];
     const before = this.models.get(model)?.get("replaces");
     if (typeof before !== "string" || strip(before) === "" || before === model) return none;
     if (!this.models.has(before)) return none;

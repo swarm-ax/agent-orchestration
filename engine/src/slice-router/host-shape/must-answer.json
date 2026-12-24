@@ -68,7 +68,7 @@
       "--risk",
       "low"
     ],
-    "expect": "deferred: ledger history needs Python",
+    "expect": "deferred: assets text form",
     "stage": 3
   },
   {

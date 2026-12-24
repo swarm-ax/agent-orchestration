@@ -95,7 +95,10 @@ function liveCapacity(rows: readonly Row[], resolve: Resolve, now: Now): Lock[] 
 
 const copy = (value: YamlValue): YamlValue => {
   if (Array.isArray(value)) return value.map(copy);
-  return value instanceof Map ? new Map([...value].map(([k, v]) => [k, copy(v)])) : value;
+  if (!(value instanceof Map)) return value;
+  const map: YamlMap = new Map();
+  for (const [key, item] of value) map.set(key, copy(item));
+  return map;
 };
 
 /** `dict.setdefault` of a list or mapping; Python fails on a value of another kind. */

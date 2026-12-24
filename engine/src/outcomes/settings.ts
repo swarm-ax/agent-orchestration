@@ -36,6 +36,12 @@ const selectors: Valid = (value) =>
   Array.isArray(value) &&
   value.every((item) => typeof item === "string" && strip(item) !== "" && isPrintableText(item));
 
+/** The selectors of `calibration_exclude`; none when the value is not a list of them. */
+const named = (value: YamlValue | undefined): string[] =>
+  selectors(value)
+    ? (value as YamlValue[]).flatMap((item) => (typeof item === "string" ? [item] : []))
+    : [];
+
 export function calibrationSettings(assets: YamlMap): Settings {
   const read = <T>(key: string, fallback: T, valid: Valid, instead?: YamlValue): T => {
     const own = preference(assets, key) ?? instead;
@@ -68,7 +74,7 @@ export function calibrationSettings(assets: YamlMap): Settings {
       oneOf("surcharge", "never", "free"),
     ),
     surcharge: read("selection.calibration_emergency_surcharge", 2, between(0, 5)),
-    exclude: read<readonly string[]>("selection.calibration_exclude", [], selectors),
+    exclude: named(preference(assets, "selection.calibration_exclude")),
     minItems: 5,
     unreviewedOkWeight: read("selection.calibration_unreviewed_ok_weight", 0.5, between(0, 1)),
   };

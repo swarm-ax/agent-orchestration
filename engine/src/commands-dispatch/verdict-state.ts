@@ -58,5 +58,7 @@ export function requireFreshPull(
       deferNow("other rows name the pull request");
     if (row.event === "review-round") rounds.push(pyJsonLoads(text) as PyObject);
   }
-  if (budget !== undefined) requireUnderCap(rounds, subject, budget);
+  // A copy: natively an outcome item shares the two-key shape, and a narrowed subject would be one.
+  if (budget !== undefined)
+    requireUnderCap(rounds, { repo: subject.repo, ref: subject.ref }, budget);
 }
