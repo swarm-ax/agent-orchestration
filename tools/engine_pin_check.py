@@ -28,7 +28,7 @@ class PinError(Exception):
 
 
 def strict_rows(text):
-    """The rows of `text` in the format the launcher reads and the installer accepts (engine/src/installer/pin.ts)."""
+    """The rows of `text` in the format the launcher reads and the installer accepts."""
     if not text.endswith("\n"):
         raise ValueError(f"the last line has no newline; action: write {FORMAT}")
     rows = text[:-1].split("\n")
