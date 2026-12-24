@@ -106,6 +106,32 @@ example: python3 scripts/orch.py dispatch-check --harness t3 --ref PR-42 --selec
   --plans-dir DIR                thread snapshots (default: plans/ next to assets.yaml)
 example: python3 scripts/orch.py retro-check --repo my-app
 `,
+  item: `usage: orch.py item <plan> <id-or-title> [options] | item lifecycle <plan> (--event-file JSON | --snapshot JSON) | item sync <plan> [--receipt] [--apply] | item ready <plan> | item handoff <plan>
+
+positional arguments:
+  plan                     plan file/slug, lifecycle, sync, ready, or handoff
+  id-or-title              item ID/title, or plan for item modes
+
+options:
+  -h, --help               show this help message and exit
+  --plans-dir DIR          plan files (default: plans/ next to assets.yaml)
+  --new                    allow a new single-token title
+  --state STATE            state beginning with a configured prefix (new items default to pending)
+  --note NOTE              replace the item note
+  --ref REFS               replace the issue and PR refs
+  --needs-owner TEXT       record a decision for the owner
+  --no-needs-owner         clear the owner decision
+  --after ID,...           replace prerequisites (empty clears them)
+  --thread ID              replace assignments (repeatable; empty clears them)
+  --thread-harness ID      harness for supplied --thread IDs (e.g. t3 or codex)
+  --replace-thread OLD-ID  replace only OLD-ID with the single --thread value
+  --json                   output the item or ready queue as JSON
+  --apply                  apply verified corrections from item sync
+  --dispatch STEP          reserve a dispatch; record with --thread, --expected and --observed
+  --from THREAD            classify an update from this child
+
+example: python3 scripts/orch.py item queue.md "Check dependency" --state pending --repo-dir .
+`,
 } as const;
 
 type Vars = Readonly<Record<string, string | undefined>>;

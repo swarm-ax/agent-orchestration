@@ -1,10 +1,10 @@
 import { isAbsolute, resolve } from "node:path";
 
-import { pyStrip } from "../../commands-plans/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, type CommandResult } from "../shared/result.ts";
 import { handoffText, withoutPem } from "./handoff-text.ts";
 import { readQueue } from "./item-ready.ts";
+import { planFields } from "./plan-fields.ts";
 import type { PlansEnv } from "./plan-file.ts";
 import { show } from "./read-host.ts";
 
@@ -25,46 +25,9 @@ const FIELDS = new Map([
   ["skills", "skills"],
   ["phase skills", "skills"],
 ]);
-const HEADING = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*\Z`);
-const FIELD = pythonRegex(
-  String.raw`^\s*(?:[-*]\s+)?(?:\*\*)?([a-z][a-z /_-]*?)(?:\*\*)?\s*:\s*(?:\*\*)?(.*)\Z`,
-  "i",
-);
-const LIST_ITEM = pythonRegex(String.raw`^\s*[-*]\s+(.+)\Z`);
 const COMMIT = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 const TICKS = pythonRegex("^`+|`+$", "g");
 const SLASHES = pythonRegex("/+$");
-
-/** `_plan_fields`: the values filed under each alias, from `key: value` lines and bullets below them. */
-function planFields(lines: readonly string[]): Map<string, string[]> {
-  const values = new Map<string, string[]>();
-  const add = (key: string, value: string): void =>
-    void values.set(key, [...(values.get(key) ?? []), value]);
-  let [section, indent, listIndent] = [
-    undefined as string | undefined,
-    -1,
-    undefined as number | undefined,
-  ];
-  for (const line of lines) {
-    const heading = HEADING.exec(line);
-    if (heading !== null) {
-      [section, indent, listIndent] = [FIELDS.get((heading[2] ?? "").toLowerCase()), -1, undefined];
-      continue;
-    }
-    const depth = line.length - pyStrip(line, false).length;
-    const field = FIELD.exec(line);
-    const key = field === null ? undefined : FIELDS.get((field[1] ?? "").toLowerCase());
-    const entry = LIST_ITEM.exec(line);
-    if (field !== null && key !== undefined) {
-      [section, indent, listIndent] = [key, depth, undefined];
-      if (pyStrip(field[2] ?? "") !== "") add(key, pyStrip(field[2] ?? ""));
-    } else if (section !== undefined && depth > indent && entry !== null) {
-      listIndent ??= depth;
-      if (depth === listIndent) add(section, pyStrip(entry[1] ?? ""));
-    } else if (pyStrip(line) !== "" && depth <= indent) section = undefined;
-  }
-  return values;
-}
 
 /** `core._safe_path`: `~`-relative under the home folder, else the last segment. */
 function safePath(path: string, home: string): string {
@@ -90,7 +53,7 @@ export function runHandoff(plan: string, rest: readonly string[], env: PlansEnv)
   if (paused.size > 0) deferNow("pause records present");
   if (env.home === "") deferNow("home folder not in the environment");
   const [from, to] = file.span ?? [0, 0];
-  const fields = planFields(withoutPem(file.plain.slice(from, to).join("\n")).split("\n"));
+  const fields = planFields(withoutPem(file.plain.slice(from, to).join("\n")).split("\n"), FIELDS);
   const get = (key: string): string[] => fields.get(key) ?? [];
   const head =
     [...get("head")]

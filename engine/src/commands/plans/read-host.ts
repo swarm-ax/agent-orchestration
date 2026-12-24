@@ -1,11 +1,13 @@
 import { readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
+import { preference } from "../../core/assets.ts";
 import { openAssets } from "../../host/assets.ts";
 import { printable, utf8Io } from "../../host/text.ts";
 import { deferNow, type CommandResult } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
-import { checkPolicy, gateIndexExists, requireHost, type Host } from "./host.ts";
+import { checkPolicy, FORGE_DEFAULTS, gateIndexExists, requireHost, type Host } from "./host.ts";
+import { forgeRepo } from "./plan-fields.ts";
 import { requireSandbox, type PlansEnv } from "./plan-file.ts";
 
 export type ReadHost = Pick<Host, "prefixes" | "folded">;
@@ -35,11 +37,20 @@ export function itemHost(env: PlansEnv): Host {
   utf8Io(env.env);
   const path = resolve(env.cwd, env.assetsPath);
   if (isAbsent(path)) return requireHost(env, { policy: true });
-  const { board } = openAssets(env);
+  const { board, raw } = openAssets(env);
   checkPolicy(env);
   if (board.threadIdMax !== undefined && board.threadIdMax !== 200)
     deferNow("board.thread_id_max_chars is not the default");
-  return { ...board, assets: true, ledger: hasLedger(dirname(path)) };
+  // `_board_options` keeps a default repo only when it names a forge repo (only text can).
+  const named = preference(raw, "board.default_repo");
+  const batch = preference(raw, "board.forge_batch_size");
+  return {
+    ...board,
+    assets: true,
+    ledger: hasLedger(dirname(path)),
+    defaultRepo: typeof named === "string" ? forgeRepo(named) : undefined,
+    forgeBatch: batch === undefined ? FORGE_DEFAULTS.forgeBatch : undefined,
+  };
 }
 
 export type { Host };
