@@ -3,10 +3,8 @@
 import { resolve } from "node:path";
 import process from "node:process";
 
-import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
-import { repoOf } from "../commands/ledger/log-repo.ts";
-import { identityOf } from "./record-identity.ts";
+import { identityOf, repoNamer } from "./record-identity.ts";
 import { boundAction, floorRow, receiptRow } from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
 import { ledgerOf, requireNoPendingGate, runInputs } from "./record-state.ts";
@@ -26,16 +24,15 @@ function write(
   if (pick.followup !== undefined) deferNow("a follow-up would be written");
   if (call.ref.trim() === "") deferNow("a blank ref");
   const { runId, rubric } = runInputs(call, host);
-  const aliases = repoAliases(host.assets);
-  const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
   const where = { cwd: resolve(env.cwd, call.repoDir ?? ""), env: env.env };
-  const repo = repoOf(call.repo ?? "", where, alias);
+  const named = repoNamer(host.assets, where);
+  const repo = named(call.repo ?? "");
   if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
   const identity = identityOf(call.ref, repo, host.assets, { ...env, cwd: where.cwd });
   const now = localStamp(new Date(host.now.ms));
   const stamp = { now, repo, identity, shadowed: pick.shadowed === true };
   const ledger = ledgerOf(host);
-  requireNoPendingGate(ledger, call.ref, () => repoOf("", where, alias));
+  requireNoPendingGate(ledger, call.ref, () => named(""));
   const row =
     runId === undefined
       ? floorRow(call, stamp)

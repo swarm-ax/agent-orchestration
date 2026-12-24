@@ -20,8 +20,14 @@ import test from "node:test";
 
 import { isDict, pyJsonLoads } from "../commands/landing/forge/py-json.ts";
 import type { PyObject } from "../commands/landing/forge/py-json.ts";
-import { recordSelection, type RecordedCall, type RecordedPick, runInputs } from "./entry.ts";
-import { loadSelectHost } from "./select-host.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import {
+  loadSelectHost,
+  recordSelection,
+  type RecordedCall,
+  type RecordedPick,
+  runInputs,
+} from "./entry.ts";
 import { guarded, handled, type RoutingEnv } from "./types.ts";
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
@@ -122,15 +128,16 @@ const rows = (box: Sandbox): PyObject[] =>
     .filter((line) => line !== "")
     .map((line) => pyJsonLoads(line) as PyObject);
 
+const TS = pythonRegex('"ts":"[^"]*"');
+const KEY = pythonRegex('"idempotency_key":"[0-9a-f]{32}"');
+const IDS = pythonRegex("[0-9a-f]{32}", "g");
+
 /** The rows Python writes, but for what differs from one run to the next. */
 const comparable = (box: Sandbox): string[] =>
   readFileSync(join(box.root, "home/ledger.jsonl"), "utf8")
     .split("\n")
     .map((line) =>
-      line
-        .replace(/"ts":"[^"]*"/, '"ts":""')
-        .replace(/"idempotency_key":"[0-9a-f]{32}"/, '"idempotency_key":""')
-        .replace(/[0-9a-f]{32}/g, "ID"),
+      line.replace(TS, '"ts":""').replace(KEY, '"idempotency_key":""').replace(IDS, "ID"),
     );
 
 const textOf = (row: PyObject, key: string): string => row.get(key) as string;
@@ -268,10 +275,10 @@ await test("record: a fresh ID for `auto`, and one that reads as a flag", () => 
       (python(ranked, { ...BASE, runId: "run-1" }), pickOf(ranked, python(floor, BASE).action));
     const fresh = record(port, { ...BASE, runId: "auto" }, pick);
     const id = textOf(rows(port).at(-1) as PyObject, "run_id");
-    assert.match(id, /^[0-9a-f]{32}$/);
-    assert.ok(fresh.out?.action.endsWith(`--selection ${id} ...`), fresh.out?.action);
+    assert.match(id, pythonRegex("^[0-9a-f]{32}$"));
+    assert.equal(fresh.out?.action.endsWith(`--selection ${id} ...`), true, fresh.out?.action);
     const dashed = record(port, { ...BASE, runId: "-r" }, pick);
-    assert.ok(dashed.out?.action.endsWith("--selection=-r ..."), dashed.out?.action);
+    assert.equal(dashed.out?.action.endsWith("--selection=-r ..."), true, dashed.out?.action);
     const firm = record(
       port,
       { ...BASE, runId: "run-2" },
@@ -280,7 +287,8 @@ await test("record: a fresh ID for `auto`, and one that reads as a flag", () => 
         action: "dispatch reviewer x now; mark it provisional (log --provisional); tail",
       },
     );
-    assert.ok(firm.out?.action.startsWith("dispatch reviewer x now; tail; bind its run"));
+    const bound = "dispatch reviewer x now; tail; bind its run";
+    assert.equal(firm.out?.action.startsWith(bound), true, firm.out?.action);
   });
 });
 
