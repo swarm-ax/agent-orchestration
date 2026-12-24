@@ -15,7 +15,7 @@ const row = `{"event":"usage","source":"codex","tier_thread":"t-1","service_tier
 writeFileSync(ledger, `${row}\n`);
 let said = "answered";
 try {
-  requireNoFastRuns(undefined, ledger, new Set(["t-1"]));
+  requireNoFastRuns(undefined, new Map(), ledger, new Set(["t-1"]));
 } catch (error) {
   said = error instanceof Error ? error.message : String(error);
 } finally {

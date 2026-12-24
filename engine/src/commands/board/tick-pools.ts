@@ -29,7 +29,12 @@ const STANDARD_LINE = pythonRegex(
 function probeOf(pool: YamlMap, id: string): YamlMap | undefined {
   if (pool.get("policy") === "avoid") return undefined;
   const probe = pool.get("probe");
-  if (probe instanceof Map && truthy(probe.get("kind"))) return probe;
+  if (probe instanceof Map && truthy(probe.get("kind"))) {
+    const named = probe.get("kind");
+    // `_provider_quirk` looks the kind up as a dict key, which a list or a mapping cannot be.
+    if (Array.isArray(named) || named instanceof Map) deferNow("probe kind needs Python");
+    return probe;
+  }
   // `group_policy` reads a policy that is not a string as avoid, and no group can lift it.
   if (
     truthy(pool.get("pay_per_use")) ||

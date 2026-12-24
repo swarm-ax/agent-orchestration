@@ -60,7 +60,8 @@ export function requireNoTierActions(
   active: ReadonlySet<string>,
 ): void {
   const vars = env.env ?? process.env;
-  requireStandardTiers({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars });
+  const catalog = requireStandardTiers({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars });
   requireStandardSettings(host.assets, resolve(env.cwd), vars);
-  if (host.flagFast) requireNoFastRuns(host.assets, join(host.dir, "ledger.jsonl"), active);
+  if (host.flagFast)
+    requireNoFastRuns(host.assets, catalog, join(host.dir, "ledger.jsonl"), active);
 }

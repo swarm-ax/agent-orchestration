@@ -46,13 +46,15 @@ export function requirePlainProviders(assets: YamlMap, text: string, admitted: b
 
 /**
  * The catalog Python loads to weigh a tier. Every tier `history` admits must stay a standard one, so
- * a local quirk that says otherwise is Python's.
+ * a local quirk that says otherwise is Python's. Gives the catalog back for the tick's runs.
  */
-export function requireStandardTiers(input: HostInput): void {
-  const quirks = openCatalog(input).get("quirks");
+export function requireStandardTiers(input: HostInput): YamlMap {
+  const catalog = openCatalog(input);
+  const quirks = catalog.get("quirks");
   for (const values of quirks instanceof Map ? quirks.values() : []) {
     const names = values instanceof Map ? values.get("standard_service_tiers") : undefined;
     if (Array.isArray(names) && !STANDARD_TIERS.every((tier) => names.includes(tier)))
       deferNow("local quirks change the standard tiers");
   }
+  return catalog;
 }
