@@ -187,8 +187,9 @@ class BoundedWait(unittest.TestCase):
             cwd=self.root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            start_new_session=True,
         )
-        self.addCleanup(lambda: waiter_a.poll() is None and waiter_a.kill())
+        self.addCleanup(lambda: waiter_a.poll() is None and os.killpg(waiter_a.pid, signal.SIGKILL))
         self.assertTrue(self.mirror.started.wait(15))
         waiter_b = subprocess.Popen(
             [*self.shell, self.launcher, "x"],
@@ -196,20 +197,29 @@ class BoundedWait(unittest.TestCase):
             cwd=self.root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            start_new_session=True,
         )
-        self.addCleanup(lambda: waiter_b.poll() is None and waiter_b.kill())
+        self.addCleanup(lambda: waiter_b.poll() is None and os.killpg(waiter_b.pid, signal.SIGKILL))
         time.sleep(0.3)
         self.assertEqual(select.select([waiter_b.stdout], [], [], 0)[0], [])
         self.assertEqual(self.mirror.requests, 1)
-        waiter_b.send_signal(signal.SIGTERM)
-        waiter_b.wait(timeout=5)
-        waiter_b.stdout.close()
-        waiter_b.stderr.close()
-        self.assertEqual(sorted(p.name for p in self.entry.iterdir() if p.name.startswith(".verified")), [])
+        os.killpg(waiter_a.pid, signal.SIGKILL)
+        waiter_a.wait(timeout=5)
+        waiter_a.stdout.close()
+        waiter_a.stderr.close()
         self.mirror.release.set()
-        stdout, stderr = waiter_a.communicate(timeout=15)
-        self.settle(self.marker.exists)
-        self.assertEqual((stdout, stderr, waiter_a.returncode), self.hit())
+        stdout, stderr = waiter_b.communicate(timeout=15)
+        try:
+            self.settle(self.marker.exists)
+        finally:
+            for pid in self.running():
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    with (self.root / "bg.end").open("a") as ended:
+                        ended.write(f"{pid}\n")
+        self.assertEqual((stdout, stderr, waiter_b.returncode), self.hit())
+        self.assertEqual(self.mirror.requests, 1)
         self.assertEqual(self.leftovers(), ["orch", "orch.verified"])
 
     def test_stale_lock_is_taken_over_by_waiter(self):
@@ -261,26 +271,83 @@ class BoundedWait(unittest.TestCase):
 
     def test_detached_child_closes_inherited_fds_and_stdout_stays_silent(self):
         self.mirror.mode = "hold"
-        waiter = subprocess.Popen(
-            [*self.shell, self.launcher, "x"],
-            env=self.env | {"AO_ENGINE_WAIT_SECONDS": "20"},
-            cwd=self.root,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        self.addCleanup(lambda: waiter.poll() is None and waiter.kill())
+        read, write = os.pipe()
+        fd = next(n for n in range(5, 9) if not miss.MissPath.is_open(n))
+        os.dup2(write, fd)
+        os.close(write)
+        os.set_inheritable(fd, True)
+        os.set_inheritable(read, False)
+        stdin, feed = os.pipe()
+        self.addCleanup(os.close, read)
+        self.addCleanup(os.close, feed)
+        lock = self.root / "job.lock"
+        hold = 'exec 9>"$1"; flock -n 9 || exit 7; ' if shutil.which("flock") else ""
+        try:
+            waiter = subprocess.Popen(
+                ["/bin/sh", "-c", hold + 'shift; exec "$@"', "sh", str(lock), *self.shell, self.launcher, "x"],
+                env=self.env | {"AO_ENGINE_WAIT_SECONDS": "20"},
+                cwd=self.root,
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                close_fds=False,
+                start_new_session=True,
+            )
+        finally:
+            os.close(stdin)
+            os.close(fd)
+        self.addCleanup(lambda: waiter.poll() is None and os.killpg(waiter.pid, signal.SIGKILL))
         self.assertTrue(self.mirror.started.wait(15))
         time.sleep(0.3)
         self.assertEqual(select.select([waiter.stdout], [], [], 0)[0], [])
         (pid,) = self.pids("bg.start")
+        group = os.getpgid(pid)
+        self.assertNotIn(group, (os.getpgrp(), waiter.pid))
+        self.assertEqual(group, pid)
+        if shutil.which("setsid"):
+            session = os.getsid(pid)
+            self.assertNotIn(session, (os.getsid(0), os.getsid(waiter.pid)))
+            self.assertEqual(session, pid)
         if Path(f"/proc/{pid}/fd").is_dir():
-            fds = {int(fd.name): os.readlink(fd) for fd in Path(f"/proc/{pid}/fd").iterdir()}
-            self.assertEqual([fds.get(fd) for fd in (0, 1, 2)], [os.devnull] * 3)
+            fds = {int(entry.name): os.readlink(entry) for entry in Path(f"/proc/{pid}/fd").iterdir()}
+            self.assertEqual([fds.get(n) for n in (0, 1, 2)], [os.devnull] * 3)
             self.assertNotIn(str(self.scripts / "engine.txt"), fds.values())
+            self.assertNotIn(str(lock), fds.values())
+        os.killpg(waiter.pid, signal.SIGKILL)
+        waiter.wait(timeout=5)
+        waiter.stdout.close()
+        waiter.stderr.close()
+        with self.assertRaises(BrokenPipeError):
+            os.write(feed, b"x")
+        self.assertTrue(select.select([read], [], [], 2)[0], "inherited pipe stays open")
+        self.assertEqual(os.read(read, 1), b"")
+        if hold:
+            self.assertEqual(subprocess.run(["flock", "-n", lock, "true"]).returncode, 0)
+        self.assertEqual((len(self.running()), self.marker.exists()), (1, False))
         self.mirror.release.set()
-        stdout, stderr = waiter.communicate(timeout=15)
         self.settle(self.marker.exists)
-        self.assertEqual((stdout, stderr, waiter.returncode), self.hit())
+        self.assertEqual(self.leftovers(), ["orch", "orch.verified"])
+
+    def test_leading_zero_wait_seconds_are_decimal(self):
+        self.mirror.mode = "hold"
+        with ThreadPoolExecutor(1) as pool:
+            future = pool.submit(self.call, "x", timeout=20, AO_ENGINE_WAIT_SECONDS="08")
+            self.assertTrue(self.mirror.started.wait(15))
+            time.sleep(0.5)
+            self.mirror.release.set()
+            outcome = future.result(timeout=20)
+        self.settle(self.marker.exists)
+        self.assertEqual(outcome, self.hit())
+        self.mirror.started.clear()
+        self.mirror.release.clear()
+        self.reset_cache()
+        self.mirror.mode = "hold"
+        started = time.monotonic()
+        stdout, stderr, code = self.call("x", timeout=20, AO_ENGINE_WAIT_SECONDS="010")
+        elapsed = time.monotonic() - started
+        self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
+        self.assertIn(b"timed out waiting 10s", stderr)
+        self.assertGreaterEqual(elapsed, 9.0)
 
     def test_invalid_wait_seconds_uses_default(self):
         self.mirror.mode = "hold"

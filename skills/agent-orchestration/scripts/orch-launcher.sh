@@ -178,6 +178,20 @@ report_failed() {
   manual "the background engine download failed ($reason)"
 }
 
+# Detach the shared install into its own session (or process group without
+# setsid) and close descriptors 3-9 that POSIX sh can name.
+spawn_install() {
+  (
+    exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+    if command -v setsid >/dev/null; then
+      setsid sh "$scripts/orch" install --background </dev/null >/dev/null 2>&1 &
+    else
+      set -m
+      sh "$scripts/orch" install --background </dev/null >/dev/null 2>&1 &
+    fi
+  )
+}
+
 # Wait on a host with no Python fallback: start one shared background install,
 # poll the verified marker up to AO_ENGINE_WAIT_SECONDS (default 60), stop
 # early on failure, then run the verified binary.
@@ -204,10 +218,13 @@ wait_install() {
   probe=true
   safe_cache 2>/dev/null || manual "Python is unavailable; ${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
   if [ ! -e "$entry/.install" ] || stale "$entry/.install"; then
-    sh "$scripts/orch" install --background </dev/null >/dev/null 2>&1 &
+    spawn_install
   fi
   wait_seconds=${AO_ENGINE_WAIT_SECONDS:-60}
   case $wait_seconds in ''|*[!0-9]*|????????*) wait_seconds=60 ;; esac
+  while [ "${wait_seconds#0}" != "$wait_seconds" ] && [ "$wait_seconds" != 0 ]; do
+    wait_seconds=${wait_seconds#0}
+  done
   start=$(date +%s 2>/dev/null) || start=
   case $start in ''|*[!0-9]*) start= ;; esac
   waited=0
