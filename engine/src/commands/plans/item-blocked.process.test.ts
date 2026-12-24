@@ -80,7 +80,7 @@ const cases: Case[] = [
     git: "https://github.com/o/d.git",
   }),
   blocked("board.default_repo names the repository", [], {
-    ...assets("board:\n  default_repo: o/q\n", []),
+    ...assets("preferences:\n  board:\n    default_repo: o/q\n", []),
     files: { "p.md": plan([PENDING]) },
   }),
   blocked("an alias renames the repository and the ledger rows", [entry("a")], {

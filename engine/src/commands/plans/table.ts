@@ -6,6 +6,8 @@ import {
   stateKind as kindOf,
   type StatePrefixes,
 } from "../../plan-catalog/states.ts";
+import { JsonDecodeError } from "../landing/forge/errors.ts";
+import { isDict, pyJsonLoads, type PyJson } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
 
@@ -104,6 +106,23 @@ const escape = (value: string): string => value.replaceAll("\\", "\\\\").replace
 
 const DEFAULT = fold(defaultStatePrefixes);
 /** `_state_kind`; `undefined` is a state no group names (`folded`: the casefolded `board.state_prefixes`). */
+/** `_unblock_times(plan)[1].get(id)`: what the first `orch:unblocked` marker of Current state holds. */
+export function unblockedAt(plan: Plan, { start }: Layout, id: string): PyJson | undefined {
+  const [open] = plan.span ?? deferNow("no Current state");
+  for (const line of plan.plain.slice(open + 1, start)) {
+    const match = UNBLOCKED.exec(rstrip(line));
+    if (match === null) continue;
+    try {
+      const times = pyJsonLoads(match[1] ?? "");
+      return isDict(times) ? times.get(id) : undefined;
+    } catch (error) {
+      if (error instanceof JsonDecodeError) return undefined;
+      throw error;
+    }
+  }
+  return undefined;
+}
+
 export const stateKind = (state: string, folded: StatePrefixes = DEFAULT): string | undefined =>
   kindOf(state, folded);
 

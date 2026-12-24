@@ -135,7 +135,7 @@ export function routedIssues(ledger: string, repo: string, claim: string): strin
 type Time = { ms: number; stamp: string };
 
 /** `_ts`: the instant of a stored timestamp; `undefined` where Python cannot parse one. */
-function timeOf(value: PyJson | undefined): Time | undefined {
+export function timeOf(value: PyJson | undefined): Time | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") return deferNow("a timestamp that is not text");
   const match = STAMP.exec(value);
