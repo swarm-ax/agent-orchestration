@@ -166,6 +166,14 @@ const cases: Case[] = [
     has: text(`"select_missing":true`),
   }),
   c(
+    "friction keeps the forge fact of a remote repository named -",
+    [rub({ ref: "github.com/o/-.git#5" })],
+    {
+      setup: remote("https://github.com/o/-"),
+      has: text(`"repo_path":"o/-",`),
+    },
+  ),
+  c(
     "complete drops the edge dash of a cut legacy key",
     [
       done(`https://github.com/${"o".repeat(20)}/${"r".repeat(24)}/pull/5`, [], {

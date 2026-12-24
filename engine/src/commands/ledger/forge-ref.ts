@@ -37,8 +37,7 @@ export const cleanLabel = (ref: string): string =>
 
 /** `_repository`: the repository a name or a fetch URL identifies, or null. */
 function repository(repo: string): string | null {
-  // `_claim` drops a trailing `/-`, GitLab's route marker: a repository named `-` is Python's.
-  if (!REPO.test(repo) || DOTS.test(repo) || repo.endsWith("/-")) return null;
+  if (!REPO.test(repo) || DOTS.test(repo)) return null;
   const host = repo.slice(0, repo.indexOf("/"));
   const colon = host.indexOf(":");
   const port = colon < 0 ? "" : host.slice(colon + 1);
@@ -50,8 +49,10 @@ export function forgeRef(ref: string): ForgeRef | undefined {
   const url = URL.exec(ref);
   if (url !== null) {
     const [, path = "", route = "", item = ""] = url;
-    // `_landing_remote_repo` drops `.git`; a URL holding it is not worth modelling.
-    const name = path.endsWith(".git") || DOTS.test(path) ? null : repository(path);
+    // `_landing_remote_repo` drops `.git`, and `_claim` drops a URL's trailing `/-` (GitLab's
+    // route marker): neither is worth modelling.
+    const odd = path.endsWith(".git") || path.endsWith("/-") || DOTS.test(path);
+    const name = odd ? null : repository(path);
     return name === null ? undefined : { ref, name, item, route };
   }
   const short = SHORT.exec(ref);
