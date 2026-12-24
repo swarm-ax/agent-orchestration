@@ -7,4 +7,5 @@ export { loadSelectHost, type SelectHost } from "./select-host.ts";
 export { recordSelection, type Recorded } from "./record-selection.ts";
 export type { RecordedCall, RecordedPick } from "./record-rows.ts";
 export { runInputs } from "./record-state.ts";
+export { ledgerLines } from "./ledger-lines.ts";
 export type { RoutingEnv, RoutingResult } from "./types.ts";
