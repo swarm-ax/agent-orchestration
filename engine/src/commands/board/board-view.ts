@@ -182,9 +182,7 @@ function report(ctx: Ctx, all: readonly Plan[], views: readonly Status[]): Selec
       .filter((view) => view.plan.rows === undefined)
       .map((view) => `${cell(view.plan.slug)}: no Items table in Current state`),
   ];
-  const closing = views
-    .filter((view) => closeDue(ctx, view))
-    .map((view) => `close due: ${cell(view.plan.slug)}`);
+  const closing = views.filter((view) => closeDue(ctx, view)).map((view) => view.plan.slug);
   const plans = views
     .filter((view) => ctx.full || view.stale)
     .map(
@@ -194,7 +192,7 @@ function report(ctx: Ctx, all: readonly Plan[], views: readonly Status[]): Selec
     );
   return handled(0, [
     `board: ${views.length} plan(s), ${rows.length} item(s), ${needsOwner.length} need the owner`,
-    ...capped(ctx, closing),
+    ...capped(ctx, closing).map((name) => `close due: ${cell(name)}`),
     ...capped(ctx, lines),
     ...capped(ctx, plans),
     decide(

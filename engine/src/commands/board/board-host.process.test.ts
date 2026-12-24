@@ -155,7 +155,15 @@ const custom = {
   "c.md": plan([row("c1", "shipped"), row("c2", "hacking now"), row("c3", "running")]),
 };
 
+// More closable plans than the compact cap, so the last line is the truncation marker.
+const closable = Object.fromEntries(
+  Array.from({ length: 15 }, (_, i) => [
+    `done-${String(i).padStart(2, "0")}.md`,
+    plan(["| c1 | Item | done | #90 | no | | 2026-03-01 |"]),
+  ]),
+);
 const answers: Spec[] = [
+  { name: "truncated close due", plans: closable, python: "close due: … " },
   { name: "no plans folder" },
   { name: "no plans folder, full", args: ["--full"] },
   { name: "empty plans folder", plans: { "note.log.md": "x\n" } },
