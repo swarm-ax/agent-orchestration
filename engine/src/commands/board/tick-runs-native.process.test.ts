@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const engine = fileURLToPath(new URL("../../..", import.meta.url));
-const probe = join(engine, "tooling", "tick-runs-native-probe.ts");
+const probe = join(engine, "tooling", "parity", "tick-runs-native-probe.ts");
 const scriptc = join(engine, "node_modules", ".bin", "scriptc");
 const CLANG = spawnSync("sh", ["-c", "command -v clang"]).status === 0;
 
@@ -38,7 +38,8 @@ void test(
       assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
       const native = spawnSync(binary, [], { encoding: "utf8", timeout: 20_000 });
       // Node reads the row and defers on its fast tier; a build whose reader stops defers on the row.
-      assert.match(native.stdout, /^(?:ledger row needs|tier runs need) Python\n$/, native.stderr);
+      const deferred = ["ledger row needs Python\n", "tier runs need Python\n"];
+      assert.ok(deferred.includes(native.stdout), `${native.stdout}${native.stderr}`);
       assert.equal(native.status, 0, native.stderr);
     } finally {
       rmSync(root, { recursive: true, force: true });

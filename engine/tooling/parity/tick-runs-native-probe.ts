@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 
-import { requireNoFastRuns } from "../src/commands/board/tick-runs.ts";
+import { requireNoFastRuns } from "../../src/commands/board/tick-runs.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "orch-tick-runs-native-"));
 const ledger = join(dir, "ledger.jsonl");
