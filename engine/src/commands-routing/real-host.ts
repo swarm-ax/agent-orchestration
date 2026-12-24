@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { openAssets } from "../host/assets.ts";
 import type { AssetsView } from "../host/types.ts";
-import { hasLedger, requireReadablePolicy } from "./assets-shape.ts";
+import { requireReadablePolicy } from "./assets-shape.ts";
 import { requireNoPause } from "./pause-scan.ts";
 import { requireQuietAssets } from "./quiet-assets.ts";
 import { requirePlainPath } from "./quiet-state.ts";
@@ -31,8 +31,6 @@ export function requireRefusalHost(
     if (also.select === true) {
       if (env.repoRoot === "") deferNow("checkout root");
       requireReadablePolicy(env.repoRoot);
-      // Python reads the ledger before a `select` refusal, and writes its selection cache.
-      if (hasLedger(dirname(path))) deferNow("Python writes the selection cache first");
     }
     const ledger = join(dirname(path), "ledger.jsonl");
     if (!isAbsent(ledger) && !lstatSync(ledger).isFile())

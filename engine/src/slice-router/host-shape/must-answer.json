@@ -213,7 +213,7 @@
       "--current",
       "claude:claude-opus-5-5@high"
     ],
-    "expect": "deferred: Python writes the selection cache first",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {

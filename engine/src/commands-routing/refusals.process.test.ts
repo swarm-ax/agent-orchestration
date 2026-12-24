@@ -222,16 +222,6 @@ const sel = (name: string, args: string[], extra: Partial<Case>): Case => ({
 });
 
 deferred.push(
-  // Python reads the ledger before a `select` refusal, and writes its selection cache.
-  sel("a refusal over a ledger", supervise, {
-    home: { "ledger.jsonl": "" },
-    python: "--coordination",
-  }),
-  sel("a refusal over an archive without assets", supervise, {
-    assets: null,
-    home: { [history]: "" },
-    python: "--coordination",
-  }),
   dfr("a URL ref loses its query", [url, "--ref=X", "--pool-busy"], {
     python: "removed URL credentials",
   }),

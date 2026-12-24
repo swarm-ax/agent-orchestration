@@ -1,10 +1,7 @@
-import { dirname, resolve } from "node:path";
-
 import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
 import { badPairs, badPairsNote, offeredPairs, requireEmptySandbox } from "./inputs.ts";
 import { selectLadder } from "./ladder.ts";
-import { requireNoHistory } from "./quiet-state.ts";
 import { selectRanked } from "./rank.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import {
@@ -93,7 +90,6 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
     const present = assetsPresent(env);
     if (!present) {
       requireEmptySandbox(env);
-      requireNoHistory(dirname(resolve(env.cwd, env.assetsPath)));
       // Python asks to repair an unreadable policy before it refuses, with or without assets.
       // Without git, Python too reads the policy of the working directory.
       requireReadablePolicy(env.repoRoot || env.cwd);

@@ -18,7 +18,7 @@ export function requirePlainPath(env: RoutingEnv): void {
 }
 
 /** Without assets.yaml Python still reads the ledger's history beside it. */
-export function requireNoHistory(home: string): void {
+function requireNoHistory(home: string): void {
   if (lstatSync(home, { throwIfNoEntry: false }) !== undefined && hasLedger(home))
     deferNow("ledger history needs Python");
 }
