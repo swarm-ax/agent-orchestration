@@ -1,0 +1,225 @@
+// Differential of the reviewer readings against the Python functions they port: the pacing math of a
+// pool's windows, its next renewal, and which models may review an author. No command reaches them
+// yet, so this test and the cut that ranks with them are their only callers.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import test from "node:test";
+
+import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import type { Row } from "./rank.ts";
+import { stageOf, supersede } from "./reviewer-identity.ts";
+import { nextReset, pacing } from "./reviewer-pacing.ts";
+import { guarded, handled } from "./types.ts";
+
+const scripts = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts");
+
+const ORACLE = `import json,sys
+from datetime import datetime,timezone
+sys.path.insert(0,sys.argv[1])
+import orch
+quota=orch._sibling_module("orch_dispatch_quota")
+pacing=orch._sibling_module("orch_quota_pacing")
+policy=orch._sibling_module("orch_review_policy")
+ranking=orch._sibling_module("orch_ranking")
+job=json.load(sys.stdin)
+now=datetime.fromtimestamp(job["now"]/1000,timezone.utc)
+out={"pools":[],"stages":[],"keys":[]}
+for case in job["pools"]:
+    p,g=case["pool"],case.get("group")
+    over,_=quota.window_pace_state(orch,p,g,now,margin_pct=10)
+    plain,_=quota._quota_pace(orch,p,g,now)
+    options=pacing.settings(orch,None)
+    windows=pacing.projections(orch,p,g,now,options)
+    reserve=pacing.reserve_penalty(options,windows,case["policy"],high_risk=case["highRisk"])
+    surplus=pacing.surplus(windows,cost_class="normal",effort="high",emergency_efforts=set(),service_tier="default",pool=p)
+    reset=orch.candidate_next_reset(p,g,now)
+    out["pools"].append({"over":bool(over),"plain":plain is not None,"reserve":bool(reserve),"surplus":surplus,
+        "reset":reset.timestamp()*1000 if reset else None})
+author=job["author"]
+for model in job["models"]:
+    if policy.independent(author,model):
+        out["stages"].append(1 if orch.review_family(author)!=orch.review_family(model) else 2)
+    else:
+        out["stages"].append(3 if policy.same_model(author,model) else None)
+rows=[{"model":{"id":i},"key":tuple(k)} for i,k in job["rows"]]
+ranking._apply_superseded_tie_break(job["catalog"],rows)
+out["keys"]=[list(row["key"]) for row in rows]
+print(json.dumps(out))`;
+
+const NOW = Date.parse("2026-05-10T12:00:00+00:00");
+const HOUR = 3_600_000;
+const iso = (hours: number): string =>
+  `${new Date(NOW + hours * HOUR).toISOString().slice(0, 19)}+00:00`;
+const window = (used: number, resetIn: number, seenAgo = 0.5, label = "5h") => ({
+  window: label,
+  used_percent: used,
+  resets_at: iso(resetIn),
+  observed_at: iso(-seenAgo),
+});
+
+type PoolCase = {
+  name: string;
+  pool: Record<string, unknown>;
+  group?: Record<string, unknown>;
+  policy?: string;
+  highRisk?: boolean;
+};
+
+const POOLS: PoolCase[] = [
+  { name: "idle pool", pool: { id: "a" } },
+  { name: "well within its window", pool: { id: "a", windows: [window(10, 2)] } },
+  { name: "over the elapsed share", pool: { id: "a", windows: [window(90, 4)] } },
+  {
+    name: "over only the plain margin",
+    pool: { id: "a", ...window(27.5, 4.1, 0) },
+    highRisk: true,
+  },
+  { name: "projected into the reserve", pool: { id: "a", windows: [window(78, 0.2)] } },
+  {
+    name: "the reserve is waived for high risk",
+    pool: { id: "a", windows: [window(86, 0.2)] },
+    highRisk: true,
+  },
+  { name: "spare capacity near a reset", pool: { id: "a", windows: [window(20, 0.5)] } },
+  { name: "a stale reading", pool: { id: "a", windows: [window(20, 0.5, 3)] } },
+  { name: "a manual reset", pool: { id: "a", manual_reset: true, windows: [window(99, 4)] } },
+  { name: "an informational window", pool: { id: "a", ...window(99, 4), informational: true } },
+  { name: "an unprobed scope", pool: { id: "a", unprobed: true, ...window(99, 4) } },
+  { name: "a weekly alias", pool: { id: "a", windows: [window(20, 10, 0.5, "weekly")] } },
+  {
+    name: "a separate group",
+    pool: { id: "a", ...window(95, 4), groups: [{ name: "g", windows: [window(20, 0.5)] }] },
+    group: { name: "g", windows: [window(20, 0.5)] },
+  },
+  { name: "a cadence renewal", pool: { id: "a", resets: "weekly" } },
+  { name: "a dated renewal", pool: { id: "a", resets: iso(30), renews: iso(20) } },
+  { name: "an ending plan", pool: { id: "a", policy: "ending", renews: iso(50), resets: "5h" } },
+  { name: "a past renewal", pool: { id: "a", resets_at: iso(-1) } },
+  {
+    name: "a group renewal",
+    pool: { id: "a", resets_at: iso(2) },
+    group: { name: "g", resets_at: iso(9) },
+  },
+];
+
+const model = (id: string, family: string, more: object = {}) => ({ id, family, ...more });
+const AUTHOR = model("alpha-2", "alpha", { aliases: ["al2"], name: "Alpha 2" });
+const MODELS = [
+  model("beta-1", "beta"),
+  model("alpha-1", "alpha"),
+  model("alpha-2", "alpha"),
+  model("alpha-2-mini", "alpha"),
+  model("alpha-3", "alpha", { aliases: ["al2"] }),
+  model("beta-2", "beta", { aliases: ["alpha.2"] }),
+  model("beta-3", "beta", { coordinator: true }),
+  model("beta-4", ""),
+  model("alpha-4", "alpha", { _review_vouched: false }),
+  model("Alpha_2", "beta"),
+  model("beta-5-latest", "beta", { aliases: ["alpha-2-20260101"] }),
+];
+
+const CATALOG = {
+  models: [
+    { id: "new", replaces: "mid" },
+    { id: "mid", replaces: "old" },
+    { id: "loop", replaces: "loop" },
+  ],
+};
+const key = (cost: number, score: number) => [0, 0, 0, 0, 2, 0, 1, cost, 3, 9, 0, score];
+const ROWS: [string, number[]][] = [
+  ["old", key(1, 40)],
+  ["new", key(1, 42)],
+  ["loop", key(1, 43)],
+  ["other", key(2, 44)],
+];
+
+function yaml(value: unknown): YamlValue {
+  if (Array.isArray(value)) return value.map(yaml);
+  if (typeof value !== "object" || value === null) return value as YamlValue;
+  return new Map(Object.entries(value).map(([name, one]) => [name, yaml(one)]));
+}
+const map = (value: object): YamlMap => yaml(value) as YamlMap;
+
+function python(): {
+  pools: {
+    over: boolean;
+    plain: boolean;
+    reserve: boolean;
+    surplus: number;
+    reset: number | null;
+  }[];
+  stages: (number | null)[];
+  keys: number[][];
+} {
+  const job = {
+    now: NOW,
+    pools: POOLS.map((one) => ({ ...one, policy: "normal", highRisk: one.highRisk === true })),
+    author: AUTHOR,
+    models: MODELS,
+    rows: ROWS,
+    catalog: CATALOG,
+  };
+  const run = spawnSync("python3", ["-I", "-c", ORACLE, scripts], {
+    encoding: "utf8",
+    input: JSON.stringify(job),
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout) as ReturnType<typeof python>;
+}
+
+const oracle = python();
+const now = { ms: NOW, offsetMinutes: 0 };
+
+for (const [at, one] of POOLS.entries())
+  void test(`pacing: ${one.name}`, () => {
+    const want = oracle.pools[at];
+    assert.ok(want);
+    const pool = map(one.pool);
+    const group = one.group === undefined ? undefined : map(one.group);
+    let got: ReturnType<typeof pacing> | undefined;
+    const offer = { highRisk: one.highRisk === true, policy: "normal", spends: true };
+    const run = guarded(() => {
+      got = pacing(pool, group, now, offer);
+      return handled(0, []);
+    });
+    const reason = run.kind === "defer" ? run.reason : "";
+    // A reading that would reorder the ranking defers; the rest is returned.
+    const expected = want.over ? "over pace" : want.reserve ? "quota reserve" : "";
+    assert.equal(reason, expected);
+    if (got !== undefined) assert.deepEqual(got, { over: want.plain, surplus: want.surplus });
+    const ending = pool.get("policy") === "ending";
+    const reset = nextReset(pool, group, ending, now);
+    assert.equal(reset, want.reset ?? Infinity);
+  });
+
+void test("which models may review the author, and in what order of preference", () => {
+  const got = MODELS.map((one) => {
+    let stage: number | null = null;
+    const vouched = { _review_vouched: true, ...one };
+    const run = guarded(() => {
+      stage = stageOf(map({ _review_vouched: true, ...AUTHOR }), map(vouched)) ?? null;
+      return handled(0, []);
+    });
+    assert.equal(run.kind, "handled");
+    return stage;
+  });
+  assert.deepEqual(got, oracle.stages);
+});
+
+void test("a successor takes the tie from what it replaces", () => {
+  const rows = ROWS.map(([id, sort]) => ({ id, key: [...sort] }) as Row);
+  supersede(map(CATALOG), rows);
+  assert.deepEqual(
+    rows.map((row) => row.key),
+    oracle.keys,
+  );
+});
+
+void test("a routed or compound name is left to Python", () => {
+  const run = guarded(() => {
+    stageOf(map(AUTHOR), map(model("vendor/beta-1", "beta")));
+    return handled(0, []);
+  });
+  assert.equal(run.kind === "defer" ? run.reason : run.kind, "model identity needs Python");
+});

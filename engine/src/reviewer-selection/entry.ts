@@ -2,6 +2,7 @@
 // `selected_review`, `allowSameFamily` and the range diffs of the review rounds call.
 export { loadCatalog } from "./catalog.ts";
 export type { Catalog, CatalogModel } from "./catalog.ts";
+export { truthy } from "./catalog.ts";
 export { exposedModels } from "./exposed.ts";
 export { authorFloor, reviewerComplexity, reviewerFloor } from "./floors.ts";
 export type { FloorScope } from "./floors.ts";
