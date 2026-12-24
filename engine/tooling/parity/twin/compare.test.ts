@@ -1,5 +1,6 @@
 // #617 twin replay T1: the comparison of one call's Python and engine runs, each over its own copy
 // that started equal: exit code, stdout and stderr by line, and every path either side touched.
+// Given Python's second run, only what Python's two runs agree on is compared.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -33,12 +34,14 @@ interface Run {
   readonly exit?: number;
 }
 
-/** Both sides from one starting tree, each run's writes applied to its own copy, then compared. */
+/** Both sides from one starting tree, each run's writes applied to its own copy, then compared;
+ *  with `again`, Python's second run on a third copy. */
 function compare(
   python: Run,
   engine: Run,
   window = WINDOW as typeof WINDOW | null,
   found: ReadonlySet<string> = new Set(),
+  again?: Run,
 ) {
   const top = mkdtempSync(join(tmpdir(), "ao-twin-compare-"));
   try {
@@ -52,7 +55,8 @@ function compare(
       const out = { stdout: run.stdout ?? "", stderr: run.stderr ?? "", exit: run.exit ?? 0 };
       return { root, before, after: snapshot(root), ...out };
     };
-    return compareCall(side("py", python), side("ts", engine), window, found);
+    const steady = again === undefined ? undefined : side("re", again);
+    return compareCall(side("py", python), side("ts", engine), window, found, steady);
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
@@ -225,4 +229,66 @@ void test("folders both sides added match; links match by their target", () => {
   assert.deepEqual(compare({ write: link("p.md") }, { write: link("q.md") }), [
     { where: "tree", path: "plans/l", what: "content" },
   ]);
+});
+
+void test("with Python's second run, what Python's two runs leave otherwise is not compared", () => {
+  const twice = (python: Run, engine: Run, again: Run) =>
+    compare(python, engine, WINDOW, new Set(), again);
+  const token = (value: string, last = "end") => ({ stdout: `held\n${value}\n${last}\n` });
+  assert.deepEqual(twice(token("a"), token("b"), token("c")), [], "a line Python does not repeat");
+  assert.deepEqual(
+    twice(token("a"), token("b", "other"), token("c")),
+    [{ where: "stdout", line: 3 }],
+    "a later line Python repeats still counts",
+  );
+  assert.deepEqual(twice(token("a"), token("b"), token("a")), [{ where: "stdout", line: 2 }]);
+  assert.deepEqual(twice({ stderr: "a\n" }, { stderr: "b\n" }, { stderr: "c\n" }), []);
+  assert.deepEqual(
+    twice({ exit: 0 }, { exit: 1 }, { exit: 1 }),
+    [],
+    "an exit Python does not repeat",
+  );
+  assert.deepEqual(twice({ exit: 0 }, { exit: 1 }, { exit: 0 }), [{ where: "exit" }]);
+  const kept = (text: string) => ({ write: put("plans/kept", text) });
+  assert.deepEqual(twice(kept("a\n"), kept("b\n"), kept("c\n")), [], "a line of a file");
+  assert.deepEqual(twice(kept("a\nx\n"), kept("b\ny\n"), kept("c\nx\n")), [
+    { where: "tree", path: "plans/kept", what: "content", line: 2 },
+  ]);
+  const bytes = (last: number) => ({ write: put("plans/kept", new Uint8Array([0xff, last])) });
+  assert.deepEqual(twice(bytes(1), bytes(2), bytes(3)), [], "bytes Python does not repeat");
+  assert.deepEqual(twice(bytes(1), bytes(2), bytes(1)), [
+    { where: "tree", path: "plans/kept", what: "content" },
+  ]);
+  const moded = (mode: number) => ({ write: put("plans/kept", "a\n", mode) });
+  assert.deepEqual(twice(moded(0o600), moded(0o644), moded(0o640)), [], "a mode");
+  assert.deepEqual(twice(moded(0o600), moded(0o644), moded(0o600)), [
+    { where: "tree", path: "plans/kept", what: "mode" },
+  ]);
+  const dir = {
+    write: (root: string) => {
+      mkdirSync(join(root, "plans", "kept"));
+    },
+  };
+  assert.deepEqual(twice(kept(""), dir, dir), [], "a kind");
+  assert.deepEqual(twice(kept(""), dir, kept("")), [
+    { where: "tree", path: "plans/kept", what: "kind" },
+  ]);
+  assert.deepEqual(twice(kept(""), {}, {}), [], "a path only one of Python's runs touched");
+  assert.deepEqual(twice(kept(""), {}, kept("")), [
+    { where: "tree", path: "plans/kept", what: "touched" },
+  ]);
+  const edit = { write: put("plans/p.md", "# Q\n") };
+  assert.deepEqual(twice(edit, {}, {}), [], "a file only one of Python's runs changed");
+  assert.deepEqual(twice(edit, {}, edit), [{ where: "tree", path: "plans/p.md", what: "touched" }]);
+  const drop = {
+    write: (root: string) => {
+      rmSync(join(root, "plans", "p.md"));
+    },
+  };
+  assert.deepEqual(
+    twice(drop, {}, { write: put("plans/p.md", "# Q\n") }),
+    [],
+    "a path one of Python's runs removed and the other kept",
+  );
+  assert.deepEqual(twice(drop, {}, drop), [{ where: "tree", path: "plans/p.md", what: "touched" }]);
 });

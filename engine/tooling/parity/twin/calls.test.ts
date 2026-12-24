@@ -2,7 +2,7 @@
 // `scripts/orch` as the shell would, up to the first operator; one the shell would expand is
 // skipped with the words before it, so it is counted by command. Claude transcripts and Codex
 // sessions changed inside the window give their tool calls, each with its folder, counted once per
-// distinct form.
+// distinct form. A call of exactly `--self-check`, the native binary's probe, is only counted.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -154,6 +154,10 @@ void test("transcripts inside the window give their calls once per form and fold
         use("o/scripts/orch.py classify --size 1", "/v", 3),
         use("o/scripts/orch.py classify --size 2", "/w", -1),
         use("o/scripts/orch.py board --mine $T", "/w", 4),
+        use("o/scripts/orch --self-check", "/w", 4),
+        use("o/scripts/orch --self-check", "/v", 4),
+        use("o/scripts/orch --self-check --json", "/w", 4),
+        use("o/scripts/orch --self-check $V", "/w", 4),
         "not json scripts/orch",
         JSON.stringify({ type: "user", timestamp: at(5), message: "o/scripts/orch.py board" }),
       ].join("\n"),
@@ -252,6 +256,7 @@ void test("transcripts inside the window give their calls once per form and fold
         ["plan-check", "/w", 1],
         ["classify --size 1", "/w", 2],
         ["classify --size 1", "/v", 1],
+        ["--self-check --json", "/w", 1],
         ["policy", "/s", 1],
         ["policy", "/d", 1],
         ["history --last 5", "/t", 1],
@@ -267,12 +272,14 @@ void test("transcripts inside the window give their calls once per form and fold
       found.skipped.map(({ argv, cwd, count, skip }) => [argv.join(" "), cwd, count, skip]),
       [
         ["board --mine", "/w", 1, "variable"],
+        ["--self-check", "/w", 1, "variable"],
         ["tick", "/t", 1, "variable"],
         ["land-check ${pr}", "/t", 1, "variable"],
         ["", "/t", 1, "unparsed"],
       ],
     );
     assert.equal(found.unreadable, 4, "a locked file, two links and a folder are not read");
+    assert.equal(found.probes, 2, "a call of exactly --self-check is only counted");
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
