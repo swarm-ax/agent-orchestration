@@ -13,6 +13,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from tests import test_skill_launcher as base
 
@@ -206,6 +207,10 @@ class MissPath(unittest.TestCase):
         self.assertNotIn(group, (os.getpgrp(), self.caller))  # detached from the caller's group
         if shutil.which("setsid"):
             self.assertEqual(group, pid)
+        if Path(f"/proc/{pid}/fd").is_dir():  # nothing of the caller's stays open
+            fds = {int(fd.name): os.readlink(fd) for fd in Path(f"/proc/{pid}/fd").iterdir()}
+            self.assertEqual([fds.get(fd) for fd in (0, 1, 2)], [os.devnull] * 3)
+            self.assertNotIn(str(self.scripts / "engine.txt"), fds.values())
         os.killpg(group, signal.SIGKILL)
         with (self.root / "bg.end").open("a") as ended:
             ended.write(f"{pid}\n")
@@ -257,7 +262,7 @@ class MissPath(unittest.TestCase):
 
         def window(at, attempts):
             tried, spawned = self.mirror.requests, len(self.pids("bg.start"))
-            outcomes = self.calls(20, "--help", FAKE_NOW=str(at))
+            outcomes = self.calls(10, "--help", FAKE_NOW=str(at))
             self.settle(retry.exists)
             if attempts == tried:  # before the next allowed time nothing starts
                 self.assertEqual(len(self.pids("bg.start")), spawned)
@@ -294,6 +299,28 @@ class MissPath(unittest.TestCase):
         self.assertEqual(self.call("install")[2], 0)
         self.assertEqual(self.leftovers(), ["orch", "orch.verified"])
         self.assertEqual(self.health(), self.release(status="installed", engine="native", reason=None))
+
+    def test_a_failed_background_install_records_its_reason(self):
+        broken = b"#!/bin/sh\nexit 3\n"
+        cases = (
+            ("error", self.payload.read_bytes(), dict(AO_RELEASE_BASE_URL="http://mirror.invalid")),
+            ("sha_mismatch", b"other bytes", {}),
+            ("skew", broken, {}),  # the pinned binary fails its self-check
+        )
+        for reason, body, env in cases:
+            with self.subTest(reason=reason):
+                for name in (".retry", ".told"):
+                    (self.entry / name).unlink(missing_ok=True)
+                self.mirror.payload = body
+                if reason == "skew":
+                    self.sha = hashlib.sha256(broken).hexdigest()
+                    (self.scripts / "engine.txt").write_text(f"1.2.3 {base.TARGET} {self.sha}\n")
+                    self.entry = self.entry.with_name(f"{base.TARGET}-{self.sha[:12]}")
+                stdout, stderr, code = self.call("install", "--background", **env)  # its own output is /dev/null
+                self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
+                self.assertTrue((self.entry / ".retry").read_text().endswith(f" 1 {reason}\n"))
+                self.assertEqual(self.health(), self.release(status="fallback", engine="python", reason=reason))
+                self.assertEqual(self.leftovers(), [".retry", ".told"])
 
     def test_offline_read_only_or_toolless_hosts_never_try_or_print(self):
         def quiet(**env):
