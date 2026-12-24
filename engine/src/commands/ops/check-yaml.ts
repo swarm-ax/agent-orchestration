@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { dirname } from "node:path";
 
 import { parseYaml, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -141,17 +139,16 @@ function plainYaml(text: string): boolean {
   return true;
 }
 
-export function mapping(path: string, absent: string, max: number): YamlMap {
-  const text = readIfPresent(path, max) ?? deferNow(absent);
+export function plainMapping(text: string): YamlMap {
   const parsed = plainYaml(text) ? parseYaml(text) : undefined;
   return parsed instanceof Map ? parsed : deferNow("YAML needs Python");
 }
+
+export const mapping = (path: string, absent: string, max: number): YamlMap =>
+  plainMapping(readIfPresent(path, max) ?? deferNow(absent));
 
 export function pinned(name: string, sha256: string, max: number): YamlMap {
   const text = readIfPresent(skillFile(name), max) ?? "";
   if (createHash("sha256").update(text).digest("hex") !== sha256) deferNow(`${name} is not pinned`);
   return parseYaml(text) as YamlMap;
 }
-
-export const hasLocalCatalog = (assets: string): boolean =>
-  existsSync(`${dirname(assets)}/catalog.local.yaml`);

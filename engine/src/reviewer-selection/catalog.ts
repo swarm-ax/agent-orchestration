@@ -165,7 +165,7 @@ function dotted(text: string): boolean {
 }
 
 /** `routed(model)`: a spelling names a route (`provider:model`, `a/b`, or `x.y`). */
-function routed(model: CatalogModel): boolean {
+export function routed(model: CatalogModel): boolean {
   for (const raw of spellingValues(model)) {
     if (typeof raw !== "string") continue;
     if (raw.includes(":") || raw.includes("/") || dotted(casefold(strip(raw)))) return true;

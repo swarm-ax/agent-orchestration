@@ -97,7 +97,7 @@ const cases: Case[] = [
     "shared probe account",
     providers("{id: a, probe: {kind: claude}}", "{id: b, probe: {kind: claude}}"),
   ),
-  deferred("local catalog", {
+  handled("local catalog without models", {
     ...assets(""),
     files: { "work/a.yaml": "", "work/catalog.local.yaml": "models: []\n" },
   }),
