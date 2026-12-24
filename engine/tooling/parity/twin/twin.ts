@@ -99,14 +99,14 @@ export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORC
     process.stderr.write(`${refused ? REFUSAL : "the twin replay failed; action: rerun it"}\n`);
     return 1;
   }
-  const { calls, skipped, unreadable } = found;
+  const { calls, skipped } = found;
   const real = calls.flatMap(({ argv, count }, at) => {
     const row = rows[at];
     return row === undefined ? [] : [{ argv, count, row }];
   });
   const forms = tally({ real, generated: [], skipped }, known);
   const engine = native === undefined ? "node" : "native";
-  process.stdout.write(`${report(forms, min, engine, unreadable).join("\n")}\n`);
+  process.stdout.write(`${report(forms, min, engine, found).join("\n")}\n`);
   return exitCode(forms, min);
 }
 
