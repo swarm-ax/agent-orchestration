@@ -1,6 +1,8 @@
 // #617 twin replay T1: the tree of one engine's copy of the config and state folders, the paths a
 // call touched, and whether a call left the copy byte for byte as it was. A file keeps the hash of
-// the previous snapshot while its ctime stays the same, since every write moves the ctime.
+// the previous snapshot while its ctime stays the same, since every write moves the ctime, unless
+// that ctime was under a second old when taken: a coarse clock can give a later write the same one.
+// The root is in the tree as `.`.
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import type { BigIntStats } from "node:fs";
@@ -16,15 +18,18 @@ export interface Entry {
   readonly ctime: bigint;
   /** The SHA-256 of a file's bytes or of a link's target; empty for a folder or anything else. */
   readonly digest: string;
+  /** The ctime was under `FRESH_MS` old when the snapshot began, so the digest is not lent. */
+  readonly fresh: boolean;
 }
 
-/** Every entry under a root, keyed by its path relative to the root with `/` separators. */
+/** The root (`.`) and every entry under it, keyed by its path relative to the root with `/`. */
 export type Tree = ReadonlyMap<string, Entry>;
 
 export const sha256 = (bytes: Uint8Array | string): string =>
   createHash("sha256").update(bytes).digest("hex");
 
 const fileHash = (path: string): string => sha256(readFileSync(path));
+const FRESH_MS = 1000;
 
 function kindOf(stat: BigIntStats): Kind {
   if (stat.isFile()) return "file";
@@ -33,27 +38,27 @@ function kindOf(stat: BigIntStats): Kind {
 }
 
 const unchanged = (old: Entry | undefined, stat: BigIntStats): old is Entry =>
-  old?.ctime === stat.ctimeNs;
+  old?.fresh === false && old.ctime === stat.ctimeNs;
 
-/** The tree under `root`; `previous` lends its hash to each file that did not change since. */
-export function snapshot(root: string, previous?: Tree, hash = fileHash): Tree {
+/** The tree under `root` at `now` (ms); `previous` lends its hash to each file that kept its ctime. */
+export function snapshot(root: string, previous?: Tree, hash = fileHash, now = Date.now()): Tree {
   const tree = new Map<string, Entry>();
-  const walk = (folder: string): void => {
-    for (const name of readdirSync(join(root, folder))) {
-      const path = folder === "" ? name : `${folder}/${name}`;
-      const full = join(root, path);
-      const stat = lstatSync(full, { bigint: true });
-      const kind = kindOf(stat);
-      const old = previous?.get(path);
-      let digest = "";
-      if (kind === "file") digest = unchanged(old, stat) ? old.digest : hash(full);
-      else if (kind === "link") digest = sha256(readlinkSync(full));
-      const mode = Number(stat.mode & 0o7777n);
-      tree.set(path, { kind, mode, mtime: stat.mtimeNs, ctime: stat.ctimeNs, digest });
-      if (kind === "dir") walk(path);
-    }
+  const recent = BigInt(now - FRESH_MS) * 1_000_000n;
+  const add = (path: string): void => {
+    const full = join(root, path);
+    const stat = lstatSync(full, { bigint: true });
+    const kind = kindOf(stat);
+    const old = previous?.get(path);
+    let digest = "";
+    if (kind === "file") digest = unchanged(old, stat) ? old.digest : hash(full);
+    else if (kind === "link") digest = sha256(readlinkSync(full));
+    const mode = Number(stat.mode & 0o7777n);
+    const fresh = stat.ctimeNs >= recent;
+    tree.set(path, { kind, mode, mtime: stat.mtimeNs, ctime: stat.ctimeNs, digest, fresh });
+    if (kind === "dir")
+      for (const name of readdirSync(full)) add(path === "." ? name : `${path}/${name}`);
   };
-  walk("");
+  add(".");
   return tree;
 }
 

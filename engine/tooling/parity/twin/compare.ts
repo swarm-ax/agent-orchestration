@@ -1,7 +1,8 @@
 // #617 twin replay T1: what differs between the Python and the engine runs of one call, each over
 // its own copy that started equal. Both must give the same exit code, stdout and stderr, and touch
-// the same paths. A touched lock is compared by existence and mode, UTF-8 text (JSONL rows among
-// it) by line after normalizing, and anything else by its hash. A difference names no value.
+// the same paths. A touched lock or SQLite catalog is compared by existence and mode, UTF-8 text
+// (JSONL rows among it, a BOM kept) by line after normalizing, and anything else by its hash. A
+// difference names no value.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -30,8 +31,8 @@ export type Difference =
       readonly line?: number;
     };
 
-const LOCK = /\.lock(?:\.sqlite)?(?:-wal|-shm|-journal)?$/u;
-const decoder = new TextDecoder("utf-8", { fatal: true });
+const LOCK = /\.(?:lock(?:\.sqlite)?|catalog\.sqlite)(?:-wal|-shm|-journal)?$/u;
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** The first line, counted from 1, where the texts differ; 0 when they are equal. */
 function firstLine(left: string, right: string): number {
@@ -77,9 +78,15 @@ function entryDifferences(path: string, left: Entry, right: Entry, sides: Sides)
   return found;
 }
 
-/** The differences of one call; `window` is null when both sides ran with the same `--now`. */
-export function compareCall(python: Side, engine: Side, window: Window | null): Difference[] {
-  const sides: Sides = [python, new Normalizer(window), engine, new Normalizer(window)];
+/** The differences of one call; `window` is null when both sides ran with the same `--now`, and
+ *  `ids` holds the UUIDs the call found, as `uuids` gives them from the copy and the arguments. */
+export function compareCall(
+  python: Side,
+  engine: Side,
+  window: Window | null,
+  ids: ReadonlySet<string>,
+): Difference[] {
+  const sides: Sides = [python, new Normalizer(window, ids), engine, new Normalizer(window, ids)];
   const found: Difference[] = [];
   if (python.exit !== engine.exit) found.push({ where: "exit" });
   for (const where of ["stdout", "stderr"] as const) {
