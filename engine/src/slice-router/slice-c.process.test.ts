@@ -360,7 +360,18 @@ const specs: Spec[] = [
   ]),
   mut(
     "log --event revert with --repo",
-    [["log", "--event", "revert", "--ref", "#12", "--repo", "r"]],
+    [
+      [
+        "log",
+        "--event",
+        "revert",
+        "--ref",
+        "#12",
+        "--repo",
+        "r",
+        ...words("--now 2026-01-01T00:00:00+00:00"),
+      ],
+    ],
     { host: true, wrote: '"event":"revert"' },
   ),
   dfr("log --event friction with a --ref outside the plain shape", "--ref needs Python", [
