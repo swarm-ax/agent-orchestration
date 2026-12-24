@@ -4,8 +4,8 @@
  * A record error changes nothing: no output, no exit code, no routing. Line schema: README.md.
  */
 import {
-  chmodSync,
   closeSync,
+  constants,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -30,7 +30,15 @@ const LINE_LIMIT = 4096;
 /** Day files older than this many days are deleted. */
 const KEEP_DAYS = 30;
 
-const DAY_FILE = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl$`);
+/** Never through a link, and never waiting on a FIFO. */
+const APPEND =
+  constants.O_WRONLY |
+  constants.O_CREAT |
+  constants.O_APPEND |
+  constants.O_NOFOLLOW |
+  constants.O_NONBLOCK;
+
+const DAY_FILE = pythonRegex(String.raw`^engine-calls-[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl$`);
 
 /** Every flag `orch.py` declares. */
 const FLAGS = `abandon-dispatch ack-version active-incident actor adapter add adjudicate after all
@@ -142,18 +150,18 @@ function recordDir(env: Env): string | undefined {
   return state === "" ? undefined : join(state, "agent-orchestration", "engine-calls");
 }
 
-/** Creates `dir` private; `false` when it is a link, not a folder or another user's. */
+/** Creates `dir` private; an existing one is used only as the writer made it: never re-moded. */
 function ownDir(dir: string): boolean {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const info = lstatSync(dir);
-  if (!info.isDirectory() || info.uid !== process.getuid?.()) return false;
-  if ((info.mode & 0o077) !== 0) chmodSync(dir, 0o700);
-  return true;
+  return info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700;
 }
+
+const dayFile = (at: string): string => `engine-calls-${at.slice(0, 10)}.jsonl`;
 
 function prune(dir: string, now: string): void {
   const oldest = new Date(Date.parse(now.slice(0, 10)) - KEEP_DAYS * 86_400_000);
-  const first = `${oldest.toISOString().slice(0, 10)}.jsonl`;
+  const first = dayFile(oldest.toISOString());
   for (const name of readdirSync(dir))
     if (DAY_FILE.test(name) && name < first) rmSync(join(dir, name), { force: true });
 }
@@ -161,12 +169,12 @@ function prune(dir: string, now: string): void {
 /** One `O_APPEND` write to the day's file; its first line also deletes the expired days. */
 function append(dir: string, at: string, line: string): void {
   if (Buffer.byteLength(line) > LINE_LIMIT || !ownDir(dir)) return;
-  const fd = openSync(join(dir, `${at.slice(0, 10)}.jsonl`), "a", 0o600);
+  const fd = openSync(join(dir, dayFile(at)), APPEND, 0o600);
   try {
-    const size = fstatSync(fd).size;
-    if (size >= DAY_LIMIT) return;
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.uid !== process.getuid?.() || info.size >= DAY_LIMIT) return;
     writeSync(fd, line);
-    if (size === 0) prune(dir, at);
+    if (info.size === 0) prune(dir, at);
   } finally {
     closeSync(fd);
   }
@@ -233,6 +241,16 @@ function parseRow(line: string): Row | undefined {
   }
 }
 
+/** The text of a day file, empty when it was deleted after it was listed. */
+function dayText(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return "";
+    throw error;
+  }
+}
+
 /**
  * Every recorded row, oldest day first, and how many lines were torn or invalid.
  *
@@ -247,7 +265,10 @@ export function readRecords(env: Env): { records: Row[]; skipped: number } {
   for (const name of readdirSync(dir)
     .filter((entry) => DAY_FILE.test(entry))
     .toSorted()) {
-    for (const line of readFileSync(join(dir, name), "utf8").split("\n")) {
+    const lines = dayText(join(dir, name)).split("\n");
+    // What follows the last newline was not fully written, whether or not it parses.
+    if (lines.pop() !== "") skipped++;
+    for (const line of lines) {
       if (line === "") continue;
       const row = parseRow(line);
       if (row === undefined) skipped++;
