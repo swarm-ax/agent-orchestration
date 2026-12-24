@@ -118,9 +118,9 @@ function write(
   stream: NodeJS.WriteStream,
   data: string | Buffer,
 ) {
-  if (data.length === 0) return;
+  if (typeof data === "string" ? data === "" : data.length === 0) return;
   if (sink === undefined) stream.write(data);
-  else sink(data.toString());
+  else sink(typeof data === "string" ? data : data.toString("utf8"));
 }
 
 /**
