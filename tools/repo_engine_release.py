@@ -7,7 +7,7 @@ import tempfile
 import time
 
 from .repo_release_notices import release_version_at
-from .repo_versions import SEMVER, git_output
+from .repo_versions import SEMVER, git_fetch, git_output
 
 PIN = "skills/agent-orchestration/scripts/engine.txt"
 WORKFLOW = ".github/workflows/engine-release.yml"
@@ -56,7 +56,7 @@ def engine_plan(root, run, sha):
     if not source:
         raise ValueError(f"restore missing origin tag {tag} before releasing")
     if run(["git", "cat-file", "-e", source + "^{commit}"], root)[0]:
-        git_output(root, run, "fetch", "--no-tags", "origin", "refs/tags/" + tag)
+        git_fetch(root, run, "--no-tags", "origin", "refs/tags/" + tag)
     changed = git_output(root, run, "rev-parse", source + ":engine", sha + ":engine").splitlines()
     if len(changed) != 2:
         raise ValueError("cannot compare engine trees")
@@ -150,7 +150,7 @@ def pin_branch(root, run, target, base, version, text):
     existing = git_output(root, run, "ls-remote", "--heads", "origin", ref).split()
     if existing:
         head = existing[0]
-        git_output(root, run, "fetch", "--no-tags", "origin", ref)
+        git_fetch(root, run, "--no-tags", "origin", ref)
         if git_output(root, run, "show", "-s", "--format=%P %T", head).split() != [base, tree]:
             raise ValueError(f"reconcile origin/{target}: unexpected pin commit")
         return head
