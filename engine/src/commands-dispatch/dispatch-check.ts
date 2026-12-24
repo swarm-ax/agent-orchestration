@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { helpText } from "../commands/shared/help.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
-import { receiptRefusal } from "./receipt-lookup.ts";
+import { readReceipt } from "./receipt-lookup.ts";
 import {
   action,
   deferNow,
@@ -14,6 +14,7 @@ import {
   handled,
   readArgs,
 } from "./result.ts";
+import { runVerdict } from "./verdict.ts";
 
 const missing = (path: string): boolean => {
   try {
@@ -61,6 +62,7 @@ const observation = [
   "--model",
   "--effort",
   "--service-tier",
+  "--executed-model",
 ];
 const roles = ["implementer", "reviewer", "orchestrator"];
 
@@ -79,13 +81,13 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
     ledger: flagValue(args, "--ledger"),
     now: flagValue(args, "--now"),
   };
-  let message: string;
+  let found: ReturnType<typeof readReceipt>;
   try {
-    message = receiptRefusal(input, env);
+    found = readReceipt(input, env);
   } catch {
     return deferNow("receipt state needs Python");
   }
-  return handled(1, [action(message)]);
+  return typeof found === "string" ? handled(1, [action(found)]) : runVerdict(args, found, env);
 }
 
 export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {

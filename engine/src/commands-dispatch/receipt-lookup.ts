@@ -44,7 +44,7 @@ function decodeOnce(text: string): string {
   return out + rest;
 }
 
-function isRunId(value: string): boolean {
+export function isRunId(value: string): boolean {
   if (!isAscii(value)) deferNow("non-ASCII run ID");
   if (value.length === 0 || value.length > 200) return false;
   let decoded = value;
@@ -173,7 +173,21 @@ function ttlHours(assets: YamlMap, path: string): number {
   return hours;
 }
 
-function lookup(ledger: Entry[], selection: string, ttl: () => number, now: number): string {
+/** A receipt Python accepts, with its ledger line. */
+export type Accepted = {
+  row: Fields;
+  line: string;
+  assets: YamlMap;
+  assetsPath: string;
+  ledger: string;
+};
+
+function lookup(
+  ledger: Entry[],
+  selection: string,
+  ttl: () => number,
+  now: number,
+): string | Pick<Accepted, "row" | "line"> {
   if (!isRunId(selection)) return badSelection;
   const entries = ledger.filter((entry) => get(entry.row, "run_id") === selection);
   const receipts = entries.filter((entry) => get(entry.row, "event") === "select-receipt");
@@ -190,7 +204,7 @@ function lookup(ledger: Entry[], selection: string, ttl: () => number, now: numb
     const hours = ttl();
     if (now < stamp || now - stamp >= hours * 3_600_000) return staleReceipt;
   }
-  return deferNow("an accepted receipt records state");
+  return { row: receipt, line: only.line };
 }
 
 export type Selection = {
@@ -200,7 +214,7 @@ export type Selection = {
   now: string | undefined;
 };
 
-export function receiptRefusal(input: Selection, env: DispatchEnv): string {
+export function readReceipt(input: Selection, env: DispatchEnv): string | Accepted {
   const assetsPath = literal(env.cwd, env.assetsPath);
   const home = dirname(assetsPath);
   requireQuietPolicy(env.repoRoot);
@@ -208,8 +222,10 @@ export function receiptRefusal(input: Selection, env: DispatchEnv): string {
   requirePlainAssets(assets);
   requireNoPause(`${home}/plans`);
   const now = input.now === undefined ? Date.now() : stampTime(input.now, true);
-  const entries = receiptEntries(literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`));
+  const ledger = literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`);
+  const entries = receiptEntries(ledger);
   if (!isAscii(input.ref)) deferNow("non-ASCII ref");
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
-  return lookup(entries, input.selection, () => ttlHours(assets, assetsPath), now);
+  const found = lookup(entries, input.selection, () => ttlHours(assets, assetsPath), now);
+  return typeof found === "string" ? found : { ...found, assets, assetsPath, ledger };
 }

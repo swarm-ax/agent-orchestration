@@ -9,6 +9,7 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { runDispatchCheck, runLaunch, type DispatchResult } from "../commands-dispatch/entry.ts";
+import type { DispatchEnv } from "../commands-dispatch/result.ts";
 import {
   runDefer,
   runEscalate,
@@ -86,10 +87,11 @@ const selectionEnv = (env: SliceAEnv, vars: RouteContext["env"]): SelectionEnv =
 });
 
 /** A record of its own: scriptc cannot narrow the routing env in place. */
-const dispatchEnv = (env: SliceAEnv) => ({
+const dispatchEnv = (env: SliceAEnv, vars: RouteContext["env"]): DispatchEnv => ({
   cwd: env.cwd,
   assetsPath: env.assetsPath,
   repoRoot: env.repoRoot,
+  env: vars,
 });
 
 const HANDLERS: Record<SliceACommand, Handler> = {
@@ -100,8 +102,8 @@ const HANDLERS: Record<SliceACommand, Handler> = {
   select: runSelect,
   defer: runDefer,
   escalate: runEscalate,
-  "dispatch-check": (argv, env) => runDispatchCheck(argv, dispatchEnv(env)),
-  launch: (argv, env) => runLaunch(argv, dispatchEnv(env)),
+  "dispatch-check": (argv, env, vars) => runDispatchCheck(argv, dispatchEnv(env, vars)),
+  launch: (argv, env, vars) => runLaunch(argv, dispatchEnv(env, vars)),
 };
 
 const defer = (reason: string): SliceAResult => ({ status: "defer", reason });

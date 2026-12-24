@@ -7,6 +7,7 @@ import { lstatSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { safeRef } from "../ledger/attempt.ts";
+import { parsedLine } from "../ledger/gate-state.ts";
 import { AppendFailed, appendLine, hostId, ledgerPath, rolledUp } from "../ledger/store.ts";
 import { isMap, put, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
@@ -173,7 +174,8 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
       const real = ledgerPath(path, true);
       const host = hostId(env.env);
       const key = env.key?.() ?? randomUUID().replaceAll("-", "");
-      const line = reviewLine(row, { host, key, version: env.skillVersion });
+      const seal = { host, key, version: env.skillVersion };
+      const line = row instanceof Map ? parsedLine(row, seal) : reviewLine(row, seal);
       unlocked(real, rotateAt);
       const admitted = () => {
         const held = admit();

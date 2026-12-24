@@ -63,11 +63,23 @@ function load(index: string): PyJson {
 function compact(value: PyJson): string {
   if (isList(value)) return `[${value.map(compact).join(",")}]`;
   if (!isDict(value)) return pyDumps(value);
-  return `{${[...value].map(([key, item]) => `${pyDumps(key)}:${compact(item)}`).join(",")}}`;
+  const members: string[] = [];
+  for (const [key, item] of value) members.push(`${pyDumps(key)}:${compact(item)}`);
+  return `{${members.join(",")}}`;
 }
 
 /** `core._sqlite_lock` gives up after this long with `OSError(EIO)`; here it is a `PyTimeoutError`, the same note. */
 const LOCK_WAIT_SECONDS = 30;
+
+/** A parsed ledger row as its line, with the writer's three fields; floats and key order stay. */
+export function parsedLine(
+  row: Iterable<[string, PyJson]>,
+  seal: { host: string; key: string; version: string },
+): string {
+  const event = new Map(row);
+  event.set("host_id", seal.host).set("idempotency_key", seal.key);
+  return `${compact(event.set("skill_version", seal.version))}\n`;
+}
 
 type State = Map<string, PyJson>; // every value passed `validEntry`
 function withState(ports: GatePorts, create: boolean, work: (state: State | null) => void): void {

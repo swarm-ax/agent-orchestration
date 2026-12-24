@@ -38,10 +38,13 @@ export function pyDumps(value: PyJson): string {
     if (Number.isNaN(number)) return "NaN";
     return Number.isFinite(number) ? floatRepr(number) : number > 0 ? "Infinity" : "-Infinity";
   }
-  if (value instanceof PyInt) return String(value);
+  if (value instanceof PyInt) return value.toString();
   if (isList(value)) return `[${value.map(pyDumps).join(", ")}]`;
-  if (isDict(value))
-    return `{${[...value].map(([key, item]) => `${pyDumps(key)}: ${pyDumps(item)}`).join(", ")}}`;
+  if (isDict(value)) {
+    const members: string[] = [];
+    for (const [key, item] of value) members.push(`${pyDumps(key)}: ${pyDumps(item)}`);
+    return `{${members.join(", ")}}`;
+  }
   const text = JSON.stringify(value);
   let ascii = "";
   for (let index = 0; index < text.length; index++) {
