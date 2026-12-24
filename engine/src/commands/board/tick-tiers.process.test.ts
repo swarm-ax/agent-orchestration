@@ -537,6 +537,22 @@ const cases: Case[] = [
     host({ "ledger.jsonl": usage("fast").replace('"event"', '"x":NaN,"event"') }),
     "tier runs need Python",
   ),
+  defers(
+    "a standard usage row nested 300 deep in objects",
+    host({
+      "ledger.jsonl": usage("default").replace(
+        '"event"',
+        `"x":${'{"a":'.repeat(300)}0${"}".repeat(300)},"event"`,
+      ),
+    }),
+    "JSON nests too deep to decide Python's RecursionError",
+  ),
+  run(
+    "a standard usage row with an integer past 2**53",
+    host({
+      "ledger.jsonl": usage("default").replace('"event"', '"tokens":12345678901234567890,"event"'),
+    }),
+  ),
   run(
     "a standard usage row with NaN",
     host({ "ledger.jsonl": usage("default").replace('"event"', '"x":NaN,"event"') }),
