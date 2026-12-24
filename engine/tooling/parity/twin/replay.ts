@@ -1,19 +1,22 @@
 // #617 twin replay T2: each call runs once on Python and once on the engine, each in its own box
 // over its own copy, and gets one verdict: answered equal, deferred without writing, deferred but
-// wrote, or diverged. `--now` is pinned to one instant where the form takes it; elsewhere the call's
-// window lets the normalizer hide its times. After each call the engine's copy is made Python's
-// again on the touched paths, so every call starts from equal copies. The work folder goes away.
-// Both sides run with `AO_NO_DAEMON=1`, so neither asks the real daemon, and real folders behind
-// links are copied and covered at the folders they lead to. The engine side runs on Node, or as the
-// native binary given. The binary gets, as the launcher would name it, a copy of the skill folder
-// around `orch` whose `scripts/orch.py` only exits 97, so a call it hands to Python is deferred.
+// wrote, diverged, or not reproducible. A call the engine answered otherwise runs on Python once
+// more, over a third copy from the same start; when nothing stands once what Python's two runs do
+// not share is left out, the call is not reproducible rather than diverged. `--now` is pinned to
+// one instant where the form takes it; elsewhere the call's window lets the normalizer hide its
+// times. After each call the other copies are made Python's again on the touched paths, so every
+// call starts from equal copies. The work folder goes away. Both sides run with `AO_NO_DAEMON=1`,
+// so neither asks the real daemon, and real folders behind links are copied and covered at the
+// folders they lead to. The engine side runs on Node, or as the native binary given. The binary
+// gets, as the launcher would name it, a copy of the skill folder around `orch` whose
+// `scripts/orch.py` only exits 97, so a call it hands to Python is deferred.
 import { cpSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
 
 import { isWriteGuardOutput } from "../write-guard.ts";
 import { bwrapWorks, inBox, REFUSAL, type Copy, type Ran, type Real } from "./box.ts";
-import { compareCall, type Difference } from "./compare.ts";
+import { compareCall, type Difference, type Side } from "./compare.ts";
 import { removeWorkdir, resync, workdir } from "./copies.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
 import { uuids } from "./normalize.ts";
@@ -29,7 +32,8 @@ export type Verdict =
   | "deferred without writing"
   | "deferred but wrote"
   | "diverged"
-  | "no working folder";
+  | "no working folder"
+  | "not reproducible";
 
 /** One call's result. It names paths and lines, never a value. */
 export interface Row {
@@ -189,25 +193,34 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
             );
       const window = pinned ? null : { start, end: Date.now() };
       const engineAfter = snapshot(work.engine.root, engine);
-      const result = verdictOf(output, same(engine, engineAfter), ({ stdout, stderr, exit }) =>
-        compareCall(
-          { root: work.python.root, before: python, after: pythonAfter, ...ran },
-          {
-            root: work.engine.root,
-            before: engine,
-            after: engineAfter,
-            stdout,
-            stderr,
-            exit: exit ?? -1,
-          },
-          window,
-          ids,
-        ),
+      const ours = { root: work.python.root, before: python, after: pythonAfter, ...ran };
+      const theirs = ({ stdout, stderr, exit }: EngineOutput): Side => ({
+        root: work.engine.root,
+        before: engine,
+        after: engineAfter,
+        stdout,
+        stderr,
+        exit: exit ?? -1,
+      });
+      let result = verdictOf(output, same(engine, engineAfter), (answered) =>
+        compareCall(ours, theirs(answered), window, ids),
       );
+      let again: string[] = [];
+      if (result.verdict === "diverged" && output?.deferred === false) {
+        const rerun = run(work.again, ["python3", "-I", options.orch, ...argv]);
+        const after = snapshot(work.again.root);
+        again = touched(python, after);
+        const steady = { root: work.again.root, before: python, after, ...rerun };
+        const span = window && { start, end: Date.now() };
+        // A second run cut or never started tells nothing about what Python repeats.
+        if (rerun.started && compareCall(ours, theirs(output), span, ids, steady).length === 0)
+          result = { verdict: "not reproducible", differences: result.differences };
+      }
       const wrote = touched(python, pythonAfter);
       resync(work.python.root, work.engine.root, [
         ...new Set([...wrote, ...touched(engine, engineAfter)]),
       ]);
+      resync(work.python.root, work.again.root, [...new Set([...wrote, ...again])]);
       addIds(ids, work.python.root, pythonAfter, wrote);
       rows.push({ command, ...result, pinned, wrote: wrote.length });
       python = pythonAfter;

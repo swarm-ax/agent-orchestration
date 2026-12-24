@@ -6,8 +6,9 @@
 // JavaScript: each object's `cmd` string or template is a command line, a variable when the
 // template holds `${…}`, run in the object's `workdir` string or template, a variable when the cell
 // computes it. A cell that does not parse never ran, and one whose text outside the commands read
-// calls orch but gives no call is counted as unparsed. The values stay in memory: nothing here
-// writes.
+// calls orch but gives no call is counted as unparsed. A call of exactly `--self-check` is the
+// native binary's own probe, not an `orch.py` call, so it is only counted as excluded. The values
+// stay in memory: nothing here writes.
 import { globSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
@@ -252,13 +253,14 @@ function callsIn(path: string, since: number, home: string): [Words, string][] {
 }
 
 /** The calls in the `*.jsonl` files under `roots` changed since `since`, once per distinct call,
- *  and how many of those are not regular files it can read. */
+ *  how many of those are not regular files it can read, and how many `--self-check` probes it left
+ *  out. */
 export function extract(
   roots: readonly string[],
   since: number,
   home: string,
-): { calls: Found[]; skipped: Found[]; unreadable: number } {
-  let unreadable = 0;
+): { calls: Found[]; skipped: Found[]; unreadable: number; probes: number } {
+  let [unreadable, probes] = [0, 0];
   const seen = new Map<string, { argv: string[]; cwd: string; count: number; skip?: Reason }>();
   for (const root of roots)
     for (const name of globSync("**/*.jsonl", { cwd: root }).sort()) {
@@ -273,6 +275,10 @@ export function extract(
         unreadable++;
       }
       for (const [{ words: argv, skip }, cwd] of calls) {
+        if (skip === undefined && argv.length === 1 && argv[0] === "--self-check") {
+          probes++;
+          continue;
+        }
         const key = JSON.stringify([argv, cwd, skip ?? null]);
         const known = seen.get(key) ?? { argv, cwd, count: 0, ...(skip && { skip }) };
         known.count++;
@@ -281,5 +287,5 @@ export function extract(
     }
   const all: Found[] = [...seen.values()];
   const skipped = all.filter((call) => call.skip);
-  return { calls: all.filter((call) => !call.skip), skipped, unreadable };
+  return { calls: all.filter((call) => !call.skip), skipped, unreadable, probes };
 }
