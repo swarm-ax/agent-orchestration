@@ -79,8 +79,12 @@ function consumable(arg: string, cwd: string): boolean {
 
 function paused(slow: string): boolean {
   const info = statSync(slow, { throwIfNoEntry: false });
-  if (info === undefined || Date.now() - info.mtimeMs >= PAUSE) return false;
-  return readFileSync(slow, "utf8").split("\n").length > SLOW_RUNS;
+  if (info === undefined) return false;
+  if (readFileSync(slow, "utf8").split("\n").length <= SLOW_RUNS) return false;
+  if (Date.now() - info.mtimeMs < PAUSE) return true;
+  // The pause is over: the slow runs that caused it no longer count.
+  rmSync(slow, { force: true });
+  return false;
 }
 
 /**

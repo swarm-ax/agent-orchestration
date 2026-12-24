@@ -337,7 +337,11 @@ await test("three slow engine runs in a row pause the comparison of a command fo
     const old = new Date(Date.now() - 25 * 3600 * 1000);
     const { utimesSync } = await import("node:fs");
     utimesSync(marker, old, old);
-    assert.equal((await at.call(["classify"])).python, 1);
+    // The pause is over and so is its count: it takes three slow runs in a row again.
+    assert.deepEqual(
+      [await slow(), await slow(), await slow(), (await at.call(["classify"])).python],
+      [1, 1, 1, 0],
+    );
   } finally {
     at.done();
   }

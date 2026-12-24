@@ -98,7 +98,8 @@ neither engine changes the host and that no adapter but `git rev-parse` runs.
 - An engine run is slow when it takes over 250 ms and longer than Python took for the same call,
   so a loaded host, which slows both, is not slowness. Three slow runs in a row pause the
   comparison of that command for 24 hours (`engine-shadow-slow-<command>` in the record's folder,
-  removed by a fast run). A handler cannot be interrupted, so the limit acts on the next call.
+  removed by a fast run or when the pause ends). A handler cannot be interrupted, so the limit acts
+  on the next call.
 - An argument naming `-`, `/dev` (not `/dev/shm`), `/proc`, a pipe or a device is never compared:
   the engine would consume what Python reads.
 - A stdout that cannot be written (a reader that closed early, a full disk) gets Python's own
