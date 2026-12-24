@@ -163,6 +163,8 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_engine_workflow.py", "src/new-module/config.json"),
             ("tests/test_engine_workflow.py", "other/settings.json"),
             ("tests/test_engine_workflow.py", "src/config.ts"),
+            ("tests/test_engine_workflow.py", "tooling/run-tests.ts"),
+            ("tests/test_engine_workflow.py", "tooling/cross/package.json"),
             ("tests/test_validation_key.py", "src/changed.ts"),
             ("tests/test_slice3b2_lineage_ratchet.py", "src"),
             ("tests/test_slice3b2_lineage_ratchet.py", "src/state-store"),
@@ -573,3 +575,69 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertIn("--shard \"$AO_SUITE_SHARD\"", unit)
         self.assertIn("args=(--all)", workflow.split("\n  unit:\n", 1)[0])
         self.assertIn("not pr and actual != expected", workflow.split("\n  validate:\n", 1)[1])
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("git"), "requires bash and git from the workflow runner")
+class NativePullRequestSelection(unittest.TestCase):
+    """Pull requests run the native suite only when they change the native build itself."""
+
+    @classmethod
+    def setUpClass(cls):
+        workflow = (ROOT / ".github/workflows/native-engine.yml").read_text()
+        step = workflow.split("id: changes\n", 1)[1].split("\n\n", 1)[0]
+        cls.script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        listed = re.search(r"(?s)\bnative_build=\(\n(.*?)\n *\)\n", cls.script)
+        cls.native_build = shlex.split(listed[1]) if listed else []
+
+    def select(self, event, path, base=True):
+        with tempfile.TemporaryDirectory() as scratch:
+            repo, output = Path(scratch, "repo"), Path(scratch, "output")
+            env = {"PATH": os.environ["PATH"], "HOME": scratch, "GIT_CONFIG_NOSYSTEM": "1",
+                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+            def git(*args):
+                return subprocess.run(["git", "-C", repo, *args], env=env, check=True, capture_output=True,
+                                      text=True, timeout=10).stdout.strip()
+
+            repo.mkdir()
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "base")
+            candidate_base = git("rev-parse", "HEAD")
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text("change\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "change")
+            env |= {"GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(output), "PRIOR": "",
+                    "CANDIDATE_BASE": candidate_base if base else ""}
+            checked = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.script], cwd=repo, env=env,
+                                     capture_output=True, text=True, timeout=10)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            return re.findall(r"(?m)^run_suite=(.*)$", output.read_text())
+
+    def test_pull_request_runs_suite_only_for_native_build_changes(self):
+        for event, path, base, expected in (
+            ("pull_request", "engine/src/config.ts", True, "false"),
+            ("pull_request", "engine/tooling/run-tests.ts", True, "false"),
+            ("pull_request", "skills/agent-orchestration/SKILL.md", True, "false"),
+            ("pull_request", "README.md", True, "false"),
+            ("pull_request", "engine/pnpm-lock.yaml", True, "true"),
+            ("pull_request", "engine/tooling/cross/package.json", True, "true"),
+            ("pull_request", "engine/src/config.ts", False, "true"),
+            ("merge_group", "engine/src/config.ts", True, "true"),
+            ("merge_group", "skills/agent-orchestration/SKILL.md", True, "true"),
+            ("merge_group", "README.md", True, "false"),
+            ("push", "engine/src/config.ts", True, "true"),
+        ):
+            with self.subTest(event=event, path=path, base=base):
+                self.assertEqual(self.select(event, path, base), [expected])
+
+    def test_every_native_build_entry_names_tracked_files_that_run_the_pull_request_suite(self):
+        self.assertIn(".github/workflows/native-engine.yml", self.native_build)
+        for spec in self.native_build:
+            with self.subTest(spec=spec):
+                tracked = subprocess.run(["git", "-C", ROOT, "ls-files", "--", spec], check=True,
+                                         capture_output=True, text=True, timeout=10).stdout.split()
+                self.assertTrue(tracked, spec)
+                self.assertEqual(self.select("pull_request", tracked[0]), ["true"])
+                self.assertEqual(self.select("pull_request", tracked[-1]), ["true"])
