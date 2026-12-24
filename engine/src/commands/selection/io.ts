@@ -11,8 +11,8 @@ import {
   type PolicyFile,
   type YamlMap,
 } from "../../core/entry.ts";
-import { casefold } from "../../plan-catalog/states.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { casefold } from "../../plan-catalog/states.ts";
 import { deferNow } from "./types.ts";
 
 const absent = new Set(["ENOENT", "ENOTDIR"]);
