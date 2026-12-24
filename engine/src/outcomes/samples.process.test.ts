@@ -116,7 +116,7 @@ const sampleRow = (s: Sample, reverted: number | null) => [
 const rung = { provider: "codex", model: "gpt-6-2-sol", effort: "low" };
 const tiered = { ...rung, complexity: "standard", risk: "low" };
 const turn = (ref: string, day: string, extra: Row = {}): Row[] => [
-  of("select", `0${day}T10:00:00`, { ...tiered, ref }),
+  of("select", `0${day}T10:00:00`, { ...tiered, ref, ...extra }),
   of("complete", `0${day}T11:00:00`, { ...tiered, ref, outcome: "ok", ...extra }),
 ];
 const reviewed = (ref: string, day: string, result: string): Row[] => [
@@ -124,6 +124,17 @@ const reviewed = (ref: string, day: string, result: string): Row[] => [
   of("review-round", `0${day}T11:30:00`, { ref, implementer: rung.model, result }),
 ];
 const revert = (ref: string, at: string): Row => of("revert", at, { ref });
+
+/** A turn that finished exactly 14 days before 4 December. */
+const early: Row[] = [
+  of("select", "01T10:00:00", { ...tiered, ref: "a", ts: "2026-11-20T10:00:00+00:00" }),
+  of("complete", "01T11:00:00", {
+    ...tiered,
+    ref: "a",
+    outcome: "ok",
+    ts: "2026-11-20T11:00:00+00:00",
+  }),
+];
 
 /** Edges the random ledgers rarely hit: soft values after clean, fixed and reverted reviews. */
 const EDGES: Row[][] = [
@@ -146,6 +157,16 @@ const EDGES: Row[][] = [
   [
     of("select", "01T10:00:00", { ...rung, executed_model: "m-20261001" }),
     of("select", "01T11:00:00", { ...rung, executed_model: "m-20261101\n" }),
+  ],
+  // The revert window takes both of its ends: the instant of the finish, and 14 days later.
+  [...turn("a", "2"), revert("a", "02T11:00:00")],
+  [...early, of("revert", "04T11:00:00", { ref: "a" })],
+  [...early, of("revert", "04T11:00:00.000001", { ref: "a" })],
+  // Of two attempts of an item that end at once, the later one in the ledger takes the revert.
+  [
+    ...turn("a", "2"),
+    ...turn("a", "2", { model: "claude-opus-5-5", provider: "claude" }),
+    revert("a", "03T09:00:00"),
   ],
   // Two reverts on one item: each revises one attempt, the latest first.
   [...reviewed("a", "1", "clean"), revert("a", "02T09:00:00"), revert("a", "02T09:00:00")],
