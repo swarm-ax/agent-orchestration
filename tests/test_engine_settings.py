@@ -25,7 +25,7 @@ class EngineSettings(TestCase):
         return self.run_check(argv, overrides)
 
     def run_check(self, argv, overrides):
-        env = {k: v for k, v in os.environ.items() if k not in ("AO_ENGINE", "AO_NATIVE")}
+        env = {k: v for k, v in os.environ.items() if k not in ("AO_ENGINE", "AO_NATIVE", "AO_PYTHON_CLI")}
         return run_orch(orch, ORCH, argv, Path.home(), {**env, **overrides})
 
     def test_python_pin_without_conflict(self):
@@ -184,6 +184,13 @@ class EngineSettings(TestCase):
             assets.write_text(f"preferences:\n  fleet:\n    {key}: {value}\n", encoding="utf-8")
             status, output = self.run_check(["check", "--assets", str(assets)], {})
             self.assertEqual((status, f"fleet.{key}" in output), (0, False) if ok else (1, True), f"{key}={value}: {output}")
+
+    def test_launcher_run_prints_no_runtime_note(self):
+        with patch.object(orch._check_module, "source_available", return_value=False):
+            for override in ("hybrid", "ts"):
+                status, output = self.check(AO_ENGINE=override, AO_PYTHON_CLI="/skill/scripts/orch.py")
+                self.assertEqual(status, 0, output)
+                self.assertNotIn("note:", output)
 
     def test_missing_runtime_warns_once_and_keeps_python(self):
         for settings, env in (("engine: hybrid", {}), ("", {"AO_ENGINE": "ts"})):

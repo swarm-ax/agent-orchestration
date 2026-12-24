@@ -177,9 +177,9 @@ def _check_runtime(core, assets):
                          "using native=false. Run unset AO_NATIVE in the exporting harness")
     if conflicts:
         return 0, ". ".join(conflicts), None
-    if requested != "python" and not source_available():
+    if requested != "python" and not os.environ.get("AO_PYTHON_CLI") and not source_available():
         return 0, None, SOURCE_NOTE
-    if requested == "ts":
+    if requested == "ts" and not os.environ.get("AO_PYTHON_CLI"):
         return 0, None, "note: Node source hooks can exceed the latency budget. Use AO_ENGINE=python only on the hook command"
     return 0, None, None
 
