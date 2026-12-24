@@ -138,7 +138,9 @@ function checkSelect({ row, line }: Seen, repo: string, ref: string, role: strin
     (identity !== undefined &&
       JSON.stringify(identity) !== JSON.stringify(refIdentity(repo, ref))) ||
     // Python copies the mapping: one JSON writes differently from the stored text defers.
-    (rubric !== undefined && !line.includes(`"rubric":${JSON.stringify(rubric)}`)) ||
+    (rubric !== undefined &&
+      (!printable.test(JSON.stringify(rubric)) ||
+        !line.includes(`"rubric":${JSON.stringify(rubric)}`))) ||
     (role === "orchestrator" && truthy(row.get("effective")))
   )
     deferNow("select row carries more than the port copies");

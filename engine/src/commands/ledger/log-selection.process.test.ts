@@ -40,6 +40,9 @@ const cases: Case[] = [
   c("complete skips a null rubric", [close()], ledger(row({ rubric: null }))),
   d("a rubric score spelled as a float", [close()], raw('"size":1', '"size":1.0')),
   d("a rubric with a non-ASCII key", [close()], raw('"size":1', '"t\\u00e9":1')),
+  // Python escapes these on write (`\\u00e9`), JSON.stringify does not.
+  d("a rubric value stored unescaped", [close()], raw('"size":1', '"size":"\u00c3\u00a9"')),
+  d("a rubric value stored with a raw DEL", [close()], raw('"size":1', '"size":"\x7f"')),
   d("a rubric written with spaces", [close()], raw('"size":1,', '"size": 1,')),
 
   c("implementer select stores the run id", [args({}, ...at, ...run("abc:1/2"))], {
