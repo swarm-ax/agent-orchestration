@@ -1,4 +1,4 @@
-// The ledger side of `log --event retro --phase start`: `_retro_state`, `_retro_events` and what
+// The ledger side of `log --event retro`: `_retro_state`, `_retro_events` and what
 // makes Python print a line instead of opening a retro.
 import { preference } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -18,6 +18,7 @@ const STAMP = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})?\Z`,
 );
 const DIGIT = pythonRegex(String.raw`^[0-9]`);
+const PRINTED = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 // An alias key `_repo_key` leaves alone: printable, no separator, no outer space.
 const PLAIN_ALIAS = pythonRegex(String.raw`^[!-.0-\[\]-~](?:[ -.0-\[\]-~]*[!-.0-\[\]-~])?\Z`);
 
@@ -55,7 +56,7 @@ type State = {
 };
 
 /** Python `==` of two claims, which are strings or absent. */
-function sameClaim(open: PyJson | undefined, closing: PyJson | undefined): boolean {
+export function sameClaim(open: PyJson | undefined, closing: PyJson | undefined): boolean {
   const [one, two] = [open ?? null, closing ?? null];
   if ([one, two].every((claim) => claim === null || typeof claim === "string")) return one === two;
   return deferNow("claims need Python equality");
@@ -115,6 +116,20 @@ export function stateOf(ledger: string, repo: string, routes: ReadonlyMap<string
     }
   }
   return { marker, since, rows, filings };
+}
+
+/** `routed_issues`: the issues filed upstream under `claim`, as Python prints them. */
+export function routedIssues(ledger: string, repo: string, claim: string): string[] {
+  const found = new Set<string>();
+  for (const [, row] of reviewEntries(ledger, { events: ["retro-upstream"], strict: false })) {
+    if (row.get("event") !== "retro-upstream") continue;
+    const issue = row.get("issue");
+    if (row.get("repo") !== repo || row.get("claim") !== claim || typeof issue !== "string")
+      continue;
+    if (!PRINTED.test(issue)) deferNow("a routed issue needs Python");
+    found.add(issue.replace("https://github.com/", "https://redirect.github.com/"));
+  }
+  return [...found].sort();
 }
 
 type Time = { ms: number; stamp: string };

@@ -152,6 +152,14 @@ const mayColour = (env: Vars, terminal: boolean): boolean =>
 export const mayColourUsage = (env: Vars = host.env): boolean =>
   mayColour(env, host.stdout.isTTY === true);
 
+const LOG_EVENTS = ["select", "complete", "friction", "retro", "revert"];
+
+/** `log` also answers `--event E --help`: argparse prints the same text once the choice passed. */
+const lone = (command: string, argv: readonly string[]): readonly string[] =>
+  command === "log" && argv[0] === "--event" && LOG_EVENTS.includes(argv[1] ?? "")
+    ? argv.slice(2)
+    : argv;
+
 /**
  * The help to print when `argv` is exactly `--help` or `-h`, else `undefined`: the caller parses
  * on and defers, because argparse may reject an earlier argument or add the severity scale. Help
@@ -162,6 +170,7 @@ export function helpText(
   argv: readonly string[],
   env: Vars = host.env,
 ): string | undefined {
-  if (argv.length !== 1 || (argv[0] !== "--help" && argv[0] !== "-h")) return undefined;
+  const [flag, ...rest] = lone(command, argv);
+  if (rest.length > 0 || (flag !== "--help" && flag !== "-h")) return undefined;
   return mayColourUsage(env) || !utf8Output(env) ? undefined : TEXTS[command];
 }
