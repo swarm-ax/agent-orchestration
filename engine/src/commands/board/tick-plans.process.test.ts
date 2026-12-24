@@ -125,6 +125,17 @@ const cases: Case[] = [
     }),
   ),
   defers(
+    "an empty thread ID in a supervised item",
+    { "p.md": plan([item("a-1", "", "t-1,,t-2")]) },
+    "an empty thread ID needs Python",
+  ),
+  run(
+    "an empty thread ID in an item the owner holds",
+    host({
+      "p.md": plan([["a-1", "t", "in progress", "", "yes: pick", "t-1,,t-2", ""], item("a-2")]),
+    }),
+  ),
+  defers(
     "a malformed pause record",
     { "p.md": plan([item("a-1")], [paused({ plan: "x" }).replace('"x"', "5")]) },
     "pause state needs Python",
