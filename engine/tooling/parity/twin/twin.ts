@@ -2,8 +2,8 @@
 // Codex transcripts under HOME, replays each distinct call on both engines over private copies of
 // the real config and state folders, and prints the report by form. Only counts and fixed words
 // reach stdout and stderr; the calls' values stay in memory and in the work folder, which goes.
-// Exit 0 when a form passes on real calls and none fails, 1 when one fails, none passes or the
-// replay cannot run, 2 on a usage error.
+// Exit 0 when a form but `other` passes on real calls and none fails, 1 when one fails, none
+// passes or the replay cannot run, 2 on a usage error.
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";

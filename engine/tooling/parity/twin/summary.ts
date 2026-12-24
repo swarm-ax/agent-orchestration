@@ -89,10 +89,12 @@ function judged({ verdicts }: Counts, min: number): "pass" | "fail" | "too few c
   return compared < min ? "too few calls" : "pass";
 }
 
-/** 1 when a form fails on its real calls or none passes on them; generated calls never count. */
+/** 1 when a form fails on its real calls or none but `other`, whose commands orch.py does not take,
+ *  passes on them; generated calls never count. */
 export function exitCode(forms: ReadonlyMap<string, Form>, min: number): 0 | 1 {
-  const real = [...forms.values()].map((form) => judged(form.real, min));
-  return real.includes("fail") || !real.includes("pass") ? 1 : 0;
+  const real = [...forms].map(([name, form]) => [name, judged(form.real, min)]);
+  const passes = real.some(([name, verdict]) => verdict === "pass" && name !== "other");
+  return real.some(([, verdict]) => verdict === "fail") || !passes ? 1 : 0;
 }
 
 /** The report's lines: the rule, the engine, the transcripts it could not read, one line per form,
