@@ -3,6 +3,7 @@ import { parseArgs, type Parsed, type Spec } from "./argv.ts";
 import { plainAssets, rejected } from "./check-data.ts";
 import { currentGh, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
 import { localCatalog } from "./check-local.ts";
+import { plainCatalog, preferenceWarnings } from "./check-notes.ts";
 import { runtimeNotes } from "./check-runtime.ts";
 import { mapping, pinned } from "./check-yaml.ts";
 import { assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
@@ -23,7 +24,8 @@ const FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 86_400_000;
 function cleanCheck({ flags, on }: Parsed, ctx: OpsContext): SelectionResult {
   if (flags.has("--now") || flags.has("--catalog")) deferNow("these flags need Python");
   const now = ctx.now?.() ?? Date.now();
-  const full = fromCwd(ctx.cwd, assetsFile(ctx, flags.get("--assets")));
+  const path = assetsFile(ctx, flags.get("--assets"));
+  const full = fromCwd(ctx.cwd, path);
   const assets = mapping(full, "catalog and assets checks need Python", MAX_LIST);
   const shipped = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
   const local = localCatalog(full, now, on.has("--full"), MAX_LIST);
@@ -31,13 +33,15 @@ function cleanCheck({ flags, on }: Parsed, ctx: OpsContext): SelectionResult {
   const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
   if (!plainAssets(assets, example, catalog)) deferNow("the assets file needs the full check");
   if (local === undefined && now >= FRESH_UNTIL) deferNow("a catalog index is stale");
+  const warnings = preferenceWarnings(assets, catalog, path, on.has("--full"));
   const notes = runtimeNotes(assets.get("preferences"), ctx.env);
   const quiet =
     plainPolicy(ctx) &&
     plainAccounts(ctx, assets.get("providers") ?? []) &&
     recentInstall(ctx, flags.get("--lockfile"), now) &&
     currentGh(ctx);
-  const lines = [...(local?.lines ?? []), "ok: catalog and assets valid", ...notes];
+  const ok = "ok: catalog and assets valid";
+  const lines = [...(local?.lines ?? []), ...warnings, ok, ...notes];
   return quiet ? handled(0, lines) : deferNow("host report");
 }
 
@@ -46,7 +50,8 @@ export function runCheck(argv: readonly string[], ctx: OpsContext): OpsCommandRe
     const parsed = parseArgs(SPEC, argv);
     const available = parsed.flags.get("--available");
     const previous = parsed.flags.get("--previous-discovery");
-    if (available === undefined && previous === undefined) return cleanCheck(parsed, ctx);
+    if (available === undefined && previous === undefined)
+      return plainCatalog(() => cleanCheck(parsed, ctx));
     if (available === undefined || !available.startsWith("@")) {
       if (previous === undefined) return deferNow("--available pairs need Python");
       return rejected("--previous-discovery", `${previous} (requires --available @discovery.json)`);

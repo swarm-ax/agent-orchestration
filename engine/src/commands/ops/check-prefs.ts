@@ -27,6 +27,21 @@ const language = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`)
 const group = (rule: Rule, keys: string): [string, Rule][] =>
   keys.split(" ").map((key) => [key, rule]);
 
+const ascii = pythonRegex(String.raw`^[ -~]*\Z`);
+const forge = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\Z`, "i");
+const listOf =
+  (item: Rule): Rule =>
+  (value) =>
+    Array.isArray(value) && value.every(item);
+const named: Rule = (value) =>
+  typeof value === "string" && ascii.test(value) && value.trim() !== "";
+/** `_forge_repo`: an `owner/name` whose name is not a dot segment. */
+const forgeRepo: Rule = (value) =>
+  typeof value === "string" &&
+  ascii.test(value) &&
+  forge.test(value) &&
+  ![".", ".."].includes(value.split("/")[1] ?? "");
+
 const repo = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
 /** Names that are their own `_repo_key`, and no cycle: Python warns about one. */
 const aliases: Rule = (value) => {
@@ -47,12 +62,22 @@ const aliases: Rule = (value) => {
 };
 
 /**
- * Preferences whose value `check` only validates: an accepted one prints nothing and moves no other
- * line. Every other preference still has to equal the shipped example.
+ * Preferences whose value `check` validates and prints nothing for, but for the warnings
+ * `preferenceWarnings` adds. Every other preference still has to equal the shipped example.
  */
 const RULES = new Map<string, Rule>([
   ["runtime.engine", oneOf("python hybrid ts")],
   ["runtime.native", flag],
+  // Each entry is read against the catalog by `preferenceWarnings`.
+  ["approved_emergency", Array.isArray],
+  ["models.avoid", listOf(named)],
+  ["retro.upstream_auto", listOf(forgeRepo)],
+  [
+    "tier_floors",
+    (value) =>
+      value === null ||
+      (value instanceof Map && [...value.values()].every((floor) => typeof floor === "number")),
+  ],
   ["daemon.mode", oneOf("off auto on")],
   ["daemon.durability", oneOf("off on")],
   ["daemon.event_capacity", whole(1, 65_536)],
