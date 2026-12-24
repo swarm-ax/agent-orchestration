@@ -91,7 +91,7 @@ export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] 
 }
 
 /** Python `str.strip("`")`. */
-function trimTicks(value: string): string {
+export function trimTicks(value: string): string {
   let start = 0;
   let end = value.length;
   while (start < end && value[start] === "`") start += 1;

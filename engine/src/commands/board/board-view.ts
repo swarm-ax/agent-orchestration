@@ -2,7 +2,6 @@
 // `--mine`, JSON and whatever needs the ledger, the forge, a write or an unported reader defer.
 import { join, resolve } from "node:path";
 
-import { pythonRegex } from "../../parity/regex.ts";
 import {
   CAP,
   filled,
@@ -14,23 +13,21 @@ import {
 } from "../../supervision/text.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
+import { noAlerts } from "./board-alerts.ts";
+import { answersOf, type Asked } from "./board-answers.ts";
+import { itemDecisions } from "./board-decisions.ts";
 import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
-import { isMap, own } from "./listing.ts";
-import { readJson } from "./read.ts";
 import { absent, legacySnapshot, type BoardEnv } from "./sandbox.ts";
-import { checkBoardCaller, clock, STATE } from "./state.ts";
+import { checkBoardCaller, clock } from "./state.ts";
 
 const STALE_HOURS = 24;
 const CLOSE_AFTER_DAYS = 2;
-const DIGIT = pythonRegex(String.raw`[0-9]`);
-const NOT_DIGITS = pythonRegex(String.raw`[^0-9]+`);
-/** A leading zero or a range: refs Python matches that equal digit runs do not show. */
-const AMBIGUOUS = pythonRegex(String.raw`(?:^|[^0-9])0[0-9]|[0-9]\s*[-–—]\s*#?[0-9]`);
-const OFFSET = pythonRegex(String.raw`(?:Z|[+-][0-9]{2}:[0-9]{2})\Z`);
 
 type Status = { plan: Plan; rows: Row[]; path: string; age: number; stale: boolean };
-type Ctx = { now: number; full: boolean; folded: StatePrefixes | undefined };
-const capped = <T>(ctx: Ctx, items: T[]): (T | string)[] =>
+type Ctx = { now: number; parsed: Parsed; full: boolean; folded: StatePrefixes | undefined };
+type Line = { view: Status; row: Row; held: boolean };
+
+const capped = <T>(ctx: { full: boolean }, items: T[]): (T | string)[] =>
   ctx.full || items.length <= CAP ? items : [...items.slice(0, CAP), more(items.length - CAP)];
 
 function half(value: number): string {
@@ -42,71 +39,28 @@ function half(value: number): string {
 function status(ctx: Ctx, plan: Plan, path: string): Status {
   const rows = plan.rows ?? [];
   const age = Math.max(0, ctx.now - plan.mtime);
-  const active =
-    rows.length === 0 ||
-    rows.some((row) => row.needs === true || stateKind(row.state, ctx.folded) !== "done");
+  const open = (row: Row) =>
+    !plan.held.has(row.id) && (row.needs === true || stateKind(row.state, ctx.folded) !== "done");
+  const active = !plan.paused && (rows.length === 0 || rows.some(open));
   const stale = active && age >= STALE_HOURS * 3600;
   return { plan, rows, path, age: Number(half(age / 3600)), stale };
 }
 
 function closeDue(ctx: Ctx, view: Status): boolean {
-  if (view.rows.length === 0) return false;
+  if (view.rows.length === 0 || view.plan.holds.length > 0) return false;
   const done = (row: Row) => stateKind(row.state, ctx.folded) === "done";
   if (!view.rows.every((row) => row.needs === false && done(row))) return false;
   const finished = Math.max(...view.rows.map((row) => seconds(row.updated) ?? view.plan.mtime));
   return ctx.now - finished >= CLOSE_AFTER_DAYS * 86_400;
 }
 
-/** `_decision_matches` without the matcher: a row elsewhere that may share a ref defers. */
-function peers(all: readonly Plan[], plan: Plan, row: Row): void {
-  const keys = (ref: string): string[] =>
-    DIGIT.test(ref) ? ref.split(NOT_DIGITS).filter((part) => part !== "") : [ref];
-  if (row.ref === "") return;
-  const mine = new Set(keys(row.ref));
-  if (AMBIGUOUS.test(row.ref)) deferNow("ref ranges need Python");
-  for (const other of all)
-    for (const found of other.rows ?? [])
-      if (AMBIGUOUS.test(found.ref)) deferNow("ref ranges need Python");
-      else if (
-        (found !== row || other !== plan) &&
-        found.ref !== "" &&
-        keys(found.ref).some((k) => mine.has(k))
-      )
-        deferNow("related decision rows need Python");
-}
+const cellOf = (full: boolean) => (value: string | null) =>
+  filled(value) ? (full ? value : shown(value, 50)) : "-";
 
-/** `_board_conversations` when there is nothing to recover. */
-export function noAlerts(pdir: string): void {
-  const path = join(pdir, STATE);
-  if (absent(path)) return;
-  const state = readJson(path);
-  const alerts = isMap(state) ? own(state, "alerts") : undefined;
-  const at = isMap(state) ? own(state, "observed_at") : undefined;
-  if (
-    !Array.isArray(alerts) ||
-    alerts.length > 0 ||
-    typeof at !== "string" ||
-    !OFFSET.test(at) ||
-    seconds(at) === undefined
-  )
-    deferNow("conversation recovery needs Python");
-}
-
-function itemLine(full: boolean, view: Status, row: Row): string {
-  const cell = (value: string) => (value === "" ? "-" : full ? value : shown(value, 50));
-  const slug = cell(view.plan.slug);
-  const who =
-    row.needs === true
-      ? "yes, " + cell(row.decision ?? "")
-      : row.needs === false
-        ? "no"
-        : `? (${cell(row.problem)})`;
-  const needs = row.group === "needs-owner";
-  let line =
-    `${slug}: ${cell(row.item)} | ${cell(row.state)} | ${cell(row.ref)} | needs owner: ${who}` +
-    ` | ${cell(row.id)}: ${row.group}, ${row.readiness}` +
-    (row.blockers.length > 0 && !needs ? ` (${cell(row.blockers[0] ?? "")})` : "");
-  if (!needs) return line;
+/** The route, the earlier decision and the other rows of a row that waits on the owner. */
+function ownerLine(full: boolean, view: Status, row: Row, asked: Asked, start: string): string {
+  const cell = cellOf(full);
+  let line = start;
   let route = ` | plan ${shellQuote(view.path)} | item ${row.id}`;
   if (!full && width(line + route) > PLAN_LINE_MAX) {
     if (width(route) > PLAN_LINE_MAX - 80)
@@ -114,10 +68,43 @@ function itemLine(full: boolean, view: Status, row: Row): string {
     line = shown(line, PLAN_LINE_MAX - width(route));
   }
   line += route;
-  const summary = view.plan.owner === null ? "" : " | owner: " + cell(view.plan.owner);
+  if (asked.earlier !== undefined) line += " | earlier decision: " + asked.earlier;
+  let summary = view.plan.owner === null ? "" : " | owner: " + cell(view.plan.owner);
+  const labels = asked.peers
+    .filter((peer) => !peer.plan.closed)
+    .map(
+      ({ plan, row: other }) =>
+        `${cell(plan.slug)}/${cell(other.id)}` +
+        (plan.owner === null ? "" : ` (${cell(plan.owner)})`),
+    );
+  if (labels.length > 0) summary += " | also: " + capped({ full }, labels).join(", ");
   if (full || width(line + summary) <= PLAN_LINE_MAX) return line + summary;
   const hint = " | see --full for owner and related plans";
   return shown(line, PLAN_LINE_MAX - width(hint)) + hint;
+}
+
+function itemLine(full: boolean, { view, row, held }: Line, asked: Asked | undefined): string {
+  const cell = cellOf(full);
+  const who =
+    asked?.reuse !== undefined
+      ? "answer available, " + cell(asked.reuse)
+      : row.needs === true
+        ? "yes, " + cell(row.decision)
+        : row.needs === false
+          ? "no"
+          : `? (${cell(row.problem)})`;
+  const needs = row.group === "needs-owner";
+  let line =
+    `${cell(view.plan.slug)}: ${cell(row.item)} | ${cell(row.state)} | ${cell(row.ref)} | needs owner: ${who}` +
+    ` | ${cell(row.id)}: ${row.group}, ${held ? "blocked" : row.readiness}` +
+    (row.blockers.length > 0 && !needs ? ` (${cell(row.blockers[0] ?? "")})` : "");
+  if (held) line += " | paused";
+  else if (asked !== undefined) line = ownerLine(full, view, row, asked, line);
+  const last = needs ? undefined : itemDecisions(row)?.at(-1);
+  if (last === undefined) return line;
+  const said = ` | owner decision: ${cell(last.text)}`;
+  if (!full && width(line + said) > PLAN_LINE_MAX) line = shown(line, PLAN_LINE_MAX - width(said));
+  return line + said;
 }
 
 export function planBoard(
@@ -134,7 +121,7 @@ export function planBoard(
   const forge = join(resolve(env.cwd, env.assetsPath, ".."), ".forge-states.json");
   if (!absent(forge)) deferNow("forge cache needs Python");
   const now = seconds(clock(parsed, vars).stamp) ?? deferNow("time needs Python");
-  const ctx: Ctx = { now, full: parsed.flags.has("--full"), folded };
+  const ctx: Ctx = { now, parsed, full: parsed.flags.has("--full"), folded };
   const all = read();
   const views = all
     .filter((plan) => plan.span && !plan.closed)
@@ -146,19 +133,26 @@ export function planBoard(
   return report(ctx, all, views);
 }
 
+type Counts = { due: number; reuse: boolean };
+
+const lacksTable = (view: Status): boolean =>
+  view.plan.rows === undefined && view.plan.holds.length === 0;
+
 /** `_board_decision` without owner delivery: the one `action:` or `ok:` line. */
-function decide(ctx: Ctx, views: readonly Status[], rows: readonly Row[]): string {
-  const pending = rows.filter((row) => row.group === "needs-owner").length;
+function decision(ctx: Ctx, views: readonly Status[], lines: readonly Line[], counts: Counts) {
   const due = views.filter((view) => closeDue(ctx, view)).length;
-  const noTable = views.filter((view) => view.plan.rows === undefined).length;
-  const bad = rows.filter((row) => row.needs === null).length;
+  const noTable = views.filter(lacksTable).length;
+  const bad = lines.filter(({ row }) => row.needs === null).length;
   const fixes = [
     ...(noTable > 0 ? [`add an Items table to ${noTable} plan(s)`] : []),
     ...(bad > 0 ? [`fix ${bad} Needs owner cell(s)`] : []),
   ].join(" and ");
-  const owner = `bring the ${pending} owner decision(s) to the owner, one line each (SKILL.md Step 7)`;
+  const reuse = "reuse decision(s) via the listed decide commands before asking the owner";
+  const owner = `bring the ${counts.due} owner decision(s) to the owner, one line each (SKILL.md Step 7)`;
   const parts = [
-    ...(pending > 0 ? [owner] : []),
+    ...new Set(views.flatMap((view) => view.plan.holds)),
+    ...(counts.reuse ? [reuse] : []),
+    ...(counts.due > 0 ? [owner] : []),
     ...(fixes === "" ? [] : [`${fixes} (references/supervision.md#items-table)`]),
     ...(due > 0
       ? [`review ${due} finished plan(s) and run orch.py plan close <plan> --note TEXT`]
@@ -166,22 +160,29 @@ function decide(ctx: Ctx, views: readonly Status[], rows: readonly Row[]): strin
   ];
   return parts.length > 0
     ? "action: " + parts.join("; ")
-    : `ok: ${rows.length} item(s) across ${views.length} plan(s); none needs the owner`;
+    : `ok: ${lines.length} item(s) across ${views.length} plan(s); none needs the owner`;
 }
 
 function report(ctx: Ctx, all: readonly Plan[], views: readonly Status[]): SelectionResult {
-  const rows = views.flatMap((view) => view.rows.map((row) => ({ view, row })));
+  const rows = views.flatMap((view) =>
+    view.rows.map((row): Line => ({ view, row, held: view.plan.held.has(row.id) })),
+  );
   const needsOwner = rows.filter(({ row }) => row.group === "needs-owner");
-  for (const { view, row } of needsOwner) peers(all, view.plan, row);
-  const cell = (value: string | null) =>
-    filled(value) ? (ctx.full ? value : shown(value, 50)) : "-";
+  const pending = needsOwner.filter((line) => !line.held);
+  const { asked, commands, days } = answersOf(ctx.parsed, all, views, pending);
+  const cell = cellOf(ctx.full);
   const ordered = [...needsOwner, ...rows.filter(({ row }) => row.group !== "needs-owner")];
   const lines = [
-    ...ordered.map(({ view, row }) => itemLine(ctx.full, view, row)),
-    ...views
-      .filter((view) => view.plan.rows === undefined)
-      .map((view) => `${cell(view.plan.slug)}: no Items table in Current state`),
+    ...ordered.map((line) => itemLine(ctx.full, line, asked.get(line.row))),
+    ...views.filter(lacksTable).map((v) => `${cell(v.plan.slug)}: no Items table in Current state`),
   ];
+  const apply = (command: string) =>
+    !ctx.full && width("apply: " + command) > PLAN_LINE_MAX
+      ? "apply: rerun with --full for the decide command"
+      : "apply: " + command;
+  const earlier = [...days].map(
+    ([day, count]) => `note: earlier decision ${day} may apply (${count} item(s))`,
+  );
   const closing = views.filter((view) => closeDue(ctx, view)).map((view) => view.plan.slug);
   const plans = views
     .filter((view) => ctx.full || view.stale)
@@ -190,15 +191,14 @@ function report(ctx: Ctx, all: readonly Plan[], views: readonly Status[]): Selec
         `${view.stale ? "stale" : "plan"}: ${cell(view.plan.slug)} | updated ${view.age < 1e4 ? view.age : deferNow("age form needs Python")}h ago` +
         ` | 0 lagging | owner: ${cell(view.plan.owner)}`,
     );
+  const due = pending.length - commands.size;
   return handled(0, [
-    `board: ${views.length} plan(s), ${rows.length} item(s), ${needsOwner.length} need the owner`,
+    `board: ${views.length} plan(s), ${rows.length} item(s), ${due} need the owner`,
     ...capped(ctx, closing).map((name) => `close due: ${cell(name)}`),
+    ...capped(ctx, [...commands.values()]).map(apply),
+    ...capped(ctx, earlier),
     ...capped(ctx, lines),
     ...capped(ctx, plans),
-    decide(
-      ctx,
-      views,
-      rows.map(({ row }) => row),
-    ),
+    decision(ctx, views, rows, { due, reuse: commands.size > 0 }),
   ]);
 }

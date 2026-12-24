@@ -6,23 +6,33 @@ import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { pythonRegex } from "../../parity/regex.ts";
 import { heldItems, pauseView } from "../../plan-catalog/pauses.ts";
 import { scanFieldValues, trimNoBom } from "../../plan-catalog/queries.ts";
-import { defaultStatePrefixes, fold, type StatePrefixes } from "../../plan-catalog/states.ts";
-import { hold, owner, refsState } from "../../supervision/plan-fields.ts";
+import {
+  defaultStatePrefixes,
+  fold,
+  stateKind as longestKind,
+  type StatePrefixes,
+} from "../../plan-catalog/states.ts";
+import { hold, owner, refsState, trimTicks } from "../../supervision/plan-fields.ts";
 import { readBounded } from "../../supervision/plans.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 import { THREAD_ID_MAX } from "./args.ts";
 
-const OTHER_URL = pythonRegex(String.raw`://(?!github\.com/)`);
 const HARNESS = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
+const REPO_FIELDS = new Set(["repo", "forge repo", "repository"]);
+const FORGE_REPO = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\Z`, "iu");
+/** A `ref ` pause record without a ref, which Python matches against the plan itself. */
+const BLANK_REF = pythonRegex(String.raw`^ref \s*\Z`, "u");
 /** What `json.loads` reads as a number and `JSON.parse` rejects. */
-const NONFINITE = pythonRegex(String.raw`NaN|Infinity`);
+export const NONFINITE = pythonRegex(String.raw`NaN|Infinity`);
 const INSTANT = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,6})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?\Z`,
 );
 /** `fromisoformat` needs a leading year, so only these may parse outside `INSTANT`. */
 const YEARED = pythonRegex(String.raw`^[0-9]{4}`);
 const MAX_BYTES = 1024 * 1024;
+/** `forge_batch_size`: the longest ref range `_forge_refs` expands. */
+export const BATCH = 100;
 const HEADERS = new Map([
   ["id", "id"],
   ["item id", "id"],
@@ -52,8 +62,6 @@ const SEPARATOR = pythonRegex(String.raw`^:?-+:?\Z`);
 const OWNER_CELL = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
 const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const CLOSURE = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
-const SPACES = pythonRegex(String.raw`\s+`);
-const WORD = pythonRegex(String.raw`^[\p{L}\p{N}]`, "u");
 const DEFAULT = fold(defaultStatePrefixes);
 
 export type Row = {
@@ -70,6 +78,10 @@ export type Row = {
   readiness: string;
   blockers: string[];
   threads: string[];
+  /** The raw Decisions, Asked at and Rejected decisions cells. */
+  decisions: string;
+  asked: string;
+  rejected: string;
   /** `thread_harnesses`: the valid tag of each of the row's threads that has one. */
   harnesses: Record<string, string>;
 };
@@ -84,31 +96,24 @@ export type Plan = {
   owner: string | null;
   /** The plan names a repository, so Python would add its issue flow. */
   hasRepo: boolean;
+  /** `_plan_repo` without a default repository. */
+  repo: string | null;
   /** File modification time in seconds. */
   mtime: number;
-  /** `plan_holds` (tick only). */
+  /** `plan_holds`; the board reads them for open plans only. */
   holds: string[];
-  /** The item IDs a pause record holds (tick only). */
+  /** A record pauses the whole plan. */
+  paused: boolean;
+  /** The item IDs a pause record holds. */
   held: ReadonlySet<string>;
 };
 
 export type { StatePrefixes };
 
-/** `_state_kind` over the folded prefixes; the longest matching prefix wins. */
+/** `_state_kind` over the folded prefixes; text that only Python's casefold reads defers. */
 export function stateKind(state: string, folded: StatePrefixes = DEFAULT): string | undefined {
   if (state.toUpperCase().toLowerCase() !== state.toLowerCase()) deferNow("casefold needs Python");
-  const text = state.toLowerCase().split(SPACES).filter(Boolean).join(" ");
-  if (text === "dropped") return "done";
-  let best: [number, string | undefined] = [0, undefined];
-  for (const [kind, prefixes] of Object.entries(folded))
-    for (const prefix of prefixes)
-      if (
-        prefix.length > best[0] &&
-        text.startsWith(prefix) &&
-        !WORD.test(text.slice(prefix.length))
-      )
-        best = [prefix.length, kind];
-  return best[1];
+  return longestKind(state, folded);
 }
 
 function cells(line: string): string[] {
@@ -143,7 +148,6 @@ function harnessesOf(raw: string, threads: readonly string[]): Record<string, st
 function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, use: Use): Row {
   const cell = (key: string): string =>
     (values[columns.get(key) ?? -1] ?? "").split(ESCAPED).join("");
-  if (use === "board" && cell("decisions") !== "") deferNow("recorded owner decisions need Python");
   if (use === "board" && cell("updated").includes("W")) deferNow("week date needs Python");
   const owned = OWNER_CELL.exec(cell("owner"));
   const id = cell("id");
@@ -161,6 +165,9 @@ function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, 
     group: "",
     readiness: "",
     blockers: [],
+    decisions: cell("decisions"),
+    asked: cell("asked"),
+    rejected: cell("rejected"),
     threads,
     harnesses: use === "tick" ? harnessesOf(cell("harnesses"), threads) : {},
   };
@@ -192,7 +199,6 @@ function itemRows(
       const ruled = values.length > 0 && values.every((value) => SEPARATOR.test(value));
       if (next === at + 1 && ruled) continue;
       if (values.length !== head.length) deferNow("row width needs Python");
-      if (use === "board" && OTHER_URL.test(values.join(" "))) deferNow("URL refs need Python");
       rows.push(rowOf(values, columns, use));
     }
     return rows;
@@ -300,11 +306,18 @@ function tickView(text: string): ReturnType<typeof pauseView> {
   }
 }
 
+/** `_plan_repo` of the plan's text up to the end of Current state. */
+function planRepo(last: string | undefined): string | null {
+  const name = trimTicks(last ?? "");
+  const tail = name.split("/")[1];
+  return FORGE_REPO.test(name) && tail !== "." && tail !== ".." ? name.toLowerCase() : null;
+}
+
 /**
  * `plan_holds`, and `plan_hold(plan, ref=<item ID>)` for each row. `heldItems` takes one PR / issue
  * cell per ID, so repeated IDs whose cells differ defer.
  */
-function holdsOf(plan: Plan, text: string, keys: readonly string[]): void {
+function holdsOf(plan: Plan, text: string, keys: readonly string[], use: Use): void {
   if (keys.length === 0) return;
   const refs = new Map<string, string | undefined>();
   for (const row of plan.rows ?? []) {
@@ -312,14 +325,15 @@ function holdsOf(plan: Plan, text: string, keys: readonly string[]): void {
       deferNow("pause records over repeated item IDs need Python");
     refs.set(row.id, row.ref);
   }
-  plan.holds = (keys.includes("plan") ? ["plan"] : keys).map((key) => hold(plan.slug, key));
+  plan.paused = keys.includes("plan");
+  plan.holds = (plan.paused ? ["plan"] : keys).map((key) => hold(plan.slug, key));
+  const odd = () =>
+    keys.some((key) => BLANK_REF.test(key)) || [...refs.keys()].some((id) => !ITEM_ID.test(id));
+  if (use === "board" && odd()) deferNow("pause records over this plan need Python");
   plan.held = heldItems(text, refsState([...refs]), [...refs.keys()]);
 }
 
-/**
- * `read_pause_plan` of one regular file; a link itself and odd bytes defer. The board also defers
- * on pause records; the tick reads them.
- */
+/** `read_pause_plan` of one regular file; a link itself and odd bytes defer. */
 export function readBoardPlan(
   path: string,
   slug: string,
@@ -329,7 +343,6 @@ export function readBoardPlan(
   const { bytes, mtime } = snapshotOf(path);
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   const view = use === "board" ? pauseView(text) : tickView(text);
-  if (use === "board" && view.keys.length > 0) deferNow("pause records need Python");
   const plan: Plan = {
     slug,
     span: false,
@@ -337,8 +350,10 @@ export function readBoardPlan(
     rows: undefined,
     owner: null,
     hasRepo: false,
+    repo: null,
     mtime,
     holds: [],
+    paused: false,
     held: new Set(),
   };
   if (view.span === undefined) return plan;
@@ -348,9 +363,11 @@ export function readBoardPlan(
   plan.closed = view.plain.slice(start + 1, end).some((line) => CLOSURE.test(line));
   plan.rows = itemRows(view.plain, start, end, use);
   plan.owner = owner(view.plain, end, THREAD_ID_MAX);
-  plan.hasRepo = scanFieldValues(head, new Set(["repo", "forge repo", "repository"])).length > 0;
+  const repos = scanFieldValues(head, REPO_FIELDS);
+  plan.hasRepo = repos.length > 0;
+  plan.repo = planRepo(repos.at(-1));
   if (use === "board") project(plan.rows ?? [], folded);
-  else holdsOf(plan, text, view.keys);
+  if (use === "tick" || !plan.closed) holdsOf(plan, text, view.keys, use);
   return plan;
 }
 

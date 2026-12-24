@@ -6,7 +6,7 @@ import { preference } from "../../core/assets.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { deferNow } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
-import { seconds } from "./board-plans.ts";
+import { BATCH, seconds } from "./board-plans.ts";
 import { quietLedger } from "./extras-ledger.ts";
 import { noWorktreeSummary } from "./extras-worktree.ts";
 import { absent, type BoardEnv } from "./sandbox.ts";
@@ -18,6 +18,7 @@ const BOARD_SETTINGS: readonly (readonly [string, readonly unknown[]])[] = [
   ["close_after_days", [2]],
   ["default_repo", []],
   ["reconcile", [false]],
+  ["forge_batch_size", [BATCH]],
 ];
 
 export function requirePortedSections(env: BoardEnv, args: Parsed, assets: AssetsView): void {

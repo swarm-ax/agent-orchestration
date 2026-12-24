@@ -165,19 +165,16 @@ const cases: Spec[] = [
     name: "a ref shared with a pending decision",
     args: SOON,
     files: { ...mixed, "dup.md": plan("", [row("d1", "pending", "#13")]) },
-    defers: true,
   },
   ...["#10-14", "#10 – #14", "#012"].map((ref) => ({
     name: `a pending ref against ${ref}`,
     args: SOON,
     files: { "x.md": pending("acme/widgets#12", "acme/widgets" + ref) },
-    defers: true,
   })),
   {
     name: "a pending range",
     args: SOON,
     files: { "x.md": pending("#10-14", "#99") },
-    defers: true,
   },
   {
     name: "conversation state without an offset",
