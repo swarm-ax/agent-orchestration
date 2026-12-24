@@ -2,7 +2,7 @@ import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, type Parsed, type Spec } from "./argv.ts";
 import { plainAssets, rejected } from "./check-data.ts";
 import { currentGh, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
-import { localCatalog } from "./check-local.ts";
+import { localCatalog, type LocalCatalog } from "./check-local.ts";
 import { plainCatalog, preferenceWarnings } from "./check-notes.ts";
 import { runtimeNotes } from "./check-runtime.ts";
 import { mapping, pinned } from "./check-yaml.ts";
@@ -21,18 +21,30 @@ const MAX_LIST = 1 << 20;
 const CATALOG_SHA = "82e0c58e3ac6274372b791fc672017bd47925f5fd754a3d979f05dfd7d96184c";
 const EXAMPLE_SHA = "a5fd2a010775580f5fa2e0dd1baa6c0682dee3c20603aad821831f09f46ad5c4";
 const FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 86_400_000;
+type Yaml = ReturnType<typeof mapping>;
+type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
+
+/**
+ * The assets and merged catalog `check` reads, for an assets file it finds nothing to say about;
+ * anything else defers.
+ */
+export function checkedAssets(full: string, now: number, every: boolean): Checked {
+  const assets = mapping(full, "catalog and assets checks need Python", MAX_LIST);
+  const shipped = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
+  const local = localCatalog(full, now, every, MAX_LIST);
+  const catalog = local?.catalog ?? shipped;
+  const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
+  if (!plainAssets(assets, example, catalog)) deferNow("the assets file needs the full check");
+  if (local === undefined && now >= FRESH_UNTIL) deferNow("a catalog index is stale");
+  return { assets, catalog, local };
+}
+
 function cleanCheck({ flags, on }: Parsed, ctx: OpsContext): SelectionResult {
   if (flags.has("--now") || flags.has("--catalog")) deferNow("these flags need Python");
   const now = ctx.now?.() ?? Date.now();
   const path = assetsFile(ctx, flags.get("--assets"));
   const full = fromCwd(ctx.cwd, path);
-  const assets = mapping(full, "catalog and assets checks need Python", MAX_LIST);
-  const shipped = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
-  const local = localCatalog(full, now, on.has("--full"), MAX_LIST);
-  const catalog = local?.catalog ?? shipped;
-  const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
-  if (!plainAssets(assets, example, catalog)) deferNow("the assets file needs the full check");
-  if (local === undefined && now >= FRESH_UNTIL) deferNow("a catalog index is stale");
+  const { assets, catalog, local } = checkedAssets(full, now, on.has("--full"));
   const warnings = preferenceWarnings(assets, catalog, path, on.has("--full"));
   const notes = runtimeNotes(assets.get("preferences"), ctx.env);
   const quiet =
