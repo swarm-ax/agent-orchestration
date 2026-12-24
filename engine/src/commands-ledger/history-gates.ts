@@ -3,7 +3,7 @@ import { repoKey, validRepoName } from "../commands/landing/identity.ts";
 import { instant } from "../commands/ledger/gate-rows.ts";
 import { gateLines, gateStats } from "../commands/ledger/gate-stats.ts";
 import type { HistoryAssets } from "../commands/ledger/history-assets.ts";
-import { rowsOf } from "../commands/ledger/history-rows.ts";
+import { rowsOf } from "../host/ledger.ts";
 import { text, type Flags } from "./argv.ts";
 import { handled, refuse, type LedgerCommandResult } from "./types.ts";
 
@@ -20,6 +20,6 @@ export function gateView(flags: Flags, source: HistoryAssets): LedgerCommandResu
   // `historyAssets` defers any repository alias, so the key is the whole answer.
   const repo = name === "" ? "" : repoKey(name);
   const filter = { since: since?.micros ?? null, repo, ref: text(flags, "--ref") };
-  const stats = gateStats(rowsOf(source.folder), { ...filter, routes: new Map() });
+  const stats = gateStats(rowsOf(source.folder, ["gate"]), { ...filter, routes: new Map() });
   return handled(0, gateLines(stats));
 }

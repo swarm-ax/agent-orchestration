@@ -72,14 +72,30 @@ const markFloat = (token: string): string => {
 };
 
 // A number needs marking only as a float, which in valid JSON follows a separator, or as a
-// non-finite or overflowing number. `hint` is the cheap test nearly every row without one fails; a
-// match inside a string only takes the slow path.
-const hint = pythonRegex(String.raw`[0-9][.eE]|NaN|Infinity`);
+// non-finite or overflowing number. A match inside a string only takes the slow path.
 const marked = pythonRegex(
   String.raw`(?:^|[:\[,])[ \t\r\n]*-?[0-9]+[.eE]|NaN|Infinity|[0-9][eE]\+?[0-9]{3}`,
 );
-const huge = pythonRegex(String.raw`[0-9]{200}`);
-const mayMark = (raw: string): boolean => (hint.test(raw) && marked.test(raw)) || huge.test(raw);
+
+/**
+ * Whether `raw` may hold such a number: 200 digits in a row, or a match of `marked`, which needs a
+ * digit before `.`, `e` or `E`, or a spelled constant.
+ * A loop, not a regex: this runs on every ledger row, and a native regex scan costs ten rows' parse.
+ */
+function mayMark(raw: string): boolean {
+  let digits = 0;
+  let pointed = false;
+  for (let at = 0; at < raw.length; at++) {
+    const code = raw.charCodeAt(at);
+    if (code >= 48 && code <= 57) {
+      if (++digits === 200) return true;
+    } else {
+      pointed ||= digits > 0 && (code === 46 || code === 69 || code === 101);
+      digits = 0;
+    }
+  }
+  return (pointed || raw.includes("NaN") || raw.includes("Infinity")) && marked.test(raw);
+}
 
 /** Python `json.loads` with floats told apart from integers; `undefined` when invalid. */
 export function parseJson(raw: string): unknown {
