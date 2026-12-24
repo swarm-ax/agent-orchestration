@@ -31,7 +31,25 @@ const cases: Case[] = [
     defers: true,
     reason: "argparse",
   }),
-  on("a non-ASCII extra", ["p.md", "a", "é"], { defers: true, reason: "argparse" }),
+  on("a non-ASCII extra", ["p.md", "a", "é — x"]),
+  on("a non-ASCII extra in a Latin-1 locale defers", ["p.md", "a", "é"], {
+    env: { LC_ALL: "en_US.ISO-8859-1" },
+    defers: true,
+    reason: "non-ASCII",
+  }),
+  on("an extra holding a replacement character defers", ["p.md", "a", "x\uFFFD"], {
+    defers: true,
+    reason: "read differently",
+  }),
+  on("an extra holding a lone surrogate defers", ["p.md", "a", "x\uD800"], {
+    defers: true,
+    reason: "read differently",
+  }),
+  on("an extra under a UTF-16 Python output defers", ["p.md", "a", "b"], {
+    env: { PYTHONIOENCODING: "utf-16" },
+    defers: true,
+    reason: "not UTF-8",
+  }),
   on("an extra beside an unknown flag", ["p.md", "a", "b", "--bogus"], { defers: true }),
   on("an extra beside a URL ref", ["p.md", "a", "b", "--ref", "https://x.test/y"], {
     defers: true,

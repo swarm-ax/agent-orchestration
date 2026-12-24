@@ -34,7 +34,7 @@ const baseEnv: Vars = { HOME: box, PATH: process.env.PATH ?? "" };
 
 /** Runs the handler with `vars` as the caller's environment (`dispatch-check` reads the process's). */
 function engine(command: Command, argv: string[], vars: Vars = {}, tty = false) {
-  const names = ["FORCE_COLOR", "PYTHON_COLORS", "NO_COLOR", "TERM"];
+  const names = ["FORCE_COLOR", "PYTHON_COLORS", "NO_COLOR", "TERM", "PYTHONIOENCODING"];
   const saved = names.map((name) => [name, process.env[name]] as const);
   const wasTty = process.stdout.isTTY;
   for (const name of names) delete process.env[name];
@@ -91,6 +91,12 @@ function bridge(command: Command, vars: Vars) {
 for (const command of commands) {
   void test(`${command} --help defers where the bridge would colour it`, () => {
     for (const vars of [{ FORCE_COLOR: "1", PYTHON_COLORS: "0" }, { FORCE_COLOR: "1" }])
+      assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
+  });
+
+  // Python writes its help in that encoding, so even ASCII text comes out as other bytes.
+  void test(`${command} --help defers where Python writes another encoding`, () => {
+    for (const vars of [{ PYTHONIOENCODING: "utf-16" }, { PYTHONIOENCODING: "latin-1" }])
       assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
   });
 

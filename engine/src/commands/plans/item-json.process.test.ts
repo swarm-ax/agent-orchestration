@@ -29,6 +29,18 @@ const withDecisions = (cell: string, name = "Decisions"): string =>
     `${HEAD} ${name} |`,
     `${SEP} --- |`,
   );
+// Tags in another order than the threads, one that is not a harness tag, one for no thread of the row.
+const TAGS = '{"7": "codex", "t-2": "claude", "t-1": "Bad Tag", "t-9": "x"}';
+const withTags = (threadsCell: string, tags: string): string =>
+  plan(
+    [
+      `| a | First | pending | #1 | no | ${threadsCell} |  |  |  | ${tags} |`,
+      "| b | Second | pending | #1 | no |  |  |  |  |  |",
+    ],
+    ["Owner thread: t-1"],
+    `${HEAD} Thread harnesses |`,
+    `${SEP} --- |`,
+  );
 const cases: Case[] = [
   one("state change", ["a", "--state", "done"], base),
   one("note change", ["a", "--note", "hello"], base),
@@ -75,7 +87,7 @@ const cases: Case[] = [
     plan([row("a", "A")], ["<!-- orch:closed 2026-01-01T00:00:00+00:00 -->"]),
     { defers: true, reason: "item --json reads" },
   ),
-  one("read a missing row defers", ["zz"], base, { defers: true }),
+  one("read a missing row defers", ["zz"], base, { defers: true, reason: "missing item" }),
   one("read beside a short row defers", ["a"], plan([row("a", "A"), "| b | B |"]), {
     defers: true,
     reason: "item --json reads",
@@ -92,8 +104,13 @@ const cases: Case[] = [
     defers: true,
     env: { LC_ALL: "en_US.ISO-8859-1" },
   }),
-  one("read a thread harnesses column defers", ["a"], withDecisions("t-1", "Thread harnesses"), {
+  one("read a row's thread harnesses", ["a"], withTags("t-1, t-2, 7", TAGS)),
+  one("read an empty thread harnesses cell", ["a"], withTags("t-1", "")),
+  one("read thread harnesses that are not an object", ["a"], withTags("t-1", '["t-1"]')),
+  one("read thread harnesses without threads", ["a"], withTags("", TAGS)),
+  one("read an unreadable thread harnesses cell defers", ["a"], withTags("t-1", "{bad"), {
     defers: true,
+    reason: "invalid Thread harnesses",
   }),
   one("missing row defers", ["zz", "--note", "x"], base, { defers: true }),
   one("blocked state defers", ["a", "--state", "blocked"], base, { defers: true }),
