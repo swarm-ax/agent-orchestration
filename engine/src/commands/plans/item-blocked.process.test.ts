@@ -84,6 +84,12 @@ const cases: Case[] = [
   blocked("quiet after friction on a forge ref of the row", [entry("#5")], withRef("#5")),
   blocked("quiet after friction on the pull request form", [entry("PR-5")], withRef("#5")),
   blocked("quiet after friction on the qualified form", [entry("o/r#5")], withRef("o/r#5")),
+  blocked("quiet after friction on the qualified form of a bare ref", [entry("o/r#5")], {
+    ...withRef("#5"),
+  }),
+  blocked("quiet after friction on a whole ref around a forge ref", [entry("see #5")], {
+    ...withRef("see #5"),
+  }),
   blocked("quiet after friction on an issue URL", [entry("https://github.com/o/r/issues/5")], {
     ...withRef("#5"),
   }),
@@ -99,6 +105,7 @@ const cases: Case[] = [
   }),
   blocked("a forge ref of another repository", [entry("#5", { repo: "x" })], withRef("x/x#5")),
   blocked("quiet after friction on a part of a text ref", [entry("y2")], withRef("y1, y2")),
+  blocked("quiet after friction on a part after a semicolon", [entry("y2")], withRef("y1; y2")),
   blocked("quiet after friction on the whole text ref", [entry("y one")], withRef("y one")),
   blocked("quiet after friction on the given ref", [entry("#7")], {
     args: ["p.md", "a", "--state", "blocked", "--ref", "#7", ...NOW],
