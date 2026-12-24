@@ -1,0 +1,80 @@
+name: Release back
+# A rollback (#842): a new release number with the tree and engine pins of the older release `back_to`, then
+# `stable` moves to it by fast-forward. It builds nothing and never finishes a half release. Without
+# `publish: true` it is a dry run that pushes no ref and publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      back_to:
+        description: The release tag to return to, such as v1.4.2
+        type: string
+        required: true
+      reason:
+        description: One line for the changelog
+        type: string
+        required: true
+      publish:
+        description: Push the tag and stable and publish the release (default is a dry run)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# No concurrency group, so no pending rollback is cancelled: when releases race, the fast-forward push of
+# `stable` decides, and a rollback that loses plans again on the new tip.
+jobs:
+  back:
+    if: ${{ !inputs.publish || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      PUBLISH: ${{ inputs.publish }}
+      BACK_TO: ${{ inputs.back_to }}
+      REASON: ${{ inputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: engine/package.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: bash scripts/worktree-setup.sh
+      - name: Install the skill validator
+        run: |
+          venv="$RUNNER_TEMP/validator-venv"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install skills-ref==0.1.1
+          printf '%s\n' "$venv/bin" >> "$GITHUB_PATH"
+      # As in release.yml: today the job token; a GitHub App token from a `release` environment replaces it.
+      - name: Release token
+        id: token
+        if: inputs.publish
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf 'token=%s\n' "$TOKEN" >> "$GITHUB_OUTPUT"
+      # Mirrors the engine release that back_to pins, checks the new release commit with it, then tags and
+      # publishes it and moves stable. A dry run reads that engine release with the job token.
+      - name: Roll back
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token || github.token }}
+        run: |
+          args=(back --state "$RUNNER_TEMP/release" --back-to "$BACK_TO" --reason "$REASON")
+          if [ "$PUBLISH" = true ]; then
+            header=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            echo "::add-mask::$header"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $header"
+            args+=(--publish)
+          fi
+          node engine/tooling/release/publish.ts "${args[@]}"

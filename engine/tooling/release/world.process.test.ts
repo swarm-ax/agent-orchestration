@@ -12,7 +12,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { releaseFiles, TARGETS } from "../release-manifest.ts";
-import type { Options } from "./publish.ts";
+import { plan, prepare, publish, type Options } from "./publish.ts";
 import {
   baseFiles,
   fragment,
@@ -29,13 +29,28 @@ const PATH = process.env.PATH ?? "";
 
 // The fake gh keeps each published release in $FAKE_GH/<tag>/ and refuses what gh refuses.
 const FAKE_GH = `import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 const [command, sub, tag = "", ...rest] = process.argv.slice(2);
 const flag = (name) => rest[rest.indexOf(name) + 1];
 const fail = (text) => { process.stderr.write(text + "\\n"); process.exit(1); };
 const dir = join(process.env.FAKE_GH, tag);
+const LATEST = join(process.env.FAKE_GH, "..", "latest");
 if (command !== "release" || flag("--repo") !== "${GITHUB}") fail("unexpected gh call");
+if (sub === "view") process.exit(existsSync(dir) ? 0 : (fail("release not found"), 1));
+if (sub === "download") {
+  if (!existsSync(dir)) fail("release not found");
+  mkdirSync(flag("--dir"), { recursive: true });
+  for (const name of readdirSync(dir).filter((name) => name !== ".release.json"))
+    copyFileSync(join(dir, name), join(flag("--dir"), name));
+  process.exit(0);
+}
+if (sub === "edit" && rest[0] === "--latest") {
+  if (!existsSync(dir)) fail("release not found");
+  if (existsSync(LATEST + "-fails")) fail("HTTP 502: Bad Gateway");
+  writeFileSync(LATEST, tag);
+  process.exit(0);
+}
 if (sub !== "create" || !rest.includes("--verify-tag")) fail("unexpected gh call");
 if (existsSync(dir)) fail("a release with the same tag name already exists: " + tag);
 try {
@@ -46,9 +61,11 @@ const assets = rest.slice(0, rest.findIndex((arg) => arg.startsWith("--")));
 for (const asset of assets) copyFileSync(asset, join(dir, basename(asset)));
 const latest = rest.find((arg) => arg.startsWith("--latest="));
 writeFileSync(join(dir, ".release.json"), JSON.stringify({ latest, notes: flag("--notes") }));
+if (latest === "--latest=true") writeFileSync(LATEST, tag);
 `;
 
 const VALIDATOR = `#!/bin/sh
+[ -z "$GH_TOKEN" ] || { echo "the validator got a token" >&2; exit 1; }
 [ "$1" = validate ] && grep -qx 'name: agent-orchestration' "$2/SKILL.md" && exit 0
 echo "invalid skill: $2" >&2
 exit 1
@@ -85,10 +102,22 @@ export type World = Scratch & {
   refs: () => string;
   releases: () => string[];
   release: (tag: string) => { latest: string; notes: string; assets: string[] };
+  latest: () => string;
   published: () => string[];
 };
 
 export const short = (sha: string): string => sha.slice(0, 9);
+
+/** The workflow's first two steps: plan, then build and check. */
+export async function ready({ options }: Run): Promise<void> {
+  await plan(options);
+  await prepare(options);
+}
+
+export async function release(run: Run): Promise<string> {
+  await ready(run);
+  return publish(run.options);
+}
 
 /**
  * A bare remote with main P → S0 → C1 → C2. S0 is release v1.0.0 of cut P (also the stable tip), with its
@@ -110,7 +139,12 @@ export function world(t: TestContext): World {
     },
   );
   writeFileSync(join(bin, "agentskills"), VALIDATOR, { mode: 0o755 });
-  Object.assign(process.env, { PATH: `${bin}:${PATH}`, FAKE_GH: gh, FAKE_REMOTE: s.repo });
+  Object.assign(process.env, {
+    PATH: `${bin}:${PATH}`,
+    FAKE_GH: gh,
+    FAKE_REMOTE: s.repo,
+    GH_TOKEN: "a token only gh may read",
+  });
   const engine = join(gh, "engine-v1.0.0");
   const pins = fakeEngine("1.0.0", "a".repeat(40), engine);
   const launcher = Object.fromEntries(
@@ -138,6 +172,8 @@ export function world(t: TestContext): World {
   ])
     s.git("update-ref", ref, ref === "refs/heads/main" ? C2 : S0);
   mkdirSync(join(gh, "v1.0.0"));
+  writeFileSync(join(root, "latest"), "v1.0.0");
+  const latest = () => readFileSync(join(root, "latest"), "utf8");
   const tip = (ref: string) => {
     try {
       return s.git("rev-parse", "-q", "--verify", `${ref}^{commit}`);
@@ -145,7 +181,7 @@ export function world(t: TestContext): World {
       return "";
     }
   };
-  const release = (tag: string) => ({
+  const releaseOf = (tag: string) => ({
     ...(JSON.parse(readFileSync(join(gh, tag, ".release.json"), "utf8")) as {
       latest: string;
       notes: string;
@@ -206,8 +242,9 @@ export function world(t: TestContext): World {
     next: (parent, files) => s.commit({ ...two, ...files }, [parent]),
     tip,
     refs: () => s.git("for-each-ref", "--format=%(refname) %(objectname)"),
-    releases: () => readdirSync(gh).sort(),
-    release,
+    releases: () => [...readdirSync(gh).sort(), `latest ${latest()}`],
+    release: releaseOf,
+    latest,
     published,
   };
 }

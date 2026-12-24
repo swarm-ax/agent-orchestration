@@ -53,13 +53,14 @@ async function step(file: string, args: string[], env: NodeJS.ProcessEnv): Promi
 
 /**
  * Checks the release commit itself: validates its skill, installs the skill in a temporary HOME with the
- * binaries served from `mirror` (as engine-v<version>/<asset>) on 127.0.0.1, and runs --self-check.
+ * binaries served from `mirror` (as engine-v<version>/<asset>) on 127.0.0.1, and runs --self-check. Each
+ * step gets only PATH and the temporary HOME, so no token reaches the validator, the launcher or the engine.
  */
 export async function checkRelease(
   repo: string,
   commit: string,
   mirror: string,
-  expect: { version: string; tree: string },
+  expect: { version: string; tree?: string },
   validate = ["agentskills", "validate"],
 ): Promise<void> {
   const home = mkdtempSync(join(resolve(tmpdir()), "ao-release-home-"));
@@ -82,21 +83,19 @@ export async function checkRelease(
     if (archive.status !== 0 || unpack.status !== 0)
       throw new Error(`cannot unpack ${SKILL} of ${commit}`);
     const skill = join(home, ".agents", SKILL);
-    await step(validate[0] ?? "", [...validate.slice(1), skill], process.env);
+    const bare = { PATH: process.env.PATH, HOME: home };
+    await step(validate[0] ?? "", [...validate.slice(1), skill], bare);
     await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
     const { port } = server.address() as AddressInfo;
-    const env = {
-      PATH: process.env.PATH,
-      HOME: home,
-      AO_RELEASE_BASE_URL: `http://127.0.0.1:${port}`,
-    };
+    const env = { ...bare, AO_RELEASE_BASE_URL: `http://127.0.0.1:${port}` };
     const orch = join(skill, "scripts", "orch");
     await step("sh", [orch, "install"], env);
     const native = { ...env, AO_ENGINE: "native", AO_NATIVE: "require" };
     const report = await step("sh", [orch, "--self-check"], native);
     const spoof = { ...native, AO_BUILD_ENGINE_VERSION: "spoof", AO_BUILD_SOURCE_TREE: "spoof" };
     const { schema, engine_version, source_tree } = JSON.parse(report) as Record<string, unknown>;
-    const valid = schema === 1 && engine_version === expect.version && source_tree === expect.tree;
+    const tree = expect.tree ?? source_tree;
+    const valid = schema === 1 && engine_version === expect.version && source_tree === tree;
     if (!valid || (await step("sh", [orch, "--self-check"], spoof)) !== report)
       throw new Error(`--self-check of the installed engine reported ${report.trim()}`);
   } finally {
