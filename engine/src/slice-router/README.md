@@ -169,13 +169,13 @@ with the TypeScript source against the real `orch.py`. The file holds real argum
 private and delete it afterwards.
 
 - Only listed write-free forms run, and Python only after the engine handled the call, so a form
-  that would write (such as `item handoff` with an open dispatch request) reaches neither.
-- Each call records into its own temporary state folder, removed after it, so `operator-turn
-  status` sees no turn and a difference's outputs are not kept: the input line number is printed.
+  that would write (such as `item handoff`, which is not compared) reaches neither.
+- Each call records into its own temporary state folder, removed after it, so a difference's
+  outputs are not kept: the input line number is printed.
 - The kept rows (names only, `engine-shadow-replays.jsonl`) are those of the latest replay. A call
   repeated in the file counts once.
 - Live and replay counts are printed apart. Stage 1 adds them; stage 2 does not, since whether
-  replays count there is undecided.
+  replays count there is undecided. A form with a `different` call shows no progress.
 
 ## Slice A dispatcher
 

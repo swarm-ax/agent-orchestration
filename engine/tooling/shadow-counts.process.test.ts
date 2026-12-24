@@ -69,14 +69,14 @@ await test("live rows are counted per form, from every day file", () => {
   const of = (name: string) => rows.find((row) => row.startsWith(`${name} `)) ?? "";
   assert.match(
     of("classify"),
-    /stage 1 +live same=2 different=1 unstable=1 defer=0 paused=1 sampled-out=1 \| replay same=1 different=0 unstable=0 defer=0 \| toward 50: 3 \(live 2 \+ replay 1\)$/u,
+    /stage 1 +live same=2 different=1 unstable=1 defer=0 paused=1 sampled-out=1 \| replay same=1 different=0 unstable=0 defer=0 \| toward 50: blocked by 1 different$/u,
   );
   assert.match(
     of("history"),
     /stage 2 +live same=1 .*\| toward 300: live 1; replay 2, not summed$/u,
   );
   assert.match(of("item ready"), /live same=1 /u);
-  assert.match(of("item handoff"), /live same=0 different=0 unstable=0 defer=1 /u);
+  assert.equal(of("item handoff"), "");
   assert.match(of("policy"), /live same=0 different=0 unstable=0 defer=0 paused=0 /u);
   assert.match(of("stage 2 total"), /toward 300: live 2; replay 2, not summed$/u);
   assert.match(out, /^skipped record lines: live 2, replay 0$/mu);
@@ -172,15 +172,15 @@ await test("a replay compares only write-free calls with Python and keeps names 
   assert.match(of("policy"), /replay same=1 different=1 unstable=0 defer=0 /u);
   for (const name of ["plan-check", "operator-turn status", "item ready", "history"])
     assert.match(of(name), /live same=0 .*replay same=1 different=0 unstable=0 defer=0 /u, name);
-  assert.match(of("item handoff"), /replay same=0 different=0 unstable=0 defer=1 /u);
-  assert.match(out, /^replayed 9 calls, skipped 8 not comparable and 1 repeated$/mu);
+  assert.equal(of("item handoff"), "");
+  assert.match(out, /^replayed 8 calls, skipped 9 not comparable and 1 repeated$/mu);
   assert.match(out, /^different: input lines 4$/mu);
   const folder = join(state, "agent-orchestration/engine-calls");
   assert.deepEqual(readdirSync(folder), ["engine-shadow-replays.jsonl"]);
   const kept = readFileSync(join(folder, "engine-shadow-replays.jsonl"), "utf8");
   for (const value of ["s3cret", "differ-me", "pruning", "item-7", work])
     assert.equal((out + kept).includes(value), false, value);
-  assert.equal(kept.trim().split("\n").length, 9);
+  assert.equal(kept.trim().split("\n").length, 8);
   assert.deepEqual(readdirSync(scratch), []);
   // A second replay replaces the kept rows rather than adding to them.
   assert.equal(counts(env, ["--replay", input]), out);

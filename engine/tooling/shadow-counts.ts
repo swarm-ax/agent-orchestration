@@ -16,15 +16,7 @@ import { due } from "../src/slice-router/shadow.ts";
 import { approved } from "../src/slice-router/stages.ts";
 import { runNodePorted } from "../src/slice-router/wire-node.ts";
 
-const FORMS = [
-  "classify",
-  "policy",
-  "plan-check",
-  "operator-turn status",
-  "item ready",
-  "item handoff",
-  "history",
-];
+const FORMS = ["classify", "policy", "plan-check", "operator-turn status", "item ready", "history"];
 const THRESHOLD = { 1: 50, 2: 300 } as const;
 const COUNTED = ["same", "different", "unstable", "defer", "paused", "sampled-out"] as const;
 const REPLAYS = "engine-shadow-replays.jsonl";
@@ -56,7 +48,8 @@ const columns = (counts: Tally, names: readonly (typeof COUNTED)[number][]) =>
   names.map((name) => `${name}=${counts[name]}`).join(" ");
 
 /** Stage 1 may include replays; whether stage 2 may is undecided, so it gets no sum. */
-function toward(stage: 1 | 2, live: number, replay: number): string {
+function toward(stage: 1 | 2, live: number, replay: number, different: number): string {
+  if (different > 0) return `toward ${THRESHOLD[stage]}: blocked by ${different} different`;
   const count =
     stage === 1
       ? `${live + replay} (live ${live} + replay ${replay})`
@@ -67,7 +60,7 @@ function toward(stage: 1 | 2, live: number, replay: number): string {
 function table(now: Records, before: Records): string {
   const live = tally(now);
   const replays = tally(before);
-  const total = { live: 0, replay: 0 };
+  const total = { live: 0, replay: 0, different: 0 };
   const lines = FORMS.map((form) => {
     const stage = approved(form.split(" ")) ? 1 : 2;
     const ran = live.get(form) as Tally;
@@ -75,13 +68,14 @@ function table(now: Records, before: Records): string {
     if (stage === 2) {
       total.live += ran.same;
       total.replay += again.same;
+      total.different += ran.different + again.different;
     }
     return (
       `${form.padEnd(20)} stage ${stage}  live ${columns(ran, COUNTED)} | ` +
-      `replay ${columns(again, COUNTED.slice(0, 4))} | ${toward(stage, ran.same, again.same)}`
+      `replay ${columns(again, COUNTED.slice(0, 4))} | ${toward(stage, ran.same, again.same, ran.different + again.different)}`
     );
   });
-  lines.push(`stage 2 total        ${toward(2, total.live, total.replay)}`);
+  lines.push(`stage 2 total        ${toward(2, total.live, total.replay, total.different)}`);
   lines.push(`skipped record lines: live ${now.skipped}, replay ${before.skipped}`);
   return lines.join("\n") + "\n";
 }
