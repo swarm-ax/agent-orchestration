@@ -112,7 +112,11 @@ export function captureDispatch(
       maxBuffer: 16 * 1024 * 1024,
     });
     if (done.error !== undefined || done.status === null) return undefined;
-    return { code: done.status, stdout: stdout === "inherit" ? Buffer.alloc(0) : done.stdout, stderr: done.stderr };
+    return {
+      code: done.status,
+      stdout: stdout === "inherit" ? Buffer.alloc(0) : done.stdout,
+      stderr: done.stderr,
+    };
   } catch {
     return undefined;
   }
