@@ -23,6 +23,8 @@ const ESCAPES = new Map([
 export type Records = Map<string, string>;
 
 // A Ref cell no pause lookup can match to a row ID.
+const TABLE_ROW = pythonRegex(String.raw`^[\t-\r\x1c-\x20]*\|`);
+const THREAD = pythonRegex("thread", "i");
 const LOCAL_REF = pythonRegex(String.raw`^(?:#[0-9]+|-)?\Z`);
 
 /**
@@ -76,8 +78,15 @@ function dumpRecords(records: Records): string {
 export const recordLine = (records: Records, eol: string): string =>
   `${MARKER}${dumpRecords(records)}${END}${eol}`;
 
-export const withoutMd = (path: string): string =>
-  path.endsWith(".md") ? path.slice(0, -3) : path;
+const withoutMd = (path: string): string => (path.endsWith(".md") ? path.slice(0, -3) : path);
+
+/** A pause lists the children and due wakeups it must cancel: only a plan with none has a fixed output. */
+export function requireNoChildren(plan: Plan, [start, end]: readonly [number, number]): void {
+  const rows = plan.plain.slice(start, end);
+  const threaded = rows.some((line) => TABLE_ROW.test(line) && THREAD.test(line));
+  if (threaded || !isAbsent(withoutMd(plan.path) + ".threads.json"))
+    deferNow("a pause lists child threads");
+}
 
 /** `_hold` without the `hold ... until` frame: `plan <slug>` or `item <slug>/<id>`. */
 export function scopeOf(path: string, key: string): string {

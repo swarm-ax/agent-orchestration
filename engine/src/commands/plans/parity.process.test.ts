@@ -202,7 +202,6 @@ const cases: Case[] = [
 
 // Everything the oracle reads or does that the port does not decide hands over to Python.
 const unusable: Array<[string, Partial<Case>]> = [
-  ["assets file present", { home: { "assets.yaml": "providers: []\n" } }],
   ["plans directory present", { home: { "plans/other.md": "x\n" } }],
   ["ledger present", { home: { "ledger.jsonl": "" } }],
   ["ledger segment present", { home: { "ledger.1.jsonl": "" } }],
@@ -317,14 +316,6 @@ for (const args of [
   cases.push({ ...reopen("args", []), name: `plan ${JSON.stringify(args)}`, args, defers: true });
 
 const special: Array<[string, Partial<Case>, string]> = [
-  [
-    "a symlink",
-    {
-      files: { "target.md": plain },
-      setup: (work) => symlinkSync("target.md", join(work, "p.md")),
-    },
-    "p.md",
-  ],
   [
     "a symlink to a missing file",
     { files: {}, setup: (work) => symlinkSync("gone.md", join(work, "p.md")) },

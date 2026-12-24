@@ -392,11 +392,6 @@ for (const [what, extra] of unusable) cases.push(close(what, [], { ...extra, def
 // A stub named swarmready on any PATH entry would receive the closed plan: the port never decides that.
 const special: Array<[string, Partial<Case>, string]> = [
   [
-    "a symlink",
-    { files: { "t.md": base }, setup: (work) => symlinkSync("t.md", join(work, "p.md")) },
-    "p.md",
-  ],
-  [
     "a broken symlink",
     { files: {}, setup: (work) => symlinkSync("gone", join(work, "p.md")) },
     "p.md",
@@ -446,6 +441,10 @@ for (const [what, extra, target] of special)
     close(what, [], { ...extra, args: ["close", target, "--note", "x", ...NOW], defers: true }),
   );
 cases.push(
+  close("a symlinked plan", [], {
+    files: { "t.md": base },
+    setup: (work) => symlinkSync("t.md", join(work, "p.md")),
+  }),
   close("a symlinked directory", [], {
     args: ["close", "d/p.md", "--note", "x", ...NOW],
     setup: (work) => symlinkSync(".", join(work, "d")),
