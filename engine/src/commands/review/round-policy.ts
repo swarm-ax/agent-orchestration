@@ -91,7 +91,7 @@ function projected(field: string, option: string, value: PyJson): [PyJson, boole
 
 /** `_typed_process_field(key, raw)` on a `_PROCESS_MAPS` field: the kept options and whether any key
  *  was unknown, or undefined when it is not an object. */
-function typed(key: string, raw: string): [Map<string, PyJson>, boolean] | undefined {
+export function typed(key: string, raw: string): [Map<string, PyJson>, boolean] | undefined {
   const value = decoded(key, raw);
   if (value === undefined) return undefined;
   const known = words(PROCESS_MAPS[key]);

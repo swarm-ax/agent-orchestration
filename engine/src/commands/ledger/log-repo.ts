@@ -36,7 +36,7 @@ export function git(where: Where, argv: readonly string[]): { code: number; stdo
   return runGit(spawnTextExec, argv, { cwd: where.cwd, env: where.env });
 }
 
-function toplevel(where: Where): string | undefined {
+export function toplevel(where: Where): string | undefined {
   const found = git(where, ["rev-parse", "--show-toplevel"]);
   const path = found.stdout.trim();
   return found.code === 0 && path !== "" ? path : undefined;

@@ -366,9 +366,14 @@ const specs: Spec[] = [
   dfr("log --event friction with a --ref outside the plain shape", "--ref needs Python", [
     ["log", ...FRICTION.map((arg) => (arg === "x" ? "a/b" : arg))],
   ]),
-  dfr("log --event retro", "invalid choice", [["log", "--event", "retro", "--repo", "r"]], {
-    host: true,
-  }),
+  dfr(
+    "log --event retro",
+    "closing a retro needs Python",
+    [["log", "--event", "retro", "--repo", "r"]],
+    {
+      host: true,
+    },
+  ),
   dfr("log --handback with real flags", "flag needs argparse", [["log", ...SELECT, "--handback"]], {
     host: true,
   }),

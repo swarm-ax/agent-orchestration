@@ -7,6 +7,7 @@ import {
   type LockDbHandle,
   type Settings,
 } from "../../index-store/locks.ts";
+import { deferNow } from "./result.ts";
 
 /** Python's `_sqlite_lock` waits the same 30 s and backs off by the same 1 to 10 ms (jitter in µs). */
 const WAIT: Settings = { timeout: 30_000, min: 1_000, max: 10_000 };
@@ -34,5 +35,26 @@ export function tryLockDb(path: string): LockDbHandle | undefined {
   } catch (error) {
     if (busy(error)) return undefined;
     throw error;
+  }
+}
+
+/** \`work\` under the lock at \`path\`; a lock that is no plain file, unusable or busy defers. */
+export function holdingLockDb<T>(path: string, work: () => T): T {
+  const found = lstatSync(path, { throwIfNoEntry: false });
+  if (found !== undefined && !found.isFile()) deferNow("lock is not a regular file");
+  let lock: LockDbHandle;
+  try {
+    lock = holdLockDb(path);
+  } catch {
+    return deferNow("lock is unusable or busy");
+  }
+  try {
+    return work();
+  } finally {
+    try {
+      lock.release();
+    } catch {
+      // closing the connection dropped the lock
+    }
   }
 }

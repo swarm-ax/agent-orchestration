@@ -1,9 +1,10 @@
 /**
  * Slice C2-mut: the ledger commands (`log`, `history`, `report`, `ledger-check`, `handback`,
- * `digest`) with the native mutations `log --event select|complete|friction|revert` (`--ref` included), on top of the read-first
+ * `digest`) with the native mutations `log --event select|complete|friction|revert` (`--ref` included) and `log --event retro --phase start`, on top of the read-first
  * refusals of `commands-ledger`. `defer` means: run the Python oracle (fail closed, never a guess).
  */
 import { runLedgerCommand } from "../../commands-ledger/entry.ts";
+import { logRetroStart } from "../retro/start.ts";
 import type { CommandResult } from "../shared/result.ts";
 import { runLogMutation, type LedgerMutationEnv } from "./log.ts";
 
@@ -22,5 +23,11 @@ export function runLedgerMutation(
     assetsPath: env.assetsPath,
     env: env.env,
   });
-  return command === "log" && first.status === "defer" ? runLogMutation(argv, env) : first;
+  if (command !== "log" || first.status !== "defer") return first;
+  return isRetro(argv) ? logRetroStart(argv, env) : runLogMutation(argv, env);
 }
+
+const isRetro = (argv: readonly string[]): boolean =>
+  argv.some(
+    (token, at) => token === "--event=retro" || (token === "--event" && argv[at + 1] === "retro"),
+  );

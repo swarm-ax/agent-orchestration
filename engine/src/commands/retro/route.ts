@@ -32,7 +32,7 @@ const NON_ASCII = pythonRegex(String.raw`[^\x00-\x7f]`);
 const action = (code: number, text: string): Outcome => ({ code, lines: ["action: " + text] });
 
 /** `_forge_repo`: a lower-cased `owner/name`, or undefined. */
-function forgeRepo(value: string | undefined): string | undefined {
+export function forgeRepo(value: string | undefined): string | undefined {
   if (value === undefined || !FORGE.test(value)) return undefined;
   const name = value.split("/")[1];
   return name === "." || name === ".." ? undefined : value.toLowerCase();
