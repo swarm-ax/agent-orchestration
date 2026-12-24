@@ -1,0 +1,244 @@
+// #617 twin replay T2: calls replayed on both engines over a fake home. Python's writes reach only its
+// copy, no real path changes (the whole home is hashed before and after), an answer the engine gives
+// is compared, a deferred call must leave the engine's copy as it was, a resync carries Python's
+// writes over to the engine's copy and undoes the engine's, an id the calls found keeps its value,
+// a time is pinned where the form takes `--now` and hidden elsewhere, and the work folder is gone
+// afterwards. Without a working bwrap the replay refuses before it copies anything.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import process from "node:process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { bwrapWorks, REFUSAL } from "./box.ts";
+import { replay, type Call, type ReplayOptions } from "./replay.ts";
+import { same, snapshot, touched } from "./tree.ts";
+
+const ORCH = fileURLToPath(
+  new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
+);
+const ASSETS = "version: 1\nupdated: 2026-11-20T09:00:00+00:00\npreferences: {}\nproviders: []\n";
+const PLAN = `# Fixture plan
+
+## Current state
+
+- Owner thread: t-1
+
+### Items
+
+| ID | Item | State | PR / issue | Needs owner | Note | After | Updated | Asked at | Rejected decisions |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| item-1 | Seed item | pending | | no | | | | | |
+`;
+const CLASSIFY =
+  "classify --size 1 --uncertainty 1 --deps 1 --consequences 1 --verification 1 --coordination 1".split(
+    " ",
+  );
+const SEED = "8f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+const GIVEN = "0b7e6f5d-1c2a-4b3e-9f8d-7a6b5c4d3e2f";
+// An engine that writes into its copy on `item` and still says it deferred, and answers anything
+// else unlike Python, with an error line while that write is still in its copy. Without
+// `AO_ENGINE=ts` it prints nothing.
+const FAKE = `import { existsSync, writeFileSync } from "node:fs";
+const [command] = JSON.parse(process.argv[2]);
+if (process.env.AO_ENGINE !== "ts") process.exit(3);
+const wrote = process.env.HOME + "/.config/agent-orchestration/engine-wrote";
+if (command === "item") writeFileSync(wrote, "x\\n");
+const stderr = existsSync(wrote) ? "left over\\n" : "";
+const answer = { deferred: false, exit: 0, stdout: "not python's\\n", stderr };
+const deferred = { deferred: true, exit: null, stdout: "", stderr: "" };
+process.stdout.write(JSON.stringify(command === "item" ? deferred : answer));
+`;
+// A Python side that prints its time with or without `--now`, a given id, an id in a file, or a
+// fresh id, fails with exit 3, and writes a fresh id into its copy. Its engine prints the time or a
+// fresh id, fails alike, and defers the write.
+const STAMPS = `import datetime, os, sys, uuid
+command, *rest = sys.argv[1:]
+if rest == ["--now"]:
+    pinned = "argument --now: expected one argument"
+    sys.exit(f"orch.py {command}: error: " + (pinned if command == "pinned" else "unrecognized arguments: --now"))
+config = os.path.expanduser("~/.config/agent-orchestration")
+now = datetime.datetime.now(datetime.timezone.utc)
+if command == "stamp":
+    print(now.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+elif command == "pinned":
+    print(rest[rest.index("--now") + 1] if "--now" in rest else now.isoformat())
+elif command == "fail":
+    sys.exit(3)
+elif command == "echo":
+    print(rest[0])
+elif command == "fresh":
+    print(uuid.uuid4())
+elif command == "mint":
+    with open(os.path.join(config, "minted"), "w") as out:
+        out.write(str(uuid.uuid4()))
+else:
+    with open(os.path.join(config, rest[0])) as given:
+        print(given.read())
+`;
+const STAMPS_ENGINE = `import { randomUUID } from "node:crypto";
+const argv = JSON.parse(process.argv[2]);
+const [command] = argv;
+const at = argv.indexOf("--now");
+const answers = {
+  stamp: [0, new Date().toISOString() + "\\n"],
+  pinned: [0, (at < 0 ? new Date().toISOString() : argv[at + 1]) + "\\n"],
+  fail: [3, ""],
+};
+const [exit, stdout] = answers[command] ?? [0, randomUUID() + "\\n"];
+const answer = { deferred: false, exit, stdout, stderr: "" };
+const deferred = { deferred: true, exit: null, stdout: "", stderr: "" };
+process.stdout.write(JSON.stringify(command === "mint" ? deferred : answer));
+`;
+
+interface Fixture {
+  readonly top: string;
+  readonly home: string;
+  readonly work: string;
+  readonly scratch: string;
+  readonly options: ReplayOptions;
+}
+
+/** `check` over a fake home with a plan, assets and a work folder, removed afterwards. */
+function inFakeHome(check: (fixture: Fixture) => void): void {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-replay-"));
+  try {
+    const home = join(top, "home");
+    const real = {
+      config: join(home, ".config", "agent-orchestration"),
+      state: join(home, ".local", "state", "agent-orchestration"),
+    };
+    mkdirSync(join(real.config, "plans"), { recursive: true });
+    mkdirSync(real.state, { recursive: true });
+    writeFileSync(join(real.config, "assets.yaml"), ASSETS);
+    writeFileSync(join(real.config, "plans", "p.md"), PLAN);
+    writeFileSync(join(real.config, "seed"), SEED);
+    const work = join(home, "work");
+    mkdirSync(work);
+    writeFileSync(join(work, "notes.txt"), "kept\n");
+    const scratch = join(top, "scratch");
+    mkdirSync(scratch);
+    const env = { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" };
+    const now = "2026-12-24T12:00:00+00:00";
+    check({ top, home, work, scratch, options: { real, env, now, scratch, orch: ORCH } });
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+}
+
+/** The replay's rows over `fixture`, checking that no real path changed and no work folder is left;
+ *  without a working bwrap, its refusal instead. */
+function replayed(fixture: Fixture, calls: readonly Call[], options = fixture.options) {
+  const before = snapshot(fixture.home);
+  if (!bwrapWorks()) {
+    assert.throws(() => replay(calls, options), { message: REFUSAL });
+    return undefined;
+  }
+  const rows = replay(calls, options);
+  assert.deepEqual(touched(before, snapshot(fixture.home)), [], "no real path changed");
+  assert.equal(same(before, snapshot(fixture.home)), true);
+  assert.deepEqual(readdirSync(fixture.scratch), [], "the work folder is gone");
+  return rows;
+}
+
+void test("a replay writes only into its copies and compares each call", () => {
+  inFakeHome((fixture) => {
+    const rows = replayed(fixture, [
+      { argv: CLASSIFY, cwd: fixture.work },
+      { argv: ["item", "p", "item-1", "--owner-thread", "t-2"], cwd: fixture.work },
+      { argv: ["item", "p", "item-1", "--state", "in progress"], cwd: fixture.work },
+      { argv: ["board"], cwd: join(fixture.home, "gone") },
+    ]);
+    if (rows === undefined) return;
+    // The third call rewrites the plan on both sides: it is equal only if the resync carried
+    // Python's owner thread over, and its Updated column only if both had the same --now.
+    assert.deepEqual(
+      rows.map((row) => [row.command, row.verdict, row.pinned, row.wrote > 0]),
+      [
+        ["classify", "answered equal", false, false],
+        ["item", "deferred without writing", true, true],
+        ["item", "answered equal", true, true],
+        ["board", "no working folder", false, false],
+      ],
+    );
+  });
+});
+
+void test("an engine that writes while it defers, or answers unlike Python, is caught", () => {
+  inFakeHome((fixture) => {
+    const fake = join(fixture.top, "fake-engine.mjs");
+    writeFileSync(fake, FAKE);
+    const calls = [
+      { argv: ["item", "p", "item-1", "--owner-thread", "t-2"], cwd: fixture.work },
+      { argv: CLASSIFY, cwd: fixture.work },
+    ];
+    const rows = replayed(fixture, calls, {
+      ...fixture.options,
+      engine: [process.execPath, fake],
+    });
+    if (rows === undefined) return;
+    assert.deepEqual(
+      rows.map((row) => [row.command, row.verdict, row.differences]),
+      [
+        ["item", "deferred but wrote", []],
+        ["classify", "diverged", [{ where: "stdout", line: 1 }]],
+      ],
+    );
+  });
+});
+
+void test("an id the calls found keeps its value, and a time is pinned or hidden", () => {
+  inFakeHome((fixture) => {
+    const [orch, engine] = [join(fixture.top, "stamps.py"), join(fixture.top, "stamps.mjs")];
+    writeFileSync(orch, STAMPS);
+    writeFileSync(engine, STAMPS_ENGINE);
+    const calls = [
+      ["stamp"],
+      ["pinned"],
+      ["fail"],
+      ["fresh"],
+      ["echo", GIVEN],
+      ["read", "seed"],
+      ["mint"],
+      ["read", "minted"],
+    ].map((argv) => ({ argv, cwd: fixture.work }));
+    const rows = replayed(fixture, calls, {
+      ...fixture.options,
+      orch,
+      engine: [process.execPath, engine],
+    });
+    if (rows === undefined) return;
+    // The given id, the one already in a file and the one Python wrote stay as they are, so a
+    // fresh id on the engine's side is a difference; two fresh ids are not.
+    assert.deepEqual(
+      rows.map((row) => [row.command, row.verdict, row.pinned]),
+      [
+        ["stamp", "answered equal", false],
+        ["pinned", "answered equal", true],
+        ["fail", "answered equal", false],
+        ["fresh", "answered equal", false],
+        ["echo", "diverged", false],
+        ["read", "diverged", false],
+        ["mint", "deferred without writing", false],
+        ["read", "diverged", false],
+      ],
+    );
+  });
+});
+
+void test("without a working bwrap the replay refuses before it copies anything", () => {
+  inFakeHome((fixture) => {
+    const path = process.env["PATH"];
+    process.env["PATH"] = join(fixture.top, "no-bin");
+    try {
+      assert.throws(() => replay([{ argv: CLASSIFY, cwd: fixture.work }], fixture.options), {
+        message: REFUSAL,
+      });
+    } finally {
+      process.env["PATH"] = path;
+    }
+    assert.deepEqual(readdirSync(fixture.scratch), [], "nothing was copied");
+  });
+});
