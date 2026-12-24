@@ -32,6 +32,11 @@ class GitFetchRetry(unittest.TestCase):
         out, calls, sleeps = self.fetch((1, RACE), (1, RACE), (0, "ok"))
         self.assertEqual((out, calls, sleeps), ("ok", 3, 2))
 
+    def test_the_race_is_found_on_any_output_line(self):
+        loud = "From example.com:team/repo\n * branch  main -> FETCH_HEAD\n! 1111111..2222222  main -> origin/main\nerror: cannot lock ref 'refs/remotes/origin/main': incorrect old value provided"
+        out, calls, sleeps = self.fetch((1, loud), (0, "ok"))
+        self.assertEqual((out, calls, sleeps), ("ok", 2, 1))
+
     def test_the_race_is_reported_after_four_attempts(self):
         out, calls, sleeps = self.fetch((1, RACE))
         self.assertIn("incorrect old value provided", str(out))

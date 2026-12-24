@@ -96,14 +96,18 @@ FETCH_ATTEMPTS = 4
 
 
 def git_fetch(root, run, *args):
-    """Run git fetch, retrying the ref-lock race that fetches from sibling worktrees cause."""
+    """Run git fetch, retrying the ref-lock race that fetches from sibling worktrees cause.
+
+    git prints the race on any line (after `From ...` without --quiet), so look at all of the output.
+    """
     for attempt in range(1, FETCH_ATTEMPTS + 1):
-        try:
-            return git_output(root, run, "fetch", *args)
-        except ValueError as error:
-            if attempt == FETCH_ATTEMPTS or "incorrect old value provided" not in str(error):
-                raise
-            time.sleep(attempt)
+        rc, output = run(["git", "fetch", *args], root)
+        if not rc:
+            return output
+        if attempt == FETCH_ATTEMPTS or "incorrect old value provided" not in output:
+            detail = output.strip().splitlines()
+            raise ValueError("git fetch failed" + (f": {detail[0]}" if detail else ""))
+        time.sleep(attempt)
 
 
 def git_files(root, run, ref, *paths):
