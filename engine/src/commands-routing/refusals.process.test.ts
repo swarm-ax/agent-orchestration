@@ -56,6 +56,10 @@ const paused = (key: string): Partial<Case> => ({
     "plans/a.md": `# a\n\n## Current state\n\n- Owner thread: t\n\n<!-- orch:paused {"${key}": "wait"} -->\n`,
   },
 });
+const linked = (key: string, target = "../notes/a.md"): Partial<Case> => ({
+  home: { "notes/a.md": paused(key).home?.["plans/a.md"] ?? "", "plans/b.md": "# b\n" },
+  links: { "plans/a.md": target },
+});
 const quiet = (name: string, extra: string): Case =>
   dfr(name, ["--ref", "X"], { assets: assets(pool("codex", extra)) });
 
@@ -94,6 +98,11 @@ const handled: Case[] = [
   dfr("pool cap", [...verdict, "--pool-cap", "0"]),
   dfr("flag without a value", [...verdict, "--pool-busy"]),
   dfr("pause of another item", [...verdict, "--pool-busy", "zz=2"], paused("item item-9")),
+  dfr(
+    "a linked plan pauses another item",
+    [...verdict, "--pool-busy", "zz=2"],
+    linked("item item-9"),
+  ),
   esc("no offers", { available: "," }),
   esc("bad entry", { available: known + ",broken" }),
   esc("unparseable rung", { current: "codex:gpt-6-2-sol" }),
@@ -182,6 +191,14 @@ const deferred: Case[] = [
   dfr("assets is a directory", ["--ref", "X"], { assetsAt: "." }),
   dfr("the item is paused", ["--ref", "item-7"], paused("item item-7")),
   dfr("the plan is paused", ["--ref", "item-7"], paused("plan")),
+  dfr("a linked plan pauses the item", ["--ref", "item-7"], {
+    ...linked("item item-7"),
+    reason: "a plan may pause this item",
+  }),
+  dfr("a dangling linked plan", ["--ref", "item-7"], {
+    ...linked("plan", "../notes/none.md"),
+    reason: "plan is a dangling link or unreadable",
+  }),
   dfr("a forge ref beside pauses", ["--ref", "#7"], paused("item item-9")),
   dfr("broken preferences.models", ["--ref", "X"], {
     assets: plain + "preferences:\n  models: nope\n",

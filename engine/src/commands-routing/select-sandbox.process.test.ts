@@ -41,6 +41,8 @@ export type Case = {
   cwd?: string;
   /** What the real Python says where the port must defer. */
   python?: string;
+  /** The guard a deferral must name, where an engine without the change also defers. */
+  reason?: string;
 };
 
 export const pool = (id: string, ...lines: string[]): string =>
@@ -138,6 +140,7 @@ export async function compare(ranked: readonly Case[], deferred: readonly Case[]
         const actual = port(spec, cwd, env);
         assert.equal(actual.status, "defer", JSON.stringify(actual));
         assert.equal(listing(sandbox), before);
+        if (spec.reason !== undefined) assert.equal(Reflect.get(actual, "reason"), spec.reason);
         if (spec.python !== undefined) {
           const said = oracle(spec, cwd, env);
           assert.ok((said.stdout + said.stderr).includes(spec.python), spec.python);
