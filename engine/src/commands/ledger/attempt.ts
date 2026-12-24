@@ -29,7 +29,10 @@ const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
 
 export const safeRef = (ref: string): boolean => REF.test(ref) && !ITEM.test(ref);
 
-export const numberedRef = (ref: string): boolean => NUMBERED.test(ref);
+const numberedRef = (ref: string): boolean => NUMBERED.test(ref);
+
+/** The `--ref` shapes `log` answers. */
+export const portedRef = (ref: string): boolean => safeRef(ref) || numberedRef(ref);
 
 /** Anything `_clean_note` could redact (prompt text, secret values, paths, token-like runs) is not safe. */
 export const safeNote = (note: string): boolean =>

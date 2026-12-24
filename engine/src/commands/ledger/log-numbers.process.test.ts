@@ -1,5 +1,5 @@
-import { args, c, checkout, d, fin, runCases, rx, sel, type Case } from "./harness.process.test.ts";
 import { close, ledger, NO_CORE, pick, row, rub } from "./builders.process.test.ts";
+import { args, c, checkout, d, fin, runCases, rx, sel, type Case } from "./harness.process.test.ts";
 
 // `log --ref` given as a number (`#N`, `N`, `pr-N`) against the real orch.py: the same exit code,
 // stdout, stderr and ledger bytes. A `d` case defers and writes nothing.
@@ -58,11 +58,10 @@ const cases: Case[] = [
     [fin({ ...NO_CORE }, ...at("#12"))],
     ledger(row({ ref: "#12", ref_identity: UNVERIFIED("12") })),
   ),
-  c(
-    "complete #12 whose select stored no identity",
-    [fin({ ...NO_CORE }, ...at("#12"))],
-    { ...ledger(row({ ref: "#12" })), has: rx`"item_id":"","claim":""\},"role"` },
-  ),
+  c("complete #12 whose select stored no identity", [fin({ ...NO_CORE }, ...at("#12"))], {
+    ...ledger(row({ ref: "#12" })),
+    has: rx`"item_id":"","claim":""\},"role"`,
+  }),
   c(
     "complete pr-12 whose select stored no identity",
     [fin({ ...NO_CORE }, ...at("pr-12"))],

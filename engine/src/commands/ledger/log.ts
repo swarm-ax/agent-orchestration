@@ -4,10 +4,9 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import {
   inheritedIdentity,
-  numberedRef,
+  portedRef,
   priorAttempt,
   refIdentity,
-  safeRef,
   type Attempt,
   type Row,
   type Seen,
@@ -242,8 +241,7 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
     const ref = text(flags, "--ref");
-    const ported = safeRef(ref) || numberedRef(ref);
-    if (flags.has("--ref") && !ported && !(event === "friction" && ref.trim() === ""))
+    if (flags.has("--ref") && !portedRef(ref) && !(event === "friction" && ref.trim() === ""))
       deferNow("--ref needs Python");
     if (event === "friction") return logFriction(flags, env, CATEGORIES);
     if (event === "revert") return logRevert(flags, env);
