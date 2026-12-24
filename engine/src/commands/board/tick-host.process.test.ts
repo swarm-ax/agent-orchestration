@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { runTick } from "./entry.ts";
+import { runCases, tick, type Case } from "./harness.process.test.ts";
+
+// The batch tick on a host with assets, a repository policy, a ledger or a worktree summary. The
+// options it reads are Python's; what `_tick_tier_actions`, a quality claim or a worktree note
+// would act on defers before any write. Each answered case runs the real orch.py on a twin sandbox.
+const NOW = ["--now", "2026-03-04T05:06:07Z"];
+const plan = (state = "in progress"): string =>
+  [
+    "# plan",
+    "",
+    "## Current state",
+    "",
+    "- Owner thread: owner-1",
+    "",
+    "### Items",
+    "| ID | Item | State | Needs owner | Threads |",
+    "| --- | --- | --- | --- | --- |",
+    `| a-1 | a-1 title | ${state} | no | t-1 |`,
+    "",
+  ].join("\n");
+const thread = (at = "2026-03-04T05:00:00Z", status = "running") => ({
+  id: "t-1",
+  status,
+  last_run_outcome: "unknown",
+  last_activity_at: at,
+});
+const STALLED = thread("2026-03-04T01:00:00Z", "idle");
+const LEDGER = '{"event": "usage", "ts": "2026-03-04T00:00:00Z", "tier": "fast"}\n';
+const USAGE_ON = "preferences:\n  ledger:\n    usage_enabled: true\n";
+const POLICY = ".agents/orchestration.md";
+const prefs = (section: string, body: string): string =>
+  `preferences:\n  ${section}:\n${body.replace(/^/gm, "    ")}\n`;
+
+/** A plans folder with one supervised item on thread `t-1`, and a snapshot of `threads`. */
+function host(
+  home: Record<string, string>,
+  threads: unknown[] = [thread()],
+  extra: Partial<Case> = {},
+): Partial<Case> {
+  return {
+    ...extra,
+    files: { "s.json": JSON.stringify({ threads }), ...extra.files },
+    home: { "plans/p.md": plan(), ...home },
+    homeDirs: ["plans"],
+    mutates: true,
+  };
+}
+const run = (name: string, extra: Partial<Case>): Case =>
+  tick(name, ["--snapshot", "s.json", ...NOW], extra);
+const defers = (name: string, extra: Partial<Case>, reason: string): Case =>
+  run(name, { ...extra, mutates: false, defers: true, reason });
+
+const claimed = JSON.stringify({ days: { '["owner-1", "t-1"]': "2026-03-04" } }) + "\n";
+const repo = {
+  files: { ".git/HEAD": "ref: refs/heads/main\n" },
+  dirs: [".git/objects", ".git/refs"],
+};
+
+const cases: Case[] = [
+  run(
+    "assets the batch tick reads nothing from",
+    host({ "assets.yaml": prefs("tick", "sources: [local]\ntimer_minutes: 30") }),
+  ),
+  run(
+    "custom state prefixes",
+    host({
+      "assets.yaml": prefs("board", "state_prefixes:\n  in-progress: [working]"),
+      "plans/p.md": plan("working"),
+    }),
+  ),
+  run("the nudge time zone UTC", host({ "assets.yaml": prefs("board", "nudge_timezone: UTC") })),
+  run(
+    "a repository policy without tick fields",
+    host({}, [thread()], { files: { [POLICY]: "# Policy\n" } }),
+  ),
+  run("a ledger and no thread at work", host({ "ledger.jsonl": LEDGER }, [])),
+  run("the usage ledger on and no stalled block", host({ "assets.yaml": USAGE_ON }, [])),
+  run(
+    "the usage ledger on and a stalled block claimed today",
+    host({ "assets.yaml": USAGE_ON, "plans/.conversations.tick.json": claimed }, [STALLED]),
+  ),
+  ...["ts", "python", "hybrid"].map((engine) =>
+    run(
+      `a launcher's engine choice ${engine}`,
+      host({}, [thread()], { vars: { AO_ENGINE: engine } }),
+    ),
+  ),
+  run(
+    "the launcher's other variables",
+    host({}, [thread()], {
+      vars: {
+        AO_NATIVE: "0",
+        AO_ENGINE_SHADOW: "0",
+        AO_ENGINE_RECORD: "x",
+        AO_ENGINE_DIR: "/x",
+        AO_PYTHON_CLI: "1",
+        AO_BIN_CACHE_DIR: "/x",
+      },
+    }),
+  ),
+  run("an empty Codex home", host({}, [thread()], { vars: { CODEX_HOME: "" } })),
+  run(
+    "a worktree summary of another checkout",
+    host({ [`.worktrees-${"0".repeat(64)}.json`]: "{}\n" }, [thread()], repo),
+  ),
+
+  defers(
+    "provider pools",
+    host({ "assets.yaml": "providers:\n  - id: p1\n" }),
+    "tier actions need Python",
+  ),
+  defers(
+    "fast approvals",
+    host({ "assets.yaml": prefs("approved_fast", "") }),
+    "fast approvals need Python",
+  ),
+  defers(
+    "Codex tier settings",
+    host({ ".codex/config.toml": 'service_tier = "fast"\n' }),
+    "fast tier settings need Python",
+  ),
+  defers(
+    "Claude settings in their own folder",
+    host({}, [thread()], {
+      files: { "claude/settings.json": "{}\n" },
+      vars: { CLAUDE_CONFIG_DIR: "claude" },
+    }),
+    "fast tier settings need Python",
+  ),
+  defers(
+    "a Codex home under the tilde",
+    host({}, [thread()], { vars: { CODEX_HOME: "~/c" } }),
+    "tier settings path needs Python",
+  ),
+  defers(
+    "a local catalog",
+    host({ "catalog.local.yaml": "models: []\n" }),
+    "local catalog needs Python",
+  ),
+  defers(
+    "a ledger and a thread at work",
+    host({ "ledger.jsonl": LEDGER }),
+    "tier runs need Python",
+  ),
+  defers(
+    "a ledger archive and a thread at work",
+    host({ "ledger.jsonl.archive-0000000000000001": LEDGER }),
+    "tier runs need Python",
+  ),
+  defers(
+    "a stalled block the usage ledger records",
+    host({ "assets.yaml": USAGE_ON }, [STALLED]),
+    "stalled claims with the usage ledger on need Python",
+  ),
+  ...["Tick", "Board", "Usage", "Ledger", "Worktrees"].map((field) =>
+    defers(
+      `a policy that overrides ${field}`,
+      host({}, [thread()], { files: { [POLICY]: `# Policy\n\n- ${field}: {}\n` } }),
+      "repository policy overrides tick options",
+    ),
+  ),
+  ...[
+    ["tick", "stall_minutes: 30"],
+    ["tick", "stall_minutes_by_work_type:\n  review: 30"],
+    ["worktrees", "retire: off"],
+  ].map(([section = "", body = ""]) =>
+    defers(
+      `assets that set ${body.split(":")[0]}`,
+      host({ "assets.yaml": prefs(section, body) }),
+      "tick or worktree preferences need Python",
+    ),
+  ),
+  defers(
+    "a nudge time zone",
+    host({ "assets.yaml": prefs("board", "nudge_timezone: Europe/Madrid") }),
+    "board.nudge_timezone needs Python",
+  ),
+  defers(
+    "a thread ID limit",
+    host({ "assets.yaml": prefs("board", "thread_id_max_chars: 100") }),
+    "board.thread_id_max_chars is not the default",
+  ),
+  defers(
+    "a ledger index choice",
+    host({}, [thread()], { vars: { AO_LEDGER_INDEX: "0" } }),
+    "steering variable",
+  ),
+];
+
+await runCases(cases);
+
+const scripts = new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url)
+  .pathname;
+const LOCATION =
+  "import sys; sys.path.insert(0, sys.argv[1]); import orch_worktrees as w; " +
+  "print(w._worktree_summary_location(None, sys.argv[2])[0])";
+
+await test("the batch tick defers on its own checkout's worktree summary", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tick-host-"));
+  try {
+    const home = join(dir, "home");
+    const work = join(dir, "work");
+    mkdirSync(join(home, "plans"), { recursive: true });
+    mkdirSync(join(work, ".git/objects"), { recursive: true });
+    mkdirSync(join(work, ".git/refs"));
+    writeFileSync(join(work, ".git/HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(work, "s.json"), JSON.stringify({ threads: [thread()] }));
+    writeFileSync(join(home, "plans/p.md"), plan());
+    const assets = join(home, "assets.yaml");
+    const vars = { PATH: process.env.PATH, HOME: home, LANG: "C.UTF-8", TZ: process.env.TZ };
+    // Python's own function names the summary this checkout would read.
+    const where = spawnSync("python3", ["-I", "-c", LOCATION, scripts, assets], {
+      cwd: work,
+      env: vars,
+      encoding: "utf8",
+    });
+    assert.equal(where.status, 0, where.stderr);
+    writeFileSync(where.stdout.trim(), "{}\n");
+    const result = runTick(["--snapshot", "s.json", ...NOW], {
+      cwd: work,
+      assetsPath: assets,
+      home,
+      env: vars,
+    });
+    assert.deepEqual(result, { status: "defer", reason: "worktree summary needs Python" });
+    assert.deepEqual(readdirSync(join(home, "plans")), ["p.md"], "a deferral must not write");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
