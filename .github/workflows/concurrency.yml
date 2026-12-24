@@ -31,12 +31,18 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
+      - name: Find the diff base
+        id: diff-base
+        if: github.event_name == 'pull_request'
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I tools/ci_diff_base.py
       - name: Check whether the PR changes concurrency paths
         id: changes
         if: github.event_name == 'pull_request'
         shell: bash
         env:
-          CANDIDATE_BASE: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
         run: |
           if [ -z "$CANDIDATE_BASE" ]; then
             echo "::warning::Candidate base SHA is missing; running the full suite."
@@ -48,6 +54,7 @@ jobs:
             'tests/_engine_sandbox.py' \
             'tests/_orch_test_support.py' \
             'tools/test_scratch.py' \
+            'tools/ci_diff_base.py' \
             'tests/test_concurrency*' \
             'tests/_projected_load.py' \
             'tests/_isolation.py'
