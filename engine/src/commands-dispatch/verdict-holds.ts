@@ -17,28 +17,32 @@ const positive = (value: unknown): number | undefined =>
 
 export type BudgetOptions = ReturnType<typeof budgetOptions>;
 
+/** `project: false` leaves the repository policy out, as Python does for another repository. */
 export function budgetOptions(
   assets: YamlMap,
   env: DispatchEnv,
-): { max_rounds: number; round_counting: "patch" | "review" } {
+  project = true,
+): { max_rounds: number; round_counting: "patch" | "review"; on_cap: unknown } {
   const check = (key: string, value: string) => parseField(key, value, env.repoRoot).errors;
   const policy = readPolicy(env.repoRoot, check, false);
   if (policy.errors.length > 0) deferNow("repository policy needs Python");
   const written = policy.fields.get("Review-options");
-  const project: unknown = written === undefined ? {} : JSON.parse(written);
-  const own = (key: string): unknown => Object.getOwnPropertyDescriptor(project, key)?.value;
+  const review: unknown = written === undefined || !project ? {} : JSON.parse(written);
+  const own = (key: string): unknown => Object.getOwnPropertyDescriptor(review, key)?.value;
   const rounds = own("max_rounds") ?? preference(assets, "review.max_rounds") ?? 3;
   const counting = own("round_counting") ?? preference(assets, "review.round_counting") ?? "patch";
   if (counting !== "patch" && counting !== "review") return deferNow("round counting");
-  return { max_rounds: positive(rounds) ?? deferNow("round cap"), round_counting: counting };
+  const onCap = own("on_cap") ?? preference(assets, "review.on_cap") ?? "final-review";
+  const max = positive(rounds) ?? deferNow("round cap");
+  return { max_rounds: max, round_counting: counting, on_cap: onCap };
 }
 
-/** Defers unless Python would let one more reviewer dispatch after these rounds of one ref. */
-export function requireUnderCap(
+/** Whether these rounds of one ref use up its review cap. */
+export function capped(
   rounds: readonly PyObject[],
   { repo, ref }: { repo: string; ref: string },
   options: BudgetOptions,
-): void {
+): boolean {
   // `history` groups the rounds of one pull request under one key; this pass keys them as written.
   if (new Set(rounds.map((row) => row.get("ref"))).size > 1) deferNow("two spellings of the ref");
   const found = reviewRows([...rounds.entries()], {
@@ -51,7 +55,16 @@ export function requireUnderCap(
     shadowMatch: () => true,
   });
   if (found.kind !== "rows") return deferNow("a malformed review round");
-  if (ordinaryBudget(found.rows, options).capped) deferNow("the pull request is at its review cap");
+  return ordinaryBudget(found.rows, options).capped;
+}
+
+/** Defers unless Python would let one more reviewer dispatch after these rounds of one ref. */
+export function requireUnderCap(
+  rounds: readonly PyObject[],
+  subject: { repo: string; ref: string },
+  options: BudgetOptions,
+): void {
+  if (capped(rounds, subject, options)) deferNow("the pull request is at its review cap");
 }
 
 /** A `dispatch-check` hold this pass would resolve, or an index Python would report, is Python's. */

@@ -33,8 +33,16 @@ function planText(path: string): string | undefined {
   }
 }
 
-/** Whether the paused plan at `path` could hold the pull request `number`. */
-function mayHold(path: string, keys: readonly string[], number: string): boolean {
+const spells = (value: string): RegExp => pythonRegex(String.raw`(?<![0-9])0*${value}(?![0-9])`);
+
+/** Whether the paused plan at `path` could hold the item: a pull request's `number`, or the one a
+ * ref names, or a label. */
+function mayHold(
+  path: string,
+  keys: readonly string[],
+  number: string | undefined,
+  spelled: (text: string) => boolean,
+): boolean {
   let lines: readonly string[];
   try {
     const plan = scanPlan(realpathSync.native(path));
@@ -44,20 +52,28 @@ function mayHold(path: string, keys: readonly string[], number: string): boolean
     return true;
   }
   if (existsSync(`${path.slice(0, -".md".length)}.threads.json`)) return true;
-  const spells = (value: string): RegExp => pythonRegex(String.raw`(?<![0-9])0*${value}(?![0-9])`);
-  const spelled = spells(number);
   if (lines.some((line) => JOINS.test(line))) return true;
-  const rows = lines.filter((line) => spelled.test(line));
+  const rows = lines.filter(spelled);
   return keys.some((key) => {
-    if (!key.startsWith("ref ")) return spelled.test(key) || rows.length > 0;
+    if (!key.startsWith("ref ")) return spelled(key) || rows.length > 0;
     const other = CANONICAL.exec(key)?.[1];
     // A row carries a ref record when it spells the record's number too.
     return other === undefined || other === number || rows.some((row) => spells(other).test(row));
   });
 }
 
-export function requireNoPause(folder: string, ref: string): void {
-  const number = PULL.exec(ref)?.[2];
+/** `number` is the item's, when the ref is not a pull request's but still names one. A ref that
+ * names none is looked for as a `label`; with neither, any paused plan could hold it. */
+export function requireNoPause(
+  folder: string,
+  ref: string,
+  number: string | undefined = PULL.exec(ref)?.[2],
+  label?: string,
+): void {
+  const named = number === undefined ? undefined : spells(number);
+  const wanted = label?.toLowerCase();
+  const spelled = (text: string): boolean =>
+    named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted));
   for (const name of plansEntries(folder)?.filter(planFile) ?? []) {
     const path = join(folder, name);
     const text = planText(path);
@@ -69,6 +85,9 @@ export function requireNoPause(folder: string, ref: string): void {
       return deferNow("invalid pause record");
     }
     if (keys.length === 0) continue;
-    if (number === undefined || mayHold(path, keys, number)) deferNow("a plan may pause this ref");
+    // A whole-plan pause also holds a ref that is the plan's own name, whatever its text says.
+    const own = ref === name.slice(0, -".md".length);
+    if (own || (named ?? wanted) === undefined || mayHold(path, keys, number, spelled))
+      deferNow("a plan may pause this ref");
   }
 }

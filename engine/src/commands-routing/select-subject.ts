@@ -1,0 +1,72 @@
+import { otherItems } from "../commands-dispatch/verdict-elsewhere.ts";
+// The item a reviewer `select` is for, as the holds see it: the rows that could name it, and the
+// local plans that could move their rounds to it.
+import { numbered, PULL, subjectOf, type Subject } from "../commands-dispatch/verdict-subject.ts";
+import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
+import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
+import { git } from "../commands/ledger/log-repo.ts";
+import { preference } from "../core/entry.ts";
+import type { YamlMap } from "../core/yaml.ts";
+import type { Row } from "../outcomes/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { deferNow, type RoutingEnv } from "./types.ts";
+
+// The refs Python reads a number from: `7`, `#7`, `pr-7` and `name#7`.
+const CLAIM = pythonRegex(String.raw`^(?:pr[-_ #]*|#|[\w./-]+#)?0*([0-9]+)\Z`, "i");
+
+// `pr7` and `007` name a number to the claim rules and not to the rows' readers; `item` is what an
+// empty ref cleans to.
+const ODD = pythonRegex(String.raw`^(?:pr[0-9]|#?0|item\Z)`, "i");
+
+type Where = Parameters<typeof git>[0];
+
+export type Item = Subject & { number: string | undefined };
+
+/** A pull request a remote proves, or a local ref of a ported form. */
+export function itemOf(
+  ref: string,
+  repo: string,
+  assets: YamlMap,
+  where: Where,
+  env: RoutingEnv,
+): Item {
+  // A transfer lets another repository's rows count for this one.
+  if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
+  const pull = PULL.exec(ref);
+  if (pull !== null) {
+    const subject = subjectOf(ref, repo, assets, { ...env, cwd: where.cwd });
+    return { ...subject, number: pull[2] };
+  }
+  if (!portedRef(ref)) deferNow("ref form needs the claim rules");
+  if (ODD.test(ref)) deferNow("a ref Python reads another way");
+  const identity: Record<string, unknown> = refIdentity(repo, ref);
+  const number = CLAIM.exec(ref)?.[1];
+  const aliases = repoAliases(assets);
+  const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
+  if (number !== undefined) {
+    const elsewhere = otherItems({ repo, number, alias, where });
+    return { ref, repo, number, identity, elsewhere, names: numbered(number) };
+  }
+  const label = ref.toLowerCase();
+  // Another repository's row under the same label could be this item's.
+  const elsewhere = (): undefined => undefined;
+  const names = (held: string): boolean => held.toLowerCase().includes(label);
+  return { ref, repo, number, identity, elsewhere, names };
+}
+
+/** `evaluate_plan_refsw` moves a local plan's rounds to the change its commits became. It takes a
+ * plan based on the one tip the remote's `HEAD` names, under a checkout that has moved past it. */
+export function requireNoPlanTransfer(rows: readonly Row[], where: Where): void {
+  const format = "--format=%(refname) %(objectname)";
+  const listed = git(where, ["for-each-ref", format, "refs/remotes"]);
+  if (listed.code !== 0) return;
+  const tips = new Set<string>();
+  for (const line of listed.stdout.split("\n")) {
+    const [name = "", tip = ""] = line.split(" ");
+    if (name.endsWith("/HEAD")) tips.add(tip);
+  }
+  const [tip] = [...tips];
+  if (tips.size !== 1 || tip === git(where, ["rev-parse", "HEAD"]).stdout.trim()) return;
+  if (rows.some((row) => row["event"] === "implementation" && row["base"] === tip))
+    deferNow("a local plan may move its rounds here");
+}

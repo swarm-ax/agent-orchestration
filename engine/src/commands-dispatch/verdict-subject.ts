@@ -15,13 +15,20 @@ export const PULL = pythonRegex(
 export type Subject = {
   ref: string;
   repo: string;
-  number: string;
+  /** Whether a row's label could name the item. */
+  names: (label: string) => boolean;
   /** The `ref_identity` a fetch remote proves for the ref. */
   identity: Record<string, unknown>;
   /** For another repository's own item under the number: whether Python's advisory is about it.
    * `undefined` when the row could stand for this pull request. */
   elsewhere: (row: Record<string, unknown>) => boolean | undefined;
 };
+
+/** The labels that spell the number, leading zeros and all. */
+export function numbered(number: string): (label: string) => boolean {
+  const spelled = pythonRegex(String.raw`(?<![0-9])0*${number}(?![0-9])`);
+  return (label) => spelled.test(label);
+}
 
 export function subjectOf(ref: string, repo: string, assets: YamlMap, env: DispatchEnv): Subject {
   const [, path = "", number = ""] = PULL.exec(ref) ?? deferNow("ref form needs the claim rules");
@@ -45,5 +52,5 @@ export function subjectOf(ref: string, repo: string, assets: YamlMap, env: Dispa
     proof: { fetch: `github.com/${path}` },
   };
   const elsewhere = otherItems({ repo, number, alias, where });
-  return { ref, repo, number, identity, elsewhere };
+  return { ref, repo, names: numbered(number), identity, elsewhere };
 }
