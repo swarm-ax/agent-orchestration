@@ -5,6 +5,17 @@ to download and verify its pinned engine, then set `AO_ENGINE=ts` to use it. Wit
 `AO_NATIVE=0` selects Python and `AO_NATIVE=require` refuses fallback. Python selection and hosts
 without a published build always keep the Python route. The skill looks up the exact pin on disk.
 
+When `AO_ENGINE` selects the engine and no verified binary matches the pin, the call answers on
+Python at once and starts the same `sh scripts/orch install` detached, with the launcher's own
+`--background` flag: input and output on `/dev/null`, in its own session through `setsid` when the
+host has it. Nothing starts and nothing is printed with `AO_OFFLINE` set, without `curl` or `wget`,
+or when the cache folder is not writable. The background install takes the `.install` lock or
+leaves at once. It takes over a lock older than 10 minutes and deletes the partial downloads nobody
+wrote to for as long. A failure writes `.retry` (the next allowed time, 10 minutes and then 1 hour
+later, the count and the reason) and `native.health.json`. The first failure for a pin also leaves
+`.told`, and the one later call that removes it prints one `action:` line. `install` ignores
+`.retry`, and a success removes both files.
+
 ## Legacy checkout and manifest workflow
 
 `bin/orch` is a POSIX `sh` script. It runs `<cache>/current/orch` when that is a non-empty
@@ -84,6 +95,9 @@ its output with the parsers of the installer.
 <cache>/<version>/<target>-<sha12>/orch
 <cache>/<version>/<target>-<sha12>/orch.verified  the pinned SHA-256, written last
 <cache>/<version>/<target>-<sha12>/skill.<random>  the skill folder whose launcher installed it
+<cache>/<version>/<target>-<sha12>/.install       the skill launcher's install lock, with its owner token
+<cache>/<version>/<target>-<sha12>/.retry         the next background attempt, the failures, the reason
+<cache>/<version>/<target>-<sha12>/.told          a background failure that no call has reported yet
 ```
 
 An install stages the download as `orch.tmp.<uuid>`, checks its size and SHA-256, runs
@@ -96,7 +110,8 @@ A download follows at most 5 redirects and checks each target before it sends a 
 `http` on a loopback host when the URL that redirects is itself `http`.
 
 `native.health.json` holds `schema`, `status`, `engine`, `reason`, `version`, `target`, `sha256` and
-`updated_at`, and never the error text. It is written under the install lock. An install that never
+`updated_at`, and never the error text. The skill launcher writes the same record for the installs
+that hold its lock, with `engine: "python"` after a failure. It is written under the install lock. An install that never
 gets the lock (`lock_busy`, a read-only cache, an unsupported host, an invalid manifest) leaves it
 unchanged. After a fallback it describes the refused release; a release activated earlier can still
 be running.

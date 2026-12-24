@@ -474,7 +474,8 @@ exec /bin/mv "$@"
         self.final.rename(self.root / "other")
         (self.cache / "current").symlink_to(self.root)
         (self.root / "orch").symlink_to(self.root / "other")
-        self.assertIn(b"usage:", self.call("--help").stdout, details)
+        # a miss would start a background install; MissPath covers that
+        self.assertIn(b"usage:", self.call("--help", AO_OFFLINE="1").stdout, details)
         self.final.symlink_to(self.root / "other")
         self.assertIn(b"usage:", self.call("--help").stdout, details)
         self.final.unlink()
@@ -642,3 +643,4 @@ exec /bin/mv "$@"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"launcher", result.stdout)
+
