@@ -85,6 +85,20 @@ await test("native.health.json records each outcome that held the lock, without 
     fs.writeFileSync(path, JSON.stringify({ ...valid, ...change }));
     assert.equal(readHealth(box.cache), undefined, JSON.stringify(change));
   }
+  // The line the skill launcher writes when its background install fails.
+  const fields = `"version":"1.0.0","target":"linux-x64-gnu","sha256":"${release.sha256}"`;
+  const line = `{"schema":1,"status":"fallback","engine":"python","reason":"offline",${fields},"updated_at":"2026-01-02T00:00:00Z"}\n`;
+  fs.writeFileSync(path, line);
+  assert.deepEqual(readHealth(box.cache), JSON.parse(line));
+  const swaps: [string, string][] = [
+    ["fallback", "installed"],
+    ['"offline"', "null"],
+    ["python", "pypy"],
+  ];
+  for (const [from, to] of swaps) {
+    fs.writeFileSync(path, line.replace(from, to));
+    assert.equal(readHealth(box.cache), undefined, to);
+  }
   fs.rmSync(path);
   fs.mkdirSync(path);
   const unwritable = await box.run("one");

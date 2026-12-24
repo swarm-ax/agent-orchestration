@@ -12,7 +12,9 @@ export type Outcome =
   | { status: "installed" | "cached"; engine: "native"; reason: null }
   | { status: "fallback"; engine: "node" | "none"; reason: Reason };
 export type Release = { version: string; target: string; sha256: string };
-type Health = { schema: 1 } & Outcome & Release & { updated_at: string };
+/** The skill launcher records its own failures with `engine: "python"`, the fallback it runs. */
+type Recorded = Outcome | { status: "fallback"; engine: "python"; reason: Reason };
+type Health = { schema: 1 } & Recorded & Release & { updated_at: string };
 
 export type Fallback = {
   status: "fallback";
@@ -57,7 +59,7 @@ function isHealth(value: unknown): value is Health {
   >;
   const outcome =
     status === "fallback"
-      ? (engine === "node" || engine === "none") && isReason(reason)
+      ? (engine === "node" || engine === "none" || engine === "python") && isReason(reason)
       : (status === "installed" || status === "cached") && engine === "native" && reason === null;
   const release = isVersion(version) && isTarget(target) && isSha256(sha256);
   const dated = typeof updated_at === "string" && !Number.isNaN(Date.parse(updated_at));

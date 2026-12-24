@@ -1,6 +1,73 @@
-manual() {
+tell() {
   printf 'action: %s. Run sh "%s/orch" install on a connected host or follow references/no-python.md\n' "$1" "$scripts" >&2
+}
+
+# An install that holds the lock records the reason (fields.ts) first.
+manual() {
+  if "$held"; then outcome "${2:-error}"; fi
+  tell "$1"
   exit 1
+}
+
+# The last outcome of an install that held the lock, as `board` reads it. A
+# failed background install also waits 10 minutes, then 1 hour, and its first
+# failure leaves .told for one later call to report.
+outcome() {
+  if [ "$1" = ok ]; then
+    rm -f "$entry/.retry" "$entry/.told"
+    set -- installed native null
+  else
+    if "$background" && now=$(date +%s); then
+      printf '%s %s %s\n' $((now + (count ? 3600 : 600))) $((count + 1)) "$1" >"$entry/.retry"
+      [ "$count" != 0 ] || : >"$entry/.told"
+    fi
+    set -- fallback python "\"$1\""
+  fi
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) && health=$(mktemp "$cache/orch.tmp.XXXXXXXX") || return 0
+  printf '{"schema":1,"status":"%s","engine":"%s","reason":%s,"version":"%s","target":"%s","sha256":"%s","updated_at":"%s"}\n' \
+    "$1" "$2" "$3" "$version" "$target" "$sha" "$stamp" >"$health" && mv -f "$health" "$cache/native.health.json" ||
+    rm -f "$health"
+}
+
+# Whether <entry>/.retry (next allowed time, failures, last reason) lets a
+# background install try now.
+due() {
+  count=0
+  reason=error
+  [ -f "$entry/.retry" ] || return 0
+  { IFS=' ' read -r next count reason <"$entry/.retry"; } 2>/dev/null || :
+  case $count in ''|*[!0-9]*) count=0 ;; esac
+  case $next in ''|*[!0-9]*) return 0 ;; esac
+  now=$(date +%s) || return 0
+  [ "$next" -le "$now" ] || [ "$next" -gt $((now + 3600)) ]
+}
+
+# A miss: start one detached install and let the fallback answer at once. No
+# attempt and no output offline, without curl or wget, or with a cache that we
+# cannot write or the install would refuse. The one call that removes .told
+# reports the failure.
+background() {
+  [ -z "${AO_OFFLINE:-}" ] && { command -v curl || command -v wget; } >/dev/null || return 0
+  clean_cache || return 0
+  dir=$entry
+  while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir=${dir%/*}; done
+  [ -w "${dir:-/}" ] || return 0
+  if due; then ready=true; else ready=false; fi
+  if [ -f "$entry/.told" ] && rm "$entry/.told" 2>/dev/null; then
+    case $reason in ''|*[!a-z_]*) reason=error ;; esac
+    tell "the background engine download failed ($reason)"
+  fi
+  "$ready" || return 0
+  # A live install holds the lock: a later miss starts nothing until it is old.
+  if [ -e "$entry/.install" ] && ! stale "$entry/.install"; then return 0; fi
+  probe=true
+  safe_cache 2>/dev/null || return 0
+  # Python closes every inherited descriptor above 2 (sh can name only 0-9) and
+  # starts a session of its own, so no harness pipe or wrapper's flock waits for
+  # the download.
+  python3 -I -S -c 'import subprocess as s, sys
+s.Popen(["sh", sys.argv[1], "install", "--background"], stdin=s.DEVNULL, stdout=s.DEVNULL,
+        stderr=s.DEVNULL, start_new_session=True)' "$scripts/orch" 2>/dev/null || :
 }
 
 python_cli() {
@@ -40,21 +107,29 @@ permissions() {
 # is named agent-orchestration or lies below one. A parent such as ~/.cache, a
 # link or another owner's folder is still refused, and the binary is hashed again.
 private() {
-  [ "$install" = true ] && [ ! -h "$1" ] && [ -O "$1" ] || return 1
-  case $1 in */agent-orchestration|*/agent-orchestration/*) chmod go-w "$1" 2>/dev/null ;; *) return 1 ;; esac
+  { [ "$install" = true ] || "$probe"; } && [ ! -h "$1" ] && [ -O "$1" ] || return 1
+  case $1 in */agent-orchestration|*/agent-orchestration/*) "$probe" || chmod go-w "$1" 2>/dev/null ;; *) return 1 ;; esac
 }
 
+# A probe (the miss path) accepts what the install would accept, and changes nothing.
 directory() {
   [ -d "$1" ] || {
-    [ "$install" = true ] && ! [ -h "$1" ] || return 1
+    [ ! -h "$1" ] || return 1
+    ! "$probe" || return 0  # the install creates it and checks it then
+    [ "$install" = true ] || return 1
     mkdir "$1" 2>/dev/null || [ -d "$1" ] || return 1
   }
   trusted "$1" "$2" && return 0
-  private "$1" && problem= && trusted "$1" "$2"
+  private "$1" && problem= && { "$probe" || trusted "$1" "$2"; }
+}
+
+# An absolute path with no empty, `.` or `..` component.
+clean_cache() {
+  case $cache/ in *//*|*/../*|*/./*) return 1 ;; /?*) ;; *) return 1 ;; esac
 }
 
 safe_cache() {
-  case $cache/ in *//*|*/../*|*/./*) return 1 ;; /*) ;; *) return 1 ;; esac
+  clean_cache || return 1
   uid=$(id -u) || return 1
   rest=${cache#/}
   parent=
@@ -131,9 +206,9 @@ publish_pin() {
   for publication in 1 2 3 4; do
     usable "$native" && trusted "$native" private || return 1
     identity=$(metadata "$native") && digest_ok "$native" || return 1
-    tmp=$(mktemp "$entry/.verified.XXXXXXXX") || manual 'cannot create marker'
+    tmp=$(mktemp "$entry/.verified.XXXXXXXX") || manual 'cannot create marker' sandbox
     printf '%s %s\n' "$sha" "$identity" >"$tmp" && [ ! -d "$marker" ] &&
-      mv -f "$tmp" "$marker" || manual 'cannot publish marker'
+      mv -f "$tmp" "$marker" || manual 'cannot publish marker' sandbox
     verified && return 0
   done
   return 1
@@ -143,15 +218,15 @@ fetch_pin() {
   base=${AO_RELEASE_BASE_URL:-https://github.com/swarm-ax/agent-orchestration/releases/download}
   case $base in https://*|http://127.0.0.1:*|http://localhost:*) ;; *) manual 'set AO_RELEASE_BASE_URL to an HTTPS mirror' ;; esac
   url=${base%/}/engine-v$version/agent-orchestration-$target
-  tmp=$(mktemp "$entry/.orch.XXXXXXXX") || manual 'choose a writable AO_BIN_CACHE_DIR'
+  tmp=$(mktemp "$entry/.orch.XXXXXXXX") || manual 'choose a writable AO_BIN_CACHE_DIR' sandbox
   if command -v curl >/dev/null; then
-    curl -q -fsSL --connect-timeout 10 "$url" >"$tmp" || manual 'download failed'
+    curl -q -fsSL --connect-timeout 10 "$url" >"$tmp" || manual 'download failed' offline
   else
-    wget -T 30 -t 1 -qO- "$url" >"$tmp" || manual 'download failed'
+    wget -T 30 -t 1 -qO- "$url" >"$tmp" || manual 'download failed' offline
   fi
-  digest_ok "$tmp" || manual 'SHA-256 mismatch, check the release mirror'
-  chmod 700 "$tmp" && "$tmp" --self-check >/dev/null || manual 'engine self-check failed'
-  digest_ok "$tmp" && publish_pin || manual 'cannot publish the verified engine'
+  digest_ok "$tmp" || manual 'SHA-256 mismatch, check the release mirror' sha_mismatch
+  chmod 700 "$tmp" && "$tmp" --self-check >/dev/null || manual 'engine self-check failed' skew
+  digest_ok "$tmp" && publish_pin || manual 'cannot publish the verified engine' sandbox
 }
 
 # The lock is a file created with the shell's own exclusive create: `mkdir` is
@@ -160,9 +235,13 @@ lock_create() { (set -C; printf '%s\n' "$token" >"$lock") 2>/dev/null; }
 
 # Free a lock nobody renewed for ten minutes: a file, or the empty folder an
 # older launcher used. A lock that stays in place is waited on, then ignored.
+stale() { [ -n "$(find "$1" -prune -mmin +10 2>/dev/null)" ]; }
+
 lock_takeover() {
-  [ -n "$(find "$lock" -prune -mmin +10 2>/dev/null)" ] || return 1
+  stale "$lock" || return 1
   rm -f "$lock" 2>/dev/null || rmdir "$lock" 2>/dev/null
+  # So is a download nobody wrote to for as long: its group was killed.
+  find "$entry" -type f \( -name '.orch.*' -o -name '.verified.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
   lock_create
 }
 
@@ -183,17 +262,24 @@ install_pin() {
   trap 'exit 1' HUP INT TERM
   for attempt in 1 2 3 4; do
     if lock_create || lock_takeover; then held=true; break; fi
+    ! "$background" || exit 0  # a second background caller leaves at once
     sleep 1
   done
+  # Under the lock, a finished install or a .retry not yet due ends a background one.
+  if "$background"; then ! verified && due || exit 0; fi
   if ! verified || ! digest_ok "$native"; then fetch_pin; fi
   record=$(mktemp "$entry/skill.XXXXXXXX") && printf '%s\n' "${scripts%/*}" >"$record" ||
-    manual 'cannot record the requesting skill folder'
-  printf 'ok: installed %s\n' "$native"
+    manual 'cannot record the requesting skill folder' sandbox
+  outcome ok
+  "$background" || printf 'ok: installed %s\n' "$native"
   exit 0
 }
 
 skill_main() {
   export AO_PYTHON_CLI="$scripts/orch.py"
+  held=false
+  background=false
+  probe=false
   arch=${platform#* }
   case "$os-$arch" in
     Linux-x86_64) host=linux-x64-musl ;;
@@ -208,6 +294,7 @@ skill_main() {
   install=false
   if [ "${1:-}" = install ]; then
     install=true
+    [ "${2:-}" != --background ] || background=true
     umask 077
     [ -z "${AO_OFFLINE:-}" ] || manual 'unset AO_OFFLINE to download'
     command -v curl >/dev/null || command -v wget >/dev/null || manual 'install curl or wget'
@@ -236,6 +323,8 @@ skill_main() {
       if [ -e "$native" ] || [ -h "$native" ]; then
         if [ "$required" = true ] || ! command -v python3 >/dev/null; then manual 'invalid engine marker'; fi
         printf 'action: run sh "%s/orch" install to repair the engine cache\n' "$scripts" >&2
+      elif [ "$required" = false ] && command -v python3 >/dev/null; then
+        background
       fi
       break
     done 3<"$scripts/engine.txt"
