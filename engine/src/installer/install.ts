@@ -198,7 +198,7 @@ async function installLocked(cache: string, job: Job): Promise<Installed> {
   activate(cache, link);
   const done = { status: cached ? "cached" : "installed", engine: "native", reason: null } as const;
   try {
-    return { ...done, path, gc: collectGarbage(cache, now) };
+    return { ...done, path, gc: collectGarbage(cache, now, false, job.version) };
   } catch (error) {
     return { ...done, path, gc: { error: messageOf(error) } };
   }
