@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -118,10 +118,33 @@ function verifyHeader(path: string, target: Target): void {
   if (!valid) throw new Error(`${path}: executable header does not match ${target}`);
 }
 
-function compile(command: "coverage" | "build", args: string[], env: NodeJS.ProcessEnv): void {
+const extraEntries = ["tooling/projection-parity.ts", "src/index-store/entry.ts"];
+const coverageCommand = "cd engine && pnpm exec node tooling/native-build.ts --coverage-only";
+
+function printDiagnostic(diagnostic: Diagnostic, entry: string, annotate: boolean): void {
+  const named = diagnostic.file ?? "";
+  const label = named !== "" ? `${named}:${diagnostic.line}:${diagnostic.column}` : entry;
+  console.error(`${label}: ${diagnostic.code}: ${diagnostic.message}`);
+  if ((diagnostic.hint ?? "") !== "") console.error(diagnostic.hint);
+  if (!annotate) return;
+  const data = (text: string) =>
+    text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+  const property = (text: string) => data(text).replaceAll(":", "%3A").replaceAll(",", "%2C");
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const file = relative(root, resolve(named !== "" ? named : entry));
+  const where = `file=${property(file)},line=${diagnostic.line ?? 1},col=${diagnostic.column ?? 1}`;
+  console.log(`::error ${where}::${data(`${diagnostic.code}: ${diagnostic.message}`)}`);
+}
+
+function compile(
+  command: "coverage" | "build",
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  entry = "src/native.ts",
+): void {
   const result = spawnSync(
     "scriptc",
-    [command, "src/native.ts", "--node-islands", "off", "--print", "diagnostics", ...args],
+    [command, entry, "--node-islands", "off", "--print", "diagnostics", ...args],
     { encoding: "utf8", env, maxBuffer: 16 * 1024 * 1024 },
   );
   if (result.error) throw result.error;
@@ -151,19 +174,14 @@ function compile(command: "coverage" | "build", args: string[], env: NodeJS.Proc
   }
   const errors = report.diagnostics.filter((diagnostic) => diagnostic.severity === "error");
   if (result.status !== 0 || !report.success || errors.length > 0) {
-    for (const diagnostic of errors.length ? errors : report.diagnostics) {
-      const label =
-        (diagnostic.file ?? "") !== ""
-          ? `${diagnostic.file}:${diagnostic.line}:${diagnostic.column}`
-          : "src/native.ts";
-      console.error(`${label}: ${diagnostic.code}: ${diagnostic.message}`);
-      if ((diagnostic.hint ?? "") !== "") console.error(diagnostic.hint);
-    }
+    for (const diagnostic of errors.length ? errors : report.diagnostics)
+      printDiagnostic(diagnostic, entry, env.GITHUB_ACTIONS === "true");
+    const repeat = command === "coverage" ? `; repeat locally: ${coverageCommand}` : "";
     throw new Error(
-      `scriptc ${command} failed (exit ${result.status}, ${errors.length} error diagnostic(s))`,
+      `scriptc ${command} failed (exit ${result.status}, ${errors.length} error diagnostic(s)) in ${entry}${repeat}`,
     );
   }
-  console.log(`scriptc ${command}: 0 error diagnostics`);
+  console.log(`scriptc ${command} ${entry}: 0 error diagnostics`);
 }
 
 const versionNumber = "(?:0|[1-9][0-9]{0,8})";
@@ -222,7 +240,7 @@ function buildOptions(args: string[], host: Target) {
     (flag !== undefined && flag !== "--coverage-out" && flag !== "--skip-coverage")
   ) {
     throw new Error(
-      "Usage: pnpm check:native or pnpm build:native <native|target> <output> [--coverage-out|--skip-coverage <receipt>]",
+      "Usage: pnpm check:native, native-build.ts --coverage-only, or pnpm build:native <native|target> <output> [--coverage-out|--skip-coverage <receipt>]",
     );
   }
   const target = requested === undefined || requested === "native" ? host : requested;
@@ -274,7 +292,9 @@ function main(): void {
     throw new Error("Windows is not supported; supported platforms are Linux and macOS");
   }
   const host = hostTarget();
-  const { target, output, coverageIn, coverageOut } = buildOptions(process.argv.slice(2), host);
+  const args = process.argv.slice(2);
+  const coverageOnly = args.length === 1 && args[0] === "--coverage-only";
+  const { target, output, coverageIn, coverageOut } = buildOptions(coverageOnly ? [] : args, host);
   const state = mkdtempSync(join(scratchRoot(), "ao-scriptc-"));
   try {
     const env: NodeJS.ProcessEnv = {
@@ -300,6 +320,9 @@ function main(): void {
         );
     } else {
       compile("coverage", ["--fail-on", "divergences"], env);
+      if (coverageOnly)
+        for (const entry of extraEntries)
+          compile("coverage", ["--fail-on", "divergences"], env, entry);
     }
     if (output !== undefined) {
       if (target !== host) {

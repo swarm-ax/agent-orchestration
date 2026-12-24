@@ -399,6 +399,17 @@ jobs:
           export PATH="$PWD/node_modules/.bin:$PATH"
           cd ..
           python3 -m unittest tests.test_projection_vectors tests.test_projection_recovery tests.test_plan_structured
+      # The merge queue builds the native engine; engine pull requests check its compiler coverage first.
+      - name: Check native compiler coverage
+        if: github.event_name == 'pull_request'
+        env:
+          CANDIDATE_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git -C .. diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- engine/ .github/workflows/typescript.yml; then
+            echo 'No engine paths changed.'
+          else
+            pnpm exec node tooling/native-build.ts --coverage-only
+          fi
 
   # Explicit dependencies let the required check verify each shard's conclusion.
   ts-process-1:
