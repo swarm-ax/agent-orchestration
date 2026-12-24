@@ -34,6 +34,15 @@ type Records = Record<string, string>;
 
 type Hit = { start: number; end: number; m: RegExpExecArray };
 
+/** The code point that ends at `end`, as `Array.from(text.slice(0, end)).at(-1)` reads it, in constant time. */
+function previousCodePoint(text: string, end: number): string | undefined {
+  if (end === 0) return undefined;
+  const low = text.charCodeAt(end - 1);
+  const high = end > 1 ? text.charCodeAt(end - 2) : 0;
+  const pair = low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff;
+  return text.slice(pair ? end - 2 : end - 1, end);
+}
+
 /** Python `finditer` for a pattern whose leading lookbehind is passed as `before`, since pythonRegex has no global flag. */
 function scan(pattern: RegExp, text: string, before?: RegExp): Hit[] {
   const hits: Hit[] = [];
@@ -41,7 +50,7 @@ function scan(pattern: RegExp, text: string, before?: RegExp): Hit[] {
     const m = pattern.exec(text.slice(pos));
     if (m === null) break;
     const start = pos + m.index;
-    const previous = Array.from(text.slice(0, start)).at(-1);
+    const previous = previousCodePoint(text, start);
     if (before !== undefined && previous !== undefined && before.test(previous)) {
       pos = start + 1;
     } else {
