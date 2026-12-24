@@ -1207,7 +1207,7 @@
   },
   {
     "args": ["item", "--help"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 2
   },
   {

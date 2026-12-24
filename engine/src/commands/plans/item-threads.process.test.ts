@@ -114,12 +114,17 @@ await runCases([
 ]);
 
 const ASSETS = "preferences: {}\n";
+// Both plans name a repo, so `#1` is a forge issue the oracle can route on.
 const waiting = (title: string): string =>
-  plan([`| z | ${title} | needs-owner | #1 | yes: go? |  |  |  |  |`], ["Owner thread: t-9"]);
+  plan(
+    [`| z | ${title} | needs-owner | #1 | yes: go? |  |  |  |  |`],
+    ["Owner thread: t-9", "Repo: o/r"],
+  );
+const routed = untagged.replace("Owner thread: t-1", "Owner thread: t-1\nRepo: o/r");
 const beside = (name: string, other: string, extra: Partial<Case> = {}): Case => ({
   name,
   args: ["p.md", "a", "--state", "in progress", ...NOW],
-  files: { "p.md": untagged },
+  files: { "p.md": routed },
   home: { "assets.yaml": ASSETS, "plans/other.md": other },
   ...extra,
 });
@@ -156,19 +161,13 @@ await runCases([
   // The oracle reads these as written: no emoji line is a code fence, no symbol in a ref is rewritten.
   beside(
     "an emoji line is not a code fence",
-    waiting("x")
-      .replace("Owner thread: t-9", "Owner thread: t-9\nRepo: o/r")
-      .replace("| ID |", "\u{1f6a7}\u{1f6a7}\u{1f6a7}\n| ID |"),
-    {
-      defers: true,
-      reason: "decision route",
-      files: { "p.md": untagged.replace("Owner thread: t-1", "Owner thread: t-1\nRepo: o/r") },
-    },
+    waiting("x").replace("| ID |", "\u{1f6a7}\u{1f6a7}\u{1f6a7}\n| ID |"),
+    { defers: true, reason: "decision route" },
   ),
   beside("a ref with a symbol still matches", waiting("x").replace("| #1 |", "| ADR \u2605 |"), {
     defers: true,
     reason: "decision route",
-    files: { "p.md": untagged.replace("| #1 |", "| ADR \u2605 |") },
+    files: { "p.md": routed.replace("| #1 |", "| ADR \u2605 |") },
   }),
   beside("another plan with a letter that folds", waiting("Me\u017fsage"), {
     defers: true,

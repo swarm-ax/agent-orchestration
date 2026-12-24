@@ -19,7 +19,13 @@ export type Host = {
   readonly assets: boolean;
   /** Whether a ledger (active, rotated or its gate index) sits beside the assets (done-transitions read it for the retro advisory). */
   readonly ledger: boolean;
+  /** `board.default_repo` as `_plan_repo` falls back to it: a forge repo, or undefined. */
+  readonly defaultRepo: string | undefined;
+  /** `board.forge_batch_size`: the default 100, or undefined when the assets set it. */
+  readonly forgeBatch: number | undefined;
 };
+
+export const FORGE_DEFAULTS = { defaultRepo: undefined, forgeBatch: 100 } as const;
 
 export function checkPolicy(env: PlansEnv): void {
   if (openPolicy(env.repoRoot).fields.has("Board"))
@@ -44,5 +50,6 @@ export function requireHost(env: PlansEnv, opts: { policy: boolean }): Host {
   requireNoAssetsOrLedger(resolve(env.cwd, env.assetsPath));
   if (opts.policy) checkPolicy(env);
   const prefixes = defaultStatePrefixes;
-  return { prefixes, folded: fold(prefixes), unblocks: true, assets: false, ledger: false };
+  const folded = fold(prefixes);
+  return { prefixes, folded, unblocks: true, assets: false, ledger: false, ...FORGE_DEFAULTS };
 }

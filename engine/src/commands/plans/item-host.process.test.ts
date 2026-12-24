@@ -16,6 +16,9 @@ const free = "| a | First | pendiente |  | no |  |  |  |  |";
 const numbered = "| a | First | pending | #1 | no |  |  |  |  |";
 const named = "| a | First | pending | Shared | no |  |  |  |  |";
 const one = { "p.md": plan([free]) };
+// A plan that names its repo, and another plan of the same repo with another owner.
+const ROUTED = ["Owner thread: t-1", "Repo: o/r"];
+const OTHER = ["Owner thread: t-2", "Repo: o/r"];
 const threadId = "t".repeat(200);
 // One more cell on every table line.
 const harnessPlan = plan([free])
@@ -133,36 +136,40 @@ const cases: Case[] = [
   item("a state change beside plans that cannot be routed to", ["--state", "done"], {
     home: {
       "assets.yaml": HOST,
-      "plans/other.md": plan(["| z | Other | pending | #2 | yes: pick |  |  |  |  |"]),
+      "plans/other.md": plan(["| z | Other | pending | #2 | yes: pick |  |  |  |  |"], OTHER),
       "plans/notes.md": "# Sin tabla \u2014 se\u00f1al\n",
-      "plans/other.log.md": plan(["| z | Log | pending | #1 | yes: pick |  |  |  |  |"]),
+      "plans/other.log.md": plan(["| z | Log | pending | #1 | yes: pick |  |  |  |  |"], OTHER),
     },
-    files: { "p.md": plan([numbered]) },
+    files: { "p.md": plan([numbered], ROUTED) },
   }),
   item("a plan beside it without an Items table may hold any text", ["--state", "done"], {
     home: { "assets.yaml": HOST, "plans/notes.md": "# Sin tabla \u{1f331}\n#1\n" },
-    files: { "p.md": plan([numbered]) },
+    files: { "p.md": plan([numbered], ROUTED) },
+  }),
+  item("a plan beside it without a needs-owner column may hold any text", ["--state", "done"], {
+    home: { "assets.yaml": HOST, "plans/notes.md": "## Current state\n\n\u017f #1\n" },
+    files: { "p.md": plan([numbered], ROUTED) },
   }),
   item("a plan beside it with an Items table and an emoji", ["--state", "done"], {
     home: {
       "assets.yaml": HOST,
-      "plans/other.md": `${plan(["| z | Other | pending | #2 | no |  |  |  |  |"])}\u{1f331}\n`,
+      "plans/other.md": `${plan(["| z | Other | pending | #2 | no |  |  |  |  |"], OTHER)}\u{1f331}\n`,
     },
-    files: { "p.md": plan([numbered]) },
+    files: { "p.md": plan([numbered], ROUTED) },
   }),
   defers("a linked plan beside it routes like any other", ["--state", "done"], {
     home: {
       "assets.yaml": HOST,
       "plans/notes.md": "",
-      "target.md": plan(["| z | Other | pending | #1 | yes: pick |  |  |  |  |"]),
+      "target.md": plan(["| z | Other | pending | #1 | yes: pick |  |  |  |  |"], OTHER),
     },
-    files: { "p.md": plan([numbered]) },
+    files: { "p.md": plan([numbered], ROUTED) },
     link: ["../home/plans/linked.md", "../target.md"],
     reason: "decision route",
   }),
   item("a dangling link beside it is skipped", ["--state", "done"], {
     home: { "assets.yaml": HOST, "plans/notes.md": "" },
-    files: { "p.md": plan([numbered]) },
+    files: { "p.md": plan([numbered], ROUTED) },
     link: ["../home/plans/gone.md", "../missing.md"],
   }),
   // Only a literal `false` turns the unblock marker off; any other value keeps it.
@@ -178,16 +185,16 @@ const cases: Case[] = [
     defers(`a route to another plan waiting on ${ref}`, ["--state", "done"], {
       home: {
         "assets.yaml": HOST,
-        "plans/other.md": plan([`| z | Other | pending | ${ref} | yes: pick |  |  |  |  |`]),
+        "plans/other.md": plan([`| z | Other | pending | ${ref} | yes: pick |  |  |  |  |`], OTHER),
       },
-      files: { "p.md": plan([numbered]) },
+      files: { "p.md": plan([numbered], ROUTED) },
       reason: "decision route",
     }),
   ),
   defers("a route on a textual ref", ["--no-needs-owner"], {
     home: {
       "assets.yaml": HOST,
-      "plans/other.md": plan(["| z | Other | te necesita | Shared | no |  |  |  |  |"]),
+      "plans/other.md": plan(["| z | Other | te necesita | Shared | no |  |  |  |  |"], OTHER),
     },
     files: { "p.md": plan([named]) },
     reason: "decision route",

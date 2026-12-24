@@ -1,3 +1,4 @@
+import { helpText } from "../shared/help.ts";
 import type { CommandResult } from "../shared/result.ts";
 import { guarded } from "../shared/result.ts";
 import { runPlansHold } from "./hold.ts";
@@ -17,6 +18,8 @@ export const runPlansResume = (argv: readonly string[], env: PlansEnv): CommandR
 
 /** `item ready|handoff <plan>` read a plan's queue (`item-ready.ts`, `item-handoff.ts`); every other `item` form edits a row (`item.ts`). */
 export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
+  const help = helpText("item", argv, env.env);
+  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   const [name, plan, ...rest] = argv;
   const read = name === "ready" ? runReady : name === "handoff" ? runHandoff : undefined;
   if (read === undefined || plan === undefined || plan === "" || plan.startsWith("-"))

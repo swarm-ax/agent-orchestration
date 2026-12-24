@@ -247,7 +247,12 @@ cases.push(
     name: "a decision route behind a link chain",
     command: "item",
     args: ["p.md", "a", "--no-needs-owner", ...NOW],
-    files: { ...local(numbered), ...inner, "home/plans/o.md": "x\n", "store/o.md": numbered },
+    files: {
+      ...local(numbered.replace("t-1", "t-1\nRepo: o/r")),
+      ...inner,
+      "home/plans/o.md": "x\n",
+      "store/o.md": numbered.replace("t-1", "t-2\nRepo: o/r"),
+    },
     raw: { ...chain("home/plans"), "home/plans/z.md": "dirlink/../o.md" },
     defers: "decision route",
   },

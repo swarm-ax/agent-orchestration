@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test, { after } from "node:test";
 
 import { runDispatchCheck } from "../../commands-dispatch/entry.ts";
 import { runLedgerCommand } from "../../commands-ledger/entry.ts";
 import { runRetroCommand } from "../../commands-retro/entry.ts";
 import { runSelect } from "../../commands-routing/entry.ts";
+import { runPlansItem } from "../plans/entry.ts";
 
 // Differential parity for the static help texts: the real orch.py says what `--help` prints, so an
 // edit to a Python flag or help string fails here until `help.ts` follows it.
@@ -17,16 +17,16 @@ const oracle = process.env.ORCH_BIN ?? "";
 const orch =
   oracle !== ""
     ? { file: oracle, lead: [] as string[] }
-    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+    : { file: "python3", lead: [`${root}skills/agent-orchestration/scripts/orch.py`] };
 
-const box = mkdtempSync(join(tmpdir(), "help-"));
+const box = mkdtempSync(`${tmpdir()}/help-`);
 after(() => rmSync(box, { recursive: true, force: true }));
 // A hostile host: help must not care that assets and ledger are unreadable garbage.
-const assets = join(box, "assets.yaml");
+const assets = `${box}/assets.yaml`;
 writeFileSync(assets, "\0not: [yaml");
-mkdirSync(join(box, "ledger.jsonl"));
+mkdirSync(`${box}/ledger.jsonl`);
 
-const commands = ["select", "log", "dispatch-check", "retro-check"] as const;
+const commands = ["select", "log", "dispatch-check", "retro-check", "item"] as const;
 type Command = (typeof commands)[number];
 type Vars = Readonly<Record<string, string>>;
 
@@ -51,6 +51,7 @@ function engine(command: Command, argv: string[], vars: Vars = {}, tty = false) 
     }
     if (command === "log") return runLedgerCommand(command, argv, { ...scope, env });
     if (command === "retro-check") return runRetroCommand(command, argv, { ...scope, env });
+    if (command === "item") return runPlansItem(argv, { ...scope, home: box, repoRoot: box, env });
     return runDispatchCheck(argv, { ...scope, repoRoot: box });
   } finally {
     Object.defineProperty(process.stdout, "isTTY", { value: wasTty, configurable: true });
@@ -79,11 +80,11 @@ const plain: readonly Vars[] = [
 
 /** The bridge starts Python with `-I`, which ignores `PYTHON_*` but still reads `FORCE_COLOR`. */
 function bridge(command: Command, vars: Vars) {
-  const run = spawnSync(
-    "python3",
-    ["-I", join(root, "engine/bridge.py"), "--cli", command, "--help"],
-    { cwd: box, env: { ...baseEnv, PYTHONDONTWRITEBYTECODE: "1", ...vars }, encoding: "utf8" },
-  );
+  const run = spawnSync("python3", ["-I", `${root}engine/bridge.py`, "--cli", command, "--help"], {
+    cwd: box,
+    env: { ...baseEnv, PYTHONDONTWRITEBYTECODE: "1", ...vars },
+    encoding: "utf8",
+  });
   return { status: "handled", exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
 }
 

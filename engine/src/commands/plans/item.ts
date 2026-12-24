@@ -183,7 +183,7 @@ function applyItem(
     if (c.result !== undefined) return { result: c.result };
     const ref = fields.get("ref") ?? m.cellOf(c.found.row, layout.columns, "ref");
     if (!json && (fields.has("state") || fields.has("owner")))
-      m.requireNoRoute(env, plan, ref, host.folded);
+      m.requireNoRoute(env, plan, ref, host);
     // `--json` reports the tags too, which only the oracle prints.
     if (json && (extra.has("thread_harnesses") || fields.has("thread_harnesses")))
       deferNow("Thread harnesses column");
