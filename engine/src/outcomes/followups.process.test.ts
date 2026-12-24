@@ -15,14 +15,14 @@ after(() => rmSync(base, { recursive: true, force: true }));
 writeFileSync(
   join(base, "catalog.local.yaml"),
   "models:\n  - id: named-model\n    family: openai\n    name: Named One\n    aliases: [nick]\n    strengths: [UI-Design]\n    scores: { low: 45, high: 60, max: 90 }\n" +
-    '  - id: dear-model\n    cost: emergency\n    scores: { low: 60 }\n  - id: unrated-model\n    rating: unrated\n    scores: { low: 60 }\n  - id: blank-model\n    strengths: [""]\n    scores: { low: 30 }\n',
+    '  - id: dear-model\n    cost: emergency\n    scores: { low: 60 }\n  - id: unrated-model\n    rating: unrated\n    scores: { low: 60 }\n  - id: kin-less\n    scores: { low: 60 }\n  - id: blank-model\n    strengths: [""]\n    scores: { low: 30 }\n',
 );
 const catalog = catalogOf(base);
 
 const NOW = "2026-12-10T12:00:00+00:00";
 const MODELS = ["gpt-6-2-sol", "claude-opus-5-5", "named-model", "claude-sonnet-5-5", "unknown-x"];
 /** Models a follow-up never goes to, or only through an odd strength. */
-const ODD = ["dear-model", "unrated-model", "blank-model"];
+const ODD = ["dear-model", "unrated-model", "blank-model", "kin-less"];
 const PROVIDERS = ["codex", "claude", "spare"];
 const NEEDS = [
   "any",
@@ -41,6 +41,7 @@ const NEEDS = [
   "provider:Codex/gpt-6-2-sol/T3",
   "provider:claude/shared/t2",
   "provider:codex/nick/t1",
+  "provider:codex/Named One/t1",
   "provider:codex/a/b/c",
   "provider:codex/nick/t1/x",
   "!openai/ui-design",
@@ -60,6 +61,7 @@ const DATES = [
   "2026-12-09",
   "2026-12-11T00:00:00+00:00",
   "2026-11-01T00:00:00+00:00",
+  NOW,
 ];
 
 function generated(seed: number) {
@@ -102,12 +104,13 @@ function generated(seed: number) {
     needs: long ? "any" : pick(NEEDS),
     recorded_at: long ? DATES[0] : pick(DATES),
     after: maybe(pick(DATES)),
-    seen_at: maybe(pick(DATES)),
+    // Year 0 is no date to Python; `recorded_at` still dates the entry.
+    seen_at: maybe(pick([...DATES, "0000-01-01"])),
     on_recovery: maybe(pick([true, false])),
     fail_on_low: maybe(pick([true, false])),
   }));
   const preferences = {
-    followups: maybe({ expire_after_days: pick([0, 1, 7, 30]) }),
+    followups: maybe({ expire_after_days: pick([0, 1, 7, 30, 2 ** 31 - 1, 2 ** 31]) }),
     tier_floors: maybe({ T2: 55 }),
     models: maybe({ avoid: [pick(MODELS)] }),
   };
@@ -177,6 +180,21 @@ void test("held entries print nothing, and what only Python can settle defers", 
   assert.deepEqual(due.lines(new Set(due.entries)), []);
   const undated = asYaml({ followups: [{ ...entry, recorded_at: undefined }] });
   assert.throws(() => staleNote(undated, now), Defer);
+  const zero = asYaml({ followups: [{ ...entry, recorded_at: "0000-01-01" }] });
+  assert.throws(() => staleNote(zero, now), Defer);
+  const letters = new Map([
+    [
+      "models",
+      [
+        new Map([
+          ["id", "gpt-6-2-sol"],
+          ["strengths", "ui"],
+        ]),
+      ],
+    ],
+  ]);
+  const needed = asYaml({ followups: [{ ...entry, needs: "u" }] });
+  assert.throws(() => dueFollowups(letters, needed, ["codex:gpt-6-2-sol"], now), Defer);
   const approved = asYaml({ preferences: { approved_emergency: [{}] } });
   assert.throws(() => dueFollowups(catalog, approved, [], now), Defer);
 });

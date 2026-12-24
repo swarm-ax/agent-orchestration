@@ -38,7 +38,10 @@ function pooled(named: string, offer: Offered, floors: Map<string, YamlValue>): 
   if (parts.length === 2) return matches(second, unpooled(offer), floors);
   if (parts.length !== 3) return false;
   const aliases = model.get("aliases");
-  const names = [model.get("id"), model.get("name"), ...(Array.isArray(aliases) ? aliases : [])];
+  // Pushed one by one: scriptc cannot compile the spread of a list of parsed values.
+  const names: YamlValue[] = [];
+  for (const key of ["id", "name"]) names.push(model.get(key) ?? null);
+  if (Array.isArray(aliases)) for (const alias of aliases) names.push(alias);
   const own = names.some((name) => truthy(name) && norm(textOf(name, "a name")) === norm(second));
   if (!own && (group === undefined || norm(group) !== norm(second))) return false;
   return matches(third, unpooled(offer), floors);
@@ -59,6 +62,7 @@ function described(n: string, model: CatalogModel): boolean {
   if (norm(typeof id === "string" ? id : "") === norm(n)) return true;
   if (n.startsWith("family:")) return family(model) === casefold(n.slice("family:".length));
   const strengths = model.get("strengths");
+  if (truthy(strengths) && !Array.isArray(strengths)) return defer("strengths is not a list");
   const listed =
     Array.isArray(strengths) && strengths.some((s) => textOf(s, "a strength").toLowerCase() === n);
   return listed || family(model) === casefold(n);
