@@ -6,6 +6,7 @@ import {
   inheritedIdentity,
   portedRef,
   priorAttempts,
+  plainLabel,
   refIdentity,
   unverified,
   type Attempt,
@@ -28,19 +29,32 @@ const HANDBACK: readonly unknown[] = ["incomplete", "blocked-design"];
 export function refForm(flags: Flags, event: string, ref: string): ForgeRef | undefined {
   const forge = event === "complete" || event === "friction" ? forgeRef(ref) : undefined;
   const blank = event === "friction" && ref.trim() === "";
-  if (flags.has("--ref") && forge === undefined && !portedRef(ref) && !blank)
+  // A revert keeps the narrow set.
+  const label = event !== "revert" && plainLabel(ref, cleanLabel(ref));
+  if (flags.has("--ref") && forge === undefined && !portedRef(ref) && !label && !blank)
     deferNow("--ref needs Python");
   return forge;
 }
 
-/** The ledger key of the row, and the identity Python stamps: its own, or its select's. */
-export type Item = { ref: string; own: object; inherited: object };
+/**
+ * The ledger key of the row, and the identity Python stamps: its own, or the one it derives for a
+ * select stored under `ref` with none.
+ */
+export type Item = { ref: string; own: object; inherited: (ref: string) => object };
 
-const plainItem = (repo: string, ref: string): Item => ({
-  ref,
-  own: refIdentity(repo, ref),
-  inherited: inheritedIdentity(repo, ref),
-});
+/** A numbered or safe ref is its own clean label; a plain label is filed under another spelling. */
+function plainItem(repo: string, ref: string, flags: Flags): { item: Item; keys: Keys } {
+  const label = portedRef(ref) ? ref : cleanLabel(ref);
+  const named = text(flags, "--repo") !== "";
+  return {
+    item: {
+      ref: label,
+      own: refIdentity(repo, ref),
+      inherited: (stored) => inheritedIdentity(repo, stored),
+    },
+    keys: { label, exact: named ? ref : label, legacy: label },
+  };
+}
 
 /** The ledger keys `_log_attempt_inputs` tries: the label, `--ref` as typed (with `--repo`), the legacy one. */
 export type Keys = { label: string; exact: string; legacy: string };
@@ -86,7 +100,7 @@ function forgeItem(
       ref: label,
       own: forgeIdentity(forge, fetched, named),
       // `inherited_ref` of a forge label proves nothing.
-      inherited: unverified(""),
+      inherited: () => unverified(""),
     },
     keys: { label, exact: named ? forge.ref : label, legacy: cleanLabel(label) },
   };
@@ -100,7 +114,5 @@ export function itemOf(
   repo: string,
   ref: string,
 ): { item: Item; keys: Keys } {
-  return forge === undefined
-    ? { item: plainItem(repo, ref), keys: { label: ref, exact: ref, legacy: ref } }
-    : forgeItem(forge, env, flags);
+  return forge === undefined ? plainItem(repo, ref, flags) : forgeItem(forge, env, flags);
 }

@@ -31,6 +31,26 @@ export const safeRef = (ref: string): boolean => REF.test(ref) && !ITEM.test(ref
 
 const numberedRef = (ref: string): boolean => NUMBERED.test(ref);
 
+/** `_SHORT`: Python files these spellings as a forge number. */
+const SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?[0-9]+\Z`, "i");
+/** A URL mangled by cleaning, and the filesystem paths Python cuts to their last segment. */
+const ODD = pythonRegex(String.raw`^(?:https?:-|[/~\\]|\.\.?/|[A-Za-z]:)`, "i");
+
+/**
+ * A label such as `item 1` or `fix/x`: Python files the row under `clean` (`_clean_ref`) and stamps a
+ * local identity with the spelling as typed. Under 64 characters, past which it proves nothing.
+ */
+export const plainLabel = (ref: string, clean: string): boolean =>
+  ref === ref.trim() &&
+  !ref.includes("#") &&
+  !ref.includes("://") &&
+  !ODD.test(ref) &&
+  !SHORT.test(ref) &&
+  !SHORT.test(clean) &&
+  clean !== "" &&
+  clean.length < 64 &&
+  ref.length <= 200;
+
 /** The `--ref` shapes `log` answers. */
 export const portedRef = (ref: string): boolean => safeRef(ref) || numberedRef(ref);
 

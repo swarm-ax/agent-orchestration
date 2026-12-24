@@ -375,7 +375,7 @@ const specs: Spec[] = [
     { host: true, wrote: '"event":"revert"' },
   ),
   dfr("log --event friction with a --ref outside the plain shape", "--ref needs Python", [
-    ["log", ...FRICTION.map((arg) => (arg === "x" ? "a/b" : arg))],
+    ["log", ...FRICTION.map((arg) => (arg === "x" ? "a#b" : arg))],
   ]),
   dfr(
     "log --event retro",
