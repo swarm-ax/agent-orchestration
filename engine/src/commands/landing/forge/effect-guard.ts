@@ -80,7 +80,9 @@ export function effectGuard(a: LandArgs, assets: DecidedAssets): (live: PyObject
   const target = text(args, "target");
   const raw = target === "" ? text(args, "ref") : target;
   const head = text(args, "head");
-  const view = landingView(assets.decided);
+  // Read once: a seam whose `decided` reads the file again must not move the decision.
+  const decided = assets.decided;
+  const view = landingView(decided);
   return (live) => {
     if (raw === "") return;
     // `request.supplied_head and live.get("head") != request.supplied_head`.
@@ -93,7 +95,7 @@ export function effectGuard(a: LandArgs, assets: DecidedAssets): (live: PyObject
     } catch {
       throw new PyValueError(IDENTITY_CHANGED);
     }
-    if (again === assets.decided) return;
+    if (again === decided) return;
     const now = landingView(again);
     if (view === undefined || now?.view !== view.view) throw new PyValueError(IDENTITY_CHANGED);
     // The engine reads `2` and `2.0`, `0.0` and `-0.0` alike, where Python's loader reads an int
