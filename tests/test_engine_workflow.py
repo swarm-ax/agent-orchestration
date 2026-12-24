@@ -533,7 +533,7 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertNotIn("pull_request", save)
 
     def test_workflow_shell_does_not_interpolate_github_expressions(self):
-        for name in ("validate", "typescript", "native-engine"):
+        for name in ("validate", "typescript", "native-engine", "release"):
             for run in re.finditer(r"(?m)^( *)(?:- )?run: *(.*)\n", self.workflow(name)):
                 body = run[2]
                 if body in {"|", ">-", ">"}:
@@ -545,6 +545,32 @@ class ValidationReuseWiring(unittest.TestCase):
                         lines.append(line)
                     body = "\n".join(lines)
                 self.assertNotIn("${{", body, (name, body))
+
+    def test_release_is_a_dry_run_unless_publish_and_one_step_gives_its_token(self):
+        workflow = self.workflow("release")
+        triggers = workflow.split("\non:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch"])
+        self.assertIn("      publish:\n", triggers)
+        self.assertIn("        type: boolean\n        default: false", triggers)
+        self.assertIn("\npermissions:\n  contents: read\n", workflow)
+        self.assertIn("\nconcurrency:\n  group: release\n  cancel-in-progress: false\n", workflow)
+        self.assertIn("    if: ${{ !inputs.publish || github.ref == 'refs/heads/main' }}\n", workflow)
+        self.assertIn("    permissions:\n      contents: write\n      id-token: write\n      attestations: write\n",
+                      workflow)
+        self.assertIn("persist-credentials: false", workflow)
+        steps = ("Prepare the release", "Attest the build provenance", "Release token", "Publish the release")
+        indices = [workflow.index(f"      - name: {name}\n") for name in steps]
+        self.assertEqual(indices, sorted(indices))
+        attest = workflow.split("      - name: Attest the build provenance\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("if: inputs.publish && steps.prepare.outputs.assets != ''", attest)
+        token = workflow.split("      - name: Release token\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("id: token\n        if: inputs.publish\n", token)
+        self.assertEqual(workflow.count("github.token"), token.count("github.token"))
+        publish = workflow.split("      - name: Publish the release\n", 1)[1]
+        self.assertIn("GH_TOKEN: ${{ steps.token.outputs.token }}", publish)
+        guarded = publish.split('if [ "$PUBLISH" = true ]; then\n', 1)[1].split("          fi\n", 1)[0]
+        self.assertIn("args+=(--publish)", guarded)
+        self.assertIn("GIT_CONFIG_VALUE_0=", guarded)
 
     def test_validate_reuse_only_routes_gate_diff(self):
         workflow = self.workflow("validate")
