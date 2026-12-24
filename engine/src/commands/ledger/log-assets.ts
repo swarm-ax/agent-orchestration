@@ -1,9 +1,12 @@
 // The part of assets.yaml that decides what `log` writes. Everything the port does not mirror
-// (split layout, repo aliases, ledger settings in a harness overlay) defers. The storage checks are
-// shared with the review append, which takes repo aliases as they are.
+// (split layout, ledger settings in a harness overlay) defers. Repository and provider aliases are
+// resolved by the host layer, for a `reader`. The storage checks are shared with the review append,
+// which takes repo aliases as they are.
 import { resolve } from "node:path";
 
 import { parseYaml, preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
+import { openAssets } from "../../host/assets.ts";
+import type { HostInput } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { fromCwd, readBounded, textOf } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
@@ -17,6 +20,10 @@ export type LogAssets = {
   text: string;
   /** `ledger.rotate_bytes`: the size at which the ledger rotates; 0 is never. */
   rotateAt: number;
+  /** `_alias_repo` of a repository name. */
+  repoKey: (name: string) => string;
+  /** `_pool_id`: the pool a provider name belongs to. */
+  pool: (provider: string) => string;
 };
 
 const MAX_BYTES = 1024 * 1024;
@@ -102,6 +109,34 @@ function checkProviders(assets: YamlMap, reader: boolean): void {
   }
 }
 
+type Names = Pick<LogAssets, "repoKey" | "pool">;
+
+const named = (value: YamlValue | undefined): boolean =>
+  value !== undefined && !(value instanceof Map && value.size === 0);
+
+const ownPool = (assets: YamlMap, provider: string): string =>
+  pools(assets).find(([id]) => id.toLowerCase() === provider.toLowerCase())?.[0] ?? provider;
+
+/** A replaced name Python's messages would show as written: ASCII, within `_shown`'s 80. */
+function plainKey(name: string, key: string): string {
+  if (key !== name && (key.length > 80 || !PRINTABLE.test(key)))
+    deferNow("aliased repository name needs Python");
+  return key;
+}
+
+/** Aliases are read through the host layer, which models both kinds. */
+function namesOf(input: HostInput, assets: YamlMap): Names {
+  const aliased = named(preference(assets, "ledger.repo_aliases"));
+  if (!aliased && pools(assets).every(([, pool]) => !pool.has("aliases")))
+    return { repoKey: (name) => name, pool: (id) => ownPool(assets, id) };
+  if (input.assetsPath.split("/").includes("..")) deferNow("assets path needs Python");
+  const view = openAssets(input);
+  return {
+    repoKey: (name) => plainKey(name, view.repoKey(name)),
+    pool: (id) => view.canonicalProvider(id),
+  };
+}
+
 /**
  * The assets file next to the ledger: absent reads as empty, any surprise defers. Like Python, it
  * opens the name as given (a `..` follows the link before it) and puts the ledger beside `path`,
@@ -118,8 +153,12 @@ export function logAssets(
   if (given.startsWith("~") || given.startsWith("//")) deferNow("assets path needs Python");
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? "")) deferNow("AO_LEDGER_INDEX is invalid");
   const opened = fromCwd(cwd, given);
-  if (isAbsent(opened))
-    return { path, present: false, assets: new Map(), text: "", rotateAt: ROTATE_BYTES };
+  const input = { cwd, assetsPath: given, env };
+  if (isAbsent(opened)) {
+    const none = new Map();
+    const names = namesOf(input, none);
+    return { path, present: false, assets: none, text: "", rotateAt: ROTATE_BYTES, ...names };
+  }
   const content = textOf(readBounded(opened, MAX_BYTES), MAX_BYTES);
   if (content === undefined || oddStorageText(content)) deferNow("assets need Python to read");
   const assets = parseYaml(content, { pythonNumerals: true });
@@ -127,15 +166,18 @@ export function logAssets(
   checkLedger(assets, reader);
   checkOverlays(assets);
   checkProviders(assets, reader);
-  return { path, present: true, assets, text: content, rotateAt: rotateAt(assets) };
+  const names = namesOf(input, assets);
+  return { path, present: true, assets, text: content, rotateAt: rotateAt(assets), ...names };
 }
 
 /** `canonicalize_receipt`: the `provider_instance` a select carries, if any. */
-export function providerInstance(assets: YamlMap, provider: string): string | undefined {
-  const found = pools(assets).find(([id]) => id.toLowerCase() === provider.toLowerCase());
-  if (found === undefined) return undefined;
-  const [id, pool] = found;
-  const cap = pool.get("max_concurrent");
+export function providerInstance(
+  { assets, pool }: LogAssets,
+  provider: string,
+): string | undefined {
+  const id = pool(provider);
+  const found = pools(assets).find(([each]) => each === id)?.[1];
+  const cap = found?.get("max_concurrent");
   const capped = typeof cap === "number" && Number.isInteger(cap) && cap > 0 && cap <= MAX_CAP;
   return id !== provider || capped ? id : undefined;
 }

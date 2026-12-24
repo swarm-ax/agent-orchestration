@@ -9,7 +9,7 @@
 // the engine's lock database, the queue receipt's `--status` read and merged reconcile with the
 // PR's lineage closing, the base invariance with its read-only commit fetch, the landing finish
 // that writes, checks and executes the receipt, one-call landing's admission and execution, the
-// ledger recheck and the merge's worktree advice.
+// ledger recheck, the merge's worktree advice and the effect guard.
 // Every gh, adapter and git run goes through the `Exec` port, after the PATH probe `gh-node.ts` reads.
 export * from "./adapter-call.ts";
 export type * from "./admission-ports.ts";
@@ -24,6 +24,7 @@ export * from "./ci-cache.ts";
 export * from "./ci-landing.ts";
 export * from "./ci-report.ts";
 export * from "./classify.ts";
+export * from "./effect-guard.ts";
 export * from "./errors.ts";
 export * from "./executable.ts";
 export type * from "./finish-ports.ts";
