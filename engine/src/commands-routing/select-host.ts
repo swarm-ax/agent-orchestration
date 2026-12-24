@@ -44,6 +44,18 @@ const EVENTS: readonly string[] = [
   "plan",
 ];
 const KEPT = new Set<unknown>(EVENTS);
+/** The skill's other events but usage and gate: no ranking reads them, a hold's identity does. */
+const UNRANKED: readonly string[] = [
+  "filing",
+  "report",
+  "retro",
+  "retro-upstream",
+  "board-nudge",
+  "capacity-success",
+  "handback-receipt",
+  "ReviewRoundRecorded",
+];
+const ASIDE = new Set<unknown>(UNRANKED);
 
 export type SelectHost = {
   /** The file as written: the ledger's cooldowns are not laid onto it yet. */
@@ -55,17 +67,20 @@ export type SelectHost = {
   plansDir: string;
   /** Every row of an event in `EVENTS`, whole and in file order. */
   rows: readonly Row[];
+  /** The same for `UNRANKED`, kept apart so that `rows` stays what Python ranks from. */
+  unranked: readonly Row[];
 };
 
-function ledgerRows(folder: string): Row[] {
+function ledgerRows(folder: string): Pick<SelectHost, "rows" | "unranked"> {
   const hold = retention();
-  const rows: Row[] = [];
-  for (const [, row, chars] of entriesOf(folder, EVENTS)) {
-    if (!KEPT.has(row["event"])) continue;
+  const [rows, unranked]: [Row[], Row[]] = [[], []];
+  for (const [, row, chars] of entriesOf(folder, [...EVENTS, ...UNRANKED])) {
+    const event = row["event"];
+    if (!KEPT.has(event) && !ASIDE.has(event)) continue;
     hold(chars);
-    rows.push(row);
+    (KEPT.has(event) ? rows : unranked).push(row);
   }
-  return rows;
+  return { rows, unranked };
 }
 
 /** Python writes a date onto a follow-up that has none. */
@@ -98,7 +113,7 @@ function read(env: RoutingEnv): SelectHost {
     resolve: models.resolver(catalog),
     now: { ms: Date.now(), offsetMinutes: -new Date().getTimezoneOffset() },
     plansDir: join(folder, "plans"),
-    rows: ledgerRows(folder),
+    ...ledgerRows(folder),
   };
 }
 

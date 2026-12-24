@@ -11,10 +11,11 @@ import type { YamlMap } from "../core/yaml.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 /** Python reads the policy of the `--repo-dir` itself, this port the one at the checkout's root. */
-export function requireRoot(where: { cwd: string; env: RoutingEnv["env"] }): void {
+export function requireRoot(where: { cwd: string; env: RoutingEnv["env"] }): string {
   const top = toplevel(where);
   if (top === undefined || realpathSync.native(where.cwd) !== realpathSync.native(top))
-    deferNow("a --repo-dir below the checkout root needs Python");
+    return deferNow("a --repo-dir below the checkout root needs Python");
+  return top;
 }
 
 /** `_ledger_repo` of a name, or of the checkout for a blank one. */
