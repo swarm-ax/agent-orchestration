@@ -113,11 +113,15 @@ function decisionId(id: string, decision: Decision): string {
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
 
-function rejected(row: Row): Set<unknown> | undefined {
+function rejected(row: Row): Set<string> | undefined {
   const read = load(row.rejected === "" ? "[]" : row.rejected);
-  return Array.isArray(read) && read.every((entry) => typeof entry === "string")
-    ? new Set(read)
-    : undefined;
+  if (!Array.isArray(read)) return undefined;
+  const keys = new Set<string>();
+  for (const entry of read) {
+    if (typeof entry !== "string") return undefined;
+    keys.add(entry);
+  }
+  return keys;
 }
 
 /** `_known_answer`: the one newest answer to this row's own question, or the day of an earlier one. */
