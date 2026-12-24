@@ -477,6 +477,9 @@ void test("O25: past the first probe's effect a name Python's Unicode decides ho
   }
   // Both fail, but A names R in the failed list and B does not, so the port holds.
   holds(probes([check("Сборка", "failure"), check(R, "failure")]), `Сборка, ${R}`);
+  // Сборка failed and R pending: both readings fail on Сборка alone, so the port fails as Python.
+  const failed = probes([check("Сборка", "failure"), check(R)]).got as LandingStop;
+  assert.equal(failed.action, `hold landing; required checks failed on ${H} (failed: Сборка)`);
   // Rows 3 and 5: both answers wait on Сборка or pass R, so the port goes on and queues.
   for (const second of [[S, check(R)], [check(R, "success")]]) {
     const run = probes(second);
