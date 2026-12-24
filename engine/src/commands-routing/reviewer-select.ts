@@ -1,5 +1,6 @@
 // The reviewer `select` of one item: Python's order of holds, refusals, ranking and record. Every
 // defer comes before the one write.
+import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
@@ -33,14 +34,19 @@ export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResu
   runInputs(call, host);
   const pick = rankReviewer(call, host);
   const selection = ledgerLines(host);
+  // Natively a map of a narrower value type does not lift into a row's.
+  const scores = new Map<string, PyJson>();
+  for (const [rung, score] of pick.scoreBreakdown) scores.set(rung, score);
+  const mask = new Map<string, PyJson>();
+  for (const [reason, count] of pick.quotaReasonMask) mask.set(reason, count);
   const chosen = {
     poolId: pick.poolId,
     rung: pick.rung,
     serviceTier: pick.serviceTier,
     candidates: pick.candidates,
-    scoreBreakdown: pick.scoreBreakdown,
+    scoreBreakdown: scores,
     provisional: pick.provisional,
-    quotaReasonMask: pick.quotaReasonMask,
+    quotaReasonMask: mask,
     action: pick.action,
     followup: pick.followup,
     shadowed: held.shadowed === true,
