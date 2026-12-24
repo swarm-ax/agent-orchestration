@@ -165,6 +165,23 @@ const cases: Case[] = [
     ),
     has: text(`"select_missing":true`),
   }),
+  c(
+    "complete drops the edge dash of a cut legacy key",
+    [
+      done(`https://github.com/${"o".repeat(20)}/${"r".repeat(24)}/pull/5`, [], {
+        role: "reviewer",
+      }),
+    ],
+    {
+      setup: hub,
+      ...ledger(
+        row({
+          role: "reviewer",
+          ref: `https:-github.com-${"o".repeat(20)}-${"r".repeat(24)}-`.slice(0, 63),
+        }),
+      ),
+    },
+  ),
   c("complete of a URL under its cleaned label", [done(URL)], {
     setup: hub,
     ...ledger(picked("https:-github.com-o-r-pull-5")),
@@ -197,6 +214,8 @@ const cases: Case[] = [
     "o/r#5 ",
     "~/o#5",
     "/o/r#5",
+    "https://github.com/o/-/pull/5",
+    "github.com/o/-#5",
   ].flatMap((name) => [
     d(`friction defers ${name}`, [rub({ ref: name })], { setup: hub }),
     d(`complete defers ${name}`, [done(name)], { setup: hub }),

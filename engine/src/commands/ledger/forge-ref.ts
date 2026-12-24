@@ -29,12 +29,16 @@ export type ForgeRef = {
   route?: string;
 };
 
-/** `_clean_ref` of a spelling that is no filesystem path. */
-export const cleanLabel = (ref: string): string => ref.replaceAll(UNCLEAN, "-").slice(0, 64);
+const EDGES = pythonRegex(String.raw`^-+|-+$`, "g");
+
+/** `_clean_ref` of a spelling that is no filesystem path: edge dashes go before the cut. */
+export const cleanLabel = (ref: string): string =>
+  ref.replaceAll(UNCLEAN, "-").replaceAll(EDGES, "").slice(0, 64);
 
 /** `_repository`: the repository a name or a fetch URL identifies, or null. */
 function repository(repo: string): string | null {
-  if (!REPO.test(repo) || DOTS.test(repo)) return null;
+  // `_claim` drops a trailing `/-`, GitLab's route marker: a repository named `-` is Python's.
+  if (!REPO.test(repo) || DOTS.test(repo) || repo.endsWith("/-")) return null;
   const host = repo.slice(0, repo.indexOf("/"));
   const colon = host.indexOf(":");
   const port = colon < 0 ? "" : host.slice(colon + 1);
@@ -53,7 +57,7 @@ export function forgeRef(ref: string): ForgeRef | undefined {
   const short = SHORT.exec(ref);
   if (short === null) return undefined;
   const [, path = "", item = ""] = short;
-  if (DOTS.test(path)) return undefined;
+  if (DOTS.test(path) || path.endsWith("/-")) return undefined;
   return { ref, name: path.endsWith(".git") ? path.slice(0, -4) : path, item };
 }
 
