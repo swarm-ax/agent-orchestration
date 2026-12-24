@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
+import { pyRepr } from "../../core/entry.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -10,6 +11,7 @@ import {
   parseTime,
   resolveModel,
 } from "../../reviewer-selection/entry.ts";
+import { handled, type SelectionResult } from "../selection/types.ts";
 import { plainFollowups } from "./check-followups.ts";
 import { oneOf, plainPreferences, type Rule } from "./check-prefs.ts";
 
@@ -206,4 +208,18 @@ export function plainAssets(assets: YamlMap, example: YamlMap, catalog: YamlMap)
     soleAliases(pools) &&
     pools.every((row) => plainProvider(row, catalog))
   );
+}
+
+const PRINTABLE = pythonRegex(String.raw`^[ -~]*\Z`);
+
+export function rejected(flag: string, bad: string): SelectionResult {
+  const expected =
+    flag === "--previous-discovery"
+      ? "a readable discovery JSON file"
+      : "comma-separated <provider>:<model-id> pairs, or @<readable file>";
+  const shown = PRINTABLE.test(bad) ? bad : pyRepr(bad);
+  return handled(1, [
+    `error: ${flag} file ${shown}${bad.endsWith(")") ? "" : " is not readable"}`,
+    `error: 1 problem(s); action: fix ${flag} (${expected}) and rerun check`,
+  ]);
 }
