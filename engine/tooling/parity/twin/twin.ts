@@ -86,7 +86,7 @@ export function run(flags: readonly string[], env: NodeJS.ProcessEnv): number {
     return row === undefined ? [] : [{ argv, count, row }];
   });
   const forms = tally({ real, generated: [], skipped }, commands(ORCH));
-  process.stdout.write(`${report(forms, min).join("\n")}\n`);
+  process.stdout.write(`${report(forms, min, "node").join("\n")}\n`);
   return failing(forms, min) > 0 ? 1 : 0;
 }
 

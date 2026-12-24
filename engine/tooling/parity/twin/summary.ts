@@ -3,8 +3,8 @@
 // form's source passes with at least `min` distinct compared calls (a call whose folder is gone is
 // not compared), none diverged and none deferred but wrote. Skipped calls are counted by form and
 // reason. Lines hold counts and fixed words only: a command `orch.py` does not name is `other`.
-// The report says what the boxes leave out: the daemon, live lock holders, /tmp and the runtime
-// folder.
+// The report names the engine that ran, so no count taken on Node reads as the native binary's,
+// and says what the boxes leave out: the daemon, live lock holders, /tmp and the runtime folder.
 import { subcommandOf } from "../../../src/slice-router/record.ts";
 import type { Reason } from "./calls.ts";
 import type { Row, Verdict } from "./replay.ts";
@@ -93,8 +93,12 @@ function judged({ verdicts }: Counts, min: number): "pass" | "fail" | "too few c
 export const failing = (forms: ReadonlyMap<string, Form>, min: number): number =>
   [...forms.values()].filter((form) => judged(form.real, min) === "fail").length;
 
-/** The report's lines: the rule, one line per form, and the totals of each source. */
-export function report(forms: ReadonlyMap<string, Form>, min: number): string[] {
+/** The report's lines: the rule, the engine, one line per form, and the totals of each source. */
+export function report(
+  forms: ReadonlyMap<string, Form>,
+  min: number,
+  engine: "node" | "native",
+): string[] {
   const totals = { real: new Map<string, number>(), generated: new Map<string, number>() };
   const lines = [...forms].map(([name, { real, generated, skipped }]) => {
     const [ours, theirs] = [judged(real, min), judged(generated, min)];
@@ -111,6 +115,7 @@ export function report(forms: ReadonlyMap<string, Form>, min: number): string[] 
     ["pass", "fail", "too few calls"].map((verdict) => `${by.get(verdict) ?? 0} ${verdict}`);
   return [
     `twin replay: a form passes with at least ${min} distinct compared calls, 0 diverged and 0 deferred but wrote; real and generated calls are judged apart`,
+    `engine: ${engine}`,
     "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace and with empty /tmp and runtime folders, so what needs the daemon or a live lock holder is not compared",
     ...lines,
     `real: ${sum(totals.real).join(", ")}; generated: ${sum(totals.generated).join(", ")}`,
