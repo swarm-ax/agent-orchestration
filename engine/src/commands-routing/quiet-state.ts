@@ -9,7 +9,7 @@ import { requireEmptySandbox } from "./inputs.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 /** `resolve` drops a `..` the disk follows through a link; Python opens the path as written. */
-function requirePlainPath(env: RoutingEnv): void {
+export function requirePlainPath(env: RoutingEnv): void {
   const given = env.assetsPath;
   // Python expands a `~` for the plans directory only.
   if (given.startsWith("~") || given.endsWith("/")) deferNow("assets path form");

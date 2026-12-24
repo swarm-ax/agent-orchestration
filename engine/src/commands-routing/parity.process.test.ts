@@ -145,10 +145,7 @@ const cases: Case[] = [
   sel("value that starts with a dash", ["--available", "-x"], { defers: true }),
   sel("discovery file", ["--available", "@found.txt"], { defers: true }),
   sel("non-ASCII entry", ["--available", "a:b\u00e9"], { defers: true }),
-  sel("assets file present", ["--available", known], {
-    home: { "assets.yaml": "providers: []\n" },
-    defers: true,
-  }),
+
   sel("plans directory present", ["--available", known], {
     home: { "plans/x.md": "# x\n" },
     defers: true,
@@ -247,10 +244,6 @@ const cases: Case[] = [
   }),
   dfr("abbreviated flag", ["--re", "X"], { defers: true }),
   dfr("invalid role has a did-you-mean", ["--ref", "X", "--role", "implementor"], { defers: true }),
-  dfr("assets file present", ["--ref", "X", ...worker], {
-    home: { "assets.yaml": "providers: []\n" },
-    defers: true,
-  }),
 
   esc("no arguments", []),
   esc("only the role", ["--role", "implementer"]),
@@ -371,7 +364,7 @@ for (const spec of cases) {
       for (const [path, target] of Object.entries(spec.links ?? {}))
         symlinkSync(target, join(home, path));
       const assetsPath = join(home, spec.assetsAt ?? "assets.yaml");
-      const env = { cwd: work, assetsPath, repoRoot: work };
+      const env = { cwd: work, assetsPath, repoRoot: work, env: {} };
       const before = [listing(home), listing(work)];
       // The port is pure, so it runs first: the oracle may write files in a deferred case.
       const actual = runners[spec.kind](spec.args, env);

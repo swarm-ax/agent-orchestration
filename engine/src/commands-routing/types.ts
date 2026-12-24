@@ -5,6 +5,8 @@ export type RoutingEnv = {
   assetsPath: string;
   /** Checkout root of `cwd` as Python resolves it; empty when unknown, and the ranking defers. */
   repoRoot: string;
+  /** The caller's environment; names the harness a provider alias belongs to. */
+  env: Readonly<Record<string, string | undefined>>;
 };
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */

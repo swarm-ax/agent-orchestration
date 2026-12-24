@@ -107,7 +107,7 @@ export function assetsPresent(env: RoutingEnv): boolean {
   }
 }
 
-function requireReadablePolicy(root: string): void {
+export function requireReadablePolicy(root: string): void {
   for (const name of [".agents/orchestration.md", "AGENTS.md"]) {
     const path = join(root, name);
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;

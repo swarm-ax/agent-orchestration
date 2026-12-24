@@ -144,6 +144,10 @@ function python(command: string, argv: string[]): Run {
   });
 }
 
+// Python rebuilds these from the ledger; the engine reads and writes none (#1708, decision 2).
+const derived = (name: string): boolean =>
+  name.includes("/ledger.jsonl") && name.endsWith("-cache.json");
+
 function comparable({ outcome, files, ran }: Run): Pick<Run, "outcome" | "files"> {
   return {
     outcome: {
@@ -152,7 +156,9 @@ function comparable({ outcome, files, ran }: Run): Pick<Run, "outcome" | "files"
       stderr: scrub(outcome.stderr, ran),
     },
     files: Object.fromEntries(
-      Object.entries(files).map(([name, text]) => [name, comparableFile(name, text, ran)]),
+      Object.entries(files)
+        .filter(([name]) => !derived(name))
+        .map(([name, text]) => [name, comparableFile(name, text, ran)]),
     ),
   };
 }
