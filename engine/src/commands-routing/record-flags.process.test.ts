@@ -28,12 +28,16 @@ const stays = (name: string, args: string[], reason: string): Case => ({
   reason,
 });
 
+const empty = "an empty path needs Python";
+
 const deferred: Case[] = [
   stays("a real reviewer call", item, "--ref needs Python"),
   stays("a repository", ["--repo=orchard"], "--repo needs Python"),
   stays("a checkout", ["--repo-dir", "."], "--repo-dir needs Python"),
   stays("a receipt", ["--run-id", "auto"], "--run-id needs Python"),
   stays("a UI task", ["--ui"], "--ui needs Python"),
+  stays("an empty checkout before a bad choice", ["--repo-dir", "", "--role", "zzz"], empty),
+  stays("a blank checkout before a flag without a value", ["--repo-dir=  ", "--run-id"], empty),
   stays("a switch with a value", ["--ui=1"], "flag needs argparse"),
 ];
 
