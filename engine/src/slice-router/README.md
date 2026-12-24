@@ -79,20 +79,22 @@ Under `hybrid`, for a form that writes nothing, `shadow.ts` runs the engine hand
 prints Python's stderr, stdout and exit code, and compares the bytes. On a difference it runs Python
 again: a Python that differs from itself is `unstable` and does not count.
 
-| Form                                                               | Stage | Default rate |
-| ------------------------------------------------------------------ | ----- | ------------ |
-| `classify`, `plan-check`, `operator-turn status`                   | 1     | every call   |
-| `policy` without `--check`                                         | 1     | 1 call in 10 |
-| `item ready`                                                       | 2     | 1 call in 10 |
-| `history` with only `--ref`, `--last`, `--role`, `--full`, `--now` | 2     | 1 call in 10 |
+| Form                                                               | Stage | Rate once proven |
+| ------------------------------------------------------------------ | ----- | ---------------- |
+| `classify`, `plan-check`, `operator-turn status`                   | 1     | every call       |
+| `policy` without `--check`                                         | 1     | 1 call in 10     |
+| `item ready`                                                       | 2     | 1 call in 10     |
+| `history` with only `--ref`, `--last`, `--role`, `--full`, `--now` | 2     | 1 call in 10     |
 
-A form that added over 50 ms (median, native binary, loaded host) is sampled 1 in 10.
+Every call of a form not in `PROVEN` is compared: only a proven form is sampled. A form that added
+over 50 ms (median, native binary, loaded host) has the 1 in 10 rate.
 
 The list is closed. A form joins it only with a case in `shadow.process.test.ts`, which shows that
 neither engine changes the host and that no adapter but `git rev-parse` runs.
 
-- `AO_ENGINE_SHADOW=0` turns it off; `N` compares one call in `N` of every listed form; any other
-  value is off. `AO_ENGINE_RECORD=0` turns it off too.
+- `AO_ENGINE_SHADOW=0` turns it off; `N` compares one call in `N` of every proven listed form and
+  leaves an unproven one compared on every call; any other value is off. `AO_ENGINE_RECORD=0` turns
+  it off too.
 - An engine run is slow when it takes over 250 ms and longer than Python took for the same call,
   so a loaded host, which slows both, is not slowness. Three slow runs in a row pause the
   comparison of that command for 24 hours (`engine-shadow-slow-<command>` in the record's folder,
@@ -106,7 +108,7 @@ neither engine changes the host and that no adapter but `git rev-parse` runs.
   folder and both outputs (65,536 characters of each stream), mode 0600. A day's file takes no more
   lines from 1 MiB and expires with the record's days. Nothing reads it back or sends it anywhere.
 - When Python cannot be run, or the comparator fails, the call behaves as without a comparison.
-- A call that is not compared (sampled out, paused, off or unsafe) is the engine's to answer only
+- A call that is not compared (paused, off, unsafe or, for a proven form, sampled out) is the engine's to answer only
   for a proven form.
 
 Because stdout and stderr are collected, Python sees no terminal, and stderr is printed first.

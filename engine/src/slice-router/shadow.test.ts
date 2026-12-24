@@ -69,6 +69,8 @@ const PROVEN_HERE: ReadonlySet<string> = new Set([
   "policy",
   "plan-check",
   "operator-turn",
+  "item",
+  "history",
 ]);
 
 interface Setup {
@@ -130,7 +132,7 @@ function box() {
         return answers[Math.min(ran++, answers.length - 1)];
       },
       random: () => setup.random ?? 0,
-      // Here every stage 1 form counts as proven, so the engine's own answer can be seen.
+      // Here every form counts as proven, so sampling and the engine's own answer can be seen.
       ...(setup.proven === null ? {} : { proven: PROVEN_HERE }),
       stdout: (text) => out.push(`o:${text}`),
       stderr: (text) => out.push(`e:${text}`),
@@ -290,7 +292,7 @@ await test("the off switches, ts and a bad rate compare nothing", async () => {
   }
 });
 
-await test("the slower forms are sampled at one in ten; AO_ENGINE_SHADOW sets every rate", async () => {
+await test("a proven slower form is sampled at one in ten; AO_ENGINE_SHADOW sets its rate", async () => {
   const at = box();
   try {
     const ran = async (argv: string[], random: number, rate?: string) =>
@@ -402,15 +404,39 @@ await test("a handler that throws fails only a form the engine answers", async (
   }
 });
 
-await test("a sampled-out call of an unproven form goes to Python without the engine", async () => {
+await test("every call of an unproven form is compared, whatever the rate", async () => {
   const at = box();
   try {
-    const setup = { random: 0.9, env: { AO_ENGINE_SHADOW: "2" }, proven: null };
+    const forms = [
+      ["classify"],
+      ["policy"],
+      ["item", "ready", "p"],
+      ["item", "handoff", "p"],
+      ["history"],
+    ];
+    for (const argv of forms)
+      for (const env of [{}, { AO_ENGINE_SHADOW: "2" }]) {
+        const done = await at.call(argv, { random: 0.99, env, proven: null });
+        assert.equal(done.python, 1, argv.join(" "));
+      }
+    assert.deepEqual(
+      at.rows().map((row) => row.shadow),
+      forms.flatMap(() => ["same", "same"]),
+    );
+  } finally {
+    at.done();
+  }
+});
+
+await test("an uncompared call of an unproven form goes to Python without the engine", async () => {
+  const at = box();
+  try {
+    const setup = { env: { AO_ENGINE_SHADOW: "0" }, proven: null };
     const done = await at.call(["classify"], setup);
     assert.deepEqual(done, { code: undefined, out: "", python: 0, engine: 0 });
     assert.deepEqual(
       at.rows().map(({ shadow, defer }) => [shadow, defer]),
-      [["sampled-out", "form not proven"]],
+      [[undefined, "form not proven"]],
     );
   } finally {
     at.done();
