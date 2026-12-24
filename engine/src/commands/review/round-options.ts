@@ -112,8 +112,8 @@ export function reviewOptions(assets: RoundAssets, policy: Row): ReviewOptions &
   if (ODD_NUMBER.test(assets.text)) throw new Defer("a review count the YAML reader folds");
   const pref = (key: string, fallback?: unknown): unknown => {
     const value = preference(assets.map, "review." + key);
-    if (typeof value === "number" && !Number.isSafeInteger(value) && Number.isInteger(value))
-      throw new Defer("a review count past 2**53");
+    if (typeof value === "number" && Math.abs(value) > Number.MAX_SAFE_INTEGER)
+      throw new Defer("a review count past 2**53 or a double's range");
     return value === undefined ? fallback : value;
   };
   const project = map(policy["Review-options"]);

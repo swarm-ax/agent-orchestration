@@ -21,6 +21,7 @@ const text = (value: unknown): string => {
 
 /** `_input_ref(core, ref)`: the round's own URL `--ref` for a ledger key such as `https:-github...`. */
 function inputRef(a: LandArgs, ref: string): string {
+  if (a.cmd === "land-check") throw new Defer("land-check's input is its target");
   const raw = a.ref;
   if (typeof raw !== "string" || !raw.includes("://") || !URL_KEY.test(ref)) return ref;
   return strip(raw);

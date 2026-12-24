@@ -12,7 +12,7 @@ import { DupKeyError, JsonDecodeError, PyValueError } from "../landing/forge/err
 import { isDict, pyJsonLoads, type PyJson } from "../landing/forge/py-json.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { checkoutRoot, readPolicy } from "../selection/io.ts";
-import { Defer } from "./report-text.ts";
+import { Defer, isAscii } from "./report-text.ts";
 import { REVIEW_OPTION_CHECKS } from "./round-options.ts";
 
 /** The `Review-options` globs, whose checks need the High risk parser. */
@@ -124,13 +124,16 @@ function reviewOptionsField(raw: string): Readonly<Record<string, unknown>> | nu
   return valid ? (plain(options) as Record<string, unknown>) : null;
 }
 
-const realpath = (path: string): string => {
+/** `run()`, or a Defer for `reason` when it throws. */
+function orDefer<T>(run: () => T, reason: string): T {
   try {
-    return realpathSync(path);
+    return run();
   } catch {
-    throw new Defer("realpath of a missing directory");
+    throw new Defer(reason);
   }
-};
+}
+const realpath = (path: string): string =>
+  orDefer(() => realpathSync(path), "realpath of a missing directory");
 
 type Policy = ReturnType<typeof readPolicy>;
 
@@ -152,7 +155,7 @@ function selectedPolicy(dir: string): readonly [string, Policy] {
 const joined = (directory: string, name: string): string =>
   directory === "" || directory.endsWith("/") ? directory + name : `${directory}/${name}`;
 
-/** `core._project_options(root, strict_review=strict)`: the parsed `Review-options` it holds. */
+/** `core._project_options(root, strict_review=strict)`, but only its `Review-options` entry. */
 export function projectOptions(root: string, strict: boolean): Readonly<Record<string, unknown>> {
   const [selected, policy] = selectedPolicy(root);
   const raw = policy.fields.get("Review-options");
@@ -162,6 +165,7 @@ export function projectOptions(root: string, strict: boolean): Readonly<Record<s
     (policy.invalidFields.has("Review-options") || (raw !== undefined && value === null))
   ) {
     const shown = raw === undefined || raw === "" ? "(invalid or duplicate field)" : raw;
+    if (!isAscii(shown)) throw new Defer("a non-ASCII repr follows Python's Unicode tables");
     const source = joined(selected, policy.source ?? "AGENTS.md");
     throw new PyValueError(
       `repair Review-options value ${pyRepr(shown)} in ${source}; ` +
@@ -200,7 +204,7 @@ export function compatibility(root: string): string | undefined {
     return `edit ${source}: ${edit} '- Skill-version: >=X.Y.Z' line using the required release numbers`;
   }
   if (minimum === undefined) return undefined;
-  const installed = version(skillVersion());
+  const installed = version(orDefer(skillVersion, "the installed version needs Python"));
   if (installed === undefined || older(installed, minimum))
     throw new Defer("an outdated install holds with the update command");
   return undefined;
