@@ -36,14 +36,19 @@ const signal = (row: Record<string, unknown>): boolean =>
   row.event === "gate" ||
   (row.event === "friction" && row.component === "skill:agent-orchestration");
 
-/** Whether the row's ref, or its identity's item or local label, names the number. */
-function spelled(row: Record<string, unknown>, names: RegExp, number: string): boolean {
-  const held = row.ref_identity as Record<string, unknown> | null | undefined;
-  const labels = [row.ref, held?.local_id];
-  return (
-    labels.some((label) => typeof label === "string" && names.test(label)) ||
-    held?.item_id === number
-  );
+/** Every string a parsed value holds, at any depth. */
+function strings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (typeof value !== "object" || value === null) return [];
+  return Object.values(value).flatMap(strings);
+}
+
+/** Whether the row's ref, or any string of its identity, names the number. Python decodes an
+ * encoded label (`%31`), so one is left to it. */
+function spelled(row: Record<string, unknown>, names: RegExp): boolean {
+  const labels = [...strings(row.ref), ...strings(row.ref_identity)];
+  if (labels.some((label) => label.includes("%"))) deferNow("an encoded label needs Python");
+  return labels.some((label) => names.test(label));
 }
 
 /** Whether the row names another repository, ref or identity than the subject's. */
@@ -73,7 +78,7 @@ export function requireFreshPull(
     if (row.event === "select" && row.run_id === run) deferNow("receipt bound");
     corrected ||= row.event === "identity-correction";
     if (signal(row)) continue;
-    if (!spelled(row, names, subject.number)) continue;
+    if (!spelled(row, names)) continue;
     const advised = subject.elsewhere(row);
     if (advised !== undefined) {
       skipped = true;

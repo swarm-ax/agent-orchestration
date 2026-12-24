@@ -160,6 +160,60 @@ await runCases([
     ),
     defers: true,
   },
+  // Every field a Python identity reader takes a value from, each the only one to name the number.
+  ...[
+    { claim: "#12" },
+    { claim: "r#12" },
+    { claim: "https://github.com/acme/orchard/pull/12" },
+    { item_id: "12" },
+    { item_id: "012" },
+    { local_id: "012" },
+    { namespace: "r#12" },
+    { authority: "host12.example/12" },
+    { repo_path: "acme/orchard/pull/12" },
+    { kind: "#12" },
+    { item_kind: "#12" },
+    { external: "#12" },
+    { proof: { fetch: "github.com/acme/12" } },
+    { proof: { route: "12" } },
+    { proof: { adapter: "#12" } },
+    { proof: { adapter: "github", target: "github.com/acme/orchard#12" } },
+  ].map((held) => ({
+    name: `a round that only its identity ties to the number: ${JSON.stringify(held)}`,
+    ledger: lines(receipt(), round({ ref: "item-x", ref_identity: { version: 1, ...held } })),
+    defers: true,
+  })),
+  {
+    name: "an identity that is a bare label",
+    ledger: lines(receipt(), round({ ref: "item-x", ref_identity: "#12" })),
+    defers: true,
+  },
+  ...[
+    { ref: "item-x", ref_identity: { version: 1, claim: "r#%31%32" } },
+    { ref: "item-x", ref_identity: { version: 1, proof: { fetch: "github.com/acme/%31%32" } } },
+    { ref: "r#%31%32", ref_identity: undefined },
+  ].map((held) => ({
+    name: `an encoded label: ${JSON.stringify(held)}`,
+    ledger: lines(receipt(), round(held)),
+    defers: true,
+  })),
+  {
+    name: "a round whose whole identity is another item's",
+    ledger: lines(
+      receipt(),
+      round({
+        ref: "item-x",
+        ref_identity: {
+          version: 1,
+          authority: "github.com",
+          repo_path: "acme/orchard",
+          kind: "pr",
+          item_id: "0123",
+          proof: { fetch: "github.com/acme/orchard" },
+        },
+      }),
+    ),
+  },
   {
     name: "a round whose identity names another number",
     ledger: lines(
