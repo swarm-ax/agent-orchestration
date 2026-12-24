@@ -4,12 +4,14 @@
 // window lets the normalizer hide its times. After each call the engine's copy is made Python's
 // again on the touched paths, so every call starts from equal copies. The work folder goes away.
 // Both sides run with `AO_NO_DAEMON=1`, so neither asks the real daemon, and real folders behind
-// links are copied and covered at the folders they lead to.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+// links are copied and covered at the folders they lead to. The engine side runs on Node, or as the
+// native binary given. The binary gets, as the launcher would name it, a copy of the skill folder
+// around `orch` whose `scripts/orch.py` only exits 97, so a call it hands to Python is deferred.
+import { cpSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import process from "node:process";
 
-import { bwrapWorks, inBox, REFUSAL, type Copy, type Real } from "./box.ts";
+import { bwrapWorks, inBox, REFUSAL, type Copy, type Ran, type Real } from "./box.ts";
 import { compareCall, type Difference } from "./compare.ts";
 import { removeWorkdir, resync, workdir } from "./copies.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
@@ -51,6 +53,9 @@ export interface ReplayOptions {
   readonly orch: string;
   /** The engine side's command, the call's arguments added as JSON; `engine-call.ts` by default. */
   readonly engine?: readonly string[];
+  /** The native binary to run as the engine side instead, the call's arguments added as they are;
+   *  `orch` must then sit in a skill folder's `scripts`. */
+  readonly native?: string;
   readonly timeoutMs?: number;
 }
 
@@ -76,6 +81,14 @@ export function engineOutput(text: string): EngineOutput | undefined {
     return undefined;
   if (deferred ? exit !== null : typeof exit !== "number") return undefined;
   return { deferred, exit: exit as number | null, stdout, stderr };
+}
+
+/** The native binary's run as `engine-call.ts` would print it: exit 97 is the stub `orch.py`, and a
+ *  run cut at its time limit, like a cut `engine-call.ts`, gives no answer. */
+function nativeOutput({ exit, stdout, stderr }: Ran): EngineOutput | undefined {
+  if (exit === -1) return undefined;
+  if (exit === 97) return { deferred: true, exit: null, stdout: "", stderr: "" };
+  return { deferred: false, exit, stdout, stderr };
 }
 
 /** Whether `orch.py <command> --now` failed for want of the option's value. */
@@ -118,7 +131,12 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
   const real = { config: resolved(options.real.config), state: resolved(options.real.state) };
   const work = workdir(real, options.scratch);
   const limit = options.timeoutMs ?? 60_000;
+  const stub = join(work.engine.tmp, "skill", "scripts", "orch.py");
   try {
+    if (options.native !== undefined) {
+      cpSync(dirname(dirname(options.orch)), join(work.engine.tmp, "skill"), { recursive: true });
+      writeFileSync(stub, "import sys\nsys.exit(97)\n");
+    }
     let python = snapshot(work.python.root);
     let engine = snapshot(work.engine.root);
     const ids = new Set(uuids(Object.values(options.env).join("\n")));
@@ -152,10 +170,14 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       const start = Date.now();
       const ran = onPython(argv);
       const pythonAfter = snapshot(work.python.root, python);
+      const env = { ...options.env, AO_ENGINE: "ts" };
       const line = [...(options.engine ?? [process.execPath, ENGINE_CALL]), JSON.stringify(argv)];
-      const output = engineOutput(
-        run(work.engine, line, { ...options.env, AO_ENGINE: "ts" }).stdout,
-      );
+      const output =
+        options.native === undefined
+          ? engineOutput(run(work.engine, line, env).stdout)
+          : nativeOutput(
+              run(work.engine, [options.native, ...argv], { ...env, AO_PYTHON_CLI: stub }),
+            );
       const window = pinned ? null : { start, end: Date.now() };
       const engineAfter = snapshot(work.engine.root, engine);
       const result = verdictOf(output, same(engine, engineAfter), ({ stdout, stderr, exit }) =>
