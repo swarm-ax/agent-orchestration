@@ -1,0 +1,196 @@
+// #617 twin replay T1: the comparison of one call's Python and engine runs, each over its own copy
+// that started equal: exit code, stdout and stderr by line, and every path either side touched.
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { compareCall } from "./compare.ts";
+import type { Side } from "./compare.ts";
+import { snapshot } from "./tree.ts";
+
+const START = Date.parse("2026-12-24T10:00:00Z");
+const WINDOW = { start: START, end: START + 1000 };
+const NOW = new Date(START + 200).toISOString();
+const U1 = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const U2 = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+const U3 = "16fd2706-8baf-433b-82eb-8c7fada847da";
+
+type Write = (root: string) => void;
+interface Run {
+  readonly write?: Write;
+  readonly stdout?: string;
+  readonly stderr?: string;
+  readonly exit?: number;
+}
+
+/** Both sides from one starting tree, each run's writes applied to its own copy, then compared. */
+function compare(python: Run, engine: Run, window = WINDOW as typeof WINDOW | null) {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-compare-"));
+  try {
+    const side = (name: string, run: Run): Side => {
+      const root = join(top, name);
+      mkdirSync(join(root, "plans"), { recursive: true });
+      writeFileSync(join(root, "ledger.jsonl"), '{"n":1}\n');
+      writeFileSync(join(root, "plans", "p.md"), "# P\n");
+      const before = snapshot(root);
+      run.write?.(root);
+      const out = { stdout: run.stdout ?? "", stderr: run.stderr ?? "", exit: run.exit ?? 0 };
+      return { root, before, after: snapshot(root), ...out };
+    };
+    return compareCall(side("py", python), side("ts", engine), window);
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+}
+
+const put =
+  (path: string, text: string | Uint8Array, mode?: number): Write =>
+  (root) => {
+    writeFileSync(join(root, path), text);
+    if (mode !== undefined) chmodSync(join(root, path), mode);
+  };
+const both =
+  (...writes: Write[]): Write =>
+  (root) => {
+    for (const write of writes) write(root);
+  };
+
+void test("equal runs give no difference", () => {
+  const run = { write: put("plans/p.tick.json", "{}\n"), stdout: "action: none\n" };
+  assert.deepEqual(compare(run, run), []);
+  assert.deepEqual(compare({}, {}), []);
+});
+
+void test("the exit code, and stdout or stderr at their first differing line, differ", () => {
+  assert.deepEqual(compare({ exit: 0 }, { exit: 1 }), [{ where: "exit" }]);
+  assert.deepEqual(compare({ stdout: "a\nb\nc\n" }, { stdout: "a\nx\nc\n" }), [
+    { where: "stdout", line: 2 },
+  ]);
+  assert.deepEqual(compare({ stderr: "a\n" }, { stderr: "a\nb\n" }), [
+    { where: "stderr", line: 2 },
+  ]);
+});
+
+void test("a time inside the window is hidden, one outside it is not", () => {
+  const later = new Date(START + 700).toISOString();
+  assert.deepEqual(compare({ stdout: `at ${NOW}\n` }, { stdout: `at ${later}\n` }), []);
+  const old = new Date(START - 5000).toISOString();
+  assert.deepEqual(compare({ stdout: `at ${NOW}\n` }, { stdout: `at ${old}\n` }), [
+    { where: "stdout", line: 1 },
+  ]);
+  assert.deepEqual(compare({ stdout: `at ${NOW}\n` }, { stdout: `at ${later}\n` }, null), [
+    { where: "stdout", line: 1 },
+  ]);
+});
+
+void test("a path only one side touched differs, as does one only one side removed", () => {
+  const tick = put("plans/p.tick.json", "{}\n");
+  assert.deepEqual(compare({ write: tick }, {}), [
+    { where: "tree", path: "plans/p.tick.json", what: "touched" },
+  ]);
+  const drop: Write = (root) => {
+    rmSync(join(root, "plans", "p.md"));
+  };
+  assert.deepEqual(compare({ write: drop }, { write: put("plans/p.md", "# Q\n") }), [
+    { where: "tree", path: "plans/p.md", what: "touched" },
+  ]);
+  assert.deepEqual(compare({ write: drop }, { write: drop }), []);
+});
+
+void test("a touched file differs by kind, by mode, and by content at its first differing line", () => {
+  const dir: Write = (root) => {
+    mkdirSync(join(root, "plans", "x"));
+  };
+  assert.deepEqual(compare({ write: put("plans/x", "") }, { write: dir }), [
+    { where: "tree", path: "plans/x", what: "kind" },
+  ]);
+  assert.deepEqual(
+    compare(
+      { write: put("plans/p.tick.json", "{}", 0o600) },
+      { write: put("plans/p.tick.json", "{}", 0o644) },
+    ),
+    [{ where: "tree", path: "plans/p.tick.json", what: "mode" }],
+  );
+  const rows = (last: string) => put("ledger.jsonl", `{"n":1}\n{"n":2}\n${last}\n`);
+  assert.deepEqual(compare({ write: rows('{"n":3}') }, { write: rows('{"n":4}') }), [
+    { where: "tree", path: "ledger.jsonl", what: "content", line: 3 },
+  ]);
+  const at = (stamp: string) => put("ledger.jsonl", `{"n":1}\n{"ts":"${stamp}"}\n`);
+  assert.deepEqual(
+    compare({ write: at(NOW) }, { write: at(new Date(START + 900).toISOString()) }),
+    [],
+  );
+});
+
+void test("a lock is compared by existence and mode only; other bytes by hash", () => {
+  const lock = (bytes: string, mode = 0o600) => put("plans/p.tick.json.lock.sqlite", bytes, mode);
+  assert.deepEqual(compare({ write: lock("SQLite a") }, { write: lock("SQLite b") }), []);
+  assert.deepEqual(compare({ write: lock("x") }, { write: lock("x", 0o644) }), [
+    { where: "tree", path: "plans/p.tick.json.lock.sqlite", what: "mode" },
+  ]);
+  const wal = put("plans/p.tick.json.lock.sqlite-wal", "w");
+  assert.deepEqual(compare({ write: both(lock("x"), wal) }, { write: lock("x") }), [
+    { where: "tree", path: "plans/p.tick.json.lock.sqlite-wal", what: "touched" },
+  ]);
+  const notLock = (bytes: string) => put("plans/p.lockfile", bytes);
+  assert.deepEqual(compare({ write: notLock("a") }, { write: notLock("b") }), [
+    { where: "tree", path: "plans/p.lockfile", what: "content", line: 1 },
+  ]);
+  const wals = (bytes: string) => both(lock("x"), put("plans/p.tick.json.lock.sqlite-wal", bytes));
+  assert.deepEqual(compare({ write: wals("a") }, { write: wals("b") }), []);
+  const binary = (last: number) => put("plans/b.bin", new Uint8Array([0xff, 0xfe, last]));
+  assert.deepEqual(compare({ write: binary(1) }, { write: binary(2) }), [
+    { where: "tree", path: "plans/b.bin", what: "content" },
+  ]);
+  assert.deepEqual(compare({ write: binary(1) }, { write: binary(1) }), []);
+});
+
+void test("UUIDs match by their order across stdout and files, not by value", () => {
+  const ids = (out: string, file: string): Run => ({
+    stdout: `${out}\n`,
+    write: put("plans/p.tick.json", `{"run": "${file}"}\n`),
+  });
+  assert.deepEqual(compare(ids(U1, U1), ids(U2, U2)), []);
+  assert.deepEqual(compare(ids(U1, U1), ids(U2, U3)), [
+    { where: "tree", path: "plans/p.tick.json", what: "content", line: 1 },
+  ]);
+  assert.deepEqual(compare({ stdout: `${U1} ${U2}\n` }, { stdout: `${U3} ${U3}\n` }), [
+    { where: "stdout", line: 1 },
+  ]);
+});
+
+void test("a path one side only re-timed differs, from either side", () => {
+  const retime: Write = (root) => {
+    utimesSync(join(root, "plans", "p.md"), 1, 2);
+  };
+  const touchedOnly = [{ where: "tree", path: "plans/p.md", what: "touched" }];
+  assert.deepEqual(compare({ write: retime }, {}), touchedOnly);
+  assert.deepEqual(compare({}, { write: retime }), touchedOnly);
+  assert.deepEqual(compare({ write: retime }, { write: retime }), []);
+});
+
+void test("folders both sides added match; links match by their target", () => {
+  const dir: Write = (root) => {
+    mkdirSync(join(root, "plans", "x"));
+  };
+  assert.deepEqual(compare({ write: dir }, { write: dir }), []);
+  const link =
+    (target: string): Write =>
+    (root) => {
+      symlinkSync(target, join(root, "plans", "l"));
+    };
+  assert.deepEqual(compare({ write: link("p.md") }, { write: link("p.md") }), []);
+  assert.deepEqual(compare({ write: link("p.md") }, { write: link("q.md") }), [
+    { where: "tree", path: "plans/l", what: "content" },
+  ]);
+});
