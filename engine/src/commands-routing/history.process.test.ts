@@ -1,0 +1,187 @@
+// Differential parity of `select` over a ledger: cooldowns, and the implementer's calibration.
+import { compare, plain, type Case } from "./select-sandbox.process.test.ts";
+
+const offers = "claude:claude-opus-5-5,claude:claude-sonnet-5-5,codex:gpt-6-2-sol";
+const work = (...more: string[]): string[] => [
+  "--available",
+  offers,
+  "--complexity",
+  "standard",
+  "--risk",
+  "low",
+  ...more,
+];
+// Off UTC, so a time without an offset tells the two readings apart.
+process.env.TZ = "Asia/Kolkata";
+const env = { AO_LEDGER_CACHE: "0", TZ: "Asia/Kolkata" };
+const ago = (hours: number): string =>
+  new Date(Date.now() - hours * 3_600_000).toISOString().slice(0, 19) + "+00:00";
+const ledger = (...rows: object[]): Record<string, string> => ({
+  "ledger.jsonl": rows.map((row) => JSON.stringify(row) + "\n").join(""),
+});
+
+/** One reviewed item of a rung: the evidence calibration reads. */
+function item(n: number, provider: string, model: string, result: string): object[] {
+  const about = { repo: "orchard", ref: `item-${n}`, run_id: `r${n}`, role: "implementer" };
+  const rung = { provider, model, effort: "low", complexity: "standard", risk: "low" };
+  return [
+    { event: "select", ts: ago(48), ...about, ...rung },
+    {
+      event: "review-round",
+      ts: ago(47),
+      ...about,
+      implementer: model,
+      implementer_run: `r${n}`,
+      implementer_effort: "low",
+      complexity: "standard",
+      risk: "low",
+      result,
+      head: `h${n}`,
+      finding_classes: result === "clean" ? {} : { security: 2 },
+    },
+    { event: "complete", ts: ago(46), ...about, ...rung, outcome: "ok" },
+  ];
+}
+
+const rungs = [
+  ["claude", "claude-opus-5-5"],
+  ["claude", "claude-sonnet-5-5"],
+  ["codex", "gpt-6-2-sol"],
+] as const;
+/** `count` reviewed items per rung, all clean but those of `bad`. */
+const judged = (bad: string, count = 6): object[] =>
+  rungs.flatMap(([provider, model], at) =>
+    Array.from({ length: count }, (_, n) =>
+      item(at * 10 + n, provider, model, model === bad ? "findings" : "clean"),
+    ).flat(),
+  );
+const mode = (value: string): string =>
+  plain + `preferences:\n  selection: {calibration: "${value}"}\n`;
+const cooling = (provider: string, model: string): object => ({
+  event: "capacity",
+  ts: ago(0.01),
+  until: new Date(Date.now() + 1_830_000).toISOString().slice(0, 19) + "+00:00",
+  provider,
+  model,
+  run_id: "c1",
+});
+/** Thirty minutes ahead on the local clock, written without an offset. */
+const localSoon = new Date(Date.now() + (1_830 + 19_800) * 1000).toISOString().slice(0, 19);
+const checks = (mismatches: string[]): object[] =>
+  Array.from({ length: 7 }, (_, n) => ({
+    event: "dispatch-check",
+    ts: ago(7 - n),
+    harness: "t3",
+    provider_instance: "claude",
+    result: mismatches.length > 0 ? "mismatch" : "ok",
+    verified: mismatches.length === 0,
+    mismatches,
+  }));
+const complete = (n: number, outcome = "ok", role?: string): object => ({
+  event: "complete",
+  ts: ago(1),
+  repo: "orchard",
+  ref: `done-${n}`,
+  outcome,
+  ...(role === undefined ? {} : { role }),
+});
+
+const over = (name: string, rows: object[], assetsText = plain, args = work()): Case => ({
+  name,
+  args,
+  assets: assetsText,
+  home: ledger(...rows),
+  env,
+});
+
+const bad = ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-6-2-sol"];
+const ranked: Case[] = [
+  over("a ledger that judges nothing", [complete(1)]),
+  over("an empty ledger", []),
+  ...bad.flatMap((model) =>
+    ["advisory", "auto", "on"].map((value) =>
+      over(`${value}: findings on ${model}`, judged(model, 1), mode(value)),
+    ),
+  ),
+  ...bad.map((model) => over(`on over a long history: ${model}`, judged(model), mode("on"))),
+  over("advisory by default", judged("claude-sonnet-5-5", 1)),
+  over("calibration off", judged("claude-sonnet-5-5", 1), mode("off")),
+  over(
+    "coverage below minimum",
+    item(1, "codex", "gpt-6-2-sol", "clean").map((row) => ({
+      ...row,
+      complexity: undefined,
+      risk: undefined,
+    })),
+  ),
+  over("a cooling implementer", [cooling("claude", "claude-sonnet-5-5")]),
+  over(
+    "a cooling reviewer",
+    [cooling("claude", "claude-sonnet-5-5")],
+    plain,
+    work("--implementer", "gpt-6-2-sol"),
+  ),
+  over("a cooldown without an offset", [
+    { ...cooling("claude", "claude-sonnet-5-5"), until: localSoon },
+  ]),
+  over("checks that matched", checks([])),
+  over("a cooldown a success ended", [
+    cooling("claude", "claude-sonnet-5-5"),
+    { ...complete(1), ts: ago(0), provider: "claude", model: "claude-sonnet-5-5" },
+  ]),
+  over(
+    "four finished items",
+    [1, 2, 3, 4].map((n) => complete(n)),
+  ),
+  over(
+    "finished items of other roles",
+    [1, 2, 3, 4, 5, 6].map((n) => complete(n, "ok", "reviewer")),
+  ),
+  over(
+    "a reviewer over handbacks and finished items",
+    [complete(0, "incomplete"), ...[1, 2, 3, 4, 5].map((n) => complete(n))],
+    plain,
+    work("--implementer", "claude-opus-5-5"),
+  ),
+];
+
+const deferred: Case[] = [
+  {
+    ...over("a quarantined capability", checks(["effort"])),
+    env: { ...env, T3CODE_THREAD_ID: "t-1" },
+    reason: "a quarantined capability needs Python",
+    python: "quarantined until five consecutive verified checks",
+  },
+  {
+    ...over("advisory over a long history", judged("gpt-6-2-sol")),
+    reason: "measured cost needs Python",
+  },
+  {
+    ...over("an early handback", [complete(1, "incomplete")]),
+    reason: "early handbacks may demote a rung",
+  },
+  {
+    ...over("a design block", [complete(1, "blocked-design")]),
+    reason: "early handbacks may demote a rung",
+  },
+  {
+    ...over(
+      "five finished items",
+      [1, 2, 3, 4, 5].map((n) => complete(n)),
+    ),
+    reason: "measured cost needs Python",
+  },
+  over("an identity correction", [{ event: "identity-correction", ts: ago(1) }]),
+  over("capability evidence", [{ event: "friction", ts: ago(1), field: "effort" }]),
+  { ...over("a damaged row", []), home: { "ledger.jsonl": "{\n" } },
+  over("the orchestrator ladder", [complete(1)], plain, [
+    "--available",
+    offers,
+    "--role",
+    "orchestrator",
+    "--coordination",
+    "1",
+  ]),
+];
+
+await compare(ranked, deferred);

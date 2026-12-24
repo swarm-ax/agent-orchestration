@@ -75,9 +75,10 @@ function tried<T extends Candidate>(row: T, fit: Fit, context: Calibration): Tri
     : 100 * (estimate.score - quality(estimate.baseline)) * settings.scale;
   // An excluded rung compares as its tier does.
   const [, severe, rounds] = estimate.baseline;
+  const [measuredRounds, measuredSevere] = estimate.secondary;
   const secondary = excluded
     ? [roundHalfEven(rounds / 0.05), roundHalfEven(severe / 0.02)]
-    : estimate.secondary;
+    : [measuredRounds, measuredSevere];
   const surplus = row.emergency ? 0 : row.surplus;
   return { row, estimate, secondary, ...bounded(points, surplus, settings) };
 }
