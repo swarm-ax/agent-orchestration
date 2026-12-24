@@ -24,6 +24,7 @@ export function usageError(spec: Spec, message: string): never {
   return finish(handled(2, [], `${spec.usage}\norch.py ${spec.command}: error: ${message}\n`));
 }
 
+const printable = pythonRegex("[!-~]");
 const plainWord = pythonRegex(String.raw`^[A-Za-z0-9_. -]*\Z`);
 
 /**
@@ -73,7 +74,7 @@ function checkedValue(spec: Spec, name: string, value: string): string {
  */
 export function parseFlags(spec: Spec, argv: readonly string[]): Flags {
   // Python prints an advisory before parsing when it strips credentials, a query or a fragment from
-  // a `--ref` URL. `select` reads no ref yet, so there a URL with none of those parts changes nothing.
+  // a `--ref` URL. `select` defers every `--ref`, so there a URL with none of those parts changes nothing.
   const urls = argv.filter((token) => token.includes("://"));
   if (
     urls.some((token) => spec.command !== "select" || !bareUrl.test(token) || urlPart.test(token))
@@ -93,6 +94,8 @@ export function parseFlags(spec: Spec, argv: readonly string[]): Flags {
     // Only a flag that ends the line is certain to be argparse's "expected one argument".
     if (value === undefined) usageError(spec, `argument ${name}: expected one argument`);
     if (value.startsWith("-")) deferNow("flag value needs argparse");
+    // Python refuses a blank path where it reads it, before any later argument error.
+    if (name === "--repo-dir" && !printable.test(value)) deferNow("an empty path needs Python");
     found.set(name, checkedValue(spec, name, value));
   }
   const missing = spec.required.filter((name) => !found.has(name));

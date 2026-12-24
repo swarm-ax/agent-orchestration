@@ -30,10 +30,17 @@ const SELECT: Spec = {
     "--phase": ["plan", "review", "supervise"],
     "--current": null,
     "--rubric": null,
+    "--ref": null,
+    "--repo": null,
+    "--repo-dir": null,
+    "--run-id": null,
   },
-  switches: [],
+  switches: ["--ui"],
   required: [],
 };
+
+/** Flags whose answer reads the item's history, plans or receipts, or ranks another way. */
+const UNPORTED = ["--ref", "--repo", "--repo-dir", "--run-id", "--ui"];
 
 /** The role's own refusals, in `_eval_selection`'s order: the error line and the next step. */
 function roleRefusal(flags: Flags, effective: string): [string, string] | undefined {
@@ -87,6 +94,8 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
       );
     const pairs = offeredPairs(text(flags, "--available"));
     const phased = flags.has("--phase") || flags.has("--current");
+    const unported = UNPORTED.find((name) => flags.has(name));
+    if (unported !== undefined) deferNow(`${unported} needs Python`);
     // Python reads the rubric before any of these, and refuses a bad one first.
     if (flags.has("--rubric")) deferNow("a rubric needs Python");
     // With an assets.yaml Python validates it and the host around it before any of these.
