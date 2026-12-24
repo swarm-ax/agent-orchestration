@@ -114,6 +114,7 @@ const each = (keys: string, values: Values): [string, Values][] =>
 
 const RULES: [string, Values][] = [
   ...each("runtime.native daemon.http_port", [[], ["x"]]),
+  ...each("runtime.engine_install", oneOf("auto", "ask", "off")),
   ...each("daemon.event_capacity", range(1, 65_536)),
   ...each("daemon.http_port", range(0, 65_535)),
   ...each("daemon.idle_exit_seconds", range(1, 2_147_483)),

@@ -67,6 +67,7 @@ const aliases: Rule = (value) => {
  */
 const RULES = new Map<string, Rule>([
   ["runtime.engine", oneOf("python hybrid ts")],
+  ["runtime.engine_install", oneOf("auto ask off")],
   ["runtime.native", flag],
   // Each entry is read against the catalog by `preferenceWarnings`.
   ["approved_emergency", Array.isArray],

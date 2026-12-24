@@ -6,7 +6,9 @@ to download and verify its pinned engine, then set `AO_ENGINE=ts` to use it. Wit
 without a published build always keep the Python route. The skill looks up the exact pin on disk.
 
 When `AO_ENGINE` selects the engine and no verified binary matches the pin, the call answers on
-Python at once and starts the same `sh scripts/orch install` detached, with the launcher's own
+Python at once. When `preferences.runtime.engine_install` or `AO_ENGINE_INSTALL` allows it
+([setting](../../../skills/agent-orchestration/references/assets-updates.md#runtime-overrides)), it
+also starts the same `sh scripts/orch install` detached, with the launcher's own
 `--background` flag. `python3` starts it in its own session with input and output on `/dev/null`
 and no other descriptor of the caller. Nothing starts and nothing is printed with `AO_OFFLINE` set,
 without `curl` or `wget`, when the cache folder is not writable or not an absolute path the install

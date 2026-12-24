@@ -42,16 +42,71 @@ due() {
   [ "$next" -le "$now" ] || [ "$next" -gt $((now + 3600)) ]
 }
 
+# Whether a miss may download (preferences.runtime.engine_install): AO_ENGINE_INSTALL,
+# else one grep of assets.yaml for engine_install or engine. No setting is auto.
+# Only the plain line `engine_install: auto` allows it and `engine: python`
+# forbids it; so does a form read here only in part, which sets what and edit
+# for `check`.
+wanted() {
+  choice= what= edit='Make it a readable file'
+  case ${AO_ENGINE_INSTALL:-} in
+    auto) return 0 ;;
+    ask|off) choice=$AO_ENGINE_INSTALL; return 1 ;;
+    ?*) what=AO_ENGINE_INSTALL edit='Set it to auto, ask or off, or unset it,'; return 1 ;;
+  esac
+  assets=${AGENT_ORCHESTRATION_ASSETS:-${HOME:+$HOME/.config/agent-orchestration/assets.yaml}}
+  if [ -z "$assets" ]; then what=assets.yaml edit='Set HOME or AGENT_ORCHESTRATION_ASSETS'; return 1; fi
+  [ -e "$assets" ] || [ -h "$assets" ] || return 0
+  what=$assets
+  [ -f "$assets" ] || return 1
+  # Every key named engine or engine_install, in block or flow style, quoted or not.
+  lines=$(LC_ALL=C grep -n -E -e "(^[[:space:]]*|[{,][[:space:]]*)[\"']?engine(_install)?[\"']?[[:space:]]*:" -- "$assets" 2>/dev/null)
+  case $? in 0) ;; 1) return 0 ;; *) return 1 ;; esac
+  edit='Write engine_install and engine at most once each as plain lines such as "engine_install: auto" (no quotes, tabs, anchors, flow style or CR)'
+  newline='
+'
+  lines=$lines$newline
+  seen=
+  while [ -n "$lines" ]; do
+    line=${lines%%"$newline"*}
+    lines=${lines#*"$newline"}
+    text=${line#*:}
+    text=${text#"${text%%[! ]*}"}
+    text=${text%% \#*}
+    text=${text%"${text##*[! ]}"}
+    case $text in
+      'engine_install: auto') key=install ;;
+      'engine_install: ask'|'engine_install: off') key=install choice=${choice:-${text#*: }} ;;
+      'engine: python') key=engine choice=python ;;
+      'engine: hybrid'|'engine: ts') key=engine ;;
+      *) key=unread ;;
+    esac
+    case "$seen $key" in *unread*|*install*install*|*engine*engine*) what="line ${line%%:*} of $assets"; return 1 ;; esac
+    seen="$seen $key"
+  done
+  what=
+  [ -z "$choice" ]
+}
+
 # A miss: start one detached install and let the fallback answer at once. No
 # attempt and no output offline, without curl or wget, or with a cache that we
-# cannot write or the install would refuse. The one call that removes .told
-# reports the failure.
+# cannot write or the install would refuse, nor unless wanted() allows it. The
+# one call that removes .told reports the failure.
 background() {
   [ -z "${AO_OFFLINE:-}" ] && { command -v curl || command -v wget; } >/dev/null || return 0
   clean_cache || return 0
   dir=$entry
   while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir=${dir%/*}; done
   [ -w "${dir:-/}" ] || return 0
+  if ! wanted; then
+    [ "$1" = check ] || return 0
+    if [ -n "$what" ]; then
+      printf 'action: the launcher cannot read %s, so it downloads no engine. %s and rerun scripts/orch check\n' "$what" "$edit" >&2
+    elif [ "$choice" = ask ]; then
+      tell 'the pinned engine is not installed and engine_install is ask'
+    fi
+    return 0
+  fi
   if due; then ready=true; else ready=false; fi
   if [ -f "$entry/.told" ] && rm "$entry/.told" 2>/dev/null; then
     case $reason in ''|*[!a-z_]*) reason=error ;; esac
@@ -324,7 +379,7 @@ skill_main() {
         if [ "$required" = true ] || ! command -v python3 >/dev/null; then manual 'invalid engine marker'; fi
         printf 'action: run sh "%s/orch" install to repair the engine cache\n' "$scripts" >&2
       elif [ "$required" = false ] && command -v python3 >/dev/null; then
-        background
+        background "${1:-}"
       fi
       break
     done 3<"$scripts/engine.txt"
