@@ -259,7 +259,9 @@ exit "${{FAIL:-0}}"
         shim.write_text(f'#!/bin/sh\n[ "$1" = -u ] && exit 1\nexec {real} "$@"\n')
         shim.chmod(0o755)
         self.curl.write_text(
-            self.curl.read_text().replace('cat "$PAYLOAD"', f'rm -f "{lock}"\ncat "$PAYLOAD"')
+            self.curl.read_text().replace(
+                'cat "$PAYLOAD"', f'cp "{lock}" "$HOME/lock-at-fetch"\nrm -f "{lock}"\ncat "$PAYLOAD"'
+            )
         )
         for name, shell in SHELLS.items():
             with self.subTest(shell=name):
@@ -269,6 +271,8 @@ exit "${{FAIL:-0}}"
                 result = self.call("install")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.final.read_bytes(), self.payload.read_bytes())
+                # the owner token is the pid plus a suffix, or the pid and 0 without mktemp -u
+                self.assertRegex((self.root / "lock-at-fetch").read_text(), r"^\d+\.\w+\n$")
 
     def install_waiter(self):
         wait = self.bin / "wait-for"
