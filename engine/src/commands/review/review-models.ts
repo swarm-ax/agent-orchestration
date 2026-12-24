@@ -3,6 +3,7 @@
 // review an author's work in a fresh context (orch_review_policy), and the one model a misspelled name
 // suggests (orch_assets_models.suggest_review_model). Text outside ASCII defers, since Python's Unicode
 // tables lowercase, casefold and strip it; where Python's loose reads raise, the port raises alike.
+import { pyStrip } from "../../commands-dispatch/pycompat.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { family, modelNames, norm } from "../../reviewer-selection/entry.ts";
@@ -26,7 +27,7 @@ function ascii(text: string): string {
 const folded = (text: string): string => strip(ascii(text)).toLowerCase();
 
 /** Python truthiness of a parsed YAML value. */
-export function yamlTruthy(value: unknown): boolean {
+function yamlTruthy(value: unknown): boolean {
   if (value === undefined || value === null || value === false || value === 0 || value === "")
     return false;
   if (Array.isArray(value)) return value.length > 0;
@@ -313,4 +314,27 @@ export function suggestReviewModel(catalog: Catalog, value: string): string | un
     if (keys.some((key) => `-${key}-`.includes(`-${query}-`))) matches.add(id);
   }
   return matches.size === 1 ? [...matches][0] : undefined;
+}
+
+/** `_configured_pools(assets_path)`: the assets' provider ids, lowercased; none if unreadable. */
+export function configuredPools(read: () => ReadonlyMap<string, unknown>): ReadonlySet<string> {
+  let providers: unknown;
+  try {
+    providers = read().get("providers");
+  } catch (error) {
+    if (error instanceof Defer) throw error;
+    return new Set();
+  }
+  const pools = new Set<string>();
+  // Python iterates the value: text and mappings hold no provider mappings.
+  if (!yamlTruthy(providers) || typeof providers === "string" || providers instanceof Map)
+    return pools;
+  if (!Array.isArray(providers)) throw new PythonRaises("the providers are not iterable");
+  for (const provider of providers as unknown[]) {
+    const id: unknown = provider instanceof Map ? provider.get("id") : undefined;
+    if (typeof id !== "string") continue;
+    if (!isAscii(id)) throw new Defer("a provider id outside ASCII needs str.strip");
+    if (pyStrip(id) !== "") pools.add(pyStrip(id).toLowerCase());
+  }
+  return pools;
 }

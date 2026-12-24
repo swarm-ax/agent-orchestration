@@ -1,7 +1,7 @@
 import { isPrintableText } from "../commands/landing/forge/forge-text.ts";
 import { aliasRepo } from "../commands/landing/identity.ts";
 // The ledger rows of the outcome join: `_compact` of orch_selection_history.py and its field readers.
-import { entryRole, ledgerRefKey } from "../commands/review/report-inputs.ts";
+import { entryRole, ledgerRefKey } from "../commands/review/ledger-fields.ts";
 import { deferNow } from "../commands/shared/result.ts";
 import { strip } from "../core/yaml.ts";
 import { parseInstant } from "../supervision/text.ts";

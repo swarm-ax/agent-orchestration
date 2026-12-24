@@ -18,10 +18,10 @@ import {
 } from "../../reviewer-selection/entry.ts";
 import type { DiscoveryOptions, Now } from "../../reviewer-selection/entry.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
+import { ledgerRefKey } from "./ledger-fields.ts";
 import { isMap, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { qualifyingReview } from "./qualifying.ts";
-import { ledgerRefKey } from "./report-inputs.ts";
 import { Defer, isAscii } from "./report-text.ts";
 import { need, pyEquals, PythonRaises } from "./values.ts";
 

@@ -35,7 +35,7 @@ export type Dataset = { samples: Revised[]; snapshots: Boundary[] };
 
 const COMPLEXITIES = ["trivial", "standard", "hard", "frontier"];
 const RISKS = ["low", "medium", "high"];
-const BLOCKING: readonly string[] = REVIEW_BLOCKING_CLASSES;
+const blocks = (kind: string): boolean => REVIEW_BLOCKING_CLASSES.some((name) => name === kind);
 const RESULTS: readonly unknown[] = REVIEW_RESULTS;
 const SEVERE_FAILURES: readonly unknown[] = ["regression", "design-gap", "context-cap"];
 const REVERT_WINDOW = 14 * 86_400_000_000;
@@ -50,7 +50,7 @@ function blocking(row: Row): number | null {
   if (row.result === "clean" && (counts === null || map?.length === 0)) return 0;
   const whole = (n: unknown): boolean => typeof n === "number" && Number.isInteger(n) && n > 0;
   if (map === undefined || map.length === 0 || !map.every(([, n]) => whole(n))) return null;
-  return map.reduce((sum, [kind, n]) => sum + (BLOCKING.includes(kind) ? (n as number) : 0), 0);
+  return map.reduce((sum, [kind, n]) => sum + (blocks(kind) ? (n as number) : 0), 0);
 }
 
 /** `_first_round_clean`. */

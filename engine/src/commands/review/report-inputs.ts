@@ -3,9 +3,9 @@
 // strict=True, so a read error propagates), the identity router's row check and the redesign
 // evidence are hooks.
 import { isProviderModelEffort, pyStrip } from "../../commands-dispatch/pycompat.ts";
-import { cleanRef } from "../../projection/clean-ref.ts";
 import { aliasRepo } from "../landing/identity.ts";
 import type { Aliases } from "../landing/identity.ts";
+import { entryRole, ledgerRefKey } from "./ledger-fields.ts";
 import { historical, roundEvidence } from "./moved.ts";
 import type { Positioned } from "./moved.ts";
 import { isMap, truthy } from "./projection.ts";
@@ -16,7 +16,6 @@ import { REVIEW_BLOCKING_CLASSES } from "./report.ts";
 import { runKey } from "./resolutions.ts";
 import { need, pyEquals, PythonRaises } from "./values.ts";
 
-const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
 const BLOCKING: readonly string[] = REVIEW_BLOCKING_CLASSES;
 export const UNKNOWN_RUNG = "<provider:model@effort>";
 
@@ -28,14 +27,6 @@ export interface InputHooks {
   /** `redesign_rounds(core, path, assets, repo, ref)`. */
   readonly redesignRounds: () => readonly Row[];
 }
-
-/** `_entry_role(row)`. */
-export const entryRole = (row: Row): unknown =>
-  typeof row.role === "string" && ROLES.includes(row.role) ? row.role : "implementer";
-
-/** `_ledger_ref_key(ref)`. */
-export const ledgerRefKey = (ref: unknown): string | null =>
-  typeof ref === "string" && pyStrip(ref) !== "" ? cleanRef(ref) : null;
 
 /** `_parse_pme(value, allow_slash=True)[1]`: the model of a `provider:model@effort` rung. */
 function rungModel(value: string): string | undefined {
