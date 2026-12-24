@@ -449,6 +449,28 @@ cases.push(
     args: ["close", "d/p.md", "--note", "x", ...NOW],
     setup: (work) => symlinkSync(".", join(work, "d")),
   }),
+  // A hidden segment is a plain name to `realpath`; `.` and `..` are not.
+  close("a plan in a hidden directory", [], {
+    args: ["close", ".d/p.md", "--note", "x", ...NOW],
+    files: { ".d/p.md": base },
+  }),
+  close("a hidden plan file", [], {
+    args: ["close", ".p.md", "--note", "x", ...NOW],
+    files: { ".p.md": base },
+  }),
+  close("a directory of two dots and a name", [], {
+    args: ["close", "..d/p.md", "--note", "x", ...NOW],
+    files: { "..d/p.md": base },
+  }),
+  close("a parent segment", [], {
+    args: ["close", "d/../p.md", "--note", "x", ...NOW],
+    files: { "p.md": base, "d/x": "" },
+    defers: true,
+  }),
+  close("a current-directory segment", [], {
+    args: ["close", "./p.md", "--note", "x", ...NOW],
+    defers: true,
+  }),
 );
 
 type Tree = Record<string, string>;

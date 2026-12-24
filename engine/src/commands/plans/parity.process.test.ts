@@ -426,6 +426,22 @@ cases.push(
   resume("a symlinked directory", ["--plan", "d/p.md"], { ...linked, files: { "p.md": paused } }),
   reopen("a symlinked directory", ["d/p.md"], { ...linked, files: { "p.md": state([closed]) } }),
 );
+// A hidden segment is a plain name to `realpath`; `.` and `..` are not.
+const hidden = { files: { ".d/p.md": plain } };
+cases.push(
+  pause("a plan in a hidden directory", ["--plan", ".d/p.md", "--reason", "r"], hidden),
+  resume("a plan in a hidden directory", ["--plan", ".d/p.md"], { files: { ".d/p.md": paused } }),
+  reopen("a plan in a hidden directory", [".d/p.md"], { files: { ".d/p.md": state([closed]) } }),
+  pause("a hidden plan file", ["--plan", ".p.md", "--reason", "r"], { files: { ".p.md": plain } }),
+  pause("a parent segment", ["--plan", "d/../p.md", "--reason", "r"], {
+    files: { "p.md": plain, "d/x": "" },
+    defers: true,
+  }),
+  reopen("a current-directory segment", ["./p.md"], {
+    files: { "p.md": state([closed]) },
+    defers: true,
+  }),
+);
 cases.push(
   pause("/dev/zero", ["--plan", "/dev/zero", "--reason", "r"], { files: {}, defers: true }),
   resume("/dev/zero", ["--plan", "/dev/zero"], { files: {}, defers: true }),
