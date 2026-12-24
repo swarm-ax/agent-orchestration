@@ -50,7 +50,7 @@ const localIdentity = (repo: string, ref: string): Identity => ({
   local_id: ref,
 });
 
-const unverified = (item: string): Identity => ({
+export const unverified = (item: string): Identity => ({
   version: 1,
   kind: "unverified",
   item_kind: "unknown",
@@ -73,18 +73,20 @@ export const inheritedIdentity = (repo: string, ref: string): Identity =>
   numberedRef(ref) ? unverified("") : localIdentity(repo, ref);
 
 /**
- * `_ledger_attempt`: the latest select of `ref` by `role` and the complete logged after it, over the
- * archives and the active file. A ledger Python would read differently (carriage returns, bad UTF-8,
- * a row that is not JSON, a rollup) defers; rows that are valid JSON but not objects are skipped as Python does.
+ * `_ledger_attempt` for each of `refs`, in one pass: the latest select of that ref by `role` and the
+ * complete logged after it, over the archives and the active file. A ledger Python would read
+ * differently (carriage returns, bad UTF-8, a row that is not JSON, a rollup) defers; rows that are
+ * valid JSON but not objects are skipped as Python does.
  */
-export function priorAttempt(
+export function priorAttempts(
   real: string,
   repo: string,
-  ref: string,
+  refs: readonly string[],
   role: string,
   repoKey: (name: string) => string,
-): Attempt {
-  const current: Attempt = {};
+): (ref: string) => Attempt {
+  const found = new Map<string, Attempt>();
+  for (const ref of refs) found.set(ref, {});
   for (const { text: line } of ledgerLines(real, { events: ["select", "complete"] })) {
     if (line.trim() === "") continue;
     const row = parseJson(line);
@@ -94,7 +96,8 @@ export function priorAttempt(
     const { event, role: stored, repo: named, ref: item } = row as Record<string, unknown>;
     const owner = typeof stored === "string" && ROLES.includes(stored) ? stored : "implementer";
     if ((event !== "select" && event !== "complete") || owner !== role) continue;
-    if (item !== ref || typeof named !== "string") continue;
+    const current = typeof item === "string" ? found.get(item) : undefined;
+    if (current === undefined || typeof named !== "string") continue;
     if (named !== repo && repoKey(named) !== repo) continue;
     // A row under a replaced name keeps that name in the identity Python derives from it.
     if (named !== repo) return deferNow("stored repository is aliased");
@@ -104,5 +107,5 @@ export function priorAttempt(
       current.select = seen;
     } else current.complete = seen;
   }
-  return current;
+  return (ref) => found.get(ref) ?? {};
 }

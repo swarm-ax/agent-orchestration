@@ -7,6 +7,7 @@ import {
   loadPolicy,
   runGit,
   spawnTextExec,
+  type GitResult,
   type Policy,
   type PolicyRead,
 } from "../../core/entry.ts";
@@ -15,7 +16,7 @@ import { readBounded } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
-type Where = { cwd: string; env: Readonly<Record<string, string | undefined>> };
+export type Where = { cwd: string; env: Readonly<Record<string, string | undefined>> };
 
 const REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 const SUSPICIOUS = pythonRegex(
@@ -29,7 +30,7 @@ const ORIGIN = pythonRegex(
 );
 
 /** git with the caller's environment; a variable the engine would drop means Python must run it. */
-export function git(where: Where, argv: readonly string[]): { code: number; stdout: string } {
+export function git(where: Where, argv: readonly string[]): GitResult {
   const kept = gitEnv(where.env);
   if (Object.keys(where.env).some((name) => name.startsWith("GIT_") && !(name in kept)))
     deferNow("GIT_* variables need Python");

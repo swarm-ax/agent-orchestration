@@ -3,18 +3,19 @@ import { refuse } from "../../commands-ledger/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
-import {
-  inheritedIdentity,
-  portedRef,
-  priorAttempt,
-  refIdentity,
-  type Attempt,
-  type Row,
-  type Seen,
-} from "./attempt.ts";
 import { ledgerBeside, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
 import { logFriction, logRevert } from "./friction.ts";
 import { logAssets, providerInstance, type LogAssets } from "./log-assets.ts";
+import {
+  attemptFor,
+  itemOf,
+  refForm,
+  type Attempt,
+  type Item,
+  type Keys,
+  type Row,
+  type Seen,
+} from "./log-item.ts";
 import { git, repoOf } from "./log-repo.ts";
 
 export type { LedgerMutationEnv } from "./common.ts";
@@ -127,7 +128,7 @@ function rubricOf(prior: Row | undefined): object | undefined {
 }
 
 /** What the port copies from a select; a row that carries more (tiers, identity) defers. */
-function checkSelect({ row, line }: Seen, repo: string, ref: string, role: string): void {
+function checkSelect({ row, line }: Seen, own: object, role: string): void {
   const tier = row.get("service_tier");
   const identity = row.get("ref_identity");
   const rubric = rubricOf(row);
@@ -135,8 +136,7 @@ function checkSelect({ row, line }: Seen, repo: string, ref: string, role: strin
     (tier !== undefined && tier !== "default") ||
     (row.has("quota_multiplier") &&
       (row.get("quota_multiplier") !== 1 || !MULTIPLIER.test(line))) ||
-    (identity !== undefined &&
-      JSON.stringify(identity) !== JSON.stringify(refIdentity(repo, ref))) ||
+    (identity !== undefined && JSON.stringify(identity) !== JSON.stringify(own)) ||
     // Python copies the mapping: one JSON writes differently from the stored text defers.
     (rubric !== undefined &&
       (!printable.test(JSON.stringify(rubric)) ||
@@ -146,13 +146,30 @@ function checkSelect({ row, line }: Seen, repo: string, ref: string, role: strin
     deferNow("select row carries more than the port copies");
 }
 
+/** The select a complete closes, only when the port can copy it faithfully. */
+function attemptOf(
+  real: string,
+  flags: Flags,
+  event: string,
+  repo: string,
+  item: Item,
+  keys: Keys,
+  repoKey: LogAssets["repoKey"],
+): { item: Item; attempt: Attempt } {
+  if (event !== "complete" || item.ref === "") return { item, attempt: {} };
+  const role = text(flags, "--role") || "implementer";
+  const { ref, attempt } = attemptFor(real, repo, keys, role, repoKey);
+  if (attempt.select !== undefined) checkSelect(attempt.select, item.own, role);
+  return { item: { ...item, ref }, attempt };
+}
+
 /** The row in `_log_attempt_entry` key order, followed by the keys the store adds. */
 function rowOf(
   flags: Flags,
   ts: string,
   event: string,
   repo: string,
-  ref: string,
+  item: Item,
   prior: Row | undefined,
   tail: Record<string, unknown>,
 ): string {
@@ -180,13 +197,11 @@ function rowOf(
   };
   if (flags.has("--provisional")) row.provisional = true;
   if (unflagged !== null) row.unflagged = unflagged;
-  if (ref !== "") row.ref = ref;
+  if (item.ref !== "") row.ref = item.ref;
   if (failure !== "") row.failure_class = failure;
   // A select's stored identity is copied; `checkSelect` defers unless it is this ref's own.
   if (event === "complete" && prior !== undefined)
-    row.ref_identity = prior.has("ref_identity")
-      ? refIdentity(repo, ref)
-      : inheritedIdentity(repo, ref);
+    row.ref_identity = prior.has("ref_identity") ? item.own : item.inherited;
   if (event === "complete" && prior === undefined) row.select_missing = true;
   return JSON.stringify({ ...row, ...tail }) + "\n";
 }
@@ -203,22 +218,6 @@ function precheck(flags: Flags, event: string, ref: string): void {
   count(text(flags, "--findings"));
   count(text(flags, "--unflagged"));
   if (role === "orchestrator" && MANAGED.test(ref)) deferNow("managed phase refs need Python");
-}
-
-/** The select a complete closes (`_ledger_attempt`), only when the port can copy it faithfully. */
-function attemptOf(
-  real: string,
-  flags: Flags,
-  event: string,
-  repo: string,
-  ref: string,
-  repoKey: LogAssets["repoKey"],
-): Attempt {
-  if (event !== "complete" || ref === "") return {};
-  const role = text(flags, "--role") || "implementer";
-  const attempt = priorAttempt(real, repo, ref, role, repoKey);
-  if (attempt.select !== undefined) checkSelect(attempt.select, repo, ref, role);
-  return attempt;
 }
 
 /** The row's keys from `role` to the tier: inherited rubric, anchored head, pool and run id. */
@@ -287,7 +286,8 @@ const instanceOf = (assets: LogAssets, flags: Flags, event: string): string | un
 /**
  * `orch.py log --event select|complete|friction|revert`: one row appended to the ledger beside
  * the assets file, which is only read. A `--ref` is taken only as a plain item name or a number
- * (`#N`, `N`, `pr-N`; no `://` or `/`): Python strips URL credentials and resolves forge items. A `complete` reads its select
+ * (`#N`, `N`, `pr-N`), or on `complete` and `friction` a forge item (`forge-ref.ts`); Python strips
+ * URL credentials and resolves every other spelling. A `complete` reads its select
  * back from the ledger. Split or rotated layouts, aliases, host identity setup and anything else
  * the port does not mirror defer before writing.
  */
@@ -297,9 +297,8 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
     const ref = text(flags, "--ref");
-    if (flags.has("--ref") && !portedRef(ref) && !(event === "friction" && ref.trim() === ""))
-      deferNow("--ref needs Python");
-    if (event === "friction") return logFriction(flags, env, CATEGORIES);
+    const forge = refForm(flags, event, ref);
+    if (event === "friction") return logFriction(flags, env, CATEGORIES, forge);
     if (event === "revert") return logRevert(flags, env);
     precheck(flags, event, ref);
     const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
@@ -307,22 +306,31 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     requireSelection(flags, event, ref);
     const ts = stampOf(flags, env);
     const target = ledgerBeside(assets, plainAttempt(flags, event, ref));
-    const attempt = attemptOf(target.real, flags, event, repo, ref, assets.repoKey);
+    const given = itemOf(forge, env, flags, repo, ref);
+    const { item, attempt } = attemptOf(
+      target.real,
+      flags,
+      event,
+      repo,
+      given.item,
+      given.keys,
+      assets.repoKey,
+    );
     const prior = attempt.select?.row;
     const role =
       text(flags, "--role") ||
       (event === "complete" && prior === undefined ? "unknown" : "implementer");
-    const failure = failureOf(flags, ref, role);
+    const failure = failureOf(flags, item.ref, role);
     const tail = {
       ...identityOf(flags, env, assets, event, role, prior),
       service_tier: "default",
       quota_multiplier: 1,
       ...failure.inferred,
-      ...(ref !== "" && prior === undefined ? { ref_identity: refIdentity(repo, ref) } : {}),
+      ...(ref !== "" && prior === undefined ? { ref_identity: item.own } : {}),
       ...sealed(env),
     };
-    const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, ref, role) : [];
-    write(target, rowOf(flags, ts, event, repo, ref, prior, tail), env);
+    const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, item.ref, role) : [];
+    write(target, rowOf(flags, ts, event, repo, item, prior, tail), env);
     const logged = `logged ${event} (${repo}) -> ${target.ledger}`;
     return handled(0, [...failure.warnings, ...warnings, ...failure.notes, logged]);
   });
