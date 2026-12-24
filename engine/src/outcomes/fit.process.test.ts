@@ -12,7 +12,19 @@ import {
   roundHalfEven,
   type Row,
 } from "./entry.ts";
-import { asYaml, catalogOf, ledger, of, options, python, write } from "./synthetic.test.ts";
+import {
+  asYaml,
+  catalogOf,
+  dense,
+  ledger,
+  of,
+  options,
+  python,
+  rung,
+  TIERS,
+  turn,
+  write,
+} from "./synthetic.test.ts";
 
 // Differential parity: Python's `Dataset.fit(now)` and `Fit.estimate` against the port.
 const base = mkdtempSync(join(tmpdir(), "calibration-fit-"));
@@ -42,11 +54,6 @@ const catalog = catalogOf(base);
 
 const MODELS = ["gpt-6-2-sol", "claude-opus-5-5", "other-model", "lone-model", "self-model", "x"];
 const EFFORTS = ["low", "high", "max"];
-const TIERS = [
-  ["standard", "low"],
-  ["standard", "high"],
-  ["hard", "high"],
-] as const;
 const NOW = ["2026-12-03T00:00:00Z", "2026-12-10T00:00:00Z"] as const;
 const PREFERENCES = [
   {},
@@ -87,65 +94,6 @@ for index in range(given["ledgers"]):
                 "estimates": estimates})
 json.dump(out, sys.stdout)
 `;
-
-const rung = { provider: "codex", model: "gpt-6-2-sol", effort: "low" };
-const tiered = { ...rung, complexity: "standard", risk: "low" };
-const turn = (ref: string, extra: Row = {}): Row[] => [
-  of("select", "02T10:00:00", { ...tiered, ref, ...extra }),
-  of("complete", "02T11:00:00", { ...tiered, ref, outcome: "ok", ...extra }),
-];
-
-const RUNGS = ["gpt-6-2-sol", "claude-opus-5-5", "other-model", "lone-model", "self-model"];
-
-/** Many finished, tiered turns, so tiers, rungs and predecessors have weight to compare. */
-function dense(seed: number): Row[] {
-  let state = seed * 2654435761 + 1;
-  const next = (n: number): number => {
-    state = (state * 48271) % 2147483647;
-    return state % n;
-  };
-  const pick = <T>(values: readonly T[]): T => values[next(values.length)] as T;
-  const days = 2 + next(5);
-  return Array.from({ length: 2 + next(30) }, (_, turnAt): Row[] => {
-    const ref = `item-${turnAt}`;
-    const [complexity, risk] = pick(TIERS);
-    const model = pick(RUNGS.slice(0, 2 + next(4)));
-    const own = { ref, model, effort: pick(["low", "low", "high"]), provider: "codex" };
-    const tier = next(9) === 0 ? {} : { complexity, risk };
-    const day = `0${1 + next(days)}`;
-    const rows = [
-      of("select", `${day}T10:00:00`, { ...own, ...tier }),
-      of("complete", `${day}T11:00:00`, {
-        ...own,
-        ...tier,
-        outcome: pick(["ok", "ok", "ok", "failed", "rework"]),
-      }),
-    ];
-    if (next(2) === 0)
-      rows[0] = {
-        ...rows[0],
-        executed_model: pick(["m-20261001", "m-20261101", "m-20261201"]),
-      };
-    // A receipt logged before its binding dates the model version that answered.
-    if (next(4) === 0) {
-      const run = `sel-${turnAt}`;
-      rows[0] = { ...rows[0], run_id: run, worker_run: `w-${turnAt}` };
-      rows.unshift(of("select-receipt", "01T00:00:00", { ...own, ...tier, run_id: run }));
-    }
-    const result = pick(["clean", "clean", "findings", undefined]);
-    for (let round = 0; result !== undefined && round <= next(3); round += 1)
-      rows.push(
-        of("review-round", `${day}T1${2 + round}:00:00`, {
-          ref,
-          implementer: model,
-          result: round === 0 ? result : "clean",
-          head: `h${round}`,
-        }),
-      );
-    if (next(6) === 0) rows.push(of("revert", `0${1 + next(days + 2)}T00:00:00`, { ref }));
-    return rows;
-  }).flat();
-}
 
 /** Edges: a revert exactly at `now`, and halves that round to even. */
 const EDGES: Row[][] = [

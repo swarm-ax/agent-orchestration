@@ -54,6 +54,15 @@ class Counts {
     this.n += 1;
   }
 
+  /** Ages every decaying sum; the number of samples stays. */
+  decay(factor: number): void {
+    this.weight *= factor;
+    this.clean *= factor;
+    this.severe *= factor;
+    this.roundWeight *= factor;
+    this.rounds *= factor;
+  }
+
   rates(prior: Rates, weight = 0): Rates {
     const denominator = this.weight + weight;
     const rounded = this.roundWeight + weight;
@@ -105,7 +114,7 @@ export function roundHalfEven(value: number): number {
   return rest > 0.5 || (rest === 0.5 && low % 2 !== 0) ? low + 1 : low;
 }
 
-function modelsById(catalog: Catalog): Map<string, CatalogModel> {
+export function modelsById(catalog: Catalog): Map<string, CatalogModel> {
   const models = new Map<string, CatalogModel>();
   for (const model of catalogModels(catalog)) {
     const id = model.get("id");
@@ -145,6 +154,11 @@ class Evidence {
 
   get covered(): boolean {
     return this.totalItems === 0 || this.knownItems / this.totalItems >= this.settings.coverage;
+  }
+
+  decay(factor: number): void {
+    const cells = [this.strata, ...this.rungs.values()].flatMap((map) => [...map.values()]);
+    for (const counts of [this.total, ...cells.map((cell) => cell.counts)]) counts.decay(factor);
   }
 
   add(sample: Sample, now: number, boundary: number | undefined): void {
@@ -237,12 +251,16 @@ class Evidence {
   }
 }
 
-/** `Dataset.fit(now)`: what was known at `now`, the reverted work counted as severe. */
+/**
+ * `Dataset.fit(now)`: what was known at `now`, the reverted work counted as severe.
+ * `factor` then ages the sums, for a fit read later than `now`.
+ */
 export function calibrationFit(
   dataset: Dataset,
   catalog: Catalog,
   settings: Settings,
   now: number,
+  factor = 1,
 ): Fit {
   const boundaries = new Map<string, number>();
   for (const [stamp, provider, model] of dataset.snapshots)
@@ -254,6 +272,7 @@ export function calibrationFit(
     const seen = taken ? { ...sample, state: SEVERE, weightFactor: 1, softValue: null } : sample;
     evidence.add(seen, now, boundaries.get(discountKey(sample.provider, sample.model)));
   }
+  evidence.decay(factor);
   return {
     discounts: evidence.discounts,
     covered: evidence.covered,
