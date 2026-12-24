@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import textwrap
 import unittest
 
@@ -446,7 +447,9 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertIn("--group native", native_smoke.split("- name:", 1)[0])
         self.assertIn("if: ${{ !cancelled() }}", jobs["typescript"])
         deps = re.search(r"needs: \[(.+)\]", jobs["typescript"])[1].split(", ")
-        self.assertCountEqual(deps, ["ts-selection", "ts-unit-and-gates", "ts-bridge", *shards])
+        self.assertCountEqual(deps, ["ts-selection", "ts-references", "ts-unit-and-gates", "ts-bridge", *shards])
+        self.assertIn("if: needs.ts-selection.outputs.run_references == 'true'", jobs["ts-references"])
+        self.assertIn("run: pnpm exec node tooling/run-tests.ts --group references\n", jobs["ts-references"])
         for step in ("Check vendored CI recovery", "Ratchet Oxlint configuration", "Check runtime pin",
                      "Run fast gates", "Check production dependencies", "Check added comments"):
             self.assertIn(f"- name: {step}\n", jobs["typescript"])
@@ -459,18 +462,61 @@ class ValidationReuseWiring(unittest.TestCase):
         command = workflow.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
         script = textwrap.dedent(command)
         suite_jobs = ("ts-unit-and-gates", "ts-bridge", *(f"ts-process-{index}" for index in range(1, 5)))
-        for selection, result in (("true", "success"), ("false", "skipped")):
-            complete = {"ts-selection": {"result": "success"}, **{name: {"result": result} for name in suite_jobs}}
-            cases = [(selection, complete, True), ("", complete, False)]
+        for selection, references, suite, refs in (
+            ("true", "false", "success", "skipped"),
+            ("false", "false", "skipped", "skipped"),
+            ("false", "true", "skipped", "success"),
+        ):
+            complete = {"ts-selection": {"result": "success"}, "ts-references": {"result": refs},
+                        **{name: {"result": suite} for name in suite_jobs}}
+            cases = [(selection, references, complete, True), ("", references, complete, False),
+                     (selection, "", complete, False)]
             for name in complete:
-                cases.append((selection, {key: value for key, value in complete.items() if key != name}, False))
+                cases.append((selection, references, {key: value for key, value in complete.items() if key != name}, False))
                 for bad in {"success", "skipped", "failure", "cancelled"} - {complete[name]["result"]}:
-                    cases.append((selection, {**complete, name: {"result": bad}}, False))
-            for decision, results, expected in cases:
-                with self.subTest(decision=decision, results=results):
-                    env = {**os.environ, "RUN_SUITE": decision, "RESULTS": json.dumps(results)}
+                    cases.append((selection, references, {**complete, name: {"result": bad}}, False))
+            for decision, run_references, results, expected in cases:
+                with self.subTest(decision=decision, references=run_references, results=results):
+                    env = {**os.environ, "RUN_SUITE": decision, "RUN_REFERENCES": run_references,
+                           "RESULTS": json.dumps(results)}
                     checked = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, timeout=5)
                     self.assertEqual(checked.returncode == 0, expected, checked.stderr)
+
+    @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "requires git and bash from the workflow runner")
+    def test_typescript_selection_runs_references_tests_for_skill_file_changes(self):
+        workflow = self.workflow("typescript")
+        script = textwrap.dedent(workflow.split("id: changes\n", 1)[1].split("        run: |\n", 1)[1].split("\n\n  ", 1)[0])
+        cases = (
+            ("skills/agent-orchestration/references/changelog.md", "", "false", "true"),
+            ("skills/agent-orchestration/references/new-topic.md", "", "false", "true"),
+            ("skills/agent-orchestration/SKILL.md", "", "false", "true"),
+            ("changes/slug.md", "", "false", "false"),
+            ("docs/note.md", "", "false", "false"),
+            ("tools/validation_key.py", "", "true", "false"),
+            ("skills/agent-orchestration/references/harnesses.md", "", "true", "false"),
+            ("skills/agent-orchestration/references/changelog.md", "true", "false", "false"),
+        )
+        for path, prior, suite, references in cases:
+            with self.subTest(path=path, prior=prior), tempfile.TemporaryDirectory() as root:
+                def git(*args):
+                    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root,
+                                   check=True, capture_output=True, timeout=30)
+                git("init", "-q")
+                Path(root, "README").write_text("base")
+                git("add", "-A")
+                git("commit", "-qm", "base")
+                base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True,
+                                      text=True).stdout.strip()
+                target = Path(root, path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("change")
+                git("add", "-A")
+                git("commit", "-qm", "candidate")
+                output = Path(root, "output.txt")
+                env = {**os.environ, "PRIOR": prior, "CANDIDATE_BASE": base, "GITHUB_OUTPUT": str(output)}
+                checked = subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, capture_output=True, timeout=30)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                self.assertEqual(output.read_text().split(), [f"run_suite={suite}", f"run_references={references}"])
 
     def test_typescript_cache_keeps_store_and_metadata_in_sync(self):
         workflow = self.workflow("typescript")

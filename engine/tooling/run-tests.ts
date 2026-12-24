@@ -6,6 +6,7 @@ import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { parseArgs } from "node:util";
 
+import { referenceReaders } from "./reference-readers.ts";
 import { scratchRoot } from "./scratch-root.ts";
 
 function readText(path: string): string {
@@ -109,6 +110,7 @@ const groups: [string, string[], number][] = [
   ],
   ["exclusive", exclusiveTests, 1],
   ["native", nativeTests, 1],
+  ["references", referenceReaders(files), processConcurrency],
 ];
 const selected =
   group === undefined ? groups.slice(0, 3) : groups.filter(([label]) => label === group);
