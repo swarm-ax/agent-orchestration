@@ -268,6 +268,7 @@ exit "${{FAIL:-0}}"
                 self.shell = [*shell, "-e"]
                 shutil.rmtree(self.final.parent, ignore_errors=True)
                 lock = self.lock_dir()
+                (self.root / "lock-at-fetch").unlink(missing_ok=True)
                 result = self.call("install")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.final.read_bytes(), self.payload.read_bytes())
