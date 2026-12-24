@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -92,10 +93,11 @@ const now = `${new Date().toISOString().slice(0, 19)}+00:00`;
 /** A fresh copy of the host, and the two commits of its checkout. */
 function build(): { base: string; head: string } {
   rmSync(box, { recursive: true, force: true });
-  // The linked plan's target stays inside the copy.
-  cpSync(join(here, "host-shape/home"), home, { recursive: true, verbatimSymlinks: true });
+  cpSync(join(here, "host-shape/home"), home, { recursive: true });
   cpSync(join(here, "host-shape/work"), work, { recursive: true });
   const state = join(home, ".config/agent-orchestration");
+  // Made here: the compiler comparison rejects a committed link among the engine sources.
+  symlinkSync("../../../notes/shared-plan.md", join(state, "plans/irrigation.md"));
   const ledger = join(state, "ledger.jsonl");
   const rows = readFileSync(ledger, "utf8").replaceAll("{box}", box).replaceAll("{now}", now);
   writeFileSync(ledger, rows);
