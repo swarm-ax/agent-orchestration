@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -113,18 +114,19 @@ class MissPath(unittest.TestCase):
         self.marker = self.final.with_name("orch.verified")
         self.addCleanup(self.stop_background)
 
-    def call(self, *args, **env):
+    def call(self, *args, wrapper=(), timeout=20, pass_fds=(), **env):
         # its own session, as a harness that kills the call's group would start it
         child = subprocess.Popen(
-            [*self.shell, self.launcher, *args],
+            [*wrapper, *self.shell, self.launcher, *args],
             env=self.env | env,
             cwd=self.root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
+            pass_fds=pass_fds,
         )
         try:
-            stdout, stderr = child.communicate(timeout=20)
+            stdout, stderr = child.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()
@@ -186,10 +188,11 @@ class MissPath(unittest.TestCase):
         self.assertTrue(self.mirror.started.wait(20))
         # every call returned, and every other background install left, while the download was held
         deadline = time.monotonic() + 15
-        while len(self.pids("bg.start")) < 40 or len(self.running()) > 1:
+        while len(self.running()) > 1 or not self.pids("bg.start"):
             self.assertLess(time.monotonic(), deadline, (len(self.pids("bg.start")), self.running()))
             time.sleep(0.05)
-        self.assertEqual((self.mirror.requests, self.marker.exists()), (1, False))
+        time.sleep(0.5)
+        self.assertEqual((len(self.running()), self.mirror.requests, self.marker.exists()), (1, 1, False))
         self.mirror.release.set()
         self.settle(self.marker.exists)
         self.assertEqual(self.mirror.requests, 1)
@@ -205,9 +208,8 @@ class MissPath(unittest.TestCase):
         (pid,) = self.pids("bg.start")
         group = os.getpgid(pid)
         self.assertNotIn(group, (os.getpgrp(), self.caller))  # detached from the caller's group
-        if shutil.which("setsid"):
-            self.assertEqual(group, pid)
-        if Path(f"/proc/{pid}/fd").is_dir():  # nothing of the caller's stays open
+        self.assertEqual(group, pid)
+        if Path(f"/proc/{pid}/fd").is_dir():
             fds = {int(fd.name): os.readlink(fd) for fd in Path(f"/proc/{pid}/fd").iterdir()}
             self.assertEqual([fds.get(fd) for fd in (0, 1, 2)], [os.devnull] * 3)
             self.assertNotIn(str(self.scripts / "engine.txt"), fds.values())
@@ -239,6 +241,92 @@ class MissPath(unittest.TestCase):
         self.assertEqual(self.leftovers(), ["orch", "orch.verified"])
         self.assertEqual(self.call("x"), self.hit())
 
+    def test_the_detached_install_keeps_none_of_the_callers_descriptors(self):
+        # a harness pipe on any descriptor and a wrapper's flock are free once the call returns
+        self.mirror.mode = "hold"
+        pipes = []
+        for candidates in (range(5, 10), range(200, 260)):
+            read, write = os.pipe()
+            fd = next(n for n in candidates if not self.is_open(n))
+            os.dup2(write, fd)
+            os.close(write)
+            pipes.append((read, fd))
+        lock = self.root / "job.lock"
+        hold = 'exec 9>"$1"; flock -n 9 || exit 7; ' if shutil.which("flock") else ""
+        wrapper = ("/bin/sh", "-c", hold + 'shift; exec "$@"', "sh", str(lock))
+        try:
+            outcome = self.call("--help", wrapper=wrapper, pass_fds=[fd for _, fd in pipes])
+        finally:
+            for _, fd in pipes:
+                os.close(fd)
+        self.assertEqual(outcome, self.expected)
+        self.assertTrue(self.mirror.started.wait(20))
+        for read, fd in pipes:
+            with self.subTest(fd=fd):
+                self.assertTrue(select.select([read], [], [], 2)[0], "the pipe stays open")
+                self.assertEqual(os.read(read, 1), b"")
+            os.close(read)
+        if hold:
+            self.assertEqual(subprocess.run(["flock", "-n", lock, "true"]).returncode, 0)
+        self.assertEqual((len(self.running()), self.marker.exists()), (1, False))  # still downloading
+        self.mirror.release.set()
+        self.settle(self.marker.exists)
+
+    @staticmethod
+    def is_open(fd):
+        try:
+            os.fstat(fd)
+        except OSError:
+            return False
+        return True
+
+    def test_a_relative_cache_answers_without_trying(self):
+        relative = {k: v for k, v in self.env.items() if k != "AO_BIN_CACHE_DIR"}
+        shells = {"dash": ["/bin/sh"], **{k: v for k, v in base.SHELLS.items() if k == "busybox"}}
+        for name, shell in shells.items():
+            self.shell = shell
+            for env in (dict(AO_BIN_CACHE_DIR="relcache/bin"), dict(relative, XDG_CACHE_HOME="xdg")):
+                with self.subTest(shell=name, cache=env.get("AO_BIN_CACHE_DIR", "xdg")):
+                    self.env, saved = env if "PATH" in env else self.env | env, self.env
+                    try:
+                        self.assertEqual(self.call("--help", timeout=5), self.expected)
+                    finally:
+                        self.env = saved
+        self.settle()
+        self.assertEqual((self.pids("bg.start"), self.mirror.requests), ([], 0))
+
+    def test_a_cache_the_install_refuses_starts_nothing(self):
+        other = self.root / "elsewhere" / "bin"  # group-writable under umask 002, not ours to fix
+        other.mkdir(parents=True)
+        for folder in (other.parent, other):
+            folder.chmod(0o775)
+        stranger = self.bin / "stat"  # every folder looks owned by someone else
+        cases = (
+            ("trailing slash", dict(AO_BIN_CACHE_DIR=f"{self.cache}/"), None),
+            ("group-writable", dict(AO_BIN_CACHE_DIR=str(other)), None),
+            ("another owner", {}, '#!/bin/sh\necho "999999 700"\n'),
+        )
+        for label, env, shim in cases:
+            with self.subTest(label):
+                if shim:
+                    self.lock_dir()
+                    stranger.write_text(shim)
+                    stranger.chmod(0o755)
+                self.assertEqual(self.calls(5, "--help", **env), [self.expected] * 5)
+                self.settle()
+                self.assertEqual((self.pids("bg.start"), self.mirror.requests), ([], 0))
+        self.assertEqual(sorted(p.name for p in other.iterdir()), [])
+
+    def test_a_cache_the_install_can_repair_is_accepted(self):
+        # folders named agent-orchestration that our tools left group-writable under umask 002
+        self.cache, self.entry = base.Launcher.group_writable_cache(self)
+        self.marker = self.entry / "orch.verified"
+        self.assertEqual(self.call("--help"), self.expected)
+        self.settle(self.marker.exists)
+        self.assertEqual(self.mirror.requests, 1)
+        for folder in (self.cache.parent, self.cache, self.entry.parent, self.entry):
+            self.assertEqual(folder.stat().st_mode & 0o022, 0, folder)
+
     def test_a_background_install_takes_over_only_an_abandoned_lock(self):
         for minutes, requests in ((9, 0), (15, 1)):
             with self.subTest(minutes=minutes):
@@ -247,12 +335,16 @@ class MissPath(unittest.TestCase):
                 self.age(lock, minutes)
                 self.assertEqual(self.call("--help"), self.expected)
                 self.settle(lambda expected=requests: not expected or self.marker.exists())
-                self.assertEqual(self.mirror.requests, requests)
+                self.assertEqual((self.mirror.requests, len(self.pids("bg.start"))), (requests, requests))
                 if requests:
                     self.assertEqual(self.leftovers(), ["orch", "orch.verified"])
-                else:  # a fresh lock is respected, and leaving it is no failure
-                    self.assertEqual(self.leftovers(), [".install"])
-                    self.assertEqual(lock.read_text(), "someone else\n")
+                    continue
+                # a fresh lock is respected: no call starts an install, and one started anyway leaves at once
+                started = time.monotonic()
+                self.assertEqual(self.call("install", "--background"), (b"", b"", 0))
+                self.assertLess(time.monotonic() - started, 3)
+                self.assertEqual((self.mirror.requests, self.leftovers()), (0, [".install"]))
+                self.assertEqual(lock.read_text(), "someone else\n")
 
     def test_a_failing_mirror_is_tried_once_per_window_and_reported_once(self):
         self.mirror.mode = "fail"

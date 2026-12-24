@@ -43,10 +43,12 @@ due() {
 }
 
 # A miss: start one detached install and let the fallback answer at once. No
-# attempt and no output offline, without curl or wget, or with a cache we
-# cannot write. The one call that removes .told reports the failure.
+# attempt and no output offline, without curl or wget, or with a cache that we
+# cannot write or the install would refuse. The one call that removes .told
+# reports the failure.
 background() {
   [ -z "${AO_OFFLINE:-}" ] && { command -v curl || command -v wget; } >/dev/null || return 0
+  clean_cache || return 0
   dir=$entry
   while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir=${dir%/*}; done
   [ -w "${dir:-/}" ] || return 0
@@ -56,8 +58,16 @@ background() {
     tell "the background engine download failed ($reason)"
   fi
   "$ready" || return 0
-  if command -v setsid >/dev/null; then set -- setsid; else set --; fi
-  "$@" sh "$scripts/orch" install --background </dev/null >/dev/null 2>&1 3<&- &
+  # A live install holds the lock: a later miss starts nothing until it is old.
+  if [ -e "$entry/.install" ] && ! stale "$entry/.install"; then return 0; fi
+  probe=true
+  safe_cache 2>/dev/null || return 0
+  # Python closes every inherited descriptor above 2 (sh can name only 0-9) and
+  # starts a session of its own, so no harness pipe or wrapper's flock waits for
+  # the download.
+  python3 -I -S -c 'import subprocess as s, sys
+s.Popen(["sh", sys.argv[1], "install", "--background"], stdin=s.DEVNULL, stdout=s.DEVNULL,
+        stderr=s.DEVNULL, start_new_session=True)' "$scripts/orch" 2>/dev/null || :
 }
 
 python_cli() {
@@ -97,21 +107,29 @@ permissions() {
 # is named agent-orchestration or lies below one. A parent such as ~/.cache, a
 # link or another owner's folder is still refused, and the binary is hashed again.
 private() {
-  [ "$install" = true ] && [ ! -h "$1" ] && [ -O "$1" ] || return 1
-  case $1 in */agent-orchestration|*/agent-orchestration/*) chmod go-w "$1" 2>/dev/null ;; *) return 1 ;; esac
+  { [ "$install" = true ] || "$probe"; } && [ ! -h "$1" ] && [ -O "$1" ] || return 1
+  case $1 in */agent-orchestration|*/agent-orchestration/*) "$probe" || chmod go-w "$1" 2>/dev/null ;; *) return 1 ;; esac
 }
 
+# A probe (the miss path) accepts what the install would accept, and changes nothing.
 directory() {
   [ -d "$1" ] || {
-    [ "$install" = true ] && ! [ -h "$1" ] || return 1
+    [ ! -h "$1" ] || return 1
+    ! "$probe" || return 0  # the install creates it and checks it then
+    [ "$install" = true ] || return 1
     mkdir "$1" 2>/dev/null || [ -d "$1" ] || return 1
   }
   trusted "$1" "$2" && return 0
-  private "$1" && problem= && trusted "$1" "$2"
+  private "$1" && problem= && { "$probe" || trusted "$1" "$2"; }
+}
+
+# An absolute path with no empty, `.` or `..` component.
+clean_cache() {
+  case $cache/ in *//*|*/../*|*/./*) return 1 ;; /?*) ;; *) return 1 ;; esac
 }
 
 safe_cache() {
-  case $cache/ in *//*|*/../*|*/./*) return 1 ;; /*) ;; *) return 1 ;; esac
+  clean_cache || return 1
   uid=$(id -u) || return 1
   rest=${cache#/}
   parent=
@@ -217,8 +235,10 @@ lock_create() { (set -C; printf '%s\n' "$token" >"$lock") 2>/dev/null; }
 
 # Free a lock nobody renewed for ten minutes: a file, or the empty folder an
 # older launcher used. A lock that stays in place is waited on, then ignored.
+stale() { [ -n "$(find "$1" -prune -mmin +10 2>/dev/null)" ]; }
+
 lock_takeover() {
-  [ -n "$(find "$lock" -prune -mmin +10 2>/dev/null)" ] || return 1
+  stale "$lock" || return 1
   rm -f "$lock" 2>/dev/null || rmdir "$lock" 2>/dev/null
   # So is a download nobody wrote to for as long: its group was killed.
   find "$entry" -type f \( -name '.orch.*' -o -name '.verified.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
@@ -259,6 +279,7 @@ skill_main() {
   export AO_PYTHON_CLI="$scripts/orch.py"
   held=false
   background=false
+  probe=false
   arch=${platform#* }
   case "$os-$arch" in
     Linux-x86_64) host=linux-x64-musl ;;

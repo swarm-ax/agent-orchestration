@@ -7,14 +7,15 @@ without a published build always keep the Python route. The skill looks up the e
 
 When `AO_ENGINE` selects the engine and no verified binary matches the pin, the call answers on
 Python at once and starts the same `sh scripts/orch install` detached, with the launcher's own
-`--background` flag: input and output on `/dev/null`, in its own session through `setsid` when the
-host has it. Nothing starts and nothing is printed with `AO_OFFLINE` set, without `curl` or `wget`,
-or when the cache folder is not writable. The background install takes the `.install` lock or
-leaves at once. It takes over a lock older than 10 minutes and deletes the partial downloads nobody
-wrote to for as long. A failure writes `.retry` (the next allowed time, 10 minutes and then 1 hour
-later, the count and the reason) and `native.health.json`. The first failure for a pin also leaves
-`.told`, and the one later call that removes it prints one `action:` line. `install` ignores
-`.retry`, and a success removes both files.
+`--background` flag. `python3` starts it in its own session with input and output on `/dev/null`
+and no other descriptor of the caller. Nothing starts and nothing is printed with `AO_OFFLINE` set,
+without `curl` or `wget`, when the cache folder is not writable or not an absolute path the install
+would accept, or while another install holds a lock younger than 10 minutes. The background install
+takes the `.install` lock or leaves at once. It takes over a lock older than 10 minutes and deletes
+the partial downloads nobody wrote to for as long. A failure writes `.retry` (the next allowed time,
+10 minutes and then 1 hour later, the count and the reason) and `native.health.json`. The first
+failure for a pin also leaves `.told`, and the one later call that removes it prints one `action:`
+line. `install` ignores `.retry`, and a success removes both files.
 
 ## Legacy checkout and manifest workflow
 
