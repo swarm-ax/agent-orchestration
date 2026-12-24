@@ -58,6 +58,15 @@ def validation_key(head_inputs, base_inputs, runner, runtime, workflow, producer
     return sha256(json.dumps(["validation-key-v2", *fields], separators=(",", ":")).encode()).hexdigest()
 
 
+# The typescript workflow also runs the engine tests that read these skill files when only they changed.
+REFERENCE_PATHS = ("skills/agent-orchestration/references/", "skills/agent-orchestration/SKILL.md")
+
+
+def key_paths(workflow, workflow_source):
+    """The paths a prior green run must have covered: the suite pathspecs and, for typescript, the skill files."""
+    return (*suite_paths(workflow_source), *(REFERENCE_PATHS if workflow == "typescript" else ()))
+
+
 def suite_paths(workflow_source):
     """Use the literal pathspecs audited by test_engine_workflow.py."""
     parts = workflow_source.decode().split(SUITE_DIFF)
@@ -138,7 +147,7 @@ def compute(workflow, base, env):
     else:
         runtime.extend([Path(".nvmrc").read_text().strip(),
                         json.loads(Path("engine/package.json").read_text())["devEngines"]["packageManager"]["version"]])
-        head_inputs = input_digest(head_entries, (*suite_paths(workflow_source), *paths))
+        head_inputs = input_digest(head_entries, (*key_paths(workflow, workflow_source), *paths))
         if workflow == "typescript":
             policy_base = validation_git("merge-base", base, head)
             policy = typescript_policy_inputs(head, head_entries)

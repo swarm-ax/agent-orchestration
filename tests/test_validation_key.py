@@ -2,8 +2,10 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import inspect
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -154,6 +156,16 @@ class Key(unittest.TestCase):
         source = keys.SUITE_DIFF + "  'engine/' \\\n  \"$EXTRA_PATHS\"\nthen"
         with self.assertRaisesRegex(ValueError, "literal suite pathspec"):
             keys.suite_paths(source.encode())
+
+    def test_the_typescript_key_also_binds_the_skill_files_its_references_job_reads(self):
+        source = (ROOT / ".github/workflows/typescript.yml").read_bytes()
+        suite = keys.suite_paths(source)
+        self.assertEqual(keys.key_paths("typescript", source), (*suite, *keys.REFERENCE_PATHS))
+        self.assertEqual(keys.key_paths("native-engine", source), suite)
+        self.assertIn("key_paths(workflow, workflow_source)", inspect.getsource(keys.compute))
+        text = source.decode()
+        skipped = text.split("Engine tests read these skill files", 1)[1].split("-- ", 1)[1].splitlines()[0]
+        self.assertEqual(tuple(re.findall(r"'([^']+)'", skipped)), keys.REFERENCE_PATHS)
 
     def test_input_digest_binds_modes_and_rejects_links_at_suite_paths(self):
         blob = "a" * 40
