@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -21,6 +21,7 @@ for name in sorted(os.listdir(sys.argv[2])):
     orch._project_items(rows,options)
     keys=("id","item","state","ref","after","updated","needs","decision","group","readiness","blockers")
     found.append({"slug":name[:-3],"span":bool(plan["span"]),"closed":plan["closed"],
+                  "updated":int(plan["updated"].timestamp()),
                   "rows":[{k:r[k] for k in keys} for r in rows] if plan["layout"] else None})
 print(json.dumps(found))`;
 
@@ -69,27 +70,54 @@ function using(files: Record<string, string>, assets: string | undefined, run: (
   }
 }
 
+const ASKED =
+  "## Current state\n\n| ID | State | Needs owner | Asked at | Rejected decisions |\n|-|-|-|-|-|\n" +
+  '| q1 | pending | yes: which? | 2026-03-01T00:00:00+00:00 | ["0f"] |\n';
+
+/** Absolute and relative links, a chain, and a `..` that only the kernel's reading gets right. */
+function linked({ home, plans }: Box): void {
+  mkdirSync(join(home, "deep/inner"), { recursive: true });
+  const target = join(home, "deep/target.md");
+  writeFileSync(target, plan("| t1 | T | pending | #3 | no | | |\n"));
+  utimesSync(target, 1_700_000_000, 1_700_000_000);
+  symlinkSync(target, join(plans, "absolute.md"));
+  symlinkSync("absolute.md", join(plans, "chain.md"));
+  symlinkSync("../deep/inner", join(plans, "hop"));
+  symlinkSync("hop/../target.md", join(plans, "dotted.md"));
+  writeFileSync(join(plans, "asked.md"), ASKED);
+}
+
+function compared(at: Box): void {
+  const done = spawnSync("python3", ["-I", "-c", ORACLE, scripts, at.plans], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: at.home },
+  });
+  assert.equal(done.status, 0, done.stderr);
+  const found = open(at, undefined, true);
+  assert.equal(found.dir, at.plans);
+  const mine = found.plans?.map(({ slug, span, closed, rows, mtime }) => ({
+    slug,
+    span,
+    closed,
+    updated: Math.floor(mtime),
+    rows:
+      rows?.map(({ problem: _problem, needs, decision, ...row }) => ({
+        ...row,
+        needs,
+        decision,
+      })) ?? null,
+  }));
+  assert.deepEqual(mine, JSON.parse(done.stdout));
+}
+
 void test("the plans folder beside the assets reads as the oracle reads it", () => {
-  using(FILES, "providers: []\n", (at) => {
-    const done = spawnSync("python3", ["-I", "-c", ORACLE, scripts, at.plans], {
-      encoding: "utf8",
-      env: { PATH: process.env.PATH, HOME: at.home },
-    });
-    assert.equal(done.status, 0, done.stderr);
-    const found = open(at, undefined, true);
-    assert.equal(found.dir, at.plans);
-    const mine = found.plans?.map(({ slug, span, closed, rows }) => ({
-      slug,
-      span,
-      closed,
-      rows:
-        rows?.map(({ problem: _problem, needs, decision, ...row }) => ({
-          ...row,
-          needs,
-          decision,
-        })) ?? null,
-    }));
-    assert.deepEqual(mine, JSON.parse(done.stdout));
+  using(FILES, "providers: []\n", compared);
+});
+
+void test("linked plans and the owner-question columns read as the oracle reads them", () => {
+  using({}, "providers: []\n", (at) => {
+    linked(at);
+    compared(at);
   });
 });
 
@@ -114,7 +142,24 @@ void test("what is not read exactly defers", () => {
   using({}, undefined, (at) => {
     writeFileSync(join(at.home, "file"), "x");
     defers(() => open(at, "file"), "plans folder is not a readable directory");
-    symlinkSync(join(at.home, "file"), join(at.plans, "linked.md"));
-    defers(() => open(at), "plan is a link");
+  });
+  for (const [target, message] of [
+    ["gone", "plan is a dangling link or unreadable"],
+    ["..", "plan is not a plain file"],
+  ] as const)
+    using({}, undefined, (at) => {
+      symlinkSync(target, join(at.plans, "linked.md"));
+      defers(() => open(at), message);
+    });
+  using({}, undefined, (at) => {
+    const bytes = [Buffer.from(join(at.home, "n-")), Buffer.from([0xff]), Buffer.from(".md")];
+    const target = Buffer.concat(bytes);
+    writeFileSync(target, ASKED);
+    writeFileSync(join(at.home, "n-\ufffd.md"), "# another file\n");
+    symlinkSync(target, join(at.plans, "alias.md"));
+    defers(() => open(at), "plan path needs Python");
+  });
+  using({ "r.md": ASKED.replace("Rejected decisions", "Asked at") }, undefined, (at) => {
+    defers(() => open(at), "repeated column needs Python");
   });
 });

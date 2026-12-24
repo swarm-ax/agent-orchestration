@@ -33,6 +33,9 @@ const HEADERS = new Map([
   ["threads", "threads"],
   ["thread harnesses", "harnesses"],
   ["decisions", "decisions"],
+  // Only owner delivery and recorded answers read these two, and both already defer.
+  ["asked at", "asked"],
+  ["rejected decisions", "rejected"],
 ]);
 /** `_ITEM_COLS`: another header one of these matches is a column Python reads and this does not. */
 const CLAIMED = pythonRegex(
@@ -251,7 +254,7 @@ function snapshotOf(path: string): { bytes: Buffer; mtime: number } {
   }
 }
 
-/** `read_pause_plan` of one regular file; links, odd bytes and pause records defer. */
+/** `read_pause_plan` of one regular file; a link itself, odd bytes and pause records defer. */
 export function readBoardPlan(path: string, slug: string): Plan {
   const { bytes, mtime } = snapshotOf(path);
   const view = pauseView(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));

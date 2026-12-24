@@ -1,11 +1,11 @@
 // The pause scan `work_hold` runs before `defer` reads its arguments.
-import { lstatSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { viewPlan } from "../commands/plans/plan-file.ts";
 import { held, itemHolds } from "../commands/plans/records.ts";
 import { itemsLayout } from "../commands/plans/table.ts";
-import { isAbsent } from "../commands/shared/sandbox.ts";
+import { isAbsent, planTarget } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow } from "./types.ts";
 
@@ -19,8 +19,8 @@ export function requireNoPause(home: string, ref: string): void {
   const names = readdirSync(folder);
   for (const name of names) {
     if (!name.endsWith(".md") || name.endsWith(".log.md")) continue;
-    const path = join(folder, name);
-    if (!lstatSync(path).isFile()) deferNow("plan is not a plain file");
+    // Links are followed as `_paused_plans` opens them; the names below stay the entry's.
+    const path = planTarget(join(folder, name)) ?? deferNow("plan changed");
     const plan = viewPlan(path);
     if (plan.span === undefined) continue;
     const records = itemHolds(plan, itemsLayout(plan));

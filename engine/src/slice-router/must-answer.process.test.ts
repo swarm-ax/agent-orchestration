@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -86,8 +87,9 @@ const env: Record<string, string> = {
 for (const name of Object.keys(process.env)) delete process.env[name];
 Object.assign(process.env, env);
 
-// The retro claim must still be open, so its start is this run's time.
-const now = `${new Date().toISOString().slice(0, 19)}+00:00`;
+// The retro claim must still be open, so its start is recent; a minute back, no run writes that
+// second again, which would leave it unmasked on one side only.
+const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
 
 /** A fresh copy of the host, and the two commits of its checkout. */
 function build(): { base: string; head: string } {
@@ -95,6 +97,8 @@ function build(): { base: string; head: string } {
   cpSync(join(here, "host-shape/home"), home, { recursive: true });
   cpSync(join(here, "host-shape/work"), work, { recursive: true });
   const state = join(home, ".config/agent-orchestration");
+  // Made here: the compiler comparison rejects a committed link among the engine sources.
+  symlinkSync("../../../notes/shared-plan.md", join(state, "plans/irrigation.md"));
   const ledger = join(state, "ledger.jsonl");
   const rows = readFileSync(ledger, "utf8").replaceAll("{box}", box).replaceAll("{now}", now);
   writeFileSync(ledger, rows);

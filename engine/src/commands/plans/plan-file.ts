@@ -1,14 +1,4 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-  statSync,
-  type Stats,
-} from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { stateSpan, unfenced } from "../../commands-plans/plan-table.ts";
@@ -18,7 +8,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { readStable, replaceChecked } from "../../plan-catalog/files.ts";
 import { holdPlanLock } from "../../plan-catalog/lock.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { isAbsent, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
+import { isAbsent, planTarget, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
 
 /** The caller's `env` supplies `PATH` and the `AO_PLAN_LOCK_FD` of a parent that holds the plan's lock. */
 export type PlansEnv = PlansBase & { env: Readonly<Record<string, string | undefined>> };
@@ -78,29 +68,10 @@ export function requireSandbox(env: PlansEnv, policy: boolean): void {
   if (policy && !files.every(isAbsent)) deferNow("repository policy present");
 }
 
-/**
- * The real path of the plain file at `full`, links followed as `os.path.realpath` does, or
- * `undefined` when nothing is there. A dangling link, a directory, a special file, ENOTDIR or a
- * real path that is not printable ASCII defers.
- */
+/** `planTarget` of a named plan, whose real path the oracle prints and takes the slug from. */
 function planAt(full: string): string | undefined {
-  let info: Stats;
-  try {
-    info = lstatSync(full);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    return deferNow("plan unreadable for a reason other than absence");
-  }
-  if (info.isSymbolicLink()) {
-    try {
-      info = statSync(full);
-    } catch {
-      return deferNow("plan is a dangling link or unreadable");
-    }
-  }
-  if (!info.isFile()) deferNow("plan is not a plain file");
-  // `.native` follows a `..` inside a link target as Python does; Node before 26 drops it textually.
-  const path = realpathSync.native(full);
+  const path = planTarget(full);
+  if (path === undefined) return undefined;
   if (!PRINTED.test(path)) deferNow("plan path needs Python");
   if (basename(path) === ".md") deferNow("a plan file named .md has no slug");
   return path;

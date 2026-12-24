@@ -10,6 +10,11 @@ import {
   type Case,
 } from "./harness.process.test.ts";
 
+const OWNED =
+  "## Current state\n\n| ID | Item | State | PR / issue | Needs owner | Asked at | Rejected decisions |\n" +
+  "|-|-|-|-|-|-|-|\n" +
+  '| q1 | Q | pending | #4 | yes: which? | 2026-03-01T00:00:00+00:00 | ["0f"] |\n';
+
 const cases: Case[] = [
   board("no arguments", []),
   board("owner conversation", ["--mine", "owner-1"]),
@@ -105,6 +110,24 @@ const cases: Case[] = [
   board("long plans folder name", ["--plans-dir", "n".repeat(130)], { defers: true }),
   board("non-ASCII plans folder name", ["--plans-dir", "caf\u00e9"], { defers: true }),
   board("assets file present", [], { home: { "assets.yaml": "providers: []\n" }, defers: true }),
+  board("linked plans", ["--full"], {
+    home: { "notes/shared.md": OWNED },
+    homeLinks: { "plans/first.md": "../notes/shared.md", "plans/second.md": "first.md" },
+    // Two names of one plan share its refs, so the related-decision guard holds.
+    defers: true,
+    reason: "related decision rows need Python",
+  }),
+  board("linked plan", ["--full"], {
+    home: { "notes/shared.md": OWNED, "plans/plain.md": "# brief\n" },
+    homeLinks: { "plans/first.md": "../notes/shared.md" },
+  }),
+  board("dangling linked plan", [], {
+    home: { "plans/plain.md": "# brief\n" },
+    homeLinks: { "plans/gone.md": "../notes/none.md" },
+    defers: true,
+    reason: "handler failed: plan is a dangling link or unreadable",
+  }),
+  board("owner-question columns", ["--full"], { home: { "plans/asked.md": OWNED } }),
   board("plans folder present", [], { home: { "plans/x.md": "# x\n" } }),
   board("ledger present", [], { home: { "ledger.jsonl": "" }, defers: true }),
   board("worktree summary present", [], { home: { ".worktrees-abc.json": "{}\n" }, defers: true }),
