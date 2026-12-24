@@ -5,11 +5,11 @@ import { dirname, join, resolve as absolute } from "node:path";
 import { stamped } from "../commands/ops/check-followups.ts";
 import { checkedAssets } from "../commands/ops/check.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
-import { entriesOf, retention } from "../host/ledger.ts";
-import type { Row } from "../outcomes/entry.ts";
+import { entriesOf, retention, type Row } from "../host/ledger.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { assetsPresent } from "./assets-shape.ts";
+import { markOf, type Mark } from "./ledger-mark.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 /**
@@ -69,6 +69,8 @@ export type SelectHost = {
   rows: readonly Row[];
   /** The same for `UNRANKED`, kept apart so that `rows` stays what Python ranks from. */
   unranked: readonly Row[];
+  /** Where the read of `rows` began: what was appended since is read under the reviews lock. */
+  mark: Mark;
 };
 
 function ledgerRows(folder: string): Pick<SelectHost, "rows" | "unranked"> {
@@ -107,13 +109,17 @@ function read(env: RoutingEnv): SelectHost {
   const catalog =
     local?.catalog ?? models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined);
   const folder = dirname(path);
+  const mark = markOf(join(folder, "ledger.jsonl"));
+  const ledger = ledgerRows(folder);
   return {
     assets,
     catalog,
     resolve: models.resolver(catalog),
     now: { ms: Date.now(), offsetMinutes: -new Date().getTimezoneOffset() },
     plansDir: join(folder, "plans"),
-    ...ledgerRows(folder),
+    rows: ledger.rows,
+    unranked: ledger.unranked,
+    mark,
   };
 }
 

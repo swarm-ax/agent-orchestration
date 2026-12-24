@@ -48,12 +48,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.prior-validation.outputs.verified != 'true'
         with: { fetch-depth: 0, persist-credentials: false }
+      - name: Find the diff base
+        id: diff-base
+        if: steps.prior-validation.outputs.verified != 'true'
+        env:
+          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -I tools/ci_diff_base.py
       - name: Check whether the candidate changes suite paths
         id: changes
         shell: bash
         env:
           PRIOR: ${{ steps.prior-validation.outputs.verified }}
-          CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
         run: |
           if [ "$PRIOR" = true ]; then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"
@@ -79,6 +85,7 @@ jobs:
             'evals/' \
             'tools/added-comments/' \
             'scripts/worktree-setup.sh' \
+            'tools/ci_diff_base.py' \
             'tools/validation_key.py' \
             'skills/agent-orchestration/assets/' \
             'skills/agent-orchestration/catalog.yaml' \
@@ -346,10 +353,16 @@ jobs:
           cmp node_modules/@swarm-ax/swarmready/dist/ci-recovery/github.js ../.github/swarmready/ci-recovery/github.js
           cmp node_modules/@swarm-ax/swarmready/LICENSE ../.github/swarmready/ci-recovery/LICENSE
           node ../.github/swarmready/ci-recovery/contract.test.mjs
+      - name: Find the diff base
+        id: diff-base
+        working-directory: .
+        env:
+          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -I tools/ci_diff_base.py
       - name: Ratchet Oxlint configuration
         id: oxlint
         env:
-          CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
         run: |
           # Provisional pending swarm-ax/swarmready#306: surface fragments for cross-family review.
           fragments=$(git -C .. diff --no-renames --diff-filter=A --name-only "$CANDIDATE_BASE...HEAD" -- .swarmready/config-ratchet/ .swarmready/oxlint-nested/)
@@ -400,10 +413,17 @@ jobs:
           cd ..
           python3 -m unittest tests.test_projection_vectors tests.test_projection_recovery tests.test_plan_structured
       # The merge queue builds the native engine; engine pull requests check its compiler coverage first.
+      - name: Find the diff base
+        id: diff-base
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I tools/ci_diff_base.py
       - name: Check native compiler coverage
         if: github.event_name == 'pull_request'
         env:
-          CANDIDATE_BASE: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
         run: |
           if git -C .. diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- engine/ .github/workflows/typescript.yml; then
             echo 'No engine paths changed.'

@@ -6,7 +6,6 @@ import { dirname, join } from "node:path";
 
 import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { gateLabel, gateRepoLabel, validEntry } from "../commands/ledger/gate-rows.ts";
-import { reviewEntries } from "../commands/review/ledger-read.ts";
 import { runKey, sameRun } from "../commands/review/resolutions.ts";
 import { type RecordedCall, rubricOf } from "./record-rows.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -16,12 +15,29 @@ const SELECTION_EVENTS = ["select", "select-receipt", "dispatch-check"];
 
 export const ledgerOf = (host: SelectHost): string => join(dirname(host.plansDir), "ledger.jsonl");
 
+/** Events that can bring a hold `selectHold` did not see, or cool the model the ranking took. */
+const HOLDING = [
+  "review-round",
+  "ReviewRoundRecorded",
+  "review-cap",
+  "capacity",
+  "identity-correction",
+  "plan",
+];
+
 /** Whether a selection row already holds the run ID. */
-export function used(ledger: string, run: string): boolean {
-  for (const [, row] of reviewEntries(ledger, { events: SELECTION_EVENTS, strict: true }))
-    if (SELECTION_EVENTS.includes(row.get("event") as string) && sameRun(row.get("run_id"), run))
-      return true;
-  return false;
+function used(rows: SelectHost["rows"], run: string): boolean {
+  return rows.some(
+    (row) => SELECTION_EVENTS.includes(row["event"] as string) && sameRun(row["run_id"], run),
+  );
+}
+
+/** Why the rows appended since the host's read keep this pick from being recorded. */
+export function overtaken(rows: SelectHost["rows"], run: string): string | undefined {
+  if (used(rows, run)) return "the run ID was taken meanwhile";
+  if (rows.some((row) => HOLDING.includes(row["event"] as string)))
+    return "a round, cap or cooldown was recorded meanwhile";
+  return undefined;
 }
 
 /** `selection_inputs`: the run ID and rubric. Python words every refusal. */
@@ -31,7 +47,7 @@ export function runInputs(
 ): { runId: string | undefined; rubric: PyObject | null } {
   try {
     const runId = call.runId === "auto" ? randomUUID().replaceAll("-", "") : call.runId;
-    if (runId !== undefined && (runKey(runId) === undefined || used(ledgerOf(host), runId)))
+    if (runId !== undefined && (runKey(runId) === undefined || used(host.rows, runId)))
       return deferNow("the run ID is refused");
     return { runId, rubric: call.rubric === undefined ? null : rubricOf(call.rubric) };
   } catch (error) {

@@ -3,18 +3,35 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
 import { refIdentity, safeNote } from "./attempt.ts";
-import { ledgerBeside, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
+import {
+  ledgerAt,
+  ledgerBeside,
+  sealed,
+  stampOf,
+  write,
+  type LedgerMutationEnv,
+} from "./common.ts";
 import { cleanLabel, fetchedRepositories, forgeIdentity, type ForgeRef } from "./forge-ref.ts";
-import { frictionDefault, logAssets, type LogAssets } from "./log-assets.ts";
+import { frictionDefault, logAssets, namedLedger, type LogAssets } from "./log-assets.ts";
 import { checkoutPolicy, repoOf } from "./log-repo.ts";
 import { cleanNote, rowLine } from "./note.ts";
 
 const ISSUE = pythonRegex(String.raw`^#[1-9][0-9]{0,8}\Z`);
+const COMPONENT = pythonRegex(String.raw`^(?:project|skill:[a-z0-9][a-z0-9._-]{0,79})\Z`);
 const SHA = pythonRegex(String.raw`^[0-9a-fA-F]{7,64}\Z`);
 /** The only flags each non-attempt event takes here; every other flag defers. */
 const COMMON = ["--event", "--ref", "--note", "--repo", "--now", "--surface"];
 const ALLOWED = {
-  friction: new Set([...COMMON, "--category", "--severity", "--issue", "--unlinked", "--run-id"]),
+  friction: new Set([
+    ...COMMON,
+    "--category",
+    "--severity",
+    "--issue",
+    "--unlinked",
+    "--run-id",
+    "--component",
+    "--ledger",
+  ]),
   revert: new Set([...COMMON, "--pr-head", "--revert-sha"]),
 };
 const SEVERITIES = ["P0", "P1", "P2", "P3"];
@@ -26,9 +43,10 @@ function append(
   assets: LogAssets,
   plain: boolean,
   row: (ts: string) => Record<string, unknown>,
+  ledger?: string,
 ): void {
   const ts = stampOf(flags, env);
-  const target = ledgerBeside(assets, plain);
+  const target = ledger === undefined ? ledgerBeside(assets, plain) : ledgerAt(assets, ledger);
   write(target, rowLine({ ...row(ts), ...sealed(env) }), env);
 }
 
@@ -83,6 +101,9 @@ export function logFriction(
   const written = text(flags, "--note");
   const issue = text(flags, "--issue");
   if (issue !== "" && !ISSUE.test(issue)) deferNow("friction needs the issue rules");
+  const component = flags.has("--component") ? text(flags, "--component") : "project";
+  if (!COMPONENT.test(component)) deferNow("component is refused by Python");
+  const ledger = namedLedger(text(flags, "--ledger"), env.cwd);
   const { note, changed } = cleanNote(written);
   const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
   const repo = repoOf(text(flags, "--repo"), env, assets.repoKey);
@@ -96,12 +117,12 @@ export function logFriction(
       : forgeIdentity(forge, fetchedRepositories(env), text(flags, "--repo") !== "");
   const plain = flags.has("--repo") && notes.length === 0;
   if (changed) notes.push(REDACTED);
-  append(flags, env, assets, plain, (ts) => {
+  const build = (ts: string): Record<string, unknown> => {
     const row: Record<string, unknown> = {
       ts,
       event: "friction",
       repo,
-      component: "project",
+      component,
       ref,
       category,
       severity,
@@ -112,9 +133,11 @@ export function logFriction(
     // `_runs.key` keeps the raw spelling of a valid turn id; Python drops any other silently.
     const run = runKey(text(flags, "--run-id"));
     if (run !== undefined) row.run_id = run;
-    row.ref_identity = identity;
+    // The skill's own friction is telemetry: Python derives no item identity for it.
+    if (component !== "skill:agent-orchestration") row.ref_identity = identity;
     return row;
-  });
+  };
+  append(flags, env, assets, plain, build, ledger);
   return handled(0, [...notes, `ok: logged friction for ${repo}`]);
 }
 

@@ -504,7 +504,7 @@
       "--component",
       "project"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1272,7 +1272,7 @@
       "--component",
       "skill:agent-orchestration"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1327,7 +1327,7 @@
       "--effort",
       "high"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {

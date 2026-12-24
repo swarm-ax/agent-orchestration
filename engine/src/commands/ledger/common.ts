@@ -41,7 +41,11 @@ export type Target = { ledger: string; real: string; rotateAt: number; check: ()
  * rollup, not even a plain one, which reads nothing back.
  */
 export function ledgerBeside(assets: LogAssets, _plain: boolean): Target {
-  const ledger = join(dirname(assets.path), "ledger.jsonl");
+  return ledgerAt(assets, join(dirname(assets.path), "ledger.jsonl"));
+}
+
+/** `ledger` with the same pre-write checks; the storage settings are still the assets'. */
+export function ledgerAt(assets: LogAssets, ledger: string): Target {
   const real = ledgerPath(ledger, true);
   const check = (): void => {
     if (rolledUp(real)) deferNow("rotated ledger segments");
