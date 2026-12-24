@@ -23,6 +23,8 @@ const ENTRY = pythonRegex("\\A[a-z0-9]+(?:-[a-z0-9]+){1,2}-[0-9a-f]{12}\\Z");
 const RECORD = "skill.";
 const MAX_BYTES = 4096;
 const FOLDER_LINE = pythonRegex("\\A/[^\\n\\x00]*\\n\\Z");
+/** One `engine.txt` line split like `read -r version target sha`: blanks separate, the rest is `sha`. */
+const PIN_ROW = pythonRegex("\\A[ \\t]*([^ \\t]*)[ \\t]*([^ \\t]*)[ \\t]*(.*?)[ \\t]*\\Z");
 
 export type GcReport = { removed: string[]; kept: string[]; ignored: string[] };
 
@@ -64,6 +66,16 @@ function readSmall(path: string): string | undefined {
   }
 }
 
+/** The version and SHA-256 of the first row for `target`; the launcher stops there, valid or not. */
+function firstRow(text: string, target: string): string[] | undefined {
+  // `read` drops a last line that has no newline.
+  for (const line of text.split("\n").slice(0, -1)) {
+    const [, version = "", found = "", sha256 = ""] = PIN_ROW.exec(line) ?? [];
+    if (found === target) return [version, sha256];
+  }
+  return undefined;
+}
+
 /** Whether the skill folder a record names still exists and pins `<version>/<entry>`, as the launcher reads it. */
 function pinnedBy(record: string, version: string, entry: string): boolean {
   try {
@@ -72,11 +84,9 @@ function pinnedBy(record: string, version: string, entry: string): boolean {
     const folder = text.slice(0, -1);
     const scripts = join(folder, "scripts");
     if (!lstatSync(folder).isDirectory() || !lstatSync(scripts).isDirectory()) return false;
-    return (readSmall(join(scripts, "engine.txt")) ?? "").split("\n").some((line) => {
-      const [pinned, target = "", sha256 = "", ...rest] = line.split(" ");
-      const valid = pinned === version && isSha256(sha256) && rest.length === 0;
-      return valid && `${target}-${sha256.slice(0, 12)}` === entry;
-    });
+    const pins = readSmall(join(scripts, "engine.txt")) ?? "";
+    const [pinned, sha256 = ""] = firstRow(pins, entry.slice(0, -13)) ?? [];
+    return pinned === version && isSha256(sha256) && sha256.startsWith(entry.slice(-12));
   } catch {
     return false;
   }
@@ -104,15 +114,22 @@ function inspectRelease(dir: string, version: string, now: number): Inspected | 
   return release;
 }
 
+export type GcOptions = {
+  /** The release just installed. */
+  keep?: string;
+  /** Runs before the last check of a release about to be deleted (a test seam). */
+  beforeRemove?: (dir: string) => void;
+};
+
 /**
- * Keeps `current`, `keep` (the release just installed), releases a recorded skill folder still
- * pins, the 2 most recent others and any release changed in the last 24 hours.
+ * Keeps `current`, `keep`, releases a recorded skill folder still pins, the 2 most recent others
+ * and any release changed in the last 24 hours.
  */
 export function collectGarbage(
   cache: string,
   now: number,
   dryRun = false,
-  keep?: string,
+  { keep, beforeRemove }: GcOptions = {},
 ): GcReport {
   const report: GcReport = { removed: [], kept: [], ignored: [] };
   const active = currentLink(cache)?.split("/")[0];
@@ -134,8 +151,15 @@ export function collectGarbage(
       report.kept.push(name);
       continue;
     }
-    if (!dryRun) rmSync(join(cache, name), { recursive: true });
-    report.removed.push(join(cache, name));
+    const dir = join(cache, name);
+    beforeRemove?.(dir);
+    // A launcher outside the install lock may have recorded a pin since the first look.
+    if (inspectRelease(dir, name, now)?.pinned !== false) {
+      report.kept.push(name);
+      continue;
+    }
+    if (!dryRun) rmSync(dir, { recursive: true });
+    report.removed.push(dir);
   }
   return report;
 }
