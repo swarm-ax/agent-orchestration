@@ -144,14 +144,35 @@ fetch_pin() {
   digest_ok "$tmp" && publish_pin || manual 'cannot publish the verified engine'
 }
 
+# The lock is a file created with the shell's own exclusive create: `mkdir` is
+# not atomic everywhere (uutils returns success to both of two racing callers).
+lock_create() { (set -C; printf '%s\n' "$token" >"$lock") 2>/dev/null; }
+
+# Free a lock nobody renewed for ten minutes: a file, or the empty folder an
+# older launcher used. A lock that stays in place is waited on, then ignored.
+lock_takeover() {
+  [ -n "$(find "$lock" -prune -mmin +10 2>/dev/null)" ] || return 1
+  rm -f "$lock" 2>/dev/null || rmdir "$lock" 2>/dev/null
+  lock_create
+}
+
+# Remove the lock only while it still carries this installer's token.
+lock_release() {
+  owner=
+  { read -r owner <"$lock"; } 2>/dev/null || owner=
+  [ "$owner" != "$token" ] || rm -f "$lock" || :
+}
+
 install_pin() {
   lock=$entry/.install
   held=false
   tmp=
-  trap 'if [ -n "$tmp" ]; then rm -f "$tmp"; fi; if "$held"; then rmdir "$lock"; fi' EXIT
+  suffix=$(mktemp -u XXXXXXXX 2>/dev/null) || suffix=0
+  token=$$.$suffix
+  trap 'if [ -n "$tmp" ]; then rm -f "$tmp"; fi; if "$held"; then lock_release; fi' EXIT
   trap 'exit 1' HUP INT TERM
   for attempt in 1 2 3 4; do
-    if mkdir "$lock" 2>/dev/null; then held=true; break; fi
+    if lock_create || lock_takeover; then held=true; break; fi
     sleep 1
   done
   if ! verified || ! digest_ok "$native"; then fetch_pin; fi
