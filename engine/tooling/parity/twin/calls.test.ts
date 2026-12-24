@@ -259,3 +259,54 @@ void test("transcripts inside the window give their calls once per form and fold
     rmSync(top, { recursive: true, force: true });
   }
 });
+
+void test("a Codex cell's call runs in the workdir of its own object", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-calls-"));
+  try {
+    const since = Date.parse("2026-12-24T00:00:00Z");
+    const at = new Date(since + 3_600_000).toISOString();
+    const cell = (input: string) =>
+      JSON.stringify({
+        timestamp: at,
+        type: "response_item",
+        payload: { type: "custom_tool_call", input },
+      });
+    writeFileSync(
+      join(top, "c.jsonl"),
+      [
+        JSON.stringify({ timestamp: at, type: "turn_context", payload: { cwd: "/t" } }),
+        cell('tools.exec_command({workdir:"/a", cmd:"scripts/orch a"})'),
+        cell('[{note:"{x}", workdir:"/b",cmd:"scripts/orch b"}]'),
+        cell('tools.exec_command({cmd:"scripts/orch c", yield_time_ms:1000, workdir:"sub"})'),
+        cell('tools.exec_command({cmd:"scripts/orch d", workdir:`e`})'),
+        cell('tools.exec_command({cmd:"scripts/orch e", workdir:f(x)})'),
+        cell('tools.exec_command({cmd:"scripts/orch f", workdir:`${root}/f`})'),
+        cell('tools.exec_command({cmd:"scripts/orch h", workdir:1})'),
+        cell('exec({workdir:"/g"}); exec({cmd:"scripts/orch g"}); exec({cmd:"x", workdir:"/h"})'),
+      ].join("\n"),
+    );
+    const found = extract([top], since, HOME);
+    assert.deepEqual(
+      found.calls.map(({ argv, cwd }) => [argv.join(" "), cwd]),
+      [
+        ["a", "/a"],
+        ["b", "/b"],
+        ["c", "/t/sub"],
+        ["d", "/t/e"],
+        ["g", "/t"],
+      ],
+      "a workdir before or after the cmd, relative to the session's folder, never another object's",
+    );
+    assert.deepEqual(
+      found.skipped.map(({ argv, cwd, skip }) => [argv.join(" "), cwd, skip]),
+      [
+        ["e", "/t", "variable"],
+        ["f", "/t", "variable"],
+        ["h", "/t", "variable"],
+      ],
+      "a workdir that is not a string or template written out is a variable",
+    );
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
