@@ -157,8 +157,10 @@ const cases: Case[] = [
     "a T3 run on default with a model",
     host({ "ledger.jsonl": t3({ service_tier: "default", model: "m-x" }) }),
   ),
-  // What the engine does not model: the catalog's model resolver, keys PyYAML does not read as
-  // strings, names Python lowers otherwise, a probe kind that is not a string.
+  // What the engine does not model, so it defers where Python may answer: the catalog's model
+  // resolver, quirk keys outside the plain spelling, names Python lowers otherwise, a probe kind
+  // that is not a string. Python's loader (`parse_assets_yaml`) reads every quirk key as a string,
+  // so the key guard is only conservative: Python answers `action: none` on both key rows.
   defers(
     "a T3 run on flex with a model",
     host({ "ledger.jsonl": t3({ provider_driver: "codex", model: "m-x" }) }),
@@ -170,12 +172,12 @@ const cases: Case[] = [
     RUN,
   ),
   defers(
-    "a quirk key Python reads as a bool",
+    "a quirk key on, which the engine does not model",
     host({ "ledger.jsonl": usage("flex"), "catalog.local.yaml": keeps("on") }),
     RUN,
   ),
   defers(
-    "a quirk key Python reads as None",
+    "a quirk key ~, which the engine does not model",
     host({ "ledger.jsonl": usage("flex"), "catalog.local.yaml": keeps("~") }),
     RUN,
   ),
@@ -203,7 +205,8 @@ const cases: Case[] = [
     }),
     RUN,
   ),
-  // The native pools' settings files.
+  // The native pools' settings files. A tier spelled exactly as one of the triple answers before any
+  // lookup, as a run's does, even where the lookup would defer.
   run(
     "a flex Codex tier",
     host(
@@ -217,6 +220,45 @@ const cases: Case[] = [
   run(
     "a Flex Codex tier in single quotes",
     host({ ".codex/config.toml": "service_tier = 'Flex'\n" }),
+  ),
+  run(
+    "a default Codex tier beside the quirk key 1pool",
+    host({
+      ".codex/config.toml": `service_tier = "default"\n`,
+      "catalog.local.yaml": keeps("1pool"),
+    }),
+  ),
+  run(
+    "a standard Codex tier beside the quirk key codex@work",
+    host({
+      ".codex/config.toml": `service_tier = 'standard'\n`,
+      "catalog.local.yaml": keeps("codex@work"),
+    }),
+  ),
+  run(
+    "an auto Codex tier beside the quirk key on",
+    host({ ".codex/config.toml": `service_tier = "auto"\n`, "catalog.local.yaml": keeps("on") }),
+  ),
+  run(
+    "a default Codex tier beside a pool whose ID is not ASCII",
+    host({
+      ".codex/config.toml": `service_tier = 'default'\n`,
+      "assets.yaml": pools("  - id: p\u00f6\u00f6l"),
+    }),
+  ),
+  run(
+    "a standard Codex tier beside a pool whose ID is not ASCII",
+    host({
+      ".codex/config.toml": `service_tier = "standard"\n`,
+      "assets.yaml": pools("  - id: p\u00f6\u00f6l"),
+    }),
+  ),
+  run(
+    "an auto Codex tier beside a pool whose ID is not ASCII",
+    host({
+      ".codex/config.toml": `service_tier = 'auto'\n`,
+      "assets.yaml": pools("  - id: p\u00f6\u00f6l"),
+    }),
   ),
   defers(
     "a fast Codex tier in single quotes",
