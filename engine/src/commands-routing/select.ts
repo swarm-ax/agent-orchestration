@@ -3,6 +3,7 @@ import { assetsPresent } from "./assets-shape.ts";
 import { badPairs, badPairsNote, offeredPairs, requireEmptySandbox } from "./inputs.ts";
 import { selectLadder } from "./ladder.ts";
 import { selectRanked } from "./rank.ts";
+import { requireRefusalHost } from "./real-host.ts";
 import {
   action,
   deferNow,
@@ -25,6 +26,9 @@ const SELECT: Spec = {
     "--risk": ["low", "medium", "high"],
     "--coordination": "coordination",
     "--implementer": null,
+    "--phase": ["plan", "review", "supervise"],
+    "--current": null,
+    "--rubric": null,
   },
   switches: [],
   required: [],
@@ -43,13 +47,20 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
         SELECT,
         "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
       );
-    // With an assets.yaml Python validates it before anything, so only a ranking is answered.
+    // Python reads the rubric before any of these, and refuses a bad one first.
+    if (flags.has("--rubric")) deferNow("a rubric needs Python");
+    const pairs = offeredPairs(text(flags, "--available"));
+    const phased = flags.has("--phase") || flags.has("--current");
+    // Python reads the rubric before any of these, and refuses a bad one first.
+    if (flags.has("--rubric")) deferNow("a rubric needs Python");
+    // With an assets.yaml Python validates it and the host around it before any of these.
     const present = assetsPresent(env);
     if (!present) requireEmptySandbox(env);
-    const decided = (rc: number, ...lines: string[]): RoutingResult =>
-      present ? deferNow("assets present: Python validates it first") : handled(rc, lines);
+    const decided = (rc: number, ...lines: string[]): RoutingResult => {
+      if (present) requireRefusalHost(env, pairs, { policy: true });
+      return handled(rc, lines);
+    };
     const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
-    const pairs = offeredPairs(text(flags, "--available"));
     if (pairs.length === 0) return decided(2, NO_OFFERS);
     const bad = badPairs(pairs);
     if (bad.length > 0)
@@ -73,7 +84,7 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
           "error: --coordination 0|1|2 is required for --role orchestrator",
           "fix --coordination (0|1|2 required for --role orchestrator) and rerun select",
         );
-      if (!present) return deferNow("ranking needs assets alone");
+      if (!present || phased) return deferNow("ranking needs assets alone");
       return selectLadder(
         {
           coordination: text(flags, "--coordination"),
@@ -102,7 +113,8 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
         `error: --complexity and --risk are required for --role ${effective}`,
         `fill --complexity and --risk from classify for --role ${effective}, then rerun select`,
       );
-    if (!present || flags.has("--coordination")) return deferNow("ranking needs assets alone");
+    if (!present || phased || flags.has("--coordination"))
+      return deferNow("ranking needs assets alone");
     return selectRanked(
       {
         role: effective,

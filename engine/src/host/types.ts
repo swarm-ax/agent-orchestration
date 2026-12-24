@@ -1,4 +1,4 @@
-import type { YamlValue } from "../core/yaml.ts";
+import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import type { StatePrefixes } from "../plan-catalog/states.ts";
 
 export type HostInput = {
@@ -18,6 +18,8 @@ export type AssetsView = {
     /** `board.thread_id_max_chars` as written; undefined when unset. */
     threadIdMax: YamlValue | undefined;
   };
+  /** The parsed assets, for a consumer that checks more than this view models. */
+  raw: YamlMap;
   repoKey(name: string): string;
   canonicalProvider(id: string): string;
 };

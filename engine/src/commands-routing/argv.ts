@@ -3,8 +3,8 @@ import { deferNow, finish, handled } from "./types.ts";
 
 const digits = pythonRegex("^[0-9]+$");
 
-/** String choices defer on a bad value (argparse adds a "did you mean" hint); "coordination" is 0|1|2. */
-type Choices = readonly string[] | "coordination" | null;
+/** String choices defer on a bad value (argparse adds a "did you mean" hint); "coordination" is 0|1|2, "digits" an int. */
+type Choices = readonly string[] | "coordination" | "digits" | null;
 
 export type Spec = {
   command: string;
@@ -37,8 +37,13 @@ export function parseFlags(spec: Spec, argv: readonly string[]): Flags {
     }
     if (!Object.hasOwn(spec.valued, name)) deferNow("flag needs argparse");
     const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-    if (value === undefined || value.startsWith("-")) deferNow("flag value needs argparse");
+    // Only a flag that ends the line is certain to be argparse's "expected one argument".
+    if (value === undefined) usageError(spec, `argument ${name}: expected one argument`);
+    if (value.startsWith("-")) deferNow("flag value needs argparse");
     const choices = spec.valued[name] ?? null;
+    // `type=int`: argparse converts it in place, so its error would precede any later one.
+    if (choices === "digits" && (!digits.test(value) || value.length > 4300))
+      deferNow("integer text");
     if (choices === "coordination") {
       // `int()` rejects more than 4300 digits, leading zeros included.
       if (!digits.test(value) || value.length > 4300) deferNow("integer text");
@@ -47,7 +52,7 @@ export function parseFlags(spec: Spec, argv: readonly string[]): Flags {
         usageError(spec, `argument ${name}: invalid choice: ${shown}; valid values: 0|1|2`);
       found.set(name, shown);
     } else {
-      if (choices !== null && !choices.includes(value)) deferNow("invalid choice");
+      if (Array.isArray(choices) && !choices.includes(value)) deferNow("invalid choice");
       found.set(name, value);
     }
   }

@@ -141,6 +141,7 @@ export function openAssets(input: HostInput): AssetsView {
   const pools = poolsOf(assets.get("providers"));
   const followups = assets.get("followups");
   return {
+    raw: assets,
     followups:
       !(followups === undefined || followups === null) &&
       !(Array.isArray(followups) && followups.length === 0),

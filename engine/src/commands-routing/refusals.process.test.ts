@@ -50,6 +50,14 @@ const esc = (name: string, over: Over, extra: Partial<Case> = {}): Case => ({
 
 const reviewer = { role: "reviewer", more: [...worker, "--implementer", "claude-opus-5-5"] };
 
+const paused = (key: string): Partial<Case> => ({
+  home: {
+    "plans/a.md": `# a\n\n## Current state\n\n- Owner thread: t\n\n<!-- orch:paused {"${key}": "wait"} -->\n`,
+  },
+});
+const quiet = (name: string, extra: string): Case =>
+  dfr(name, ["--ref", "X"], { assets: assets(pool("codex", extra)) });
+
 const handled: Case[] = [
   dfr("ref required", ["--ref", ""]),
   dfr("needs without user-hold", ["--ref", "X", "--needs", "T2"]),
@@ -78,6 +86,13 @@ const handled: Case[] = [
       assets(pool("codex", "exhausted_until: 2099-01-01T00:00:00+00:00")) +
       "preferences:\n  tier_floors:\n    T2: 30\n",
   }),
+  dfr("pool busy names no offer", [...verdict, "--pool-busy", "zz=2"]),
+  dfr("pool busy entry", [...verdict, "--pool-busy", "codex=a"]),
+  dfr("pool busy group entry", [...verdict, "--pool-busy", "codex/=1"]),
+  dfr("pool busy without entries", [...verdict, "--pool-busy", ","]),
+  dfr("pool cap", [...verdict, "--pool-cap", "0"]),
+  dfr("flag without a value", [...verdict, "--pool-busy"]),
+  dfr("pause of another item", [...verdict, "--pool-busy", "zz=2"], paused("item item-9")),
   esc("no offers", { available: "," }),
   esc("bad entry", { available: known + ",broken" }),
   esc("unparseable rung", { current: "codex:gpt-6-2-sol" }),
@@ -109,6 +124,13 @@ const handled: Case[] = [
       env: { T3CODE_THREAD_ID: "t", GIT_DIR: "/no-such", GIT_COMMON_DIR: "/no-such" },
     },
   ),
+  dfr("plans directory", ["--ref", "X"], { home: { "plans/a.md": "# a\n" } }),
+  dfr("ledger", ["--ref", "X"], { home: { "ledger.jsonl": "" } }),
+  dfr("rotated ledger", ["--ref", "X"], { home: { "ledger-2026.jsonl": "" } }),
+  dfr("local catalog", ["--ref", "X"], { home: { "catalog.local.yaml": "models: []\n" } }),
+  dfr("large tier floor", ["--ref", "X"], {
+    assets: plain + "preferences:\n  tier_floors:\n    T2: 2147483648\n",
+  }),
 ];
 
 const history = "ledger.jsonl.archive-2026010100000000";
@@ -146,16 +168,9 @@ const deferred: Case[] = [
   esc("a parent segment behind a link", {}, { ...behindLink, python: "tpm_limit" }),
   dfr("a verdict runs the gate", verdict),
   dfr("user hold writes", ["--ref", "X", "--user-hold", "--needs", "T2"]),
-  dfr("plans directory", ["--ref", "X"], { home: { "plans/a.md": "# a\n" } }),
-  dfr("ledger", ["--ref", "X"], { home: { "ledger.jsonl": "" } }),
-  dfr("rotated ledger", ["--ref", "X"], { home: { "ledger-2026.jsonl": "" } }),
-  dfr("local catalog", ["--ref", "X"], { home: { "catalog.local.yaml": "models: []\n" } }),
   dfr("provider warning", ["--ref", "X"], { assets: assets(pool("codex", "tpm_limit: 0")) }),
   dfr("duplicate provider", ["--ref", "X", "--available", known], {
     assets: assets(pool("codex"), pool("Codex")),
-  }),
-  dfr("large tier floor", ["--ref", "X"], {
-    assets: plain + "preferences:\n  tier_floors:\n    T2: 2147483648\n",
   }),
   dfr("trailing slash", ["--ref", "X"], { assetsAt: "assets.yaml/" }),
   dfr("parent in the assets path", ["--ref", "X"], { assetsAt: "x/../assets.yaml" }),
@@ -164,6 +179,20 @@ const deferred: Case[] = [
     files: { "sub/a": "" },
   }),
   dfr("assets is a directory", ["--ref", "X"], { assetsAt: "." }),
+  dfr("the item is paused", ["--ref", "item-7"], paused("item item-7")),
+  dfr("the plan is paused", ["--ref", "item-7"], paused("plan")),
+  dfr("a forge ref beside pauses", ["--ref", "#7"], paused("item item-9")),
+  dfr("broken preferences.models", ["--ref", "X"], {
+    assets: plain + "preferences:\n  models: nope\n",
+  }),
+  dfr("an approval", ["--ref", "X"], {
+    assets: plain + "preferences:\n  approved_fast: nope\n",
+  }),
+  quiet("an unknown status", "status_note: x\n    groups: [{name: g, status: maybe}]"),
+  quiet("a manual reset", "manual_reset: true"),
+  quiet("a bad effort", "efforts: [huge]"),
+  dfr("a pool busy quota group", [...verdict, "--pool-busy", "codex/g=1,zz=1"]),
+  dfr("an empty pool flag", [...verdict, "--pool-busy="]),
   esc("a rung is a decision", { more: worker }),
   esc("an equivalent spelling is offered", { current: "codex/GPT-6.2 Sol@high", more: worker }),
   esc("reviewer decision", reviewer),
