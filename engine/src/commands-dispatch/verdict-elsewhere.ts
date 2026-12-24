@@ -1,0 +1,92 @@
+// Which rows under the pull request's number are another repository's own items. Anything that could
+// make Python count one for this pull request (a name the checkout declared before, commits it
+// holds, an advisory other than the round's) leaves the row to Python.
+import type { git } from "../commands/ledger/log-repo.ts";
+import { runGit, spawnTextExec } from "../core/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { deferNow } from "./result.ts";
+
+// The labels that name no repository by themselves, as `_claim` reads them: `N`, `pr N`, `#N`,
+// `name#N`, and the suffixed forms it claims nothing from.
+const SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
+const NAMED = pythonRegex(String.raw`^([a-z0-9_.-]+)#([0-9]+)\Z`, "i");
+const SUFFIXED = pythonRegex(String.raw`^(?:pr-|#)?[0-9]+-[a-z0-9-]+\Z`, "i");
+const SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
+// The fields by which Python ties a row to a checkout that holds its commits.
+const RANGE = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
+// A repository name Python prints: anything else, it reads as naming no project.
+const PLAIN = pythonRegex(String.raw`^[\w.-]+\Z`);
+const DECLARED = pythonRegex(String.raw`repo-name(.*)`, "i");
+// What `Repo-name` does not allow: Python's `\w` covers every alphabet.
+const NAME = pythonRegex(String.raw`[^\w.-]+`);
+const DELETED = pythonRegex(String.raw`^0+\Z`);
+// Both policy files, from the top of the checkout wherever the call runs.
+const FILES = [":(top).agents/orchestration.md", ":(top)AGENTS.md"];
+// Every version, whatever the user's `log.showRoot`, `log.diffMerges` and `diff.relative` say.
+const VERSIONS = ["log", "--all", "--root", "--diff-merges=separate", "--no-relative"];
+const BLOBS = ["--no-renames", "--raw", "--no-abbrev", "--format=", "--", ...FILES];
+
+type Where = Parameters<typeof git>[0];
+
+/** Git on the objects already here: a partial clone is never fetched into. */
+function local(where: Where, argv: readonly string[]): { code: number; stdout: string } {
+  const env = { ...where.env, GIT_NO_LAZY_FETCH: "1" };
+  return runGit(spawnTextExec, ["--no-replace-objects", ...argv], { cwd: where.cwd, env });
+}
+
+/** Whether the row names an object this checkout holds, or anything that is not a full object ID. */
+function tied(row: Record<string, unknown>, where: Where): boolean {
+  return RANGE.some((field) => {
+    const value = row[field];
+    if (value === undefined || value === null) return false;
+    if (typeof value !== "string" || !SHA.test(value)) return true;
+    return local(where, ["cat-file", "-e", value]).code === 0;
+  });
+}
+
+/** Every name a `Repo-name` line has held in any version of the policy files, on any ref. */
+function declared(where: Where): string[] {
+  const listed = local(where, [...VERSIONS, ...BLOBS]);
+  if (listed.code !== 0) deferNow("the policy history is not readable");
+  const blobs = new Set<string>();
+  for (const line of listed.stdout.split("\n")) {
+    const blob = line.startsWith(":") ? line.split(" ")[3] : undefined;
+    if (blob !== undefined && !DELETED.test(blob)) blobs.add(blob);
+  }
+  if (blobs.size === 0) return [];
+  const found = local(where, ["grep", "--text", "-i", "-h", "-F", "-e", "repo-name", ...blobs]);
+  // 1 is "no line matches"; anything else, such as a blob that is not here, defers.
+  if (found.code !== 0 && found.code !== 1) deferNow("a policy version is not readable");
+  return found.stdout.split("\n").flatMap((line) => {
+    const value = DECLARED.exec(line)?.[1];
+    return value === undefined ? [] : value.split(NAME).filter((name) => name !== "");
+  });
+}
+
+interface Checkout {
+  repo: string;
+  number: string;
+  alias: (name: string) => string;
+  where: Where;
+}
+
+/** For a row of another repository: whether Python's advisory is about it. `undefined` when the row
+ * could stand for this pull request. */
+export function otherItems({ repo, number, alias, where }: Checkout) {
+  const fold = (name: string): string => alias(name).toLowerCase();
+  let names: Set<string> | undefined;
+  return (row: Record<string, unknown>): boolean | undefined => {
+    const { ref: label, repo: other, ref_identity: held, event } = row;
+    if (typeof other !== "string" || typeof label !== "string" || held !== undefined) return;
+    if (!PLAIN.test(other) || event === "review-cap") return;
+    const own = fold(other);
+    if (own === fold(repo)) return;
+    const short = SHORT.exec(label);
+    const named = short === null ? NAMED.exec(label) : null;
+    if (short === null && named === null && !SUFFIXED.test(label)) return;
+    if (named !== null && fold(named[1] ?? "") !== own) return;
+    names ??= new Set(declared(where).map(fold));
+    if (names.has(own) || tied(row, where)) return;
+    return (short?.[1] ?? named?.[2]) === number;
+  };
+}
