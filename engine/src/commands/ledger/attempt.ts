@@ -49,7 +49,13 @@ export const localIdentity = (repo: string, ref: string): Identity => ({
  * archives and the active file. A ledger Python would read differently (carriage returns, bad UTF-8,
  * a row that is not JSON, a rollup) defers; rows that are valid JSON but not objects are skipped as Python does.
  */
-export function priorAttempt(real: string, repo: string, ref: string, role: string): Attempt {
+export function priorAttempt(
+  real: string,
+  repo: string,
+  ref: string,
+  role: string,
+  repoKey: (name: string) => string,
+): Attempt {
   const current: Attempt = {};
   for (const { text: line } of ledgerLines(real)) {
     if (line.trim() === "") continue;
@@ -60,7 +66,10 @@ export function priorAttempt(real: string, repo: string, ref: string, role: stri
     const { event, role: stored, repo: named, ref: item } = row as Record<string, unknown>;
     const owner = typeof stored === "string" && ROLES.includes(stored) ? stored : "implementer";
     if ((event !== "select" && event !== "complete") || owner !== role) continue;
-    if (named !== repo || item !== ref) continue;
+    if (item !== ref || typeof named !== "string") continue;
+    if (named !== repo && repoKey(named) !== repo) continue;
+    // A row under a replaced name keeps that name in the identity Python derives from it.
+    if (named !== repo) return deferNow("stored repository is aliased");
     const seen: Seen = { row: new Map(Object.entries(row)), line };
     if (event === "select") {
       delete current.complete;

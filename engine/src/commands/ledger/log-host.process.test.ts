@@ -91,6 +91,16 @@ const linked = (real: string): Partial<Case> => ({
 const ROTATE = "preferences:\n  ledger:\n    rotate_bytes: ";
 const rotateAt = (size: string): Partial<Case> => assets(`${ROTATE}${size}\n`);
 const ITEM = { ref: "item-1" };
+const ALIASED = assets("preferences:\n  ledger:\n    repo_aliases:\n      r: s\n");
+const aliasedTo = (name: string): Partial<Case> =>
+  assets(`preferences:\n  ledger:\n    repo_aliases:\n      r: ${name}\n`);
+/** A select stored under the name an alias replaced. */
+const stored = (repo: string): Partial<Case> => ({
+  home: {
+    ...ALIASED.home,
+    "ledger.jsonl": `{"ts":"2025-01-01T00:00:00+00:00","event":"select","repo":"${repo}","ref":"item-1","role":"reviewer","provider":"openai","model":"gpt-x","effort":"low","complexity":"standard","risk":"high"}\n`,
+  },
+});
 
 const cases: Case[] = [
   c("a cap at Python's limit stamps the instance", [sel()], {
@@ -242,10 +252,35 @@ const cases: Case[] = [
     "9".repeat(4301),
     "1e3",
   ].map((size) => d(`a rotation size of ${size.slice(0, 12)}`, [sel()], rotateAt(size))),
-  d("repo aliases", [sel()], assets("preferences:\n  ledger:\n    repo_aliases:\n      r: s\n")),
+  c("a repo alias names the row", [sel()], { ...ALIASED, has: rx`"repo":"s"` }),
+  c("a repo alias of the given path", [sel({ repo: "o/r" })], { ...ALIASED, has: rx`"repo":"s"` }),
+  c("a repo alias of a derived name", [sel({ repo: null })], {
+    ...ALIASED,
+    setup: origin("https://github.com/t/r"),
+    has: rx`"repo":"s"`,
+  }),
+  c("a repo alias of friction and revert", [note("--repo", "r"), revert()], ALIASED),
+  c("an alias target of 80 characters is shown whole", [note("--repo", "r"), revert()], {
+    ...aliasedTo("n".repeat(80)),
+    has: rx`"repo":"n{80}"`,
+  }),
+  ...["n".repeat(81), "\u00e9quipe"].flatMap((name): Case[] =>
+    [sel(), note("--repo", "r"), revert()].map((run, index) =>
+      d(`run ${index} under the alias target ${name.slice(0, 8)}`, [run], aliasedTo(name)),
+    ),
+  ),
+  d("a select stored under a replaced name", [fin(ITEM)], stored("r")),
+  d("a select stored as a path an alias names", [fin(ITEM)], stored("o/r")),
+  c("a complete under the alias reads its select", [sel(ITEM), fin(ITEM)], {
+    ...ALIASED,
+    has: rx`"event":"complete","repo":"s".*"namespace":"s"`,
+  }),
   d("an invalid index setting", [sel()], assets("preferences:\n  ledger:\n    index: 3\n")),
   d("a float cap", [sel()], assets("providers:\n  - id: openai\n    max_concurrent: 2.0\n")),
-  d("provider aliases", [sel()], assets("providers:\n  - id: openai\n    aliases: [gpt]\n")),
+  c("a provider alias stamps the pool", [sel({ provider: "gpt" })], {
+    ...assets("providers:\n  - id: openai\n    aliases: [gpt]\n    max_concurrent: 2\n"),
+    has: rx`"provider_instance":"openai"`,
+  }),
   d("a repeated provider", [sel()], assets("providers:\n  - id: a\n  - id: A\n")),
   d(
     "a harness overlay of the ledger",

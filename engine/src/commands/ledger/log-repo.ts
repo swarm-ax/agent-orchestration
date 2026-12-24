@@ -57,20 +57,34 @@ export function checkoutPolicy(where: Where): Policy {
 }
 
 /** The repository key of a row when `--repo` is absent. */
-function derivedRepo(where: Where): string {
+function derivedRepo(where: Where, alias: (name: string) => string): string {
   if (toplevel(where) === undefined) deferNow("repository name needs the derivation rules");
   const named = checkoutPolicy(where).fields.get("Repo-name");
-  if (named !== undefined) return REPO.test(named) ? named : deferNow("Repo-name needs Python");
+  if (named !== undefined)
+    return REPO.test(named) ? alias(named) : deferNow("Repo-name needs Python");
   const remote = git(where, ["config", "--get", "remote.origin.url"]);
   const last = remote.code === 0 ? (ORIGIN.exec(remote.stdout.trim())?.[1] ?? "") : "";
   const name = last.endsWith(".git") ? last.slice(0, -4) : last;
-  return REPO.test(name) && !SUSPICIOUS.test(name)
-    ? name
+  // A configured alias vouches for a name that would otherwise look like a worktree folder.
+  return REPO.test(name) && (alias(name) !== name || !SUSPICIOUS.test(name))
+    ? alias(name)
     : deferNow("repository name needs the derivation rules");
 }
 
-/** `--repo` as given when it is already a plain name, else the derived one. */
-export function repoOf(given: string, where: Where): string {
-  if (given === "") return derivedRepo(where);
-  return REPO.test(given) ? given : deferNow("repository name needs the derivation rules");
+/** `_repo_key` of a name `os.path.normpath` cannot rewrite: the last segment of a path. */
+function lastSegment(given: string): string {
+  const parts = given.split("/").filter((part) => part !== "");
+  const last = parts.at(-1) ?? "";
+  return parts.includes(".") || parts.includes("..") ? "" : last;
+}
+
+/**
+ * `--repo` as given when it is already a plain name, else the derived one. With `alias`
+ * (`_alias_repo` under the caller's assets) a path such as `owner/name` names its last segment.
+ */
+export function repoOf(given: string, where: Where, alias?: (name: string) => string): string {
+  if (given === "") return derivedRepo(where, alias ?? ((name) => name));
+  const name = alias === undefined ? given : lastSegment(given);
+  if (!REPO.test(name)) deferNow("repository name needs the derivation rules");
+  return alias === undefined ? name : alias(name);
 }

@@ -450,7 +450,7 @@
       "--effort",
       "high"
     ],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -478,12 +478,12 @@
   },
   {
     "args": ["log", "--event", "complete", "--ref", "item-7", "--outcome", "ok", "--findings", "0"],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["log", "--event", "friction", "--ref", "item-7", "--note", "one line"],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -514,7 +514,7 @@
   },
   {
     "args": ["log", "--event", "revert", "--ref", "item-7"],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1272,7 +1272,7 @@
       "--issue",
       "maintainers/orchard#7"
     ],
-    "expect": "deferred: friction needs the redaction or issue rules",
+    "expect": "deferred: friction needs the issue rules",
     "stage": 3
   },
   {
@@ -1867,7 +1867,7 @@
       "--note",
       "undone"
     ],
-    "expect": "deferred: repo aliases need Python",
+    "expect": "handled",
     "stage": 3
   },
   {
