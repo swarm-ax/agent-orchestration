@@ -3,10 +3,12 @@
 import { resolve } from "node:path";
 
 import { strip, type YamlMap } from "../core/yaml.ts";
+import { capacityNote } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { rankingAssets } from "./assets-shape.ts";
+import { calibrated, cooled, ledgerRows } from "./history.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 type Model = models.CatalogModel;
@@ -55,6 +57,10 @@ export type Row = {
   provider: string;
   model: Model;
   id: string;
+  /** The pool, its expiring quota and whether the rung is an emergency one, as calibration reads. */
+  pool: string;
+  surplus: number;
+  emergency: boolean;
   effort: string;
   /** Rated efforts the pool offers up to the cap, lowest effort first. */
   rated: [string, number][];
@@ -139,6 +145,8 @@ function quota(
   const lock = models.modelLock(group, mid, found, context.now);
   if (lock?.expired === true) note("previous individual exhaustion expired -> treating as ok");
   else if (lock?.until !== undefined) {
+    const cooling = capacityNote(group, mid, found, context.now);
+    if (cooling !== undefined) return note(cooling);
     const until = new Date(lock.until).toISOString().slice(0, 19);
     return note(`model individually exhausted (until ${until}+00:00)`);
   }
@@ -191,7 +199,9 @@ function consider(context: Context, scan: Scan, pair: string): void {
   ];
   key.push(EFFORTS.indexOf(best.effort), 0, 0, best.score);
   const id = found.get("id") as string;
-  scan.rows.push({ pair, provider, model: found, id, effort: best.effort, rated: best.rated, key });
+  const calibration = { pool: provider, surplus: 0, emergency: false };
+  const { effort, rated } = best;
+  scan.rows.push({ pair, provider, model: found, id, ...calibration, effort, rated, key });
 }
 
 const before = (a: readonly number[], b: readonly number[]): number => {
@@ -252,15 +262,25 @@ type Ranking = {
   context: (floor: number, extra?: Pick<Context, "author" | "ladderCap">) => Context;
   floors: ReturnType<typeof models.tierFloors>;
   catalog: models.Catalog;
+  resolve: models.Resolve;
+  /** Empty unless the ranking reads the ledger. */
+  history: ReturnType<typeof ledgerRows>;
 };
 
 /** Runs a ranking over the loaded state; whatever Python would read differently defers. */
-export function ranking(env: RoutingEnv, run: (state: Ranking) => RoutingResult): RoutingResult {
+export function ranking(
+  env: RoutingEnv,
+  run: (state: Ranking) => RoutingResult,
+  readsLedger = false,
+): RoutingResult {
   try {
-    const assets = rankingAssets(env);
-    models.checkView(assets);
+    const given = rankingAssets(env, readsLedger);
+    models.checkView(given);
     const catalog = models.loadCatalog(skillFile("catalog.yaml"), resolve(env.cwd, env.assetsPath));
     const match = models.resolver(catalog);
+    const history = readsLedger ? ledgerRows(env) : [];
+    const now = { ms: Date.now(), offsetMinutes: 0 };
+    const assets = cooled(given, history, match, now);
     const floors = models.tierFloors(assets);
     const context: Ranking["context"] = (floor, extra) => ({
       ...extra,
@@ -268,11 +288,11 @@ export function ranking(env: RoutingEnv, run: (state: Ranking) => RoutingResult)
       floor,
       paced: floor >= Number(floors.get("T3")),
       resolve: match,
-      now: { ms: Date.now(), offsetMinutes: 0 },
+      now,
       emergency: models.emergencyEfforts(catalog),
       avoid: models.avoidMatch(assets, match),
     });
-    return run({ context, floors, catalog });
+    return run({ context, floors, catalog, resolve: match, history });
   } catch (error) {
     if (error instanceof models.Defer) return deferNow(error.message);
     if (error instanceof Error && "code" in error) return deferNow("state Python cannot read");
@@ -281,7 +301,8 @@ export function ranking(env: RoutingEnv, run: (state: Ranking) => RoutingResult)
 }
 
 export function selectRanked(given: Selection, env: RoutingEnv): RoutingResult {
-  return ranking(env, ({ context, floors, catalog }) => {
+  const select = (state: Ranking): RoutingResult => {
+    const { context, floors, catalog, history } = state;
     const author =
       given.role === "reviewer"
         ? (models.resolveImplementer(catalog, given.implementer) ?? deferNow("unknown implementer"))
@@ -289,15 +310,33 @@ export function selectRanked(given: Selection, env: RoutingEnv): RoutingResult {
     const bump = given.risk === "high" ? 1 : 0;
     const base = Math.min(4, COMPLEXITY.indexOf(given.complexity) + 1 + bump);
     const tier = author ? Math.min(4, base + bump) : base;
-    const scan = rank(context(Number(floors.get(`T${tier}`)), { author }), given.pairs);
-    const pick = pickable(scan);
+    const at = context(Number(floors.get(`T${tier}`)), { author });
+    const scan = rank(at, given.pairs);
+    // Only the implementer ranking reads how work turned out.
+    const evidence = {
+      rows: history,
+      assets: at.assets,
+      catalog,
+      resolve: state.resolve,
+      now: at.now.ms,
+    };
+    let order: { rows: readonly Row[]; lines: string[] } = { rows: scan.rows, lines: [] };
+    if (!author && history.length > 0 && scan.rows.length > 0)
+      order = calibrated(scan.rows, {
+        ...evidence,
+        complexity: given.complexity,
+        risk: given.risk,
+      });
+    const pick = pickable({ ...scan, rows: [...order.rows] });
     const lines = author
       ? [action(`dispatch reviewer ${dispatchRef(pick)} now`)]
       : [
+          ...order.lines,
           ...noteLines(scan.notes),
           action(`dispatch ${dispatchRef(pick)} now; choose the reviewer when its step starts`),
         ];
     const contract = author && given.explicit ? REPORT_CONTRACT : [];
     return handled(0, [...contract, ...lines]);
-  });
+  };
+  return ranking(env, select, true);
 }

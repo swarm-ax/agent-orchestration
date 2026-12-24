@@ -86,6 +86,7 @@ const ASSETS = shaped(
           ["below_tier", oneOf("stage", "wait", "proceed")],
           ["pay_per_use", oneOf("never", "ask")],
           ["models", shaped(new Map([["avoid", avoidList]]))],
+          ["selection", shaped(new Map([["calibration", oneOf("off", "advisory", "auto", "on")]]))],
         ]),
       ),
     ],
@@ -130,11 +131,12 @@ function regularText(path: string): string {
   return read.toString("latin1");
 }
 
-/** assets.yaml in the closed shape, with no ledger beside it. */
-export function plainAssets(env: RoutingEnv): YamlMap {
+/** assets.yaml in the closed shape; with no ledger beside it unless the caller reads that. */
+export function plainAssets(env: RoutingEnv, readsLedger = false): YamlMap {
   const given = env.assetsPath;
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path form");
-  if (hasLedger(dirname(resolve(env.cwd, given)))) deferNow("ledger history needs Python");
+  if (!readsLedger && hasLedger(dirname(resolve(env.cwd, given))))
+    deferNow("ledger history needs Python");
   // A `..` after a symlink makes the textual cwd name another directory than Python's.
   if (env.cwd.split("/").includes("..")) deferNow("working directory form");
   const source = regularText(resolve(env.cwd, given));
@@ -148,8 +150,8 @@ export function plainAssets(env: RoutingEnv): YamlMap {
 }
 
 /** `plainAssets` for a ranking, which also reads the checkout's policy. */
-export function rankingAssets(env: RoutingEnv): YamlMap {
+export function rankingAssets(env: RoutingEnv, readsLedger = false): YamlMap {
   if (env.repoRoot === "") deferNow("checkout root");
   requireReadablePolicy(env.repoRoot);
-  return plainAssets(env);
+  return plainAssets(env, readsLedger);
 }

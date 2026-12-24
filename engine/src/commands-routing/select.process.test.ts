@@ -62,6 +62,20 @@ const local = [
 ].join("\n");
 
 const ranked: Case[] = [
+  {
+    name: "split ledger part",
+    args: work("standard", "low"),
+    assets: plain,
+    env: { AO_LEDGER_CACHE: "0" },
+    home: { "ledger.usage.jsonl": "" },
+  },
+  {
+    name: "empty ledger",
+    args: work("standard", "low"),
+    assets: plain,
+    env: { AO_LEDGER_CACHE: "0" },
+    home: { "ledger.jsonl": "" },
+  },
   { name: "implementer", args: work("standard", "low"), assets: plain },
   { name: "no pools configured", args: work("trivial", "low"), assets: "version: 1\n" },
   { name: "implementer high risk", args: work("standard", "high"), assets: plain },
@@ -262,18 +276,6 @@ const deferred: Case[] = [
     assets: plain,
   },
   { name: "unknown implementer", args: reviewerOf("nobody-9"), assets: plain },
-  {
-    name: "empty ledger",
-    args: work("standard", "low"),
-    assets: plain,
-    home: { "ledger.jsonl": "" },
-  },
-  {
-    name: "split ledger part",
-    args: work("standard", "low"),
-    assets: plain,
-    home: { "ledger.usage.jsonl": "" },
-  },
   {
     name: "dangling ledger",
     args: work("standard", "low"),
