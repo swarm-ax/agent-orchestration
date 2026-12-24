@@ -1,7 +1,7 @@
 import { aliasRepo } from "../commands/landing/identity.ts";
 // What the join settles before it folds rows: a selection receipt and the select that binds its
 // worker are one turn (`_selection_pairs`), and a tick may name only a ref.
-import { entryRole, ledgerRefKey } from "../commands/review/report-inputs.ts";
+import { entryRole, ledgerRefKey } from "../commands/review/ledger-fields.ts";
 import { itemOf, text } from "./rows.ts";
 import type { Aliases, Item, Row } from "./rows.ts";
 
@@ -72,6 +72,6 @@ export function orphan(
     return undefined;
   const ref = ledgerRefKey(row.ref);
   const repos = ref === null ? undefined : owners.get(ref);
-  const [repo] = repos?.size === 1 ? repos : [];
+  const repo = repos?.size === 1 ? [...repos][0] : undefined;
   return ref !== null && repo !== undefined ? { repo, ref } : undefined;
 }

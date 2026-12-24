@@ -91,13 +91,19 @@ type Residual = { sum: [number, number, number]; weight: [number, number, number
 const residual = (): Residual => ({ sum: [0, 0, 0], weight: [0, 0, 0] });
 
 function addResidual(into: Residual, counts: Counts, anchor: Rates): void {
-  const totals = [counts.clean, counts.severe, counts.rounds];
-  const weights = [counts.weight, counts.weight, counts.roundWeight];
-  for (const at of [0, 1, 2] as const) {
-    const weight = weights[at] ?? 0;
-    into.sum[at] += (totals[at] ?? 0) - weight * anchor[at];
-    into.weight[at] += weight;
-  }
+  const [clean, severe, rounds] = anchor;
+  const [sumClean, sumSevere, sumRounds] = into.sum;
+  const [weightClean, weightSevere, weightRounds] = into.weight;
+  into.sum = [
+    sumClean + (counts.clean - counts.weight * clean),
+    sumSevere + (counts.severe - counts.weight * severe),
+    sumRounds + (counts.rounds - counts.roundWeight * rounds),
+  ];
+  into.weight = [
+    weightClean + counts.weight,
+    weightSevere + counts.weight,
+    weightRounds + counts.roundWeight,
+  ];
 }
 
 /** `_probability_rates`: the estimate brought back into the three-state simplex. */

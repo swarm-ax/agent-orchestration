@@ -1,10 +1,9 @@
 // The outcome join of orch_outcomes.py (`Evidence`): the implementer attempts a ledger records, each
 // with its completion, reviews and escalations. Select calibration and history read the same join.
 import { isAscii } from "../commands-dispatch/pycompat.ts";
-import { entryRole } from "../commands/review/report-inputs.ts";
-import { runKey } from "../commands/review/resolutions.ts";
-import { parsePme } from "../commands/review/review-identity.ts";
+import { entryRole, parsePme } from "../commands/review/ledger-fields.ts";
 import { deferNow } from "../commands/shared/result.ts";
+import { runKey } from "../commands/shared/run-id.ts";
 import { orphan, runIn, selectionPairs } from "./pairs.ts";
 import type { Entry } from "./pairs.ts";
 import { HANDBACK_OUTCOMES, itemOf, outcomeRow, stampOf, text } from "./rows.ts";

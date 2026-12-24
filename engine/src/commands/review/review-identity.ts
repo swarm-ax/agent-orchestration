@@ -7,13 +7,14 @@
 // a rule Python raises ValueError on raises PyValueError, the round's action.
 import { fileURLToPath } from "node:url";
 
-import { isAscii, isPrintable, pyStrip, shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { isAscii, pyStrip, shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pyRepr } from "../../core/policy-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { family, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
 import type { Catalog, CatalogModel } from "../../reviewer-selection/entry.ts";
 import { orchCommand } from "../landing/command.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
+import { EFFORTS, parsePme, type Pme } from "./ledger-fields.ts";
 import { Defer } from "./report-text.ts";
 import {
   declaredNames,
@@ -24,14 +25,13 @@ import {
   sameSpelling,
   splitPrefix,
   suggestReviewModel,
-  yamlTruthy,
+  configuredPools,
 } from "./review-models.ts";
-import { PythonRaises } from "./values.ts";
+
+export { parsePme };
 
 type Fields = Readonly<Record<string, unknown>>;
-type Pme = readonly [provider: string, model: string, effort: string];
 
-const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 const COMMIT_SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 /** `POOL_ID` (orch_assets): a provider pool id. */
 export const POOL_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
@@ -72,22 +72,6 @@ function reviewHead(value: unknown): string {
   throw new PyValueError(`--head ${shown(value)}: ${rule}`);
 }
 
-/** `_parse_pme(value, allow_slash=True)`: `provider:model@effort`, or with a slash. */
-export function parsePme(value: unknown): Pme | undefined {
-  if (typeof value !== "string") return undefined;
-  if (!isAscii(value)) throw new Defer("_parse_pme reads str.isprintable and str.strip");
-  const text = pyStrip(value);
-  if (text === "" || !isPrintable(value) || value.includes(";")) return undefined;
-  const at = text.lastIndexOf("@");
-  const pair = pyStrip(text.slice(0, Math.max(at, 0)));
-  const cut = pair.includes(":") ? pair.indexOf(":") : pair.indexOf("/");
-  if (at < 0 || cut < 0) return undefined;
-  const [provider, model] = [pyStrip(pair.slice(0, cut)), pyStrip(pair.slice(cut + 1))];
-  const effort = pyStrip(text.slice(at + 1)).toLowerCase();
-  if (provider === "" || model === "" || provider.includes(" ")) return undefined;
-  return EFFORTS.includes(effort) ? [provider, model, effort] : undefined;
-}
-
 /** `_strip_effort(value)`: the text before a trailing `@effort`. */
 function stripEffort(value: string): string {
   if (!isAscii(value)) throw new Defer("_strip_effort reads str.strip");
@@ -96,29 +80,6 @@ function stripEffort(value: string): string {
   if (at >= 0 && EFFORTS.includes(pyStrip(text.slice(at + 1)).toLowerCase()))
     return pyStrip(text.slice(0, at));
   return text;
-}
-
-/** `_configured_pools(assets_path)`: the assets' provider ids, lowercased; none if unreadable. */
-function configuredPools(read: IdentityPorts["assets"]): ReadonlySet<string> {
-  let providers: unknown;
-  try {
-    providers = read().get("providers");
-  } catch (error) {
-    if (error instanceof Defer) throw error;
-    return new Set();
-  }
-  const pools = new Set<string>();
-  // Python iterates the value: text and mappings hold no provider mappings.
-  if (!yamlTruthy(providers) || typeof providers === "string" || providers instanceof Map)
-    return pools;
-  if (!Array.isArray(providers)) throw new PythonRaises("the providers are not iterable");
-  for (const provider of providers as unknown[]) {
-    const id: unknown = provider instanceof Map ? provider.get("id") : undefined;
-    if (typeof id !== "string") continue;
-    if (!isAscii(id)) throw new Defer("a provider id outside ASCII needs str.strip");
-    if (pyStrip(id) !== "") pools.add(pyStrip(id).toLowerCase());
-  }
-  return pools;
 }
 
 /** `_review_model`'s retry for a bare value: a pool's `provider:model@effort`, else a known
