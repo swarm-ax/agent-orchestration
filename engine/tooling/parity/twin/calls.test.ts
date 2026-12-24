@@ -1,0 +1,175 @@
+// #617 twin replay T3a: the real calls the replay takes. A command line gives the words after each
+// `scripts/orch` as the shell would, up to the first operator; one the shell would expand is
+// skipped with the words before it, so it is counted by command. Claude transcripts and Codex
+// sessions changed inside the window give their tool calls, each with its folder, counted once per
+// distinct form.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { extract, orchCalls, words } from "./calls.ts";
+
+const HOME = "/h";
+
+void test("the words after scripts/orch are the shell's, up to the first operator", () => {
+  assert.deepEqual(words("board --repo .", HOME), { words: ["board", "--repo", "."] });
+  assert.deepEqual(words("board\t--repo  .", HOME), { words: ["board", "--repo", "."] });
+  assert.deepEqual(words(`item p "Seed item" --note 'a b'`, HOME), {
+    words: ["item", "p", "Seed item", "--note", "a b"],
+  });
+  assert.deepEqual(words(String.raw`log --note a\ b "c\"d" "e\f" 'g\h'`, HOME), {
+    words: ["log", "--note", "a b", 'c"d', String.raw`e\f`, String.raw`g\h`],
+  });
+  assert.deepEqual(words(`x "" ''`, HOME), { words: ["x", "", ""] });
+  assert.deepEqual(words(String.raw`x "h\\i" "j` + '\\\nk"', HOME), {
+    words: ["x", String.raw`h\i`, "jk"],
+  });
+  for (const tail of [
+    " 2>/dev/null",
+    " 0<in",
+    " | head",
+    " && y",
+    "; y",
+    " >out",
+    " &",
+    "\ny",
+    " # note",
+  ])
+    assert.deepEqual(
+      words(`board --mine t${tail}`, HOME),
+      { words: ["board", "--mine", "t"] },
+      tail,
+    );
+  assert.deepEqual(words("board 2 >x", HOME), { words: ["board", "2"] }, "a spaced digit stays");
+  assert.deepEqual(words("board a#b", HOME), { words: ["board", "a#b"] }, "# inside a word");
+  assert.deepEqual(words("board \\\n --mine t", HOME), { words: ["board", "--mine", "t"] });
+});
+
+void test("a word the shell would expand skips the call, with its reason and the words before", () => {
+  for (const line of [
+    "board --mine $T",
+    'board --mine "${T}"',
+    "board --mine `t`",
+    'board --mine "a$(y)"',
+  ])
+    assert.deepEqual(words(line, HOME), { skip: "variable", words: ["board", "--mine"] }, line);
+  assert.deepEqual(words("$X board", HOME), { skip: "variable", words: [] });
+  for (const line of ["x p/*", "x a?", "x [ab]"])
+    assert.deepEqual(words(line, HOME), { skip: "pattern", words: ["x"] }, line);
+  for (const line of ['x "open', "x 'open", "x a\\"])
+    assert.deepEqual(words(line, HOME), { skip: "unparsed", words: ["x"] }, line);
+  assert.deepEqual(words("x '$T' '*' \"*\" \\$T", HOME), { words: ["x", "$T", "*", "*", "$T"] });
+});
+
+void test("an unquoted leading ~ is the home folder", () => {
+  assert.deepEqual(words(`x ~ ~/p "~/q" a~/r ~/"s t"`, HOME), {
+    words: ["x", "/h", "/h/p", "~/q", "a~/r", "/h/s t"],
+  });
+});
+
+void test("every scripts/orch in a command line is a call", () => {
+  const line = `python3 "$S/scripts/orch.py" board --mine t && ~/x/scripts/orch classify --size 1; scripts/orchard y`;
+  assert.deepEqual(orchCalls(line, HOME), [
+    { words: ["board", "--mine", "t"] },
+    { words: ["classify", "--size", "1"] },
+  ]);
+  assert.deepEqual(orchCalls("echo scripts/orch.py", HOME), []);
+  assert.deepEqual(orchCalls("x scripts/orch.py ; y", HOME), [], "no words, no call");
+  assert.deepEqual(orchCalls("scripts/orch $X", HOME), [{ words: [], skip: "variable" }]);
+});
+
+void test("transcripts inside the window give their calls once per form and folder", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-calls-"));
+  try {
+    const [claude, codex] = [join(top, "claude", "p"), join(top, "codex", "2026")];
+    mkdirSync(claude, { recursive: true });
+    mkdirSync(codex, { recursive: true });
+    const since = Date.parse("2026-12-24T00:00:00Z");
+    const at = (hours: number) => new Date(since + hours * 3_600_000).toISOString();
+    const use = (command: string, cwd: string, hours: number) =>
+      JSON.stringify({
+        type: "assistant",
+        timestamp: at(hours),
+        cwd,
+        message: { content: [{ type: "text" }, { type: "tool_use", input: { command } }] },
+      });
+    writeFileSync(
+      join(claude, "a.jsonl"),
+      [
+        use("o/scripts/orch.py classify --size 1", "/w", 1),
+        use("o/scripts/orch.py classify --size 1 2>&1", "/w", 2),
+        use("o/scripts/orch.py classify --size 1", "/v", 3),
+        use("o/scripts/orch.py classify --size 2", "/w", -1),
+        use("o/scripts/orch.py board --mine $T", "/w", 4),
+        "not json scripts/orch",
+        JSON.stringify({ type: "user", timestamp: at(5), message: "o/scripts/orch.py board" }),
+      ].join("\n"),
+    );
+    const call = (payload: object, hours: number) =>
+      JSON.stringify({ timestamp: at(hours), type: "response_item", payload });
+    writeFileSync(
+      join(codex, "b.jsonl"),
+      [
+        JSON.stringify({ timestamp: at(0), type: "session_meta", payload: { cwd: "/s" } }),
+        call(
+          { type: "function_call", arguments: JSON.stringify({ cmd: "scripts/orch policy" }) },
+          1,
+        ),
+        call(
+          {
+            type: "function_call",
+            arguments: JSON.stringify({
+              command: ["bash", "-lc", "scripts/orch policy"],
+              workdir: "/d",
+            }),
+          },
+          1,
+        ),
+        JSON.stringify({ timestamp: at(1), type: "turn_context", payload: { cwd: "/t" } }),
+        call(
+          {
+            type: "custom_tool_call",
+            input: `const r = await tools.exec_command({cmd:"scripts/orch history --last 5"}); await tools.exec_command({cmd:"scripts/orch severity"})`,
+          },
+          2,
+        ),
+      ].join("\n"),
+    );
+    writeFileSync(join(claude, "0.jsonl"), use("o/scripts/orch.py plan-check", "/w", 1));
+    writeFileSync(join(codex, "old.jsonl"), use("o/scripts/orch.py severity", "/w", 1));
+    utimesSync(join(codex, "old.jsonl"), new Date(since - 1000), new Date(since - 1000));
+    writeFileSync(join(codex, "notes.txt"), use("o/scripts/orch.py severity", "/w", 1));
+    writeFileSync(join(claude, "locked.jsonl"), use("o/scripts/orch.py tick", "/w", 1), {
+      mode: 0,
+    });
+    symlinkSync(join(top, "gone"), join(claude, "gone.jsonl"));
+    mkdirSync(join(claude, "folder.jsonl"));
+    symlinkSync(join(claude, "0.jsonl"), join(claude, "link.jsonl"));
+    const found = extract(
+      [join(top, "claude"), join(top, "codex"), join(top, "absent")],
+      since,
+      HOME,
+    );
+    assert.deepEqual(
+      found.calls.map(({ argv, cwd, count }) => [argv.join(" "), cwd, count]),
+      [
+        ["plan-check", "/w", 1],
+        ["classify --size 1", "/w", 2],
+        ["classify --size 1", "/v", 1],
+        ["policy", "/s", 1],
+        ["policy", "/d", 1],
+        ["history --last 5", "/t", 1],
+        ["severity", "/t", 1],
+      ],
+    );
+    assert.deepEqual(
+      found.skipped.map(({ argv, cwd, count, skip }) => [argv.join(" "), cwd, count, skip]),
+      [["board --mine", "/w", 1, "variable"]],
+    );
+    assert.equal(found.unreadable, 4, "a locked file, two links and a folder are not read");
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});

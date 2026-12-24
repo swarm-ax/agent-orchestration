@@ -117,7 +117,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
   const resolved = (path: string) => (existsSync(path) ? realpathSync(path) : path);
   const real = { config: resolved(options.real.config), state: resolved(options.real.state) };
   const work = workdir(real, options.scratch);
-  const timeout = options.timeoutMs ?? 60_000;
+  const limit = options.timeoutMs ?? 60_000;
   try {
     let python = snapshot(work.python.root);
     let engine = snapshot(work.engine.root);
@@ -125,8 +125,8 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
     addIds(ids, work.python.root, python, python.keys());
     const takes = new Map<string, boolean>();
     const rows: Row[] = [];
-    for (const { argv: given, cwd } of calls) {
-      const command = given[0] ?? "";
+    for (const { argv: words, cwd } of calls) {
+      const command = words[0] ?? "";
       if (!existsSync(cwd)) {
         rows.push({
           command,
@@ -138,7 +138,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
         continue;
       }
       const run = (copy: Copy, line: readonly string[], env = options.env) =>
-        inBox(copy, real, { cwd, env: { ...env, AO_NO_DAEMON: "1" }, command: line }, timeout);
+        inBox(copy, real, { cwd, env: { ...env, AO_NO_DAEMON: "1" }, command: line, words }, limit);
       const onPython = (argv: readonly string[]) =>
         run(work.python, ["python3", "-I", options.orch, ...argv]);
       // argparse refuses the probe before the command runs, so it writes nothing.
@@ -147,7 +147,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
         pinned = acceptsNow(onPython([command, "--now"]).stderr);
         takes.set(command, pinned);
       }
-      const argv = pinNow(given, pinned, options.now);
+      const argv = pinNow(words, pinned, options.now);
       for (const id of uuids(argv.join("\n"))) ids.add(id);
       const start = Date.now();
       const ran = onPython(argv);
