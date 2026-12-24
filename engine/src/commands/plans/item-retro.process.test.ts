@@ -58,6 +58,11 @@ const cases: Case[] = [
     friction("x"),
     line({ event: "friction", repo: "r" }),
   ]),
+  done("rows of no known severity print no counts", [
+    friction("x"),
+    friction("p1"),
+    friction(""),
+  ]),
   done(
     "rows of another repository are not counted",
     THREE.map((r) => r.replace('"r"', '"s"')),
@@ -127,6 +132,11 @@ const cases: Case[] = [
   done(
     "the repository policy sets no minimum gap",
     [retro("start", 180), retro("done", 120), ...THREE.map((r) => r.replace("P1", "P3"))],
+    { files: { "p.md": plan([STATE], REPO), "AGENTS.md": policy('{"min_gap_hours": 0}') } },
+  ),
+  done(
+    "no minimum gap passes a retro closed after now",
+    [retro("start", -30), retro("done", -60), ...THREE.map((r) => r.replace("P1", "P3"))],
     { files: { "p.md": plan([STATE], REPO), "AGENTS.md": policy('{"min_gap_hours": 0}') } },
   ),
   done("the repository policy sets the urgent severity", [friction("P2")], {
