@@ -36,7 +36,20 @@ const unconfigured = (
   };
 };
 
+const aliased = (value: string, over = ""): Record<string, string> => ({
+  "assets.yaml": assets.replace("id: claude", `id: claude\n    aliases: ${value}${over}`),
+});
+
 const cases: Case[] = [
+  unconfigured("provider alias resolves to its pool", "claude_extra", {
+    files: aliased("[claude_extra]"),
+  }),
+  unconfigured(
+    "observed alias of the pool on the receipt",
+    "claude",
+    { files: aliased("[claude_extra]") },
+    { "--provider": "Claude_Extra" },
+  ),
   unconfigured("unconfigured pool provider", "custom-pool"),
   unconfigured(
     "unconfigured pool provider with executed model",
@@ -122,6 +135,30 @@ const cases: Case[] = [
 await runCases(cases);
 
 const pinned: [Case, string][] = [
+  [
+    unconfigured("alias of a metered pool", "claude_extra", {
+      files: aliased("[claude_extra]", "\n    pay_per_use: true"),
+    }),
+    "metered pool",
+  ],
+  [
+    unconfigured("harness-scoped alias", "claude_extra", {
+      files: aliased("{t3: claude_extra}"),
+    }),
+    "provider aliases",
+  ],
+  [unconfigured("malformed aliases", "claude_extra", { files: aliased("5") }), "provider aliases"],
+  [
+    unconfigured("alias shared by two pools", "claude_extra", {
+      files: {
+        "assets.yaml": (aliased("[x]")["assets.yaml"] ?? "").replace(
+          "providers:\n",
+          "providers:\n  - id: other\n    aliases: [x]\n",
+        ),
+      },
+    }),
+    "provider aliases",
+  ],
   [
     unconfigured("unconfigured pool with avoided model", "custom-pool", {
       files: {

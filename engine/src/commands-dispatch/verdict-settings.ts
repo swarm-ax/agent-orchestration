@@ -34,10 +34,35 @@ function pool(assets: YamlMap, id: string): YamlMap | undefined {
   });
 }
 
-/** Python `_pool_id` without harness overlays: canonical configured casing, else `id` itself. */
+const ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
+
+/** Python's list-form provider aliases. A harness-scoped, malformed or ambiguous one depends on the
+ * harness or is refused there, so it is left to Python. */
+function providerAliases(assets: YamlMap): Map<string, string> {
+  const aliases = new Map<string, string>();
+  const providers = assets.get("providers");
+  for (const entry of Array.isArray(providers) ? providers : []) {
+    if (!(entry instanceof Map) || !entry.has("aliases")) continue;
+    const id = entry.get("id") as string;
+    const listed: unknown = entry.get("aliases");
+    if (!Array.isArray(listed)) return deferNow("provider aliases");
+    for (const alias of listed) {
+      if (typeof alias !== "string" || !ALIAS.test(alias)) return deferNow("provider aliases");
+      const key = alias.toLowerCase();
+      const namesake = pool(assets, key)?.get("id") ?? id;
+      if ((aliases.get(key) ?? id) !== id || namesake !== id) deferNow("provider aliases");
+      aliases.set(key, id);
+    }
+  }
+  return aliases;
+}
+
+/** Python `_pool_id` without harness overlays: the pool an alias names, the configured casing of a
+ * pool, else `id` itself. */
 function canonicalPool(assets: YamlMap, id: string): [string, YamlMap | undefined] {
-  const found = pool(assets, id);
-  return [found === undefined ? id : (found.get("id") as string), found];
+  const named = providerAliases(assets).get(id.toLowerCase()) ?? id;
+  const found = pool(assets, named);
+  return [found === undefined ? named : (found.get("id") as string), found];
 }
 
 /** The assets ask Python to check, and name their avoided models as it reads them. */
