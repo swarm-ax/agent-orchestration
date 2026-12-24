@@ -1,14 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -303,23 +294,6 @@ await test("a slow engine run pauses the comparison of that command for a day", 
     const { utimesSync } = await import("node:fs");
     utimesSync(marker, old, old);
     assert.equal((await at.call(["classify"])).python, 1);
-  } finally {
-    at.done();
-  }
-});
-
-await test("an argument naming a pipe, a device or stdin is never read twice", async () => {
-  const at = box();
-  try {
-    const { spawnSync } = await import("node:child_process");
-    assert.equal(spawnSync("mkfifo", [join(at.dir, "pipe")]).status, 0);
-    writeFileSync(join(at.dir, "plain"), "");
-    chmodSync(join(at.dir, "plain"), 0o600);
-    for (const value of ["/dev/stdin", "/proc/self/fd/0", "-", "pipe", "--assets=pipe"]) {
-      const done = await at.call(["plan-check", value]);
-      assert.equal(done.python, 0, value);
-    }
-    assert.equal((await at.call(["plan-check", "plain"])).python, 1);
   } finally {
     at.done();
   }

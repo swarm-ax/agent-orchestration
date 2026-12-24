@@ -170,3 +170,15 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
     [],
   );
 });
+
+await test("an argument naming a pipe, a device or stdin is never compared", () => {
+  const dir = join(base, "pipes");
+  mkdirSync(dir);
+  assert.equal(spawnSync("mkfifo", [join(dir, "pipe")]).status, 0);
+  writeFileSync(join(dir, "plain"), "");
+  const rate = { ...env, AO_ENGINE_SHADOW: "1" };
+  const compared = (value: string): boolean => due(rate, ["plan-check", value], dir, () => 0);
+  for (const value of ["/dev/stdin", "/proc/self/fd/0", "-", "pipe", "--assets=pipe"])
+    assert.equal(compared(value), false, value);
+  assert.equal(compared("plain"), true);
+});
