@@ -84,11 +84,11 @@ class ValidateMatrix(unittest.TestCase):
                 self.assertNotEqual(self.validate(shards, event="pull_request").returncode, 0)
 
     def test_selection_uses_no_ruff(self):
-        selection = WORKFLOW.read_text(encoding="utf-8").split("\n  unit:\n", 1)[0]
+        selection = WORKFLOW.read_text(encoding="utf-8").split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
         self.assertNotIn("pip install ruff", selection)
 
     def test_crashed_selector_yields_a_complete_fallback_plan(self):
-        selection = WORKFLOW.read_text(encoding="utf-8").split("\n  unit:\n", 1)[0]
+        selection = WORKFLOW.read_text(encoding="utf-8").split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
         script = dedent(selection.split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
