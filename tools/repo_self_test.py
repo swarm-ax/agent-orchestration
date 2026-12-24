@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from .repo_checks import PYTHON_FLOOR, cmd_check, run_checks
+from .repo_engine_release import TARGETS
 from .repo_common import CAP, CHANGELOG_PATH, ORCH_SCRIPTS, SKILL_PATH, Report, capped, sh
 from .repo_gate_imports import check_gate_imports
 from .repo_lint import load_config
@@ -260,6 +261,9 @@ def self_test_cases():
         ("guarded file changed with an invalid fragment", "fragment",
          lambda r: (_git_repo(r), _append(r, SKILL_PATH + "SKILL.md", "More text.\n"),
                     _write(r, FIX_FRAGMENT_PATH, FIX_FRAGMENT.replace("patch", "fix"))), "HEAD"),
+        ("engine pin without its release tag", "engine-pins",
+         lambda r: (_git_repo(r), _write(r, SKILL_PATH + "scripts/engine.txt", "".join(
+             f"0.0.1 {target} {'0' * 64}\n" for target in TARGETS))), "HEAD"),
         ("ordinary PR changes a version", "fragment",
          lambda r: (_git_repo(r), _edit(r, ".claude-plugin/plugin.json", "1.0.0", "1.0.1"),
                     _edit(r, SKILL_PATH + "SKILL.md", '"1.0.0"', '"1.0.1"'),

@@ -220,6 +220,7 @@ jobs:
         if: env.METADATA_ONLY != 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }} # read-only: a changed engine.txt row is checked against its attested release
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           MARKER: ${{ steps.validation-key.outputs.marker }}
