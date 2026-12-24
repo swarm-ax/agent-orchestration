@@ -386,6 +386,15 @@ def preference_examples(text, namespaces):
     return set(visit(config))
 
 
+def launcher_preferences(root):
+    """Preferences the sh launcher reads: it names each one in full as preferences.<key>."""
+    try:
+        text = read_text(root, SKILL_PATH + "scripts/orch-launcher.sh")
+    except FileNotFoundError:
+        return {}
+    return {key: SKILL_PATH + "scripts/orch-launcher.sh" for key in re.findall(r"\bpreferences\.([a-z_]+(?:\.[a-z_]+)*)", text)}
+
+
 def check_knobs(root, report):
     spec = importlib.util.spec_from_file_location("repo_knobs", os.path.join(HERE, "repo_knobs.py"))
     knobs = importlib.util.module_from_spec(spec)
@@ -402,7 +411,7 @@ def check_knobs(root, report):
         return
     for key in sorted(preferences & namespaces):
         report.error("knobs", f"preference {key} overlaps nested keys")
-    uses = knobs.preference_uses(sources, ORCH_SCRIPTS, report)
+    uses = {**launcher_preferences(root), **knobs.preference_uses(sources, ORCH_SCRIPTS, report)}
     for key in sorted(uses.keys() - preferences):
         report.error("knobs", f"{uses[key]}: unregistered preference {key}")
     for key in sorted(preferences - uses.keys()):
