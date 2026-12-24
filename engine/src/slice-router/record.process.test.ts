@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
@@ -8,12 +8,14 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   openSync,
   readFileSync,
   readSync,
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -169,6 +171,101 @@ await test("a full file rotates once, keeping one older file", async () => {
     assert.equal(at.lines().length, 1);
   } finally {
     at.done();
+  }
+});
+
+/** A full log: the seed is one long line, so every row after it is a whole line. */
+function fill(at: ReturnType<typeof box>): string {
+  mkdirSync(at.folder, { recursive: true });
+  const seed = "x".repeat(RECORD_LIMIT - 1) + "\n";
+  writeFileSync(at.file, seed);
+  return seed;
+}
+
+const rowsIn = (path: string) =>
+  existsSync(path) ? readFileSync(path, "utf8").split('"command":"classify"').length - 1 : 0;
+
+/** Real processes, each holding until all are up, that record one call at the same moment. */
+async function together(at: ReturnType<typeof box>, count: number): Promise<void> {
+  const script = join(at.dir, "call.mjs");
+  const go = join(at.dir, "go");
+  const module = new URL("./record.ts", import.meta.url).href;
+  writeFileSync(
+    script,
+    `import { existsSync } from "node:fs";
+import { recordCall } from "${module}";
+process.stdout.write("ready");
+while (!existsSync(${JSON.stringify(go)}));
+recordCall(process.env, ["classify"], Date.now(), { exit: 0 });
+`,
+  );
+  const children = Array.from({ length: count }, () => {
+    const child = spawn(process.execPath, [script], { env: at.env, timeout: 60_000 });
+    const ready = new Promise((resolve) => child.stdout.once("data", resolve));
+    const done = new Promise((resolve) => child.once("close", resolve));
+    return { ready, done };
+  });
+  await Promise.all(children.map((child) => child.ready));
+  writeFileSync(go, "");
+  assert.deepEqual(await Promise.all(children.map((child) => child.done)), Array(count).fill(0));
+}
+
+await test("processes that find the log full together lose no record", async () => {
+  for (let trial = 0; trial < 12; trial++) {
+    const at = box();
+    try {
+      const seed = fill(at);
+      await together(at, 8);
+      assert.equal(readFileSync(`${at.file}.1`, "utf8").startsWith(seed), true, `trial ${trial}`);
+      assert.equal(rowsIn(at.file) + rowsIn(`${at.file}.1`), 8, `trial ${trial}`);
+      assert.deepEqual(readdirSync(at.folder).toSorted(), [
+        "engine-calls.jsonl",
+        "engine-calls.jsonl.1",
+      ]);
+    } finally {
+      at.done();
+    }
+  }
+});
+
+await test("a held rotation guard is not waited for, and a stale one does not stop rotation", async () => {
+  const at = box();
+  try {
+    const seed = fill(at);
+    const guard = `${at.file}.rotating-${statSync(at.file).ino}-0`;
+    writeFileSync(guard, "");
+    await call(["classify"], at.env);
+    assert.equal(existsSync(`${at.file}.1`), false);
+    assert.equal(rowsIn(at.file), 1);
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(guard, old, old);
+    await call(["classify"], at.env);
+    assert.equal(readFileSync(`${at.file}.1`, "utf8").startsWith(seed), true);
+    assert.equal(rowsIn(at.file), 1);
+    assert.equal(readdirSync(at.folder).length, 2);
+  } finally {
+    at.done();
+  }
+});
+
+await test("a log that cannot be rotated gets no line and keeps no guard", async () => {
+  const setups: Record<string, (at: ReturnType<typeof box>) => void> = {
+    ".1 is a folder": (at) => mkdirSync(`${at.file}.1/kept`, { recursive: true }),
+    "read-only state folder": (at) => chmodSync(at.folder, 0o500),
+  };
+  for (const [name, setup] of Object.entries(setups)) {
+    const at = box();
+    try {
+      const seed = fill(at);
+      setup(at);
+      const before = readdirSync(at.folder);
+      assert.equal((await call(["classify"], at.env)).code, 3, name);
+      assert.equal(readFileSync(at.file, "utf8"), seed, name);
+      assert.deepEqual(readdirSync(at.folder), before, name);
+    } finally {
+      chmodSync(at.folder, 0o700);
+      at.done();
+    }
   }
 });
 

@@ -73,7 +73,9 @@ Node, and a command the native binary lacks runs on the Python bridge.
 Under `hybrid`, `wire.ts` appends one JSON line per routed call (a ported or followed command) to
 `agent-orchestration/engine-calls.jsonl` under `$XDG_STATE_HOME` (absolute, else `~/.local/state`),
 mode 0600. `AO_ENGINE_RECORD=0` turns it off; `ts` and `python` never record. At 1 MiB the file is
-renamed to `engine-calls.jsonl.1`, replacing the previous one, so readers read both. A record error
+renamed to `engine-calls.jsonl.1`, replacing the previous one, so readers read both. Only one
+process renames a given file (a `.rotating-*` guard, passed over after 60 s if its holder died);
+the others add their line to the full file without waiting. A record error
 is silent and changes no answer, exit code or route. A call that never reaches the router (unported
 command, unreadable settings) has no line.
 
