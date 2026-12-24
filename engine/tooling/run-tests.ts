@@ -120,6 +120,9 @@ if (selected.length === 0 || (group !== undefined && selected[0]?.[1].length ===
 const scratch = mkdtempSync(join(scratchRoot(), "ao-engine-"));
 const env = {
   ...process.env,
+  // A harness may export its own engine choice; a test names the engine it needs.
+  AO_ENGINE: undefined,
+  AO_NATIVE: undefined,
   TMPDIR: scratch,
   TMP: scratch,
   TEMP: scratch,

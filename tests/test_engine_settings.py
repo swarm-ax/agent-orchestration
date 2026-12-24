@@ -4,6 +4,7 @@ import os
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
@@ -27,6 +28,13 @@ class EngineSettings(TestCase):
     def run_check(self, argv, overrides):
         env = {k: v for k, v in os.environ.items() if k not in ("AO_ENGINE", "AO_NATIVE", "AO_PYTHON_CLI")}
         return run_orch(orch, ORCH, argv, Path.home(), {**env, **overrides})
+
+    def test_a_harness_engine_choice_does_not_reach_the_tests(self):
+        probe = "import os, tests; print(sorted({'AO_ENGINE', 'AO_NATIVE'} & set(os.environ)))"
+        done = subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parent.parent,
+                              env={**os.environ, "AO_ENGINE": "hybrid", "AO_NATIVE": "1"},
+                              capture_output=True, text=True)
+        self.assertEqual(done.stdout, "[]\n", done.stderr)
 
     def test_python_pin_without_conflict(self):
         for override in ("", "python"):
