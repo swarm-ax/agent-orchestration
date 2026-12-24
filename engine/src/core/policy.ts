@@ -254,11 +254,13 @@ export function loadPolicy(
   } else {
     return none;
   }
-  for (const [key, value] of check ? policy.fields : []) {
-    const errors = check?.(key, value) ?? [];
-    policy.errors.push(...errors);
-    if (errors.length > 0) policy.invalidFields.add(key);
-  }
+  // A native build throws when a loop runs over `check ? policy.fields : []`.
+  if (check !== undefined)
+    for (const [key, value] of policy.fields) {
+      const errors = check(key, value);
+      policy.errors.push(...errors);
+      if (errors.length > 0) policy.invalidFields.add(key);
+    }
   return { ...policy, typed };
 }
 
