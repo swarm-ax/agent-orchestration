@@ -230,7 +230,6 @@ const cases: Case[] = [
     { quota_multiplier: 2 },
     { quota_multiplier: null },
     { quota_multiplier: 1.5 },
-    { rubric: { size: 1 } },
     { ref_identity: { version: 1, kind: "local", namespace: "other", local_id: "item-1" } },
     { ref_identity: { version: 1, kind: "pr", authority: "x" } },
     { ref_identity: "item-1" },

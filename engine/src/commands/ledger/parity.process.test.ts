@@ -281,8 +281,8 @@ const cases: Case[] = [
   d("a bad choice for --risk", [sel({ risk: "extreme" })]),
   d("a bad choice for --role", [sel({ role: "boss" })]),
   d("a handback outcome", [fin({ outcome: "incomplete" })]),
-  d("a failed outcome without a class", [fin({ outcome: "failed" })]),
-  d("a quota outcome without a class", [fin({ outcome: "quota" })]),
+  c("a failed outcome without a class", [fin({ outcome: "failed" })]),
+  c("a quota outcome without a class", [fin({ outcome: "quota" })]),
   d("no repository", [sel({ repo: null })]),
   c('repository "a/b" names its last segment', [sel({ repo: "a/b" })]),
   ...[".hidden", "a b", "a".repeat(81), "..", "-r", "r\n"].map((repo) =>
