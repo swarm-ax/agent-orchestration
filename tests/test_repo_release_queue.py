@@ -122,6 +122,12 @@ class TestQueuedRelease(unittest.TestCase):
         self.assertTrue(any("enqueuePullRequest" in " ".join(call) for call in calls))
 
     def test_release_waits_when_github_expects_a_required_check_not_yet_reported(self):
+        for error in ('Pull request Required status check "validate" is expected.',
+                      "Pull request 2 of 3 required status checks are expected."):
+            with self.subTest(error=error):
+                self.release_waits_for_expected_checks(error)
+
+    def release_waits_for_expected_checks(self, error):
         root, _ = self.prepare(fragments=((repo.FIX_FRAGMENT_PATH, repo.FIX_FRAGMENT),))
         expected = True
 
@@ -130,7 +136,6 @@ class TestQueuedRelease(unittest.TestCase):
                 if "pullRequest(number:" in argv[6]:
                     return 0, json.dumps({"data": {"repository": {"pullRequest": self.queue_status(root)}}})
                 if expected:
-                    error = 'Pull request Required status check "validate" is expected.'
                     return 1, json.dumps({"data": {"enqueuePullRequest": None},
                                           "errors": [{"type": "UNPROCESSABLE", "message": error}]}) + "gh: " + error
                 return self.admission()

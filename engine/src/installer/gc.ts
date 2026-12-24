@@ -1,13 +1,29 @@
-import { lstatSync, readdirSync, readlinkSync, rmSync, utimesSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readlinkSync,
+  readSync,
+  rmSync,
+  utimesSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { STAGE_PREFIX } from "./files.ts";
-import { isVersion } from "./manifest.ts";
+import { isSha256, isVersion } from "./manifest.ts";
 
 const HOUR_MS = 3_600_000;
 const RECENT_RELEASES = 2;
 const ENTRY = pythonRegex("\\A[a-z0-9]+(?:-[a-z0-9]+){1,2}-[0-9a-f]{12}\\Z");
+/** The launcher records the skill folder that installed a release in `skill.XXXXXXXX`. */
+const RECORD = "skill.";
+const RECORD_BYTES = 4096;
+const PINS_BYTES = 1 << 20;
+const FOLDER_LINE = pythonRegex("\\A/[^\\n\\x00]*\\n\\Z");
 
 export type GcReport = { removed: string[]; kept: string[]; ignored: string[] };
 
@@ -37,46 +53,140 @@ function sweepStaged(dir: string, now: number, dryRun: boolean, removed: string[
   }
 }
 
-/** The last change of a release (stale staged files do not count), or `NaN` for a foreign one. */
-function inspectRelease(dir: string, now: number): number {
-  let modified = lstatSync(dir).mtimeMs;
-  for (const name of readdirSync(dir)) {
-    const entry = join(dir, name);
-    if (!ENTRY.test(name) || !lstatSync(entry).isDirectory()) return Number.NaN;
-    modified = Math.max(modified, lstatSync(entry).mtimeMs);
-    for (const file of readdirSync(entry)) {
-      const found = lstatSync(join(entry, file));
-      const known = file === "orch" || file === "orch.verified" || file.startsWith(STAGE_PREFIX);
-      if (!known || !found.isFile()) return Number.NaN;
-      if (!isStale(file, found.mtimeMs, now)) modified = Math.max(modified, found.mtimeMs);
+/** A regular file of at most `limit` bytes, opened without blocking on a FIFO. */
+function readSmall(path: string | Buffer, limit: number, flags: number): Buffer | undefined {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | flags);
+  try {
+    if (!fstatSync(fd).isFile()) return undefined;
+    const buffer = Buffer.alloc(limit + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const read = readSync(fd, buffer, size, buffer.length - size, size);
+      if (read === 0) break;
+      size += read;
     }
+    return size <= limit ? buffer.subarray(0, size) : undefined;
+  } finally {
+    closeSync(fd);
   }
-  return modified;
 }
 
-export function collectGarbage(cache: string, now: number, dryRun = false): GcReport {
+const isBlank = (line: string, at: number): boolean =>
+  line.charCodeAt(at) === 32 || line.charCodeAt(at) === 9;
+
+/** Splits a line like `read -r version target sha` in one pass: blanks separate, the rest is `sha`. */
+function splitRow(line: string): [string, string, string] {
+  let at = 0;
+  const field = (): string => {
+    while (at < line.length && isBlank(line, at)) at++;
+    const start = at;
+    while (at < line.length && !isBlank(line, at)) at++;
+    return line.slice(start, at);
+  };
+  const version = field();
+  const target = field();
+  while (at < line.length && isBlank(line, at)) at++;
+  let end = line.length;
+  while (end > at && isBlank(line, end - 1)) end--;
+  return [version, target, line.slice(at, end)];
+}
+
+/** The version and SHA-256 of the first row for `target`; the launcher stops there, valid or not. */
+function firstRow(text: string, target: string): string[] | undefined {
+  // `read` drops a last line that has no newline.
+  for (const line of text.split("\n").slice(0, -1)) {
+    const [version, found, sha256] = splitRow(line);
+    if (found === target) return [version, sha256];
+  }
+  return undefined;
+}
+
+/** Whether the skill folder a record names still exists and pins `<version>/<entry>`, as the launcher reads it. */
+function pinnedBy(record: string, version: string, entry: string): boolean {
+  try {
+    const bytes = readSmall(record, RECORD_BYTES, constants.O_NOFOLLOW) ?? Buffer.alloc(0);
+    // One char per byte: the folder name is not necessarily UTF-8, and the path below keeps its bytes.
+    if (!FOLDER_LINE.test(bytes.toString("latin1"))) return false;
+    // The kernel resolves the path, links and `..` included, exactly as the launcher's `read` does
+    // (global skill installs are links; `join` or `realpath` would resolve `link/..` differently on
+    // some Node versions). A followed link can only make collection keep a release.
+    const path = Buffer.concat([bytes.subarray(0, -1), Buffer.from("/scripts/engine.txt")]);
+    const pins = readSmall(path, PINS_BYTES, 0)?.toString("utf8") ?? "";
+    const [pinned, sha256 = ""] = firstRow(pins, entry.slice(0, -13)) ?? [];
+    return pinned === version && isSha256(sha256) && sha256.startsWith(entry.slice(-12));
+  } catch {
+    return false;
+  }
+}
+
+type Inspected = { modified: number; pinned: boolean };
+
+/** The last change of a release (stale staged files do not count), or `undefined` for a foreign one. */
+function inspectRelease(dir: string, version: string, now: number): Inspected | undefined {
+  const release = { modified: lstatSync(dir).mtimeMs, pinned: false };
+  for (const name of readdirSync(dir)) {
+    const entry = join(dir, name);
+    if (!ENTRY.test(name) || !lstatSync(entry).isDirectory()) return undefined;
+    release.modified = Math.max(release.modified, lstatSync(entry).mtimeMs);
+    for (const file of readdirSync(entry)) {
+      const found = lstatSync(join(entry, file));
+      const record = file.startsWith(RECORD);
+      const known = file === "orch" || file === "orch.verified" || file.startsWith(STAGE_PREFIX);
+      if (!(known || record) || !found.isFile()) return undefined;
+      if (!isStale(file, found.mtimeMs, now))
+        release.modified = Math.max(release.modified, found.mtimeMs);
+      if (record && !release.pinned) release.pinned = pinnedBy(join(entry, file), version, name);
+    }
+  }
+  return release;
+}
+
+export type GcOptions = {
+  /** The release just installed. */
+  keep?: string;
+  /** Runs before the last check of a release about to be deleted (a test seam). */
+  beforeRemove?: (dir: string) => void;
+};
+
+/**
+ * Keeps `current`, `keep`, releases a recorded skill folder still pins, the 2 most recent others
+ * and any release changed in the last 24 hours.
+ */
+export function collectGarbage(
+  cache: string,
+  now: number,
+  dryRun = false,
+  { keep, beforeRemove }: GcOptions = {},
+): GcReport {
   const report: GcReport = { removed: [], kept: [], ignored: [] };
   const active = currentLink(cache)?.split("/")[0];
   sweepStaged(cache, now, dryRun, report.removed);
-  const releases: { name: string; modified: number }[] = [];
+  const releases: ({ name: string } & Inspected)[] = [];
   for (const name of readdirSync(cache).filter(isVersion)) {
     const dir = join(cache, name);
-    const modified = lstatSync(dir).isDirectory() ? inspectRelease(dir, now) : Number.NaN;
-    if (!Number.isNaN(modified))
+    const found = lstatSync(dir).isDirectory() ? inspectRelease(dir, name, now) : undefined;
+    if (found !== undefined)
       for (const entry of readdirSync(dir))
         sweepStaged(join(dir, entry), now, dryRun, report.removed);
-    if (name === active) report.kept.push(name);
-    else if (Number.isNaN(modified)) report.ignored.push(name);
-    else releases.push({ name, modified });
+    if (name === active || name === keep) report.kept.push(name);
+    else if (found === undefined) report.ignored.push(name);
+    else releases.push({ name, ...found });
   }
   releases.sort((a, b) => b.modified - a.modified);
-  for (const [index, { name, modified }] of releases.entries()) {
-    if (index < RECENT_RELEASES || now - modified < 24 * HOUR_MS) {
+  for (const [index, { name, modified, pinned }] of releases.entries()) {
+    if (pinned || index < RECENT_RELEASES || now - modified < 24 * HOUR_MS) {
       report.kept.push(name);
       continue;
     }
-    if (!dryRun) rmSync(join(cache, name), { recursive: true });
-    report.removed.push(join(cache, name));
+    const dir = join(cache, name);
+    beforeRemove?.(dir);
+    // A launcher outside the install lock may have recorded a pin since the first look.
+    if (inspectRelease(dir, name, now)?.pinned !== false) {
+      report.kept.push(name);
+      continue;
+    }
+    if (!dryRun) rmSync(dir, { recursive: true });
+    report.removed.push(dir);
   }
   return report;
 }

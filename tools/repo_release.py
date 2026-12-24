@@ -420,8 +420,9 @@ def enqueue_ready_release(root, run, pr, url):
         result = release_graphql(root, run, QUEUE_ENQUEUE, id=pr["id"], head=pr["headRefOid"])
     except ValueError as exc:
         # GitHub reports a required check that has not started yet (for example a job that waits on shards) as
-        # "Required status check ... is expected"; wait for it like a pending check instead of failing the release.
-        if re.search(r"Required status check .+ is expected", str(exc)):
+        # "Required status check ... is expected" (or, for several, "N of M required status checks are expected");
+        # wait for them like a pending check instead of failing the release.
+        if re.search(r"Required status check .+ is expected|\d+ of \d+ required status checks are expected", str(exc)):
             return None
         raise
     entry = result["enqueuePullRequest"]["mergeQueueEntry"]
