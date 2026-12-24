@@ -182,6 +182,8 @@ void test("B7: assets landing reads that changed or cannot be read after the dec
       `${DECIDED}harnesses:\n  codex:\n    preferences:\n      review:\n        signal: comment\n`,
     ],
     ["preferences gone", "models: []\n"],
+    ["truncated before review's signal", DECIDED.slice(0, DECIDED.indexOf("    signal: label"))],
+    ["truncated to nothing", ""],
     ["unreadable", new PyOSError("Permission denied")],
     ["unparseable", new PyValueError("assets.yaml: expected a top-level mapping")],
     ["not a mapping", "- review\n"],
@@ -279,6 +281,24 @@ void test("B7: a changed file whose landing values hold a number holds, as the e
   for (const [name, text, again, held] of rows)
     for (const range of [live(), null])
       assert.equal(holds(A, range, decided(text, again)), held, name);
+});
+
+void test("B7: the guard keeps the assets text it was built from, so a seam that reads it again holds", () => {
+  // `decided` read from the file each time: Python keeps the policy it admitted, so a change after
+  // the decision holds even though both reads now agree.
+  let file = DECIDED;
+  const assets: DecidedAssets = {
+    get decided() {
+      return file;
+    },
+    read: () => file,
+  };
+  const guard = effectGuard(A, assets);
+  file = edited("merge_queue: true", "merge_queue: false");
+  assert.throws(
+    () => guard(null),
+    (error) => error instanceof PyValueError && error.message === IDENTITY_CHANGED,
+  );
 });
 
 /** `DECIDED` with a landing list holding `item`. */
