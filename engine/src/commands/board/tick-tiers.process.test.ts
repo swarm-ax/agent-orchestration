@@ -168,10 +168,14 @@ const cases: Case[] = [
         "\nnot json\n",
     }),
   ),
-  // The launcher's variables Python's tick never reads.
-  ...["AO_BIN_PATH", "AO_OFFLINE", "AO_NO_DAEMON"].map((name) =>
-    run(`the launcher's ${name}`, host({}, { vars: { [name]: "1" } })),
-  ),
+  // The launcher's variables and the native binary's build stamps, which Python's tick never reads.
+  ...[
+    "AO_BIN_PATH",
+    "AO_OFFLINE",
+    "AO_NO_DAEMON",
+    "AO_BUILD_ENGINE_VERSION",
+    "AO_BUILD_SOURCE_TREE",
+  ].map((name) => run(`${name}, which Python never reads`, host({}, { vars: { [name]: "1" } }))),
 
   defers(
     "a fast Codex tier",
