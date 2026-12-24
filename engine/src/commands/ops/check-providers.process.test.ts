@@ -136,6 +136,29 @@ const cases: Case[] = [
     "{id: a, probe: {kind: claude, config_dir: '~/one/missing'}}",
     "{id: b, probe: {kind: claude, config_dir: '~/one-link/missing'}}",
   ),
+  bad(
+    "one account spelled with `..` after a link",
+    "{id: a, probe: {kind: antigravity, home: '~/current/..'}}",
+    "{id: b, probe: {kind: antigravity, home: '~/accounts/demo'}}",
+  ),
+  bad(
+    "a fast tier where `..` leads once normalised",
+    "{id: a, probe: {kind: codex, codex_home: '~/current/..'}}",
+  ),
+  ...["~/dangling/", "~//dangling//"].map((spelling) =>
+    bad(
+      `one account behind a dangling link spelled ${spelling}`,
+      `{id: a, probe: {kind: claude, config_dir: '${spelling}'}}`,
+      "{id: b, probe: {kind: claude, config_dir: '~/nowhere'}}",
+    ),
+  ),
+  bad(
+    "one model under two spellings with different policies",
+    two(
+      "{name: blocked, policy: avoid, models: [anthropic/claude-opus-5-5]}",
+      "{name: quota, policy: normal, models: [Anthropic Claude Opus 5.5]}",
+    ),
+  ),
   bad("a blank antigravity home", "{id: a, probe: {kind: antigravity, home: ' '}}"),
   bad("a claude home", "{id: a, probe: {kind: claude, home: '~/one'}}"),
   bad("a codex home", "{id: a, probe: {kind: codex, home: '~/one'}}"),
@@ -144,7 +167,11 @@ const cases: Case[] = [
 await test("a host's provider pools answer as Python or defer", () => {
   const dir = mkdtempSync(join(tmpdir(), "check-providers-"));
   try {
-    for (const path of ["work", "one", "two"]) mkdirSync(join(dir, path));
+    for (const path of ["work", "one", "two", "accounts/demo/profile"])
+      mkdirSync(join(dir, path), { recursive: true });
+    symlinkSync("accounts/demo/profile", join(dir, "current"));
+    // Only a `..` collapsed before its link is followed leads here.
+    writeFileSync(join(dir, "config.toml"), 'service_tier = "fast"\n');
     symlinkSync("one", join(dir, "one-link"));
     symlinkSync("nowhere", join(dir, "dangling"));
     const env = { HOME: dir, PATH: process.env.PATH ?? "/usr/bin:/bin" };

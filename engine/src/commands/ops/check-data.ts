@@ -143,7 +143,12 @@ function separateGroups(groups: YamlValue, catalog: YamlMap): boolean {
     const name = slug(group.get("name") ?? "");
     if (name === "" || names.has(name)) return false;
     names.add(name);
-    const keys = groupKeys(group, catalog);
+    // The harness note compares the written names, so they count beside the catalog ones.
+    const written = group.get("models");
+    const keys = [
+      ...groupKeys(group, catalog),
+      ...(Array.isArray(written) ? written.map(slug) : []),
+    ];
     if (keys.some((key) => models.has(key))) return false;
     for (const key of keys) models.add(key);
   }

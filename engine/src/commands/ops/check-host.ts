@@ -114,11 +114,22 @@ export function plainPolicy(ctx: OpsContext): boolean {
   );
 }
 
-function homePath(ctx: OpsContext, path: string): string {
+function expanded(ctx: OpsContext, path: string): string {
   if (!path.startsWith("~")) return fromCwd(ctx.cwd, path);
-  if ((path !== "~" && !path.startsWith("~/")) || ctx.env.HOME === undefined)
+  if ((path !== "~" && !path.startsWith("~/")) || (ctx.env.HOME ?? "") === "")
     deferNow("home directory needs Python");
   return `${ctx.env.HOME}${path.slice(1)}`;
+}
+
+/**
+ * The path without empty and `.` parts, as Python's `realpath` and `abspath` read it. They disagree
+ * on `..` after a link, so that is Python's.
+ */
+function homePath(ctx: OpsContext, path: string): string {
+  const full = expanded(ctx, path);
+  const parts = full.split("/").filter((part) => part !== "" && part !== ".");
+  if (parts.includes("..")) deferNow("a `..` in a home path needs Python");
+  return `${full.startsWith("/") ? "/" : ""}${parts.join("/")}`;
 }
 
 const ACCOUNTS = {
