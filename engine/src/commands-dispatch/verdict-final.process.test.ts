@@ -103,6 +103,7 @@ const cases: Case[] = [
     args: [...final(), "--repo-dir", ".."],
     cwd: "sub",
   }),
+  made({ name: "from outside the checkout", args: [...final(), "--repo-dir", "work"], cwd: ".." }),
   made({ name: "a named harness", args: [...final(), "--harness", "codex"] }),
   made({ name: "a turn not given", args: final({ "--worker-run": null }) }),
   made({ name: "a decision without a cycle", ledger: ledger(cap({ cycle: undefined })) }),
