@@ -6,16 +6,16 @@ import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseFlagsWith, type Rules, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
+import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
+import { holdHost } from "./read-host.ts";
 import {
-  editPlan,
-  locate,
-  requireSandbox,
-  type Edit,
-  type Plan,
-  type PlansEnv,
-} from "./plan-file.ts";
-import { holdOf, readRecords, recordLine, scopeOf, withoutMd, type Records } from "./records.ts";
+  holdOf,
+  readRecords,
+  recordLine,
+  requireNoChildren,
+  scopeOf,
+  type Records,
+} from "./records.ts";
 
 const SAFE = pythonRegex(String.raw`^[\x01-\x7f]*\Z`);
 export const RULES: Rules = {
@@ -24,8 +24,6 @@ export const RULES: Rules = {
   },
   value: (value) => SAFE.test(value),
 };
-const TABLE_ROW = pythonRegex(String.raw`^[\t-\r\x1c-\x20]*\|`);
-const THREAD = pythonRegex("thread", "i");
 const SHELL_SAFE = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 
@@ -54,14 +52,6 @@ function withRecords(plan: Plan, start: number, index: number | undefined, recor
   const record = records.size > 0 ? [recordLine(records, eol)] : [];
   lines.splice(at, index === undefined ? 0 : 1, ...record);
   return lines;
-}
-
-/** A pause lists the children and due wakeups it must cancel: only a plan with none has a fixed output. */
-function requireNoChildren(plan: Plan, [start, end]: readonly [number, number]): void {
-  const rows = plan.plain.slice(start, end);
-  const threaded = rows.some((line) => TABLE_ROW.test(line) && THREAD.test(line));
-  if (threaded || !isAbsent(withoutMd(plan.path) + ".threads.json"))
-    deferNow("a pause lists child threads");
 }
 
 function decide(command: "pause" | "resume", name: string, reason: string, plan: Plan): Edit {
@@ -121,8 +111,10 @@ export function runPlansHold(
     const reason = flags.get("--reason");
     if (typeof name !== "string" || (command === "pause") !== (typeof reason === "string"))
       return deferNow("argparse decides");
-    requireSandbox(env, false);
-    const path = locate(env, name);
+    const { followups } = holdHost(env, false);
+    // A pause also lists the due followups of the assets, from the catalog and the clock.
+    if (command === "pause" && followups) deferNow("a pause lists due followups");
+    const path = locateNamed(env, name);
     if (path === undefined) return (command === "pause" ? runPause : runResume)(argv, env);
     return editPlan(env, path, (plan) => decide(command, name, String(reason ?? ""), plan));
   });

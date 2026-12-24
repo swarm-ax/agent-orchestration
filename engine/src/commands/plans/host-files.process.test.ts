@@ -1,0 +1,274 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { comparable } from "../shared/lock-files.process.test.ts";
+import type { CommandResult } from "../shared/result.ts";
+import {
+  runPlansDecide,
+  runPlansItem,
+  runPlansPause,
+  runPlansReopen,
+  runPlansResume,
+  type PlansEnv,
+} from "./entry.ts";
+
+// Differential parity for the plan commands over host files: an assets file with text beyond ASCII,
+// and plans reached through links. Both sandboxes run orch.py and the port; a `defers` case must
+// hand over, write nothing, and the oracle is not run for it.
+const root = new URL("../../../../", import.meta.url).pathname;
+const oracle = process.env.ORCH_BIN ?? "";
+const orch =
+  oracle !== ""
+    ? { file: oracle, lead: [] as string[] }
+    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+const python = dirname(execFileSync("which", ["python3"], { encoding: "utf8" }).trim());
+const PATH = `${python}:/bin`;
+const NOW = ["--now", "2026-02-03T04:05:06+00:00"];
+
+const text = (records = "", state = "pendiente"): string =>
+  [
+    "# Plan — señal",
+    "",
+    "## Current state",
+    "Owner thread: t-1",
+    records,
+    "",
+    "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    `| a | Revisión | ${state} |  | yes: ¿sí? |  |  |  |  |`,
+    "",
+    "## History",
+    "",
+  ].join("\n");
+/** A pause lists the children of a Threads column, so its plans have none. */
+const childless = text()
+  .replace(" Threads |", "")
+  .replace("| --- | --- | --- | --- | --- | --- |", "| --- | --- | --- | --- | --- |")
+  .replace("yes: ¿sí? |  |", "yes: ¿sí? |");
+const paused = text('<!-- orch:paused {"plan": "x"} -->');
+const closed = text("<!-- orch:closed 2026-01-02T03:04:05+00:00 -->");
+const ASSETS = [
+  "# Preferencias del dueño",
+  "preferences:",
+  "  board:",
+  "    state_prefixes: {pending: [pendiente], needs-owner: [te necesita], blocked: [bloqueado]}",
+  "providers:",
+  "  - id: codex",
+  "    name: Proveedor — principal",
+  "",
+].join("\n");
+
+type Case = {
+  name: string;
+  command: string;
+  args: string[];
+  /** Files below the assets directory (`HOME`) or, under `work/`, the working directory. */
+  files: Record<string, string>;
+  /** Links by the same naming: path -> target. */
+  links?: Record<string, string>;
+  defers?: string;
+};
+
+const assets = { "home/assets.yaml": ASSETS };
+const local = (body: string): Record<string, string> => ({ ...assets, "work/p.md": body });
+/** The plan lives in a hidden folder outside the assets directory and `plans/p.md` links to it. */
+const stored = (body: string, extra: Record<string, string> = assets) => ({
+  files: { ...extra, "store/.dot/plans/p.md": body },
+  links: { "home/plans/p.md": "store/.dot/plans/p.md" },
+});
+const workLink = (body: string, extra: Record<string, string> = {}) => ({
+  files: { ...extra, "work/.store/real.md": body },
+  links: { "work/p.md": "work/.store/real.md" },
+});
+
+const pause = ["--plan", "p", "--reason", "waiting"];
+const localPause = ["--plan", "p.md", "--reason", "waiting"];
+const cases: Case[] = [
+  { name: "pause with assets", command: "pause", args: localPause, files: local(childless) },
+  { name: "resume with assets", command: "resume", args: ["--plan", "p.md"], files: local(paused) },
+  { name: "reopen with assets", command: "plan", args: ["reopen", "p.md"], files: local(closed) },
+  { name: "pause a linked plan", command: "pause", args: pause, ...stored(childless) },
+  { name: "resume a linked plan", command: "resume", args: ["--plan", "p"], ...stored(paused) },
+  { name: "reopen a linked plan", command: "plan", args: ["reopen", "p"], ...stored(closed) },
+  {
+    name: "pause a linked plan in the working directory",
+    command: "pause",
+    args: ["--plan", "p.md", "--reason", "r"],
+    ...workLink(childless),
+  },
+  {
+    name: "reopen a linked plan in the working directory",
+    command: "plan",
+    args: ["reopen", "p.md"],
+    ...workLink(closed),
+  },
+  {
+    name: "item edits a linked plan and names it by its slug",
+    command: "item",
+    args: ["p", "a", "--state", "in progress", "--no-needs-owner", ...NOW],
+    ...stored(text()),
+  },
+  {
+    name: "item ready reads a linked plan",
+    command: "item",
+    args: ["ready", "p"],
+    ...stored(text()),
+  },
+  {
+    name: "decide answers a linked plan by name",
+    command: "decide",
+    args: ["p", "a", "yes", "--source", "t-9", ...NOW],
+    ...stored(text()),
+  },
+  {
+    name: "pause beside an empty followups list",
+    command: "pause",
+    args: localPause,
+    files: { "home/assets.yaml": `${ASSETS}followups: []\n`, "work/p.md": childless },
+  },
+  {
+    name: "pause beside a followup",
+    command: "pause",
+    args: localPause,
+    files: { "home/assets.yaml": `${ASSETS}followups:\n  - ref: a\n`, "work/p.md": childless },
+    defers: "followups",
+  },
+  {
+    name: "pause beside a harness overlay",
+    command: "pause",
+    args: localPause,
+    files: { "home/assets.yaml": `${ASSETS}harnesses: {}\n`, "work/p.md": childless },
+    defers: "not modelled",
+  },
+  {
+    name: "reopen under a Board policy override",
+    command: "plan",
+    args: ["reopen", "p.md"],
+    files: { ...local(closed), "work/AGENTS.md": '## Orchestration\n- Board: {"language":"es"}\n' },
+    defers: "Board",
+  },
+  {
+    name: "decide beside a gate index",
+    command: "decide",
+    args: ["p", "a", "yes", ...NOW],
+    ...stored(text(), { ...assets, "home/ledger.jsonl.gates.json": "{}" }),
+    defers: "gate index",
+  },
+  {
+    name: "a link to a plan under a path beyond ASCII",
+    command: "pause",
+    args: pause,
+    files: { ...assets, "store/señal/p.md": text() },
+    links: { "home/plans/p.md": "store/señal/p.md" },
+    defers: "plan path",
+  },
+  {
+    name: "a dangling link in the plans directory",
+    command: "pause",
+    args: pause,
+    files: assets,
+    links: { "home/plans/p.md": "store/gone.md" },
+    defers: "dangling",
+  },
+  {
+    name: "a link to a directory",
+    command: "plan",
+    args: ["reopen", "p"],
+    files: { ...assets, "store/d/x": "" },
+    links: { "home/plans/p.md": "store/d" },
+    defers: "plain file",
+  },
+];
+
+function build(spec: Case): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "host-files-")));
+  for (const name of ["home", "work"]) mkdirSync(join(dir, name));
+  for (const [name, body] of Object.entries(spec.files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), body);
+  }
+  for (const [name, target] of Object.entries(spec.links ?? {})) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    symlinkSync(join(dir, target), join(dir, name));
+  }
+  return dir;
+}
+function tree(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of readdirSync(dir, { recursive: true }).map(String).sort()) {
+    const path = join(dir, name);
+    const info = lstatSync(path);
+    if (info.isSymbolicLink()) out[name] = `link ${readlinkSync(path).replace(dir, "<box>")}`;
+    else if (info.isFile())
+      out[name] =
+        `${(info.mode & 0o7777).toString(8)} ${comparable(name, readFileSync(path).toString("latin1"))}`;
+  }
+  return out;
+}
+
+const runners: Record<string, (args: readonly string[], env: PlansEnv) => CommandResult> = {
+  pause: runPlansPause,
+  resume: runPlansResume,
+  plan: runPlansReopen,
+  item: runPlansItem,
+  decide: runPlansDecide,
+};
+
+for (const spec of cases) {
+  await test(spec.name, { timeout: 20000 }, () => {
+    const [mine, theirs] = [build(spec), build(spec)];
+    try {
+      const env: PlansEnv = {
+        cwd: join(mine, "work"),
+        assetsPath: join(mine, "home/assets.yaml"),
+        home: join(mine, "home"),
+        repoRoot: join(mine, "work"),
+        env: { PATH, LANG: "C.UTF-8", AGENT_ORCHESTRATION_ASSETS: join(mine, "home/assets.yaml") },
+      };
+      const before = tree(mine);
+      const run = runners[spec.command];
+      assert.ok(run !== undefined);
+      const actual = run(spec.args, env);
+      if (spec.defers !== undefined) {
+        assert.equal(actual.status, "defer", JSON.stringify(actual));
+        assert.ok(JSON.stringify(actual).includes(spec.defers), JSON.stringify(actual));
+        assert.deepEqual(tree(mine), before);
+        return;
+      }
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      const py = spawnSync(orch.file, [...orch.lead, spec.command, ...spec.args], {
+        cwd: join(theirs, "work"),
+        encoding: "utf8",
+        env: {
+          HOME: join(theirs, "home"),
+          PATH,
+          LANG: "C.UTF-8",
+          AGENT_ORCHESTRATION_ASSETS: join(theirs, "home/assets.yaml"),
+        },
+      });
+      const same = (out: string, dir: string): string => out.replaceAll(dir, "<box>");
+      assert.equal(same(actual.stdout, mine), same(py.stdout, theirs));
+      assert.equal(actual.stderr, py.stderr);
+      assert.equal(actual.exitCode, py.status);
+      assert.deepEqual(tree(mine), tree(theirs));
+    } finally {
+      rmSync(mine, { recursive: true, force: true });
+      rmSync(theirs, { recursive: true, force: true });
+    }
+  });
+}

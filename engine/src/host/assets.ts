@@ -139,7 +139,11 @@ export function openAssets(input: HostInput): AssetsView {
     validPrefixes(preference(assets, "board.state_prefixes")) ?? defaultStatePrefixes;
   const aliases = repoAliases(preference(assets, "ledger.repo_aliases"));
   const pools = poolsOf(assets.get("providers"));
+  const followups = assets.get("followups");
   return {
+    followups:
+      !(followups === undefined || followups === null) &&
+      !(Array.isArray(followups) && followups.length === 0),
     board: {
       prefixes,
       folded: fold(prefixes),

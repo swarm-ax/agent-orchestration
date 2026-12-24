@@ -6,6 +6,8 @@ import {
   openSync,
   readSync,
   realpathSync,
+  statSync,
+  type Stats,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -77,50 +79,61 @@ export function requireSandbox(env: PlansEnv, policy: boolean): void {
 }
 
 /**
- * The real path of an existing plan file the oracle would open for `--plan <name>`, or `undefined`
- * when nothing exists there (the refusal for a missing plan belongs to the caller). A link, a
- * directory, a special file, ENOTDIR or any other spelling defers.
+ * The real path of the plain file at `full`, links followed as `os.path.realpath` does, or
+ * `undefined` when nothing is there. A dangling link, a directory, a special file, ENOTDIR or a
+ * real path that is not printable ASCII defers.
  */
-export function locate(env: PlansEnv, name: string): string | undefined {
-  if (!SPELLING.test(name)) return undefined;
-  const full = resolve(env.cwd, name);
-  let info;
+function planAt(full: string): string | undefined {
+  let info: Stats;
   try {
     info = lstatSync(full);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     return deferNow("plan unreadable for a reason other than absence");
   }
-  if (!info.isFile()) deferNow("plan is a link or not a plain file");
-  const path = join(realpathSync(dirname(full)), basename(full));
-  if (!SPELLING.test(path)) deferNow("plan path needs Python");
-  return path;
-}
-
-/**
- * `_item_path` for a name a read-only form was given: a bare name that names nothing in the working
- * directory is `plans/<name>.md` beside assets.yaml.
- */
-export function locateNamed(env: PlansEnv, name: string): string | undefined {
-  const beside = !SPELLING.test(name) || name.includes("/") || !isAbsent(resolve(env.cwd, name));
-  if (beside) return locate(env, name);
-  const file = name.endsWith(".md") ? name : `${name}.md`;
-  const full = resolve(dirname(resolve(env.cwd, env.assetsPath)), "plans", file);
-  if (isAbsent(full)) return undefined;
-  if (!lstatSync(full).isFile()) deferNow("plan is a link or not a plain file");
-  const path = join(realpathSync(dirname(full)), file);
+  if (info.isSymbolicLink()) {
+    try {
+      info = statSync(full);
+    } catch {
+      return deferNow("plan is a dangling link or unreadable");
+    }
+  }
+  if (!info.isFile()) deferNow("plan is not a plain file");
+  const path = realpathSync(full);
   if (!PRINTED.test(path)) deferNow("plan path needs Python");
   return path;
 }
 
 /**
- * `_item_path(slug) == realpath(plan)`: a name that exists beside the caller is that file (links
- * followed), any other name is `<assets dir>/plans/<name>.md`.
+ * The real path of the existing plan file the oracle would open for `--plan <name>`, or `undefined`
+ * when nothing exists there (the refusal for a missing plan belongs to the caller). Any other
+ * spelling than plain segments is left to the caller too.
+ */
+export function locate(env: PlansEnv, name: string): string | undefined {
+  return SPELLING.test(name) ? planAt(resolve(env.cwd, name)) : undefined;
+}
+
+/**
+ * `_item_path`: a bare name that names nothing in the working directory is `plans/<name>.md`
+ * beside assets.yaml.
+ */
+export function locateNamed(env: PlansEnv, name: string): string | undefined {
+  const beside = !SPELLING.test(name) || name.includes("/") || !isAbsent(resolve(env.cwd, name));
+  if (beside) return locate(env, name);
+  const file = name.endsWith(".md") ? name : `${name}.md`;
+  return planAt(resolve(dirname(resolve(env.cwd, env.assetsPath)), "plans", file));
+}
+
+/**
+ * `_item_path(slug) == realpath(plan)`: a name that exists beside the caller is that file, any
+ * other name is `<assets dir>/plans/<name>.md`, links followed either way.
  */
 export function namesPlan(env: PlansEnv, assets: string, slug: string, plan: string): boolean {
-  const here = resolve(env.cwd, slug);
-  if (isAbsent(here))
-    return resolve(dirname(resolve(env.cwd, assets)), "plans", `${slug}.md`) === plan;
+  let here = resolve(env.cwd, slug);
+  if (isAbsent(here)) {
+    here = resolve(dirname(resolve(env.cwd, assets)), "plans", `${slug}.md`);
+    if (isAbsent(here)) return false;
+  }
   try {
     return realpathSync(here) === plan;
   } catch {
