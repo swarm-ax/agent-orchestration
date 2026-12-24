@@ -1,7 +1,8 @@
 // #617 twin replay T2: the private work folder with one copy of the config and state folders per
 // engine. Both copies start byte for byte as the real folders, the real folders stay as they were,
 // a resync makes the engine's copy match Python's on the paths a call touched without reaching
-// through a link, and a signal that stops the process takes the work folder with it.
+// through a link, and a signal that stops the process takes the work folder with it. The watcher
+// ends with its folder.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
@@ -60,6 +61,24 @@ function signalled(leader: number, signal: NodeJS.Signals): void {
   }
 }
 
+/** The processes whose command line names `path`: the watchers of the work folders under it. */
+function naming(path: string): string[] {
+  return readdirSync("/proc").filter((pid) => {
+    try {
+      return /^\d+$/u.test(pid) && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(path);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Whether no watcher names `path` within a few seconds. */
+async function unwatched(path: string): Promise<boolean> {
+  for (let tries = 0; tries < 60 && naming(path).length > 0; tries++)
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  return naming(path).length === 0;
+}
+
 /** The tree of `config` and `state` under one root, as a copy holds them. */
 const both = (config: string, state: string) =>
   new Map([
@@ -68,7 +87,7 @@ const both = (config: string, state: string) =>
   ]);
 
 void test("each engine's copy starts as the real folders, in a private folder", () =>
-  folders((real, scratch) => {
+  folders(async (real, scratch) => {
     const before = both(real.config, real.state);
     const work = workdir(real, scratch);
     assert.equal(statSync(work.root).mode & 0o777, 0o700);
@@ -78,8 +97,10 @@ void test("each engine's copy starts as the real folders, in a private folder", 
       assert.equal(existsSync(copy.tmp), true);
     }
     assert.notEqual(work.python.root, work.engine.root);
+    assert.equal(naming(work.root).length, 1, "one watcher");
     removeWorkdir(work);
     assert.equal(existsSync(work.root), false);
+    assert.equal(await unwatched(work.root), true, "the watcher ends with the folder");
     assert.equal(same(before, both(real.config, real.state)), true, "the real folders");
   }));
 
@@ -184,7 +205,7 @@ void test("a work folder refuses real folders that do not exist", () =>
   }));
 
 void test("a copy that fails leaves no work folder behind", () =>
-  folders((real, scratch) => {
+  folders(async (real, scratch) => {
     const shims = join(scratch, "..", "shims");
     mkdirSync(shims);
     writeFileSync(join(shims, "cp"), "#!/bin/sh\nexit 1\n");
@@ -197,4 +218,5 @@ void test("a copy that fails leaves no work folder behind", () =>
       process.env["PATH"] = path;
     }
     assert.deepEqual(readdirSync(scratch), []);
+    assert.equal(await unwatched(scratch), true, "the watcher ends with the folder");
   }));

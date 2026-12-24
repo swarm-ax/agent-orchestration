@@ -1,8 +1,10 @@
 // #617 twin replay T2: what a side's box lets a command do. A run past `timeoutMs` is killed with
 // everything it started and ends with exit -1, so a hung side reads as a failure and writes nothing
-// later. The command cannot write outside its copy and TMPDIR, sees /tmp, reaches no network and no
-// socket in the user's runtime folder, and holds only the call's environment and its TMPDIR. These
-// tests need bwrap with user namespaces and are skipped, with that reason, where it is missing.
+// later. The command cannot write outside its copy and TMPDIR, sees of /tmp only the paths its call
+// names, reaches no network and no socket in /tmp or the user's runtime folder, and holds only the
+// call's environment and its TMPDIR; bwrap itself, on the host, gets none of it. These tests need
+// bwrap with user namespaces and are skipped, with that reason, where it is missing, unless
+// `AO_REQUIRE_ENGINE_SANDBOX=1` says it must work there.
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -19,7 +21,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
-import { bwrapWorks, inBox, type Copy, type Real } from "./box.ts";
+import { bwrapWorks, inBox, REFUSAL, type Copy, type Real } from "./box.ts";
 
 const PATH = process.env["PATH"] ?? "/usr/bin:/bin";
 
@@ -75,7 +77,7 @@ const writes = () =>
         const into = join(real.config, "copied");
         const command = ["sh", "-c", write, "sh", outside, top, into];
         const ran = inBox(copy, real, { cwd: top, env: { PATH }, command }, 10_000);
-        assert.equal(ran.stdout, "seen\n", "/tmp is visible");
+        assert.equal(ran.stdout, "seen\n", "a path under /tmp the call names is visible");
         assert.deepEqual(
           [existsSync(join(outside, "new")), existsSync(join(top, "new"))],
           [false, false],
@@ -99,6 +101,18 @@ const reaches = () =>
     } finally {
       server.close();
     }
+    const sockets = mkdtempSync(join("/tmp", "ao-twin-socket-"));
+    const unix = createServer((socket) => socket.destroy());
+    try {
+      const path = join(sockets, "s.sock");
+      await new Promise<void>((listening) => unix.listen(path, listening));
+      const dial = `import socket; socket.socket(socket.AF_UNIX).connect(${JSON.stringify(path)})`;
+      const call = { cwd: top, env: { PATH }, command: ["python3", "-I", "-c", dial] };
+      assert.notEqual(inBox(copy, real, call, 10_000).exit, 0, "no socket under /tmp");
+    } finally {
+      unix.close();
+      rmSync(sockets, { recursive: true, force: true });
+    }
     const runtime = `/run/user/${process.getuid?.() ?? 0}`;
     if (!existsSync(runtime) || readdirSync(runtime).length === 0) return;
     const listed = inBox(
@@ -120,6 +134,15 @@ const holds = () =>
       `PWD=${top}`,
       `TMPDIR=${copy.tmp}`,
     ]);
+    const line = inBox(copy, real, { ...call, command: ["cat", "/proc/1/cmdline"] }, 10_000).stdout;
+    assert.ok(line.includes("bwrap"), "the box's first process is bwrap");
+    assert.equal(line.includes("kept"), false, "no value of the call's environment is on its line");
+    const environ = inBox(copy, real, { ...call, command: ["cat", "/proc/1/environ"] }, 10_000);
+    assert.deepEqual(
+      [environ.exit, environ.stdout],
+      [0, ""],
+      "bwrap itself runs with no environment",
+    );
     const bare = { cwd: top, env: { PATH: "/nonexistent" }, command: ["/usr/bin/env"] };
     assert.match(
       inBox(copy, real, bare, 10_000).stdout,
@@ -133,8 +156,12 @@ void test(
   { skip: bwrapWorks() ? false : "needs bwrap with user namespaces" },
   async (t) => {
     await t.test("a side that runs past its time is killed with all it started", late);
-    await t.test("a side writes only its copy and TMPDIR, and sees /tmp", writes);
-    await t.test("a side reaches no network and no socket in the runtime folder", reaches);
+    await t.test("a side writes only its copy and TMPDIR, and sees its paths in /tmp", writes);
+    await t.test("a side reaches no network and no socket in /tmp or the runtime folder", reaches);
     await t.test("a side holds only the call's environment and its own TMPDIR", holds);
   },
 );
+
+void test("bwrap works wherever the sandbox is required", () => {
+  if (process.env["AO_REQUIRE_ENGINE_SANDBOX"] === "1") assert.equal(bwrapWorks(), true, REFUSAL);
+});

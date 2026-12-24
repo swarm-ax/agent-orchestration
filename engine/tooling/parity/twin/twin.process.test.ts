@@ -1,0 +1,170 @@
+// #617 twin replay T3a: the report over synthetic transcripts whose calls carry sentinel values. The
+// report prints only counts and fixed words: no sentinel reaches stdout or stderr, no path outside
+// the private work folder changes, and the work folder is gone afterwards. Without a working bwrap
+// it prints the refusal instead, under the same guarantees.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import process from "node:process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { bwrapWorks, REFUSAL } from "./box.ts";
+import { snapshot, touched } from "./tree.ts";
+
+const TWIN = fileURLToPath(new URL("./twin.ts", import.meta.url));
+const SENTINEL = "sentinel-7f3a9c";
+const ASSETS = "version: 1\nupdated: 2026-11-20T09:00:00+00:00\npreferences: {}\nproviders: []\n";
+const PLAN = `# Fixture plan
+
+## Current state
+
+- Owner thread: t-1
+
+### Items
+
+| ID | Item | State | PR / issue | Needs owner | Note | After | Updated | Asked at | Rejected decisions |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| item-1 | Seed item | pending | | no | | | | | |
+`;
+
+/** Every file under `root` whose bytes hold `text`, as paths relative to `root`. */
+function holding(root: string, text: string): string[] {
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .filter((path) => readFileSync(path).includes(text))
+    .map((path) => path.slice(root.length + 1));
+}
+
+void test("the report holds no value of the calls it replayed, and writes only its work folder", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-report-"));
+  try {
+    const home = join(top, "home");
+    const config = join(home, ".config", "agent-orchestration");
+    mkdirSync(join(config, "plans"), { recursive: true });
+    mkdirSync(join(home, ".local", "state", "agent-orchestration"), { recursive: true });
+    writeFileSync(join(config, "assets.yaml"), ASSETS);
+    writeFileSync(join(config, "plans", "p.md"), PLAN);
+    const work = join(home, "work");
+    mkdirSync(work);
+    const transcripts = join(home, ".claude", "projects", "p");
+    mkdirSync(transcripts, { recursive: true });
+    const orch = "python3 ~/o/scripts/orch.py";
+    const use = (command: string, cwd: string) =>
+      JSON.stringify({
+        type: "assistant",
+        timestamp: new Date(Date.now() - 3_600_000).toISOString(),
+        cwd,
+        message: { content: [{ type: "tool_use", input: { command } }] },
+      });
+    const classify = `${orch} classify --size 1 --uncertainty 1 --deps 1 --consequences 1 --verification 1 --coordination 1`;
+    writeFileSync(
+      join(transcripts, "a.jsonl"),
+      [
+        use(classify, work),
+        use(`${classify} 2>&1`, work),
+        use(`${orch} item p item-1 --thread t-2 --note ${SENTINEL}`, work),
+        use(`${orch} board --mine $${SENTINEL}`, work),
+        use(`${orch} board`, join(home, SENTINEL)),
+        use(`${orch} ${SENTINEL} --x`, work),
+      ].join("\n"),
+    );
+    const sessions = join(home, ".codex", "sessions", "2026");
+    mkdirSync(sessions, { recursive: true });
+    const at = new Date(Date.now() - 3_600_000).toISOString();
+    writeFileSync(
+      join(sessions, "s.jsonl"),
+      [
+        JSON.stringify({ timestamp: at, type: "session_meta", payload: { cwd: work } }),
+        JSON.stringify({
+          timestamp: at,
+          type: "response_item",
+          payload: { type: "function_call", arguments: JSON.stringify({ cmd: classify }) },
+        }),
+      ].join("\n"),
+    );
+    const scratch = join(top, "scratch");
+    mkdirSync(scratch);
+    const before = snapshot(top);
+    const done = spawnSync(process.execPath, [TWIN, "--hours", "48", "--scratch", scratch], {
+      env: {
+        HOME: home,
+        PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+        LANG: "C.UTF-8",
+        TMPDIR: join(top, "scratch"),
+      },
+      encoding: "utf8",
+      timeout: 100_000,
+    });
+    assert.equal(done.signal, null, "the report finished");
+    assert.equal(`${done.stdout}${done.stderr}`.includes(SENTINEL), false, "no sentinel printed");
+    assert.deepEqual(touched(before, snapshot(top)), [], "no path outside the work folder changed");
+    assert.deepEqual(readdirSync(scratch), [], "the work folder is gone");
+    assert.deepEqual(holding(top, SENTINEL), ["home/.claude/projects/p/a.jsonl"], "only the input");
+    if (!bwrapWorks()) {
+      assert.equal(done.status, 1);
+      assert.equal(done.stderr, `${REFUSAL}\n`);
+      assert.equal(done.stdout, "");
+      return;
+    }
+    assert.equal(done.stderr, "");
+    assert.equal(done.status, 0);
+    assert.deepEqual(done.stdout.split("\n").slice(2, -1), [
+      "board: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+      "classify: real 1 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
+      "item: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
+      "other: real 1 distinct of 1 calls (0 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
+      "real: 3 pass, 0 fail, 1 too few calls; generated: 0 pass, 0 fail, 4 too few calls",
+    ]);
+    const lost = spawnSync(process.execPath, [TWIN, "--scratch", join(top, "absent")], {
+      env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
+      encoding: "utf8",
+      timeout: 100_000,
+    });
+    assert.deepEqual(
+      [lost.status, lost.stdout, lost.stderr],
+      [1, "", "the twin replay failed; action: rerun it\n"],
+      "the work folder goes under --scratch",
+    );
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+void test("a flag the report does not take, or no home, prints its usage and exits 2", () => {
+  const cases: [string[], string][] = [
+    [["--hourz"], "/nonexistent"],
+    [["--hours", "0"], "/nonexistent"],
+    [["--hours", "x"], "/nonexistent"],
+    [["--min-distinct", "0"], "/nonexistent"],
+    [["--min-distinct", "1.5"], "/nonexistent"],
+    [["extra"], "/nonexistent"],
+    [[], ""],
+  ];
+  for (const [flags, home] of cases) {
+    const done = spawnSync(process.execPath, [TWIN, ...flags], {
+      env: { HOME: home, PATH: "/usr/bin:/bin" },
+      encoding: "utf8",
+    });
+    assert.equal(done.status, 2, flags.join(" "));
+    assert.equal(done.stdout, "");
+    assert.match(done.stderr, /^usage: node tooling\/parity\/twin\/twin\.ts /u);
+  }
+});
+
+void test("without bwrap on PATH the report prints only the refusal and writes nothing", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-refused-"));
+  try {
+    const done = spawnSync(process.execPath, [TWIN, "--scratch", top], {
+      env: { HOME: top, PATH: dirname(process.execPath) },
+      encoding: "utf8",
+    });
+    assert.deepEqual([done.status, done.stdout, done.stderr], [1, "", `${REFUSAL}\n`]);
+    assert.deepEqual(readdirSync(top), []);
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});

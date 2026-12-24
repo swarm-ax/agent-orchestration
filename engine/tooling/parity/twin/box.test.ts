@@ -1,7 +1,7 @@
 // #617 twin replay T2: the bwrap arguments of one side's box. The root is read-only before anything
-// is mounted on it, the copy covers the real folders, /tmp stays visible, the user's runtime folder
-// is hidden, no environment value is on bwrap's command line, and the box has no network and no
-// other processes, and dies with the replay.
+// is mounted on it, the copy covers the real folders, /tmp is empty but for the paths the call
+// names, the user's runtime folder is hidden, the environment is only the call's and its TMPDIR, and
+// the box has no network and no other processes, and dies with the replay.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import process from "node:process";
@@ -38,20 +38,41 @@ void test("the root is read-only and the copy covers the real folders", () => {
     ["/w/engine.tmp", "/w/engine.tmp"],
   ]);
   const runtime = `/run/user/${process.getuid?.() ?? 0}`;
-  assert.deepEqual(after(args, "--tmpfs", 1), existsSync(runtime) ? [[runtime]] : []);
+  assert.deepEqual(after(args, "--tmpfs", 1), [
+    ["/tmp"],
+    ...(existsSync(runtime) ? [[runtime]] : []),
+  ]);
 });
 
-void test("no value of the call's environment is on bwrap's command line", () => {
-  const args = boxArgs(COPY, REAL, CALL);
-  for (const flag of ["--clearenv", "--setenv"]) assert.equal(args.includes(flag), false, flag);
-  for (const value of Object.values(CALL.env)) assert.equal(args.includes(value), false, value);
+void test("of /tmp the box shows only the paths the call names, read-only", () => {
+  const call = {
+    ...CALL,
+    cwd: "/tmp/w",
+    command: ["python3", "-I", "/tmp/o/orch.py", "--plans-dir", "/tmp/p", "/tmpx", "/tmp/w"],
+  };
+  const args = boxArgs(COPY, REAL, call);
+  assert.deepEqual(after(args, "--ro-bind-try", 2), [
+    ["/dev/shm", "/dev/shm"],
+    ["/tmp/w", "/tmp/w"],
+    ["/tmp/o/orch.py", "/tmp/o/orch.py"],
+    ["/tmp/p", "/tmp/p"],
+  ]);
+  assert.ok(args.indexOf("/tmp/w") > args.indexOf("/tmp"), "after the empty /tmp");
+});
+
+void test("the box holds only the call's environment, its own TMPDIR and its folder", () => {
+  const args = boxArgs(COPY, REAL, { ...CALL, env: { ...CALL.env, TMPDIR: "/elsewhere" } });
+  assert.deepEqual(after(args, "--setenv", 2), [
+    ["HOME", "/h"],
+    ["PATH", "/usr/bin"],
+    ["TMPDIR", "/w/engine.tmp"],
+  ]);
   assert.deepEqual(after(args, "--chdir", 1), [["/repo"]]);
 });
 
-void test("the box has no network and no other processes, dies with the replay and ends with the command", () => {
+void test("the box has no network and no other processes, dies with the replay and holds no command", () => {
   const args = boxArgs(COPY, REAL, CALL);
   for (const flag of ["--unshare-net", "--unshare-pid", "--new-session", "--die-with-parent"])
     assert.ok(args.includes(flag), flag);
-  assert.deepEqual(args.slice(-4), ["--", "python3", "-I", "x"]);
-  assert.equal(args.indexOf("--"), args.length - 4, "nothing after the command's own arguments");
+  assert.equal(args.includes("--"), false, "the command goes on bwrap's command line, after these");
 });
