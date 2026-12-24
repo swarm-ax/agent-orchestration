@@ -1,0 +1,1 @@
+{"path": "engine/tooling/parity/twin/replay.ts", "request": "#617 twin replay T2: box each side of a call over its own copy, run the engine side in process and give each call a verdict"}
