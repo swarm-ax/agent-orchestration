@@ -1,16 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -25,7 +15,7 @@ import {
 } from "./entry.ts";
 import { documentedForms, formWords } from "./host-shape/documented.ts";
 import {
-  commit,
+  buildHost,
   comparableFile,
   scrub,
   tree,
@@ -92,22 +82,7 @@ Object.assign(process.env, env);
 const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
 
 /** A fresh copy of the host, and the two commits of its checkout. */
-function build(): { base: string; head: string } {
-  rmSync(box, { recursive: true, force: true });
-  cpSync(join(here, "host-shape/home"), home, { recursive: true });
-  cpSync(join(here, "host-shape/work"), work, { recursive: true });
-  const state = join(home, ".config/agent-orchestration");
-  // Made here: the compiler comparison rejects a committed link among the engine sources.
-  symlinkSync("../../../notes/shared-plan.md", join(state, "plans/irrigation.md"));
-  const ledger = join(state, "ledger.jsonl");
-  const rows = readFileSync(ledger, "utf8").replaceAll("{box}", box).replaceAll("{now}", now);
-  writeFileSync(ledger, rows);
-  // Git keeps no directory or private file modes, and the receipt store requires both.
-  const receipts = `${ledger}.receipts`;
-  chmodSync(receipts, 0o700);
-  for (const name of readdirSync(receipts)) chmodSync(join(receipts, name), 0o600);
-  return commit(work, env.PATH ?? "");
-}
+const build = (): { base: string; head: string } => buildHost(box, now, env.PATH ?? "");
 
 const within = (names: readonly string[], name: string): boolean => names.includes(name);
 

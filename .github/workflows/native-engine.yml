@@ -456,6 +456,7 @@ jobs:
           command -v clang
           (cd engine && node tooling/run-tests.ts --group native)
           (cd engine && node tooling/native-build.ts "$NATIVE_TARGET" "$scratch/orch")
+          cp "$scratch/orch" "$RUNNER_TEMP/orch"
           self_check=$(env -i "$scratch/orch" --self-check)
           spoofed=$(AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$scratch/orch" --self-check)
           if [ "$self_check" != "$spoofed" ]; then
@@ -505,6 +506,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/native-apt
           key: ${{ steps.apt-cache.outputs.cache-primary-key }}
+      - name: Answer must-answer rows natively
+        working-directory: engine
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: node tooling/parity/must-native.ts "$RUNNER_TEMP/orch"
 
   native-linux-cross:
     name: Native cross-build (${{ matrix.target }})
