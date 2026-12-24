@@ -114,10 +114,10 @@ decides.
 
 Collection keeps the release `current` selects, the release just installed, the 2 most recent
 others, any release changed in the last 24 hours and any release a `skill.*` record protects. A
-record protects its release while the folder it names is a directory (not a link) whose
-`scripts/engine.txt` (not a link) still pins that version, target and SHA-256 in its first row for
-that target, read as the launcher reads it. Each release is checked again just before deletion. An unreadable record,
-or one that names a missing folder or another pin, protects nothing and goes with its release. It
-deletes `orch.tmp.*` files older than 1 hour. It ignores releases that are links or contain files
-the installer and the launcher do not write. It runs after each install and in `orch gc`, both under
-the install lock.
+record protects its release while the folder it names, with links followed as the launcher follows
+them, is a directory whose `scripts/engine.txt` is a regular file of at most 1 MiB that still pins
+that version, target and SHA-256 in its first row for that target, read as the launcher reads it.
+Each release is checked again just before deletion. An unreadable record, or one that names a
+missing folder or another pin, protects nothing and goes with its release. It deletes `orch.tmp.*`
+files older than 1 hour. It ignores releases that are links or contain files the installer and the
+launcher do not write. It runs after each install and in `orch gc`, both under the install lock.

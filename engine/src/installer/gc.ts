@@ -7,6 +7,7 @@ import {
   readdirSync,
   readlinkSync,
   readSync,
+  realpathSync,
   rmSync,
   utimesSync,
 } from "node:fs";
@@ -21,7 +22,8 @@ const RECENT_RELEASES = 2;
 const ENTRY = pythonRegex("\\A[a-z0-9]+(?:-[a-z0-9]+){1,2}-[0-9a-f]{12}\\Z");
 /** The launcher records the skill folder that installed a release in `skill.XXXXXXXX`. */
 const RECORD = "skill.";
-const MAX_BYTES = 4096;
+const RECORD_BYTES = 4096;
+const PINS_BYTES = 1 << 20;
 const FOLDER_LINE = pythonRegex("\\A/[^\\n\\x00]*\\n\\Z");
 /** One `engine.txt` line split like `read -r version target sha`: blanks separate, the rest is `sha`. */
 const PIN_ROW = pythonRegex("\\A[ \\t]*([^ \\t]*)[ \\t]*([^ \\t]*)[ \\t]*(.*?)[ \\t]*\\Z");
@@ -54,13 +56,19 @@ function sweepStaged(dir: string, now: number, dryRun: boolean, removed: string[
   }
 }
 
-/** A small regular file, read without following a final link and without blocking on a FIFO. */
-function readSmall(path: string): string | undefined {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+/** A regular file of at most `limit` bytes, opened without blocking on a FIFO. */
+function readSmall(path: string, limit: number, flags: number): string | undefined {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | flags);
   try {
-    const buffer = Buffer.alloc(MAX_BYTES + 1);
-    const size = fstatSync(fd).isFile() ? readSync(fd, buffer, 0, buffer.length, 0) : Infinity;
-    return size <= MAX_BYTES ? buffer.toString("utf8", 0, size) : undefined;
+    if (!fstatSync(fd).isFile()) return undefined;
+    const buffer = Buffer.alloc(limit + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const read = readSync(fd, buffer, size, buffer.length - size, size);
+      if (read === 0) break;
+      size += read;
+    }
+    return size <= limit ? buffer.toString("utf8", 0, size) : undefined;
   } finally {
     closeSync(fd);
   }
@@ -79,12 +87,13 @@ function firstRow(text: string, target: string): string[] | undefined {
 /** Whether the skill folder a record names still exists and pins `<version>/<entry>`, as the launcher reads it. */
 function pinnedBy(record: string, version: string, entry: string): boolean {
   try {
-    const text = readSmall(record) ?? "";
+    const text = readSmall(record, RECORD_BYTES, constants.O_NOFOLLOW) ?? "";
     if (!FOLDER_LINE.test(text)) return false;
-    const folder = text.slice(0, -1);
-    const scripts = join(folder, "scripts");
-    if (!lstatSync(folder).isDirectory() || !lstatSync(scripts).isDirectory()) return false;
-    const pins = readSmall(join(scripts, "engine.txt")) ?? "";
+    // Links are followed as the launcher follows them (global skill installs are links). A
+    // followed link can only make collection keep a release; it never deletes anything.
+    const folder = realpathSync(text.slice(0, -1));
+    if (!lstatSync(folder).isDirectory()) return false;
+    const pins = readSmall(join(folder, "scripts", "engine.txt"), PINS_BYTES, 0) ?? "";
     const [pinned, sha256 = ""] = firstRow(pins, entry.slice(0, -13)) ?? [];
     return pinned === version && isSha256(sha256) && sha256.startsWith(entry.slice(-12));
   } catch {

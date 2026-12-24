@@ -217,33 +217,17 @@ await test("keeps every release a recorded skill folder still pins, however old"
   assert.deepEqual(report.ignored, []);
 });
 
-await test("a record protects nothing once its folder is gone, pins another release or is unsafe", (t) => {
+await test("a record protects nothing once its folder is gone, pins another release or is unreadable", (t) => {
   const cache = sandbox(t);
   const root = sandbox(t);
   const pinned = (name: string, version: string) => skill(root, name, pin(version));
-  const linked = (name: string, target: string) => {
-    symlinkSync(target, join(root, name));
-    return join(root, name);
-  };
-  const scriptsLink = join(root, "scripts-link");
-  mkdirSync(scriptsLink);
-  symlinkSync(join(pinned("real-scripts", "1.6.0"), "scripts"), join(scriptsLink, "scripts"));
-  const pinsLink = pinned("pins-link", "1.0.0");
-  rmSync(join(pinsLink, "scripts", "engine.txt"));
-  symlinkSync(
-    join(pinned("real-pins", "1.7.0"), "scripts", "engine.txt"),
-    join(pinsLink, "scripts", "engine.txt"),
-  );
   const cases: [string, string[]][] = [
     ["1.0.0", [`${join(root, "missing")}\n`]],
     ["1.1.0", [`${pinned("moved-on", "2.0.0")}\n`]],
     ["1.2.0", [`${skill(root, "other-sha", pin("1.2.0", "b".repeat(64)))}\n`]],
     ["1.3.0", [`${skill(root, "other-target", pin("1.3.0").replace("gnu", "musl"))}\n`]],
     ["1.4.0", [`${relative(process.cwd(), pinned("relative", "1.4.0"))}\n`]],
-    ["1.5.0", [`${linked("folder-link", pinned("real-folder", "1.5.0"))}\n`]],
-    ["1.6.0", [`${scriptsLink}\n`]],
-    ["1.7.0", [`${pinsLink}\n`]],
-    ["1.8.0", [`${skill(root, "huge-pins", pin("1.8.0") + "\n".repeat(5000))}\n`]],
+    ["1.8.0", [`${skill(root, "huge-pins", pin("1.8.0") + "\n".repeat(1 << 20))}\n`]],
     [
       "1.9.0",
       [
@@ -264,8 +248,6 @@ await test("a record protects nothing once its folder is gone, pins another rele
   const report = collectGarbage(cache, NOW);
   assert.deepEqual(report.kept.sort(), ["3.0.0", "3.1.0"]);
   for (const [version] of cases) assert.ok(report.removed.includes(join(cache, version)), version);
-  assert.ok(existsSync(join(root, "real-folder", "scripts", "engine.txt")));
-  assert.ok(existsSync(join(root, "real-pins", "scripts", "engine.txt")));
 });
 
 await test("a skill record that is not a regular file makes its release foreign and is not followed", (t) => {
@@ -364,4 +346,40 @@ await test("a release is checked again just before deletion and kept if a record
   assert.deepEqual(seen, [join(cache, "1.0.0")]);
   assert.deepEqual(report.removed, []);
   assert.ok(existsSync(join(dir, "skill.late")));
+});
+
+await test("links are followed like the launcher follows them, and only ever keep a release", (t) => {
+  const cache = sandbox(t);
+  const root = sandbox(t);
+  const linked = (name: string, target: string) => {
+    symlinkSync(target, join(root, name));
+    return join(root, name);
+  };
+  const scriptsLink = join(root, "scripts-link");
+  mkdirSync(scriptsLink);
+  symlinkSync(
+    join(skill(root, "real-scripts", pin("1.1.0")), "scripts"),
+    join(scriptsLink, "scripts"),
+  );
+  const pinsLink = skill(root, "pins-link", "");
+  rmSync(join(pinsLink, "scripts", "engine.txt"));
+  const realPins = join(skill(root, "real-pins", pin("1.2.0")), "scripts", "engine.txt");
+  symlinkSync(realPins, join(pinsLink, "scripts", "engine.txt"));
+  const cases: [string, string, boolean][] = [
+    ["1.0.0", linked("folder-link", skill(root, "real-folder", pin("1.0.0"))), true],
+    ["1.1.0", scriptsLink, true],
+    ["1.2.0", pinsLink, true],
+    ["1.3.0", skill(root, "long-pins", pin("1.3.0") + "\n".repeat(100_000)), true],
+    ["1.4.0", linked("dangling", join(root, "nowhere")), false],
+  ];
+  for (const [version, folder] of cases) recorded(cache, version, 900, `${folder}\n`);
+  for (const [version, hours] of [
+    ["3.0.0", 600],
+    ["3.1.0", 500],
+  ] as const)
+    release(cache, version, hours);
+  const report = collectGarbage(cache, NOW);
+  for (const [version, , kept] of cases) assert.equal(report.kept.includes(version), kept, version);
+  assert.ok(existsSync(realPins));
+  assert.ok(existsSync(join(root, "real-folder", "scripts", "engine.txt")));
 });
