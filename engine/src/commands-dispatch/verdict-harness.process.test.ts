@@ -125,6 +125,9 @@ export type Case = {
   env?: Record<string, string>;
   /** The policy's `Repo-name` (`r`). */
   repoName?: string;
+  /** Earlier `Repo-name`s, each committed before the current policy; `$HEAD` in the ledger is the
+   * commit of the current one. */
+  history?: string[];
   /** A further line of the repository policy. */
   policy?: string;
   /** Runs Python first, so that the sandbox holds what it wrote. */
@@ -134,6 +137,27 @@ export type Case = {
   /** Replaces the ledger Python wrote. */
   rewrite?: string;
 };
+
+/** Commits each policy in turn, with fixed dates so that both sandboxes get the same commits. */
+function commit(
+  work: string,
+  env: NodeJS.ProcessEnv,
+  names: readonly string[],
+  write: (name: string) => void,
+): void {
+  const fixed = { ...env, GIT_AUTHOR_DATE: NOW, GIT_COMMITTER_DATE: NOW };
+  const author = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+  const run = (...args: string[]) =>
+    spawnSync("git", ["-C", work, ...author, ...args], { env: fixed, encoding: "utf8" });
+  for (const name of names) {
+    write(name);
+    assert.equal(run("add", "AGENTS.md").status, 0);
+    assert.equal(run("commit", "-qm", "policy", "--allow-empty").status, 0);
+  }
+  const ledger = join(env.HOME ?? "", "ledger.jsonl");
+  const head = run("rev-parse", "HEAD").stdout.trim();
+  writeFileSync(ledger, readFileSync(ledger, "utf8").replaceAll("$HEAD", head));
+}
 
 export interface Sandbox {
   home: string;
@@ -167,10 +191,10 @@ export function sandbox(spec: Case, base: string): Sandbox {
   git("init", "-q", work);
   git("-C", work, "remote", "add", "origin", spec.remote ?? "https://github.com/o/r.git");
   const policy = spec.policy === undefined ? "" : `- ${spec.policy}\n`;
-  writeFileSync(
-    join(work, "AGENTS.md"),
-    `## Orchestration\n\n- Repo-name: ${spec.repoName ?? "r"}\n${policy}`,
-  );
+  const write = (name: string): void =>
+    writeFileSync(join(work, "AGENTS.md"), `## Orchestration\n\n- Repo-name: ${name}\n${policy}`);
+  if (spec.history !== undefined) commit(work, env, [...spec.history, spec.repoName ?? "r"], write);
+  else write(spec.repoName ?? "r");
   const python = (args: string[]) =>
     spawnSync("python3", [orch, "dispatch-check", ...args], {
       cwd: work,

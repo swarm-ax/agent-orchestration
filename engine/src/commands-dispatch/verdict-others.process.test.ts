@@ -16,6 +16,7 @@ await runCases([
   ].flatMap((label) =>
     ["review-round", "review-cap", "select-receipt", "select"].map((event) => ({
       name: `another repository's ${event} under ${label}`,
+      defers: event === "review-cap",
       ledger: lines(receipt(), {
         event,
         ts: "2026-03-01T11:00:00+00:00",
@@ -77,6 +78,57 @@ await runCases([
     ledger: lines(receipt(), round({ repo: "other", ref: "#12", ref_identity: undefined }), {
       event: "identity-correction",
     }),
+    defers: true,
+  },
+  ...["work", "r-old", "other"].map((name) => ({
+    name: `a row under ${name}, which the policy declared before`,
+    history: [name],
+    ledger: lines(receipt(), round({ repo: name, ref: "#12", ref_identity: undefined })),
+    defers: true,
+    refused: true,
+  })),
+  {
+    name: "another repository's row beside a policy history without its name",
+    history: ["r-old"],
+    ledger: lines(receipt(), round({ repo: "other", ref: "#12", ref_identity: undefined })),
+  },
+  ...["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"].map((field) => ({
+    name: `another repository's round with a ${field} of this checkout`,
+    history: [],
+    ledger: lines(
+      receipt(),
+      round({ repo: "other", ref: "#12", ref_identity: undefined, [field]: "$HEAD" }),
+    ),
+    defers: true,
+    refused: true,
+  })),
+  {
+    name: "another repository's round over commits this checkout does not hold",
+    history: [],
+    ledger: lines(
+      receipt(),
+      round({
+        repo: "other",
+        ref: "#12",
+        ref_identity: undefined,
+        base: "1".repeat(40),
+        head: "2".repeat(40),
+        delta_from: null,
+      }),
+    ),
+  },
+  {
+    name: "another repository's round with a range that is not an object ID",
+    history: [],
+    ledger: lines(
+      receipt(),
+      round({ repo: "other", ref: "#12", ref_identity: undefined, head: "main" }),
+    ),
+    defers: true,
+  },
+  {
+    name: "a row with a blank repository",
+    ledger: lines(receipt(), round({ repo: " ", ref: "#12", ref_identity: undefined })),
     defers: true,
   },
   {

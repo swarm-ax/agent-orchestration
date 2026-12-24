@@ -5,6 +5,7 @@ import { git, repoOf } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
+import { otherItems } from "./verdict-elsewhere.ts";
 
 // A lowercase github.com ref: the one spelling that needs no normalising to name its pull request.
 export const PULL = pythonRegex(
@@ -21,12 +22,6 @@ export type Subject = {
    * `undefined` when the row could stand for this pull request. */
   elsewhere: (row: Record<string, unknown>) => boolean | undefined;
 };
-
-// The labels that name no repository by themselves, as `_claim` reads them: `N`, `pr N`, `#N`,
-// `name#N`, and the suffixed forms it claims nothing from.
-const SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
-const NAMED = pythonRegex(String.raw`^([a-z0-9_.-]+)#([0-9]+)\Z`, "i");
-const SUFFIXED = pythonRegex(String.raw`^(?:pr-|#)?[0-9]+-[a-z0-9-]+\Z`, "i");
 
 export function subjectOf(ref: string, repo: string, assets: YamlMap, env: DispatchEnv): Subject {
   const [, path = "", number = ""] = PULL.exec(ref) ?? deferNow("ref form needs the claim rules");
@@ -49,16 +44,6 @@ export function subjectOf(ref: string, repo: string, assets: YamlMap, env: Dispa
     item_id: number,
     proof: { fetch: `github.com/${path}` },
   };
-  const elsewhere = (row: Record<string, unknown>): boolean | undefined => {
-    const { ref: label, repo: other, ref_identity: held } = row;
-    if (typeof other !== "string" || typeof label !== "string" || held !== undefined) return;
-    const own = alias(other).toLowerCase();
-    if (own === alias(repo).toLowerCase()) return;
-    const short = SHORT.exec(label);
-    const named = short === null ? NAMED.exec(label) : null;
-    if (short === null && named === null) return SUFFIXED.test(label) ? false : undefined;
-    if (named !== null && alias(named[1] ?? "").toLowerCase() !== own) return;
-    return (short?.[1] ?? named?.[2]) === number;
-  };
+  const elsewhere = otherItems({ repo, number, alias, where });
   return { ref, repo, number, identity, elsewhere };
 }
