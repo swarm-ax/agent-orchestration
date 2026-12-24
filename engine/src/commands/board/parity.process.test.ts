@@ -113,9 +113,9 @@ const cases: Case[] = [
   board("linked plans", ["--full"], {
     home: { "notes/shared.md": OWNED },
     homeLinks: { "plans/first.md": "../notes/shared.md", "plans/second.md": "first.md" },
-    // Two names of one plan share its refs, so the related-decision guard holds.
+    // Python indexes two names of one plan once.
     defers: true,
-    reason: "related decision rows need Python",
+    reason: "linked plans need Python",
   }),
   board("linked plan", ["--full"], {
     home: { "notes/shared.md": OWNED, "plans/plain.md": "# brief\n" },

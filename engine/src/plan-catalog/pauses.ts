@@ -133,7 +133,8 @@ function readRecords(plain: string[], span: [number, number]): Records {
   return Object.fromEntries<string>(entries as [string, string][]);
 }
 
-function forgeMatches(text: string): { text: string; hits: Hit[] } {
+/** `_forge_matches`: markdown links read as their targets, then every ref. */
+export function forgeMatches(text: string): { text: string; hits: Hit[] } {
   const linked = replaceHits(text, scan(markdownLink, text), (hit) => hit.m[1] ?? "");
   return { text: linked, hits: scan(forgeRef, linked, forgeBefore) };
 }

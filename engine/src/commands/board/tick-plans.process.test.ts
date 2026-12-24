@@ -168,10 +168,13 @@ const cases: Case[] = [
     home: { "plans/p.md": plan([item("a-1", "", "t-1", '{"t-1": NaN, "t-2": "t3"}')]) },
     homeDirs: ["plans"],
   }),
-  boardDefers("board over a URL ref", urlRef, "URL refs need Python"),
-  boardDefers("board over recorded decisions", decisions, "recorded owner decisions need Python"),
+  board("board over a URL ref", [], { home: { "plans/p.md": urlRef }, homeDirs: ["plans"] }),
+  board("board over recorded decisions", [], {
+    home: { "plans/p.md": decisions },
+    homeDirs: ["plans"],
+  }),
   boardDefers("board over a week date", week, "week date needs Python"),
-  boardDefers("board over a pause record", refHold, "pause records need Python"),
+  board("board over a pause record", [], { home: { "plans/p.md": refHold }, homeDirs: ["plans"] }),
 ];
 
 await runCases(cases);
