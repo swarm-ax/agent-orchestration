@@ -5,6 +5,8 @@ export type DispatchEnv = {
   assetsPath: string;
   /** Git top level of `cwd`, or `cwd` itself outside a repository. */
   repoRoot: string;
+  /** The caller's variables; without them a verdict, which records, defers. */
+  env?: Readonly<Record<string, string | undefined>> | undefined;
 };
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */

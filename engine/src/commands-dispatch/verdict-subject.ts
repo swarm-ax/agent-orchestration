@@ -1,0 +1,49 @@
+import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
+// The pull request a ref names, proved by the checkout: what `_resolve_input` (orch_gate_identity_refs.py)
+// gives for a `github.com/owner/repo#N` ref that a fetch remote names.
+import { git, repoOf } from "../commands/ledger/log-repo.ts";
+import type { YamlMap } from "../core/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { deferNow, type DispatchEnv } from "./result.ts";
+
+// A lowercase github.com ref: the one spelling that needs no normalising to name its pull request.
+const PULL = pythonRegex(String.raw`^github\.com/([a-z0-9-]+/[a-z0-9_.-]+)#([1-9][0-9]{0,8})\Z`);
+
+export type Subject = {
+  ref: string;
+  repo: string;
+  number: string;
+  /** The `ref_identity` a fetch remote proves for the ref. */
+  identity: Record<string, unknown>;
+};
+
+export function subjectOf(ref: string, repo: string, assets: YamlMap, env: DispatchEnv): Subject {
+  const [, path = "", number = ""] = PULL.exec(ref) ?? deferNow("ref form needs the claim rules");
+  const where = { cwd: env.cwd, env: env.env ?? deferNow("no environment") };
+  const aliases = repoAliases(assets);
+  const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
+  if (alias(repo) !== repo || repoOf("", where, alias) !== repo)
+    deferNow("the receipt is for another repository");
+  const spellings = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"];
+  const wanted = spellings.flatMap((prefix) => [prefix + path, `${prefix}${path}.git`]);
+  const names = git(where, ["remote"])
+    .stdout.split("\n")
+    .filter((name) => name !== "");
+  const fetched = names.map((name) => git(where, ["remote", "get-url", "--", name]).stdout.trim());
+  if (!fetched.some((url) => wanted.includes(url))) deferNow("no remote proves the ref");
+  const identity = {
+    version: 1,
+    authority: "github.com",
+    repo_path: path,
+    kind: "pr",
+    item_id: number,
+    proof: { fetch: `github.com/${path}` },
+  };
+  return { ref, repo, number, identity };
+}
+
+export function plain(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(plain);
+  if (!(value instanceof Map)) return value;
+  return Object.fromEntries([...value].map(([key, item]) => [String(key), plain(item)]));
+}
