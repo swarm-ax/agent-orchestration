@@ -1,0 +1,134 @@
+// What a reviewer `select` records for a pick: the rows of `receipt_row` and `record_floor`, the
+// rubric they carry and the bind suffix of the action.
+import { pyStrip, shellQuote } from "../commands-dispatch/pycompat.ts";
+import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
+import { ledgerRefKey } from "../commands/review/ledger-fields.ts";
+import type { Row } from "../commands/review/projection.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { cleanRef } from "../projection/clean-ref.ts";
+import { deferNow } from "./types.ts";
+
+/** What the record reads of the call. */
+export type RecordedCall = {
+  complexity: string;
+  risk: string;
+  ref: string;
+  repo?: string;
+  repoDir?: string;
+  /** `auto` is not resolved yet. */
+  runId?: string;
+  rubric?: string;
+};
+
+/** What the record reads of the ranked pick. */
+export type RecordedPick = {
+  poolId: string;
+  /** `provider:model@effort`. */
+  rung: string;
+  serviceTier: string;
+  candidates: string[];
+  /** `Map`s as Python writes them, so that a float stays a float. */
+  scoreBreakdown: PyObject;
+  provisional: boolean;
+  /** `_dispatch_quota`'s exclusion counts, on every receipt; often empty. */
+  quotaReasonMask: PyObject;
+  /** The action line before the bind suffix. */
+  action: string;
+  /** Set when Python would also record a follow-up in the assets. */
+  followup?: { needs: string };
+  /** Set when the cap advisory about another repository's round is printed. */
+  shadowed?: boolean;
+};
+
+/** When and where the rows are written, and the identity of their ref. */
+export type Stamp = { now: string; repo: string; identity: PyObject; shadowed: boolean };
+
+const SCORES = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
+const ITEM = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
+
+/** `decorate`: the identity of the ref, then the mark of the cap advisory. */
+function decorated(row: Map<string, PyJson>, { identity, shadowed }: Stamp): Row {
+  row.set("ref_identity", identity);
+  if (shadowed) {
+    const mark = new Map<string, PyJson>([
+      ["reader", "cap"],
+      ["current", "distinct"],
+      ["shadow", "unresolved"],
+    ]);
+    row.set("ref_shadow", [mark]);
+  }
+  return row as unknown as Row;
+}
+
+/** `_parse_rubric`, with the six scores in `RUBRIC_KEYS` order. */
+export function rubricOf(text: string): PyObject {
+  const found = new Map<string, number>();
+  for (const part of text.split(",")) {
+    const cut = part.indexOf("=");
+    const key = pyStrip(part.slice(0, Math.max(cut, 0)));
+    const value = pyStrip(part.slice(cut + 1));
+    if (cut < 0 || !SCORES.includes(key) || found.has(key) || !["0", "1", "2"].includes(value))
+      return deferNow("the rubric is refused");
+    found.set(key, Number(value));
+  }
+  if (found.size !== SCORES.length) return deferNow("the rubric is refused");
+  const ordered = new Map<string, PyJson>();
+  for (const key of SCORES) ordered.set(key, found.get(key) ?? 0);
+  return ordered;
+}
+
+export function receiptRow(
+  call: RecordedCall,
+  pick: RecordedPick,
+  stamp: Stamp,
+  inputs: { run: string; rubric: PyObject | null },
+): Row {
+  const { now, repo } = stamp;
+  // Copied by hand: the native binary does not convert a list of strings into a row's list.
+  const candidates: PyJson[] = [];
+  for (const rung of pick.candidates) candidates.push(rung);
+  const { ref, complexity, risk } = call;
+  const row = new Map<string, PyJson>([
+    ["event", "select-receipt"],
+    ["ts", now],
+    ["repo", repo],
+    ["ref", ledgerRefKey(ref)],
+    ["run_id", inputs.run],
+    ["role", "reviewer"],
+    ["complexity", complexity],
+    ["risk", risk],
+    ["rubric", inputs.rubric],
+    ["rung", pick.rung],
+    ["service_tier", pick.serviceTier],
+    ["candidates", candidates],
+    ["provider_instance", pick.poolId],
+    ["score_breakdown", pick.scoreBreakdown],
+    ["provisional", pick.provisional],
+  ]);
+  if (ref.startsWith("#") && ITEM.test(ref.slice(1)) && cleanRef(ref) === ref)
+    row.set("exact_shorthand", true);
+  row.set("task_shape", new Map<string, PyJson>([["touches_high_risk", risk === "high"]]));
+  row.set("quota_reason_mask", pick.quotaReasonMask);
+  return decorated(row, stamp);
+}
+
+export function floorRow(call: RecordedCall, stamp: Stamp): Row {
+  const row = new Map<string, PyJson>([
+    ["event", "select-floor"],
+    ["ts", stamp.now],
+    ["repo", stamp.repo],
+    ["ref", ledgerRefKey(call.ref)],
+    ["role", "reviewer"],
+    ["complexity", call.complexity],
+    ["risk", call.risk],
+  ]);
+  return decorated(row, stamp);
+}
+
+/** The action of a pick whose receipt `run` holds. */
+export function boundAction(action: string, run: string): string {
+  const separator = run.startsWith("-") ? "=" : " ";
+  const command = `orch.py dispatch-check --selection${separator}${shellQuote(run)}`;
+  const firm = action.replaceAll("; mark it provisional (log --provisional)", "");
+  return `${firm}; bind its run with ${command} ...`;
+}
