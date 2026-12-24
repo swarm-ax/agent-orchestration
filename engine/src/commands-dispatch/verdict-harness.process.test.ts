@@ -113,6 +113,14 @@ export const flags = (over: Record<string, string | null> = {}): string[] =>
     ...over,
   }).flatMap(([name, value]) => (value === null ? [] : [name, value]));
 
+export type Checkout = {
+  work: string;
+  /** Runs Git in the checkout and returns its output. */
+  git: (...args: string[]) => string;
+  /** Writes a file of the checkout and commits it. */
+  commit: (file: string, text: string) => void;
+};
+
 export type Case = {
   name: string;
   args?: string[];
@@ -128,6 +136,12 @@ export type Case = {
   /** Earlier `Repo-name`s, each committed before the current policy; `$HEAD` in the ledger is the
    * commit of the current one. */
   history?: string[];
+  /** The directory of the checkout the call runs in. */
+  cwd?: string;
+  /** Shapes the checkout further, after the policy is written. */
+  prepare?: (repo: Checkout) => void;
+  /** Looks at the checkout after the engine's call. */
+  after?: (repo: Checkout) => void;
   /** A further line of the repository policy. */
   policy?: string;
   /** Runs Python first, so that the sandbox holds what it wrote. */
@@ -138,29 +152,32 @@ export type Case = {
   rewrite?: string;
 };
 
-/** Commits each policy in turn, with fixed dates so that both sandboxes get the same commits. */
-function commit(
-  work: string,
-  env: NodeJS.ProcessEnv,
-  names: readonly string[],
-  write: (name: string) => void,
-): void {
+/** The checkout's Git, with fixed dates so that both sandboxes get the same commits. */
+function checkout(work: string, env: NodeJS.ProcessEnv): Checkout {
   const fixed = { ...env, GIT_AUTHOR_DATE: NOW, GIT_COMMITTER_DATE: NOW };
   const author = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-  const run = (...args: string[]) =>
-    spawnSync("git", ["-C", work, ...author, ...args], { env: fixed, encoding: "utf8" });
-  for (const name of names) {
-    write(name);
-    assert.equal(run("add", "AGENTS.md").status, 0);
-    assert.equal(run("commit", "-qm", "policy", "--allow-empty").status, 0);
-  }
-  const ledger = join(env.HOME ?? "", "ledger.jsonl");
-  const head = run("rev-parse", "HEAD").stdout.trim();
-  writeFileSync(ledger, readFileSync(ledger, "utf8").replaceAll("$HEAD", head));
+  const git = (...args: string[]): string => {
+    const run = spawnSync("git", ["-C", work, ...author, ...args], {
+      env: fixed,
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  const commit = (file: string, text: string): void => {
+    mkdirSync(join(work, file, ".."), { recursive: true });
+    writeFileSync(join(work, file), text);
+    git("add", file);
+    git("commit", "-qm", "policy", "--allow-empty");
+  };
+  return { work, git, commit };
 }
 
 export interface Sandbox {
   home: string;
+  /** Where the call runs: the checkout or a directory of it. */
+  cwd: string;
+  repo: Checkout;
   work: string;
   env: NodeJS.ProcessEnv & { AGENT_ORCHESTRATION_ASSETS: string };
   python: (args: string[]) => SpawnSyncReturns<string>;
@@ -191,13 +208,22 @@ export function sandbox(spec: Case, base: string): Sandbox {
   git("init", "-q", work);
   git("-C", work, "remote", "add", "origin", spec.remote ?? "https://github.com/o/r.git");
   const policy = spec.policy === undefined ? "" : `- ${spec.policy}\n`;
-  const write = (name: string): void =>
-    writeFileSync(join(work, "AGENTS.md"), `## Orchestration\n\n- Repo-name: ${name}\n${policy}`);
-  if (spec.history !== undefined) commit(work, env, [...spec.history, spec.repoName ?? "r"], write);
-  else write(spec.repoName ?? "r");
+  const text = (name: string): string => `## Orchestration\n\n- Repo-name: ${name}\n${policy}`;
+  const current = spec.repoName ?? "r";
+  const repo = checkout(work, env);
+  writeFileSync(join(work, "AGENTS.md"), text(current));
+  if (spec.history !== undefined) {
+    for (const name of [...spec.history, current]) repo.commit("AGENTS.md", text(name));
+    const ledger = join(home, "ledger.jsonl");
+    const head = repo.git("rev-parse", "HEAD");
+    writeFileSync(ledger, readFileSync(ledger, "utf8").replaceAll("$HEAD", head));
+  }
+  spec.prepare?.(repo);
+  const cwd = join(work, spec.cwd ?? "");
+  mkdirSync(cwd, { recursive: true });
   const python = (args: string[]) =>
     spawnSync("python3", [orch, "dispatch-check", ...args], {
-      cwd: work,
+      cwd,
       encoding: "utf8",
       input: "",
       timeout: 60_000,
@@ -225,7 +251,7 @@ export function sandbox(spec: Case, base: string): Sandbox {
           ]),
       ),
     );
-  return { home, work, env, python, review, state };
+  return { home, cwd, repo, work, env, python, review, state };
 }
 
 export async function runCases(cases: readonly Case[]): Promise<void> {
@@ -247,11 +273,12 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
         const before = engine.state();
         const args = spec.args ?? flags();
         const actual = runDispatchCheck(args, {
-          cwd: engine.work,
+          cwd: engine.cwd,
           assetsPath: engine.env.AGENT_ORCHESTRATION_ASSETS,
           repoRoot: engine.work,
           env: engine.env,
         });
+        spec.after?.(engine.repo);
         if (spec.defers === true) {
           assert.equal(actual.status, "defer", JSON.stringify(actual));
           assert.deepEqual(engine.state(), before, "a defer writes nothing");
