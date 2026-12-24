@@ -177,7 +177,7 @@ await test("an argument naming a pipe, a device or stdin is never compared", () 
   writeFileSync(join(dir, "plain"), "");
   const rate = { ...env, AO_ENGINE_SHADOW: "1" };
   const compared = (value: string): boolean => due(rate, ["plan-check", value], dir, () => 0);
-  for (const value of ["/dev/stdin", "/proc/self/fd/0", "-", "pipe", "--assets=pipe"])
+  for (const value of ["/dev/stdin", "/proc/self/status", "-", "pipe", "--assets=pipe"])
     assert.equal(compared(value), false, value);
   assert.equal(compared("plain"), true);
   rmSync(dir, { recursive: true, force: true });
