@@ -32,7 +32,9 @@ export function guarded(run: () => CommandResult): CommandResult {
   } catch (error) {
     if (error instanceof Deferral) return { status: "defer", reason: error.message };
     if (error instanceof Finished) return error.result;
-    return { status: "defer", reason: "handler failed" };
+    const cause = error instanceof Error ? error.message : String(error);
+    // The shadow record buckets on the colon.
+    return { status: "defer", reason: `handler failed: ${cause}` };
   }
 }
 
