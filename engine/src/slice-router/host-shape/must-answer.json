@@ -760,12 +760,12 @@
       "--snapshot",
       "snapshot.json"
     ],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "deferred: tier actions need Python",
     "stage": 3
   },
   {
     "args": ["tick", "--from", "t3", "page.json", "--mine", "t-1"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "deferred: child health and legacy owners need Python",
     "stage": 3
   },
   {
@@ -1412,12 +1412,12 @@
   },
   {
     "args": ["tick", "--snapshot", "snapshot.json"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "deferred: tier actions need Python",
     "stage": 3
   },
   {
     "args": ["tick", "--from", "codex", "sessions", "--mine", "t-1"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "deferred: input adapter needs Python",
     "stage": 3
   },
   {

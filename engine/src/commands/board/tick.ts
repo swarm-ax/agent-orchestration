@@ -5,7 +5,8 @@ import { isThreadId, parseArgs, pathArg, pathFlag, type Parsed } from "./args.ts
 import { claim } from "./claim.ts";
 import { listingInput, snapshotInput } from "./input.ts";
 import { absent, plansDir, plansEntries, requireQuietHost, type BoardEnv } from "./sandbox.ts";
-import { failed, RESTORE } from "./state.ts";
+import { failed, RESTORE, type TickHost } from "./state.ts";
+import { tickHost } from "./tick-host.ts";
 import { requirePlainInput } from "./tick-recovery.ts";
 
 const VALUED = ["--mine", "--from", "--snapshot", "--plans-dir", "--now"];
@@ -20,7 +21,12 @@ const refuse = (text: string): SelectionResult => handled(1, [action(text)]);
  * `tick --snapshot FILE` / `tick --from t3 LISTING...`: the input is read and checked as the
  * oracle does, then a missing plans folder is a state error and a folder is ticked (`claim`).
  */
-function batch(env: BoardEnv, parsed: Parsed, harness: string | undefined): SelectionResult {
+function batch(
+  env: BoardEnv,
+  parsed: Parsed,
+  harness: string | undefined,
+  host: TickHost,
+): SelectionResult {
   const pdir = plansDir(env, pathFlag(parsed, "--plans-dir"));
   const snapshot = pathFlag(parsed, "--snapshot");
   if (harness === "codex" || (harness === undefined && snapshot === undefined))
@@ -33,7 +39,7 @@ function batch(env: BoardEnv, parsed: Parsed, harness: string | undefined): Sele
   const names = plansEntries(pdir);
   if (names === undefined) return failed(RESTORE);
   requirePlainInput(input);
-  return claim(env, parsed, pdir, names, input);
+  return claim(env, parsed, pdir, names, input, host);
 }
 
 /** `tick <snapshot>`: a snapshot (and its plan) that does not exist. */
@@ -73,14 +79,16 @@ function refusal(parsed: Parsed, ask: Request): SelectionResult | undefined {
 }
 
 /**
- * `orch.py tick` on a host with no assets or ledger: the argument refusals, the unreadable-input
- * errors, and the batch tick of an existing plans folder with its recovery blocks (`claim`).
+ * `orch.py tick`: the argument refusals, the unreadable-input errors, and the batch tick of an
+ * existing plans folder with its recovery blocks (`claim`) on the host `tickHost` reads. The single
+ * snapshot tick needs a host with no assets or ledger.
  * `--mine`, `--full` and anything that reads children's health still defer.
  */
 export function runTickCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS);
   const batched = parsed.flags.has("--from") || parsed.flags.has("--snapshot");
-  requireQuietHost(env, batched ? plansDir(env, pathFlag(parsed, "--plans-dir")) : undefined);
+  const host = batched ? tickHost(env, parsed) : undefined;
+  if (host === undefined) requireQuietHost(env);
   const mine = parsed.flags.get("--mine");
   const from = parsed.flags.get("--from");
   if (typeof from === "string" && !HARNESSES.includes(from))
@@ -92,7 +100,6 @@ export function runTickCommand(argv: readonly string[], env: BoardEnv): Selectio
   };
   const refused = refusal(parsed, ask);
   if (refused !== undefined) return refused;
-  if (ask.harness !== undefined || ask.snapshot !== undefined)
-    return batch(env, parsed, ask.harness);
+  if (host !== undefined) return batch(env, parsed, ask.harness, host);
   return single(env, parsed.positionals[0] ?? "");
 }

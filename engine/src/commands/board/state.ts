@@ -1,3 +1,4 @@
+import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import type { Observation } from "../../supervision/entry.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
@@ -18,7 +19,25 @@ export const failed = (decision: string): SelectionResult =>
 
 type Days = Record<string, string>;
 /** The tick's evaluation against the already claimed days: the next days and every alert. */
-type Claim = (claimed: Days) => { days: Days; alerts: readonly Observation[] };
+type Claim = (claimed: Days) => {
+  days: Days;
+  alerts: readonly Observation[];
+  /** A stalled alert not claimed today: claiming it appends a quality row. */
+  stalled: boolean;
+  /** `_batch_tick`'s `active`: a thread of the snapshot that is still at work. */
+  active: boolean;
+};
+/** What `tickHost` read of the host for the batch tick. */
+export type TickHost = {
+  assets: AssetsView | undefined;
+  /** The assets folder: the ledger, the local catalog and the worktree summaries. */
+  dir: string;
+  /** `_quality_claim_ledger`: a claimed stalled block appends quality rows. */
+  quality: boolean;
+  /** `_flag_unapproved_fast` (default true). */
+  flagFast: boolean;
+};
+
 export type Time = { stamp: string; day: string; claim?: Claim };
 
 /** What a caller's environment and path forms may carry for the oracle's own reading to match. */
@@ -65,7 +84,7 @@ export function clock(parsed: Parsed, vars: NodeJS.ProcessEnv): Time {
 }
 
 /** `_read_nudge_days` and the rewrite of `_claim_conversations`: today's claims and the alerts. */
-export function nextState(path: string, when: Time): string {
+export function nextState(path: string, when: Time): { text: string; stalled: boolean } {
   const state = readJson(path, '{"days": {}}');
   const days = isMap(state) ? own(state, "days") : undefined;
   if (!isMap(days)) throw new Error("invalid days");
@@ -80,5 +99,5 @@ export function nextState(path: string, when: Time): string {
   // JSON.stringify escapes a lone surrogate, which Python cannot write: look at the raw keys too.
   if (Object.keys(next.days).some((key) => NON_ASCII.test(key))) throw new Error("non-ASCII key");
   if (NON_ASCII.test(text)) throw new Error("non-ASCII state");
-  return text;
+  return { text, stalled: next.stalled };
 }
