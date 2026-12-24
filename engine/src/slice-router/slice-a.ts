@@ -85,6 +85,13 @@ const selectionEnv = (env: SliceAEnv, vars: RouteContext["env"]): SelectionEnv =
   env: vars,
 });
 
+/** A record of its own: scriptc cannot narrow the routing env in place. */
+const dispatchEnv = (env: SliceAEnv) => ({
+  cwd: env.cwd,
+  assetsPath: env.assetsPath,
+  repoRoot: env.repoRoot,
+});
+
 const HANDLERS: Record<SliceACommand, Handler> = {
   classify: runClassify,
   surface: runSurface,
@@ -93,8 +100,8 @@ const HANDLERS: Record<SliceACommand, Handler> = {
   select: runSelect,
   defer: runDefer,
   escalate: runEscalate,
-  "dispatch-check": runDispatchCheck,
-  launch: runLaunch,
+  "dispatch-check": (argv, env) => runDispatchCheck(argv, dispatchEnv(env)),
+  launch: (argv, env) => runLaunch(argv, dispatchEnv(env)),
 };
 
 const defer = (reason: string): SliceAResult => ({ status: "defer", reason });

@@ -11,8 +11,10 @@ const POLICIES = ["ending", "spend-first", "normal", "preserve", "avoid"];
 const STATUSES = ["ok", "low", "exhausted"];
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 
-const among = (map: YamlMap, key: string, choices: readonly YamlValue[]): boolean =>
-  !map.has(key) || choices.includes(map.get(key) ?? null);
+function among(map: YamlMap, key: string, choices: readonly string[]): boolean {
+  const value = map.get(key);
+  return !map.has(key) || (typeof value === "string" && choices.includes(value));
+}
 
 const efforts = (value: YamlValue | undefined): boolean =>
   value === undefined ||
