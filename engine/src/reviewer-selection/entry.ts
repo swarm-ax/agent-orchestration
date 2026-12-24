@@ -22,4 +22,3 @@ export { emergencyEfforts, tierFloors } from "./floors.ts";
 export { checkView } from "./exposed.ts";
 export { resolver } from "./resolve.ts";
 export { modelSnapshotBase, modelSpellings, norm } from "./text.ts";
-export { capacityNote, capacityOverlay } from "./capacity.ts";

@@ -5,9 +5,10 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
-import type { Row } from "../outcomes/entry.ts";
-import { asYaml, catalogOf, python, write } from "../outcomes/synthetic.test.ts";
-import { capacityNote, capacityOverlay, Defer, modelGroup, type Now, resolver } from "./entry.ts";
+import { Defer, modelGroup, type Now, resolver } from "../reviewer-selection/entry.ts";
+import type { Row } from "./entry.ts";
+import { capacityNote, capacityOverlay } from "./entry.ts";
+import { asYaml, catalogOf, python, write } from "./synthetic.test.ts";
 
 // Differential parity: Python's `overlay` and `capacity_lock_note` against the port.
 const base = mkdtempSync(join(tmpdir(), "capacity-overlay-"));

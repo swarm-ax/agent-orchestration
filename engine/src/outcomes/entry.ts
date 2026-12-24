@@ -12,3 +12,4 @@ export type { Estimate, Fit, Rates, Stratum } from "./fit.ts";
 export { calibrationSignals, rankingFit, selectionFit } from "./selection-fit.ts";
 export { calibrateRanking, fixed } from "./calibrated-order.ts";
 export type { Calibrated, Calibration, Candidate } from "./calibrated-order.ts";
+export { capacityNote, capacityOverlay } from "./capacity.ts";

@@ -1,14 +1,14 @@
 // The model cooldowns the ledger records (orch_capacity.py): the live capacity events `overlay`
 // writes onto the assets as model locks, and the note a locked offer gets.
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
-import { outcomeRow, type Row } from "../outcomes/rows.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import type { CatalogModel } from "./catalog.ts";
-import { checkView, pools, providerConfig } from "./exposed.ts";
-import { modelGroup, modelKeys } from "./policy.ts";
-import { parseTime, type Now } from "./quota.ts";
-import type { Resolve } from "./resolve.ts";
-import { Defer, norm } from "./text.ts";
+import type { CatalogModel } from "../reviewer-selection/catalog.ts";
+import { checkView, pools, providerConfig } from "../reviewer-selection/exposed.ts";
+import { modelGroup, modelKeys } from "../reviewer-selection/policy.ts";
+import { parseTime, type Now } from "../reviewer-selection/quota.ts";
+import type { Resolve } from "../reviewer-selection/resolve.ts";
+import { Defer, norm } from "../reviewer-selection/text.ts";
+import { outcomeRow, type Row } from "./rows.ts";
 
 const ENDED: readonly unknown[] = ["complete", "capacity-success"];
 const SUCCEEDED: readonly unknown[] = ["ok", "rework"];
