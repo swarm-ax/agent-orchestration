@@ -8,7 +8,17 @@ import { importTable } from "./projection.ts";
 import { blankIndentedHeadings, extractPlanRepo, lookupByRef } from "./queries.ts";
 
 const clock = nextClock("test", 10);
-const SCAN_RATIO_LIMIT = 8;
+// Scan growth is checked as the ratio of the CPU time of an input to that of 1/SCAN_STEP of it. A linear scan costs
+// about SCAN_STEP times as much, up to 3x that on the largest inputs (JIT and GC: 14x to 47x measured on cores pinned
+// under 2x oversubscription). A quadratic scan that rescans the prefix per candidate costs 48x to 230x depending on the
+// input, and 190x or more on its worst input in every run. The limit is the geometric middle of the worst linear run
+// (47) and the weakest quadratic run (190).
+const SCAN_STEP = 16;
+const SCAN_RATIO_LIMIT = 95;
+// The engine scans several times faster than Python, so the inputs are made SCAN_SCALE times larger than the sizes
+// below (make(1 / SCAN_SCALE)) to keep the small side above timer and JIT noise.
+const SCAN_SCALE = 4;
+const SCAN_MIN_CPU_MS = 20;
 
 function item(values: Record<string, string>): PlanItem {
   return {
@@ -352,24 +362,33 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     ).matches.map((m) => m.id),
     ["a"],
   );
-  const scan = (sample: string) => {
-    let ms = Infinity;
+  const cpuMs = (sample: string) => {
+    const start = process.cpuUsage();
+    const ids = lookupByRef(
+      { a: item({ state: "pending", item: "Work", prIssue: sample }) },
+      "acme/alpha#42",
+      ["a"],
+      "other/beta",
+    ).matches.map((m) => m.id);
+    const used = process.cpuUsage(start);
+    return { ms: (used.user + used.system) / 1000, ids };
+  };
+  // Best of 3 CPU times per side, small and full interleaved so that both see the same load; stops early when the
+  // full scan alone is over a second, which fails the check anyway.
+  const measure = (full: string, small: string) => {
+    let fullMs = Infinity;
+    let smallMs = Infinity;
     let ids: string[] = [];
     for (let run = 0; run < 3; run++) {
-      const start = process.cpuUsage();
-      ids = lookupByRef(
-        { a: item({ state: "pending", item: "Work", prIssue: sample }) },
-        "acme/alpha#42",
-        ["a"],
-        "other/beta",
-      ).matches.map((m) => m.id);
-      const used = process.cpuUsage(start);
-      ms = Math.min(ms, (used.user + used.system) / 1000);
-      if (ms < 50) break;
+      smallMs = Math.min(smallMs, cpuMs(small).ms);
+      const scanned = cpuMs(full);
+      fullMs = Math.min(fullMs, scanned.ms);
+      ids = scanned.ids;
+      if (fullMs > 1000) break;
     }
-    return { ms, ids };
+    return { fullMs, smallMs, ids };
   };
-  for (const [make, expected] of [
+  const cases = [
     [() => '[issue](https://github.com/acme/alpha/issues/42 "Title")', ["a"]],
     [() => '[issue](https://github.com/acme/alpha/issues/42 "a)b")', ["a"]],
     [() => "[issue](https://github.com/acme/alpha/issues/42", []],
@@ -403,17 +422,22 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     [(size: number) => "https://example.com/" + ")".repeat(40000 / size), []],
     [(size: number) => "https://example.com/" + "]".repeat(40000 / size), []],
     [(size: number) => "https://example.com/" + "}".repeat(40000 / size), []],
-  ] as const) {
-    const sample = make(1);
-    const full = scan(sample);
-    assert.deepEqual(full.ids, [...expected], sample.slice(0, 40));
-    // Linear growth is checked as a ratio of best-of-3 CPU times (linear ~4x for 4x the input, quadratic
-    // ~16x): at most 6 scans per input, no retry. Inputs too cheap to time are not checked.
-    if (full.ms >= 50) {
-      const ratio = full.ms / Math.max(scan(make(4)).ms, 0.1);
+  ] as const;
+  // Untimed warm-up, so that the JIT has compiled the scanner before the first timed scan.
+  for (const [make] of cases) {
+    cpuMs(make(8 / SCAN_SCALE));
+    cpuMs(make(8 / SCAN_SCALE));
+  }
+  for (const [make, expected] of cases) {
+    const sample = make(1 / SCAN_SCALE);
+    const { fullMs, smallMs, ids } = measure(sample, make(SCAN_STEP / SCAN_SCALE));
+    assert.deepEqual(ids, [...expected], sample.slice(0, 40));
+    // One ratio, at most 6 scans per input, no retry. Inputs too cheap to time are not checked.
+    if (fullMs >= SCAN_MIN_CPU_MS) {
+      const ratio = fullMs / Math.max(smallMs, 0.1);
       assert.ok(
         ratio < SCAN_RATIO_LIMIT,
-        `4x the input took ${ratio.toFixed(1)}x the CPU on ${sample.slice(0, 40)}`,
+        `${SCAN_STEP}x the input took ${ratio.toFixed(1)}x the CPU on ${sample.slice(0, 40)}`,
       );
     }
   }
