@@ -563,6 +563,14 @@ const cases: Case[] = [
       "ledger.jsonl": '[NaN, {"event": "usage", "tier_thread": "t-1", "service_tier": "fast"}]\n',
     }),
   ),
+  // Read as entries, these pairs would spell a fast usage row; Python skips a list.
+  run(
+    "a list line of pairs that spell a fast usage row",
+    host({
+      "ledger.jsonl":
+        '[["event", "usage"], ["tier_thread", "t-1"], ["service_tier", "fast"], {"event": "usage"}, NaN]\n',
+    }),
+  ),
 ];
 
 await runCases(cases);
