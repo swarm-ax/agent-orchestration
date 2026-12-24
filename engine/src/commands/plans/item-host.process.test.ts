@@ -199,11 +199,13 @@ const cases: Case[] = [
     files: { "p.md": plan([named]) },
     reason: "decision route",
   }),
-  defers("completing an item reads the ledger", ["--state", "hecho"], {
+  item("completing an item reads the ledger", ["--state", "hecho"], {
     home: { "assets.yaml": HOST, "ledger.jsonl": "" },
+    files: { "p.md": plan([free], ROUTED) },
   }),
-  defers("completing an item reads a rotated ledger archive", ["--state", "hecho"], {
+  item("completing an item reads a rotated ledger archive", ["--state", "hecho"], {
     home: { "assets.yaml": HOST, "ledger.jsonl.archive-0000000000000001": "" },
+    files: { "p.md": plan([free], ROUTED) },
   }),
   item("a non-ASCII comment in the assets", ["--note", "x"], assets(`# caf\u00e9\n${HOST}`)),
   defers(

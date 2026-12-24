@@ -4,7 +4,6 @@ import { runItem } from "../../commands-plans/entry.ts";
 import { pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
 import * as m from "./item-meta.ts";
 import {
   assignThreads,
@@ -89,14 +88,14 @@ function checkAfter(layout: Layout, target: Row, changes: Map<string, string>): 
   return undefined;
 }
 
-/** The side effects of a state change the oracle runs beyond the row edit; those not ported defer. */
-function deferStateEffects(
+/** Defers unported state-change side effects; true when the retro advisory reads the ledger. */
+function stateEffects(
   host: m.Host,
   plan: Plan,
   row: Row,
   changes: Map<string, string>,
   nextKind: string | undefined,
-): void {
+): boolean {
   const wasDone = stateKind(row.state, host.folded) === "done";
   if (
     wasDone &&
@@ -104,10 +103,10 @@ function deferStateEffects(
     OWNER.exec(changes.get("owner") ?? row.owner)?.[2] !== undefined
   )
     deferNow("reopening owner question writes local asked_at");
-  if (nextKind !== "done") return;
-  if (host.ledger && !wasDone)
-    deferNow("completing an item reads the ledger for the retro advisory");
-  if (!isAbsent(`${plan.path}.dispatch.json`)) deferNow("dispatch receipts present");
+  if (nextKind !== "done") return false;
+  if (m.openRequests(plan.path).some((request) => request.item === row.id))
+    deferNow("closing the item retires its dispatch receipts");
+  return host.ledger && !wasDone;
 }
 
 function validateItem(
@@ -138,8 +137,8 @@ function validateItem(
   const nextKind = stateKind(state ?? found.row.state, host.folded);
   if (nextKind === "blocked" || nextKind === "needs-owner")
     deferNow("blocked advisory needs repo discovery");
-  if (state !== undefined) deferStateEffects(host, plan, found.row, changes, nextKind);
-  return { found, nextState: state ?? found.row.state, nextKind };
+  const retro = state !== undefined && stateEffects(host, plan, found.row, changes, nextKind);
+  return { found, nextState: state ?? found.row.state, nextKind, retro };
 }
 
 /** The columns the changed row needs and the table lacks, in the order the oracle appends them. */
@@ -156,6 +155,7 @@ function applyItem(
   json: boolean,
   given: ThreadFlags,
 ) {
+  const advise = m.retroAdvisor(env, host.defaultRepo, stamp);
   return (plan: Plan): Edit => {
     if (plan.span === undefined || isClosed(plan))
       return { result: handled(1, ["action: use an open plan with a Current state section"]) };
@@ -185,7 +185,8 @@ function applyItem(
       folded: host.folded,
       unblocks: host.unblocks,
     });
-    const answer = answerOf(env, plan, c, threads, decisions, json);
+    const advisory = c.retro ? advise(plan) : undefined;
+    const answer = answerOf(env, plan, c, threads, decisions, json, advisory);
     return { result: answer, lines };
   };
 }
@@ -202,15 +203,15 @@ const nextAction = (plan: Plan, env: PlansEnv, c: Answer, threads: string[]): st
     ? inProgressAction(plan, env, c.found.row.id)
     : "none";
 
-/** The `--json` page of the row, ending with `action`. */
+/** The `--json` page of the row, ending with `action`; the retro advisory follows the decisions. */
 function jsonAnswer(
   c: Answer,
   threads: string[],
   decisions: m.DecisionEntry[],
   action: string,
-  tags?: ReadonlyMap<string, string>,
+  extra?: m.ItemExtra,
 ): CommandResult {
-  const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions, tags);
+  const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions, extra);
   const page = m.jsonPage(true, action, data);
   if (Buffer.byteLength(page) >= JSON_LIMIT) deferNow("JSON page past the byte budget");
   return handled(0, [page]);
@@ -224,11 +225,13 @@ function answerOf(
   threads: string[],
   decisions: m.DecisionEntry[],
   json: boolean,
+  advisory: string | undefined,
 ): CommandResult {
   const act = nextAction(plan, env, c, threads);
-  if (json) return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act));
+  if (json) return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act), { advisory });
   const last = decisions[decisions.length - 1];
   return handled(0, [
+    ...(advisory === undefined ? [] : [`advisory: ${advisory}`]),
     `item: ${m.shown(c.found.row.id, 40)} ${m.shown(c.found.title, 130)} -> ${m.shown(c.nextState, 80)}`,
     ...(last === undefined ? [] : [`owner decision: ${m.shown(last.text, 135)}`]),
     `action: ${ownerAction(plan, env, act)}`,
@@ -282,7 +285,7 @@ function readItem(host: m.Host, plan: Plan, env: PlansEnv, sel: string): Command
   const decisions = m.parseDecisions(m.cellOf(found.row, extra, "decisions"));
   const { state } = found.row;
   const c = { found, nextState: state, nextKind: stateKind(state, host.folded) };
-  return jsonAnswer(c, threads, decisions, nextAction(plan, env, c, threads), tags);
+  return jsonAnswer(c, threads, decisions, nextAction(plan, env, c, threads), { tags });
 }
 
 /** The refusal for a plan that does not exist, the row `--json` reads unchanged, or the edit. */

@@ -1,7 +1,7 @@
 // The `--if-due` settings of `log --event retro --phase start` (`_retro_policy`, `_retro_options`).
 import { join } from "node:path";
 
-import { preference, preferenceNumber, preferenceString } from "../../core/entry.ts";
+import { preference, preferenceNumber, preferenceString, type Policy } from "../../core/entry.ts";
 import { openPolicy } from "../../host/policy.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { PyFloat, type PyJson } from "../landing/forge/py-json.ts";
@@ -52,14 +52,8 @@ const CHECKS: Readonly<Record<string, (value: unknown) => boolean>> = {
 
 export type Config = { gap: number; urgent: readonly string[] };
 
-/** `_retro_policy`: the checkout's `Retro` options, only when the checkout is `repo`'s own. */
-function retroPolicy(env: Where, assets: LogAssets, repo: string): ReadonlyMap<string, PyJson> {
-  const root = toplevel(env) ?? env.cwd;
-  if ([".agents/orchestration.md", "AGENTS.md"].every((file) => isAbsent(join(root, file))))
-    return new Map();
-  const policy = openPolicy(root);
-  if (!policy.found || repoOf("", env, assets.repoKey) !== repo) return new Map();
-  compatibility(root);
+/** The `Retro` options a repository policy sets, each checked as `_PROCESS_MAPS` checks it. */
+function retroOptions(policy: Policy): ReadonlyMap<string, PyJson> {
   const raw = policy.fields.get("Retro");
   const options = raw === undefined ? undefined : typed("Retro", raw)?.[0];
   if (options === undefined) {
@@ -71,8 +65,27 @@ function retroPolicy(env: Where, assets: LogAssets, repo: string): ReadonlyMap<s
   return options;
 }
 
+/** `_project_options(root)["Retro"]`, as `retroOptions` reads it. */
+export const retroOptionsAt = (root: string): ReadonlyMap<string, PyJson> =>
+  retroOptions(openPolicy(root));
+
+/** `_retro_policy`: the checkout's `Retro` options, only when the checkout is `repo`'s own. */
+function retroPolicy(env: Where, assets: LogAssets, repo: string): ReadonlyMap<string, PyJson> {
+  const root = toplevel(env) ?? env.cwd;
+  if ([".agents/orchestration.md", "AGENTS.md"].every((file) => isAbsent(join(root, file))))
+    return new Map();
+  const policy = openPolicy(root);
+  if (!policy.found || repoOf("", env, assets.repoKey) !== repo) return new Map();
+  compatibility(root);
+  return retroOptions(policy);
+}
+
 /** `_retro_options`, for the gap and the severity that `--if-due` reads. */
-export function configOf(env: Where, assets: LogAssets, repo: string): Config {
+export const configOf = (env: Where, assets: LogAssets, repo: string): Config =>
+  configWith(assets, () => retroPolicy(env, assets, repo));
+
+/** `_retro_options` over the `Retro` options `project` reads, for the gap and the urgent rows. */
+export function configWith(assets: LogAssets, project: () => ReadonlyMap<string, PyJson>): Config {
   const overlays = assets.assets.get("harnesses");
   if (overlays instanceof Map)
     for (const scope of overlays.values()) {
@@ -80,20 +93,20 @@ export function configOf(env: Where, assets: LogAssets, repo: string): Config {
       if (own instanceof Map && own.has("retro")) deferNow("a harness overlay sets retro");
     }
   if (FLOAT_GAP.test(assets.text)) deferNow("assets need Python to read");
-  const project = retroPolicy(env, assets, repo);
+  const options = project();
   // One type per lookup: a union of the policy's and the assets' values has no native layout.
   const checked = (key: string): void => {
     const set = preference(assets.assets, `retro.${key}`);
     if (set !== undefined && CHECKS[key]?.(set) !== true) deferNow(`retro.${key} needs Python`);
   };
   checked("bypass_severity");
-  const named = project.get("bypass_severity");
+  const named = options.get("bypass_severity");
   const urgent =
     typeof named === "string"
       ? named
       : preferenceString(assets.assets, "retro.bypass_severity", "high");
   checked("min_gap_hours");
-  const own = project.get("min_gap_hours");
+  const own = options.get("min_gap_hours");
   return {
     gap: typeof own === "number" ? own : preferenceNumber(assets.assets, "retro.min_gap_hours", 6),
     urgent: SEVERITIES.slice(0, BYPASS[urgent]),

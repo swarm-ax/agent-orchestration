@@ -174,6 +174,37 @@ function until(started: Time, gap: number): string {
   return at.toISOString().slice(0, 16) + offset;
 }
 
+/** `_live_retro_start`: when the open retro started, while it still counts as running. */
+export function liveStart(state: State, now: number): Time | undefined {
+  const live = state.marker && timeOf(state.marker.ts);
+  return live && now - live.ms < START_TIMEOUT ? live : undefined;
+}
+
+type Due = { rows: Friction[]; urgent: number };
+
+/** `candidate_rows` and `_retro_due`: the rows no live filing holds, when they make a retro due. */
+export function dueRows(
+  state: State,
+  now: number,
+  config: Config,
+  closed: ReadonlySet<string>,
+): Due | undefined {
+  const taken = occupied(state.filings, closed, now);
+  const rows = state.rows.filter((row) => !taken.has(row.line));
+  const urgent = rows.filter((row) => config.urgent.includes(row.severity as string)).length;
+  return rows.length < MIN_ROWS && urgent === 0 ? undefined : { rows, urgent };
+}
+
+/** `_retro_gap_due`: the start of the minimum gap that still holds the due rows back. */
+export function gapStart(state: State, due: Due, now: number, gap: number): Time | undefined {
+  const { marker } = state;
+  const last = marker?.ts !== undefined && pyTruthy(marker.ts) ? marker.ts : state.since;
+  const started = timeOf(last);
+  return gap > 0 && started && now - started.ms < gap * HOUR && due.urgent === 0
+    ? started
+    : undefined;
+}
+
 /** What `--phase start` prints instead of opening a retro, or `undefined` when it opens one. */
 export function held(
   state: State,
@@ -181,19 +212,12 @@ export function held(
   due: { config: Config; closed: ReadonlySet<string> } | undefined,
   repo: string,
 ): string | undefined {
-  const { marker } = state;
-  const live = marker && timeOf(marker.ts);
-  if (live && now - live.ms < START_TIMEOUT)
-    return `action: retro already running (started ${live.stamp})`;
+  const live = liveStart(state, now);
+  if (live) return `action: retro already running (started ${live.stamp})`;
   if (due === undefined) return undefined;
-  const { config, closed } = due;
-  const taken = occupied(state.filings, closed, now);
-  const rows = state.rows.filter((row) => !taken.has(row.line));
-  const urgent = rows.filter((row) => config.urgent.includes(row.severity as string)).length;
-  if (rows.length < MIN_ROWS && urgent === 0) return `ok: no retro remains due for ${repo}`;
-  const last = marker?.ts !== undefined && pyTruthy(marker.ts) ? marker.ts : state.since;
-  const started = timeOf(last);
-  if (config.gap > 0 && started && now - started.ms < config.gap * HOUR && urgent === 0)
-    return `action: hold retro until ${until(started, config.gap)} (minimum gap)`;
+  const rows = dueRows(state, now, due.config, due.closed);
+  if (rows === undefined) return `ok: no retro remains due for ${repo}`;
+  const started = gapStart(state, rows, now, due.config.gap);
+  if (started) return `action: hold retro until ${until(started, due.config.gap)} (minimum gap)`;
   return undefined;
 }
