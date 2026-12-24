@@ -11,13 +11,17 @@ const WEIGHTS = "tools/suite-weights.json";
 const DIGEST = /^[0-9a-f]{64}$/u;
 
 function checkPins(git: Git, release: Release, pins: string): void {
-  const rows = (text: string) => text.split("\n").slice(0, -1);
-  const targets = rows(git(["show", `${release.cut}:${PINS}`])).map((row) => row.split(" ")[1]);
-  const given = rows(pins).map((row) => {
+  const rows = (text: string) => (text.endsWith("\n") ? text.slice(0, -1).split("\n") : undefined);
+  // The release pins again each target that the cut's engine.txt pins.
+  const targets = rows(git(["show", `${release.cut}:${PINS}`]))?.map((row) => row.split(" ")[1]);
+  if (targets === undefined)
+    throw new Error(`${PINS} at ${release.cut}: the last row has no newline`);
+  const given = rows(pins)?.map((row) => {
     const [version, target, digest = "", ...rest] = row.split(" ");
     return version === release.version && DIGEST.test(digest) && rest.length === 0 ? target : "";
   });
   const valid =
+    given !== undefined &&
     given.length === targets.length &&
     new Set(given).size === given.length &&
     given.every((target) => targets.includes(target));

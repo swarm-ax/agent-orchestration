@@ -1,3 +1,4 @@
+// Callers run `git fetch --tags` first: the next version skips only the tags the repository has.
 import { strip } from "../../src/core/yaml.ts";
 import { pythonRegex } from "../../src/parity/regex.ts";
 import { parseFragment, releaseChangelog, type Bump } from "./changelog.ts";
@@ -92,7 +93,15 @@ export function planRelease(repo: string, cutRef: string, stableRef: string): Pl
   if (previous === undefined)
     throw new Error(`${stable} is not a release commit: its subject must name the cut`);
   const entries = versionFiles(git, cut);
-  const current = new Set(entries.map((entry) => versioned(git, stable, entry).version));
+  const paths = entries.map((entry) => entry.file);
+  const held = new Set(
+    git(["ls-tree", "-r", "-z", "--name-only", stable, "--", ...paths]).split("\0"),
+  );
+  const current = new Set(
+    entries
+      .filter((entry) => held.has(entry.file))
+      .map((entry) => versioned(git, stable, entry).version),
+  );
   const [version = ""] = current;
   if (current.size !== 1) throw new Error(`version files disagree at ${stable}`);
   if (isAncestor(repo, cut, previous)) return { kind: "included", version };

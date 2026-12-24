@@ -10,10 +10,12 @@ import {
   legacyRelease,
   LOG,
   PLUGIN,
+  pluginJson,
   release0144,
   scratch,
   SKILL,
   skillHead,
+  VERSIONS,
   type Scratch,
 } from "./scratch-repo.process.test.ts";
 
@@ -107,6 +109,32 @@ void test("takes the highest bump of the pending fragments over the stable versi
     );
     assert.equal(plan.files[SKILL], `${skillHead(version)}Body of the cut.\n`);
   }
+});
+
+void test("reads the version of the files the stable tip has, and writes the new ones", (t) => {
+  const s = scratch(t);
+  const { stable } = legacyStable(s);
+  const versions = JSON.parse(fixture("versions.txt")) as { files: object[] };
+  versions.files.push({ file: "extra/manifest.json", pattern: '"version": "([^"]+)"' });
+  const cut = s.commit(
+    {
+      ...baseFiles("0.9.0", LOG_START),
+      [VERSIONS]: JSON.stringify(versions),
+      "extra/manifest.json": '{"version": "0.9.0"}\n',
+      "changes/x.md": fragment("patch", "- X."),
+    },
+    [stable],
+  );
+  assert.equal(
+    released(planRelease(s.repo, cut, stable)).files["extra/manifest.json"],
+    '{"version": "1.2.4"}\n',
+  );
+  const split = s.commit(
+    { ...baseFiles("1.2.3", LOG_START), [PLUGIN]: pluginJson("1.2.2") },
+    [stable],
+    legacyRelease("1.2.3", cut),
+  );
+  assert.throws(() => planRelease(s.repo, cut, split), /version files disagree at/u);
 });
 
 void test("skips to the next patch number while a release or engine tag holds the version", (t) => {

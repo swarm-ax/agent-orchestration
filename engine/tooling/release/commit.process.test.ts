@@ -135,6 +135,8 @@ void test("refuses pins that do not name the release version and every target of
     good.slice(0, -1),
     good.replace(" ", "  "),
     `${good}\n`,
+    `${good}1.2.4 ${TARGETS[0] ?? ""} ${"b".repeat(64)}`,
+    `${good}garbage`,
   ])
     assert.throws(
       () => releaseCommit(s.repo, plan, pins),
@@ -142,4 +144,21 @@ void test("refuses pins that do not name the release version and every target of
       JSON.stringify(pins),
     );
   assert.match(releaseCommit(s.repo, plan, good), /^[0-9a-f]{40}$/u);
+});
+
+void test("refuses a cut whose engine.txt does not end in a newline", (t) => {
+  const s = scratch(t);
+  const { stable } = simple(s);
+  const cut = s.commit(
+    {
+      ...baseFiles("1.2.3", LOG_START),
+      [PINS]: pinsFor("1.2.3").slice(0, -1),
+      "changes/new.md": fragment("patch", "- New."),
+    },
+    [stable],
+  );
+  assert.throws(
+    () => releaseCommit(s.repo, release(s, cut, stable), pinsFor("1.2.4", TARGETS.slice(0, -1))),
+    new RegExp(`engine\\.txt at ${cut}: the last row has no newline`, "u"),
+  );
 });
