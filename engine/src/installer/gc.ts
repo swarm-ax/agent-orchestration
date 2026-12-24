@@ -54,7 +54,7 @@ function sweepStaged(dir: string, now: number, dryRun: boolean, removed: string[
 }
 
 /** A regular file of at most `limit` bytes, opened without blocking on a FIFO. */
-function readSmall(path: string, limit: number, flags: number): string | undefined {
+function readSmall(path: string | Buffer, limit: number, flags: number): Buffer | undefined {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | flags);
   try {
     if (!fstatSync(fd).isFile()) return undefined;
@@ -65,7 +65,7 @@ function readSmall(path: string, limit: number, flags: number): string | undefin
       if (read === 0) break;
       size += read;
     }
-    return size <= limit ? buffer.toString("utf8", 0, size) : undefined;
+    return size <= limit ? buffer.subarray(0, size) : undefined;
   } finally {
     closeSync(fd);
   }
@@ -104,12 +104,14 @@ function firstRow(text: string, target: string): string[] | undefined {
 /** Whether the skill folder a record names still exists and pins `<version>/<entry>`, as the launcher reads it. */
 function pinnedBy(record: string, version: string, entry: string): boolean {
   try {
-    const text = readSmall(record, RECORD_BYTES, constants.O_NOFOLLOW) ?? "";
-    if (!FOLDER_LINE.test(text)) return false;
+    const bytes = readSmall(record, RECORD_BYTES, constants.O_NOFOLLOW) ?? Buffer.alloc(0);
+    // One char per byte: the folder name is not necessarily UTF-8, and the path below keeps its bytes.
+    if (!FOLDER_LINE.test(bytes.toString("latin1"))) return false;
     // The kernel resolves the path, links and `..` included, exactly as the launcher's `read` does
     // (global skill installs are links; `join` or `realpath` would resolve `link/..` differently on
     // some Node versions). A followed link can only make collection keep a release.
-    const pins = readSmall(`${text.slice(0, -1)}/scripts/engine.txt`, PINS_BYTES, 0) ?? "";
+    const path = Buffer.concat([bytes.subarray(0, -1), Buffer.from("/scripts/engine.txt")]);
+    const pins = readSmall(path, PINS_BYTES, 0)?.toString("utf8") ?? "";
     const [pinned, sha256 = ""] = firstRow(pins, entry.slice(0, -13)) ?? [];
     return pinned === version && isSha256(sha256) && sha256.startsWith(entry.slice(-12));
   } catch {

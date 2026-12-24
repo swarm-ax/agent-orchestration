@@ -388,3 +388,23 @@ await test("links are followed like the launcher follows them, and only ever kee
   assert.ok(existsSync(realPins));
   assert.ok(existsSync(join(root, "real-folder", "scripts", "engine.txt")));
 });
+
+await test("a skill folder whose name is not UTF-8 still pins its release", (t) => {
+  const cache = sandbox(t);
+  const root = sandbox(t);
+  const folder = Buffer.concat([Buffer.from(`${root}/caf`), Buffer.from([0xe9])]);
+  try {
+    mkdirSync(Buffer.concat([folder, Buffer.from("/scripts")]), { recursive: true });
+  } catch {
+    t.skip("this file system refuses names that are not UTF-8");
+    return;
+  }
+  writeFileSync(Buffer.concat([folder, Buffer.from("/scripts/engine.txt")]), pin("1.0.0"));
+  const dir = recorded(cache, "1.0.0", 900);
+  writeFileSync(join(dir, "skill.latin1"), Buffer.concat([folder, Buffer.from("\n")]));
+  age(join(dir, "skill.latin1"), 900);
+  age(dir, 900);
+  release(cache, "3.0.0", 600);
+  release(cache, "3.1.0", 500);
+  assert.ok(collectGarbage(cache, NOW).kept.includes("1.0.0"));
+});
