@@ -5,8 +5,9 @@
  */
 import { runLedgerCommand } from "../../commands-ledger/entry.ts";
 import { logRetroStart } from "../retro/start.ts";
-import type { CommandResult } from "../shared/result.ts";
+import { guarded, type CommandResult } from "../shared/result.ts";
 import { forgeRef } from "./forge-ref.ts";
+import { argparseRefusal } from "./log-refusals.ts";
 import { runLogMutation, type LedgerMutationEnv } from "./log.ts";
 
 export type { LedgerMutationEnv } from "./log.ts";
@@ -25,7 +26,11 @@ export function runLedgerMutation(
     env: env.env,
   });
   if (command !== "log" || first.status !== "defer") return first;
-  return isRetro(argv) ? logRetroStart(argv, env) : runLogMutation(argv, env);
+  return guarded(
+    () =>
+      argparseRefusal(argv, env.env) ??
+      (isRetro(argv) ? logRetroStart(argv, env) : runLogMutation(argv, env)),
+  );
 }
 
 /** A URL anywhere but in a `--ref` the CLI keeps as typed. */

@@ -58,10 +58,10 @@ const cases: Case[] = [
     args({}, ...at, ...run("r1")),
     fin({ ...NO_CORE, role: null }, ...at),
   ]),
-  d("select with an invalid run id", [args({}, ...run("a b"))]),
+  c("select with an invalid run id", [args({}, ...run("a b"))]),
   d("select with an empty run id", [args({}, ...run(""))]),
-  d("select by a reviewer with a run id", [sel({}, ...run("r1"))]),
-  d("complete with a run id", [fin({ role: null }, ...at, ...run("r1"))]),
+  c("select by a reviewer with a run id", [sel({}, ...run("r1"))]),
+  c("complete with a run id", [fin({ role: null }, ...at, ...run("r1"))]),
   d("friction with a run id", [
     ["log", "--event", "friction", "--ref", "item-1", "--note", "n", ...run("r1")],
   ]),

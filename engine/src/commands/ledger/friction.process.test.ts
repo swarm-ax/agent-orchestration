@@ -88,10 +88,10 @@ const cases: Case[] = [
   c("friction without a severity", [rub({ severity: null })]),
   c("friction with neither default", [rub({ category: null, severity: null })]),
   ...["instructions", "Navigation", "nav", "other", "P2"].map((category) =>
-    d(`friction category ${category}`, [rub({ category })]),
+    c(`friction category ${category}`, [rub({ category })]),
   ),
   ...["P4", "p2", "high", "2", "P9"].map((severity) =>
-    d(`friction severity ${severity}`, [rub({ severity })]),
+    c(`friction severity ${severity}`, [rub({ severity })]),
   ),
   // `_clean_note`: each rewrite, the order they run in, and the cut after them
   ...[
@@ -152,7 +152,7 @@ const cases: Case[] = [
   d("friction with a value that is empty", [rub({ note: "" })]),
   d("friction with a NUL in the note", [rub({ note: "a\u0000b" })]),
   d("friction with a prototype name as a flag", [rub({}, "--__proto__", "x")]),
-  d("friction with an unknown category", [rub({ category: "constructor" })]),
+  c("friction with an unknown category", [rub({ category: "constructor" })]),
   d("an attempt with a friction flag", [pick({}, "--category", "navigation")]),
   ...[
     ["--note", "x"],

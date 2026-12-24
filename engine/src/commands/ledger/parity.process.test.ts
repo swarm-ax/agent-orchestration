@@ -272,14 +272,14 @@ const cases: Case[] = [
   d("a positional", [sel({}, "extra")]),
   ...[
     "--ledger l.jsonl|--assets a.yaml|--dry-run|--idempotency-key k|--requested a:b@c",
-    "--effective a:b@c|--run-id R|--rubric size=1|--service-tier fast|--surface-rule r",
+    "--effective a:b@c|--rubric size=1|--service-tier fast|--surface-rule r",
     "--failure-stage dispatch|--full|--handback|--repo-dir .|--catalog c.yaml|--json",
   ]
     .flatMap((group) => group.split("|"))
     .map((flags) => d(`unsupported ${flags.split(" ")[0]}`, [sel({}, ...flags.split(" "))])),
   d("an event that is not an attempt", [["log", "--event", "revert", "--ref", "x"]]),
-  d("a bad choice for --risk", [sel({ risk: "extreme" })]),
-  d("a bad choice for --role", [sel({ role: "boss" })]),
+  c("a bad choice for --risk", [sel({ risk: "extreme" })]),
+  c("a bad choice for --role", [sel({ role: "boss" })]),
   d("a handback outcome", [fin({ outcome: "incomplete" })]),
   c("a failed outcome without a class", [fin({ outcome: "failed" })]),
   c("a quota outcome without a class", [fin({ outcome: "quota" })]),
@@ -288,9 +288,10 @@ const cases: Case[] = [
   ...[".hidden", "a b", "a".repeat(81), "..", "-r", "r\n"].map((repo) =>
     d(`repository ${JSON.stringify(repo)}`, [sel({ repo })]),
   ),
-  ...["-1", "+1", "01", "1.5", "abc", "1234567890", " 1"].map((count) =>
+  ...["-1", "+1", "01", "1234567890", " 1"].map((count) =>
     d(`findings ${JSON.stringify(count)}`, [sel({ findings: count })]),
   ),
+  ...["1.5", "abc"].map((count) => c(`findings ${count} is refused`, [sel({ findings: count })])),
   ...[
     "2026-01-01|2026-01-01T00:00:00|2026-01-01 00:00:00+00:00|2026-01-01T00:00:00.5+00:00",
     "2026-01-01T00:00:00z|2026-13-01T00:00:00Z|2026-02-29T00:00:00Z|2026-01-01T24:00:00Z",

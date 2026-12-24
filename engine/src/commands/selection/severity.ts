@@ -120,6 +120,22 @@ function validScale(value: YamlValue | undefined): boolean {
   });
 }
 
+/** `_severity_text`'s lines: the active scale, the harness overlay included. */
+function scaleLines(assets: YamlMap, env: SelectionEnv): string[] {
+  const { overlay, view } = harnessView(assets, env);
+  const scoped = overlay.get("severity_scale") ?? null;
+  const value =
+    scoped !== null && !validScale(scoped) ? scoped : preference(view, "severity_scale");
+  const scale = validScale(value) ? (value as YamlMap) : SCALE;
+  return [...SCALE.keys()].map((level) => `${level}: ${scale.get(level) as string}`);
+}
+
+/** `scaleLines` for a caller that parsed the assets itself from `text`. */
+export function severityText(assets: YamlMap, text: string, env: SelectionEnv): string[] {
+  if (foreignDigit.test(text)) deferNow("non-ASCII digits");
+  return scaleLines(assets, env);
+}
+
 export function runSeverity(argv: readonly string[], env: SelectionEnv): SelectionResult {
   return guarded(() => {
     const flags = readFlags(argv, ["--assets"], ["--full"]);
@@ -127,14 +143,6 @@ export function runSeverity(argv: readonly string[], env: SelectionEnv): Selecti
     if (new Set(names).size !== names.length) deferNow("repeated flag");
     if ([...flags.values()].includes("")) deferNow("empty value");
     const assets = readAssets(assetsFile(flags, env));
-    const { overlay, view } = harnessView(assets, env);
-    const scoped = overlay.get("severity_scale") ?? null;
-    const value =
-      scoped !== null && !validScale(scoped) ? scoped : preference(view, "severity_scale");
-    const scale = validScale(value) ? (value as YamlMap) : SCALE;
-    return handled(
-      0,
-      [...SCALE.keys()].map((level) => `${level}: ${scale.get(level) as string}`),
-    );
+    return handled(0, scaleLines(assets, env));
   });
 }

@@ -1,4 +1,3 @@
-import { parseFlags, text, type Flags, type Spec } from "../../commands-ledger/argv.ts";
 import { refuse } from "../../commands-ledger/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
@@ -15,24 +14,14 @@ import {
   type Row,
   type Seen,
 } from "./log-item.ts";
-import { receiptOf, type Receipt } from "./log-receipt.ts";
+import { receiptOf, refuseRun, type Receipt } from "./log-receipt.ts";
 import { git, repoOf } from "./log-repo.ts";
+import { parseLog, text, type Flags, type Spec } from "./log-text.ts";
 
 export type { LedgerMutationEnv } from "./common.ts";
 
 const CORE = ["complexity", "risk", "provider", "model", "effort"] as const;
 const SURFACES = ["subagent", "conversation"];
-const CATEGORIES = [
-  "navigation",
-  "automated-checks",
-  "coding-standards",
-  "agents-md",
-  "tool-economy",
-  "no-ops",
-  "information-access",
-  "refusal",
-  "unknown",
-];
 const LOG: Spec = {
   command: "log",
   valued: {
@@ -41,8 +30,8 @@ const LOG: Spec = {
     "--revert-sha": null,
     "--ref": null,
     "--note": null,
-    "--category": CATEGORIES,
-    "--severity": ["P0", "P1", "P2", "P3"],
+    "--category": null,
+    "--severity": null,
     "--issue": null,
     "--repo": null,
     "--complexity": ["trivial", "standard", "hard", "frontier"],
@@ -214,7 +203,7 @@ function rowOf(
   if (failure !== "") row.failure_class = failure;
   // A select's stored identity is copied; `checkSelect` defers unless it is this ref's own.
   if (event === "complete" && prior !== undefined)
-    row.ref_identity = prior.has("ref_identity") ? item.own : item.inherited;
+    row.ref_identity = prior.has("ref_identity") ? item.own : item.inherited(item.ref);
   if (event === "complete" && prior === undefined) row.select_missing = true;
   return JSON.stringify({ ...row, ...tail }) + "\n";
 }
@@ -304,12 +293,12 @@ const instanceOf = (assets: LogAssets, flags: Flags, event: string): string | un
  */
 export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv): CommandResult {
   return guarded(() => {
-    const flags = parseFlags(LOG, argv);
+    const flags = parseLog(LOG, argv, env.env);
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
     const ref = text(flags, "--ref");
     const forge = refForm(flags, event, ref);
-    if (event === "friction") return logFriction(flags, env, CATEGORIES, forge);
+    if (event === "friction") return logFriction(flags, env, forge);
     if (event === "revert") return logRevert(flags, env);
     precheck(flags, ref);
     const receipt = receiptOf(flags, env, event);
@@ -329,6 +318,7 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
       assets.repoKey,
     );
     const prior = attempt.select?.row;
+    if (receipt.badRun !== undefined) return refuseRun(receipt.badRun);
     const role =
       text(flags, "--role") ||
       (event === "complete" && prior === undefined ? "unknown" : "implementer");

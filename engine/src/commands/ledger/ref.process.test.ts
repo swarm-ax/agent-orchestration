@@ -202,14 +202,9 @@ const cases: Case[] = [
   d("friction note with a URL", [rub({ note: "see https://u:p@h/x" })]),
   ...[
     "Pr_5",
-    "a/b",
-    "a b",
-    ".hidden",
-    "..",
     "-x",
     "a:b",
     "a#b",
-    "x-",
     "a".repeat(64),
     "a".repeat(65),
     "~/x",
@@ -219,6 +214,10 @@ const cases: Case[] = [
   ].flatMap((name) => [
     d(`select --ref ${JSON.stringify(name)}`, [sel({}, "--ref", name)]),
     d(`friction --ref ${JSON.stringify(name)}`, [rub({ ref: name })]),
+  ]),
+  ...["a/b", "a b", ".hidden", "..", "x-"].flatMap((name) => [
+    c(`select --ref ${JSON.stringify(name)}`, [sel({}, "--ref", name)]),
+    c(`friction --ref ${JSON.stringify(name)}`, [rub({ ref: name })]),
   ]),
   d("a repeated --ref", [pick({}, "--ref", "again")]),
   d("an empty --ref", [sel({}, "--ref", "")]),

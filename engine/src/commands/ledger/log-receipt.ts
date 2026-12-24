@@ -5,10 +5,11 @@ import { resolve } from "node:path";
 
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { rubricOf } from "../../commands-routing/record-rows.ts";
+import { pyRepr } from "../../core/entry.ts";
 import { loadCatalog, norm, resolver } from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { parsePme } from "../review/ledger-fields.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
 import type { LedgerMutationEnv } from "./common.ts";
 
@@ -17,6 +18,8 @@ export type Receipt = {
   effective: string | undefined;
   tier: string;
   multiplier: 1 | null;
+  /** A `--run-id` this row does not store: Python refuses the call. */
+  badRun: string | undefined;
 };
 
 /** `_canon_pme`: the rung with the catalog's model id, or the spelling where it names a route. */
@@ -42,12 +45,21 @@ function canonical(value: string, env: LedgerMutationEnv): string {
   return `${provider}:${name}@${effort}`;
 }
 
+/** `_log_attempt_rungs` refuses a `--run-id` no row stores, before anything is written. */
+export function refuseRun(run: string): CommandResult {
+  const shape = "1\u2013200 characters matching [A-Za-z0-9._:/-]+";
+  const invalid = `error: invalid --run-id ${pyRepr(run)}; expected a turn ID of ${shape} after up to four percent decodes (%XX)`;
+  const action = "action: use a valid --run-id on an implementer select or a handback";
+  return handled(1, [...(runKey(run) === undefined ? [invalid] : []), action]);
+}
+
 export function receiptOf(flags: Flags, env: LedgerMutationEnv, event: string): Receipt {
   const role = text(flags, "--role") || "implementer";
-  // Only an implementer select stores `--run-id`; Python refuses it elsewhere.
-  const stored =
-    event === "select" && role === "implementer" && runKey(text(flags, "--run-id")) !== undefined;
-  if (flags.has("--run-id") && !stored) deferNow("--run-id needs Python");
+  // Only an implementer select stores `--run-id`; a handback outcome never gets here.
+  const run = text(flags, "--run-id");
+  const stored = event === "select" && role === "implementer" && runKey(run) !== undefined;
+  const badRun = flags.has("--run-id") && !stored ? run : undefined;
+
   const rubric = text(flags, "--rubric");
   if (rubric !== "" && event !== "select") deferNow("--rubric off a select");
   // `fast` is priced from the catalog and the pool's probe; only these two need neither.
@@ -61,5 +73,6 @@ export function receiptOf(flags: Flags, env: LedgerMutationEnv, event: string): 
     effective: effective === "" ? undefined : canonical(effective, env),
     tier: tier === "" ? "default" : tier,
     multiplier: tier === "ultrafast" ? null : 1,
+    badRun,
   };
 }
