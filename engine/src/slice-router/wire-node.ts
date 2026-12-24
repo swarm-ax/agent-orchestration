@@ -1,5 +1,5 @@
 import { dispatchAndWait } from "../dispatcher.ts";
-import { runPorted, type Dispatch, type Follow } from "./wire.ts";
+import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
 /** Node source: Slice A and Slice C. The handlers load only after the settings opt in. */
 async function load(): Promise<Dispatch> {
@@ -19,5 +19,9 @@ const round: Follow = async (argv, ctx) => {
 };
 const follow = new Map([["review-round", round]]);
 
-export const runNodePorted = (argv: readonly string[]): Promise<number | undefined> =>
-  runPorted(argv, { native: false, node: true, load, follow });
+/** `more` is for a caller that replays a call with its own environment, streams and Python. */
+export const runNodePorted = (
+  argv: readonly string[],
+  more?: Partial<WireOptions>,
+): Promise<number | undefined> =>
+  runPorted(argv, { native: false, node: true, load, follow, ...more });

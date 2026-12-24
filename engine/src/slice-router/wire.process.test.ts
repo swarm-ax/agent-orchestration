@@ -119,7 +119,8 @@ await test("AO_ENGINE=ts runs a Slice A command in TypeScript with the oracle's 
 
 await test("preferences.runtime.engine opts in the same way", () => {
   expectHandled(["classify", ...rubric], {}, engine("ts"));
-  expectHandled(["classify", ...rubric], {}, engine("hybrid"));
+  // `hybrid` opts in too, and Python answers until a form is proven.
+  expectBridge(["classify", ...rubric], {}, engine("hybrid"));
 });
 
 await test("under hybrid, a later stage and a python slice override run the bridge", () => {

@@ -85,6 +85,7 @@ const SUBCOMMANDS: ReadonlyMap<string, readonly string[]> = new Map([
 const REASONS: ReadonlySet<string> = new Set([
   // The router and the dispatchers.
   "stage not approved",
+  "form not proven",
   "explicit override",
   "invalid override",
   "home directory unknown",
@@ -269,6 +270,26 @@ function dayText(path: string): string {
 }
 
 /**
+ * The rows of one file of record lines, and how many lines were torn or invalid.
+ *
+ * @public
+ */
+export function readRows(path: string): { records: Row[]; skipped: number } {
+  const records: Row[] = [];
+  let skipped = 0;
+  const lines = dayText(path).split("\n");
+  // What follows the last newline was not fully written, whether or not it parses.
+  if (lines.pop() !== "") skipped++;
+  for (const line of lines) {
+    if (line === "") continue;
+    const row = parseRow(line);
+    if (row === undefined) skipped++;
+    else records.push(row);
+  }
+  return { records, skipped };
+}
+
+/**
  * Every recorded row, oldest day first, and how many lines were torn or invalid.
  *
  * @public
@@ -282,15 +303,9 @@ export function readRecords(env: Env): { records: Row[]; skipped: number } {
   for (const name of readdirSync(dir)
     .filter((entry) => DAY_FILE.test(entry))
     .toSorted()) {
-    const lines = dayText(join(dir, name)).split("\n");
-    // What follows the last newline was not fully written, whether or not it parses.
-    if (lines.pop() !== "") skipped++;
-    for (const line of lines) {
-      if (line === "") continue;
-      const row = parseRow(line);
-      if (row === undefined) skipped++;
-      else records.push(row);
-    }
+    const day = readRows(join(dir, name));
+    records.push(...day.records);
+    skipped += day.skipped;
   }
   return { records, skipped };
 }

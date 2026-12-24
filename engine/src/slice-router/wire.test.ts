@@ -94,7 +94,8 @@ await test("AO_ENGINE opts in without an assets file, and a lossy argument is le
     read: () => undefined,
     env: { ...env, AO_ENGINE: "hybrid", AO_ENGINE_RECORD: "0" },
   });
-  assert.equal(await runPorted(["classify"], optIn.options), 3);
+  const proven = new Set(["classify"]);
+  assert.equal(await runPorted(["classify"], { ...optIn.options, proven }), 3);
   const lossy = harness();
   assert.equal(await runPorted(["classify", "\uFFFD"], lossy.options), undefined);
   assert.equal(lossy.log.loads, 0);

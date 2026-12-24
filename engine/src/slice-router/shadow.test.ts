@@ -10,7 +10,8 @@ import { runPorted, type Dispatch, type WireOptions } from "./wire.ts";
 
 // Every listed form is compared at rate 1, on a host with no pause marker.
 const listed = (args: readonly string[]): boolean =>
-  due({ XDG_STATE_HOME: "/nonexistent", AO_ENGINE_SHADOW: "1" }, args, "/nonexistent", () => 0);
+  due({ XDG_STATE_HOME: "/nonexistent", AO_ENGINE_SHADOW: "1" }, args, "/nonexistent", () => 0) ===
+  "compare";
 
 await test("only the listed write-free forms are compared", () => {
   for (const args of [
@@ -50,7 +51,7 @@ await test("only the listed write-free forms are compared", () => {
 
 await test("a file under /dev/shm is an ordinary file, not a device", () => {
   const compared = (value: string, cwd: string): boolean =>
-    due({ XDG_STATE_HOME: "/nonexistent" }, ["plan-check", value], cwd, () => 0);
+    due({ XDG_STATE_HOME: "/nonexistent" }, ["plan-check", value], cwd, () => 0) === "compare";
   assert.equal(compared("plan.md", "/dev/shm/ao-none"), true);
   assert.equal(compared("/dev/shm/ao-none/plan.md", "/nonexistent"), true);
   for (const value of ["/dev/stdin", "/dev/shm/../stdin", "/dev/shmx"])
@@ -63,6 +64,15 @@ const bytes = (stdout: string, code = 0, stderr = ""): Captured => ({
   stderr: Buffer.from(stderr),
 });
 
+const PROVEN_HERE: ReadonlySet<string> = new Set([
+  "classify",
+  "policy",
+  "plan-check",
+  "operator-turn",
+  "item",
+  "history",
+]);
+
 interface Setup {
   env?: Record<string, string>;
   python?: (Captured | undefined)[];
@@ -70,7 +80,11 @@ interface Setup {
   defer?: string;
   random?: number;
   slow?: number;
+  /** Milliseconds each Python run of this call takes. */
+  pythonSlow?: number;
   fails?: boolean;
+  /** `null` keeps the router's own list of proven forms. */
+  proven?: null;
 }
 
 function box() {
@@ -112,8 +126,14 @@ function box() {
       cwd: dir,
       read: () => undefined,
       load: () => Promise.resolve(dispatch),
-      python: () => answers[Math.min(ran++, answers.length - 1)],
+      python: () => {
+        const until = Date.now() + (setup.pythonSlow ?? 0);
+        while (Date.now() < until);
+        return answers[Math.min(ran++, answers.length - 1)];
+      },
       random: () => setup.random ?? 0,
+      // Here every form counts as proven, so sampling and the engine's own answer can be seen.
+      ...(setup.proven === null ? {} : { proven: PROVEN_HERE }),
       stdout: (text) => out.push(`o:${text}`),
       stderr: (text) => out.push(`e:${text}`),
     };
@@ -272,7 +292,7 @@ await test("the off switches, ts and a bad rate compare nothing", async () => {
   }
 });
 
-await test("history is sampled at one in ten; AO_ENGINE_SHADOW sets the rate of every form", async () => {
+await test("a proven slower form is sampled at one in ten; AO_ENGINE_SHADOW sets its rate", async () => {
   const at = box();
   try {
     const ran = async (argv: string[], random: number, rate?: string) =>
@@ -286,6 +306,13 @@ await test("history is sampled at one in ten; AO_ENGINE_SHADOW sets the rate of 
       [await ran(["history"], 0.099), await ran(["history"], 0.1), await ran(["classify"], 0.99)],
       [1, 0, 1],
     );
+    for (const argv of [["policy"], ["item", "ready", "p"]])
+      assert.deepEqual([await ran(argv, 0.099), await ran(argv, 0.1)], [1, 0], argv.join(" "));
+    for (const argv of [
+      ["plan-check", "p"],
+      ["operator-turn", "status"],
+    ])
+      assert.equal(await ran(argv, 0.99), 1, argv.join(" "));
     assert.deepEqual(
       [await ran(["history"], 0.99, "1"), await ran(["classify"], 0.5, "2")],
       [1, 0],
@@ -295,17 +322,26 @@ await test("history is sampled at one in ten; AO_ENGINE_SHADOW sets the rate of 
   }
 });
 
-await test("a slow engine run pauses the comparison of that command for a day", async () => {
+await test("three slow engine runs in a row pause the comparison of a command for a day", async () => {
   const at = box();
   try {
-    assert.equal((await at.call(["classify"], { slow: 300 })).python, 1);
-    assert.equal((await at.call(["classify"])).python, 0);
+    const slow = async (more = {}) => (await at.call(["classify"], { slow: 300, ...more })).python;
+    // A fast run in between starts the count again, so a single spike never pauses.
+    assert.deepEqual(
+      [await slow(), await slow(), (await at.call(["classify"])).python, await slow()],
+      [1, 1, 1, 1],
+    );
+    assert.deepEqual([await slow(), await slow(), (await at.call(["classify"])).python], [1, 1, 0]);
     assert.equal((await at.call(["policy"])).python, 1);
     const marker = join(at.folder, "engine-shadow-slow-classify");
     const old = new Date(Date.now() - 25 * 3600 * 1000);
     const { utimesSync } = await import("node:fs");
     utimesSync(marker, old, old);
-    assert.equal((await at.call(["classify"])).python, 1);
+    // The pause is over and so is its count: it takes three slow runs in a row again.
+    assert.deepEqual(
+      [await slow(), await slow(), await slow(), (await at.call(["classify"])).python],
+      [1, 1, 1, 0],
+    );
   } finally {
     at.done();
   }
@@ -314,8 +350,48 @@ await test("a slow engine run pauses the comparison of that command for a day", 
 await test("a slow engine run that ends in a defer pauses the comparison too", async () => {
   const at = box();
   try {
-    await at.call(["classify"], { slow: 300, defer: "repeated flag" });
+    for (let n = 0; n < 3; n += 1)
+      await at.call(["classify"], { slow: 300, defer: "repeated flag" });
     assert.equal((await at.call(["classify"])).python, 0);
+  } finally {
+    at.done();
+  }
+});
+
+await test("a slow engine run beside a slower Python run does not count", async () => {
+  const at = box();
+  try {
+    for (let n = 0; n < 3; n += 1) await at.call(["classify"], { slow: 300, pythonSlow: 450 });
+    assert.equal((await at.call(["classify"])).python, 1);
+    for (let n = 0; n < 3; n += 1) await at.call(["classify"], { slow: 300, pythonSlow: 100 });
+    assert.equal((await at.call(["classify"])).python, 0);
+  } finally {
+    at.done();
+  }
+});
+
+await test("a listed call that is not compared records why", async () => {
+  const at = box();
+  try {
+    await at.call(["classify"], { random: 0.9, env: { AO_ENGINE_SHADOW: "2" } });
+    await at.call(["history"], { random: 0.9 });
+    for (let n = 0; n < 3; n += 1) await at.call(["classify"], { slow: 300 });
+    await at.call(["classify"]);
+    await at.call(["classify"], { env: { AO_ENGINE_SHADOW: "0" } });
+    await at.call(["history", "--gates"], {});
+    assert.deepEqual(
+      at.rows().map(({ shadow, exit, defer }) => [shadow, exit, defer]),
+      [
+        ["sampled-out", 0, undefined],
+        ["sampled-out", undefined, "stage not approved"],
+        ["same", 0, undefined],
+        ["same", 0, undefined],
+        ["same", 0, undefined],
+        ["paused", 0, undefined],
+        [undefined, 0, undefined],
+        [undefined, undefined, "stage not approved"],
+      ],
+    );
   } finally {
     at.done();
   }
@@ -328,6 +404,52 @@ await test("a handler that throws fails only a form the engine answers", async (
     assert.deepEqual([later.code, later.python], [undefined, 0]);
     assert.equal(at.rows()[0]?.defer, "handler failed");
     await assert.rejects(at.call(["classify"], { fails: true }), { message: "boom" });
+  } finally {
+    at.done();
+  }
+});
+
+await test("every call of an unproven form is compared, whatever the rate", async () => {
+  const at = box();
+  try {
+    const forms = [["classify"], ["policy"], ["item", "ready", "p"], ["history"]];
+    for (const argv of forms)
+      for (const env of [{}, { AO_ENGINE_SHADOW: "2" }]) {
+        const done = await at.call(argv, { random: 0.99, env, proven: null });
+        assert.equal(done.python, 1, argv.join(" "));
+      }
+    assert.deepEqual(
+      at.rows().map((row) => row.shadow),
+      forms.flatMap(() => ["same", "same"]),
+    );
+  } finally {
+    at.done();
+  }
+});
+
+await test("an uncompared call of an unproven form goes to Python without the engine", async () => {
+  const at = box();
+  try {
+    const setup = { env: { AO_ENGINE_SHADOW: "0" }, proven: null };
+    const done = await at.call(["classify"], setup);
+    assert.deepEqual(done, { code: undefined, out: "", python: 0, engine: 0 });
+    assert.deepEqual(
+      at.rows().map(({ shadow, defer }) => [shadow, defer]),
+      [[undefined, "form not proven"]],
+    );
+  } finally {
+    at.done();
+  }
+});
+
+await test("a paused call of an unproven form goes to Python without the engine", async () => {
+  const at = box();
+  try {
+    for (let n = 0; n < 3; n += 1) await at.call(["classify"], { slow: 300, proven: null });
+    const done = await at.call(["classify"], { proven: null });
+    assert.deepEqual(done, { code: undefined, out: "", python: 0, engine: 0 });
+    const { shadow, defer } = at.rows().at(-1) ?? {};
+    assert.deepEqual([shadow, defer], ["paused", "form not proven"]);
   } finally {
     at.done();
   }

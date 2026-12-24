@@ -3,13 +3,13 @@
  * runs, then Python, and Python's answer is printed. The record keeps only the verdict; both outputs
  * are kept, locally, for a difference. A comparator error changes no answer.
  */
-import { appendFileSync, statSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import type { Captured } from "../dispatcher.ts";
 import { appendDay, ownDir, recordDir } from "./record.ts";
 import type { Env } from "./router.ts";
-import { noCheck } from "./stages.ts";
+import { noCheck, PROVEN } from "./stages.ts";
 
 type Accepts = (argv: readonly string[]) => boolean;
 
@@ -24,14 +24,14 @@ const every: Accepts = () => true;
 
 /**
  * The closed list: forms where neither engine writes (`shadow.process.test.ts` proves it), with the
- * default rate, one call in `n`. `history` reads the whole ledger, so it is sampled.
+ * default rate, one call in `n`. A form that added over 50 ms (median, native binary) is sampled.
  */
 const FORMS: ReadonlyMap<string, { accepts: Accepts; n: number }> = new Map([
   ["classify", { accepts: every, n: 1 }],
-  ["policy", { accepts: noCheck, n: 1 }],
+  ["policy", { accepts: noCheck, n: 10 }],
   ["plan-check", { accepts: every, n: 1 }],
   ["operator-turn", { accepts: (argv: readonly string[]) => argv[0] === "status", n: 1 }],
-  ["item", { accepts: (argv: readonly string[]) => argv[0] === "ready", n: 1 }],
+  ["item", { accepts: (argv: readonly string[]) => argv[0] === "ready", n: 10 }],
   [
     "history",
     {
@@ -46,8 +46,13 @@ function shadowed([command = "", ...argv]: readonly string[]): boolean {
   return FORMS.get(command)?.accepts(argv) === true;
 }
 
-/** An engine run over this many milliseconds pauses its command's comparison for `PAUSE`. */
+/**
+ * An engine run is slow over `SLOW` milliseconds and longer than Python took for the same call, so
+ * load alone, which slows both, is not slowness. `SLOW_RUNS` slow runs in a row pause the command's
+ * comparison for `PAUSE`: its marker holds one line per slow run and a fast run removes it.
+ */
 const SLOW = 250;
+const SLOW_RUNS = 3;
 const PAUSE = 24 * 3600 * 1000;
 /** Characters of each stream kept for a difference; a day's file is bounded like the record's. */
 const KEPT = 65_536;
@@ -72,26 +77,47 @@ function consumable(arg: string, cwd: string): boolean {
   return info !== undefined && !info.isFile() && !info.isDirectory();
 }
 
-/** Whether to compare this call. `AO_ENGINE_SHADOW`: `0` is off, `N` compares one call in `N`. */
-export function due(env: Env, argv: readonly string[], cwd: string, random: () => number): boolean {
+function paused(slow: string): boolean {
+  const info = statSync(slow, { throwIfNoEntry: false });
+  if (info === undefined) return false;
+  if (readFileSync(slow, "utf8").split("\n").length <= SLOW_RUNS) return false;
+  if (Date.now() - info.mtimeMs < PAUSE) return true;
+  // The pause is over: the slow runs that caused it no longer count.
+  rmSync(slow, { force: true });
+  return false;
+}
+
+/**
+ * Whether to compare this call; `undefined` when it is not one to count (off, unlisted or unsafe).
+ * `AO_ENGINE_SHADOW`: `0` is off, `N` compares one call in `N`. Only a `proven` form is sampled;
+ * until then every call counts toward its comparisons.
+ */
+export function due(
+  env: Env,
+  argv: readonly string[],
+  cwd: string,
+  random: () => number,
+  proven: ReadonlySet<string> = PROVEN,
+): "compare" | "paused" | "sampled-out" | undefined {
   try {
     // Without the record a comparison counts nothing.
-    if (env.AO_ENGINE_RECORD === "0" || !shadowed(argv)) return false;
+    if (env.AO_ENGINE_RECORD === "0" || !shadowed(argv)) return undefined;
     const [command = "", ...args] = argv;
     const rate = env.AO_ENGINE_SHADOW ?? "";
     const n = rate === "" ? (FORMS.get(command)?.n ?? 1) : Number(rate);
-    if (!(Number.isInteger(n) && n > 0 && random() * n < 1)) return false;
+    if (!(Number.isInteger(n) && n > 0)) return undefined;
     const slow = marker(env, command);
-    if (slow === undefined) return false;
-    const paused = statSync(slow, { throwIfNoEntry: false });
-    if (paused !== undefined && Date.now() - paused.mtimeMs < PAUSE) return false;
-    return !args.some((arg) => consumable(arg, cwd));
+    if (slow === undefined) return undefined;
+    if (paused(slow)) return "paused";
+    if (proven.has(command) && !(random() * n < 1)) return "sampled-out";
+    return args.some((arg) => consumable(arg, cwd)) ? undefined : "compare";
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-export type Verdict = "same" | "different" | "unstable";
+/** A comparison's result, or why a listed call had none, so it is never counted as a match. */
+export type Verdict = "same" | "different" | "unstable" | "paused" | "sampled-out";
 
 /** The engine's answer and the milliseconds it took. */
 interface Answer {
@@ -146,13 +172,13 @@ function judge(
   return "different";
 }
 
-/** Pauses the comparison of `command` after an engine run that took too long. */
-export function noteSlow(env: Env, command: string, ms: number): void {
-  if (ms <= SLOW) return;
+/** Counts a slow engine run of `command`, or starts the count again after a fast one. */
+export function countRun(env: Env, command: string, engine: number, python: number): void {
   try {
     const slow = marker(env, command);
-    if (slow !== undefined && ownDir(dirname(slow)))
-      appendFileSync(slow, `${ms}\n`, { mode: 0o600 });
+    if (slow === undefined) return;
+    if (engine <= SLOW || engine <= python) rmSync(slow, { force: true });
+    else if (ownDir(dirname(slow))) appendFileSync(slow, `${engine}\n`, { mode: 0o600 });
   } catch {
     // The next call is compared again.
   }
@@ -173,9 +199,10 @@ export function compare(
   run: Comparison,
 ): { exit: number; verdict: Verdict | undefined } | undefined {
   const { env, argv, cwd, engine, python } = run;
-  noteSlow(env, argv[0] ?? "", engine.ms);
+  const before = Date.now();
   const first = python();
   if (first === undefined) return undefined;
+  countRun(env, argv[0] ?? "", engine.ms, Date.now() - before);
   const exit = run.print(first.stdout, first.stderr) ?? first.code;
   let verdict: Verdict | undefined;
   try {
