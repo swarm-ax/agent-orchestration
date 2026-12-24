@@ -1,4 +1,4 @@
-import { type Case, NOW, plan, runCases } from "./item-harness.process.test.ts";
+import { type Case, HEAD, NOW, plan, runCases, SEP } from "./item-harness.process.test.ts";
 
 // Differential parity for the retro advisory a done transition prints (see item-harness.process.test.ts):
 // the friction, retro and filing rows of the ledger beside the assets decide whether a retro is due.
@@ -19,6 +19,15 @@ const filing = (rows: number[], extra: Record<string, unknown> = {}): string =>
   line({ ts: at(120), event: "filing", repo: "r", ref: "g1", rows, ...extra });
 const ledger = (...rows: string[]): string => rows.map((r) => `${r}\n`).join("");
 const THREE = [friction("P1"), friction("P2"), friction("P3")];
+const DECIDED = plan(
+  [
+    `| a | First | pending |  | no |  |  |  |  | [{"at": "2026-01-01T00:00:00+00:00", "text": "Use B", "source": null}] |`,
+  ],
+  REPO,
+  `${HEAD} Decisions |`,
+  `${SEP} --- |`,
+);
+const renamed = (repo: string): string[] => THREE.map((r) => r.replace('"r"', `"${repo}"`));
 const policy = (retroOptions: string): string => `## Orchestration\n- Retro: ${retroOptions}\n`;
 
 const done = (name: string, rows: string[], extra: Partial<Case> = {}): Case => ({
@@ -37,6 +46,10 @@ const assets = (body: string, rows: string[]): Partial<Case> => ({
 const cases: Case[] = [
   done("three friction rows make a retro due", THREE),
   done("in a --json page", THREE, { args: ["p.md", "a", "--state", "done", "--json", ...NOW] }),
+  done("in a --json page beside owner decisions", THREE, {
+    args: ["p.md", "a", "--state", "done", "--json", ...NOW],
+    files: { "p.md": DECIDED },
+  }),
   done("two plain rows are not due", [friction("P3"), friction("P3")]),
   done("one urgent row is due", [friction("P1")]),
   done("a P2 row alone is not urgent", [friction("P2")]),
@@ -116,6 +129,13 @@ const cases: Case[] = [
     [retro("start", 180), retro("done", 120), ...THREE.map((r) => r.replace("P1", "P3"))],
     { files: { "p.md": plan([STATE], REPO), "AGENTS.md": policy('{"min_gap_hours": 0}') } },
   ),
+  done("the repository policy sets the urgent severity", [friction("P2")], {
+    files: { "p.md": plan([STATE], REPO), "AGENTS.md": policy('{"bypass_severity": "medium"}') },
+  }),
+  done("a done row's note beside dispatch receipts", THREE, {
+    args: ["p.md", "a", "--note", "x", ...NOW],
+    files: { "p.md": plan([DONE], REPO), "p.md.dispatch.json": "{}" },
+  }),
   done("a row already done adds no advisory", THREE, { files: { "p.md": plan([DONE], REPO) } }),
   done("a state that is not done adds no advisory", THREE, {
     args: ["p.md", "a", "--state", "in progress", "--thread", "t-2", ...NOW],
@@ -157,6 +177,12 @@ const cases: Case[] = [
       files: { "p.md": plan([STATE], ["Owner thread: t-1", "Repo: o/sk-abcdefgh1"]) },
     },
   ),
+  defers("a secret in any letter case", renamed("akiaabcdefgh1"), "retro reminder needs Python", {
+    files: { "p.md": plan([STATE], ["Owner thread: t-1", "Repo: o/akiaabcdefgh1"]) },
+  }),
+  defers("an alias to a name Python quotes", [], "retro reminder needs Python", {
+    ...assets("preferences:\n  ledger:\n    repo_aliases:\n      r: my repo\n", renamed("my repo")),
+  }),
   defers("a repository outside a checkout", THREE, "repository name needs the derivation rules", {
     files: { "p.md": plan([STATE]) },
   }),
