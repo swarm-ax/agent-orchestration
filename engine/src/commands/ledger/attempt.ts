@@ -85,7 +85,7 @@ export function priorAttempt(
   repoKey: (name: string) => string,
 ): Attempt {
   const current: Attempt = {};
-  for (const { text: line } of ledgerLines(real)) {
+  for (const { text: line } of ledgerLines(real, { events: ["select", "complete"] })) {
     if (line.trim() === "") continue;
     const row = parseJson(line);
     if (row === undefined) return deferNow("ledger row needs Python to read");

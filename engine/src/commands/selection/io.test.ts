@@ -11,6 +11,8 @@ const read: [string, string, unknown][] = [
   ["a float after a colon", '{"a": 1.0}', { a: float(1) }],
   ["an exponent in a list", "[1,2e3]", [1, float(2000)]],
   ["a float alone", "-5E1", float(-50)],
+  ["a float after a string with quotes", '{"a":"\\"\\\\","b":1.5}', { a: '"\\', b: float(1.5) }],
+  ["a time of day in a string", '{"at":"10:00:37.123","n":1}', { at: "10:00:37.123", n: 1 }],
   ["a float inside a string", '{"a":": 1.5"}', { a: ": 1.5" }],
   ["a spelled constant inside a string", '{"a":"NaN Infinity"}', { a: "NaN Infinity" }],
   ["a long run of digits in a string", `{"a":"${"7".repeat(200)}"}`, { a: "7".repeat(200) }],

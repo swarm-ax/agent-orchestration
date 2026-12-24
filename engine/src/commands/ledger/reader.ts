@@ -33,8 +33,9 @@ export type LedgerLine = { pos: number; segment: string; number: number; text: s
 export type ReadRequest = {
   /**
    * Only lines that may hold one of these `event` values and one of these `ref` values: a line
-   * holding neither a backslash nor 200 opening brackets is skipped unless it holds each as a quoted
-   * string. A skipped line is not checked for being JSON; a yielded one must still be matched.
+   * holding neither a backslash nor 200 opening brackets is skipped unless an `"event"` key of it,
+   * at any depth, has one of the events as its value, and it holds a ref as a quoted string. A
+   * skipped line is not checked for being JSON; a yielded one must still be matched.
    */
   events?: readonly string[];
   refs?: readonly string[];
@@ -120,6 +121,32 @@ function finder(block: Buffer, needle: Buffer): (from: number, to: number) => bo
   };
 }
 
+const EVENT_KEY = Buffer.from('"event"');
+const GAP: ReadonlySet<number> = new Set([0x20, 0x09, 0x3a]);
+
+/**
+ * Whether a line gives an `event` key, at any depth, one of `events`. It reads the value of each
+ * `"event"` in the block once, so many names cost what one does.
+ */
+function keyed(block: Buffer, events: readonly string[]): (from: number, to: number) => boolean {
+  const names = new Set(events);
+  let at = -1;
+  return (from, to) => {
+    if (at < from) at = block.indexOf(EVENT_KEY, from);
+    while (at >= 0 && at < to) {
+      let next = at + EVENT_KEY.length;
+      while (next < to && GAP.has(block[next] ?? 0)) next++;
+      if (block[next] === 0x22) {
+        const end = block.indexOf(0x22, next + 1);
+        if (end > 0 && end < to && names.has(block.toString("latin1", next + 1, end))) return true;
+      }
+      at = block.indexOf(EVENT_KEY, next);
+    }
+    if (at < 0) at = block.length;
+    return false;
+  };
+}
+
 /** Whether the request may want a line of `block`; `undefined` when it wants every line. */
 function wanted(block: Buffer, { events, refs }: ReadRequest) {
   if (events === undefined && refs === undefined) return undefined;
@@ -129,7 +156,7 @@ function wanted(block: Buffer, { events, refs }: ReadRequest) {
     return (from: number, to: number) => found.some((holds) => holds(from, to));
   };
   const escaped = finder(block, Buffer.from("\\"));
-  const event = any(events);
+  const event = events === undefined ? any(events) : keyed(block, events);
   const ref = any(refs);
   const opening = [0x7b, 0x5b].map((byte) => ({ byte, at: block.indexOf(byte) }));
   const deep = (from: number, to: number): boolean => {
