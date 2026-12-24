@@ -1,4 +1,5 @@
 import { runOpsCommand, type OpsCommandResult } from "../commands/ops/entry.ts";
+import { runWorktrees } from "../commands/worktrees/entry.ts";
 import { ASSETS_ENV } from "../core/entry.ts";
 import type { Env } from "./router.ts";
 
@@ -19,3 +20,8 @@ export const ops =
       env:
         ctx.assetsPath === undefined ? scope.env : { ...scope.env, [ASSETS_ENV]: scope.assetsPath },
     });
+
+export const worktrees = (
+  argv: readonly string[],
+  scope: { cwd: string; env: Env; assetsPath: string },
+): ReturnType<typeof runWorktrees> => runWorktrees(argv, scope);
