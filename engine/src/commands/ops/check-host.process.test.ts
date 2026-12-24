@@ -2,9 +2,9 @@
 // checkout whose engine sources Python looks for.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 
 import { runOpsCommand } from "./entry.ts";
@@ -119,28 +119,19 @@ for (const line of UNMODELLED) {
   });
 }
 
-await test("an active engine answers only for the launcher's own checkout", () => {
+await test("a launcher run answers an active engine with no source note", () => {
   const dir = mkdtempSync(join(tmpdir(), "check-installed-"));
   try {
     const installed = join(dir, "installed");
     cpSync(skill, installed, { recursive: true });
-    symlinkSync(skill, join(dir, "linked"));
     const copy = join(installed, "scripts/orch.py");
-    const alias = join(dir, "linked/scripts/orch.py");
-    const hybrid = join(dir, "a.yaml");
-    writeFileSync(hybrid, "preferences:\n  runtime:\n    engine: hybrid\n");
-
-    const own = both(dir, ["--assets", hybrid], { AO_PYTHON_CLI: alias }, alias);
-    assert.deepEqual(own.port, own.python);
-
-    const other = both(dir, ["--assets", hybrid], { AO_PYTHON_CLI: copy }, copy);
-    assert.ok(other.python.stdout.includes("source unavailable"), other.python.stdout);
-    assert.equal(other.port.status, "defer", JSON.stringify(other.port));
-
-    const loose = both(dir, ["--assets", hybrid], {
-      AO_PYTHON_CLI: relative(process.cwd(), orch),
-    });
-    assert.equal(loose.port.status, "defer", JSON.stringify(loose.port));
+    for (const engine of ["hybrid", "ts"]) {
+      const assets = join(dir, `${engine}.yaml`);
+      writeFileSync(assets, `preferences:\n  runtime:\n    engine: ${engine}\n`);
+      const run = both(dir, ["--assets", assets], { AO_PYTHON_CLI: copy }, copy);
+      assert.ok(!run.python.stdout.includes("note: Node"), run.python.stdout);
+      assert.deepEqual(run.port, run.python);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
