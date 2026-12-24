@@ -66,6 +66,9 @@ const REJECTED = [
   'Retro lanes: {"a\\/\\/b": "direct"}',
   'Retro lanes: {"\\u0021a": "direct"}',
   'Retro lanes: {".": "direct", "x": NaN}',
+  "Review-skip: docs ->",
+  "Review-skip: docs -> docs/**; lint ->",
+  'Retro lanes: {"": "direct"}',
 ];
 
 for (const line of REJECTED) {
@@ -77,12 +80,42 @@ for (const line of REJECTED) {
   });
 }
 
-for (const line of [
-  "High risk: src/**; .github/**; *.md",
-  'Retro lanes: {"docs/**": "direct", ".github/**": "reviewed-pr"}',
-]) {
-  await test(`check answers a normalized glob: ${line}`, () => {
+const ACCEPTED = [
+  "High risk: src/**; .github/**; *.md; tools/a_b-?.json; docs/",
+  "High risk: source:policy/risky.txt; class:release publishing;",
+  "Review-skip: claude -> docs/**; codex_api/x -> *.md",
+  "Prod: apps/**; scripts/deploy.sh",
+  'Retro lanes: {"default": "reviewed-pr", ".github/**": "owner-decision"}',
+];
+
+// Python reports nothing for these; the port does not model their shape.
+const UNMODELLED = [
+  "High risk: /src",
+  "High risk: a/../b",
+  "High risk: class:risk (auth)",
+  "High risk: `a;b`",
+  "High risk: a, b",
+  "Review-skip: docs/**",
+  "Review-skip: docs -> a b",
+  "Prod: a[b]",
+  "Prod: café",
+  "Retro lanes: []",
+  'Retro lanes: {"a b": "direct"}',
+  'Retro lanes: {"x": NaN}',
+];
+
+for (const line of ACCEPTED) {
+  await test(`check answers a modelled glob shape: ${line}`, () => {
     policy(line, ({ python, port }) => assert.deepEqual(port, python));
+  });
+}
+
+for (const line of UNMODELLED) {
+  await test(`check defers an unmodelled glob shape: ${line}`, () => {
+    policy(line, ({ python, port }) => {
+      assert.equal(python.exitCode, 0, python.stdout);
+      assert.equal(port.status, "defer", JSON.stringify(port));
+    });
   });
 }
 

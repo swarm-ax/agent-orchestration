@@ -12,9 +12,13 @@ import type { OpsContext } from "./result.ts";
 const MAX = 1 << 20;
 const set = (value: string | undefined) => (value === "" ? undefined : value);
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
-const unreadable = pythonRegex(String.raw`[^\t -~]`);
-const items = pythonRegex(String.raw`[\t ;,"'\x60>]+`);
-const oddGlob = pythonRegex(String.raw`\[|!|//`);
+// The only shapes `check` answers for in a value Python reads globs from (`_path_glob_errors`).
+const printable = pythonRegex(String.raw`^[\t -~]*\Z`);
+const segment = pythonRegex(String.raw`^[A-Za-z0-9_*?.@+-]+\Z`);
+const phrase = pythonRegex(String.raw`^class: *[A-Za-z0-9_ -]+\Z`);
+const source = pythonRegex(String.raw`^source: *(.*)\Z`);
+const skip = pythonRegex(String.raw`^[A-Za-z0-9_./ -]+->(.*)\Z`);
+const unbracketed = pythonRegex(String.raw`^[^\[]*\Z`);
 const tier = pythonRegex(String.raw`^\s*service_tier\s*=\s*"(default|standard|flex|auto)"\s*$`);
 const ghVersion = pythonRegex(String.raw`gh version (\d+)\.(\d+)`);
 
@@ -54,20 +58,41 @@ function knownKeys(key: string, value: string): boolean {
   );
 }
 
-/** Covers every glob `_path_glob_error` or the leading `./` rule reports, and then some. */
-const badGlob = (glob: string): boolean => oddGlob.test(glob) || glob.split("/").includes(".");
+/** A normalized repo-relative glob: plain segments, no `.` or `..`, at most a trailing `/`. */
+function plainGlob(glob: string): boolean {
+  const parts = glob.split("/");
+  if (parts.length > 1 && parts.at(-1) === "") parts.pop();
+  return parts.every((part) => segment.test(part) && part !== "." && part !== "..");
+}
 
-/** Python reads the High risk, Review-skip and Prod items as globs, and the Retro lanes keys. */
+// Python drops empty items; the plain shapes hold no bracket or tick that would guard a `;`.
+const every = (value: string | undefined, item: (text: string) => boolean): boolean =>
+  (value ?? "")
+    .split(";")
+    .map((text) => text.trim())
+    .every((text) => text === "" || item(text));
+
+/** Retro lanes keys are globs (`default` is one too); what `JSON.parse` refuses may still be read by Python. */
+function plainLanes(lanes: string | undefined): boolean {
+  const map = parsed(lanes ?? "{}");
+  return map !== undefined && Object.keys(map).every(plainGlob);
+}
+
 function plainGlobs(declared: ReadonlyMap<string, string>): boolean {
-  const listed = ["High risk", "Review-skip", "Prod"].every((key) => {
-    const value = declared.get(key) ?? "";
-    return !unreadable.test(value) && !value.split(items).some(badGlob);
-  });
-  const lanes = declared.get("Retro lanes") ?? "";
-  if (!listed || !lanes.startsWith("{")) return listed;
-  // Python also reads documents `JSON.parse` refuses, so an unparsed one is not proven clean.
-  const map = parsed(lanes);
-  return map !== undefined && !Object.keys(map).some(badGlob);
+  const [risk, skipped, prod] = ["High risk", "Review-skip", "Prod"].map((key) =>
+    declared.get(key),
+  );
+  return (
+    [risk, skipped, prod].every((value) => printable.test(value ?? "")) &&
+    every(risk, (text) => {
+      const path = source.exec(text)?.[1] ?? text;
+      return phrase.test(text) || plainGlob(path);
+    }) &&
+    every(skipped, (text) => plainGlob(skip.exec(text)?.[1]?.trim() ?? "")) &&
+    // Python only looks for a negated class in Prod.
+    unbracketed.test(prod ?? "") &&
+    plainLanes(declared.get("Retro lanes"))
+  );
 }
 
 function checkoutRoot(ctx: OpsContext): string {
