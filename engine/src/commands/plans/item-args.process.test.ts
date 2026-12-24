@@ -50,6 +50,11 @@ const cases: Case[] = [
     defers: true,
     reason: "not UTF-8",
   }),
+  on("an extra under a PYTHONUTF8 Python refuses defers", ["p.md", "a", "b"], {
+    env: { PYTHONUTF8: "2" },
+    defers: true,
+    reason: "not UTF-8",
+  }),
   on("an extra beside an unknown flag", ["p.md", "a", "b", "--bogus"], { defers: true }),
   on("an extra beside a URL ref", ["p.md", "a", "b", "--ref", "https://x.test/y"], {
     defers: true,

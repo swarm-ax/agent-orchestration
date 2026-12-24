@@ -34,7 +34,14 @@ const baseEnv: Vars = { HOME: box, PATH: process.env.PATH ?? "" };
 
 /** Runs the handler with `vars` as the caller's environment (`dispatch-check` reads the process's). */
 function engine(command: Command, argv: string[], vars: Vars = {}, tty = false) {
-  const names = ["FORCE_COLOR", "PYTHON_COLORS", "NO_COLOR", "TERM", "PYTHONIOENCODING"];
+  const names = [
+    "FORCE_COLOR",
+    "PYTHON_COLORS",
+    "NO_COLOR",
+    "TERM",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+  ];
   const saved = names.map((name) => [name, process.env[name]] as const);
   const wasTty = process.stdout.isTTY;
   for (const name of names) delete process.env[name];
@@ -96,7 +103,11 @@ for (const command of commands) {
 
   // Python writes its help in that encoding, so even ASCII text comes out as other bytes.
   void test(`${command} --help defers where Python writes another encoding`, () => {
-    for (const vars of [{ PYTHONIOENCODING: "utf-16" }, { PYTHONIOENCODING: "latin-1" }])
+    for (const vars of [
+      { PYTHONIOENCODING: "utf-16" },
+      { PYTHONIOENCODING: "latin-1" },
+      { PYTHONUTF8: "2" },
+    ])
       assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
   });
 

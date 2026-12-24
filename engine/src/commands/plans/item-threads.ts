@@ -1,6 +1,6 @@
 import { basename, join, relative } from "node:path";
 
-import { printable, utf8Io } from "../../host/text.ts";
+import { utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import type { Flags, Rules } from "../shared/argv.ts";
 import { mayColourUsage } from "../shared/help.ts";
@@ -176,7 +176,7 @@ export function leftovers(
 export function unrecognized(sel: string, extras: readonly string[], env: PlansEnv): CommandResult {
   if (sel === "add" || mayColourUsage(env.env)) deferNow("argparse words this refusal");
   utf8Io(env.env);
+  // Every word has passed `opaqueArgument`, so a non-ASCII one already needed a UTF-8 locale.
   const usage = "usage: orch.py [-h] <command> ...\n";
-  const text = `${usage}orch.py: error: unrecognized arguments: ${extras.join(" ")}\n`;
-  return handled(2, [], printable(text, env.env));
+  return handled(2, [], `${usage}orch.py: error: unrecognized arguments: ${extras.join(" ")}\n`);
 }
