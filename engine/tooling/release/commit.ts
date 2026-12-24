@@ -10,15 +10,18 @@ const PINS = "skills/agent-orchestration/scripts/engine.txt";
 const WEIGHTS = "tools/suite-weights.json";
 const DIGEST = /^[0-9a-f]{64}$/u;
 
-function checkPins(git: Git, release: Release, pins: string): void {
+/** The tree and engine version a release commit starts from: the cut's, or for a rollback an older release's. */
+type Source = { tree: string; version: string };
+
+function checkPins(git: Git, from: Source, pins: string): void {
   const rows = (text: string) => (text.endsWith("\n") ? text.slice(0, -1).split("\n") : undefined);
   // The release pins again each target that the cut's engine.txt pins.
-  const targets = rows(git(["show", `${release.cut}:${PINS}`]))?.map((row) => row.split(" ")[1]);
+  const targets = rows(git(["show", `${from.tree}:${PINS}`]))?.map((row) => row.split(" ")[1]);
   if (targets === undefined)
-    throw new Error(`${PINS} at ${release.cut}: the last row has no newline`);
+    throw new Error(`${PINS} at ${from.tree}: the last row has no newline`);
   const given = rows(pins)?.map((row) => {
     const [version, target, digest = "", ...rest] = row.split(" ");
-    return version === release.version && DIGEST.test(digest) && rest.length === 0 ? target : "";
+    return version === from.version && DIGEST.test(digest) && rest.length === 0 ? target : "";
   });
   const valid =
     given !== undefined &&
@@ -27,7 +30,7 @@ function checkPins(git: Git, release: Release, pins: string): void {
     given.every((target) => targets.includes(target));
   if (!valid)
     throw new Error(
-      `${PINS}: expected one "${release.version} <target> <sha256>" row per target of the cut (${targets.join(", ")}), each ending in a newline`,
+      `${PINS}: expected one "${from.version} <target> <sha256>" row per target of the cut (${targets.join(", ")}), each ending in a newline`,
     );
 }
 
@@ -47,13 +50,18 @@ function carried(git: Git, stable: string): string[] {
   });
 }
 
-export function releaseCommit(repo: string, release: Release, pins: string): string {
+export function releaseCommit(
+  repo: string,
+  release: Release,
+  pins: string,
+  from: Source = { tree: release.cut, version: release.version },
+): string {
   const git = gitAt(repo);
-  checkPins(git, release, pins);
+  checkPins(git, from, pins);
   const directory = mkdtempSync(join(resolve(tmpdir()), "ao-release-"));
   const env = { GIT_INDEX_FILE: join(directory, "index") };
   try {
-    git(["read-tree", release.cut], { env });
+    git(["read-tree", from.tree], { env });
     const dropped = git(["ls-files", "-s", "-z", "--", ".github", WEIGHTS], { env })
       .split("\0")
       .filter((row) => row !== "")

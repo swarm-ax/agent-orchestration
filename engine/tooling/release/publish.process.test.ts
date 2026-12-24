@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { TARGETS } from "../release-manifest.ts";
-import { Failure, prepare, publish } from "./publish.ts";
+import { Failure, publish } from "./publish.ts";
 import { fragment, SKILL, skillHead } from "./scratch-repo.process.test.ts";
-import { fakeEngine, GITHUB, short, world, type Run } from "./world.process.test.ts";
+import {
+  fakeEngine,
+  GITHUB,
+  ready,
+  release,
+  short,
+  world,
+  type Run,
+} from "./world.process.test.ts";
 
 const SCRIPT = new URL("./publish.ts", import.meta.url).pathname;
-
-async function release({ options }: Run): Promise<string> {
-  await prepare(options);
-  return publish(options);
-}
 
 const failed =
   (step: string, message = /./u) =>
@@ -38,6 +41,7 @@ void test("a dry run prints each step it would take and changes no ref and no re
       `would push ${commit}:refs/tags/v1.1.0`,
       "would publish release v1.1.0",
       `would push ${commit}:refs/heads/stable`,
+      "would mark release v1.1.0 latest",
       "would dispatch npm-publish.yml for v1.1.0: a stub until it takes a release (#842)",
     ],
   );
@@ -51,7 +55,7 @@ void test("a dry run prints each step it would take and changes no ref and no re
   await release(real);
   const steps = (lines: string[]) =>
     lines
-      .filter((text) => /^(?:would )?(?:push|publish|dispatch) /u.test(text))
+      .filter((text) => /^(?:would )?(?:push|publish|mark|dispatch) /u.test(text))
       .map((text) => text.replace(/^would /u, ""));
   assert.deepEqual(steps(real.lines), steps(dry.lines));
 });
@@ -61,7 +65,15 @@ void test("a release pushes the tags, publishes both releases and moves stable l
   const steps: string[] = [];
   const run = w.run(w.C1, { after: (step) => void steps.push(step) });
   assert.equal(await release(run), `released v1.1.0 contains ${short(w.C1)}`);
-  assert.deepEqual(steps, ["engine-tag", "engine-release", "tag", "release", "stable", "npm"]);
+  assert.deepEqual(steps, [
+    "engine-tag",
+    "engine-release",
+    "tag",
+    "release",
+    "stable",
+    "latest",
+    "npm",
+  ]);
   const commit = w.tip("refs/heads/stable");
   assert.deepEqual(w.git("show", "-s", "--format=%P", commit).split(" "), [w.S0, w.C1]);
   assert.deepEqual([w.tip("refs/tags/engine-v1.1.0"), w.tip("refs/tags/v1.1.0")], [commit, commit]);
@@ -76,11 +88,47 @@ void test("a release pushes the tags, publishes both releases and moves stable l
     ].sort(),
   });
   assert.deepEqual(w.release("v1.1.0"), {
-    latest: "--latest=true",
+    latest: "--latest=false",
     notes: "- Add a feature.",
     assets: [],
   });
+  assert.equal(w.latest(), "v1.1.0");
   assert.equal(await release(w.run(w.C1)), "included in v1.1.0");
+});
+
+void test("stopping after any step and asking again ends with one complete release", async (t) => {
+  const cases: [string, string[], string[]][] = [
+    ["engine-tag", ["1.1.1"], ["1.1.1"]],
+    ["engine-release", ["1.1.0"], ["1.1.1", "1.1.0"]],
+    ["tag", ["1.1.0"], ["1.1.1", "1.1.0"]],
+    ["release", ["1.1.0"], ["1.1.1", "1.1.0"]],
+    ["stable", ["1.1.0"], ["1.1.1", "1.1.0"]],
+    ["latest", ["1.1.0"], ["1.1.1", "1.1.0"]],
+  ];
+  for (const [stop, same, newer] of cases)
+    for (const [label, expected] of [
+      ["the same", same],
+      ["a newer", newer],
+    ] as const)
+      await t.test(`stop after ${stop}, then ${label} commit`, async (st) => {
+        const w = world(st);
+        const halt = (step: string) => {
+          if (step === stop) throw new Error(`stopped after ${step}`);
+        };
+        await assert.rejects(release(w.run(w.C1, { after: halt })), /stopped after/u);
+        assert.equal(w.tip("refs/heads/stable") === w.S0, !["stable", "latest"].includes(stop));
+        const cut = label === "the same" ? w.C1 : w.C2;
+        const again = w.run(cut);
+        const final =
+          cut === w.C2 || stop === "engine-tag"
+            ? `released v1.1.1 contains ${short(cut)}`
+            : "included in v1.1.0";
+        assert.equal(await release(again), final);
+        assert.deepEqual(w.published(), expected);
+        assert.equal(w.latest(), `v${expected[0]}`);
+        const finished = again.lines.filter((line) => line.startsWith("finish first: "));
+        assert.equal(finished.length, ["engine-release", "tag", "release"].includes(stop) ? 1 : 0);
+      });
 });
 
 void test("of two runs at once one wins and the other is refused at the fast-forward push", async (t) => {
@@ -94,13 +142,14 @@ void test("of two runs at once one wins and the other is refused at the fast-for
   assert.equal(winner, `released v1.1.1 contains ${short(w.C2)}`);
   assert.ok(failed("stable")(loser), String(loser));
   assert.deepEqual(w.published(), ["1.1.1"]);
+  assert.equal(w.latest(), "v1.1.1");
   assert.equal(await release(w.run(w.C1)), "included in v1.1.1");
 });
 
 void test("a plan made before stable moved is refused before it pushes anything", async (t) => {
   const w = world(t);
   const stale = w.run(w.C1);
-  await prepare(stale.options);
+  await ready(stale);
   await release(
     w.run(w.next(w.S0, { "changes/feature.md": fragment("patch", "- Fix it first.") })),
   );
@@ -148,7 +197,7 @@ void test("the exact release commit is checked before anything is published", as
   ];
   const before = [w.refs(), w.releases()];
   for (const [label, run, message] of cases)
-    await assert.rejects(prepare(run.options), failed("check", message), label);
+    await assert.rejects(ready(run), failed("check", message), label);
   assert.deepEqual([w.refs(), w.releases()], before);
 });
 
@@ -161,7 +210,7 @@ void test("the command prints one final line and exits 0 or 1", (t) => {
       GITHUB_OUTPUT: join(run.options.repo, "..", "out"),
     };
     let last = spawnSync("true", { encoding: "utf8" });
-    for (const command of ["prepare", "publish"]) {
+    for (const command of ["plan", "prepare", "publish"]) {
       const argv = [SCRIPT, command, ...args, "--state", run.options.state];
       last = spawnSync(process.execPath, argv, { cwd: run.options.repo, env, encoding: "utf8" });
       if (last.status !== 0) break;
@@ -174,4 +223,13 @@ void test("the command prints one final line and exits 0 or 1", (t) => {
     1,
     "failed at plan: the remote has no stable branch yet; the release bot creates it when it takes over (#842); action: gh workflow run release.yml --ref main -f publish=false",
   ]);
+});
+
+void test("an engine release left as a draft is never finished: its number is burnt", async (t) => {
+  const w = world(t);
+  const dies = join(w.gh, "..", "upload-dies");
+  writeFileSync(dies, "");
+  await assert.rejects(release(w.run(w.C1)), failed("engine-release", /upload interrupted/u));
+  rmSync(dies);
+  assert.equal(await release(w.run(w.C1)), `released v1.1.1 contains ${short(w.C1)}`);
 });

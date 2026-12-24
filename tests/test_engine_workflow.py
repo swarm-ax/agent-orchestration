@@ -533,7 +533,7 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertNotIn("pull_request", save)
 
     def test_workflow_shell_does_not_interpolate_github_expressions(self):
-        for name in ("validate", "typescript", "native-engine", "release"):
+        for name in ("validate", "typescript", "native-engine", "release", "release-back"):
             for run in re.finditer(r"(?m)^( *)(?:- )?run: *(.*)\n", self.workflow(name)):
                 body = run[2]
                 if body in {"|", ">-", ">"}:
@@ -553,22 +553,50 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertIn("      publish:\n", triggers)
         self.assertIn("        type: boolean\n        default: false", triggers)
         self.assertIn("\npermissions:\n  contents: read\n", workflow)
-        self.assertIn("\nconcurrency:\n  group: release\n  cancel-in-progress: false\n", workflow)
+        self.assertIn("\nconcurrency:\n  group: release-${{ inputs.publish }}\n  cancel-in-progress: false\n", workflow)
         self.assertIn("    if: ${{ !inputs.publish || github.ref == 'refs/heads/main' }}\n", workflow)
         self.assertIn("    permissions:\n      contents: write\n      id-token: write\n      attestations: write\n",
                       workflow)
         self.assertIn("persist-credentials: false", workflow)
-        steps = ("Prepare the release", "Attest the build provenance", "Release token", "Publish the release")
+        steps = ("Plan the release", "Prepare the release", "Attest the build provenance", "Release token",
+                 "Publish the release")
         indices = [workflow.index(f"      - name: {name}\n") for name in steps]
         self.assertEqual(indices, sorted(indices))
-        attest = workflow.split("      - name: Attest the build provenance\n", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("if: inputs.publish && steps.prepare.outputs.assets != ''", attest)
-        token = workflow.split("      - name: Release token\n", 1)[1].split("\n      - ", 1)[0]
+        step = {name: workflow.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0] for name in steps}
+        self.assertIn("        type: string\n        default: \"\"", triggers.split("      fixed:\n", 1)[1])
+        self.assertIn('if [ -n "$FIXED" ]; then args+=(--fixed "$FIXED"); fi', step["Plan the release"])
+        self.assertIn("if: inputs.publish && steps.prepare.outputs.assets != ''", step["Attest the build provenance"])
+        token = step["Release token"]
         self.assertIn("id: token\n        if: inputs.publish\n", token)
-        self.assertEqual(workflow.count("github.token"), token.count("github.token"))
+        self.assertIn("GH_TOKEN: ${{ github.token }}", step["Plan the release"])
+        self.assertNotIn("TOKEN", step["Prepare the release"])
+        self.assertEqual(workflow.count("github.token"), token.count("github.token") + 1)
         publish = workflow.split("      - name: Publish the release\n", 1)[1]
         self.assertIn("GH_TOKEN: ${{ steps.token.outputs.token }}", publish)
         guarded = publish.split('if [ "$PUBLISH" = true ]; then\n', 1)[1].split("          fi\n", 1)[0]
+        self.assertIn("args+=(--publish)", guarded)
+        self.assertIn("GIT_CONFIG_VALUE_0=", guarded)
+
+    def test_release_back_is_a_dry_run_unless_publish_and_has_no_concurrency_group(self):
+        workflow = self.workflow("release-back")
+        triggers = workflow.split("\non:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch"])
+        inputs = dict(re.findall(r"(?m)^      (\w+):\n((?:        .*\n?)+)", triggers))
+        self.assertEqual(sorted(inputs), ["back_to", "publish", "reason"])
+        for name in ("back_to", "reason"):
+            self.assertIn("        type: string\n        required: true", inputs[name])
+        self.assertIn("        type: boolean\n        default: false", inputs["publish"])
+        self.assertNotIn("concurrency:", workflow)
+        self.assertIn("\npermissions:\n  contents: read\n", workflow)
+        self.assertIn("    if: ${{ !inputs.publish || github.ref == 'refs/heads/main' }}\n", workflow)
+        self.assertIn("    permissions:\n      contents: write\n    env:", workflow)
+        self.assertIn("persist-credentials: false", workflow)
+        token = workflow.split("      - name: Release token\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("id: token\n        if: inputs.publish\n", token)
+        back = workflow.split("      - name: Roll back\n", 1)[1]
+        self.assertIn("GH_TOKEN: ${{ steps.token.outputs.token || github.token }}", back)
+        self.assertIn('args=(back --state "$RUNNER_TEMP/release" --back-to "$BACK_TO" --reason "$REASON")', back)
+        guarded = back.split('if [ "$PUBLISH" = true ]; then\n', 1)[1].split("          fi\n", 1)[0]
         self.assertIn("args+=(--publish)", guarded)
         self.assertIn("GIT_CONFIG_VALUE_0=", guarded)
 

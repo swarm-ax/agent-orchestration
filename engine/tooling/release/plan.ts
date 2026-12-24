@@ -22,7 +22,7 @@ const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const TITLE = /^Release v\d+\.\d+\.\d+ \(cut ([0-9a-f]{40}|[0-9a-f]{64})\)(?: \(#[1-9]\d*\))?$/u;
 const BUMPS: readonly Bump[] = ["patch", "minor", "major"];
 
-function releaseCut(git: Git, commit: string): string | undefined {
+export function releaseCut(git: Git, commit: string): string | undefined {
   const format = "--format=%s%n%(trailers:key=Release-Cut,valueonly)";
   const [subject = "", ...rest] = git(["show", "-s", format, commit]).split("\n");
   const value = strip(rest.join("\n"));
@@ -42,7 +42,7 @@ function findVersion(text: string, pattern: string) {
   return { version: text.slice(...span), start: span[0], end: span[1] };
 }
 
-function versionFiles(git: Git, commit: string): VersionFile[] {
+export function versionFiles(git: Git, commit: string): VersionFile[] {
   const parsed: unknown = JSON.parse(git(["show", `${commit}:${VERSIONS}`]));
   const files = (parsed as { files?: unknown }).files;
   const valid = (entry: unknown): entry is VersionFile =>
@@ -61,18 +61,49 @@ function versioned(git: Git, commit: string, entry: VersionFile) {
   return { text, ...hit };
 }
 
-function bumped(version: string, bump: Bump): string {
+export function bumped(version: string, bump: Bump): string {
   const [major = 0, minor = 0, patch = 0] = version.split(".").map(Number);
   if (bump === "major") return `${major + 1}.0.0`;
   return bump === "minor" ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`;
 }
 
-function freeVersion(git: Git, version: string): string {
+export function freeVersion(git: Git, version: string): string {
   const tags = new Set(git(["for-each-ref", "--format=%(refname)", "refs/tags/"]).split("\n"));
   let free = version;
   while (tags.has(`refs/tags/v${free}`) || tags.has(`refs/tags/engine-v${free}`))
     free = bumped(free, "patch");
   return free;
+}
+
+/** The version of `stable`: its version files, which must agree. A file new at the cut is not read there. */
+export function stableVersion(git: Git, stable: string, entries: VersionFile[]): string {
+  const paths = entries.map((entry) => entry.file);
+  const held = new Set(
+    git(["ls-tree", "-r", "-z", "--name-only", stable, "--", ...paths]).split("\0"),
+  );
+  const current = new Set(
+    entries
+      .filter((entry) => held.has(entry.file))
+      .map((entry) => versioned(git, stable, entry).version),
+  );
+  const [version = ""] = current;
+  if (current.size !== 1) throw new Error(`version files disagree at ${stable}`);
+  return version;
+}
+
+/** The version files of `commit` with `version` in place of theirs. */
+export function withVersion(
+  git: Git,
+  commit: string,
+  entries: VersionFile[],
+  version: string,
+): Record<string, string> {
+  return Object.fromEntries(
+    entries.map((entry) => {
+      const { text, start, end } = versioned(git, commit, entry);
+      return [entry.file, text.slice(0, start) + version + text.slice(end)];
+    }),
+  );
 }
 
 function changes(git: Git, commit: string): Map<string, string> {
@@ -93,17 +124,7 @@ export function planRelease(repo: string, cutRef: string, stableRef: string): Pl
   if (previous === undefined)
     throw new Error(`${stable} is not a release commit: its subject must name the cut`);
   const entries = versionFiles(git, cut);
-  const paths = entries.map((entry) => entry.file);
-  const held = new Set(
-    git(["ls-tree", "-r", "-z", "--name-only", stable, "--", ...paths]).split("\0"),
-  );
-  const current = new Set(
-    entries
-      .filter((entry) => held.has(entry.file))
-      .map((entry) => versioned(git, stable, entry).version),
-  );
-  const [version = ""] = current;
-  if (current.size !== 1) throw new Error(`version files disagree at ${stable}`);
+  const version = stableVersion(git, stable, entries);
   if (isAncestor(repo, cut, previous)) return { kind: "included", version };
   if (!isAncestor(repo, previous, cut))
     throw new Error(`${cut} does not contain ${previous}, the cut of v${version}`);
@@ -117,12 +138,7 @@ export function planRelease(repo: string, cutRef: string, stableRef: string): Pl
   );
   const bump = BUMPS[Math.max(...fragments.map((item) => BUMPS.indexOf(item.bump)))] ?? "patch";
   const next = freeVersion(git, bumped(version, bump));
-  const files = Object.fromEntries(
-    entries.map((entry) => {
-      const { text, start, end } = versioned(git, cut, entry);
-      return [entry.file, text.slice(0, start) + next + text.slice(end)];
-    }),
-  );
+  const files = withVersion(git, cut, entries, next);
   Object.assign(files, releaseChangelog(git, stable, cut, next, fragments));
   return {
     kind: "release",

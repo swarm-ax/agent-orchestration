@@ -1,7 +1,8 @@
 name: Release
 # One call releases the tip of main (#842): it builds the engine, writes a release commit outside main, checks
-# that commit, tags and publishes it, and moves `stable` last. Without `publish: true` it is a dry run: it
-# builds and checks everything and prints each step it would take, but pushes no ref and publishes nothing.
+# that commit, tags and publishes it, and moves `stable` last. A release that a stopped run left half done on
+# `stable` is finished first. Without `publish: true` it is a dry run: it builds and checks everything and
+# prints each step it would take, but pushes no ref and publishes nothing. Rollbacks use release-back.yml.
 on:
   workflow_dispatch:
     inputs:
@@ -9,13 +10,19 @@ on:
         description: Push the tags and stable and publish the releases (default is a dry run)
         type: boolean
         default: false
+      fixed:
+        description: After a rollback, a later commit of main in this release that fixes the rolled-back one
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
-# A newer request waits for the running one and replaces an older pending one, whose commit it contains.
+# Dry runs and publish runs queue apart, so a dry run never replaces a waiting publish. A newer request waits
+# for the running one of its kind and replaces an older pending one, whose commit it contains. Rollbacks
+# (release-back.yml) have no group.
 concurrency:
-  group: release
+  group: release-${{ inputs.publish }}
   cancel-in-progress: false
 
 jobs:
@@ -30,6 +37,7 @@ jobs:
       attestations: write
     env:
       PUBLISH: ${{ inputs.publish }}
+      FIXED: ${{ inputs.fixed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +54,15 @@ jobs:
         with:
           python-version: "3.12"
       - run: bash scripts/worktree-setup.sh
+      # Plans on stable, or on a half release there, reading the releases with the job token. The build gets none.
+      - name: Plan the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=(plan --state "$RUNNER_TEMP/release")
+          if [ "$PUBLISH" = true ]; then args+=(--publish); fi
+          if [ -n "$FIXED" ]; then args+=(--fixed "$FIXED"); fi
+          node engine/tooling/release/publish.ts "${args[@]}"
       - name: Install the cross-build tools and the skill validator
         run: |
           venv="$RUNNER_TEMP/native-venv"
@@ -55,16 +72,13 @@ jobs:
           ln -sfn "../$zig_path" "$venv/bin/zig"
           printf '%s\n' "$venv/bin" "$GITHUB_WORKSPACE/engine/node_modules/.bin" >> "$GITHUB_PATH"
           pnpm -C engine setup:cross
-      # Plans on stable, builds every target, writes the release commit and checks it: validates its skill,
+      # Builds every target without a token, writes the release commit and checks it: validates its skill,
       # installs it in a temporary HOME from a local mirror of the binaries and runs --self-check.
       - name: Prepare the release
         id: prepare
         env:
           ZIG_GLOBAL_CACHE_DIR: ${{ runner.temp }}/zig-global
-        run: |
-          args=(prepare --state "$RUNNER_TEMP/release")
-          if [ "$PUBLISH" = true ]; then args+=(--publish); fi
-          node engine/tooling/release/publish.ts "${args[@]}"
+        run: node engine/tooling/release/publish.ts prepare --state "$RUNNER_TEMP/release"
       - name: Attest the build provenance
         if: inputs.publish && steps.prepare.outputs.assets != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
