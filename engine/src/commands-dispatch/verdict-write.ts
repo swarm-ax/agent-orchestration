@@ -15,11 +15,15 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
   const { ledger, assets, assetsPath, row } = accepted;
   const text = readFileSync(assetsPath, "utf8");
   const options = { env: env.env ?? {}, skillVersion: skillVersion() };
+  const advice = plan.shadowed
+    ? [`advisory: ${plan.subject.ref} (cap) current=distinct shadow=unresolved`]
+    : [];
   const write = reviewWriter(ledger, { map: assets, text }, options);
   write.check();
   const [bound, checked] = [boundRow(plan), checkRow(plan)];
   const select = { events: ["select"] };
-  const admit = () => requireFreshPull(ledger, row.run_id, plan.subject, undefined, select);
+  const admit = (): undefined =>
+    void requireFreshPull(ledger, row.run_id, plan.subject, undefined, select);
   try {
     underReviewsLock(realpathSync.native(ledger), undefined, () => {
       requireFreshPull(ledger, row.run_id, plan.subject, plan.budget);
@@ -34,7 +38,7 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
     write(checked, () => undefined);
   } catch {
     const retry = action("restore ledger access and rerun the same check");
-    return handled(1, ["dispatch-check: ok", retry]);
+    return handled(1, [...advice, "dispatch-check: ok", retry]);
   }
-  return handled(0, ["dispatch-check: ok", action("none; dispatch verified")]);
+  return handled(0, [...advice, "dispatch-check: ok", action("none; dispatch verified")]);
 }
