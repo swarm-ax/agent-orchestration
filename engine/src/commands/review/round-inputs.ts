@@ -21,6 +21,8 @@ export interface RoundAssets {
   /** The assets mapping, as `preference` reads it. */
   readonly map: Parameters<typeof preference>[0];
   readonly text: string;
+  /** The view's `harness`, the one `detect_harness` found; absent or null without one. */
+  readonly harness?: string | null;
 }
 
 /** `orch_gate_target.review(...)`: the target tip's facts the round reads. */

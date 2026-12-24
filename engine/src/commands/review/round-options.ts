@@ -1,0 +1,159 @@
+// #617 P4a: the review options a round judges under, `_review_options` and `_text_only_paths`
+// (orch_review_policy), over the assets view and a policy, with the `Review-options` checks of
+// orch_policy_schema's `_PROCESS_MAPS`. A harness overlay (`harnesses`) defers, so the view's scoped
+// requirement is None; so does a preference the YAML reader could fold into a different number.
+import { preference } from "../../core/assets.ts";
+import { strip } from "../../core/yaml.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import type { ReviewOptions } from "./outcome.ts";
+import { isMap, truthy } from "./projection.ts";
+import type { Row } from "./projection.ts";
+import { Defer } from "./report-text.ts";
+import { REVIEW_BLOCKING_CLASSES, REVIEW_NONBLOCKING_CLASSES } from "./report.ts";
+import type { RoundAssets } from "./round-inputs.ts";
+
+type Check = (value: unknown) => boolean;
+
+const isInt = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value);
+const positive: Check = (value) => isInt(value) && value > 0 && value <= 2 ** 31 - 1;
+const retries: Check = (value) => isInt(value) && value >= 0;
+const flag: Check = (value) => typeof value === "boolean";
+const oneOf =
+  (...values: readonly string[]): Check =>
+  (value) =>
+    typeof value === "string" && values.includes(value);
+const crossFamily: Check = (value) => typeof value === "boolean" || value === "strict";
+const PART = pythonRegex(String.raw`\A[\w.-]+\Z`);
+/** `value.rstrip("/")`. */
+const SLASHES = pythonRegex(String.raw`/+\Z`);
+/** `_review_text_path`. */
+const textPath: Check = (value) =>
+  typeof value === "string" &&
+  value
+    .replace(SLASHES, "")
+    .split("/")
+    .every((part) => PART.test(part) && part !== "." && part !== "..");
+/** `any(ord(c) < 32 for c in value)`. */
+function hasControl(value: string): boolean {
+  for (const char of value) if (char.charCodeAt(0) < 32) return true;
+  return false;
+}
+/** `valid_followup_target`. */
+const followupTarget: Check = (value) =>
+  typeof value === "string" && strip(value) !== "" && !hasControl(value);
+const distinct = (value: readonly unknown[]): boolean => new Set(value).size === value.length;
+const blocking: Check = (value) =>
+  Array.isArray(value) &&
+  value.every((kind) => (REVIEW_BLOCKING_CLASSES as readonly unknown[]).includes(kind)) &&
+  distinct(value);
+const nonblocking: Check = (value) =>
+  Array.isArray(value) &&
+  value.every((kind) => (REVIEW_NONBLOCKING_CLASSES as readonly unknown[]).includes(kind)) &&
+  value.includes("follow-up") &&
+  distinct(value);
+const SCOPE = pythonRegex(String.raw`\A[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
+/** `_review_harness_scopes` on the decoded value, whose objects are Maps. */
+const harnessScopes: Check = (value) =>
+  value instanceof Map &&
+  [...(value as Map<unknown, unknown>)].every(
+    ([name, options]) =>
+      typeof name === "string" &&
+      SCOPE.test(name) &&
+      options instanceof Map &&
+      options.size === 1 &&
+      options.has("cross_family_high_risk") &&
+      crossFamily(options.get("cross_family_high_risk")),
+  );
+
+/** `_PROCESS_MAPS["Review-options"]` but for the glob options, whose checks are not ported. */
+export const REVIEW_OPTION_CHECKS: Readonly<Record<string, Check>> = {
+  max_rounds: positive,
+  stop_on_regression: flag,
+  post_cap_fix_review: oneOf("never", "once"),
+  round_counting: oneOf("patch", "review"),
+  on_cap: oneOf("final-review", "close-and-redesign", "ask"),
+  block_followups_before_cap: flag,
+  reviewer_runs_ci_suites: flag,
+  followup_target: followupTarget,
+  chain_automatic_merges: flag,
+  changelog_fragment_dir: textPath,
+  text_only_paths: (value) => Array.isArray(value) && value.every(textPath),
+  after_cap_blocking: blocking,
+  after_cap_nonblocking: nonblocking,
+  max_self_passes: retries,
+  cross_family_high_risk: crossFamily,
+  allow_authorized_exception: flag,
+  by_harness: harnessScopes,
+};
+
+/** The YAML reader folds `3.0` or `0o3` into an integer Python keeps apart: plain digits only. */
+const ODD_NUMBER = pythonRegex(
+  String.raw`(?:max_rounds|max_self_passes)(?!["']?[ \t]*:[ \t]*(?:0|[1-9][0-9]*)[ \t]*(?=[#,}\r\n]|$))`,
+);
+
+const map = (value: unknown): Row => (isMap(value) ? value : {});
+
+/** `_text_only_paths(policy)`. */
+function textOnlyPaths(project: Row): readonly unknown[] {
+  const directory = project.changelog_fragment_dir;
+  if (truthy(directory) && typeof directory !== "string")
+    throw new Defer("changelog_fragment_dir is not a string");
+  const fallback =
+    typeof directory === "string" && directory !== "" ? [directory.replace(SLASHES, "") + "/"] : [];
+  const paths = Object.hasOwn(project, "text_only_paths") ? project.text_only_paths : fallback;
+  if (!Array.isArray(paths)) throw new Defer("text_only_paths is not a list");
+  return paths;
+}
+
+/** `_review_options(assets, policy)`: `policy` holds plain values, `assets.harness` the view's harness. */
+export function reviewOptions(assets: RoundAssets, policy: Row): ReviewOptions & Row {
+  if (assets.map.has("harnesses")) throw new Defer("harness overlays");
+  if (ODD_NUMBER.test(assets.text)) throw new Defer("a review count the YAML reader folds");
+  const pref = (key: string, fallback?: unknown): unknown => {
+    const value = preference(assets.map, "review." + key);
+    if (typeof value === "number" && Math.abs(value) > Number.MAX_SAFE_INTEGER)
+      throw new Defer("a review count past 2**53 or a double's range");
+    return value === undefined ? fallback : value;
+  };
+  const project = map(policy["Review-options"]);
+  /** `project.get(key, fallback)`. */
+  const own = (key: string, fallback: unknown): unknown =>
+    Object.hasOwn(project, key) ? project[key] : fallback;
+  /** `_process_option(project, key, preference, default, valid)`. */
+  const option = (key: string, fallback: unknown, valid: Check): unknown => {
+    const value = pref(key);
+    return own(key, valid(value) ? value : fallback);
+  };
+  const harness = assets.harness ?? null;
+  const scoped = harness === null ? {} : map(map(project.by_harness)[harness]);
+  const requirement = Object.hasOwn(scoped, "cross_family_high_risk")
+    ? scoped.cross_family_high_risk
+    : null;
+  const post = own("post_cap_fix_review", pref("post_cap_fix_review", "never"));
+  if (typeof post !== "string") throw new Defer("post_cap_fix_review is not a string");
+  const paths = textOnlyPaths(project);
+  return {
+    block_other_in_delta: own("block_other_in_delta", false),
+    max_orchestrator_hard_adjudications: own("max_orchestrator_hard_adjudications", 2),
+    followup_target: option("followup_target", null, followupTarget),
+    chain_automatic_merges: own("chain_automatic_merges", true),
+    post_cap_fix_review: post,
+    max_rounds: option("max_rounds", 3, positive) as number,
+    round_counting: option("round_counting", "patch", oneOf("patch", "review")),
+    on_cap: option("on_cap", "final-review", oneOf("final-review", "close-and-redesign", "ask")),
+    stop_on_regression: option("stop_on_regression", true, flag) as boolean,
+    block_followups_before_cap: option("block_followups_before_cap", false, flag),
+    after_cap_blocking: option("after_cap_blocking", [...REVIEW_BLOCKING_CLASSES], blocking),
+    after_cap_nonblocking: option(
+      "after_cap_nonblocking",
+      [...REVIEW_NONBLOCKING_CLASSES],
+      nonblocking,
+    ),
+    max_self_passes: option("max_self_passes", 2, retries),
+    ...(paths.length > 0 ? { text_only_paths: paths } : {}),
+    cross_family_high_risk: requirement ?? option("cross_family_high_risk", false, crossFamily),
+    scoped_cross_family_requirement: requirement,
+    allow_authorized_exception: option("allow_authorized_exception", false, flag),
+  } as ReviewOptions & Row;
+}
