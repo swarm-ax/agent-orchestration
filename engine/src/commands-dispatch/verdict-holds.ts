@@ -1,0 +1,67 @@
+// The holds of a reviewer dispatch: a pending `dispatch-check`, and the review cap of `dispatch_hold`
+// (orch_review_cap.py) with the `max_rounds` and `round_counting` of `_review_options`.
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+
+import { pyJsonLoads, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
+import { gateLabel, gateRepoLabel, validEntry } from "../commands/ledger/gate-rows.ts";
+import { ordinaryBudget } from "../commands/review/outcome.ts";
+import { reviewRows } from "../commands/review/review-rows.ts";
+import { readPolicy } from "../commands/selection/io.ts";
+import { parseField } from "../commands/selection/policy-fields.ts";
+import { preference, type YamlMap } from "../core/entry.ts";
+import { deferNow, type DispatchEnv } from "./result.ts";
+import type { Subject } from "./verdict-subject.ts";
+
+const positive = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : undefined;
+
+export type BudgetOptions = ReturnType<typeof budgetOptions>;
+
+export function budgetOptions(
+  assets: YamlMap,
+  env: DispatchEnv,
+): { max_rounds: number; round_counting: "patch" | "review" } {
+  const check = (key: string, value: string) => parseField(key, value, env.repoRoot).errors;
+  const policy = readPolicy(env.repoRoot, check, false);
+  if (policy.errors.length > 0) deferNow("repository policy needs Python");
+  const written = policy.fields.get("Review-options");
+  const project: unknown = written === undefined ? {} : JSON.parse(written);
+  const own = (key: string): unknown => Object.getOwnPropertyDescriptor(project, key)?.value;
+  const rounds = own("max_rounds") ?? preference(assets, "review.max_rounds") ?? 3;
+  const counting = own("round_counting") ?? preference(assets, "review.round_counting") ?? "patch";
+  if (counting !== "patch" && counting !== "review") return deferNow("round counting");
+  return { max_rounds: positive(rounds) ?? deferNow("round cap"), round_counting: counting };
+}
+
+/** Defers unless Python would let one more reviewer dispatch after these rounds of one ref. */
+export function requireUnderCap(
+  rounds: readonly PyObject[],
+  { repo, ref }: { repo: string; ref: string },
+  options: BudgetOptions,
+): void {
+  const found = reviewRows([...rounds.entries()], {
+    repo,
+    ref,
+    event: "review-round",
+    names: new Set([repo]),
+    aliases: new Map(),
+    // Every row is of this pull request already, under either spelling of its ref.
+    shadowMatch: () => true,
+  });
+  if (found.kind !== "rows") return deferNow("a malformed review round");
+  if (ordinaryBudget(found.rows, options).capped) deferNow("the pull request is at its review cap");
+}
+
+/** A `dispatch-check` hold this pass would resolve, or an index Python would report, is Python's. */
+export function requireNoHold(ledger: string, subject: Subject): void {
+  const index = `${realpathSync.native(ledger)}.gates.json`;
+  if (!existsSync(index)) return;
+  const held: unknown = pyJsonLoads(readFileSync(index, "utf8"));
+  if (
+    !(held instanceof Map) ||
+    [...held].some(([key, entry]) => !validEntry(String(key), entry as PyJson))
+  )
+    return deferNow("gate index needs Python");
+  const key = `dispatch-check:${gateRepoLabel(subject.repo)}/${gateLabel(subject.ref)}`;
+  if (held.has(key)) deferNow("a held dispatch-check awaits resolution");
+}

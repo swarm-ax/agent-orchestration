@@ -11,9 +11,10 @@ import {
   flagValue,
   type readArgs,
 } from "./result.ts";
+import { budgetOptions, requireNoHold } from "./verdict-holds.ts";
 import type { Plan } from "./verdict-rows.ts";
 import { verified } from "./verdict-settings.ts";
-import { requireFreshPull, requireNoHold, requireReviewer } from "./verdict-state.ts";
+import { requireFreshPull, requireReviewer } from "./verdict-state.ts";
 import { record } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
@@ -32,7 +33,8 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
     executed: flagValue(args, "--executed-model"),
   };
   const settings = verified(row, observed, assets, assetsPath);
-  requireFreshPull(ledger, row.run_id, checked.subject);
+  const budget = budgetOptions(assets, env);
+  requireFreshPull(ledger, row.run_id, checked.subject, budget);
   requireNoHold(ledger, checked.subject);
   const given = flagValue(args, "--now");
   if (given === undefined && vars.TZ !== process.env.TZ) deferNow("the time zone needs Python");
@@ -41,7 +43,7 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
   const named = flagValue(args, "--harness") ?? vars.AGENT_ORCHESTRATION_HARNESS;
   if (named !== undefined && !isRunId(named)) deferNow("the harness name needs Python");
   const harness = named ?? thread.harness ?? "unknown";
-  return { ...checked, now, settings, harness };
+  return { ...checked, now, settings, harness, budget };
 }
 
 export function runVerdict(args: Args, accepted: Accepted, env: DispatchEnv): DispatchResult {

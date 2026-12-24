@@ -4,9 +4,10 @@
 import { evaluateConvergence } from "../../review-budget/entry.ts";
 import { isMap, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
+import { asPython } from "./python-rule.ts";
 import { Defer } from "./report-text.ts";
 import { sameRun } from "./resolutions.ts";
-import { PythonRaises, asPython, hashKey } from "./values.ts";
+import { PythonRaises, hashKey } from "./values.ts";
 
 /** `is_hygiene_delta(root, base, head, policy)`: every changed path is a hygiene path. */
 export type HygieneDelta = (base: unknown, head: unknown) => boolean;

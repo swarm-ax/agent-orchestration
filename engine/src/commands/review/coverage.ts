@@ -1,7 +1,8 @@
 // _has_full_coverage (orch_review_deltas.py): whether clean-tree reviews in ledger order cover a range.
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
-import { asPython, hashKey, pyEquals } from "./values.ts";
+import { asPython } from "./python-rule.ts";
+import { hashKey, pyEquals } from "./values.ts";
 
 export interface CoverageOptions {
   /** Row indexes whose range-diff evidence is invalid (Python `n in errors`). */

@@ -3,11 +3,12 @@
 import { isAscii, isProviderModelEffort } from "../../commands-dispatch/pycompat.ts";
 import { isMap, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
+import { asPython } from "./python-rule.ts";
 import { Defer } from "./report-text.ts";
 import { REVIEW_CAP_BLOCKING_CLASSES } from "./report.ts";
 import { runKey, sameRun } from "./resolutions.ts";
 import type { Retry } from "./resolutions.ts";
-import { PythonRaises, asPython, need, pyEquals } from "./values.ts";
+import { PythonRaises, need, pyEquals } from "./values.ts";
 
 /** `cap_command(ref, repo)`: the `review-round --cap` command, rendered by the command entry. */
 export type CapCommand = (ref: unknown, repo: unknown) => string;

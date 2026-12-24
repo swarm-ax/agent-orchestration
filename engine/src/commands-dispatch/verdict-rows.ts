@@ -1,6 +1,7 @@
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
+import type { BudgetOptions } from "./verdict-holds.ts";
 import type { verified } from "./verdict-settings.ts";
 import type { Subject } from "./verdict-subject.ts";
 
@@ -11,6 +12,7 @@ export type Plan = {
   settings: ReturnType<typeof verified>;
   run: string;
   harness: string;
+  budget: BudgetOptions;
 };
 
 /** Built on the parsed receipt, so that its floats stay floats. */

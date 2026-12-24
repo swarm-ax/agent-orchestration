@@ -12,8 +12,8 @@ import {
   recordPatch,
 } from "./entry.ts";
 import type { PatchHooks, Row } from "./entry.ts";
+import { asPython } from "./python-rule.ts";
 import { Defer } from "./report-text.ts";
-import { asPython } from "./values.ts";
 
 const [A, B] = ["a".repeat(40), "b".repeat(40)];
 const reviewed: Row = {
