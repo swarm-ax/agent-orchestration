@@ -1,3 +1,4 @@
+import { helpText } from "../commands/shared/help.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { flagText, parseFlags, type Spec } from "./argv.ts";
 import { requireEmptySandbox } from "./sandbox.ts";
@@ -66,6 +67,8 @@ function checkMode(get: (name: string) => string | undefined, release: boolean):
  * dispatches, landing lanes, upstream filing, `--full` and every real ledger defer.
  */
 export function runRetroCheck(argv: readonly string[], env: RetroEnv): RetroCommandResult {
+  const help = helpText("retro-check", argv, env.env);
+  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   return guarded(() => {
     const flags = parseFlags(RETRO_CHECK, argv);
     const get = (name: string): string | undefined => flagText(flags, name);

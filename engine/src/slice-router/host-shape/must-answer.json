@@ -1203,7 +1203,7 @@
   },
   {
     "args": ["log", "--help"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1303,12 +1303,12 @@
   },
   {
     "args": ["dispatch-check", "--help"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["retro-check", "--help"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {

@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import test, { after } from "node:test";
+
+import { runDispatchCheck } from "../../commands-dispatch/entry.ts";
+import { runLedgerCommand } from "../../commands-ledger/entry.ts";
+import { runRetroCommand } from "../../commands-retro/entry.ts";
+
+// Differential parity for the static help texts: the real orch.py says what `--help` prints, so an
+// edit to a Python flag or help string fails here until `help.ts` follows it.
+const root = new URL("../../../../", import.meta.url).pathname;
+const oracle = process.env.ORCH_BIN ?? "";
+const orch =
+  oracle !== ""
+    ? { file: oracle, lead: [] as string[] }
+    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+
+const box = mkdtempSync(join(tmpdir(), "help-"));
+after(() => rmSync(box, { recursive: true, force: true }));
+// A hostile host: help must not care that assets and ledger are unreadable garbage.
+const assets = join(box, "assets.yaml");
+writeFileSync(assets, "\0not: [yaml");
+mkdirSync(join(box, "ledger.jsonl"));
+
+const commands = ["log", "dispatch-check", "retro-check"] as const;
+type Command = (typeof commands)[number];
+type Vars = Readonly<Record<string, string>>;
+
+const baseEnv: Vars = { HOME: box, PATH: process.env.PATH ?? "" };
+
+/** Runs the handler with `vars` as the caller's environment (`dispatch-check` reads the process's). */
+function engine(command: Command, argv: string[], vars: Vars = {}, tty = false) {
+  const names = ["FORCE_COLOR", "PYTHON_COLORS", "NO_COLOR", "TERM"];
+  const saved = names.map((name) => [name, process.env[name]] as const);
+  const wasTty = process.stdout.isTTY;
+  for (const name of names) delete process.env[name];
+  Object.assign(process.env, vars);
+  Object.defineProperty(process.stdout, "isTTY", { value: tty, configurable: true });
+  try {
+    const scope = { cwd: box, assetsPath: assets };
+    const env = { ...baseEnv, ...vars };
+    if (command === "log") return runLedgerCommand(command, argv, { ...scope, env });
+    if (command === "retro-check") return runRetroCommand(command, argv, { ...scope, env });
+    return runDispatchCheck(argv, { ...scope, repoRoot: box });
+  } finally {
+    Object.defineProperty(process.stdout, "isTTY", { value: wasTty, configurable: true });
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+function python(command: Command, argv: string[], vars: Vars) {
+  const run = spawnSync(orch.file, [...orch.lead, command, ...argv], {
+    cwd: box,
+    env: { ...baseEnv, PYTHONDONTWRITEBYTECODE: "1", ...vars },
+    encoding: "utf8",
+  });
+  return { status: "handled", exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
+}
+
+const plain: readonly Vars[] = [
+  {},
+  { COLUMNS: "30", LINES: "5" },
+  { COLUMNS: "400" },
+  { NO_COLOR: "1" },
+];
+
+/** The bridge starts Python with `-I`, which ignores `PYTHON_*` but still reads `FORCE_COLOR`. */
+function bridge(command: Command, vars: Vars) {
+  const run = spawnSync(
+    "python3",
+    ["-I", join(root, "engine/bridge.py"), "--cli", command, "--help"],
+    { cwd: box, env: { ...baseEnv, PYTHONDONTWRITEBYTECODE: "1", ...vars }, encoding: "utf8" },
+  );
+  return { status: "handled", exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
+}
+
+for (const command of commands) {
+  void test(`${command} --help defers where the bridge would colour it`, () => {
+    for (const vars of [{ FORCE_COLOR: "1", PYTHON_COLORS: "0" }, { FORCE_COLOR: "1" }])
+      assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
+  });
+
+  void test(`${command} --help without a terminal is answered with the bridge's bytes`, () => {
+    for (const vars of [{}, { PYTHON_COLORS: "0" }, { TERM: "xterm-256color" }])
+      assert.deepEqual(
+        engine(command, ["--help"], vars),
+        bridge(command, vars),
+        JSON.stringify(vars),
+      );
+  });
+
+  void test(`${command} --help and -h print Python's bytes`, () => {
+    for (const flag of ["--help", "-h"])
+      for (const vars of plain)
+        assert.deepEqual(
+          engine(command, [flag], vars),
+          python(command, [flag], vars),
+          `${flag} ${JSON.stringify(vars)}`,
+        );
+  });
+
+  void test(`${command} help that Python may colour or parse further defers`, () => {
+    for (const vars of [{ FORCE_COLOR: "1" }, { PYTHON_COLORS: "1" }])
+      assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
+    assert.equal(engine(command, ["--help"], {}, true).status, "defer", "terminal");
+    for (const argv of [
+      ["--full", "--help"],
+      ["--help", "--full"],
+      ["--help", "extra"],
+      ["--help", "--help"],
+      ["--he"],
+      ["--help=1"],
+    ])
+      assert.equal(engine(command, argv).status, "defer", argv.join(" "));
+  });
+}
