@@ -48,6 +48,8 @@ export function requireFreshPull(
     if (typeof row !== "object" || row === null || Array.isArray(row))
       return deferNow("ledger line needs Python");
     if (row.event === "select" && row.run_id === run) deferNow("receipt bound");
+    // A recorded hold or pass of a gate: no reader of this verdict admits by it.
+    if (row.event === "gate") continue;
     const [label, held] = [row.ref, row.ref_identity];
     const item = (held as { item_id?: unknown } | null | undefined)?.item_id;
     if (!(typeof label === "string" && names.test(label)) && item !== subject.number) continue;

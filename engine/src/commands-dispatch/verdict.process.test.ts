@@ -129,6 +129,8 @@ type Case = {
   policy?: string;
   /** Runs Python first, so that the sandbox holds what it wrote. */
   before?: string[];
+  /** A reviewer round with findings that orch.py itself records first. */
+  recorded?: boolean;
   /** Replaces the ledger Python wrote. */
   rewrite?: string;
 };
@@ -263,6 +265,12 @@ const cases: Case[] = [
     ledger: lines(receipt(), ...rounds(1), round({ ref: cleanRef(ref), event: "review-cap" })),
     defers: true,
   },
+  { name: "a round orch.py recorded, with its gate row", recorded: true },
+  {
+    name: "rounds under two spellings",
+    ledger: lines(receipt(), ...rounds(1), round()),
+    defers: true,
+  },
   {
     name: "a short form of the number",
     ledger: lines(receipt(), round({ ref: "PR-12" })),
@@ -388,6 +396,19 @@ const cases: Case[] = [
   },
   { name: "a plan pausing another pull request", files: paused("ref o/r#13", "#13") },
   { name: "another row lists it", files: paused("ref o/r#13", "#12") },
+  { name: "a plan pausing another bare number", files: paused("ref #13", "#13") },
+  {
+    name: "a plan pausing this bare number",
+    files: paused("ref #12"),
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "a plan pausing a row linked by a bare number",
+    files: paused("ref #14", "#12, #14"),
+    defers: true,
+    refused: true,
+  },
   {
     name: "a paused plan notes its number",
     files: { "plans/p.md": `${paused("ref o/r#13", "#13")["plans/p.md"]}\nSee #12.\n` },
@@ -428,6 +449,41 @@ const cases: Case[] = [
   },
   { name: "a paused plan naming it", files: paused("plan", "o/r#12"), defers: true, refused: true },
   {
+    name: "a pause on a URL with a fragment",
+    files: paused("ref https://github.com/o/r/pull/14#discussion_r1", "#12, #14"),
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "a pause on an item ID",
+    files: {
+      "plans/p.md": paused("ref i-0a1b", "#12")["plans/p.md"]?.replace("| A |", "| i-0a1b |") ?? "",
+    },
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "a URL with a tab inside its number",
+    files: paused("plan", "https://user@github.com/o/r/pull/1\t2"),
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "a link that joins digits",
+    files: paused("plan", "[x](https://github.com/o/r/pull/1)2"),
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "a row after a carriage return on the marker line",
+    files: {
+      "plans/p.md":
+        paused("ref o/r#14", "#13")["plans/p.md"]?.replace(" -->\n", " -->\r#12 follows #14.\n") ??
+        "",
+    },
+    defers: true,
+  },
+  {
     name: "a paused plan with child threads",
     files: { ...paused("ref o/r#13", "#13"), "plans/p.threads.json": "{}" },
     defers: true,
@@ -466,6 +522,12 @@ function sandbox(spec: Case, base: string) {
       timeout: 60_000,
       env,
     });
+  const review = () => {
+    const found = ["--result", "findings", "--finding-class", "other", "--now", NOW];
+    const call = [orch, "review-round", "--ref", ref, "--run-id", "run-0", ...found];
+    spawnSync("python3", call, { cwd: work, env, timeout: 60_000 });
+    assert.ok(readFileSync(join(home, "ledger.jsonl"), "utf8").includes('"event":"gate"'));
+  };
   /** Every file under the home and the checkout, without the writers' random keys and Python's
    * derived caches, which the engine neither reads nor writes. */
   const state = () =>
@@ -482,7 +544,7 @@ function sandbox(spec: Case, base: string) {
           ]),
       ),
     );
-  return { home, work, env, python, state };
+  return { home, work, env, python, review, state };
 }
 
 for (const spec of cases) {
@@ -496,6 +558,7 @@ for (const spec of cases) {
       assert.ok(engine !== undefined && oracle !== undefined);
       for (const side of [engine, oracle]) {
         if (spec.before !== undefined) side.python(spec.before);
+        if (spec.recorded === true) side.review();
         if (spec.rewrite !== undefined)
           writeFileSync(join(side.home, "ledger.jsonl"), spec.rewrite);
       }

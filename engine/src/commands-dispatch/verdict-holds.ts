@@ -39,6 +39,8 @@ export function requireUnderCap(
   { repo, ref }: { repo: string; ref: string },
   options: BudgetOptions,
 ): void {
+  // `history` groups the rounds of one pull request under one key; this pass keys them as written.
+  if (new Set(rounds.map((row) => row.get("ref"))).size > 1) deferNow("two spellings of the ref");
   const found = reviewRows([...rounds.entries()], {
     repo,
     ref,

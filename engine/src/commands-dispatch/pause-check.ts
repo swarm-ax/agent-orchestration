@@ -1,6 +1,6 @@
 // `work_hold(ref=...)` in orch_pause.py, for the one answer it needs: no plan holds this ref. Python
-// holds a pull request only through a record that spells its number, or through a row, which is one
-// line, that spells it and is the record's: every doubt about that, and an unreadable plan, defers.
+// holds a pull request only through a canonical `owner/repo#N` or `#N` record with its number, or through a
+// row, which is one line, that spells it and is the record's: every doubt about that defers.
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -13,7 +13,12 @@ import { deferNow } from "./result.ts";
 import { PULL } from "./verdict-subject.ts";
 
 const MARKER = "<!-- orch:paused ";
-const TRAILING = pythonRegex(String.raw`0*([1-9][0-9]*)\Z`);
+// `owner/repo#N`, or `#N`, which Python reads in the plan's repository.
+const CANONICAL = pythonRegex(
+  String.raw`^ref (?:[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)?#([1-9][0-9]*)\Z`,
+);
+// Python reads the digits around these as one number: a link's end, or a tab a URL parser drops.
+const JOINS = pythonRegex(String.raw`\)[0-9]|[0-9]\t+[0-9]`);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** The plan's text, as `open` follows links; `undefined` when a link leads nowhere. */
@@ -29,21 +34,25 @@ function planText(path: string): string | undefined {
 }
 
 /** Whether the paused plan at `path` could hold the pull request `number`. */
-function mayHold(path: string, text: string, keys: readonly string[], number: string): boolean {
+function mayHold(path: string, keys: readonly string[], number: string): boolean {
+  let lines: readonly string[];
   try {
-    itemsLayout(scanPlan(realpathSync.native(path)));
+    const plan = scanPlan(realpathSync.native(path));
+    itemsLayout(plan);
+    lines = plan.plain.filter((line) => !line.startsWith(MARKER));
   } catch {
     return true;
   }
   if (existsSync(`${path.slice(0, -".md".length)}.threads.json`)) return true;
   const spells = (value: string): RegExp => pythonRegex(String.raw`(?<![0-9])0*${value}(?![0-9])`);
   const spelled = spells(number);
-  if (keys.some((key) => spelled.test(key))) return true;
-  const rows = text.split("\n").filter((line) => !line.startsWith(MARKER) && spelled.test(line));
+  if (lines.some((line) => JOINS.test(line))) return true;
+  const rows = lines.filter((line) => spelled.test(line));
   return keys.some((key) => {
+    if (!key.startsWith("ref ")) return spelled.test(key) || rows.length > 0;
+    const other = CANONICAL.exec(key)?.[1];
     // A row carries a ref record when it spells the record's number too.
-    const other = key.startsWith("ref ") ? TRAILING.exec(key)?.[1] : undefined;
-    return other === undefined ? rows.length > 0 : rows.some((row) => spells(other).test(row));
+    return other === undefined || other === number || rows.some((row) => spells(other).test(row));
   });
 }
 
@@ -60,7 +69,6 @@ export function requireNoPause(folder: string, ref: string): void {
       return deferNow("invalid pause record");
     }
     if (keys.length === 0) continue;
-    if (number === undefined || mayHold(path, text, keys, number))
-      deferNow("a plan may pause this ref");
+    if (number === undefined || mayHold(path, keys, number)) deferNow("a plan may pause this ref");
   }
 }
