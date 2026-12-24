@@ -1,5 +1,6 @@
 import { basename, join, relative } from "node:path";
 
+import { printable, utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import type { Flags, Rules } from "../shared/argv.ts";
 import { mayColourUsage } from "../shared/help.ts";
@@ -83,7 +84,7 @@ export const threadsCell = (ids: readonly string[]): string =>
   [...new Set(ids.filter(Boolean))].join(", ");
 
 /** The harness tags a row holds for its own threads (`_item_rows`). */
-function storedTags(raw: string, threads: readonly string[]): Map<string, string> {
+export function storedTags(raw: string, threads: readonly string[]): Map<string, string> {
   const tags = new Map<string, string>();
   if (raw === "") return tags;
   let stored: unknown;
@@ -155,8 +156,6 @@ export function inProgressAction(plan: Plan, env: PlansEnv, id: string): string 
   return `fill <id> and <harness> from the dispatch and run orch.py item ${quoted(target)} ${quoted(id)} '--thread=<id>' '--thread-harness=<harness>'`;
 }
 
-const ASCII_WORD = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
-
 /** Plain words no flag takes as its value (a `valued` flag takes the next): argparse's leftovers. */
 export function leftovers(
   rest: readonly string[],
@@ -175,8 +174,9 @@ export function leftovers(
 
 /** argparse's refusal of words past `<plan> <id-or-title>`; after `add` it may add an example. */
 export function unrecognized(sel: string, extras: readonly string[], env: PlansEnv): CommandResult {
-  if (sel === "add" || !extras.every((w) => ASCII_WORD.test(w)) || mayColourUsage(env.env))
-    deferNow("argparse words this refusal");
+  if (sel === "add" || mayColourUsage(env.env)) deferNow("argparse words this refusal");
+  utf8Io(env.env);
   const usage = "usage: orch.py [-h] <command> ...\n";
-  return handled(2, [], `${usage}orch.py: error: unrecognized arguments: ${extras.join(" ")}\n`);
+  const text = `${usage}orch.py: error: unrecognized arguments: ${extras.join(" ")}\n`;
+  return handled(2, [], printable(text, env.env));
 }

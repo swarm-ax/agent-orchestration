@@ -252,30 +252,35 @@ export function jsonRefusal(result: CommandResult): CommandResult {
   return handled(1, [jsonPage(false, line.slice("action: ".length), "{}")], result.stderr);
 }
 
-/** The data of an `item <plan> <id> --json` page: one row, with its owner decisions when it has any. */
-export const itemData = (
+/**
+ * The data of an `item <plan> <id> --json` page: one row, with its threads' harness tags and its
+ * owner decisions when it has any. The tags keep the threads' order, which an object loses for an
+ * ID of digits.
+ */
+export function itemData(
   id: string,
   title: string,
   state: string,
   threads: readonly string[],
   found: readonly DecisionEntry[],
-): string =>
-  JSON.stringify({
-    id,
-    title,
-    state,
-    threads,
-    ...(found.length > 0
-      ? {
-          decisions: found.map((e) => ({
-            at: e.at,
-            text: e.text,
-            source: e.source,
-            question: e.question,
-          })),
-        }
-      : {}),
-  });
+  tags: ReadonlyMap<string, string> = new Map(),
+): string {
+  const pairs = [...tags].map(
+    ([thread, tag]) => `${JSON.stringify(thread)}:${JSON.stringify(tag)}`,
+  );
+  const decisions = found.map((e) => ({
+    at: e.at,
+    text: e.text,
+    source: e.source,
+    question: e.question,
+  }));
+  return [
+    JSON.stringify({ id, title, state, threads }).slice(0, -1),
+    pairs.length > 0 ? `,"thread_harnesses":{${pairs.join(",")}}` : "",
+    found.length > 0 ? `,"decisions":${JSON.stringify(decisions)}` : "",
+    "}",
+  ].join("");
+}
 
 export const dumpDecisions = (entries: readonly DecisionEntry[]): string =>
   `[${entries.map((e) => `{"at": ${JSON.stringify(e.at)}, "text": ${JSON.stringify(e.text)}, "source": ${e.source === null ? "null" : JSON.stringify(e.source)}${e.question === undefined ? "" : `, "question": ${JSON.stringify(e.question)}`}}`).join(", ")}]`;

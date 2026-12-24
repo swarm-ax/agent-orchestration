@@ -12,6 +12,7 @@ import {
   leftovers,
   MODES,
   badThreads,
+  storedTags,
   takeThreads,
   unrecognized,
   threadFlags,
@@ -207,8 +208,9 @@ function jsonAnswer(
   threads: string[],
   decisions: m.DecisionEntry[],
   action: string,
+  tags?: ReadonlyMap<string, string>,
 ): CommandResult {
-  const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions);
+  const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions, tags);
   const page = m.jsonPage(true, action, data);
   if (Buffer.byteLength(page) >= JSON_LIMIT) deferNow("JSON page past the byte budget");
   return handled(0, [page]);
@@ -272,15 +274,15 @@ function readItem(host: m.Host, plan: Plan, env: PlansEnv, sel: string): Command
   )
     deferNow("item --json reads a plan the port does not model");
   const extra = m.extraColumns(layout);
-  if (extra.has("thread_harnesses")) deferNow("Thread harnesses column");
   const found = m.findMatch(layout, sel, undefined);
   if (found === "ambiguous") return handled(1, ["action: use a unique item ID"]);
   if (!m.ITEM_ID.test(found.row.id)) deferNow("item ID needs Python");
   const threads = m.afterIds(m.cellOf(found.row, extra, "threads"));
+  const tags = storedTags(m.cellOf(found.row, extra, "thread_harnesses"), threads);
   const decisions = m.parseDecisions(m.cellOf(found.row, extra, "decisions"));
   const { state } = found.row;
   const c = { found, nextState: state, nextKind: stateKind(state, host.folded) };
-  return jsonAnswer(c, threads, decisions, nextAction(plan, env, c, threads));
+  return jsonAnswer(c, threads, decisions, nextAction(plan, env, c, threads), tags);
 }
 
 /** The refusal for a plan that does not exist, the row `--json` reads unchanged, or the edit. */

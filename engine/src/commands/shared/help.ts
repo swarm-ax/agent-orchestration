@@ -3,6 +3,7 @@
  * texts are argparse's output at its fixed width, copied from Python; `help.process.test.ts`
  * fails when `orch_cli.py` or `orch_cli_options.py` changes one.
  */
+import { utf8Output } from "../../host/text.ts";
 
 const TEXTS = {
   select: `usage: orch.py select [options] [--repo-dir DIR]
@@ -153,7 +154,8 @@ export const mayColourUsage = (env: Vars = host.env): boolean =>
 
 /**
  * The help to print when `argv` is exactly `--help` or `-h`, else `undefined`: the caller parses
- * on and defers, because argparse may reject an earlier argument or add the severity scale.
+ * on and defers, because argparse may reject an earlier argument or add the severity scale. Help
+ * Python may colour or write in another encoding than UTF-8 is `undefined` too.
  */
 export function helpText(
   command: keyof typeof TEXTS,
@@ -161,5 +163,5 @@ export function helpText(
   env: Vars = host.env,
 ): string | undefined {
   if (argv.length !== 1 || (argv[0] !== "--help" && argv[0] !== "-h")) return undefined;
-  return mayColourUsage(env) ? undefined : TEXTS[command];
+  return mayColourUsage(env) || !utf8Output(env) ? undefined : TEXTS[command];
 }

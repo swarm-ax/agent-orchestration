@@ -165,13 +165,12 @@ function writePlan(plan: Plan, lines: readonly string[]): void {
   replaceChecked(plan.path, plan.base, Buffer.from(lines.join(""), "utf8"), readBounded);
 }
 
-/** Decides `work` on an unlocked read of the plan and writes nothing. */
+/** Decides `work` on an unlocked read of the plan and writes nothing; `itemHost` checked the encoding. */
 export function readPlan(
   env: PlansEnv,
   path: string,
   work: (plan: Plan) => CommandResult,
 ): CommandResult {
-  utf8Io(env.env);
   const result = work(viewPlan(path));
   if (result.status === "handled") printable(result.stdout, env.env);
   return result;
