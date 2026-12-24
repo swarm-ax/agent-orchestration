@@ -140,7 +140,6 @@ const cases: Case[] = [
     ["--complexity", "trivial"],
     ["--outcome", "ok"],
     ["--role", "reviewer"],
-    ["--run-id", "R"],
     ["--repo-dir", "."],
     ["--ledger", "l.jsonl"],
     ["--assets", "a.yaml"],

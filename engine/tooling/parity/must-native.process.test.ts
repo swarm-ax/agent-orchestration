@@ -72,6 +72,15 @@ void test("a refusal row that prints more than refusal lines is a binary error",
   assert.match(report, /\n {2}stderr: TypeError: x ~ {5}at run\n/u);
 });
 
+void test("argparse's refusal of words no subcommand takes is a refusal", () => {
+  const usage = "usage: orch.py [-h] <command> ...";
+  const words = binary(
+    "words",
+    `policy) echo answered ;;\nreport) printf '${usage}\\norch.py: error: unrecognized arguments: x\\n' >&2; exit 2 ;;\n*) ${fallsBack} ;;`,
+  );
+  assert.deepEqual(check(words, rows, []), []);
+});
+
 void test("a listed row stays listed only while it falls to Python", () => {
   const changed = binary(
     "changed",

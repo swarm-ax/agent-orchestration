@@ -171,7 +171,6 @@ const cases: Case[] = [
   ...[
     "https://user:secret@github.com/o/r/pull/5",
     "https://github.com/o/r/pull/5?access_token=abc",
-    "https://github.com/o/r/pull/5",
     "https://github.com/o/r/pull/5#discussion_r1",
     "http://[::1",
     "git://host/x",
@@ -183,6 +182,9 @@ const cases: Case[] = [
     d(`friction --ref ${url} with a note missing`, [rub({ ref: url, note: null })]),
     d(`friction --ref=${url} glued`, [rub({ ref: null }, `--ref=${url}`)]),
   ]),
+  ...["https://github.com/o/r/pull/5", "o/r#5", "github.com/o/r#5"].map((name) =>
+    d(`select --ref ${name}`, [sel({}, ...ref(name))]),
+  ),
   // the read-first handlers would refuse these without Python's stderr advisory about the URL
   ...[
     ["--ref", "https://u:p@github.com/o/r/pull/5"],
@@ -200,8 +202,6 @@ const cases: Case[] = [
   d("friction note with a URL", [rub({ note: "see https://u:p@h/x" })]),
   ...[
     "Pr_5",
-    "o/r#5",
-    "github.com/o/r#5",
     "a/b",
     "a b",
     ".hidden",

@@ -108,7 +108,11 @@ export function comparableFile(name: string, text: string, ran: Ran): string {
 
 const REFUSAL_LINES = ["error:", "action:", "note:", "usage:"];
 
-/** Exit 1 or 2 with nothing but error, usage and next-step lines: the command answered nothing. */
+/**
+ * Exit 1 or 2 with nothing but error, usage and next-step lines: the command answered nothing.
+ * argparse names the parser that refuses: `orch.py <command>: error:`, or `orch.py: error:` for
+ * words no subcommand takes.
+ */
 export function refusal({ code, stdout, stderr }: Outcome): boolean {
   if (code !== 1 && code !== 2) return false;
   return `${stdout}${stderr}`
@@ -118,6 +122,7 @@ export function refusal({ code, stdout, stderr }: Outcome): boolean {
         line === "" ||
         REFUSAL_LINES.some((start) => line.startsWith(start)) ||
         line.startsWith("orch.py ") ||
+        line.startsWith("orch.py: ") ||
         line.startsWith(" "),
     );
 }

@@ -34,7 +34,14 @@ const baseEnv: Vars = { HOME: box, PATH: process.env.PATH ?? "" };
 
 /** Runs the handler with `vars` as the caller's environment (`dispatch-check` reads the process's). */
 function engine(command: Command, argv: string[], vars: Vars = {}, tty = false) {
-  const names = ["FORCE_COLOR", "PYTHON_COLORS", "NO_COLOR", "TERM"];
+  const names = [
+    "FORCE_COLOR",
+    "PYTHON_COLORS",
+    "NO_COLOR",
+    "TERM",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+  ];
   const saved = names.map((name) => [name, process.env[name]] as const);
   const wasTty = process.stdout.isTTY;
   for (const name of names) delete process.env[name];
@@ -94,6 +101,16 @@ for (const command of commands) {
       assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
   });
 
+  // Python writes its help in that encoding, so even ASCII text comes out as other bytes.
+  void test(`${command} --help defers where Python writes another encoding`, () => {
+    for (const vars of [
+      { PYTHONIOENCODING: "utf-16" },
+      { PYTHONIOENCODING: "latin-1" },
+      { PYTHONUTF8: "2" },
+    ])
+      assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
+  });
+
   void test(`${command} --help without a terminal is answered with the bridge's bytes`, () => {
     for (const vars of [{}, { PYTHON_COLORS: "0" }, { TERM: "xterm-256color" }])
       assert.deepEqual(
@@ -120,7 +137,7 @@ for (const command of commands) {
     for (const argv of [
       ["--full", "--help"],
       ["--help", "--full"],
-      ["--help", "extra"],
+      ...(command === "item" ? [] : [["--help", "extra"]]),
       ["--help", "--help"],
       ["--he"],
       ["--help=1"],
@@ -128,3 +145,36 @@ for (const command of commands) {
       assert.equal(engine(command, argv).status, "defer", argv.join(" "));
   });
 }
+
+// `item` takes two positionals: argparse prints the help once it reaches the flag, whatever plain
+// words come before or after it.
+void test("item help among plain words prints Python's bytes", () => {
+  for (const argv of [
+    ["p", "--help"],
+    ["p", "a", "-h"],
+    ["p", "a", "b", "--help"],
+    ["--help", "p"],
+    ["p", "--help", "a"],
+    ["ready", "-h"],
+  ])
+    for (const vars of plain)
+      assert.deepEqual(
+        engine("item", argv, vars),
+        python("item", argv, vars),
+        `${argv.join(" ")} ${JSON.stringify(vars)}`,
+      );
+});
+
+void test("item help beside another flag, or that Python may colour, defers", () => {
+  for (const argv of [
+    ["p", "--state", "x", "--help"],
+    ["p", "--help", "--json"],
+    ["p", "--json", "-h"],
+    ["p", "-h", "--help"],
+    ["p", "--he"],
+    ["p", "--help=1"],
+  ])
+    assert.equal(engine("item", argv).status, "defer", argv.join(" "));
+  assert.equal(engine("item", ["p", "--help"], { FORCE_COLOR: "1" }).status, "defer");
+  assert.equal(engine("item", ["p", "a", "--help"], {}, true).status, "defer", "terminal");
+});

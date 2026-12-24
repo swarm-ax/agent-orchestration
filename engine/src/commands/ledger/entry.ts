@@ -6,6 +6,7 @@
 import { runLedgerCommand } from "../../commands-ledger/entry.ts";
 import { logRetroStart } from "../retro/start.ts";
 import type { CommandResult } from "../shared/result.ts";
+import { forgeRef } from "./forge-ref.ts";
 import { runLogMutation, type LedgerMutationEnv } from "./log.ts";
 
 export type { LedgerMutationEnv } from "./log.ts";
@@ -15,8 +16,8 @@ export function runLedgerMutation(
   argv: readonly string[],
   env: LedgerMutationEnv,
 ): CommandResult {
-  // Python strips URL credentials from `--ref` and says so on stderr: any URL text is its to read.
-  if (command === "log" && argv.some((token) => token.includes("://")))
+  // Python strips URL credentials from `--ref` and says so on stderr: any other URL text is its to read.
+  if (command === "log" && argv.some(isForeignUrl))
     return { status: "defer", reason: "URL text needs Python" };
   const first = runLedgerCommand(command, argv, {
     cwd: env.cwd,
@@ -26,6 +27,14 @@ export function runLedgerMutation(
   if (command !== "log" || first.status !== "defer") return first;
   return isRetro(argv) ? logRetroStart(argv, env) : runLogMutation(argv, env);
 }
+
+/** A URL anywhere but in a `--ref` the CLI keeps as typed. */
+const isForeignUrl = (token: string, at: number, argv: readonly string[]): boolean => {
+  if (!token.includes("://")) return false;
+  const glued = token.startsWith("--ref=");
+  const named = glued || argv[at - 1] === "--ref";
+  return !named || forgeRef(glued ? token.slice(6) : token) === undefined;
+};
 
 const isRetro = (argv: readonly string[]): boolean =>
   argv.some(

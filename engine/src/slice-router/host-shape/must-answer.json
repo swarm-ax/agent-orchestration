@@ -1128,7 +1128,7 @@
   },
   {
     "args": ["item", "harvest", "item-7", "--json"],
-    "expect": "deferred: item --json without changes reads the row without writing",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -1209,6 +1209,21 @@
     "args": ["item", "--help"],
     "expect": "handled",
     "stage": 2
+  },
+  {
+    "args": ["item", "harvest", "--help"],
+    "expect": "handled",
+    "stage": 2
+  },
+  {
+    "args": ["item", "harvest", "item-7", "extra", "--state", "done"],
+    "expect": "handled: refusal",
+    "stage": 3
+  },
+  {
+    "args": ["item", "fallow", "item-7", "--state", "done"],
+    "expect": "handled: refusal",
+    "stage": 3
   },
   {
     "args": ["decide", "harvest", "item-8", "approved", "--source", "t-1"],
