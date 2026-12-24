@@ -290,6 +290,7 @@ const cases: Case[] = [
   run(
     "a standard run of a provider that is no pool ID",
     host({
+      "assets.yaml": "providers: []\n",
       "ledger.jsonl":
         JSON.stringify({
           event: "usage",
@@ -406,6 +407,43 @@ const cases: Case[] = [
         }) + "\n",
     }),
     "ambiguous provider alias",
+  ),
+  // Pins for the branches the first mutant run left open.
+  run(
+    "a standard Codex tier without spaces",
+    host({ ".codex/config.toml": 'service_tier="default"\n' }),
+  ),
+  run(
+    "a fast run of a plan's thread the snapshot does not show",
+    host({ "ledger.jsonl": usage("fast") }, {}, []),
+  ),
+  defers(
+    "a native pool whose probe names no kind",
+    host(
+      {
+        "assets.yaml": pools(
+          "  - id: pool-codex",
+          "    probe: {kind: codex, codex_home: codex-a}",
+          "  - id: codex",
+          "    probe: {codex_home: codex-b}",
+        ),
+        ".codex/config.toml": 'service_tier = "fast"\n',
+      },
+      {
+        files: {
+          "codex-a/config.toml": 'service_tier = "default"\n',
+          "codex-b/config.toml": 'service_tier = "default"\n',
+        },
+      },
+    ),
+    "fast tier settings need Python",
+  ),
+  defers(
+    "a fast run under an escaped key",
+    host({
+      "ledger.jsonl": '{"event": "usage", "tier_thread": "t-1", "service\\u005ftier": "fast"}\n',
+    }),
+    "tier runs need Python",
   ),
 ];
 
