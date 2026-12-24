@@ -13,8 +13,8 @@ import { THREAD_ID_MAX, type Parsed } from "./args.ts";
 import { absent, type BoardEnv } from "./sandbox.ts";
 import { checkCaller, type TickHost } from "./state.ts";
 
-// The engine's launcher and router read these, and git reads `GIT_EDITOR` only to edit; Python's tick
-// reads none of them.
+// The engine's launcher and router read these, git reads `GIT_EDITOR` only to edit, and the native
+// binary carries its build stamps (`AO_BUILD_*`) as variables; Python's tick reads none of them.
 const LAUNCHER = new Set([
   "GIT_EDITOR",
   "AO_ENGINE",
@@ -27,6 +27,8 @@ const LAUNCHER = new Set([
   "AO_BIN_PATH",
   "AO_OFFLINE",
   "AO_NO_DAEMON",
+  "AO_BUILD_ENGINE_VERSION",
+  "AO_BUILD_SOURCE_TREE",
 ]);
 // Policy fields that override what the batch tick reads.
 const OVERRIDES = ["Tick", "Board", "Usage", "Ledger", "Worktrees"];
