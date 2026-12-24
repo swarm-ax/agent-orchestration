@@ -1,7 +1,7 @@
 // Which rows under the pull request's number are another repository's own items. Anything that could
 // make Python count one for this pull request (a name the checkout declared before, commits it
 // holds, an advisory other than the round's) leaves the row to Python.
-import { git } from "../commands/ledger/log-repo.ts";
+import type { git } from "../commands/ledger/log-repo.ts";
 import { runGit, spawnTextExec } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow } from "./result.ts";
@@ -15,29 +15,46 @@ const SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 // The fields by which Python ties a row to a checkout that holds its commits.
 const RANGE = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
 const DECLARED = pythonRegex(String.raw`repo-name(.*)`, "i");
-const NAME = pythonRegex(String.raw`[^a-z0-9_.-]+`, "i");
+// What `Repo-name` does not allow: Python's `\w` covers every alphabet.
+const NAME = pythonRegex(String.raw`[^\w.-]+`);
+const DELETED = pythonRegex(String.raw`^0+\Z`);
+// Both policy files, from the top of the checkout wherever the call runs.
+const FILES = [":(top).agents/orchestration.md", ":(top)AGENTS.md"];
+// Every version, whatever the user's `log.showRoot`, `log.diffMerges` and `diff.relative` say.
+const VERSIONS = ["log", "--all", "--root", "--diff-merges=separate", "--no-relative"];
+const BLOBS = ["--no-renames", "--raw", "--no-abbrev", "--format=", "--", ...FILES];
 
 type Where = Parameters<typeof git>[0];
 
+/** Git on the objects already here: a partial clone is never fetched into. */
+function local(where: Where, argv: readonly string[]): { code: number; stdout: string } {
+  const env = { ...where.env, GIT_NO_LAZY_FETCH: "1" };
+  return runGit(spawnTextExec, ["--no-replace-objects", ...argv], { cwd: where.cwd, env });
+}
+
 /** Whether the row names an object this checkout holds, or anything that is not a full object ID. */
 function tied(row: Record<string, unknown>, where: Where): boolean {
-  const env = { ...where.env, GIT_NO_LAZY_FETCH: "1" };
   return RANGE.some((field) => {
     const value = row[field];
     if (value === undefined || value === null) return false;
     if (typeof value !== "string" || !SHA.test(value)) return true;
-    const argv = ["--no-replace-objects", "cat-file", "-e", value];
-    return runGit(spawnTextExec, argv, { cwd: where.cwd, env }).code === 0;
+    return local(where, ["cat-file", "-e", value]).code === 0;
   });
 }
 
-/** Every name a `Repo-name` line of this checkout's policy has ever held, on any ref. */
+/** Every name a `Repo-name` line has held in any version of the policy files, on any ref. */
 function declared(where: Where): string[] {
-  const files = [".agents/orchestration.md", "AGENTS.md"];
-  const log = ["--no-replace-objects", "log", "--all", "-m", "-p", "-i", "-G", "Repo-name"];
-  const plain = ["--format=", "--no-textconv", "--no-ext-diff", "--no-color"];
-  const found = git(where, [...log, ...plain, "--", ...files]);
-  if (found.code !== 0) deferNow("the policy history is not readable");
+  const listed = local(where, [...VERSIONS, ...BLOBS]);
+  if (listed.code !== 0) deferNow("the policy history is not readable");
+  const blobs = new Set<string>();
+  for (const line of listed.stdout.split("\n")) {
+    const blob = line.startsWith(":") ? line.split(" ")[3] : undefined;
+    if (blob !== undefined && !DELETED.test(blob)) blobs.add(blob);
+  }
+  if (blobs.size === 0) return [];
+  const found = local(where, ["grep", "--text", "-i", "-h", "-F", "-e", "repo-name", ...blobs]);
+  // 1 is "no line matches"; anything else, such as a blob that is not here, defers.
+  if (found.code !== 0 && found.code !== 1) deferNow("a policy version is not readable");
   return found.stdout.split("\n").flatMap((line) => {
     const value = DECLARED.exec(line)?.[1];
     return value === undefined ? [] : value.split(NAME).filter((name) => name !== "");
@@ -67,7 +84,6 @@ export function otherItems({ repo, number, alias, where }: Checkout) {
     if (short === null && named === null && !SUFFIXED.test(label)) return;
     if (named !== null && fold(named[1] ?? "") !== own) return;
     names ??= new Set(declared(where).map(fold));
-    // `declared` has refused any `GIT_*` variable before this spawns git.
     if (names.has(own) || tied(row, where)) return;
     return (short?.[1] ?? named?.[2]) === number;
   };

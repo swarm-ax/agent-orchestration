@@ -87,14 +87,15 @@ await runCases([
       git("config", "log.diffMerges", "off");
     },
     defers: true,
+    refused: true,
   },
+  // `orch.py` reads the history relative to the call, so it misses these two; the engine does not.
   {
     name: "a call from a subdirectory",
     history: ["work"],
     cwd: "sub",
     ledger: row("work"),
     defers: true,
-    refused: true,
   },
   {
     name: "a call from a subdirectory, with `diff.relative`",
@@ -103,7 +104,6 @@ await runCases([
     prepare: ({ git }) => void git("config", "diff.relative", "true"),
     ledger: row("work"),
     defers: true,
-    refused: true,
   },
   {
     name: "a policy marked `-diff`",
