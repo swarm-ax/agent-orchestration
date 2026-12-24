@@ -358,20 +358,17 @@ const specs: Spec[] = [
   dfr("log --event revert", "repository name needs the derivation rules", [
     ["log", "--event", "revert", "--ref", "x"],
   ]),
+  mut(
+    "log --event revert with --repo",
+    [["log", "--event", "revert", "--ref", "#12", "--repo", "r"]],
+    { host: true, wrote: '"event":"revert"' },
+  ),
   dfr("log --event friction with a --ref outside the plain shape", "--ref needs Python", [
     ["log", ...FRICTION.map((arg) => (arg === "x" ? "a/b" : arg))],
   ]),
   dfr("log --event retro", "invalid choice", [["log", "--event", "retro", "--repo", "r"]], {
     host: true,
   }),
-  dfr(
-    "log --event revert",
-    "repository name needs the derivation rules",
-    [["log", "--event", "revert", "--ref", "x"]],
-    {
-      host: true,
-    },
-  ),
   dfr("log --handback with real flags", "flag needs argparse", [["log", ...SELECT, "--handback"]], {
     host: true,
   }),

@@ -473,7 +473,7 @@
       "--effort",
       "low"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {

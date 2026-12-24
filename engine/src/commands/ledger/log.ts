@@ -2,6 +2,7 @@ import { parseFlags, text, type Flags, type Spec } from "../../commands-ledger/a
 import { refuse } from "../../commands-ledger/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { runKey } from "../shared/run-id.ts";
 import {
   inheritedIdentity,
   portedRef,
@@ -64,6 +65,7 @@ const LOG: Spec = {
       "unknown",
     ],
     "--now": null,
+    "--run-id": null,
   },
   switches: ["--ui", "--provisional", "--unlinked"],
   exclusive: [["--issue", "--unlinked"]],
@@ -75,6 +77,8 @@ const printable = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const MANAGED = pythonRegex(String.raw`^orch-[0-9a-f]{24}\Z`);
 const MULTIPLIER = pythonRegex(String.raw`"quota_multiplier"\s*:\s*1\s*[,}]`);
 const FRICTION_ONLY = ["--note", "--category", "--severity", "--issue", "--unlinked"];
+/** The outcomes Python wants a `--failure-class` for. */
+const FAILURES = ["failed", "quota", "stall"];
 
 function count(value: string): number | null {
   if (value === "") return null;
@@ -114,18 +118,29 @@ function carried(prior: Row | undefined, key: string): string {
   return typeof value === "string" && printable.test(value) ? value : deferNow("select row text");
 }
 
-/** What the port copies from a select; a row that carries more (tiers, rubric, identity) defers. */
+/** `_log_attempt_entry` inherits a `rubric` only when it is a mapping. */
+function rubricOf(prior: Row | undefined): object | undefined {
+  const rubric = prior?.get("rubric");
+  return typeof rubric === "object" && rubric !== null && !Array.isArray(rubric)
+    ? rubric
+    : undefined;
+}
+
+/** What the port copies from a select; a row that carries more (tiers, identity) defers. */
 function checkSelect({ row, line }: Seen, repo: string, ref: string, role: string): void {
   const tier = row.get("service_tier");
   const identity = row.get("ref_identity");
-  const rubric = row.get("rubric");
+  const rubric = rubricOf(row);
   if (
     (tier !== undefined && tier !== "default") ||
     (row.has("quota_multiplier") &&
       (row.get("quota_multiplier") !== 1 || !MULTIPLIER.test(line))) ||
     (identity !== undefined &&
       JSON.stringify(identity) !== JSON.stringify(refIdentity(repo, ref))) ||
-    (typeof rubric === "object" && rubric !== null && !Array.isArray(rubric)) ||
+    // Python copies the mapping: one JSON writes differently from the stored text defers.
+    (rubric !== undefined &&
+      (!printable.test(JSON.stringify(rubric)) ||
+        !line.includes(`"rubric":${JSON.stringify(rubric)}`))) ||
     (role === "orchestrator" && truthy(row.get("effective")))
   )
     deferNow("select row carries more than the port copies");
@@ -177,16 +192,17 @@ function rowOf(
 }
 
 /** Everything about the flags that Python would answer differently or read more state for. */
-function precheck(flags: Flags, ref: string): void {
-  const outcome = text(flags, "--outcome");
+function precheck(flags: Flags, event: string, ref: string): void {
   if (FRICTION_ONLY.some((name) => flags.has(name))) deferNow("friction flag on an attempt");
   if (flags.has("--pr-head") || flags.has("--revert-sha")) deferNow("revert flag on an attempt");
-  if (["failed", "quota", "stall"].includes(outcome) && text(flags, "--failure-class") === "")
-    deferNow("failure class is inferred or warned about");
+  const role = text(flags, "--role") || "implementer";
+  // Only an implementer select stores `--run-id`; Python refuses it elsewhere.
+  const stored =
+    event === "select" && role === "implementer" && runKey(text(flags, "--run-id")) !== undefined;
+  if (flags.has("--run-id") && !stored) deferNow("--run-id needs Python");
   count(text(flags, "--findings"));
   count(text(flags, "--unflagged"));
-  if (text(flags, "--role") === "orchestrator" && MANAGED.test(ref))
-    deferNow("managed phase refs need Python");
+  if (role === "orchestrator" && MANAGED.test(ref)) deferNow("managed phase refs need Python");
 }
 
 /** The select a complete closes (`_ledger_attempt`), only when the port can copy it faithfully. */
@@ -203,6 +219,46 @@ function attemptOf(
   const attempt = priorAttempt(real, repo, ref, role, repoKey);
   if (attempt.select !== undefined) checkSelect(attempt.select, repo, ref, role);
   return attempt;
+}
+
+/** The row's keys from `role` to the tier: inherited rubric, anchored head, pool and run id. */
+function identityOf(
+  flags: Flags,
+  env: LedgerMutationEnv,
+  assets: LogAssets,
+  event: string,
+  role: string,
+  prior: Row | undefined,
+): Record<string, unknown> {
+  const rubric = rubricOf(prior);
+  const head = role === "implementer" ? checkoutHead(env) : undefined;
+  const instance = instanceOf(assets, flags, event);
+  const run = text(flags, "--run-id");
+  return {
+    role,
+    ...(rubric === undefined ? {} : { rubric }),
+    ...(head === undefined ? {} : { checkout_head: head }),
+    ...(instance === undefined ? {} : { provider_instance: instance }),
+    ...(run === "" ? {} : { run_id: run }),
+  };
+}
+
+/** A failed outcome without `--failure-class`: Python infers it for a quota and warns otherwise. */
+function failureOf(
+  flags: Flags,
+  ref: string,
+  role: string,
+): { warnings: string[]; notes: string[]; inferred: Record<string, string> } {
+  const outcome = text(flags, "--outcome");
+  const given = text(flags, "--failure-class") !== "";
+  if (given || !FAILURES.includes(outcome)) return { warnings: [], notes: [], inferred: {} };
+  if (outcome === "quota") {
+    const note = "note: inferred --failure-class quota from --outcome quota";
+    return { warnings: [], notes: [note], inferred: { failure_class: "quota" } };
+  }
+  const who = role === "unknown" ? "<role>" : role;
+  const warning = `warning: --outcome ${outcome} logged without --failure-class; rerun orch.py failure "<error>" --ref ${ref || "<ref>"} --role ${who} --repo <item checkout> for the flags`;
+  return { warnings: [warning], notes: [], inferred: {} };
 }
 
 /** The warnings of a complete that has no select before it, or that repeats an earlier complete. */
@@ -245,7 +301,7 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
       deferNow("--ref needs Python");
     if (event === "friction") return logFriction(flags, env, CATEGORIES);
     if (event === "revert") return logRevert(flags, env);
-    precheck(flags, ref);
+    precheck(flags, event, ref);
     const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
     const repo = repoOf(text(flags, "--repo"), env, assets.repoKey);
     requireSelection(flags, event, ref);
@@ -256,19 +312,18 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     const role =
       text(flags, "--role") ||
       (event === "complete" && prior === undefined ? "unknown" : "implementer");
-    const head = role === "implementer" ? checkoutHead(env) : undefined;
-    const instance = instanceOf(assets, flags, event);
+    const failure = failureOf(flags, ref, role);
     const tail = {
-      role,
-      ...(head === undefined ? {} : { checkout_head: head }),
-      ...(instance === undefined ? {} : { provider_instance: instance }),
+      ...identityOf(flags, env, assets, event, role, prior),
       service_tier: "default",
       quota_multiplier: 1,
+      ...failure.inferred,
       ...(ref !== "" && prior === undefined ? { ref_identity: refIdentity(repo, ref) } : {}),
       ...sealed(env),
     };
     const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, ref, role) : [];
     write(target, rowOf(flags, ts, event, repo, ref, prior, tail), env);
-    return handled(0, [...warnings, `logged ${event} (${repo}) -> ${target.ledger}`]);
+    const logged = `logged ${event} (${repo}) -> ${target.ledger}`;
+    return handled(0, [...failure.warnings, ...warnings, ...failure.notes, logged]);
   });
 }

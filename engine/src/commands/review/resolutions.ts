@@ -4,6 +4,7 @@
 // and range checks, which take the returned (round, target) pairs, and the findings no review resolves.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { decodedRun, runKey } from "../shared/run-id.ts";
 import { numberedRounds, refRounds, reviewOutcome, validFindingClasses } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import { isMap, projectedCounts, truthy } from "./projection.ts";
@@ -22,42 +23,13 @@ export type ResolutionCheck =
   | { readonly kind: "resolutions"; readonly resolutions: readonly (readonly [number, Row])[] }
   | { readonly kind: "invalid"; readonly message: string };
 
-const PLAIN = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
 const MANIFEST = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
-const HEX = pythonRegex(String.raw`^[0-9a-fA-F]{2}\Z`);
 const nonblocking = (kind: string) =>
   (REVIEW_NONBLOCKING_CLASSES as readonly string[]).includes(kind);
 const none = (value: unknown) => value === null || value === undefined;
 const sha = (value: unknown) => typeof value === "string" && isCommitSha(value);
 
-/** One `re.sub(r"%([0-9a-fA-F]{2})", chr(int(XX, 16)))` pass, left to right without overlaps. */
-function unescaped(text: string): string {
-  let out = "";
-  for (let at = 0; at < text.length; at++) {
-    const hex = text.slice(at + 1, at + 3);
-    const escape = text[at] === "%" && HEX.test(hex);
-    out += escape ? String.fromCharCode(Number.parseInt(hex, 16)) : (text[at] ?? "");
-    if (escape) at += 2;
-  }
-  return out;
-}
-
-/**
- * `_runs.key`: the raw spelling when it holds 1-200 characters that match the plain alphabet after up
- * to four percent decodes. A string over 200 UTF-16 units but not over 200 code points holds an astral
- * character, which the alphabet rejects too.
- */
-export function runKey(value: unknown): string | undefined {
-  if (typeof value !== "string" || value === "" || value.length > 200) return undefined;
-  return PLAIN.test(decodedRun(value)) ? value : undefined;
-}
-
-/** `_runs._decoded`: up to four percent-decoding passes, stopping once no `%` is left. */
-export function decodedRun(value: string): string {
-  let text = value;
-  for (let round = 0; round < 4 && text.includes("%"); round++) text = unescaped(text);
-  return text;
-}
+export { decodedRun, runKey };
 
 export function sameRun(left: unknown, right: unknown): boolean {
   const key = runKey(left);
