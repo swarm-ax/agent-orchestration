@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { readBoardPlan, type Plan } from "../commands/board/board-plans.ts";
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
 import { deferNow } from "../commands/shared/result.ts";
+import { planTarget } from "../commands/shared/sandbox.ts";
 import { defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
 import type { AssetsView, HostInput } from "./types.ts";
 
@@ -33,10 +34,10 @@ export function openPlans(input: HostInput, assets: AssetsView | undefined, dir?
 
 function readPlan(path: string, slug: string): Plan {
   try {
-    return readBoardPlan(path, slug);
+    // The slug stays the entry's name: the oracle opens the entry and never renames it.
+    return readBoardPlan(planTarget(path) ?? deferNow("plan changed"), slug);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ELOOP") return deferNow("plan is a link");
     if (code !== undefined || error instanceof TypeError)
       return deferNow("plan is not readable UTF-8");
     throw error;

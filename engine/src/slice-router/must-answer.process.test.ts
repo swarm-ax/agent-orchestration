@@ -92,7 +92,8 @@ const now = `${new Date().toISOString().slice(0, 19)}+00:00`;
 /** A fresh copy of the host, and the two commits of its checkout. */
 function build(): { base: string; head: string } {
   rmSync(box, { recursive: true, force: true });
-  cpSync(join(here, "host-shape/home"), home, { recursive: true });
+  // The linked plan's target stays inside the copy.
+  cpSync(join(here, "host-shape/home"), home, { recursive: true, verbatimSymlinks: true });
   cpSync(join(here, "host-shape/work"), work, { recursive: true });
   const state = join(home, ".config/agent-orchestration");
   const ledger = join(state, "ledger.jsonl");

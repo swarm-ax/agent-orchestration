@@ -1845,5 +1845,30 @@
     ],
     "expect": "deferred: command not ported",
     "stage": 4
+  },
+  {
+    "args": ["item", "irrigation", "item-20"],
+    "expect": "handled",
+    "stage": 3
+  },
+  {
+    "args": ["item", "irrigation", "item-20", "--state", "in progress"],
+    "expect": "handled",
+    "stage": 3
+  },
+  {
+    "args": ["item", "ready", "irrigation"],
+    "expect": "handled",
+    "stage": 3
+  },
+  {
+    "args": ["item", "compost", "item-21", "--state", "in progress"],
+    "expect": "handled",
+    "stage": 3
+  },
+  {
+    "args": ["item", "ready", "compost"],
+    "expect": "handled",
+    "stage": 3
   }
 ]
