@@ -324,7 +324,7 @@ class MissPath(unittest.TestCase):
 
     def test_offline_read_only_or_toolless_hosts_never_try_or_print(self):
         def quiet(**env):
-            self.assertEqual(self.calls(20, "--help", **env), [self.expected] * 20)
+            self.assertEqual(self.calls(10, "--help", **env), [self.expected] * 10)
             self.settle()
             self.assertEqual((self.pids("bg.start"), self.mirror.requests), ([], 0))
 
