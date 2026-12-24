@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -83,6 +83,45 @@ export function dispatchAndWait(argv: string[], native?: boolean): Promise<numbe
 
 type Settled = (status: number) => void;
 
+function pythonArgs(argv: readonly string[], native: boolean | undefined): string[] {
+  const path = bridgePath(native);
+  const cli = process.env.AO_PYTHON_CLI ?? "";
+  if (argv.length === 1 && argv[0] === "--rpc") return ["-I", path];
+  return native === true && isAbsolute(cli) ? ["-I", cli, ...argv] : ["-I", path, "--cli", ...argv];
+}
+
+export interface Captured {
+  code: number;
+  stdout: Buffer;
+  stderr: Buffer;
+}
+
+/**
+ * The command `dispatch` would run, with its output collected: for a command that writes nothing,
+ * which the caller may run again. `undefined` when it did not run to an exit code.
+ */
+export function captureDispatch(
+  argv: readonly string[],
+  native?: boolean,
+  stdout: "pipe" | "inherit" = "pipe",
+): Captured | undefined {
+  try {
+    const done = spawnSync("python3", pythonArgs(argv, native), {
+      env: process.env,
+      stdio: ["inherit", stdout, "pipe"],
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (done.error !== undefined || done.status === null) return undefined;
+    return {
+      code: done.status,
+      stdout: stdout === "inherit" ? Buffer.alloc(0) : done.stdout,
+      stderr: done.stderr,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 function launch(
   argv: string[],
   input: Buffer | undefined,
@@ -96,13 +135,7 @@ function launch(
     return 2;
   }
   const rpc = argv.length === 1 && argv[0] === "--rpc";
-  const path = bridgePath(native);
-  const cli = process.env.AO_PYTHON_CLI ?? "";
-  const args = rpc
-    ? ["-I", path]
-    : native === true && isAbsolute(cli)
-      ? ["-I", cli, ...argv]
-      : ["-I", path, "--cli", ...argv];
+  const args = pythonArgs(argv, native);
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
   let child: ChildProcess | undefined;
   let cancelled: number | undefined;

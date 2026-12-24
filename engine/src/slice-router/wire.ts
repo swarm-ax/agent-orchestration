@@ -5,6 +5,7 @@
  * nothing past the assets file is read, no handler module is loaded and nothing is written. A
  * followed command (`review-round` on Node, #617) stays Python's: its hook runs Python itself and
  * then completes what TypeScript adds after it, or returns `undefined` so `main` runs Python alone.
+ * Under `hybrid`, a sampled call of a write-free form is answered by Python and compared (`shadow.ts`).
  */
 import { closeSync, constants, fstatSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import process from "node:process";
@@ -16,7 +17,7 @@ import {
   type ReadBytes,
   type YamlValue,
 } from "../core/entry.ts";
-import { lossy, lossyEnvironment } from "../dispatcher.ts";
+import { captureDispatch, lossy, lossyEnvironment, type Captured } from "../dispatcher.ts";
 import { recordCall, type Outcome } from "./record.ts";
 import {
   PORTED_COMMANDS,
@@ -25,6 +26,7 @@ import {
   type RouteContext,
   type RuntimeSettings,
 } from "./router.ts";
+import { compare, due, noteSlow, type Comparison } from "./shadow.ts";
 import { approved } from "./stages.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
@@ -59,6 +61,10 @@ export interface WireOptions extends Hosting {
   read?: ReadBytes;
   stdout?: (text: string) => void;
   stderr?: (text: string) => void;
+  /** Runs Python for a comparison; defaults to the bridge. */
+  python?: (argv: readonly string[]) => Captured | undefined;
+  /** Picks the sampled calls; defaults to `Math.random`. */
+  random?: () => number;
 }
 
 const ported = new Set<string>(PORTED_COMMANDS);
@@ -110,10 +116,29 @@ function plain(value: YamlValue): unknown {
 function write(
   sink: ((text: string) => void) | undefined,
   stream: NodeJS.WriteStream,
-  text: string,
+  data: string | Buffer,
 ) {
-  if (sink === undefined) stream.write(text);
-  else sink(text);
+  if (typeof data === "string" ? data === "" : data.length === 0) return;
+  if (sink === undefined) stream.write(data);
+  else sink(typeof data === "string" ? data : data.toString("utf8"));
+}
+
+/**
+ * Writes `data` to stdout at once; `false` when it cannot be written (a closed pipe, a full disk).
+ * A stream would raise that error later, as an uncaught one.
+ */
+function delivered(data: Buffer): boolean {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let at = 0; at < data.length;) {
+    try {
+      at += writeSync(1, data, at);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EAGAIN")) return false;
+      // A full non-blocking pipe: wait for the reader.
+      Atomics.wait(pause, 0, 0, 5);
+    }
+  }
+  return true;
 }
 
 /**
@@ -142,6 +167,94 @@ function optedIn(
   return { assets: loaded.assets, engine: settings.engine };
 }
 
+/** What one call knows once routed: whether the engine answers it and whether it is compared. */
+interface Call {
+  route: RouteContext;
+  env: Env;
+  cwd: string;
+  answers: boolean;
+  shadow: boolean;
+  record: (outcome: Outcome) => void;
+}
+
+/** Runs the handler; `undefined` when a form that is only compared failed to load or run. */
+async function timed(
+  options: WireOptions,
+  [command = "", ...argv]: readonly string[],
+  { route, cwd, answers }: Call,
+): Promise<{ result: Dispatched; ms: number } | undefined> {
+  try {
+    const dispatch = await options.load();
+    const before = Date.now();
+    const result = dispatch(command, argv, { route, cwd });
+    return { result, ms: Date.now() - before };
+  } catch (error) {
+    // A form the engine only compares must not fail with it.
+    if (answers) throw error;
+    return undefined;
+  }
+}
+
+/** The comparison with the real bridge and streams; `undefined` when Python could not be run. */
+function shadowCall(
+  argv: readonly string[],
+  options: WireOptions,
+  run: Pick<Comparison, "env" | "cwd" | "engine">,
+) {
+  const bridge = options.python ?? ((all) => captureDispatch(all, options.native));
+  return compare({
+    ...run,
+    argv,
+    python: () => bridge(argv),
+    // Python's piped stderr is written as it goes, its stdout at exit.
+    print: (stdout, stderr) => {
+      write(options.stderr, process.stderr, stderr);
+      if (options.stdout !== undefined) write(options.stdout, process.stdout, stdout);
+      if (options.stdout !== undefined || delivered(stdout)) return undefined;
+      // Python, with the same stdout, fails as it would alone.
+      const again = captureDispatch(argv, options.native, "inherit");
+      if (again === undefined) return undefined;
+      write(options.stderr, process.stderr, again.stderr.subarray(stderr.length));
+      return again.code;
+    },
+  });
+}
+
+/** Runs a ported command and prints the engine's answer, or Python's when it is compared. */
+async function answer(
+  argv: readonly string[],
+  options: WireOptions,
+  call: Call,
+): Promise<number | undefined> {
+  const { env, cwd, answers, record } = call;
+  const run = await timed(options, argv, call);
+  if (run === undefined) {
+    record({ defer: "handler failed:" });
+    return undefined;
+  }
+  const { result, ms } = run;
+  if (result.status === "defer") {
+    if (call.shadow) noteSlow(env, argv[0] ?? "", ms);
+    record({ defer: result.reason });
+    return undefined;
+  }
+  if (call.shadow) {
+    const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } });
+    if (done !== undefined) {
+      record({ exit: done.exit, ms, shadow: done.verdict });
+      return done.exit;
+    }
+    if (!answers) {
+      record({ defer: "stage not approved" });
+      return undefined;
+    }
+  }
+  write(options.stdout, process.stdout, result.stdout);
+  write(options.stderr, process.stderr, result.stderr);
+  record({ exit: result.exitCode });
+  return result.exitCode;
+}
+
 /**
  * The exit code of a command the TypeScript engine handled (its output is already written), or
  * `undefined` when the Python bridge must run it.
@@ -162,11 +275,15 @@ export async function runPorted(
   const record = (outcome: Outcome) => {
     if (loaded.engine === "hybrid") recordCall(env, argv, started, outcome);
   };
-  if (loaded.engine === "hybrid" && !approved(argv)) {
+  const hybrid = loaded.engine === "hybrid";
+  const answers = !hybrid || approved(argv);
+  const cwd = options.cwd ?? process.cwd();
+  const shadow =
+    hybrid && follow === undefined && due(env, argv, cwd, options.random ?? Math.random);
+  if (!answers && !shadow) {
     record({ defer: "stage not approved" });
     return undefined;
   }
-  const cwd = options.cwd ?? process.cwd();
   if (follow !== undefined) {
     return follow(argv.slice(1), { env, cwd, read, stderr: options.stderr ?? note });
   }
@@ -176,13 +293,5 @@ export async function runPorted(
     nativeAvailable: options.native,
     nodeAvailable: options.node,
   };
-  const result = (await options.load())(command, argv.slice(1), { route, cwd });
-  if (result.status === "defer") {
-    record({ defer: result.reason });
-    return undefined;
-  }
-  if (result.stdout !== "") write(options.stdout, process.stdout, result.stdout);
-  if (result.stderr !== "") write(options.stderr, process.stderr, result.stderr);
-  record({ exit: result.exitCode });
-  return result.exitCode;
+  return answer(argv, options, { route, env, cwd, answers, shadow, record });
 }

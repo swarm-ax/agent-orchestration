@@ -51,6 +51,7 @@ in either place wins.
 stages (`stages.ts`), and runs every other command or form, followed commands included, on the bridge
 as `python` does. Only stage 1 is approved: `classify`, `policy` without `--check`, `plan-check` and
 `operator-turn status`. A `slice_overrides` entry of `python` moves one command back.
+Under `hybrid` a compared call of a write-free form is answered by Python (see Shadow comparison).
 
 | Entry                           | Runner                             | Commands                            | Hosting                       |
 | ------------------------------- | ---------------------------------- | ----------------------------------- | ----------------------------- |
@@ -67,6 +68,39 @@ performance warnings `SC6101` and `SC6104` remain).
 
 A compile gap in one command never moves the others: in the Node source all of Slice C stays on
 Node, and a command the native binary lacks runs on the Python bridge.
+
+## Shadow comparison
+
+Under `hybrid`, for a form that writes nothing, `shadow.ts` runs the engine handler, then Python,
+prints Python's stderr, stdout and exit code, and compares the bytes. On a difference it runs Python
+again: a Python that differs from itself is `unstable` and does not count.
+
+| Form                                                               | Stage | Compared by default |
+| ------------------------------------------------------------------ | ----- | ------------------- |
+| `classify`, `policy` without `--check`, `plan-check`               | 1     | every call          |
+| `operator-turn status`                                             | 1     | every call          |
+| `item ready`                                                       | 2     | every call          |
+| `history` with only `--ref`, `--last`, `--role`, `--full`, `--now` | 2     | 1 call in 10        |
+
+The list is closed. A form joins it only with a case in `shadow.process.test.ts`, which shows that
+neither engine changes the host and that no adapter but `git rev-parse` runs.
+
+- `AO_ENGINE_SHADOW=0` turns it off; `N` compares one call in `N` of every listed form; any other
+  value is off. `AO_ENGINE_RECORD=0` turns it off too.
+- An engine run over 250 ms pauses the comparison of that command for 24 hours
+  (`engine-shadow-slow-<command>` in the record's folder). A handler cannot be interrupted, so the
+  limit acts on the next call.
+- An argument naming `-`, `/dev` (not `/dev/shm`), `/proc`, a pipe or a device is never compared:
+  the engine would consume what Python reads.
+- A stdout that cannot be written (a reader that closed early, a full disk) gets Python's own
+  failure: the call, which writes nothing, is run again with that stdout. `item handoff` is not
+  compared: with a dispatch request open it records a hold.
+- A difference is appended to `engine-calls-<day>.diffs.jsonl` in the record's folder: arguments,
+  folder and both outputs (65,536 characters of each stream), mode 0600. A day's file takes no more
+  lines from 1 MiB and expires with the record's days. Nothing reads it back or sends it anywhere.
+- When Python cannot be run, or the comparator fails, the call behaves as without a comparison.
+
+Because stdout and stderr are collected, Python sees no terminal, and stderr is printed first.
 
 ## Local record
 
@@ -103,9 +137,10 @@ Out of scope:
 | `sub`     | subcommand, only one of the closed list in `record.ts`; absent otherwise               |
 | `flags`   | flag names in order, before `--`; a word that is not an `orch.py` flag is `--?`        |
 | `stage`   | `1` for a form of an approved stage, else `null`                                       |
-| `exit`    | exit code, when the engine answered                                                    |
+| `exit`    | exit code, when the engine answered or the call was compared                           |
 | `defer`   | when Python answered: a fixed reason, `handler failed`, `Node 26 unavailable`, `other` |
-| `ms`      | milliseconds in the engine; a deferred call excludes Python                            |
+| `ms`      | milliseconds in the engine; a deferred or compared call excludes Python                |
+| `shadow`  | `same`, `different` or `unstable` on a compared call; absent otherwise                 |
 
 No argument value is ever written: no positional, no `=value`, no path, ref or id. Keep it so when
 a stage is approved: add its fixed defer reasons to `record.ts`.
