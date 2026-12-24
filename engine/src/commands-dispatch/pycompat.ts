@@ -31,24 +31,19 @@ export function pyStrip(text: string): string {
 
 /** `core._parse_pme(value, allow_slash=True)` for ASCII text: is it `provider:model@effort`? */
 export function isProviderModelEffort(value: string): boolean {
-  return providerModelEffort(value) !== undefined;
-}
-
-export function providerModelEffort(value: string): [string, string, string] | undefined {
-  if (pyStrip(value) === "" || !isPrintable(value) || value.includes(";")) return undefined;
+  if (pyStrip(value) === "" || !isPrintable(value) || value.includes(";")) return false;
   const text = pyStrip(value);
   const at = text.lastIndexOf("@");
-  if (at < 0) return undefined;
+  if (at < 0) return false;
   const pair = pyStrip(text.slice(0, at));
   const effort = pyStrip(text.slice(at + 1)).toLowerCase();
   const colon = pair.indexOf(":");
   const slash = pair.indexOf("/");
   const cut = colon >= 0 ? colon : slash;
-  if (cut < 0) return undefined;
+  if (cut < 0) return false;
   const provider = pyStrip(pair.slice(0, cut));
   const model = pyStrip(pair.slice(cut + 1));
-  if (provider === "" || model === "" || provider.includes(" ")) return undefined;
-  return efforts.includes(effort) ? [provider, model, effort] : undefined;
+  return provider !== "" && model !== "" && !provider.includes(" ") && efforts.includes(effort);
 }
 
 /** `shlex.quote`. */

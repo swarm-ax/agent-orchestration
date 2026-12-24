@@ -6,8 +6,8 @@ import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { parsedLine } from "../landing/forge/executable.ts";
 import { safeRef } from "../ledger/attempt.ts";
+import { parsedLine } from "../ledger/gate-state.ts";
 import { AppendFailed, appendLine, hostId, ledgerPath, rolledUp } from "../ledger/store.ts";
 import { isMap, put, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";

@@ -31,29 +31,6 @@ export interface AdapterOptions {
   deadline?: number | undefined;
 }
 
-function members(value: PyObject, colon: string, dumps: (item: PyJson) => string): string[] {
-  const listed: string[] = [];
-  for (const [key, item] of value) listed.push(`${pyDumps(key)}${colon}${dumps(item)}`);
-  return listed;
-}
-
-/** `json.dumps(value, separators=(",", ":"))`. */
-export function compactJson(value: PyJson): string {
-  if (isList(value)) return `[${value.map(compactJson).join(",")}]`;
-  return isDict(value) ? `{${members(value, ":", compactJson).join(",")}}` : pyDumps(value);
-}
-
-/** A parsed ledger row as its line, with the writer's three fields; floats and key order stay. */
-export function parsedLine(
-  row: Iterable<[string, PyJson]>,
-  seal: { host: string; key: string; version: string },
-): string {
-  const event = new Map<string, PyJson>();
-  for (const [field, value] of row) event.set(field, value);
-  event.set("host_id", seal.host).set("idempotency_key", seal.key);
-  return `${compactJson(event.set("skill_version", seal.version))}\n`;
-}
-
 /** `json.dumps(value)`: `", "` and `": "` separators, every non-ASCII code unit as `\uXXXX`. */
 export function pyDumps(value: PyJson): string {
   if (value instanceof PyFloat) {
@@ -63,7 +40,11 @@ export function pyDumps(value: PyJson): string {
   }
   if (value instanceof PyInt) return value.toString();
   if (isList(value)) return `[${value.map(pyDumps).join(", ")}]`;
-  if (isDict(value)) return `{${members(value, ": ", pyDumps).join(", ")}}`;
+  if (isDict(value)) {
+    const members: string[] = [];
+    for (const [key, item] of value) members.push(`${pyDumps(key)}: ${pyDumps(item)}`);
+    return `{${members.join(", ")}}`;
+  }
   const text = JSON.stringify(value);
   let ascii = "";
   for (let index = 0; index < text.length; index++) {

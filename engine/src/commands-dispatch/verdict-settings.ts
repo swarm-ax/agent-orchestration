@@ -1,28 +1,22 @@
-// `_check_dispatch` (orch_dispatch_check.py) for the one answer this slice gives: the observed
-// settings are the selected ones and need no approval. A mismatch, a missing setting, an avoided
-// model, a metered pool, an emergency effort or model and a fast tier are Python's.
+// `_check_dispatch` for settings that are the receipt's and need no approval; else Python answers.
 import { fileURLToPath } from "node:url";
 
 import { preference, type YamlMap } from "../core/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { loadCatalog } from "../reviewer-selection/catalog.ts";
 import { avoidMatch, modelPolicy } from "../reviewer-selection/policy.ts";
 import { resolver } from "../reviewer-selection/resolve.ts";
 import { modelSnapshotBase } from "../reviewer-selection/text.ts";
-import { isAscii, isPrintable, providerModelEffort, pyStrip } from "./pycompat.ts";
+import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
 
 const CATALOG = new URL("../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
-const EFFORTS = ["low", "medium", "high", "xhigh"];
+const RUNG = pythonRegex(String.raw`^([A-Za-z0-9._-]+):([^@\s]+)@(low|medium|high|xhigh)\Z`);
 
-export type Observed = {
-  provider: string | undefined;
-  model: string | undefined;
-  effort: string | undefined;
-  tier: string | undefined;
-  executed: string | undefined;
-};
-
-export type Settings = { provider: string; model: string; effort: string; tier: string };
+export type Observed = Record<
+  "provider" | "model" | "effort" | "tier" | "executed",
+  string | undefined
+>;
 
 function value(raw: string | undefined): string {
   const text = raw === undefined ? "" : pyStrip(raw);
@@ -90,9 +84,9 @@ function approvedModel(
     return deferNow("model differs or is not in the catalog");
   const avoid = avoidMatch(assets, resolve);
   const chosen = pool(assets, provider);
-  const spellings = [mid, canonical, observed.model];
-  if (observed.executed !== null) spellings.push(observed.requested ?? "");
-  if (spellings.some(avoid) || modelPolicy(chosen, mid, want, undefined, () => false) === "avoid")
+  const asked = observed.executed === null ? canonical : (observed.requested ?? "");
+  const names = [mid, canonical, observed.model, asked];
+  if (names.some(avoid) || modelPolicy(chosen, mid, want, undefined, () => false) === "avoid")
     deferNow("avoided model");
   const gated = catalog.get("emergency_efforts");
   const emergency =
@@ -109,20 +103,19 @@ export function verified(
   observed: Observed,
   assets: YamlMap,
   assetsPath: string,
-): { expected: Settings; reported: Settings; executed: string | null } {
+): { provider: string; model: string; effort: string; executed: string | null } {
   requirePlainChecks(assets);
   const tier = receipt.service_tier;
-  const selected = providerModelEffort(String(receipt.rung)) ?? deferNow("rung");
-  const [provider, , effort] = selected;
+  const rung = RUNG.exec(String(receipt.rung)) ?? deferNow("rung");
+  const [, provider = "", mid = "", effort = ""] = rung;
   const executed = observed.executed === undefined ? null : value(observed.executed);
   if (tier !== "default" || value(observed.tier).toLowerCase() !== "default")
     deferNow("a service tier other than default");
   const heard = value(observed.effort).toLowerCase();
-  if (value(observed.provider) !== provider || heard !== effort || !EFFORTS.includes(effort))
+  if (value(observed.provider) !== provider || heard !== effort)
     deferNow("provider or effort differs or needs approval");
   const reported = executed ?? value(observed.model);
   const spoken = { model: reported, executed, requested: observed.model };
-  const model = approvedModel(selected, spoken, assets, assetsPath, receipt);
-  const settings = { provider, model, effort, tier: "default" };
-  return { expected: settings, reported: settings, executed };
+  const model = approvedModel([provider, mid, effort], spoken, assets, assetsPath, receipt);
+  return { provider, model, effort, executed };
 }
