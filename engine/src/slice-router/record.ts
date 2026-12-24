@@ -19,6 +19,7 @@ import { isAbsolute, join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
 import type { Env } from "./router.ts";
+import type { Verdict } from "./shadow.ts";
 import { approved } from "./stages.ts";
 
 /** A day's file takes no more lines from this size on; concurrent writers may each add one over. */
@@ -39,6 +40,10 @@ const APPEND =
   constants.O_NONBLOCK;
 
 const DAY_FILE = pythonRegex(String.raw`^engine-calls-[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl$`);
+/** A day's record file or the file of its shadow differences: what expires. */
+const EXPIRING = pythonRegex(
+  String.raw`^engine-calls-[0-9]{4}-[0-9]{2}-[0-9]{2}(\.diffs)?\.jsonl$`,
+);
 
 /** Every flag `orch.py` declares. */
 const FLAGS = `abandon-dispatch ack-version active-incident actor adapter add adjudicate after all
@@ -143,7 +148,7 @@ function flagsOf(args: readonly string[]): string[] {
 }
 
 /** Under `$XDG_STATE_HOME` (else `~/.local/state`); `undefined` when neither is absolute. */
-function recordDir(env: Env): string | undefined {
+export function recordDir(env: Env): string | undefined {
   const xdg = env.XDG_STATE_HOME ?? "";
   const home = env.HOME ?? "";
   const state = isAbsolute(xdg) ? xdg : isAbsolute(home) ? join(home, ".local", "state") : "";
@@ -151,25 +156,29 @@ function recordDir(env: Env): string | undefined {
 }
 
 /** Creates `dir` private; an existing one is used only as the writer made it: never re-moded. */
-function ownDir(dir: string): boolean {
+export function ownDir(dir: string): boolean {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const info = lstatSync(dir);
   return info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700;
 }
 
-const dayFile = (at: string): string => `engine-calls-${at.slice(0, 10)}.jsonl`;
+const dayStem = (at: string): string => `engine-calls-${at.slice(0, 10)}`;
 
 function prune(dir: string, now: string): void {
   const oldest = new Date(Date.parse(now.slice(0, 10)) - KEEP_DAYS * 86_400_000);
-  const first = dayFile(oldest.toISOString());
+  const first = dayStem(oldest.toISOString());
   for (const name of readdirSync(dir))
-    if (DAY_FILE.test(name) && name < first) rmSync(join(dir, name), { force: true });
+    if (EXPIRING.test(name) && name.slice(0, first.length) < first)
+      rmSync(join(dir, name), { force: true });
 }
 
-/** One `O_APPEND` write to the day's file; its first line also deletes the expired days. */
-function append(dir: string, at: string, line: string): void {
-  if (Buffer.byteLength(line) > LINE_LIMIT || !ownDir(dir)) return;
-  const fd = openSync(join(dir, dayFile(at)), APPEND, 0o600);
+/**
+ * One `O_APPEND` write to the file `engine-calls-<day of at><suffix>` in an own folder, unless that
+ * file is full; a file's first line also deletes the expired days.
+ */
+export function appendDay(dir: string, at: string, suffix: string, line: string): void {
+  if (!ownDir(dir)) return;
+  const fd = openSync(join(dir, `${dayStem(at)}${suffix}`), APPEND, 0o600);
   try {
     const info = fstatSync(fd);
     if (!info.isFile() || info.uid !== process.getuid?.() || info.size >= DAY_LIMIT) return;
@@ -180,8 +189,13 @@ function append(dir: string, at: string, line: string): void {
   }
 }
 
-/** How the call ended: the exit code the engine answered with, or why it left the call to Python. */
-export type Outcome = { exit: number } | { defer: string };
+/**
+ * How the call ended: the exit code answered (by Python on a compared call, with the engine's own
+ * `ms` and the verdict), or why the call was left to Python.
+ */
+export type Outcome =
+  | { exit: number; ms?: number; shadow?: Verdict | undefined }
+  | { defer: string };
 
 interface Row {
   v: 1;
@@ -193,6 +207,7 @@ interface Row {
   exit: number | undefined;
   defer: string | undefined;
   ms: number;
+  shadow: Verdict | undefined;
 }
 
 export function recordCall(
@@ -215,9 +230,11 @@ export function recordCall(
       stage: approved(argv) ? 1 : null,
       exit: "exit" in outcome ? outcome.exit : undefined,
       defer: "defer" in outcome ? bucket(outcome.defer) : undefined,
-      ms: Math.max(0, Date.now() - started),
+      ms: Math.max(0, ("ms" in outcome ? outcome.ms : undefined) ?? Date.now() - started),
+      shadow: "shadow" in outcome ? outcome.shadow : undefined,
     };
-    append(dir, row.at, JSON.stringify(row) + "\n");
+    const line = JSON.stringify(row) + "\n";
+    if (Buffer.byteLength(line) <= LINE_LIMIT) appendDay(dir, row.at, ".jsonl", line);
   } catch {
     // Fail open: the record is never worth a changed answer.
   }
