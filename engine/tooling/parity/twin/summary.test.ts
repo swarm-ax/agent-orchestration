@@ -2,7 +2,7 @@
 // calls in all and generated calls are counted apart and judged apart: a form passes with at least
 // the minimum of distinct compared calls, none diverged and none deferred but wrote. Skipped calls
 // are counted by form and reason. A command `orch.py` does not name is the form `other`. The report
-// holds only counts and fixed words, and says what the boxes leave out.
+// holds only counts and fixed words, names the engine that ran, and says what the boxes leave out.
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -103,8 +103,9 @@ void test("each source of a form is judged apart, and too few compared calls nev
     },
     KNOWN,
   );
-  assert.deepEqual(report(forms, 2), [
+  assert.deepEqual(report(forms, 2, "node"), [
     "twin replay: a form passes with at least 2 distinct compared calls, 0 diverged and 0 deferred but wrote; real and generated calls are judged apart",
+    "engine: node",
     "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace and with empty /tmp and runtime folders, so what needs the daemon or a live lock holder is not compared",
     "board: real 1 distinct of 4 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
     "classify: real 2 distinct of 4 calls (1 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 1 distinct; real pass, generated fail",
@@ -114,10 +115,11 @@ void test("each source of a form is judged apart, and too few compared calls nev
     "real: 1 pass, 2 fail, 2 too few calls; generated: 0 pass, 1 fail, 4 too few calls",
   ]);
   assert.match(
-    report(forms, 1)[2] ?? "",
+    report(forms, 1, "node")[3] ?? "",
     /real too few calls/u,
     "no working folder is not compared",
   );
+  assert.equal(report(forms, 1, "native")[1], "engine: native", "the report names its engine");
   assert.equal(failing(forms, 2), 2, "generated calls never fail the real report");
   const policy = tally(
     { real: [real("policy", 1, "answered equal")], generated: [], skipped: [] },

@@ -1,7 +1,7 @@
 // #617 twin replay T3a: the report over synthetic transcripts whose calls carry sentinel values. The
-// report prints only counts and fixed words: no sentinel reaches stdout or stderr, no path outside
-// the private work folder changes, and the work folder is gone afterwards. Without a working bwrap
-// it prints the refusal instead, under the same guarantees.
+// report names the engine and prints only counts and fixed words: no sentinel reaches stdout or
+// stderr, no path outside the private work folder changes, and the work folder is gone afterwards.
+// Without a working bwrap it prints the refusal instead, under the same guarantees.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -112,7 +112,8 @@ void test("the report holds no value of the calls it replayed, and writes only i
     }
     assert.equal(done.stderr, "");
     assert.equal(done.status, 0);
-    assert.deepEqual(done.stdout.split("\n").slice(2, -1), [
+    assert.equal(done.stdout.split("\n")[1], "engine: node", "the report names its engine");
+    assert.deepEqual(done.stdout.split("\n").slice(3, -1), [
       "board: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
       "classify: real 1 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
       "item: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
