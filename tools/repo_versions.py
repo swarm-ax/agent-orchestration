@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+import time
 from .repo_common import ARCHIVE_PREFIX, CHANGELOG_PATH, FRAGMENT_PATH, SKILL_PATH, VERSIONS_PATH, load_json, read_text, sh
 from .repo_lint import LIMITS, limits_for, line_count
 from .repo_markdown import check_changelog_pointers, split_frontmatter
@@ -89,6 +90,24 @@ def git_output(root, run, *args):
         detail = output.strip().splitlines()
         raise ValueError(f"git {args[0]} failed" + (f": {detail[0]}" if detail else ""))
     return output
+
+
+FETCH_ATTEMPTS = 4
+
+
+def git_fetch(root, run, *args):
+    """Run git fetch, retrying the ref-lock race that fetches from sibling worktrees cause.
+
+    git prints the race on any line (after `From ...` without --quiet), so look at all of the output.
+    """
+    for attempt in range(1, FETCH_ATTEMPTS + 1):
+        rc, output = run(["git", "fetch", *args], root)
+        if not rc:
+            return output
+        if attempt == FETCH_ATTEMPTS or "incorrect old value provided" not in output:
+            detail = output.strip().splitlines()
+            raise ValueError("git fetch failed" + (f": {detail[0]}" if detail else ""))
+        time.sleep(attempt)
 
 
 def git_files(root, run, ref, *paths):

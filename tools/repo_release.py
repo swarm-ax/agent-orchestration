@@ -22,7 +22,7 @@ from .repo_golden import GOLDEN_DIR
 from .repo_lock import file_lock
 from .repo_versions import (
     BUMP_LEVELS, RELEASE_CUT, RELEASE_WEIGHTS, SEMVER, changed_paths, check_versions, commit_parents, git_files,
-    git_output, is_ancestor, mechanical_release, parse_fragment, release_base_compatible, release_cut, release_plan,
+    git_fetch, git_output, is_ancestor, mechanical_release, parse_fragment, release_base_compatible, release_cut, release_plan,
 )
 
 
@@ -97,7 +97,7 @@ def pending_release_commit(root, head, run):
 
 def fetch_release_base(root, run, branch):
     remote_ref = f"refs/remotes/origin/{branch}"
-    git_output(root, run, "fetch", "--quiet", "origin", f"+refs/heads/{branch}:{remote_ref}")
+    git_fetch(root, run, "--quiet", "origin", f"+refs/heads/{branch}:{remote_ref}")
     return git_output(root, run, "rev-parse", "--verify", "--quiet", remote_ref + "^{commit}").strip()
 
 
@@ -254,7 +254,7 @@ def publish_release_commit(root, run, state):
         sha = peeled_sha(git_output(root, run, "ls-remote", "--heads", "origin", target_ref))
         if sha:
             # Retry after a successful push and a failed PR creation.
-            git_output(root, run, "fetch", "--quiet", "origin", target_ref)
+            git_fetch(root, run, "--quiet", "origin", target_ref)
             if run(["git", "merge-base", "--is-ancestor", head, sha], root)[0] or not mechanical_release(
                 root, head, changed_paths(root, head, sha, run), run, sha
             ):
@@ -420,8 +420,9 @@ def enqueue_ready_release(root, run, pr, url):
         result = release_graphql(root, run, QUEUE_ENQUEUE, id=pr["id"], head=pr["headRefOid"])
     except ValueError as exc:
         # GitHub reports a required check that has not started yet (for example a job that waits on shards) as
-        # "Required status check ... is expected"; wait for it like a pending check instead of failing the release.
-        if re.search(r"Required status check .+ is expected", str(exc)):
+        # "Required status check ... is expected" (or, for several, "N of M required status checks are expected");
+        # wait for them like a pending check instead of failing the release.
+        if re.search(r"Required status check .+ is expected|\d+ of \d+ required status checks are expected", str(exc)):
             return None
         raise
     entry = result["enqueuePullRequest"]["mergeQueueEntry"]

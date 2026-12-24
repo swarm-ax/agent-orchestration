@@ -38,6 +38,7 @@ export * from "./review-append.ts";
 export * from "./review-cli.ts";
 export * from "./review-round.ts";
 export * from "./review-rows.ts";
+export * from "./review-storage.ts";
 export * from "./reviewed-range.ts";
 export * from "./risk-paths.ts";
 export * from "./round-inputs.ts";
