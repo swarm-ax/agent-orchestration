@@ -1,3 +1,4 @@
+import { helpText } from "../commands/shared/help.ts";
 import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
 import { badPairs, badPairsNote, offeredPairs, requireEmptySandbox } from "./inputs.ts";
@@ -76,6 +77,8 @@ function roleRefusal(flags: Flags, effective: string): [string, string] | undefi
  */
 export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
+    const help = helpText("select", argv, env.env);
+    if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };
     const flags = parseFlags(SELECT, argv);
     if (!flags.has("--available"))
       usageError(

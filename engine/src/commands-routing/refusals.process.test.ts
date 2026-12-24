@@ -251,6 +251,28 @@ deferred.push(
   }),
 );
 
+// A choice too unlike every valid one gets no hint; `repr` and close choices are Python's.
+const bare = "--ref=https://github.com/example/example/pull/42";
+const bad = (name: string, ...args: string[]): Case =>
+  sel(name, ["--available", known, ...args], {});
+handled.push(
+  bad("an unknown complexity", "--complexity", "simple", "--risk", "low"),
+  bad("another unknown complexity", "--complexity=medium"),
+  bad("an empty choice", "--risk="),
+  bad("an unknown role", "--role", "zzz"),
+  bad("an unknown phase", "--phase", "x"),
+  bad("a repeated shared letter counted once", "--risk", "lll"),
+  bad("a choice after a bare URL", "--complexity", "medium", bare),
+);
+deferred.push(
+  // `defer` reads the ref, so any URL still goes to Python there.
+  dfr("a bare URL", [bare, "--pool-busy"]),
+  { ...bad("a hinted choice", "--complexity", "harder"), python: "did you mean" },
+  { ...bad("a quoted choice", "--complexity", "it's"), python: "invalid choice" },
+  { ...bad("a user in a URL", "--complexity=medium", "--ref=https://u@github.com/a/b/pull/1") },
+  { ...bad("a fragment in a URL", "--complexity=medium", `${bare}/files#x`) },
+);
+
 await compare(handled, deferred);
 
 // A blocked synchronous read cannot be timed out from inside, so the dispatch runs in a child.

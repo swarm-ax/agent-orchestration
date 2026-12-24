@@ -2,8 +2,11 @@ import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, finish, handled } from "./types.ts";
 
 const digits = pythonRegex("^[0-9]+$");
+// Printable ASCII without user, query, fragment or an address in brackets.
+const bareUrl = pythonRegex(String.raw`^[!-~]*\Z`);
+const urlPart = pythonRegex(String.raw`[@?#\[\]]`);
 
-/** String choices defer on a bad value (argparse adds a "did you mean" hint); "coordination" is 0|1|2, "digits" an int. */
+/** String choices defer on a bad value argparse may answer with a hint; "coordination" is 0|1|2, "digits" an int. */
 type Choices = readonly string[] | "coordination" | "digits" | null;
 
 export type Spec = {
@@ -21,6 +24,26 @@ export function usageError(spec: Spec, message: string): never {
   return finish(handled(2, [], `${spec.usage}\norch.py ${spec.command}: error: ${message}\n`));
 }
 
+const plainWord = pythonRegex(String.raw`^[A-Za-z0-9_. -]*\Z`);
+
+/**
+ * `difflib` hints at a choice from a similarity of 0.6 (`get_close_matches`); the shared letters
+ * bound that similarity from above, so below it there is no hint to model.
+ */
+function mayHint(value: string, choices: readonly string[]): boolean {
+  return choices.some((choice) => {
+    const left = choice.split("");
+    let shared = 0;
+    for (const letter of value) {
+      const at = left.indexOf(letter);
+      if (at < 0) continue;
+      left.splice(at, 1);
+      shared += 1;
+    }
+    return 20 * shared >= 6 * (value.length + choice.length);
+  });
+}
+
 /** What argparse's `type` and `choices` make of one value; its "did you mean" hints defer. */
 function checkedValue(spec: Spec, name: string, value: string): string {
   const choices = spec.valued[name] ?? null;
@@ -33,7 +56,14 @@ function checkedValue(spec: Spec, name: string, value: string): string {
       usageError(spec, `argument ${name}: invalid choice: ${shown}; valid values: 0|1|2`);
     return shown;
   }
-  if (Array.isArray(choices) && !choices.includes(value)) deferNow("invalid choice");
+  if (Array.isArray(choices) && !choices.includes(value)) {
+    // `repr` of anything but plain ASCII is not modelled.
+    if (!plainWord.test(value) || mayHint(value, choices)) deferNow("invalid choice");
+    usageError(
+      spec,
+      `argument ${name}: invalid choice: '${value}'; valid values: ${choices.join("|")}`,
+    );
+  }
   return value;
 }
 
@@ -42,8 +72,13 @@ function checkedValue(spec: Spec, name: string, value: string): string {
  * flags and values that start with `-` all defer to argparse; only exact flags are read.
  */
 export function parseFlags(spec: Spec, argv: readonly string[]): Flags {
-  // Python prints an advisory before parsing when it strips credentials from a `--ref` URL.
-  if (argv.some((token) => token.includes("://"))) deferNow("a URL can draw an advisory");
+  // Python prints an advisory before parsing when it strips credentials, a query or a fragment from
+  // a `--ref` URL. `select` reads no ref yet, so there a URL with none of those parts changes nothing.
+  const urls = argv.filter((token) => token.includes("://"));
+  if (
+    urls.some((token) => spec.command !== "select" || !bareUrl.test(token) || urlPart.test(token))
+  )
+    deferNow("a URL can draw an advisory");
   const found = new Map<string, string | true>();
   for (let at = 0; at < argv.length; at++) {
     const token = argv[at] ?? "";
