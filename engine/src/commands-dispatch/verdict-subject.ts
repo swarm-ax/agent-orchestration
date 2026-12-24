@@ -22,8 +22,7 @@ export function subjectOf(ref: string, repo: string, assets: YamlMap, env: Dispa
   const where = { cwd: env.cwd, env: env.env ?? deferNow("no environment") };
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
-  if (alias(repo) !== repo || repoOf("", where, alias) !== repo)
-    deferNow("the receipt is for another repository");
+  if (repoOf("", where, alias) !== repo) deferNow("the receipt is for another repository");
   const spellings = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"];
   const wanted = spellings.flatMap((prefix) => [prefix + path, `${prefix}${path}.git`]);
   const names = git(where, ["remote"])

@@ -9,6 +9,7 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { runDispatchCheck, runLaunch, type DispatchResult } from "../commands-dispatch/entry.ts";
+import type { DispatchEnv } from "../commands-dispatch/result.ts";
 import {
   runDefer,
   runEscalate,
@@ -86,7 +87,7 @@ const selectionEnv = (env: SliceAEnv, vars: RouteContext["env"]): SelectionEnv =
 });
 
 /** A record of its own: scriptc cannot narrow the routing env in place. */
-const dispatchEnv = (env: SliceAEnv, vars: RouteContext["env"]) => ({
+const dispatchEnv = (env: SliceAEnv, vars: RouteContext["env"]): DispatchEnv => ({
   cwd: env.cwd,
   assetsPath: env.assetsPath,
   repoRoot: env.repoRoot,

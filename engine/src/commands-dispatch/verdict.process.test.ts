@@ -124,6 +124,11 @@ const cases: Case[] = [
       "{target: claude-fable-5-2, when: {risk: [high]}}",
       true,
     ],
+    [
+      "an emergency grant with an end and a task",
+      "{target: claude-fable-5-2, when: {risk: [low]}, until: 2026-01-01}",
+      true,
+    ],
     ["an emergency grant with an end", "{target: claude-fable-5-2, until: 2027-01-01}", true],
     ["an emergency model without a grant", "codex:*", true],
   ].map(([name, grant, defers]) => emergency(name as string, grant as string, defers as boolean)),
@@ -193,6 +198,11 @@ const cases: Case[] = [
   {
     name: "a short form of the number",
     ledger: lines(receipt(), round({ ref: "PR-12" })),
+    defers: true,
+  },
+  {
+    name: "a round without an identity",
+    ledger: lines(receipt(), round({ ref: "PR-12", ref_identity: null })),
     defers: true,
   },
   {

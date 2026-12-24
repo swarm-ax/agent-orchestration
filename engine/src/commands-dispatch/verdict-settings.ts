@@ -3,13 +3,12 @@
 // model, a metered pool, an emergency effort or model and a fast tier are Python's.
 import { fileURLToPath } from "node:url";
 
-import { parsePme } from "../commands/review/review-identity.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { loadCatalog } from "../reviewer-selection/catalog.ts";
 import { avoidMatch, modelPolicy } from "../reviewer-selection/policy.ts";
 import { resolver } from "../reviewer-selection/resolve.ts";
 import { modelSnapshotBase } from "../reviewer-selection/text.ts";
-import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
+import { isAscii, isPrintable, providerModelEffort, pyStrip } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
 
 const CATALOG = new URL("../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
@@ -58,10 +57,12 @@ function granted(assets: YamlMap, id: string, context: Readonly<Record<string, u
     if (!(entry instanceof Map)) return entry === id;
     const when = entry.get("when");
     if (entry.get("target") !== id || entry.size !== 2 || !(when instanceof Map)) return false;
-    return [...when].every(([key, allowed]) => {
+    let met = true;
+    for (const [key, allowed] of when) {
       const own = ["complexity", "risk", "role"].includes(key) ? context[key] : undefined;
-      return typeof own === "string" && Array.isArray(allowed) && allowed.includes(own);
-    });
+      met &&= typeof own === "string" && Array.isArray(allowed) && allowed.includes(own);
+    }
+    return met;
   });
 }
 
@@ -111,7 +112,7 @@ export function verified(
 ): { expected: Settings; reported: Settings; executed: string | null } {
   requirePlainChecks(assets);
   const tier = receipt.service_tier;
-  const selected = parsePme(receipt.rung) ?? deferNow("rung");
+  const selected = providerModelEffort(String(receipt.rung)) ?? deferNow("rung");
   const [provider, , effort] = selected;
   const executed = observed.executed === undefined ? null : value(observed.executed);
   if (tier !== "default" || value(observed.tier).toLowerCase() !== "default")

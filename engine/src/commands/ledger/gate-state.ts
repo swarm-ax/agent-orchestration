@@ -2,8 +2,8 @@
 import { readFileSync, statSync } from "node:fs";
 
 import { JsonDecodeError, PyOSError } from "../landing/forge/errors.ts";
-import { pyDumps } from "../landing/forge/executable.ts";
-import { isDict, isList, pyJsonLoads } from "../landing/forge/py-json.ts";
+import { compactJson } from "../landing/forge/executable.ts";
+import { isDict, pyJsonLoads } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { sameItem, sortedText } from "../landing/forge/py-value.ts";
 import {
@@ -60,24 +60,8 @@ function load(index: string): PyJson {
   }
 }
 
-function compact(value: PyJson): string {
-  if (isList(value)) return `[${value.map(compact).join(",")}]`;
-  if (!isDict(value)) return pyDumps(value);
-  return `{${[...value].map(([key, item]) => `${pyDumps(key)}:${compact(item)}`).join(",")}}`;
-}
-
 /** `core._sqlite_lock` gives up after this long with `OSError(EIO)`; here it is a `PyTimeoutError`, the same note. */
 const LOCK_WAIT_SECONDS = 30;
-
-/** A parsed ledger row as its line, with the writer's three fields; floats and key order stay. */
-export function parsedLine(
-  row: Iterable<[string, PyJson]>,
-  seal: { host: string; key: string; version: string },
-): string {
-  const event = new Map(row);
-  event.set("host_id", seal.host).set("idempotency_key", seal.key);
-  return `${compact(event.set("skill_version", seal.version))}\n`;
-}
 
 type State = Map<string, PyJson>; // every value passed `validEntry`
 function withState(ports: GatePorts, create: boolean, work: (state: State | null) => void): void {
@@ -100,7 +84,7 @@ function withState(ports: GatePorts, create: boolean, work: (state: State | null
       } catch (error) {
         if (!(error instanceof PyFileNotFoundError)) throw error;
       }
-    } else if (!sameItem(state, loaded)) files.atomicText(index, `${compact(state)}\n`);
+    } else if (!sameItem(state, loaded)) files.atomicText(index, `${compactJson(state)}\n`);
     return true;
   });
 }

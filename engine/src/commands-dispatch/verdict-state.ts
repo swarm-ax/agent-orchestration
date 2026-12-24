@@ -5,10 +5,9 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { pyJsonLoads, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { gateLabel, gateRepoLabel, validEntry } from "../commands/ledger/gate-rows.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
-import { runKey } from "../commands/review/resolutions.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import type { Accepted } from "./receipt-lookup.ts";
+import { type Accepted, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import { plain, subjectOf, type Subject } from "./verdict-subject.ts";
 
@@ -33,14 +32,13 @@ export function requireUnbound(ledger: string, run: unknown): void {
   }
 }
 
-/** The receipt, ref and run a plain reviewer of an unbound, range-less receipt has. */
+/** The receipt, ref and run a plain reviewer of a range-less receipt has. */
 export function requireReviewer(
   args: ReturnType<typeof readArgs>,
   accepted: Accepted,
   env: DispatchEnv,
 ): { subject: Subject; receipt: PyObject; run: string } {
   const { row } = accepted;
-  if (accepted.bound) deferNow("the receipt is already bound");
   if (row.role !== "reviewer" || (flagValue(args, "--role") ?? row.role) !== row.role)
     deferNow("only a reviewer verdict is ported");
   if (Boolean(row.base) || Boolean(row.head) || row.exact_shorthand === true)
@@ -53,7 +51,7 @@ export function requireReviewer(
   if (JSON.stringify(plain(receipt.get("ref_identity"))) !== JSON.stringify(subject.identity))
     deferNow("the receipt identity differs");
   const run = flagValue(args, "--worker-run") ?? "";
-  if (runKey(run) !== run) deferNow("worker run");
+  if (!isRunId(run)) deferNow("worker run");
   return { subject, receipt, run };
 }
 

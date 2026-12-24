@@ -25,6 +25,7 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
     underReviewsLock(realpathSync.native(ledger), undefined, () => {
       requireFirstRound(plan.subject.number, ledger);
       write(bound, unbound);
+      return true;
     });
   } catch (error) {
     if (!(error instanceof AppendFailed)) throw error;

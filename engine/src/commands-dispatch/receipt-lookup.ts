@@ -44,7 +44,7 @@ function decodeOnce(text: string): string {
   return out + rest;
 }
 
-function isRunId(value: string): boolean {
+export function isRunId(value: string): boolean {
   if (!isAscii(value)) deferNow("non-ASCII run ID");
   if (value.length === 0 || value.length > 200) return false;
   let decoded = value;
@@ -173,11 +173,10 @@ function ttlHours(assets: YamlMap, path: string): number {
   return hours;
 }
 
-/** A receipt Python accepts, with its ledger line and whether a `select` row already bound it. */
+/** A receipt Python accepts, with its ledger line. */
 export type Accepted = {
   row: Fields;
   line: string;
-  bound: boolean;
   assets: YamlMap;
   assetsPath: string;
   ledger: string;
@@ -188,7 +187,7 @@ function lookup(
   selection: string,
   ttl: () => number,
   now: number,
-): string | Pick<Accepted, "row" | "line" | "bound"> {
+): string | Pick<Accepted, "row" | "line"> {
   if (!isRunId(selection)) return badSelection;
   const entries = ledger.filter((entry) => get(entry.row, "run_id") === selection);
   const receipts = entries.filter((entry) => get(entry.row, "event") === "select-receipt");
@@ -198,12 +197,14 @@ function lookup(
   if (!isObject(receipt)) return deferNow("receipt row needs Python");
   const stamp = stampTime(get(receipt, "ts"), false);
   if (!validReceipt(receipt)) return badReceipt;
-  const bindings = entries.filter((entry) => get(entry.row, "event") === "select");
-  if (!bindings.some((entry) => Object.hasOwn(entry.row, "worker_run"))) {
+  const bound = entries.some(
+    (entry) => get(entry.row, "event") === "select" && Object.hasOwn(entry.row, "worker_run"),
+  );
+  if (!bound) {
     const hours = ttl();
     if (now < stamp || now - stamp >= hours * 3_600_000) return staleReceipt;
   }
-  return { row: receipt, line: only.line, bound: bindings.length > 0 };
+  return { row: receipt, line: only.line };
 }
 
 export type Selection = {
