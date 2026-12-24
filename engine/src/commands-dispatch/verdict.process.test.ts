@@ -296,6 +296,35 @@ const cases: Case[] = [
     defers: true,
     refused: true,
   },
+  { name: "an array line", ledger: `${lines(receipt())}["a"]\n`, defers: true, refused: true },
+  ...["work", "o/r", "R", "zz"].map((repo) => ({
+    name: `the same pull request under repository ${repo}`,
+    ledger: lines(receipt(), {
+      ...round({ ref: cleanRef(ref), repo }),
+      event: "implementation",
+    }),
+    defers: true,
+    refused: true,
+  })),
+  ...(
+    [
+      [
+        "another identity",
+        { ref_identity: { ...identity, repo_path: "o/old", proof: { fetch: "github.com/o/old" } } },
+      ],
+      ["another ref", { ref: "#45" }],
+      ["another repository", { repo: "zz" }],
+    ] as const
+  ).map(([name, over]) => ({
+    name: `an older receipt with ${name}`,
+    ledger: lines(receipt({ run_id: "sel-0", ...over }), receipt()),
+    defers: true,
+    refused: true,
+  })),
+  {
+    name: "an older receipt of the same pull request",
+    ledger: lines(receipt({ run_id: "sel-0" }), receipt()),
+  },
   { name: "a line that is no row", ledger: `${lines(receipt())}5\n`, defers: true },
   ...["  codex ", "co\ndex", ""].map((name) => ({
     name: `harness flag ${JSON.stringify(name)}`,
@@ -412,12 +441,17 @@ for (const spec of cases) {
   });
 }
 
-const late: [string, Fields][] = [
-  ["a review round", round()],
-  ["a binding", { event: "select", run_id: "sel-1", ref: "x" }],
+/** The two locks of a write, each by the file that holds it. */
+const reviews = reviewsLockPath;
+const writers = (ledger: string): string => `${ledger}.write.lock.sqlite`;
+const binding = { event: "select", run_id: "sel-1", ref: "x" };
+const late: [string, Fields, (ledger: string) => string][] = [
+  ["reviews lock and sees a review round", round(), reviews],
+  ["reviews lock and sees a binding", binding, reviews],
+  ["writers' lock and sees a binding", binding, writers],
 ];
-for (const [name, row] of late) {
-  await test(`dispatch-check verdict waits for the reviews lock and sees ${name}`, async () => {
+for (const [name, row, lockOf] of late) {
+  await test(`dispatch-check verdict waits for the ${name}`, async () => {
     const base = realpathSync(mkdtempSync("/tmp/dispatch-verdict-"));
     try {
       const side = sandbox({ name }, base);
@@ -440,20 +474,16 @@ process.stdout.write(runDispatchCheck(...${JSON.stringify(call)}).status);`;
       let child: ReturnType<typeof spawn> | undefined;
       let output = "";
       let closed: Promise<unknown> | undefined;
-      nodeLocks({ sleep: () => assert.fail("the test holds the lock first") }).lock(
-        reviewsLockPath(ledger),
-        () => {
-          child = spawn(process.execPath, ["--input-type=module", "-e", script], {
-            env: side.env,
-          });
-          child.stdout?.on("data", (chunk) => (output += String(chunk)));
-          closed = new Promise((done) => child?.on("close", done));
-          for (let waited = 0; !existsSync(started) && waited < 600; waited++) pause(50);
-          // Long enough for the checks made before the lock.
-          pause(2000);
-          appendFileSync(ledger, lines(row));
-        },
-      );
+      const free = () => assert.fail("the test holds the lock first");
+      nodeLocks({ sleep: free }).lock(lockOf(ledger), () => {
+        child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: side.env });
+        child.stdout?.on("data", (chunk) => (output += String(chunk)));
+        closed = new Promise((done) => child?.on("close", done));
+        for (let waited = 0; !existsSync(started) && waited < 600; waited++) pause(50);
+        // Long enough for the checks made before the lock.
+        pause(2000);
+        appendFileSync(ledger, lines(row));
+      });
       await closed;
       assert.equal(output, "defer");
       assert.equal(readFileSync(ledger, "utf8"), lines(receipt(), row), "nothing but the holder's");

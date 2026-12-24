@@ -40,9 +40,3 @@ export function subjectOf(ref: string, repo: string, assets: YamlMap, env: Dispa
   };
   return { ref, repo, number, identity };
 }
-
-export function plain(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(plain);
-  if (!(value instanceof Map)) return value;
-  return Object.fromEntries([...value].map(([key, item]) => [String(key), plain(item)]));
-}

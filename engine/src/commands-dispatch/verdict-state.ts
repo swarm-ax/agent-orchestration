@@ -10,7 +10,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { type Accepted, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
-import { plain, subjectOf, type Subject } from "./verdict-subject.ts";
+import { subjectOf, type Subject } from "./verdict-subject.ts";
 
 /** A `dispatch-check` hold this pass would resolve, or an index Python would report, is Python's. */
 export function requireNoHold(ledger: string, subject: Subject): void {
@@ -42,28 +42,31 @@ export function requireReviewer(
   const subject = subjectOf(ref, repo, accepted.assets, env);
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
   const receipt = pyJsonLoads(accepted.line) as PyObject;
-  if (JSON.stringify(plain(receipt.get("ref_identity"))) !== JSON.stringify(subject.identity))
-    deferNow("the receipt identity differs");
   const run = flagValue(args, "--worker-run") ?? "";
   if (!isRunId(run)) deferNow("worker run");
   return { subject, receipt, run };
 }
 
-/** Python answers for a bad line, a binding, a round and another ref or identity of the number. */
-export function requireFreshPull(ledger: string, run: unknown, subject: Subject): void {
+/** Python answers for a bad line, a binding, a round and another repo, ref or identity of the number. */
+export function requireFreshPull(
+  ledger: string,
+  run: unknown,
+  subject: Subject,
+  only: { events?: readonly string[] } = {},
+): undefined {
   const names = pythonRegex(String.raw`(?<![0-9])0*${subject.number}(?![0-9])`);
   const [ref, identity] = [cleanRef(subject.ref), JSON.stringify(subject.identity)];
-  for (const { text } of ledgerLines(ledger)) {
+  for (const { text } of ledgerLines(ledger, only)) {
     const row = parseJson(text) as Record<string, unknown> | null;
-    if (typeof row !== "object" || row === null) return deferNow("ledger line needs Python");
-    const event = row.event;
-    if (event === "select-receipt") continue;
-    if (event === "select" && row.run_id === run) deferNow("receipt bound");
+    if (typeof row !== "object" || row === null || Array.isArray(row))
+      return deferNow("ledger line needs Python");
+    if (row.event === "select" && row.run_id === run) deferNow("receipt bound");
     const [label, held] = [row.ref, row.ref_identity];
     const item = (held as { item_id?: unknown } | null | undefined)?.item_id;
     if (!(typeof label === "string" && names.test(label)) && item !== subject.number) continue;
-    const round = event === "review-round" || event === "review-cap";
-    if (round || cleanRef(String(label)) !== ref || JSON.stringify(held) !== identity)
+    const round = row.event === "review-round" || row.event === "review-cap";
+    const other = row.repo !== subject.repo || cleanRef(String(label)) !== ref;
+    if (round || other || JSON.stringify(held) !== identity)
       deferNow("other rows name the pull request");
   }
 }
