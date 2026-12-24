@@ -1,13 +1,13 @@
-import { readdirSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { dirname } from "node:path";
 
-import { get, parseRows, readLedger } from "../commands/retro/ledger.ts";
+import { get, readLedger } from "../commands/retro/ledger.ts";
 import { parseJson, readAssets, readPolicy } from "../commands/selection/io.ts";
 import { parseField } from "../commands/selection/policy-fields.ts";
-import { isAbsent } from "../commands/shared/sandbox.ts";
 import { preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { requireNoPause } from "./pause-check.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
+import { type Entry, receiptEntries } from "./receipt-rows.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
 const roles = ["implementer", "reviewer", "orchestrator"];
@@ -173,20 +173,6 @@ function ttlHours(assets: YamlMap, path: string): number {
   return hours;
 }
 
-type Entry = { row: Fields; line: string };
-
-function ledgerEntries(ledger: string): Entry[] {
-  const folder = dirname(ledger);
-  const base = basename(ledger);
-  const split = [".order", ".usage.jsonl", ".archive-", ".rollup"].map((suffix) => base + suffix);
-  const names = isAbsent(folder) ? [] : readdirSync(folder);
-  if (names.some((name) => split.some((prefix) => name.startsWith(prefix))))
-    deferNow("split or rotated ledger");
-  return (readLedger(ledger) ?? "")
-    .split("\n")
-    .flatMap((line) => parseRows(line).map((row) => ({ row, line })));
-}
-
 function lookup(ledger: Entry[], selection: string, ttl: () => number, now: number): string {
   if (!isRunId(selection)) return badSelection;
   const entries = ledger.filter((entry) => get(entry.row, "run_id") === selection);
@@ -220,9 +206,9 @@ export function receiptRefusal(input: Selection, env: DispatchEnv): string {
   requireQuietPolicy(env.repoRoot);
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
-  if (!isAbsent(`${home}/plans`)) deferNow("plans may hold paused work");
+  requireNoPause(`${home}/plans`);
   const now = input.now === undefined ? Date.now() : stampTime(input.now, true);
-  const entries = ledgerEntries(literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`));
+  const entries = receiptEntries(literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`));
   if (!isAscii(input.ref)) deferNow("non-ASCII ref");
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
   return lookup(entries, input.selection, () => ttlHours(assets, assetsPath), now);
