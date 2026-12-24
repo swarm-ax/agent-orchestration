@@ -37,10 +37,11 @@ type Case = {
   /** Symbolic links below the working directory: path -> target. */
   links?: Record<string, string>;
   defers?: boolean;
-  /** The exit code Python refuses a deferred call with. */
-  refused?: number;
-  /** The harness the oracle runs under, and a line only its overlay makes it print. */
+  /** The exit code Python ends a deferred call with. */
+  exits?: number;
+  /** The harness the oracle runs under. */
   harness?: string;
+  /** Text the oracle of a deferred call must print. */
   says?: string;
 };
 
@@ -174,29 +175,57 @@ const cases: Case[] = [
     files: { "alt.yaml": prefs("orchestrator:", "  tiers:", "    1: T4") },
   }),
   classify("missing assets flag path", [...rubric(0, 0, 0, 0, 0, 1), "--assets", "nowhere.yaml"]),
-  classify("repeated valid flag", [...rubric(1, 1, 1, 1, 1, 1), "--size", "0"], { defers: true }),
+  classify("repeated valid flag", [...rubric(1, 1, 1, 1, 1, 1), "--size", "0"], {
+    defers: true,
+    exits: 0,
+    says: "(size 0 + ",
+  }),
+  ...["配置", "-", "-team settings.yaml"].map((path) =>
+    classify("assets named " + path, [...rubric(0, 0, 0, 0, 0, 1), "--assets", path], {
+      files: { [path]: prefs("orchestrator:", "  tiers:", "    1: T4") },
+    }),
+  ),
+  policyCase(
+    "non-ASCII repo",
+    { "配置/.agents/orchestration.md": "- Implement: a\n" },
+    {
+      args: ["--repo", "配置"],
+    },
+  ),
+  classify("empty harnesses", rubric(0, 0, 0, 0, 0, 0), { assets: "harnesses: {}\n" }),
+  classify("non-ASCII digit after a dash", [...rubric(0, 0, 0, 0, 0, 0), "--assets", "-\u0661"], {
+    defers: true,
+  }),
+  classify("dash value naming help", [...rubric(0, 0, 0, 0, 0, 0), "--assets", "-h x"], {
+    defers: true,
+    exits: 2,
+  }),
+  classify("Python-only blank", [...rubric(0, 0, 0, 0, 0, 0), "--assets", "\u0085\u001c"], {
+    defers: true,
+    exits: 1,
+  }),
   classify("repeated switch", [...rubric(0, 0, 0, 0, 0, 0), "--full", "--full"]),
   ...["x", "9", ""].map((bad) =>
     classify(`repeated flag after invalid "${bad}"`, ["--size", bad, ...rubric(1, 1, 1, 1, 1, 1)], {
       defers: true,
-      refused: 2,
+      exits: 2,
     }),
   ),
   ...[["--assets="], ["--assets", ""], ["--assets= \t"]].map((args) =>
     classify("blank " + JSON.stringify(args), [...rubric(0, 0, 0, 0, 0, 0), ...args], {
       defers: true,
-      refused: 1,
+      exits: 1,
     }),
   ),
   classify("dash value", [...rubric(0, 0, 0, 0, 0, 0), "--assets", "-x"], {
     defers: true,
-    refused: 2,
+    exits: 2,
   }),
   ...[["--assets="], ["--repo="]].map((args) =>
-    policyCase("blank " + args.join(), undefined, { args, defers: true, refused: 1 }),
+    policyCase("blank " + args.join(), undefined, { args, defers: true, exits: 1 }),
   ),
-  policyCase("dash value", undefined, { args: ["--assets", "-x"], defers: true, refused: 2 }),
-  surface("blank assets", ["--assets="], { defers: true, refused: 1 }),
+  policyCase("dash value", undefined, { args: ["--assets", "-x"], defers: true, exits: 2 }),
+  surface("blank assets", ["--assets="], { defers: true, exits: 1 }),
   classify("score out of range", [
     ...rubric(1, 1, 1, 1, 1, 1).slice(0, 0),
     "--size",
@@ -538,7 +567,7 @@ const cases: Case[] = [
     ...spec,
     assets: "providers:\n- id: a\n- id: A\n",
     defers: true,
-    refused: 1,
+    exits: 1,
   })),
   classify("float threshold in assets", rubric(0, 0, 0, 0, 0, 0), {
     assets: prefs("surface:", "  orchestrator_min_phases: 2.0"),
@@ -637,8 +666,7 @@ for (const spec of cases) {
       const after = [listing(home), listing(work)];
       if (spec.defers === true) {
         assert.equal(actual.kind, "defer", spec.name);
-        if (spec.refused !== undefined)
-          assert.equal(expected.status, spec.refused, expected.stderr);
+        if (spec.exits !== undefined) assert.equal(expected.status, spec.exits, expected.stderr);
         if (spec.says !== undefined)
           assert.ok(expected.stdout.includes(spec.says), expected.stdout);
         return;

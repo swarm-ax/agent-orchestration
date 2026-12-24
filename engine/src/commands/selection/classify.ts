@@ -57,7 +57,9 @@ export function runClassify(argv: readonly string[], env: SelectionEnv): Selecti
       total <= 1 ? "trivial" : total <= 3 ? "standard" : total <= 6 ? "hard" : "frontier";
     const risk = ["low", "medium", "high"][consequences] ?? "high";
     const assets = readAssets(resolve(env.cwd, flagText(flags, "--assets", env.assetsPath)));
-    if (assets.has("harnesses")) deferNow("harness preference overlays");
+    const overlays = assets.get("harnesses");
+    const none = overlays === undefined || (overlays instanceof Map && overlays.size === 0);
+    if (!none) deferNow("harness preference overlays");
     const tier = orchestratorTier(assets, coordination);
     return handled(0, [
       `complexity: ${complexity} (size ${size} + uncertainty ${uncertainty} + deps ${deps} + verification ${verification} = ${total})`,

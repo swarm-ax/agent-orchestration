@@ -1,3 +1,4 @@
+import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 
 /** Inputs the caller resolves once; nothing here reads the process environment. */
@@ -43,9 +44,12 @@ export function wholeNumber(text: string): number {
   return Number(text);
 }
 
-// The only `-` tokens argparse reads as a separate value.
-const negative = pythonRegex(String.raw`^-(?:\d+|\d*\.\d+)$`);
-const printable = pythonRegex(String.raw`[!-~]`);
+// ASCII digits only: what argparse calls a negative number differs between Python versions.
+const negative = pythonRegex(String.raw`^-(?:[0-9]+|[0-9]*\.[0-9]+)$`);
+// A dash token with a space is a value unless it can name a long option or `-h`.
+const spaced = pythonRegex(String.raw`^-(?![-h=])[^ ]* `);
+const dashValue = (value: string): boolean =>
+  value === "-" || negative.test(value) || spaced.test(value);
 // Python refuses a blank path while parsing, before the command runs.
 const PATHS = ["--assets", "--repo"];
 
@@ -69,8 +73,8 @@ export function readFlags(
     else if (valued.includes(name)) {
       const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
       if (value === undefined) deferNow("flag value");
-      if (PATHS.includes(name) && !printable.test(value)) deferNow("blank path");
-      if (cut < 0 && value.startsWith("-") && !negative.test(value)) deferNow("flag value");
+      if (PATHS.includes(name) && strip(value) === "") deferNow("blank path");
+      if (cut < 0 && value.startsWith("-") && !dashValue(value)) deferNow("flag value");
       if (found.has(name)) deferNow("repeated flag");
       found.set(name, value);
     } else deferNow("flag needs argparse");
