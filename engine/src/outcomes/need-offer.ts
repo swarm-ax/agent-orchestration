@@ -1,0 +1,65 @@
+import type { YamlMap } from "../core/yaml.ts";
+// `find_usable_in_available` of orch_dispatch_quota.py, for one offer: the label of the pool that
+// can serve a follow-up through it.
+import { truthy, type Catalog } from "../reviewer-selection/catalog.ts";
+import { instanceBlocked } from "../reviewer-selection/efforts.ts";
+import { emergencyEfforts, tierFloors } from "../reviewer-selection/floors.ts";
+import { offerModel } from "../reviewer-selection/offers.ts";
+import { avoidMatch, modelGroup, modelPolicy } from "../reviewer-selection/policy.ts";
+import { modelLock, providerState, scopeState, type Now } from "../reviewer-selection/quota.ts";
+import type { Resolve } from "../reviewer-selection/resolve.ts";
+import { matches, textOf } from "./need-match.ts";
+
+const POOL_DATA = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
+
+type Scan = {
+  catalog: Catalog;
+  assets: YamlMap;
+  now: Now;
+  resolve: Resolve;
+};
+
+/** The offer's pool and model when both are open to a follow-up. */
+function open(scan: Scan, provider: string, mid: string, closed: readonly string[]) {
+  const { assets, now, resolve } = scan;
+  const { pool, status } = providerState(assets, provider, now);
+  const model = offerModel(resolve, mid, pool);
+  if (model === undefined || model.get("cost") === "emergency") return undefined;
+  if (model.get("rating") === "unrated") return undefined;
+  if (truthy(pool.get("pay_per_use")) || closed.includes(status)) return undefined;
+  const policy = modelPolicy(pool, mid, model, undefined, avoidMatch(assets, resolve));
+  return policy === "avoid" ? undefined : { pool, model };
+}
+
+/** A group with nothing but individual locks, which is never a pool. */
+const carriesLocks = (group: YamlMap): boolean =>
+  truthy(group.get("exhausted_models")) && !POOL_DATA.some((key) => group.has(key));
+
+/** The label of the pool that can serve `need` through this offer, else undefined. */
+export function usableThrough(
+  scan: Scan,
+  pair: string,
+  need: string,
+  failOnLow: boolean,
+): string | undefined {
+  const { catalog, assets, now, resolve } = scan;
+  const colon = pair.indexOf(":");
+  const provider = colon < 0 ? pair : pair.slice(0, colon);
+  const mid = colon < 0 ? "" : pair.slice(colon + 1);
+  const closed = failOnLow ? ["exhausted", "low"] : ["exhausted"];
+  const found = open(scan, provider, mid, closed);
+  if (found === undefined) return undefined;
+  const { pool, model } = found;
+  const group = modelGroup(pool, mid, model);
+  const real = group !== undefined && !carriesLocks(group) ? group : undefined;
+  const name = real?.get("name");
+  const groupName = truthy(name) ? textOf(name, "a group name") : undefined;
+  const blocked = instanceBlocked(pool, emergencyEfforts(catalog), mid, model, resolve);
+  const offer = { model, blocked, provider, group: groupName };
+  if (!matches(need, offer, tierFloors(assets))) return undefined;
+  if (group === undefined) return provider;
+  const lock = modelLock(group, mid, model, now);
+  if (closed.includes(scopeState(group, now).status)) return undefined;
+  if (lock?.until !== undefined && !lock.expired) return undefined;
+  return real === undefined ? provider : `${provider} (${groupName ?? "group"})`;
+}

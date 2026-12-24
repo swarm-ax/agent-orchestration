@@ -32,7 +32,7 @@ function emergencyAllowed(model: CatalogModel): boolean {
 }
 
 /** `_resolve_offer_model(resolve, mid, pool)`: a suffix-only match needs a configured pool. */
-function offerModel(resolve: Resolve, mid: string, pool: YamlMap): CatalogModel | undefined {
+export function offerModel(resolve: Resolve, mid: string, pool: YamlMap): CatalogModel | undefined {
   const [model] = resolve(mid, true, true);
   const suffixOnly = model !== undefined && resolve(mid, false, true)[0] === undefined;
   return suffixOnly && pool.size === 0 ? undefined : model;
