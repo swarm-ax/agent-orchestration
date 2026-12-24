@@ -88,13 +88,13 @@ neither engine changes the host and that no adapter but `git rev-parse` runs.
 - `AO_ENGINE_SHADOW=0` turns it off; `N` compares one call in `N` of every listed form; any other
   value is off. `AO_ENGINE_RECORD=0` turns it off too.
 - An engine run over 250 ms pauses the comparison of that command for 24 hours
-  (`engine-shadow-slow-<command>` beside the record). A handler cannot be interrupted, so the limit
-  acts on the next call.
+  (`engine-shadow-slow-<command>` in the record's folder). A handler cannot be interrupted, so the
+  limit acts on the next call.
 - An argument naming `-`, `/dev`, `/proc`, a pipe or a device is never compared: the engine would
   consume what Python reads.
-- A difference is appended to `engine-shadow-diffs.jsonl` beside the record: arguments, folder and
-  both outputs (65,536 characters of each stream), mode 0600, rotated like the record. Nothing
-  reads it back or sends it anywhere.
+- A difference is appended to `engine-calls/<day>.diffs.jsonl` in the record's folder: arguments,
+  folder and both outputs (65,536 characters of each stream), mode 0600. A day's file takes no more
+  lines from 1 MiB and expires with the record's days. Nothing reads it back or sends it anywhere.
 - When Python cannot be run, or the comparator fails, the call behaves as without a comparison.
 
 Because stdout and stderr are collected, Python sees no terminal, and stderr is printed first.
