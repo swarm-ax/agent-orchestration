@@ -19,6 +19,7 @@ const KEYS = new Set<unknown>([
   "index_versions",
   "emergency_efforts",
   "models",
+  "scores", // Python merges no such key, and reads nothing from it.
 ]);
 const NAME = pythonRegex(String.raw`^[!-~](?:[ -~]*[!-~])?\Z`);
 const DATE = pythonRegex(String.raw`^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}\Z`);
@@ -162,7 +163,7 @@ export function localCatalog(
   const absolute = resolve(assets);
   const text = readIfPresent(resolve(absolute, "../catalog.local.yaml"), max);
   if (text === undefined) return undefined;
-  const local = plainMapping(text);
+  const local = plainMapping(text, true);
   if (![...local.keys()].every((key) => KEYS.has(key))) deferNow("local catalog keys need Python");
   const entries = catalogModels(local);
   const catalog = loadCatalog(skillFile("catalog.yaml"), absolute, () => text);

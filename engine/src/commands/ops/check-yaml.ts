@@ -19,14 +19,16 @@ const anchor = pythonRegex(String.raw`[&!*]`);
 // What both parsers read as a number; every other unquoted scalar stays a string.
 const number = pythonRegex(String.raw`^-?[0-9]+(?:\.[0-9]+)?\Z`);
 const delimiter = pythonRegex(String.raw`[\[\]{},:]`);
-// Rounding can turn a float, which Python refuses as an integer, into one.
-const inexact = (part: string): boolean => {
+// Rounding can turn a float, which Python refuses as an integer, into one. Python reads a score
+// as a number either way, so a `decimal` one may be integral.
+const inexact = (part: string, decimal: boolean): boolean => {
   const token = part.trim();
   return (
     number.test(token) &&
-    (token.length >= 15 || (token.includes(".") && Number.isInteger(Number(token))))
+    (token.length >= 15 || (!decimal && token.includes(".") && Number.isInteger(Number(token))))
   );
 };
+const scoresFlow = pythonRegex(String.raw`(?<![A-Za-z0-9_.-])scores: *\{[^{}\[\]]*\}`);
 // Beyond ASCII only letters, marks, punctuation and symbols: no digit, space, separator or format
 // character, which either parser may read as more than text. "?" marks an explicit key.
 const foreign = pythonRegex(String.raw`[^\x00-\x7F\p{L}\p{M}\p{P}\p{S}]|\?`);
@@ -73,7 +75,7 @@ function plainValue(value: string): boolean {
   return balanced(value) && !anchor.test(value) && uniqueFlowKeys(value);
 }
 
-type Level = { indent: number; keys: Set<string>; seq: boolean };
+type Level = { indent: number; keys: Set<string>; seq: boolean; scores: boolean };
 type Entry = { indent: number; dash: boolean; key: string | undefined; value: string };
 
 function entryOf(text: string): Entry | undefined {
@@ -89,12 +91,13 @@ function entryOf(text: string): Entry | undefined {
   };
 }
 
-function place(levels: Level[], entry: Entry, opened: boolean): boolean {
+/** `opened` says the last key has no value yet, and `scores` that it is or lies under `scores`. */
+function place(levels: Level[], entry: Entry, opened: boolean, scores: boolean): boolean {
   const top = levels.at(-1)?.indent ?? -1;
   if (entry.indent > top) {
     // A dash opens a list only at or right of the open key: compare its own column, not the item's.
     if (!opened || entry.indent < top + 2 * Number(entry.dash)) return false;
-    levels.push({ indent: entry.indent, keys: new Set(), seq: entry.dash });
+    levels.push({ indent: entry.indent, keys: new Set(), seq: entry.dash, scores });
   } else {
     while ((levels.at(-1)?.indent ?? -1) > entry.indent) levels.pop();
     const level = levels.at(-1);
@@ -123,24 +126,36 @@ function unquotedLine(source: string): string | undefined {
   return pieces.join("");
 }
 
-function plainYaml(text: string): boolean {
+/** No number of this line can be read differently by Python: only scores may be integral decimals. */
+function exactNumbers(entry: Entry, scored: boolean, scores: boolean): boolean {
+  // With the flow maps of `scores` set aside, what is left may still hold an integer field.
+  const rest = scores ? entry.value.split(scoresFlow).join("scores: 0") : entry.value;
+  const long = entry.value.split(delimiter).some((part) => inexact(part, true));
+  return !long && (scored || !rest.split(delimiter).some((part) => inexact(part, false)));
+}
+
+/** `scores` allows integral decimals under a `scores` key, as a catalog file has them. */
+function plainYaml(text: string, scores: boolean): boolean {
   if (SPACES.some((char) => text.includes(char))) return false;
   const levels: Level[] = [];
   let opened = true;
+  let scored = false;
   for (const source of text.split("\n")) {
     const bare = unquotedLine(source)?.replace(comment, "");
     if (bare === "") continue;
     if (bare === undefined || foreign.test(bare)) return false;
     const entry = entryOf(bare);
-    if (entry === undefined || entry.value.split(delimiter).some(inexact)) return false;
-    if (!plainValue(entry.value) || !place(levels, entry, opened)) return false;
+    if (entry === undefined || !plainValue(entry.value)) return false;
+    if (!place(levels, entry, opened, scored)) return false;
+    scored = scores && (entry.key === "scores" || levels.at(-1)?.scores === true);
+    if (!exactNumbers(entry, scored, scores)) return false;
     opened = entry.key !== undefined && entry.value === "";
   }
   return true;
 }
 
-export function plainMapping(text: string): YamlMap {
-  const parsed = plainYaml(text) ? parseYaml(text) : undefined;
+export function plainMapping(text: string, scores = false): YamlMap {
+  const parsed = plainYaml(text, scores) ? parseYaml(text) : undefined;
   return parsed instanceof Map ? parsed : deferNow("YAML needs Python");
 }
 

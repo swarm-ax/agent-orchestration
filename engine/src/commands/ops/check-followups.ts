@@ -11,7 +11,7 @@ const text = (value: YamlValue | undefined): value is string =>
   typeof value === "string" && value !== "";
 
 /** A time with an offset in a form every `fromisoformat` reads, on a date that exists. */
-function stamped(value: YamlValue): boolean {
+export function stamped(value: YamlValue): boolean {
   if (typeof value !== "string" || !STAMP.test(value)) return false;
   const local = value.slice(0, 19);
   const at = Date.parse(`${local}Z`);
