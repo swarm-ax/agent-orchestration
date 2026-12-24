@@ -147,6 +147,7 @@ export function openAssets(input: HostInput): AssetsView {
   // Validated whole when opened: a bad alias stops Python before any answer.
   const targets = aliasTargets(pools);
   return {
+    raw: assets,
     followups:
       !(followups === undefined || followups === null) &&
       !(Array.isArray(followups) && followups.length === 0),

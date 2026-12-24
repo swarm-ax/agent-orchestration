@@ -1,8 +1,9 @@
-import { parseFlags, text, usageError, type Spec } from "./argv.ts";
-import { assetsPresent } from "./assets-shape.ts";
+import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
+import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
 import { badPairs, badPairsNote, offeredPairs, requireEmptySandbox } from "./inputs.ts";
 import { selectLadder } from "./ladder.ts";
 import { selectRanked } from "./rank.ts";
+import { requireRefusalHost } from "./real-host.ts";
 import {
   action,
   deferNow,
@@ -25,10 +26,48 @@ const SELECT: Spec = {
     "--risk": ["low", "medium", "high"],
     "--coordination": "coordination",
     "--implementer": null,
+    "--phase": ["plan", "review", "supervise"],
+    "--current": null,
+    "--rubric": null,
   },
   switches: [],
   required: [],
 };
+
+/** The role's own refusals, in `_eval_selection`'s order: the error line and the next step. */
+function roleRefusal(flags: Flags, effective: string): [string, string] | undefined {
+  const role = text(flags, "--role");
+  const implementer = text(flags, "--implementer");
+  if (role === "orchestrator") {
+    if (implementer !== "")
+      return [
+        "error: --implementer cannot be used with --role orchestrator",
+        "fix select arguments (drop --implementer for --role orchestrator) and rerun select",
+      ];
+    if (text(flags, "--coordination") === "")
+      return [
+        "error: --coordination 0|1|2 is required for --role orchestrator",
+        "fix --coordination (0|1|2 required for --role orchestrator) and rerun select",
+      ];
+    return undefined;
+  }
+  if (role === "implementer" && implementer !== "")
+    return [
+      "error: --implementer cannot be used with --role implementer",
+      "fix select arguments (use --role reviewer with --implementer, or drop --implementer) and rerun select",
+    ];
+  if (role === "reviewer" && implementer === "")
+    return [
+      "error: --implementer is required for --role reviewer",
+      "fix --implementer (required for --role reviewer) and rerun select",
+    ];
+  if (text(flags, "--complexity") === "" || text(flags, "--risk") === "")
+    return [
+      `error: --complexity and --risk are required for --role ${effective}`,
+      `fill --complexity and --risk from classify for --role ${effective}, then rerun select`,
+    ];
+  return undefined;
+}
 
 /**
  * `orch.py select`: argparse and argument-validation outcomes without an assets.yaml, and the
@@ -43,13 +82,23 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
         SELECT,
         "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
       );
-    // With an assets.yaml Python validates it before anything, so only a ranking is answered.
-    const present = assetsPresent(env);
-    if (!present) requireEmptySandbox(env);
-    const decided = (rc: number, ...lines: string[]): RoutingResult =>
-      present ? deferNow("assets present: Python validates it first") : handled(rc, lines);
-    const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
     const pairs = offeredPairs(text(flags, "--available"));
+    const phased = flags.has("--phase") || flags.has("--current");
+    // Python reads the rubric before any of these, and refuses a bad one first.
+    if (flags.has("--rubric")) deferNow("a rubric needs Python");
+    // With an assets.yaml Python validates it and the host around it before any of these.
+    const present = assetsPresent(env);
+    if (!present) {
+      requireEmptySandbox(env);
+      // Python asks to repair an unreadable policy before it refuses, with or without assets.
+      // Without git, Python too reads the policy of the working directory.
+      requireReadablePolicy(env.repoRoot || env.cwd);
+    }
+    const decided = (rc: number, ...lines: string[]): RoutingResult => {
+      if (present) requireRefusalHost(env, pairs, { select: true });
+      return handled(rc, lines);
+    };
+    const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
     if (pairs.length === 0) return decided(2, NO_OFFERS);
     const bad = badPairs(pairs);
     if (bad.length > 0)
@@ -60,20 +109,11 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
       );
     const role = text(flags, "--role");
     const implementer = text(flags, "--implementer");
+    const effective = role || (implementer !== "" ? "reviewer" : "implementer");
+    const refused = roleRefusal(flags, effective);
+    if (refused !== undefined) return stop(1, ...refused);
     if (role === "orchestrator") {
-      if (implementer !== "")
-        return stop(
-          1,
-          "error: --implementer cannot be used with --role orchestrator",
-          "fix select arguments (drop --implementer for --role orchestrator) and rerun select",
-        );
-      if (text(flags, "--coordination") === "")
-        return stop(
-          1,
-          "error: --coordination 0|1|2 is required for --role orchestrator",
-          "fix --coordination (0|1|2 required for --role orchestrator) and rerun select",
-        );
-      if (!present) return deferNow("ranking needs assets alone");
+      if (!present || phased) return deferNow("ranking needs assets alone");
       return selectLadder(
         {
           coordination: text(flags, "--coordination"),
@@ -83,26 +123,8 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
         env,
       );
     }
-    if (role === "implementer" && implementer !== "")
-      return stop(
-        1,
-        "error: --implementer cannot be used with --role implementer",
-        "fix select arguments (use --role reviewer with --implementer, or drop --implementer) and rerun select",
-      );
-    if (role === "reviewer" && implementer === "")
-      return stop(
-        1,
-        "error: --implementer is required for --role reviewer",
-        "fix --implementer (required for --role reviewer) and rerun select",
-      );
-    const effective = role || (implementer !== "" ? "reviewer" : "implementer");
-    if (text(flags, "--complexity") === "" || text(flags, "--risk") === "")
-      return stop(
-        1,
-        `error: --complexity and --risk are required for --role ${effective}`,
-        `fill --complexity and --risk from classify for --role ${effective}, then rerun select`,
-      );
-    if (!present || flags.has("--coordination")) return deferNow("ranking needs assets alone");
+    if (!present || phased || flags.has("--coordination"))
+      return deferNow("ranking needs assets alone");
     return selectRanked(
       {
         role: effective,
