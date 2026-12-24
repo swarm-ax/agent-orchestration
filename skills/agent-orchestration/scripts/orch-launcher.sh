@@ -348,7 +348,8 @@ install_pin() {
 }
 
 skill_main() {
-  export AO_PYTHON_CLI="$scripts/orch.py"
+  # exec keeps $$: orch.py is this process or the engine's child, never asked to hand off again.
+  export AO_PYTHON_CLI="$scripts/orch.py" _AO_LAUNCHER_PID=$$
   held=false
   background=false
   probe=false

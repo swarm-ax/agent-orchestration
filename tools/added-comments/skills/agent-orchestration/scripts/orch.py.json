@@ -1,0 +1,1 @@
+{"path":"skills/agent-orchestration/scripts/orch.py","request":"#1879: why a direct call hands off to the launcher, which markers stop it, and why their names avoid the AO_ prefix"}

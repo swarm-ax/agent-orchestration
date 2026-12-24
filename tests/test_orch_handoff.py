@@ -1,0 +1,167 @@
+"""A direct orch.py call goes through the sibling launcher when the launcher would not pick Python (#1879)."""
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "skills/agent-orchestration/scripts"
+MARKERS = ("_AO_LAUNCHER_PID", "_AO_HANDED_OFF")
+ECHO = "printf '[%s]' \"$_AO_HANDED_OFF\" \"$@\"; echo\n"
+# A launcher that answers through Python as orch-launcher.sh does: by exec, as the engine's child, or
+# with a python3 that forks (a wrapper without exec) in between.
+THROUGH_PYTHON = {
+    "exec": 'export _AO_LAUNCHER_PID=$$\nexec python3 "${0%/*}/orch.py" "$@"\n',
+    "child": 'export _AO_LAUNCHER_PID=$$\npython3 "${0%/*}/orch.py" "$@"\nexit $?\n',
+    "forking wrapper": "export _AO_LAUNCHER_PID=$$\nsh -c 'python3 \"$0\" \"$@\"; exit $?' \"${0%/*}/orch.py\" \"$@\"\n"
+                       "exit $?\n",
+}
+
+
+class DirectCall(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="ao-handoff-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.scripts = self.root / "scripts"
+        shutil.copytree(SCRIPTS, self.scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        self.launcher = self.scripts / "orch"
+        self.log = self.root / "launches"
+        self.env = {"HOME": str(self.root), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LOG": str(self.log)}
+        self.help = self.orch("--help", AO_ENGINE="python")
+        self.assertEqual((self.help.returncode, self.help.stderr), (0, b""))
+        self.assertIn(b"usage:", self.help.stdout)
+
+    def fake(self, body):
+        # Each launch is logged; the sixth exits 99, so a loop fails the test instead of the host.
+        self.log.unlink(missing_ok=True)
+        self.launcher.write_text(f'#!/bin/sh\necho "$*" >> "$LOG"\n[ "$(wc -l < "$LOG")" -le 5 ] || exit 99\n{body}')
+        self.launcher.chmod(0o755)
+
+    def orch(self, *args, python=(sys.executable,), stdin=subprocess.DEVNULL, **env):
+        return subprocess.run([*python, self.scripts / "orch.py", *args], env=self.env | env, stdin=stdin,
+                              capture_output=True, timeout=60)
+
+    def launches(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def assert_python(self, result, launches=()):
+        self.assertEqual((result.stdout, result.stderr, result.returncode), (self.help.stdout, b"", 0))
+        self.assertEqual(self.launches(), list(launches))
+
+    def test_an_engine_choice_hands_the_same_arguments_to_the_launcher(self):
+        self.fake(ECHO + "exit 7\n")
+        for engine, native in (("hybrid", None), ("ts", None), ("ts", "1"), ("hybrid", "require"), ("node", None),
+                               ("typo", None)):
+            for python in ((sys.executable,), (sys.executable, "-I")):
+                with self.subTest(engine=engine, native=native, python=python):
+                    self.log.unlink(missing_ok=True)
+                    env = {"AO_ENGINE": engine} | ({"AO_NATIVE": native} if native else {})
+                    result = self.orch("check", "a b", "--x=1", "", python=python, **env)
+                    self.assertEqual((result.stdout, result.stderr, result.returncode),
+                                     (b"[1][check][a b][--x=1][]\n", b"", 7))
+
+    def test_a_python_choice_or_hook_never_runs_the_launcher(self):
+        self.fake(ECHO)
+        for env in ({}, {"AO_ENGINE": ""}, {"AO_ENGINE": "python"}, {"AO_ENGINE": "python", "AO_NATIVE": "1"},
+                    {"AO_ENGINE": "hybrid", "AO_NATIVE": "0"}, {"AO_ENGINE": "ts", "AO_NATIVE": "0"}):
+            with self.subTest(env=env):
+                self.assert_python(self.orch("--help", **env))
+        # The installed hook command names its own route; the hot path stays as it is.
+        hook = subprocess.run([sys.executable, "-S", self.scripts / "orch.py", "hook", "probe"], input=b"{}",
+                              env=self.env | {"AO_ENGINE": "hybrid"}, capture_output=True, timeout=60)
+        self.assertEqual(hook.returncode, 0, hook.stderr)
+        self.assertEqual(self.launches(), [])
+
+    def test_a_missing_or_unusable_launcher_keeps_python_without_an_error(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        for case in ("missing", "not executable", "a directory", "no interpreter", "no python3 on PATH"):
+            with self.subTest(case):
+                if self.launcher.is_dir():
+                    self.launcher.rmdir()
+                self.launcher.unlink(missing_ok=True)
+                if case == "a directory":
+                    self.launcher.mkdir()
+                elif case != "missing":
+                    self.fake(ECHO)
+                if case == "not executable":
+                    self.launcher.chmod(0o644)
+                if case == "no interpreter":
+                    self.launcher.write_text("#!/nonexistent/sh\n" + ECHO)
+                # The launcher answers through python3 on PATH, so without one the direct call keeps its own.
+                env = {"PATH": str(empty)} if case == "no python3 on PATH" else {}
+                self.assert_python(self.orch("--help", AO_ENGINE="hybrid", **env))
+
+    def test_exec_keeps_the_process_so_exit_codes_and_signals_pass_through(self):
+        self.fake("echo $$\nexit 3\n")
+        child = subprocess.Popen([sys.executable, self.scripts / "orch.py", "check"], env=self.env | {"AO_ENGINE": "ts"},
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        out, _ = child.communicate(timeout=60)
+        self.assertEqual((out, child.returncode), (f"{child.pid}\n".encode(), 3))
+        self.fake("kill -TERM $$\n")
+        self.assertEqual(self.orch("check", AO_ENGINE="ts").returncode, -signal.SIGTERM)
+
+    def test_stdin_reaches_the_launcher_unread_and_a_closed_one_stays_closed(self):
+        self.fake('IFS= read -r line && echo "read:$line" || echo "nothing to read"\n')
+        piped = subprocess.run([sys.executable, self.scripts / "orch.py", "check"], input=b"payload\n",
+                               env=self.env | {"AO_ENGINE": "hybrid"}, capture_output=True, timeout=60)
+        self.assertEqual(piped.stdout, b"read:payload\n")
+        closed = subprocess.run(["/bin/sh", "-c", 'exec "$0" "$1" check <&-', sys.executable, self.scripts / "orch.py"],
+                                env=self.env | {"AO_ENGINE": "hybrid"}, capture_output=True, timeout=60)
+        self.assertEqual((closed.stdout, closed.returncode), (b"nothing to read\n", 0), closed.stderr)
+        self.assertEqual(len(self.launches()), 2)
+
+    def test_no_loop_when_the_launcher_answers_through_python(self):
+        for shape, body in THROUGH_PYTHON.items():
+            with self.subTest(shape):
+                self.fake(body)
+                self.assert_python(self.orch("--help", AO_ENGINE="hybrid"), ["--help"])
+        with self.subTest("an engine started without the launcher's marker gets one hand-off, not a loop"):
+            self.fake('python3 "${0%/*}/orch.py" "$@"\nexit $?\n')
+            self.assert_python(self.orch("--help", AO_ENGINE="hybrid"), ["--help"])
+            self.log.unlink()
+            started = subprocess.run([self.launcher, "--help"], env=self.env | {"AO_ENGINE": "hybrid"},
+                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            self.assert_python(started, ["--help"] * 2)
+
+    def test_the_markers_do_not_reach_the_commands_python_runs(self):
+        probe = ("import os, runpy, sys\n"
+                 "os.environ.update(_AO_LAUNCHER_PID=str(os.getpid()), _AO_HANDED_OFF='1')\n"
+                 "sys.argv = [sys.argv[1], '--help']\n"
+                 "try:\n    runpy.run_path(sys.argv[0], run_name='__main__')\nexcept SystemExit:\n    pass\n"
+                 f"print('left:', [name for name in {MARKERS!r} if name in os.environ], file=sys.stderr)\n")
+        self.fake(ECHO)
+        for engine in ("", "hybrid"):
+            with self.subTest(engine=engine):
+                done = subprocess.run([sys.executable, "-c", probe, self.scripts / "orch.py"],
+                                      env=self.env | {"AO_ENGINE": engine}, capture_output=True, timeout=60)
+                self.assertEqual((done.stdout, done.stderr), (self.help.stdout, b"left: []\n"))
+        self.assertEqual(self.launches(), [])
+        # A nested call inherits only a stale launcher marker, from an engine child that is not Python.
+        nested = self.orch("--help", AO_ENGINE="hybrid", _AO_LAUNCHER_PID="stale")
+        self.assertEqual(nested.stdout, b"[1][--help]\n")
+
+
+class MarkerNames(unittest.TestCase):
+    def test_the_engine_does_not_read_the_markers_as_steering_variables(self):
+        # An AO_ name the engine does not list makes board, tick and retro defer to Python.
+        import re
+
+        for path in ("commands/board/state.ts", "commands/retro/quiet.ts", "commands-retro/sandbox.ts"):
+            source = (ROOT / "engine/src" / path).read_text(encoding="utf-8")
+            steering = re.compile(re.search(r"const STEERING = pythonRegex\(String\.raw`([^`]+)`\)", source)[1])
+            for name in MARKERS:
+                with self.subTest(path=path, name=name):
+                    self.assertIsNone(steering.search(name))
+        launcher = (SCRIPTS / "orch-launcher.sh").read_text(encoding="utf-8")
+        self.assertIn('export AO_PYTHON_CLI="$scripts/orch.py" _AO_LAUNCHER_PID=$$\n', launcher)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -29,6 +29,20 @@ if __name__ == "__main__":
         except ModuleNotFoundError:
             main = _load_sibling("orch_hook", "orch_hook.py").main
         sys.exit(main(sys.argv[2:]))
+    # Hand a direct call to the sibling launcher unless the launcher would pick Python (skill_main in
+    # orch-launcher.sh). Its Python answer is this process or the engine's child; _AO_HANDED_OFF bounds a
+    # forking python3. Both markers stop here and stay outside the AO_ names the engine treats as steering.
+    _answer = os.environ.pop("_AO_LAUNCHER_PID", None) in (str(os.getpid()), str(os.getppid()))
+    if not os.environ.pop("_AO_HANDED_OFF", None) and not _answer and os.environ.get("AO_NATIVE") != "0" \
+            and (os.environ.get("AO_ENGINE") or "python") != "python":
+        import shutil
+
+        _launcher = os.path.join(os.path.dirname(__file__), "orch")
+        if os.path.isfile(_launcher) and os.access(_launcher, os.X_OK) and shutil.which("python3"):
+            try:
+                os.execve(_launcher, [_launcher, *sys.argv[1:]], {**os.environ, "_AO_HANDED_OFF": "1"})
+            except OSError:
+                pass
     if sys.argv[1:] in (["-h"], ["--help"]):
         _load_sibling("orch_cli", "orch_cli.py").build_parser(lazy=True).print_help()
         sys.exit(0)
