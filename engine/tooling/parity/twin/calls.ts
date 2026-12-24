@@ -3,8 +3,8 @@
 // would pass, up to the first operator; a here-document's body is input, not a call. A call the
 // shell would expand (a variable, a command substitution, a pattern) or that does not parse is
 // skipped, keeping the words before it so it is counted by command. A Codex `exec` cell's `cmd:`
-// template is read like a string, a variable when it holds `${`; a cell that names orch but gives
-// no call is counted as unparsed. The values stay in memory: nothing here writes.
+// template is read like a string, a variable when it holds `${`; a cell whose text calls orch but
+// gives no call is counted as unparsed. The values stay in memory: nothing here writes.
 import { globSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -135,7 +135,7 @@ function cellCalls(quoted: string | undefined, template: string | undefined, hom
 }
 
 /** A Codex tool call's calls: JSON arguments, or `cmd:` strings and templates in an `exec` cell,
- *  which counts as unparsed when it names orch but gives no call. */
+ *  which counts as unparsed when its text calls orch but gives no call. */
 function codexCalls(
   payload: Record<string, unknown>,
   cwd: string,
@@ -150,8 +150,7 @@ function codexCalls(
     return typeof line === "string" ? orchCalls(line, home).map((call) => [call, at]) : [];
   } catch {
     const calls = [...given.matchAll(CMD)].flatMap(([, q, t]) => cellCalls(q, t, home));
-    if (calls.length === 0 && given.includes("scripts/orch"))
-      calls.push({ words: [], skip: "unparsed" });
+    if (calls.length === 0 && given.search(ORCH) >= 0) calls.push({ words: [], skip: "unparsed" });
     return calls.map((call) => [call, cwd]);
   }
 }
