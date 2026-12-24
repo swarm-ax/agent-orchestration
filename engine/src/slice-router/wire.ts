@@ -149,17 +149,26 @@ function optedIn(
   return { assets: loaded.assets, engine: settings.engine };
 }
 
+/** What one call knows once routed: whether the engine answers it and whether it is compared. */
+interface Call {
+  route: RouteContext;
+  env: Env;
+  cwd: string;
+  answers: boolean;
+  shadow: boolean;
+  record: (outcome: Outcome) => void;
+}
+
 /** Runs the handler; `undefined` when a form that is only compared failed to load or run. */
 async function timed(
   options: WireOptions,
   [command = "", ...argv]: readonly string[],
-  ctx: Parameters<Dispatch>[2],
-  answers: boolean,
+  { route, cwd, answers }: Call,
 ): Promise<{ result: Dispatched; ms: number } | undefined> {
   try {
     const dispatch = await options.load();
     const before = Date.now();
-    const result = dispatch(command, argv, ctx);
+    const result = dispatch(command, argv, { route, cwd });
     return { result, ms: Date.now() - before };
   } catch (error) {
     // A form the engine only compares must not fail with it.
@@ -185,6 +194,40 @@ function shadowCall(
       write(options.stdout, process.stdout, stdout);
     },
   });
+}
+
+/** Runs a ported command and prints the engine's answer, or Python's when it is compared. */
+async function answer(
+  argv: readonly string[],
+  options: WireOptions,
+  call: Call,
+): Promise<number | undefined> {
+  const { env, cwd, answers, record } = call;
+  const run = await timed(options, argv, call);
+  if (run === undefined) {
+    record({ defer: "handler failed:" });
+    return undefined;
+  }
+  const { result, ms } = run;
+  if (result.status === "defer") {
+    record({ defer: result.reason });
+    return undefined;
+  }
+  if (call.shadow) {
+    const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } });
+    if (done !== undefined) {
+      record({ exit: done.exit, ms, shadow: done.verdict });
+      return done.exit;
+    }
+    if (!answers) {
+      record({ defer: "stage not approved" });
+      return undefined;
+    }
+  }
+  write(options.stdout, process.stdout, result.stdout);
+  write(options.stderr, process.stderr, result.stderr);
+  record({ exit: result.exitCode });
+  return result.exitCode;
 }
 
 /**
@@ -225,29 +268,5 @@ export async function runPorted(
     nativeAvailable: options.native,
     nodeAvailable: options.node,
   };
-  const run = await timed(options, argv, { route, cwd }, answers);
-  if (run === undefined) {
-    record({ defer: "handler failed:" });
-    return undefined;
-  }
-  const { result, ms } = run;
-  if (result.status === "defer") {
-    record({ defer: result.reason });
-    return undefined;
-  }
-  if (shadow) {
-    const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } });
-    if (done !== undefined) {
-      record({ exit: done.exit, ms, shadow: done.verdict });
-      return done.exit;
-    }
-    if (!answers) {
-      record({ defer: "stage not approved" });
-      return undefined;
-    }
-  }
-  write(options.stdout, process.stdout, result.stdout);
-  write(options.stderr, process.stderr, result.stderr);
-  record({ exit: result.exitCode });
-  return result.exitCode;
+  return answer(argv, options, { route, env, cwd, answers, shadow, record });
 }
