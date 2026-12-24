@@ -47,21 +47,27 @@ const receipt = (over: Fields = {}): Fields => ({
 const lines = (...rows: (Fields | string)[]): string =>
   rows.map((row) => (typeof row === "string" ? row : JSON.stringify(row)) + "\n").join("");
 const archive = "ledger.jsonl.archive-0000000000000001";
-const paused = (records: Record<string, string>): Record<string, string> => ({
+const paused = (
+  records: Record<string, string>,
+  table = [
+    "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| 12 | Prune | pending | #12 | | | | | |",
+  ],
+): Record<string, string> => ({
   "plans/p.md": [
     "# Orchard",
     "",
     "## Current state",
     "",
-    "| Item | Ref | State |",
-    "| --- | --- | --- |",
-    "| 12 | #12 Prune | pending |",
+    ...table,
     "",
     "- Repo: o/r",
     `<!-- orch:paused ${JSON.stringify(records)} -->`,
     "",
   ].join("\n"),
 });
+const whole = "hold plan p until the owner resumes it";
 const only = (over: Fields = {}): Fields => ({ home: { "ledger.jsonl": lines(receipt(over)) } });
 
 type Case = {
@@ -305,13 +311,6 @@ const cases: Case[] = [
     home: { "ledger.jsonl": " ".repeat(1024 * 1024 + 1) },
   },
   { name: "plans without a pause", home: { "plans/p.md": "# plan\n" } },
-  { name: "pause of another ref", ref: "o/r#7", home: paused({ "item 1": "wait" }) },
-  {
-    name: "pause of another label",
-    ref: "harvest",
-    home: paused({ plan: "wait" }),
-  },
-  { name: "a number inside a longer one", ref: "o/r#1", home: paused({ "item 12": "wait" }) },
   {
     name: "linked and dangling plans",
     home: { "kept/p.md": "# plan\n" },
@@ -323,28 +322,52 @@ const cases: Case[] = [
     home: { "plans/p.md": `# #12\n<!-- orch:paused {"plan":"wait"} -->\n` },
   },
   ...[
-    { name: "a paused item", ref: "#12", records: { "item 12": "wait" } },
-    { name: "a paused row label", ref: "o/r#12", records: { plan: "wait" } },
-    { name: "a paused label in another case", ref: "PRUNE", records: { plan: "wait" } },
-  ].map(({ name, ref, records }) => ({ name, ref, defers: true, home: paused(records) })),
-  {
-    name: "a paused plan named as the ref",
-    ref: "zzq",
-    defers: true,
-    home: { "plans/zzq.md": paused({ plan: "wait" })["plans/p.md"] ?? "" },
-  },
+    {
+      name: "a paused item",
+      ref: "#12",
+      home: paused({ "item 12": "wait" }),
+      oracleSays: "hold item p/12 until the owner resumes it",
+    },
+    {
+      name: "a paused row label",
+      ref: "o/r#12",
+      home: paused({ plan: "wait" }),
+      oracleSays: whole,
+    },
+    {
+      name: "a paused URL ref with a query",
+      ref: "https://github.com/o/r/pull/12?diff=split&page=2",
+      home: paused({ plan: "wait" }),
+      oracleSays: whole,
+    },
+    {
+      name: "a paused escaped pipe cell",
+      ref: "trim|prune",
+      home: paused({ "item 1": "wait" }, [
+        "| ID | Item | State | PR / issue | Needs owner |",
+        "| --- | --- | --- | --- | --- |",
+        "| 1 | Prune | pending | trim\\|prune | |",
+      ]),
+      oracleSays: "hold item p/1 until the owner resumes it",
+    },
+    {
+      name: "a paused table without an ID column",
+      ref: "i-79403a38",
+      home: paused({ "item i-79403a38": "wait" }, [
+        "| Item | State | Needs owner |",
+        "| --- | --- | --- |",
+        "| Prune | pending | |",
+      ]),
+      oracleSays: "hold item p/i-79403a38 until the owner resumes it",
+    },
+    { name: "a paused plan that names no such ref", ref: "o/r#7", home: paused({ plan: "wait" }) },
+  ].map((spec) => ({ ...spec, defers: true })),
   {
     name: "a paused linked plan",
     ref: "#12",
     defers: true,
     home: { "kept/p.md": paused({ plan: "wait" })["plans/p.md"] ?? "" },
     links: { "plans/p.md": "../kept/p.md" },
-  },
-  {
-    name: "a paused plan with child threads",
-    ref: "#99",
-    defers: true,
-    home: { ...paused({ plan: "wait" }), "plans/p.threads.json": "{}" },
   },
   {
     name: "a broken pause record",

@@ -250,8 +250,7 @@ a facet returns a value it models exactly or defers, and writers keep their own 
   when `canonicalProvider` is asked, as in the oracle.
 - `dispatch-check --selection` answers the receipt lookup refusals (unusable run ID, missing,
   duplicate, invalid or expired receipt) over a single or rotated ledger. Plans, links followed,
-  are read for pauses: a paused plan that has child threads, or whose text or name holds the ref's
-  last number (the whole ref without one), defers. Every accepted receipt defers: Python records it.
+  are read for pauses: any paused or unreadable plan in the folder defers. Every accepted receipt defers: Python records it.
 - `log`, `dispatch-check` and `retro-check` answer a lone `--help` or `-h` from static text
   (`commands/shared/help.ts`) before reading the ledger, plans or the checkout's files;
   `dispatch-check` still has the router look up the checkout root first. They defer when Python 3.14

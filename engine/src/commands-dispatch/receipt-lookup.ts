@@ -5,7 +5,7 @@ import { parseJson, readAssets, readPolicy } from "../commands/selection/io.ts";
 import { parseField } from "../commands/selection/policy-fields.ts";
 import { preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { requireNoRefPause } from "./pause-check.ts";
+import { requireNoPause } from "./pause-check.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
 import { type Entry, receiptEntries } from "./receipt-rows.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
@@ -206,7 +206,7 @@ export function receiptRefusal(input: Selection, env: DispatchEnv): string {
   requireQuietPolicy(env.repoRoot);
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
-  requireNoRefPause(`${home}/plans`, input.ref);
+  requireNoPause(`${home}/plans`);
   const now = input.now === undefined ? Date.now() : stampTime(input.now, true);
   const entries = receiptEntries(literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`));
   if (!isAscii(input.ref)) deferNow("non-ASCII ref");
