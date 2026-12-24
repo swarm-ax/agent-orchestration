@@ -1,12 +1,11 @@
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { strip } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
+import { skillFile } from "../skill-dir.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
 import { badPairs, badPairsNote, offeredPairs, parseRung, type Rung } from "./inputs.ts";
 import { requireQuietState } from "./quiet-state.ts";
-import { CATALOG } from "./rank.ts";
 import { NO_OFFERS } from "./select.ts";
 import {
   action,
@@ -114,7 +113,7 @@ function catalogRefusal(
   env: RoutingEnv,
 ): RoutingResult | null {
   try {
-    const catalog = models.loadCatalog(fileURLToPath(CATALOG), resolve(env.cwd, env.assetsPath));
+    const catalog = models.loadCatalog(skillFile("catalog.yaml"), resolve(env.cwd, env.assetsPath));
     const lookup = models.resolver(catalog);
     if (lookup(rung.model, true, true)[0] === undefined) return notInCatalog();
     const lacking = missing(flags, catalog);

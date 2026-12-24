@@ -4,9 +4,11 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import select
 import shlex
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -66,6 +68,35 @@ class BridgeChecks(unittest.TestCase):
                                 cwd=self.root, env=self.env)
         self.assertEqual(self.calls.read_text().splitlines(), ["-I"] * children, result.stderr)
         return result.returncode, result.stdout, result.stderr
+
+    def test_skill_files_come_from_the_launcher_folder(self):
+        skill = self.root / "installed"
+        for name in ("SKILL.md", "catalog.yaml"):
+            (skill / "scripts").mkdir(parents=True, exist_ok=True)
+            shutil.copy(SCRIPT.parents[1] / name, skill / name)
+        (skill / "scripts/orch.py").write_text("")
+        text = (skill / "SKILL.md").read_text()
+        (skill / "SKILL.md").write_text(re.sub(r'(?m)^( {2}version: *)"[0-9.]+"', r'\1"9.9.9"', text, count=1))
+        assets = self.root / "assets.yaml"
+        assets.write_text("version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n")
+        alias = self.root / "alias"
+        alias.mkdir()
+        (alias / "scripts").symlink_to(skill / "scripts")
+        (alias / "SKILL.md").write_text((skill / "SKILL.md").read_text().replace('"9.9.9"', '"1.1.1"'))
+        shutil.copy(skill / "catalog.yaml", alias / "catalog.yaml")
+        self.env.update(AO_ENGINE="ts", AO_HOST_ID="0" * 32, AO_PYTHON_CLI=str(alias / "scripts/orch.py"),
+                        AGENT_ORCHESTRATION_ASSETS=str(assets))
+        select = ["select", "--available", "codex:gpt-6-2-sol", "--complexity", "standard", "--risk", "low"]
+        status, out, errors = self.invoke(ENTRY, select, 0)
+        self.assertEqual((status, errors), (0, b""))
+        self.assertIn(b"dispatch codex/gpt-6-2-sol", out)
+        log = ["log", "--event", "select", "--repo", "sample", "--complexity", "standard", "--risk", "low",
+               "--provider", "codex", "--model", "gpt-6-2-sol", "--effort", "low"]
+        status, _, errors = self.invoke(ENTRY, log, 0)
+        self.assertEqual(status, 0, errors)
+        self.assertEqual(json.loads(self.ledger.read_text())["skill_version"], "9.9.9")
+        (skill / "catalog.yaml").unlink()
+        self.invoke(ENTRY, select, 1)
 
     def test_fork_audit_events(self):
         script = self.root / "fork.py"

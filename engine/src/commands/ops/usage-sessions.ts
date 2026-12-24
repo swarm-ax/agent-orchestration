@@ -3,10 +3,10 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import * as models from "../../reviewer-selection/entry.ts";
+import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../selection/types.ts";
 import { fromCwd, readIfPresent } from "./files.ts";
 import { words, type OpsContext } from "./result.ts";
@@ -23,7 +23,6 @@ import {
 export type SessionRow = { key: string; body: Record<string, unknown> };
 export type Source = "claude" | "codex";
 export type Capture = { source: Source; root: string; limit: number; assets: string };
-const CATALOG = new URL("../../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
 const METRICS = words(
   "input_tokens output_tokens cached_input_tokens cache_write_input_tokens duration_ms context_input_tokens context_cached_input_tokens",
 );
@@ -100,7 +99,7 @@ type Lookup = (model: string) => models.CatalogModel | undefined;
 function lookupIn(assets: string): Lookup {
   let resolve: models.Resolve | undefined;
   const load = (): models.Resolve =>
-    models.resolver(models.loadCatalog(fileURLToPath(CATALOG), assets, readLocal));
+    models.resolver(models.loadCatalog(skillFile("catalog.yaml"), assets, readLocal));
   return (model) => {
     resolve ??= load();
     return resolve(model, true, true)[0];

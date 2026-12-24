@@ -6,7 +6,7 @@ import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { hostId, LEDGER_LOCK, withLedgerLock } from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
-import { textOf } from "./files.ts";
+import { skillFile, textOf } from "./files.ts";
 import type { OpsContext } from "./result.ts";
 import type { Env } from "./turn-files.ts";
 
@@ -15,7 +15,6 @@ const MAX_BYTES = 1 << 20;
 const MAX_LINES = 5000;
 const PARTIAL = "the ledger ends in a partial row";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
-const SKILL = new URL("../../../../skills/agent-orchestration/SKILL.md", import.meta.url);
 const VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
 
 /** A failure after the first byte was attempted: the row may exist, so it never becomes a defer. */
@@ -82,11 +81,11 @@ export function stampOf(flags: ReadonlyMap<string, string>, ctx: OpsContext): st
   return localStamp(new Date(ctx.now?.() ?? Date.now()));
 }
 
-/** `installed_skill_version`: the `version` line of the SKILL.md front matter next to this checkout. */
+/** `installed_skill_version`: the `version` line of the SKILL.md front matter of the installed skill. */
 export function skillVersion(): string {
   let text = "";
   try {
-    text = fs.readFileSync(SKILL, "utf8");
+    text = fs.readFileSync(skillFile("SKILL.md"), "utf8");
   } catch {
     return deferNow("skill version needs Python");
   }
