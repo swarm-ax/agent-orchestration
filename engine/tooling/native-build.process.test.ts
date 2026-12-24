@@ -195,3 +195,48 @@ await test("the version line of SKILL.md is read as strictly as the engine reads
     assert.equal(box.defines(), "");
   }
 });
+
+await test("--coverage-only covers the queue's entries and names the line and the local command", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  const calls = join(box.root, "calls");
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> '${calls}'
+if [ "$2" = src/index-store/entry.ts ]; then
+  printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","success":false,"diagnostics":[{"severity":"error","code":"SC1031","message":"100%% unsupported","file":"%s/src/a,b.ts","line":97,"column":16}]}' "$PWD"
+  exit 1
+fi
+printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","success":true,"diagnostics":[]}'
+`,
+  );
+  const plain = box.check({ GITHUB_ACTIONS: "true" });
+  const run = spawnSync(process.execPath, ["tooling/native-build.ts", "--coverage-only"], {
+    cwd: join(box.root, "engine"),
+    encoding: "utf8",
+    env: {
+      PATH: `${dirname(box.compiler)}:/usr/bin:/bin`,
+      HOME: box.root,
+      TMPDIR: box.root,
+      GITHUB_ACTIONS: "true",
+    },
+  });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(run.status, 1, run.stderr);
+  const flags = "--node-islands off --print diagnostics --fail-on divergences";
+  assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [
+    `coverage src/native.ts ${flags}`,
+    `coverage src/native.ts ${flags}`,
+    `coverage tooling/projection-parity.ts ${flags}`,
+    `coverage src/index-store/entry.ts ${flags}`,
+  ]);
+  assert.match(run.stderr, /\/engine\/src\/a,b\.ts:97:16: SC1031: 100% unsupported\n/u);
+  assert.match(
+    run.stdout,
+    /^::error file=engine\/src\/a%2Cb\.ts,line=97,col=16::SC1031: 100%25 unsupported$/mu,
+  );
+  assert.match(
+    run.stderr,
+    /in src\/index-store\/entry\.ts; repeat locally: cd engine && pnpm exec node tooling\/native-build\.ts --coverage-only/u,
+  );
+});
