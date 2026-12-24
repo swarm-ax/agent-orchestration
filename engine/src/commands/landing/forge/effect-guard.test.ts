@@ -280,3 +280,25 @@ void test("B7: a changed file whose landing values hold a number holds, as the e
     for (const range of [live(), null])
       assert.equal(holds(A, range, decided(text, again)), held, name);
 });
+
+/** `DECIDED` with a landing list holding `item`. */
+const LISTED = (item: string): string =>
+  edited("merge_queue: true", `merge_queue: true\n    rules:\n      - ${item}`);
+
+void test("B7: a landing list compares its items, so a mapping or a number inside it holds", () => {
+  // Python's `policy_revision` holds on both changes: it reads `2` as an int, `2.0` as a float.
+  const rows: [string, string, string, boolean][] = [
+    ["a mapping in a list changed", LISTED("name: a"), LISTED("name: b"), true],
+    ["a number in a list rewritten as a float", LISTED("2"), LISTED("2.0"), true],
+    // The control: the list parses, so only what changed decides.
+    [
+      "a mapping in a list, only updated changed",
+      LISTED("name: a"),
+      LISTED("name: a").replace("updated: 2026-12-23", "updated: 2026-12-24"),
+      false,
+    ],
+  ];
+  for (const [name, text, again, held] of rows)
+    for (const range of [live(), null])
+      assert.equal(holds(A, range, decided(text, again)), held, name);
+});
