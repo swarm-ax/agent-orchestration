@@ -34,7 +34,12 @@ interface Run {
 }
 
 /** Both sides from one starting tree, each run's writes applied to its own copy, then compared. */
-function compare(python: Run, engine: Run, window = WINDOW as typeof WINDOW | null) {
+function compare(
+  python: Run,
+  engine: Run,
+  window = WINDOW as typeof WINDOW | null,
+  found: ReadonlySet<string> = new Set(),
+) {
   const top = mkdtempSync(join(tmpdir(), "ao-twin-compare-"));
   try {
     const side = (name: string, run: Run): Side => {
@@ -47,7 +52,7 @@ function compare(python: Run, engine: Run, window = WINDOW as typeof WINDOW | nu
       const out = { stdout: run.stdout ?? "", stderr: run.stderr ?? "", exit: run.exit ?? 0 };
       return { root, before, after: snapshot(root), ...out };
     };
-    return compareCall(side("py", python), side("ts", engine), window);
+    return compareCall(side("py", python), side("ts", engine), window, found);
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
@@ -79,6 +84,10 @@ void test("the exit code, and stdout or stderr at their first differing line, di
   assert.deepEqual(compare({ stderr: "a\n" }, { stderr: "a\nb\n" }), [
     { where: "stderr", line: 2 },
   ]);
+  const lines = (last: string) => `${Array.from({ length: 1500 }, String).join("\n")}\n${last}\n`;
+  assert.deepEqual(compare({ stdout: lines("a") }, { stdout: lines("b") }), [
+    { where: "stdout", line: 1501 },
+  ]);
 });
 
 void test("a time inside the window is hidden, one outside it is not", () => {
@@ -89,6 +98,13 @@ void test("a time inside the window is hidden, one outside it is not", () => {
     { where: "stdout", line: 1 },
   ]);
   assert.deepEqual(compare({ stdout: `at ${NOW}\n` }, { stdout: `at ${later}\n` }, null), [
+    { where: "stdout", line: 1 },
+  ]);
+  const shapes = (stamp: string) => ({ stdout: `at ${stamp}\n` });
+  assert.deepEqual(compare(shapes("2026-12-24T10:00:00.123456+00:00"), shapes(NOW)), [
+    { where: "stdout", line: 1 },
+  ]);
+  assert.deepEqual(compare(shapes(String(START / 1000)), shapes(String(START))), [
     { where: "stdout", line: 1 },
   ]);
 });
@@ -130,9 +146,13 @@ void test("a touched file differs by kind, by mode, and by content at its first 
     compare({ write: at(NOW) }, { write: at(new Date(START + 900).toISOString()) }),
     [],
   );
+  const bom = (mark: string) => put("plans/p.tick.json", `${mark}{}\n`);
+  assert.deepEqual(compare({ write: bom("\uFEFF") }, { write: bom("") }), [
+    { where: "tree", path: "plans/p.tick.json", what: "content", line: 1 },
+  ]);
 });
 
-void test("a lock is compared by existence and mode only; other bytes by hash", () => {
+void test("a lock or SQLite catalog is compared by existence and mode only; other bytes by hash", () => {
   const lock = (bytes: string, mode = 0o600) => put("plans/p.tick.json.lock.sqlite", bytes, mode);
   assert.deepEqual(compare({ write: lock("SQLite a") }, { write: lock("SQLite b") }), []);
   assert.deepEqual(compare({ write: lock("x") }, { write: lock("x", 0o644) }), [
@@ -153,9 +173,13 @@ void test("a lock is compared by existence and mode only; other bytes by hash", 
     { where: "tree", path: "plans/b.bin", what: "content" },
   ]);
   assert.deepEqual(compare({ write: binary(1) }, { write: binary(1) }), []);
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const catalog = (bytes: string) => put(`plans/p.catalog.sqlite${suffix}`, bytes);
+    assert.deepEqual(compare({ write: catalog("a") }, { write: catalog("b") }), [], suffix);
+  }
 });
 
-void test("UUIDs match by their order across stdout and files, not by value", () => {
+void test("UUIDs the call made match by their order across stdout and files, not by value", () => {
   const ids = (out: string, file: string): Run => ({
     stdout: `${out}\n`,
     write: put("plans/p.tick.json", `{"run": "${file}"}\n`),
@@ -167,6 +191,14 @@ void test("UUIDs match by their order across stdout and files, not by value", ()
   assert.deepEqual(compare({ stdout: `${U1} ${U2}\n` }, { stdout: `${U3} ${U3}\n` }), [
     { where: "stdout", line: 1 },
   ]);
+});
+
+void test("UUIDs the call found match by value, so swapped ones differ", () => {
+  const swap = [{ stdout: `a=${U1} b=${U2}\n` }, { stdout: `a=${U2} b=${U1}\n` }] as const;
+  assert.deepEqual(compare(...swap, WINDOW, new Set([U1, U2])), [{ where: "stdout", line: 1 }]);
+  assert.deepEqual(compare(...swap), [], "made in the call, they match by order");
+  const ids = new Set([U1, U2]);
+  assert.deepEqual(compare(swap[0], swap[0], WINDOW, ids), [], "both sides keep found ids");
 });
 
 void test("a path one side only re-timed differs, from either side", () => {

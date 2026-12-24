@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  lstatSync,
+  lutimesSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -16,6 +18,9 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { same, sha256, snapshot, touched } from "./tree.ts";
+
+/** A snapshot time long after every ctime here, so that no file is fresh. */
+const LATER = Date.now() + 3_600_000;
 
 /** `work(root)` over a scratch folder holding `a.json`, `d/b.jsonl` and the link `l` to `a.json`. */
 function scratch(work: (root: string) => void): void {
@@ -33,10 +38,21 @@ function scratch(work: (root: string) => void): void {
   }
 }
 
+/** `change()` again until the coarse kernel clock gives `path` a new ctime. */
+function newCtime(path: string, change: () => void): void {
+  const old = lstatSync(path, { bigint: true }).ctimeNs;
+  for (let tries = 0; tries < 100_000; tries++) {
+    change();
+    if (lstatSync(path, { bigint: true }).ctimeNs !== old) return;
+  }
+  assert.fail("the ctime never moved");
+}
+
 void test("a snapshot keys every entry by its relative path with kind, mode and hash", () => {
   scratch((root) => {
     const tree = snapshot(root);
-    assert.deepEqual([...tree.keys()].sort(), ["a.json", "d", "d/b.jsonl", "l"]);
+    assert.deepEqual([...tree.keys()].sort(), [".", "a.json", "d", "d/b.jsonl", "l"]);
+    assert.equal(tree.get(".")?.kind, "dir", "the root is in the tree");
     assert.equal(tree.get("a.json")?.kind, "file");
     assert.equal(tree.get("a.json")?.mode, 0o640);
     assert.equal(tree.get("a.json")?.digest, sha256("{}\n"));
@@ -49,25 +65,70 @@ void test("a snapshot keys every entry by its relative path with kind, mode and 
   });
 });
 
-void test("a snapshot hashes again only the files whose size, times or inode changed", () => {
+void test("a snapshot hashes again only the files whose ctime changed", () => {
   scratch((root) => {
     const hashed: string[] = [];
     const count = (path: string): string => {
       hashed.push(path.slice(root.length + 1));
       return "h";
     };
-    const first = snapshot(root, undefined, count);
+    const first = snapshot(root, undefined, count, LATER);
     assert.deepEqual(hashed.sort(), ["a.json", "d/b.jsonl"]);
     hashed.length = 0;
-    writeFileSync(join(root, "d", "b.jsonl"), '{"n":2}\n');
-    utimesSync(join(root, "d", "b.jsonl"), 1, 2);
-    const second = snapshot(root, first, count);
+    const file = join(root, "d", "b.jsonl");
+    newCtime(file, () => writeFileSync(file, '{"n":2}\n'));
+    const second = snapshot(root, first, count, LATER);
     assert.deepEqual(hashed, ["d/b.jsonl"]);
     assert.equal(second.get("a.json")?.digest, "h");
   });
 });
 
-void test("touched lists added, removed, rewritten, re-moded and re-timed files only", () => {
+void test("a file whose ctime was under a second old lends no hash", () => {
+  scratch((root) => {
+    const hashed: string[] = [];
+    const count = (path: string): string => {
+      hashed.push(path.slice(root.length + 1));
+      return "h";
+    };
+    const ctime = Number(lstatSync(join(root, "a.json"), { bigint: true }).ctimeNs / 1_000_000n);
+    const first = snapshot(root, undefined, count, ctime + 500);
+    assert.equal(first.get("a.json")?.fresh, true);
+    hashed.length = 0;
+    snapshot(root, first, count, ctime + 500);
+    assert.deepEqual(hashed.sort(), ["a.json", "d/b.jsonl"], "half a second old");
+    const later = snapshot(root, undefined, count, ctime + 1500);
+    assert.equal(later.get("a.json")?.fresh, false, "a second and a half old");
+  });
+});
+
+void test("a same-size rewrite that restores the mtime is still seen", () => {
+  scratch((root) => {
+    const file = join(root, "a.json");
+    utimesSync(file, 1000, 1000);
+    const before = snapshot(root, undefined, undefined, LATER);
+    newCtime(file, () => {
+      writeFileSync(file, "[]\n");
+      utimesSync(file, 1000, 1000);
+    });
+    const after = snapshot(root, before, undefined, LATER);
+    assert.deepEqual(touched(before, after), ["a.json"]);
+    assert.equal(same(before, after), false);
+  });
+});
+
+void test("a new ctime alone, with the bytes, mode and mtime kept, is no write", () => {
+  scratch((root) => {
+    const file = join(root, "a.json");
+    utimesSync(file, 1000, 1000);
+    const before = snapshot(root);
+    newCtime(file, () => utimesSync(file, 1000, 1000));
+    const after = snapshot(root, before);
+    assert.deepEqual(touched(before, after), []);
+    assert.equal(same(before, after), true);
+  });
+});
+
+void test("touched lists added, removed, rewritten, re-moded and re-timed files and links", () => {
   scratch((root) => {
     const before = snapshot(root);
     assert.deepEqual(touched(before, snapshot(root)), []);
@@ -86,6 +147,11 @@ void test("touched lists added, removed, rewritten, re-moded and re-timed files 
     const before = snapshot(root);
     utimesSync(join(root, "a.json"), 1, 2);
     assert.deepEqual(touched(before, snapshot(root)), ["a.json"]);
+  });
+  scratch((root) => {
+    const before = snapshot(root);
+    lutimesSync(join(root, "l"), 1, 2);
+    assert.deepEqual(touched(before, snapshot(root)), ["l"], "a re-timed link");
   });
 });
 
@@ -120,9 +186,27 @@ void test("same holds only when every entry keeps its bytes, mode and times", ()
     assert.equal(same(before, snapshot(root)), false, "a new empty folder");
   });
   scratch((root) => {
+    utimesSync(join(root, "d"), 1000, 1000);
+    const before = snapshot(root);
+    writeFileSync(join(root, "d", "c.json"), "1");
+    utimesSync(join(root, "d"), 1000, 1000);
+    assert.equal(
+      same(before, snapshot(root)),
+      false,
+      "a new file under a folder whose times were put back",
+    );
+  });
+  scratch((root) => {
     const before = snapshot(root);
     chmodSync(join(root, "a.json"), 0o600);
     assert.equal(same(before, snapshot(root)), false, "a re-moded file");
+  });
+  scratch((root) => {
+    const before = snapshot(root);
+    utimesSync(root, 1, 2);
+    assert.equal(same(before, snapshot(root)), false, "a root whose times changed");
+    chmodSync(root, 0o755);
+    assert.deepEqual(touched(before, snapshot(root)), ["."], "a re-moded root");
   });
 });
 
