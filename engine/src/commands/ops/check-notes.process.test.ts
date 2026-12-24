@@ -133,6 +133,7 @@ const HANDLED: Case[] = [
       "{target: claude-opus-5-5, until: 2030-01-01T00:00:00.123+05:30}",
       "{target: claude-opus-5-5, until: reset}",
       "{target: claude-opus-5-5, until: reset:weekly}",
+      "{target: claude-opus-5-5, until: reset:Weekly}",
       "{target: claude-opus-5-5, until: next-reset}",
       "{target: claude-opus-5-5, until: next-reset, backstop: 2030-01-01T00:00:00Z}",
       '{target: "nope:*", when: {role: [reviewer], risk: [high], complexity: [hard], min_headroom: 5}}',
@@ -190,6 +191,8 @@ const REFUSED: Case[] = [
     '{target: "claude:*", until: null}',
     '{target: "claude:*", until: 2030-01-01}',
     '{target: "claude:*", until: reset:my-window}',
+    '{target: "claude:*", until: RESET}',
+    '{target: "claude:*", until: Reset:5h}',
     '{target: "claude:*", extra: 1}',
     '{target: "claude:*", backstop: 2030-01-01T00:00:00Z}',
     '{target: "claude:*", until: next-reset, backstop: x}',
@@ -278,7 +281,17 @@ const TARGETS = [
   "claude-opus-5-5",
   "nope",
 ];
-const UNTILS = ["", "", "reset", "reset:5h", "next-reset", "2030-01-01T00:00:00Z", "2030-01-01"];
+const UNTILS = [
+  "",
+  "",
+  "reset",
+  "Reset",
+  "reset:Weekly",
+  "reset:5h",
+  "next-reset",
+  "2030-01-01T00:00:00Z",
+  "2030-01-01",
+];
 const WHENS = ["", "", "{role: [reviewer]}", "{min_headroom: 10}", "{risk: [low]}", "{risk: low}"];
 const NAMES = ["claude-opus-5-5", "Claude Opus 5.5", "opus", "nope", "codex:gpt-6-luna", "x y"];
 const NUMBERS = ["8.0", "7.5", "40", "0.0", "-3.0"];

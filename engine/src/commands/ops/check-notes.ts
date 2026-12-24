@@ -13,8 +13,7 @@ const CAP = 10;
 const PRINTABLE = pythonRegex(String.raw`^[ -~]*\Z`);
 // The reset labels Python knows without a probe reading; any other window needs one.
 const RESET = pythonRegex(
-  String.raw`^reset(:(weekly|seven_day|five_hour|5h|7d|session|daily|1d|monthly))?\Z`,
-  "i",
+  String.raw`^reset(:([Ww]eekly|seven_day|five_hour|5h|7d|session|daily|1d|monthly))?\Z`,
 );
 const WHEN = new Map<string, readonly string[]>([
   ["complexity", ["trivial", "standard", "hard", "frontier"]],
