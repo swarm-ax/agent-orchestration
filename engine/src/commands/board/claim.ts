@@ -33,7 +33,9 @@ export function claim(
   } catch {
     deferNow("conversation state needs Python");
   }
-  // Claims only grow within a day, so the lock can only claim fewer of these blocks.
+  // Decided on the state read before the lock. If another tick on a later day (past UTC midnight)
+  // or a manual reset rewrites it in between, the claim under the lock can take stalled blocks
+  // this check did not see, and Python's quality rows for them are not written.
   if (host.quality && ahead.stalled)
     deferNow("stalled claims with the usage ledger on need Python");
   let held: ReturnType<typeof holdLockDb>;
