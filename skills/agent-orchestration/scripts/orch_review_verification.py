@@ -57,7 +57,8 @@ def pending_verification(core, repo_dir, landing_range, rows, accepted, qualifie
             same_range = examined == (gap.get("base"), gap.get("head"))
             if turn_key in explicit and (same_range or n in accepted_rows):
                 resolved.append(turn_key)
-            elif clean_full and (same_range or (full_on_lineage and _covers_gap(core, repo_dir, examined, gap))):
+            elif clean_full and (same_range or examined == landing_range
+                                 or (full_on_lineage and _covers_gap(core, repo_dir, examined, gap))):
                 resolved.append(turn_key)
         if not resolved:
             continue

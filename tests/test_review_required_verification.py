@@ -156,6 +156,50 @@ class RequiredVerification(ReceiptFixture, unittest.TestCase):
         self.record("final", self.head, "--delta-from", intermediate)
         self.assertIn("hold required verification (regression matrix)", self.land(rc=3))
 
+    def _rebase_with_fix(self, upstream, fix):
+        old_base, old_head = self.base, self.head
+        self.git("checkout", "--detach", old_base)
+        (self.checkout / upstream).write_text(upstream + "\n", encoding="utf-8")
+        self.git("add", upstream)
+        self.git("commit", "-qm", upstream)
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("cherry-pick", f"{old_base}..{old_head}")
+        rebased = self.git("rev-parse", "HEAD")
+        self.advance(fix)
+        return rebased
+
+    def _gaps_across_rebases(self):
+        original = self.base
+        self.review_limit(8)
+        self.scope()
+        self.report("r1", "VERDICT: findings\nFINDINGS: follow-up=1\nUNEXECUTED: regression matrix", rc=3)
+        self._rebase_with_fix("upstream-1.txt", "first fix")
+        self.report("r2", "VERDICT: findings\nFINDINGS: follow-up=1\nUNEXECUTED: native bridge", rc=3)
+        return original, self._rebase_with_fix("upstream-2.txt", "second fix")
+
+    def test_clean_full_review_of_landing_range_clears_earlier_gaps_across_rebases(self):
+        self._gaps_across_rebases()
+        self.review("final", "pool-b", "engine-b")
+        self.assertTrue(self.land().endswith("action: land now\n"))
+        self.report("later", "VERDICT: findings\nFINDINGS: follow-up=1\nUNEXECUTED: new matrix", rc=3)
+        self.assertIn("hold required verification (new matrix);", self.land(rc=3))
+
+    def test_other_reviews_cannot_clear_gaps_across_rebases(self):
+        original, rebased = self._gaps_across_rebases()
+        held = "hold required verification (regression matrix"
+        self.review("same", "pool-c", "engine-z")
+        self.assertIn(held + ", native bridge);", self.land(rc=3))
+        for run, (base, head) in (("old-base", (original, self.head)), ("rebased", (self.base, rebased))):
+            self.cli("scope", "--repo", str(self.checkout), "--base", base, "--head", head, "--ref", self.ref,
+                     "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
+            self.record(run, head, base=base)
+            self.assertIn(held + (", native bridge);" if run == "old-base" else ");"), self.land(rc=3))
+        self.record("delta", self.head, "--delta-from", rebased)
+        self.assertIn(held + ");", self.land(rc=3))
+        self.report("own-gap", "VERDICT: clean\nUNEXECUTED: new matrix", rc=3)
+        self.assertIn(held + ", new matrix);", self.land(rc=3))
+
     def test_missing_scope_recovery_records_original_author(self):
         self.configure_target("- Repo-name: example\n")
         self.report("skipped", "VERDICT: clean\nUNEXECUTED: regression matrix", rc=3)
