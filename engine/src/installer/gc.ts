@@ -7,7 +7,6 @@ import {
   readdirSync,
   readlinkSync,
   readSync,
-  realpathSync,
   rmSync,
   utimesSync,
 } from "node:fs";
@@ -107,11 +106,10 @@ function pinnedBy(record: string, version: string, entry: string): boolean {
   try {
     const text = readSmall(record, RECORD_BYTES, constants.O_NOFOLLOW) ?? "";
     if (!FOLDER_LINE.test(text)) return false;
-    // Links are followed as the launcher follows them (global skill installs are links). A
-    // followed link can only make collection keep a release; it never deletes anything.
-    const folder = realpathSync(text.slice(0, -1));
-    if (!lstatSync(folder).isDirectory()) return false;
-    const pins = readSmall(join(folder, "scripts", "engine.txt"), PINS_BYTES, 0) ?? "";
+    // The kernel resolves the path, links and `..` included, exactly as the launcher's `read` does
+    // (global skill installs are links; `join` or `realpath` would resolve `link/..` differently on
+    // some Node versions). A followed link can only make collection keep a release.
+    const pins = readSmall(`${text.slice(0, -1)}/scripts/engine.txt`, PINS_BYTES, 0) ?? "";
     const [pinned, sha256 = ""] = firstRow(pins, entry.slice(0, -13)) ?? [];
     return pinned === version && isSha256(sha256) && sha256.startsWith(entry.slice(-12));
   } catch {

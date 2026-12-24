@@ -365,7 +365,12 @@ await test("links are followed like the launcher follows them, and only ever kee
   rmSync(join(pinsLink, "scripts", "engine.txt"));
   const realPins = join(skill(root, "real-pins", pin("1.2.0")), "scripts", "engine.txt");
   symlinkSync(realPins, join(pinsLink, "scripts", "engine.txt"));
+  // `hop/../deep-skill` means `<root>/deep/deep-skill` because `hop` is a link into `<root>/deep/inner`.
+  mkdirSync(join(root, "deep", "inner"), { recursive: true });
+  skill(join(root, "deep"), "deep-skill", pin("1.5.0"));
+  symlinkSync(join(root, "deep", "inner"), join(root, "hop"));
   const cases: [string, string, boolean][] = [
+    ["1.5.0", `${root}/hop/../deep-skill`, true],
     ["1.0.0", linked("folder-link", skill(root, "real-folder", pin("1.0.0"))), true],
     ["1.1.0", scriptsLink, true],
     ["1.2.0", pinsLink, true],
