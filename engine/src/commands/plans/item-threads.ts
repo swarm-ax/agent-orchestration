@@ -2,7 +2,8 @@ import { basename, join, relative } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import type { Flags, Rules } from "../shared/argv.ts";
-import { deferNow } from "../shared/result.ts";
+import { mayColourUsage } from "../shared/help.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { quoted } from "./hold.ts";
 import { afterIds, cellOf, isThreadId } from "./item-meta.ts";
 import { namesPlan, type Plan, type PlansEnv } from "./plan-file.ts";
@@ -152,4 +153,30 @@ export function inProgressAction(plan: Plan, env: PlansEnv, id: string): string 
   const rel = relative(env.cwd, plan.path);
   const target = std ? slug : rel === basename(rel) || rel.startsWith("-") ? `./${rel}` : rel;
   return `fill <id> and <harness> from the dispatch and run orch.py item ${quoted(target)} ${quoted(id)} '--thread=<id>' '--thread-harness=<harness>'`;
+}
+
+const ASCII_WORD = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+
+/** Plain words no flag takes as its value (a `valued` flag takes the next): argparse's leftovers. */
+export function leftovers(
+  rest: readonly string[],
+  valued: readonly string[],
+): { flags: string[]; extras: string[] } {
+  const [flags, extras]: [string[], string[]] = [[], []];
+  for (let at = 0; at < rest.length; at++) {
+    const token = rest[at] ?? "";
+    if (valued.includes(token)) {
+      flags.push(...rest.slice(at, at + 2));
+      at++;
+    } else (token.startsWith("-") ? flags : extras).push(token);
+  }
+  return { flags, extras };
+}
+
+/** argparse's refusal of words past `<plan> <id-or-title>`; after `add` it may add an example. */
+export function unrecognized(sel: string, extras: readonly string[], env: PlansEnv): CommandResult {
+  if (sel === "add" || !extras.every((w) => ASCII_WORD.test(w)) || mayColourUsage(env.env))
+    deferNow("argparse words this refusal");
+  const usage = "usage: orch.py [-h] <command> ...\n";
+  return handled(2, [], `${usage}orch.py: error: unrecognized arguments: ${extras.join(" ")}\n`);
 }

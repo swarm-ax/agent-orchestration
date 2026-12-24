@@ -16,9 +16,15 @@ export const runPlansPause = (argv: readonly string[], env: PlansEnv): CommandRe
 export const runPlansResume = (argv: readonly string[], env: PlansEnv): CommandResult =>
   runPlansHold("resume", argv, env);
 
+/** argparse prints the help once it reaches the flag: plain words around it change nothing. */
+const helpFlag = (argv: readonly string[]): string[] => {
+  const flags = argv.filter((token) => token.startsWith("-"));
+  return flags.length === 1 ? flags : [];
+};
+
 /** `item ready|handoff <plan>` read a plan's queue (`item-ready.ts`, `item-handoff.ts`); every other `item` form edits a row (`item.ts`). */
 export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
-  const help = helpText("item", argv, env.env);
+  const help = helpText("item", helpFlag(argv), env.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   const [name, plan, ...rest] = argv;
   const read = name === "ready" ? runReady : name === "handoff" ? runHandoff : undefined;

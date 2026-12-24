@@ -86,9 +86,12 @@ export function locate(env: PlansEnv, name: string): string | undefined {
   return SPELLING.test(name) ? planAt(resolve(env.cwd, name)) : undefined;
 }
 
+/** A name of plain segments, which `realpath` and `expanduser` read only one way. */
+export const plainName = (name: string): boolean => SPELLING.test(name);
+
 /**
  * `_item_path`: a bare name that names nothing in the working directory is `plans/<name>.md`
- * beside assets.yaml.
+ * beside assets.yaml. A plain name that finds no file is `undefined`: the plan does not exist.
  */
 export function locateNamed(env: PlansEnv, name: string): string | undefined {
   const beside = !SPELLING.test(name) || name.includes("/") || !isAbsent(resolve(env.cwd, name));
@@ -160,6 +163,18 @@ export function scanPlan(path: string): Plan {
 /** The oracle's `_atomic_text(expected=...)`: staged beside the plan, same mode, replaced only if unchanged. */
 function writePlan(plan: Plan, lines: readonly string[]): void {
   replaceChecked(plan.path, plan.base, Buffer.from(lines.join(""), "utf8"), readBounded);
+}
+
+/** Decides `work` on an unlocked read of the plan and writes nothing. */
+export function readPlan(
+  env: PlansEnv,
+  path: string,
+  work: (plan: Plan) => CommandResult,
+): CommandResult {
+  utf8Io(env.env);
+  const result = work(viewPlan(path));
+  if (result.status === "handled") printable(result.stdout, env.env);
+  return result;
 }
 
 /** What a plan edit decided: the command's result and, when the plan changes, its new lines. */

@@ -9,14 +9,24 @@ import * as m from "./item-meta.ts";
 import {
   assignThreads,
   inProgressAction,
+  leftovers,
   MODES,
   badThreads,
   takeThreads,
+  unrecognized,
   threadFlags,
   threadsCell,
   type ThreadFlags,
 } from "./item-threads.ts";
-import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
+import {
+  editPlan,
+  locateNamed,
+  plainName,
+  readPlan,
+  type Edit,
+  type Plan,
+  type PlansEnv,
+} from "./plan-file.ts";
 import {
   isClosed,
   itemsLayout,
@@ -55,31 +65,6 @@ function ownerAction(plan: Plan, env: PlansEnv, decision: string): string {
     deferNow("harness thread env present");
   const act = `add Owner thread: <owning-thread-id> as the first field under Current state in ${m.shown(basename(plan.path))}`;
   return decision === "none" ? act : `${act}; then ${decision}`;
-}
-
-function findMatch(host: m.Host, layout: Layout, sel: string, creates: boolean) {
-  const counts = new Map<string, number>();
-  for (const r of layout.rows) counts.set(r.id, (counts.get(r.id) ?? 0) + 1);
-  const infos = layout.rows.map((row) => {
-    const [l, w] = [m.cellOf(row, layout.columns, "item"), m.cellOf(row, layout.columns, "what")];
-    return {
-      row,
-      created: false,
-      title: w || l || row.id,
-      item: [l || row.id, w].filter(Boolean).join(" "),
-      legacy: w ? l : "",
-    };
-  });
-  let hit = infos.filter((i) => i.row.id === sel);
-  if (hit.length === 0 && !m.GENERATED_ID.test(sel))
-    hit = infos.filter((i) => sel === i.title || sel === i.item || sel === i.legacy);
-  const found = hit[0];
-  if (hit.length > 1 || (found !== undefined && (counts.get(found.row.id) ?? 0) !== 1))
-    return "ambiguous" as const;
-  if (found !== undefined) return found;
-  if (creates && !m.GENERATED_ID.test(sel))
-    return m.fresh(layout, sel, host.prefixes.pending?.[0] ?? "pending");
-  return deferNow("missing item needs Python");
 }
 
 /** `_apply_item`'s `--after` checks: distinct IDs of existing rows (a row `--new` adds counts) that keep the graph acyclic. */
@@ -134,7 +119,8 @@ function validateItem(
   threads: ThreadFlags,
   columns: ReadonlyMap<string, number>,
 ) {
-  const found = findMatch(host, layout, sel, creates);
+  const pending = creates ? (host.prefixes.pending?.[0] ?? "pending") : undefined;
+  const found = m.findMatch(layout, sel, pending);
   if (found === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
   const state = changes.get("state");
   if (state !== undefined && stateKind(state, host.folded) === undefined)
@@ -203,25 +189,42 @@ function applyItem(
   };
 }
 
+type Answer = {
+  found: { row: Row; title: string };
+  nextState: string;
+  nextKind: string | undefined;
+};
+
+/** The next action: dispatch an in-progress row that no thread holds yet. */
+const nextAction = (plan: Plan, env: PlansEnv, c: Answer, threads: string[]): string =>
+  c.nextKind === "in-progress" && threads.length === 0
+    ? inProgressAction(plan, env, c.found.row.id)
+    : "none";
+
+/** The `--json` page of the row, ending with `action`. */
+function jsonAnswer(
+  c: Answer,
+  threads: string[],
+  decisions: m.DecisionEntry[],
+  action: string,
+): CommandResult {
+  const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions);
+  const page = m.jsonPage(true, action, data);
+  if (Buffer.byteLength(page) >= JSON_LIMIT) deferNow("JSON page past the byte budget");
+  return handled(0, [page]);
+}
+
 /** What the edit prints: the `--json` page, or the row line, the owner decision and the next action. */
 function answerOf(
   env: PlansEnv,
   plan: Plan,
-  c: { found: { row: Row; title: string }; nextState: string; nextKind: string | undefined },
+  c: Answer,
   threads: string[],
   decisions: m.DecisionEntry[],
   json: boolean,
 ): CommandResult {
-  const act =
-    c.nextKind === "in-progress" && threads.length === 0
-      ? inProgressAction(plan, env, c.found.row.id)
-      : "none";
-  if (json) {
-    const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions);
-    const page = m.jsonPage(true, ownerAction(plan, env, act), data);
-    if (Buffer.byteLength(page) >= JSON_LIMIT) deferNow("JSON page past the byte budget");
-    return handled(0, [page]);
-  }
+  const act = nextAction(plan, env, c, threads);
+  if (json) return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act));
   const last = decisions[decisions.length - 1];
   return handled(0, [
     `item: ${m.shown(c.found.row.id, 40)} ${m.shown(c.found.title, 130)} -> ${m.shown(c.nextState, 80)}`,
@@ -249,11 +252,54 @@ function badValue(changes: Map<string, string>, threads: ThreadFlags): string | 
   return undefined;
 }
 
-/** The oracle's strip of every value; `--json` with no change and no new row only reads. */
-function stripValues(changes: Map<string, string>, reads: boolean): void {
+/** The oracle's strip of every value. */
+function stripValues(changes: Map<string, string>): void {
   for (const [k, v] of changes) changes.set(k, pyStrip(v));
-  if (reads && changes.size === 0)
-    deferNow("item --json without changes reads the row without writing");
+}
+
+/**
+ * `item <plan> <id> --json` without a change: the row, read unlocked, and nothing written. A plan
+ * that is not written gets no Owner thread advice (`_item_owner_action`).
+ */
+function readItem(host: m.Host, plan: Plan, env: PlansEnv, sel: string): CommandResult {
+  const layout = itemsLayout(plan);
+  if (
+    plan.span === undefined ||
+    isClosed(plan) ||
+    layout === undefined ||
+    !layout.columns.has("id") ||
+    layout.rows.some((r) => !r.wide)
+  )
+    deferNow("item --json reads a plan the port does not model");
+  const extra = m.extraColumns(layout);
+  if (extra.has("thread_harnesses")) deferNow("Thread harnesses column");
+  const found = m.findMatch(layout, sel, undefined);
+  if (found === "ambiguous") return handled(1, ["action: use a unique item ID"]);
+  if (!m.ITEM_ID.test(found.row.id)) deferNow("item ID needs Python");
+  const threads = m.afterIds(m.cellOf(found.row, extra, "threads"));
+  const decisions = m.parseDecisions(m.cellOf(found.row, extra, "decisions"));
+  const { state } = found.row;
+  const c = { found, nextState: state, nextKind: stateKind(state, host.folded) };
+  return jsonAnswer(c, threads, decisions, nextAction(plan, env, c, threads));
+}
+
+/** The refusal for a plan that does not exist, the row `--json` reads unchanged, or the edit. */
+function itemResult(
+  env: PlansEnv,
+  host: m.Host,
+  path: string | undefined,
+  item: string,
+  changes: Map<string, string>,
+  stamp: string,
+  flags: Flags,
+  threads: ThreadFlags,
+): CommandResult {
+  if (path === undefined)
+    return handled(1, ["action: use a readable plan file and grant write access for item updates"]);
+  const [json, creates] = [flags.has("--json"), flags.has("--new")];
+  if (json && !creates && changes.size === 0)
+    return readPlan(env, path, (plan) => readItem(host, plan, env, item));
+  return editPlan(env, path, applyItem(env, host, item, changes, stamp, creates, json, threads));
 }
 
 /**
@@ -275,27 +321,28 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     )
       return runItem(argv, env);
     const taken = takeThreads(rules, rest, Object.keys(SPEC.valued));
-    const flags = parseFlagsWith(rules, SPEC, taken.rest);
+    const { flags: given, extras } = leftovers(taken.rest, Object.keys(SPEC.valued));
+    const flags = parseFlagsWith(rules, SPEC, given);
     const threads = threadFlags(flags, taken.ids);
     const json = flags.has("--json");
     const fin = (done: CommandResult): CommandResult => (json ? m.jsonRefusal(done) : done);
     const refRaw = flags.get("--ref");
     if (typeof refRaw === "string" && refRaw.includes("://"))
       deferNow("--ref URL needs Python credential sanitizer");
+    if (extras.length > 0) return unrecognized(sel, extras, env);
     const { stamp } = m.parseNow(flags.get("--now"), env);
     const host = m.itemHost(env);
     const path = locateNamed(env, name);
-    if (path === undefined) return runItem(argv, env);
+    if (path === undefined && !plainName(name)) return runItem(argv, env);
     const changes = changesOf(flags, taken.ids);
     const bad = badValue(changes, threads);
     if (bad !== undefined) return fin(handled(1, [`action: ${bad}`]));
-    stripValues(changes, json && !flags.has("--new"));
+    stripValues(changes);
     const item = pyStrip(sel);
     if (item === "" || !m.pyPrintable(sel))
       return fin(handled(1, ["action: give the item a single-line title or ID"]));
     try {
-      const apply = applyItem(env, host, item, changes, stamp, flags.has("--new"), json, threads);
-      return fin(editPlan(env, path, apply));
+      return fin(itemResult(env, host, path, item, changes, stamp, flags, threads));
     } catch (error) {
       if (error instanceof Unsupported) return runItem(argv, env);
       throw error;

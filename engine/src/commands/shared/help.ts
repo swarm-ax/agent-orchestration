@@ -147,6 +147,10 @@ const host = globalThis.process;
 const mayColour = (env: Vars, terminal: boolean): boolean =>
   env.PYTHON_COLORS === "1" || (env.FORCE_COLOR ?? "") !== "" || terminal;
 
+/** Whether Python may colour argparse's usage text, help or refusal, for a caller with `env`. */
+export const mayColourUsage = (env: Vars = host.env): boolean =>
+  mayColour(env, host.stdout.isTTY === true);
+
 /**
  * The help to print when `argv` is exactly `--help` or `-h`, else `undefined`: the caller parses
  * on and defers, because argparse may reject an earlier argument or add the severity scale.
@@ -157,5 +161,5 @@ export function helpText(
   env: Vars = host.env,
 ): string | undefined {
   if (argv.length !== 1 || (argv[0] !== "--help" && argv[0] !== "-h")) return undefined;
-  return mayColour(env, host.stdout.isTTY === true) ? undefined : TEXTS[command];
+  return mayColourUsage(env) ? undefined : TEXTS[command];
 }
