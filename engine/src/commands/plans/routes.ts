@@ -6,11 +6,12 @@ import { pythonRegex } from "../../parity/regex.ts";
 import type { StatePrefixes } from "../../plan-catalog/states.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
-import { viewPlan, type Plan, type PlansEnv } from "./plan-file.ts";
+import { scanPlan, type Plan, type PlansEnv } from "./plan-file.ts";
 import { isClosed, itemsLayout, OWNER, stateKind, unescape, type Layout } from "./table.ts";
 
 const NUMBERS = pythonRegex(String.raw`[0-9]+`, "g");
 const ZEROS = pythonRegex(String.raw`^0+(?=[0-9])`);
+const STATE_HEADING = pythonRegex(String.raw`(?:^|[\r\n])#{1,6}\s+current state`);
 // `#5-9` names every number between, so digits alone cannot rule a match out.
 const RANGE = pythonRegex(String.raw`[0-9]\s*[-–—]\s*#?[0-9]`);
 
@@ -52,7 +53,9 @@ function otherPlans(env: PlansEnv, own: string): string[] {
     const info = statSync(path);
     if (info.isDirectory() || path === own) return [];
     if (!info.isFile()) return deferNow("a plan beside this one is not a plain file");
-    return readFileSync(path, "utf8").toLowerCase().includes("needs owner") ? [path] : [];
+    const text = readFileSync(path, "utf8").toLowerCase();
+    // The oracle finds rows only under a Current state heading, in a table with a needs-owner column.
+    return text.includes("needs owner") && STATE_HEADING.test(text) ? [path] : [];
   });
 }
 
@@ -70,7 +73,7 @@ export function requireNoRoute(
 ): void {
   if (ref === "") return;
   const routed = otherPlans(env, plan.path).some((path) => {
-    const other = viewPlan(path);
+    const other = scanPlan(path);
     const found = itemsLayout(other);
     return found !== undefined && !isClosed(other) && waiting(found, ref, folded);
   });

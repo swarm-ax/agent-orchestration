@@ -20,6 +20,7 @@ const LIST_ITEM = pythonRegex(String.raw`^\s*[-*]\s+(.+)\Z`);
 const SPACE_OR_SEP = pythonRegex(String.raw`[\s,|]`);
 const EXTRA_COLS: ReadonlyArray<readonly [string, RegExp]> = [
   ["threads", pythonRegex(String.raw`\b(?:^threads?$)\b`)],
+  ["thread_harnesses", pythonRegex(String.raw`\b(?:^thread harnesses$)\b`)],
   ["decisions", pythonRegex(String.raw`\b(?:^decisions$)\b`)],
 ];
 const NOW = pythonRegex(
@@ -204,10 +205,6 @@ export function parseDecisions(raw: string): DecisionEntry[] {
   }
   return Array.isArray(parsed) ? parsed.map(toDecision) : deferNow("invalid Decisions cell");
 }
-
-const HARNESSES = pythonRegex(String.raw`^thread harnesses$`);
-export const hasHarnessColumn = (layout: Layout): boolean =>
-  layout.head.some((h) => HARNESSES.test(h.toLowerCase()));
 
 /** The schema-1 page `--json` wraps every answer in: the advice is both its summary and its next step. */
 export const jsonPage = (ok: boolean, advice: string, data: string): string =>
