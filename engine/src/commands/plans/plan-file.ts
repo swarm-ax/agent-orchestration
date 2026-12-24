@@ -13,7 +13,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { stateSpan, unfenced } from "../../commands-plans/plan-table.ts";
 import type { PlansEnv as PlansBase } from "../../commands-plans/types.ts";
-import { opaqueText, printable, utf8Io } from "../../host/text.ts";
+import { opaqueText, printable, utf8, utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readStable, replaceChecked } from "../../plan-catalog/files.ts";
 import { holdPlanLock } from "../../plan-catalog/lock.ts";
@@ -168,6 +168,18 @@ function planOf(path: string, base: Plan["base"], text: string): Plan {
 export function viewPlan(path: string): Plan {
   const base = readStable(path, readBounded);
   return planOf(path, base, opaqueText(base.bytes, "plan"));
+}
+
+// Characters outside the admitted text that change no row search: emoji and other symbols are neither
+// word, space nor digit to either reader; other numbers and astral letters are word characters only.
+const SYMBOL = pythonRegex(String.raw`[\p{So}\ufe0f]`, "gu");
+const WORD = pythonRegex(String.raw`\p{No}|(?=\p{L})[\u{10000}-\u{10FFFF}]`, "gu");
+
+/** A plan only searched for rows, never printed or written: those characters become stand-ins. */
+export function scanPlan(path: string): Plan {
+  const base = readStable(path, readBounded);
+  const text = utf8.decode(base.bytes).replace(SYMBOL, "~").replace(WORD, "_");
+  return planOf(path, base, opaqueText(Buffer.from(text, "utf8"), "plan"));
 }
 
 /** The oracle's `_atomic_text(expected=...)`: staged beside the plan, same mode, replaced only if unchanged. */
