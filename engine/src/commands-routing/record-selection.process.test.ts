@@ -48,6 +48,8 @@ type Case = {
   /** The checkout's Repo-name; `""` leaves the policy out. */
   named?: string;
   shadowed?: boolean;
+  /** A second checkout at `../other` declaring this Repo-name. */
+  other?: string;
 };
 
 type Sandbox = { root: string; env: RoutingEnv };
@@ -77,6 +79,11 @@ function sandbox(spec: Case): Sandbox {
   const named = spec.named ?? "orchard";
   if (named !== "")
     writeFileSync(join(work, "AGENTS.md"), `## Orchestration\n\n- Repo-name: ${named}\n`);
+  if (spec.other !== undefined) {
+    const other = join(root, "other");
+    spawnSync("git", ["init", "-q", other], { env });
+    writeFileSync(join(other, "AGENTS.md"), `## Orchestration\n\n- Repo-name: ${spec.other}\n`);
+  }
   return {
     root,
     env: { cwd: work, assetsPath: env.AGENT_ORCHESTRATION_ASSETS, repoRoot: work, env },
@@ -208,6 +215,7 @@ const same: readonly Case[] = [
     home: { "ledger.jsonl": foreignRound() },
     shadowed: true,
   },
+  { name: "a second checkout named by --repo-dir", call: { repoDir: "../other" }, other: "grove" },
   { name: "a gate index about another ref", home: { "ledger.jsonl.gates.json": gates("#99") } },
 ];
 
@@ -330,6 +338,17 @@ const deferred: readonly Defer[] = [
     call: { ref: "#12" },
     home: { "ledger.jsonl.gates.json": gates("#12") },
     reason: "a pending select gate would resolve",
+  },
+  {
+    name: "a pending gate under the checkout's name, with another --repo",
+    call: { ref: "#12", repo: "meadow" },
+    home: { "ledger.jsonl.gates.json": gates("#12") },
+    reason: "a pending select gate would resolve",
+  },
+  {
+    name: "a local label the ledger would cut",
+    call: { ref: `item-${"a".repeat(70)}` },
+    reason: "ref form needs the claim rules",
   },
   {
     name: "a gate index entry Python drops",
