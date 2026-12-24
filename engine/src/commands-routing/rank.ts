@@ -125,7 +125,7 @@ function quota(
   context: Context,
   pair: string,
   found: Model | undefined,
-  note: (r: string) => void,
+  note: (r: string) => undefined,
 ) {
   const provider = pair.slice(0, pair.indexOf(":"));
   const mid = pair.slice(provider.length + 1);
@@ -167,7 +167,9 @@ function catalogSkip(found: Model | undefined, ladder: boolean): string | undefi
 function consider(context: Context, scan: Scan, pair: string): void {
   const provider = pair.slice(0, pair.indexOf(":"));
   const mid = pair.slice(provider.length + 1);
-  const note = (reason: string) => void scan.notes.push([pair, reason]);
+  const note = (reason: string): undefined => {
+    scan.notes.push([pair, reason]);
+  };
   const [found, ambiguous] = context.resolve(mid, true, true);
   const suffixOnly = found !== undefined && context.resolve(mid, false, true)[0] === undefined;
   const pooled = models.providerState(context.assets, provider, context.now).pool.size > 0;
@@ -279,7 +281,8 @@ export function ranking(
     const catalog = models.loadCatalog(skillFile("catalog.yaml"), resolve(env.cwd, env.assetsPath));
     const match = models.resolver(catalog);
     const history = readsLedger ? ledgerRows(env) : [];
-    const now = { ms: Date.now(), offsetMinutes: 0 };
+    // Python reads a time without an offset in the local zone.
+    const now = { ms: Date.now(), offsetMinutes: -new Date().getTimezoneOffset() };
     const assets = cooled(given, history, match, now);
     const floors = models.tierFloors(assets);
     const context: Ranking["context"] = (floor, extra) => ({

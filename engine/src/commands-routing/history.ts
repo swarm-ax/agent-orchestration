@@ -3,7 +3,7 @@
 import { dirname, resolve } from "node:path";
 
 import type { YamlMap } from "../core/yaml.ts";
-import { rowsOf } from "../host/ledger.ts";
+import { entriesOf, retention } from "../host/ledger.ts";
 import {
   calibrateRanking,
   calibrationSettings,
@@ -21,9 +21,19 @@ const ROLES = ["reviewer", "orchestrator", "unknown"];
 /** `select.measured_cost.min_items`: a rung needs this many finished items to be measured. */
 const MEASURED_ITEMS = 5;
 
+/** Whether a `dispatch-check` field names anything. */
+const found = (value: unknown): boolean =>
+  Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null;
+
 export function ledgerRows(env: RoutingEnv): LedgerRow[] {
   try {
-    return [...rowsOf(dirname(resolve(env.cwd, env.assetsPath)))];
+    const hold = retention();
+    const rows: LedgerRow[] = [];
+    for (const [, row, chars] of entriesOf(dirname(resolve(env.cwd, env.assetsPath)))) {
+      hold(chars);
+      rows.push(row);
+    }
+    return rows;
   } catch (error) {
     return deferNow(error instanceof Error ? error.message : "state Python cannot read");
   }
@@ -53,10 +63,18 @@ export function calibrated<T extends Candidate>(
 ): Calibrated<T> {
   const { rows, assets, catalog } = evidence;
   const implemented = rows.filter(
-    (row) => row.event === "complete" && !ROLES.includes(row.role as string),
+    (row) =>
+      row.event === "complete" && (typeof row.role !== "string" || !ROLES.includes(row.role)),
   );
   if (implemented.some((row) => HANDBACK_OUTCOMES.includes(row.outcome)))
     deferNow("early handbacks may demote a rung");
+  // Such a check can quarantine a provider, which Python says in an advisory.
+  if (
+    rows.some(
+      (row) => row.event === "dispatch-check" && (found(row.mismatches) || found(row.missing)),
+    )
+  )
+    deferNow("a quarantined capability needs Python");
   const settings = calibrationSettings(assets);
   const canonical = (raw: string | null): string | null => {
     if (raw === null) return null;
