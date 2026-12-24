@@ -117,3 +117,76 @@ class Reuse(unittest.TestCase):
             self.assertFalse(self.verified(jobs, **override))
         for self.changes in ({}, {"base": {}}, {"body": {}, "unknown": {}}):
             self.assertFalse(self.verified(jobs))
+
+
+def cancel_job():
+    return workflow("validate").split("\n  cancel-older-heads:\n", 1)[1].split("\n  unit_selection:\n", 1)[0]
+
+
+class CancelOlderHeadsRouting(unittest.TestCase):
+    def test_only_code_runs_of_same_repo_heads_hold_the_write_token_without_pr_code(self):
+        text, job = workflow("validate"), cancel_job()
+        self.assertIn(
+            "    if: github.event_name == 'pull_request' && !(github.event.action == 'edited' && "
+            "github.event.changes.base == null) && github.event.pull_request.head.repo.full_name == github.repository\n",
+            job)
+        self.assertIn("    continue-on-error: true\n    permissions:\n      actions: write\n    steps:\n", job)
+        self.assertEqual(text.count("actions: write"), 1)
+        for code in ("uses:", "checkout", "tools/", "python", "${{"):
+            self.assertNotIn(code, job.split("        run: |\n", 1)[1])
+        self.assertNotIn("uses:", job)
+        needs = re.findall(r"(?m)^    needs: (.+)$", text)
+        self.assertTrue(needs)
+        self.assertFalse([line for line in needs if "cancel-older-heads" in line])
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("timeout"), "requires Actions runner utilities")
+class CancelOlderHeads(unittest.TestCase):
+    OWN = 50
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        gh = self.root / "gh"
+        gh.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> calls\n'
+                      'if [ "$3" = GET ]; then cat runs; exit "$LIST_STATUS"; fi\nexit "$CANCEL_STATUS"\n')
+        gh.chmod(0o755)
+        self.pr = dict(number=7, head=dict(sha=SHA, ref="feature/x", repo=dict(id=11)))
+
+    def run_script(self, runs, list_status=0, cancel_status=0):
+        script = dedent(cancel_job().split("        run: |\n", 1)[1])
+        (self.root / "runs").write_text(runs if isinstance(runs, str) else json.dumps(dict(workflow_runs=runs)))
+        (self.root / "event").write_text(json.dumps(dict(action="synchronize", pull_request=self.pr)))
+        (self.root / "calls").write_text("")
+        result = subprocess.run(["bash", "-e", "-c", script], cwd=self.root, text=True, capture_output=True,
+                                env=dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", GITHUB_EVENT_PATH="event",
+                                         GITHUB_REPOSITORY=REPO, GITHUB_RUN_NUMBER=str(self.OWN), HEAD_REF="feature/x",
+                                         LIST_STATUS=str(list_status), CANCEL_STATUS=str(cancel_status)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = (self.root / "calls").read_text().splitlines()
+        self.assertEqual(calls[0], f"api -X GET repos/{REPO}/actions/workflows/validate.yml/runs "
+                                   "-f event=pull_request -f branch=feature/x -f per_page=100")
+        return [call.split()[-1] for call in calls[1:]], result.stdout
+
+    def run_data(self, run_id, **overrides):
+        data = dict(id=run_id, run_number=self.OWN - 1, status="in_progress", head_sha="c" * 40,
+                    head_repository=dict(id=11), pull_requests=[dict(number=7)])
+        return dict(data, **overrides)
+
+    def test_cancels_only_unfinished_earlier_runs_of_older_heads_of_the_same_pull_request(self):
+        runs = [self.run_data(1), self.run_data(2, status="queued", run_number=3),
+                self.run_data(3, head_sha=SHA), self.run_data(4, run_number=self.OWN + 1),
+                self.run_data(5, run_number=self.OWN, head_sha=SHA), self.run_data(6, status="completed"),
+                self.run_data(7, pull_requests=[dict(number=8)]), self.run_data(8, head_repository=dict(id=12)),
+                self.run_data(9, pull_requests=[])]
+        cancelled, stdout = self.run_script(runs)
+        self.assertEqual(cancelled, [f"repos/{REPO}/actions/runs/{run_id}/cancel" for run_id in (1, 2)])
+        self.assertEqual(stdout, "Cancelled run 1\nCancelled run 2\n")
+
+    def test_api_errors_and_read_only_tokens_never_fail_the_job(self):
+        self.assertEqual(self.run_script('{"message": "Resource not accessible by integration"}', list_status=1),
+                         ([], ""))
+        cancelled, stdout = self.run_script([self.run_data(1)], cancel_status=1)
+        self.assertEqual(cancelled, [f"repos/{REPO}/actions/runs/1/cancel"])
+        self.assertEqual(stdout, "::notice::Could not cancel run 1\n")

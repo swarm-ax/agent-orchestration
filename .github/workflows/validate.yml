@@ -13,6 +13,28 @@ permissions:
   contents: read
 
 jobs:
+  cancel-older-heads:
+    # A code run cancels runs of older heads of its pull request, edit runs too (#1880). The write token runs no PR code.
+    if: github.event_name == 'pull_request' && !(github.event.action == 'edited' && github.event.changes.base == null) && github.event.pull_request.head.repo.full_name == github.repository
+    name: Cancel runs of older heads
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          for id in $(timeout 8s gh api -X GET "$api/workflows/validate.yml/runs" -f event=pull_request -f branch="$HEAD_REF" -f per_page=100 |
+            jq -r --slurpfile event "$GITHUB_EVENT_PATH" --argjson own "$GITHUB_RUN_NUMBER" '$event[0].pull_request as $pr | .workflow_runs[]
+              | select(.status != "completed" and .run_number < $own and .head_sha != $pr.head.sha
+                and .head_repository.id == $pr.head.repo.id and any(.pull_requests[]; .number == $pr.number)) | .id'); do
+            timeout 8s gh api -X POST "$api/runs/$id/cancel" >/dev/null && echo "Cancelled run $id" || echo "::notice::Could not cancel run $id"
+          done
+
   unit_selection:
     needs: edited-metadata
     if: ${{ !cancelled() && !(needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true') }}
