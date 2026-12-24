@@ -17,14 +17,19 @@ function tickPlans(env: BoardEnv, pdir: string): PlanInput[] {
     slug: plan.slug,
     owner: plan.owner,
     holds: plan.holds,
-    items: (plan.rows ?? []).map((row) => ({
-      id: row.id,
-      state: row.state,
-      needs: row.needs !== false,
-      threads: row.threads,
-      thread_harnesses: row.harnesses,
-      held: plan.held.has(row.id),
-    })),
+    items: (plan.rows ?? []).map((row) => {
+      // Python names an empty ID in its refresh decision; the shared evaluator drops it.
+      if (row.needs === false && row.threads.includes(""))
+        deferNow("an empty thread ID needs Python");
+      return {
+        id: row.id,
+        state: row.state,
+        needs: row.needs !== false,
+        threads: row.threads,
+        thread_harnesses: row.harnesses,
+        held: plan.held.has(row.id),
+      };
+    }),
   }));
 }
 
