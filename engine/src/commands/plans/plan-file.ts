@@ -14,11 +14,11 @@ import { isAbsent, planTarget, requireNoAssetsOrLedger } from "../shared/sandbox
 export type PlansEnv = PlansBase & { env: Readonly<Record<string, string | undefined>> };
 
 const MAX_PLAN_BYTES = 4 * 1024 * 1024;
-// A bare or relative path of plain segments: no `~`, `.`, `..`, empty or hidden segment, so
-// `realpath` and `expanduser` cannot read the name any other way than the port does.
-const SPELLING = pythonRegex(
-  String.raw`^/?(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`,
-);
+// A bare or relative path of plain segments: no `~`, `.`, `..` or empty segment, so `realpath`
+// and `expanduser` cannot read the name any other way than the port does. A hidden segment
+// (`.config`, `..d`) is a plain name to both.
+const SEGMENT = String.raw`(?:[A-Za-z0-9_]|\.[A-Za-z0-9_-]|\.\.[A-Za-z0-9_.-])[A-Za-z0-9_.-]*`;
+const SPELLING = pythonRegex(String.raw`^/?(?:${SEGMENT}/)*${SEGMENT}\Z`);
 const PRINTED = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
 const SPACE_END = pythonRegex(String.raw`[\t-\r\x1c-\x20]+\Z`);
 
