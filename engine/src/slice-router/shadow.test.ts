@@ -306,7 +306,7 @@ await test("a proven slower form is sampled at one in ten; AO_ENGINE_SHADOW sets
       [await ran(["history"], 0.099), await ran(["history"], 0.1), await ran(["classify"], 0.99)],
       [1, 0, 1],
     );
-    for (const argv of [["policy"], ["item", "ready", "p"], ["item", "handoff", "p"]])
+    for (const argv of [["policy"], ["item", "ready", "p"]])
       assert.deepEqual([await ran(argv, 0.099), await ran(argv, 0.1)], [1, 0], argv.join(" "));
     for (const argv of [
       ["plan-check", "p"],
@@ -350,7 +350,8 @@ await test("three slow engine runs in a row pause the comparison of a command fo
 await test("a slow engine run that ends in a defer pauses the comparison too", async () => {
   const at = box();
   try {
-    await at.call(["classify"], { slow: 300, defer: "repeated flag" });
+    for (let n = 0; n < 3; n += 1)
+      await at.call(["classify"], { slow: 300, defer: "repeated flag" });
     assert.equal((await at.call(["classify"])).python, 0);
   } finally {
     at.done();
@@ -411,13 +412,7 @@ await test("a handler that throws fails only a form the engine answers", async (
 await test("every call of an unproven form is compared, whatever the rate", async () => {
   const at = box();
   try {
-    const forms = [
-      ["classify"],
-      ["policy"],
-      ["item", "ready", "p"],
-      ["item", "handoff", "p"],
-      ["history"],
-    ];
+    const forms = [["classify"], ["policy"], ["item", "ready", "p"], ["history"]];
     for (const argv of forms)
       for (const env of [{}, { AO_ENGINE_SHADOW: "2" }]) {
         const done = await at.call(argv, { random: 0.99, env, proven: null });

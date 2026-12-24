@@ -173,7 +173,7 @@ function judge(
 }
 
 /** Counts a slow engine run of `command`, or starts the count again after a fast one. */
-export function timed(env: Env, command: string, engine: number, python: number): void {
+export function countRun(env: Env, command: string, engine: number, python: number): void {
   try {
     const slow = marker(env, command);
     if (slow === undefined) return;
@@ -202,7 +202,7 @@ export function compare(
   const before = Date.now();
   const first = python();
   if (first === undefined) return undefined;
-  timed(env, argv[0] ?? "", engine.ms, Date.now() - before);
+  countRun(env, argv[0] ?? "", engine.ms, Date.now() - before);
   const exit = run.print(first.stdout, first.stderr) ?? first.code;
   let verdict: Verdict | undefined;
   try {
