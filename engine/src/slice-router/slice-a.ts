@@ -13,7 +13,9 @@ import { runDefer, runEscalate, runSelect, type RoutingResult } from "../command
 import {
   runClassify,
   runPolicy,
+  runSeverity,
   runSurface,
+  type SelectionEnv,
   type SelectionResult,
 } from "../commands/selection/entry.ts";
 import {
@@ -31,6 +33,7 @@ export const SLICE_A_COMMANDS = [
   "classify",
   "surface",
   "policy",
+  "severity",
   "select",
   "defer",
   "escalate",
@@ -66,12 +69,21 @@ export type SliceAEnv = { cwd: string; assetsPath: string; repoRoot: string };
 type Handler = (
   argv: readonly string[],
   env: SliceAEnv,
+  vars: RouteContext["env"],
 ) => SelectionResult | RoutingResult | DispatchResult;
+
+/** Harness detection needs the variables too. */
+const selectionEnv = (env: SliceAEnv, vars: RouteContext["env"]): SelectionEnv => ({
+  cwd: env.cwd,
+  assetsPath: env.assetsPath,
+  env: vars,
+});
 
 const HANDLERS: Record<SliceACommand, Handler> = {
   classify: runClassify,
   surface: runSurface,
-  policy: runPolicy,
+  policy: (argv, env, vars) => runPolicy(argv, selectionEnv(env, vars)),
+  severity: (argv, env, vars) => runSeverity(argv, selectionEnv(env, vars)),
   select: runSelect,
   defer: runDefer,
   escalate: runEscalate,
@@ -132,7 +144,7 @@ export function dispatchSliceA(
     const env = resolveEnv(ctx, command === "dispatch-check" || command === "launch");
     if (typeof env === "string") return defer(env);
     if (command === "select") env.repoRoot = ctx.repoRoot ?? checkoutRoot(ctx) ?? "";
-    return normalize(HANDLERS[command as SliceACommand](argv, env));
+    return normalize(HANDLERS[command as SliceACommand](argv, env, ctx.route.env));
   } catch (error) {
     return defer(`handler failed: ${error instanceof Error ? error.message : String(error)}`);
   }
