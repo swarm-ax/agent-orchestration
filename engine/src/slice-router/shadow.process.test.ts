@@ -17,7 +17,6 @@ import test, { after } from "node:test";
 
 import { SLICE_A_COMMANDS, dispatchSliceA, dispatchSliceC } from "./entry.ts";
 import { tree } from "./host-shape/tree.ts";
-import { readRecords } from "./record.ts";
 import { due } from "./shadow.ts";
 
 // Every listed form, on a host with assets, a ledger, a plan and a lease file: the engine and the
@@ -154,15 +153,14 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
     assert.deepEqual(hybrid, python, args.join(" "));
   }
   assert.deepEqual(tree(host), before);
-  const { records } = readRecords({ XDG_STATE_HOME: recorded });
-  assert.deepEqual(
-    records.map((row) => (row as { shadow?: string }).shadow),
-    forms.map(() => "same"),
-  );
   const state = join(recorded, "agent-orchestration/engine-calls");
+  // One day file of rows and no file of differences.
+  const [day = "", ...more] = readdirSync(state).toSorted();
+  assert.deepEqual(more, []);
+  const rows = readFileSync(join(state, day), "utf8").trim().split("\n");
   assert.deepEqual(
-    readdirSync(state).filter((name) => name.endsWith(".diffs.jsonl")),
-    [],
+    rows.map((line) => (JSON.parse(line) as { shadow?: string }).shadow),
+    forms.map(() => "same"),
   );
   const used = existsSync(adapters) ? readFileSync(adapters, "utf8").trim().split("\n") : [];
   assert.deepEqual(
