@@ -70,6 +70,7 @@ const ACTIVE = [
   row("usage", { note: 'a "quoted" event: select' }),
   row("capacity-success", { model: "m" }),
   row("implementation", { model: "m" }),
+  row("instance-hold", { role: "implementer" }),
   "",
   "[1]",
   row("friction", { failure_class: "context-cap", usd: 1.5 }),
@@ -152,12 +153,21 @@ for (const [name, files] of Object.entries({
     });
   });
 
-void test("keeps only the events Python parses, with every key, in file order", () => {
+void test("keeps only the events Python reads, with every key, in file order", () => {
   within({ "assets.yaml": ASSETS, ...LEDGER }, (home) => {
     const { rows } = load(home);
     assert.deepEqual(
       rows.map((r) => r["event"]),
-      ["select", "select", "complete", "complete", "review-round", "implementation", "friction"],
+      [
+        "select",
+        "select",
+        "complete",
+        "complete",
+        "review-round",
+        "implementation",
+        "instance-hold",
+        "friction",
+      ],
     );
     assert.equal(rows[0]?.["note"], "kept raw");
   });

@@ -12,7 +12,10 @@ import { skillFile } from "../skill-dir.ts";
 import { assetsPresent } from "./assets-shape.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-/** `_PARSED_EVENT_BYTES` in `orch_selection_history.py`; usage and gate rows are not among them. */
+/**
+ * `_PARSED_EVENT_BYTES` in `orch_selection_history.py`, plus the `instance-hold` rows the instance
+ * cap scan reads to release a slot. Usage and gate rows are not among them.
+ */
 const EVENTS: readonly string[] = [
   "ReviewFindingAdjudicated",
   "capacity",
@@ -32,6 +35,7 @@ const EVENTS: readonly string[] = [
   "identity-correction",
   "self-review",
   "select-floor",
+  "instance-hold",
   "merge-review-chain",
   "dispatch",
   "dispatch-hold",
