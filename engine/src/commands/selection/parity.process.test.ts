@@ -37,6 +37,11 @@ type Case = {
   /** Symbolic links below the working directory: path -> target. */
   links?: Record<string, string>;
   defers?: boolean;
+  /** The exit code Python refuses a deferred call with. */
+  refused?: number;
+  /** The harness the oracle runs under, and a line only its overlay makes it print. */
+  harness?: string;
+  says?: string;
 };
 
 // "- Implement: " followed by a byte that is not UTF-8.
@@ -169,7 +174,29 @@ const cases: Case[] = [
     files: { "alt.yaml": prefs("orchestrator:", "  tiers:", "    1: T4") },
   }),
   classify("missing assets flag path", [...rubric(0, 0, 0, 0, 0, 1), "--assets", "nowhere.yaml"]),
-  classify("repeated flag keeps the last", [...rubric(1, 1, 1, 1, 1, 1), "--size", "0"]),
+  classify("repeated valid flag", [...rubric(1, 1, 1, 1, 1, 1), "--size", "0"], { defers: true }),
+  classify("repeated switch", [...rubric(0, 0, 0, 0, 0, 0), "--full", "--full"]),
+  ...["x", "9", ""].map((bad) =>
+    classify(`repeated flag after invalid "${bad}"`, ["--size", bad, ...rubric(1, 1, 1, 1, 1, 1)], {
+      defers: true,
+      refused: 2,
+    }),
+  ),
+  ...[["--assets="], ["--assets", ""], ["--assets= \t"]].map((args) =>
+    classify("blank " + JSON.stringify(args), [...rubric(0, 0, 0, 0, 0, 0), ...args], {
+      defers: true,
+      refused: 1,
+    }),
+  ),
+  classify("dash value", [...rubric(0, 0, 0, 0, 0, 0), "--assets", "-x"], {
+    defers: true,
+    refused: 2,
+  }),
+  ...[["--assets="], ["--repo="]].map((args) =>
+    policyCase("blank " + args.join(), undefined, { args, defers: true, refused: 1 }),
+  ),
+  policyCase("dash value", undefined, { args: ["--assets", "-x"], defers: true, refused: 2 }),
+  surface("blank assets", ["--assets="], { defers: true, refused: 1 }),
   classify("score out of range", [
     ...rubric(1, 1, 1, 1, 1, 1).slice(0, 0),
     "--size",
@@ -496,6 +523,13 @@ const cases: Case[] = [
       "  orchestrator_min_hours: 1.5",
     ),
   }),
+  classify("harness overlay", rubric(0, 0, 0, 0, 0, 1), {
+    assets:
+      "harnesses:\n  t3:\n    preferences:\n      orchestrator:\n        tiers:\n          1: T4\n",
+    defers: true,
+    harness: "t3",
+    says: "orchestrator: T4",
+  }),
   classify("float threshold in assets", rubric(0, 0, 0, 0, 0, 0), {
     assets: prefs("surface:", "  orchestrator_min_phases: 2.0"),
   }),
@@ -587,11 +621,16 @@ for (const spec of cases) {
           AGENT_ORCHESTRATION_ASSETS: assets,
           LANG: "C.UTF-8",
           PYTHONDONTWRITEBYTECODE: "1",
+          AGENT_ORCHESTRATION_HARNESS: spec.harness,
         },
       });
       const after = [listing(home), listing(work)];
       if (spec.defers === true) {
         assert.equal(actual.kind, "defer", spec.name);
+        if (spec.refused !== undefined)
+          assert.equal(expected.status, spec.refused, expected.stderr);
+        if (spec.says !== undefined)
+          assert.ok(expected.stdout.includes(spec.says), expected.stdout);
         return;
       }
       assert.equal(actual.kind, "handled", JSON.stringify(actual));

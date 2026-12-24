@@ -43,9 +43,18 @@ export function wholeNumber(text: string): number {
   return Number(text);
 }
 
+// The only `-` tokens argparse reads as a separate value.
+const negative = pythonRegex(String.raw`^-(?:\d+|\d*\.\d+)$`);
+const printable = pythonRegex(String.raw`[!-~]`);
+// Python refuses a blank path while parsing, before the command runs.
+const PATHS = ["--assets", "--repo"];
+
 type Flags = Map<string, string | true>;
 
-/** Strict `--flag value` / `--flag=value` reader; anything else defers to argparse. */
+/**
+ * Strict `--flag value` / `--flag=value` reader; anything else defers to argparse. So do a valued
+ * flag given twice (argparse checks every occurrence) and a blank path.
+ */
 export function readFlags(
   argv: readonly string[],
   valued: readonly string[],
@@ -59,7 +68,10 @@ export function readFlags(
     if (switches.includes(name) && cut < 0) found.set(name, true);
     else if (valued.includes(name)) {
       const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-      if (value === undefined || (cut < 0 && value.startsWith("--"))) deferNow("flag value");
+      if (value === undefined) deferNow("flag value");
+      if (PATHS.includes(name) && !printable.test(value)) deferNow("blank path");
+      if (cut < 0 && value.startsWith("-") && !negative.test(value)) deferNow("flag value");
+      if (found.has(name)) deferNow("repeated flag");
       found.set(name, value);
     } else deferNow("flag needs argparse");
   }

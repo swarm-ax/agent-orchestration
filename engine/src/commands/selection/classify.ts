@@ -4,6 +4,7 @@ import { preference, type YamlMap } from "../../core/entry.ts";
 import { readAssets } from "./io.ts";
 import {
   action,
+  deferNow,
   flagText,
   guarded,
   handled,
@@ -55,10 +56,9 @@ export function runClassify(argv: readonly string[], env: SelectionEnv): Selecti
     const complexity =
       total <= 1 ? "trivial" : total <= 3 ? "standard" : total <= 6 ? "hard" : "frontier";
     const risk = ["low", "medium", "high"][consequences] ?? "high";
-    const tier = orchestratorTier(
-      readAssets(resolve(env.cwd, flagText(flags, "--assets", env.assetsPath))),
-      coordination,
-    );
+    const assets = readAssets(resolve(env.cwd, flagText(flags, "--assets", env.assetsPath)));
+    if (assets.has("harnesses")) deferNow("harness preference overlays");
+    const tier = orchestratorTier(assets, coordination);
     return handled(0, [
       `complexity: ${complexity} (size ${size} + uncertainty ${uncertainty} + deps ${deps} + verification ${verification} = ${total})`,
       `risk: ${risk} (consequences ${consequences})`,
