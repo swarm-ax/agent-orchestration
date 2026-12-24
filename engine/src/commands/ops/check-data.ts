@@ -3,13 +3,8 @@ import { isDeepStrictEqual } from "node:util";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { resolveModel } from "../../reviewer-selection/entry.ts";
+import { oneOf, plainPreferences, type Rule } from "./check-prefs.ts";
 
-type Rule = (value: YamlValue) => boolean;
-
-const oneOf = (names: string): Rule => {
-  const all = names.split(" ");
-  return (value) => typeof value === "string" && all.includes(value);
-};
 const scalar: Rule = (value) => !(value instanceof Map) && !Array.isArray(value);
 const text: Rule = (value) => typeof value === "string" && value.trim() !== "";
 const list =
@@ -70,13 +65,6 @@ function shaped(value: YamlValue, rules: Record<string, Rule>): boolean {
 /** A provider Python has no diagnostic for; a key outside the list is not proven silent. */
 export const plainPool = (value: YamlValue): boolean => shaped(value, PROVIDER);
 
-function within(value: YamlValue, example: YamlValue | undefined): boolean {
-  if (typeof value === "boolean") return typeof example === "boolean";
-  if (value instanceof Map && example instanceof Map)
-    return [...value].every(([key, item]) => within(item, example.get(key)));
-  return example !== undefined && isDeepStrictEqual(value, example);
-}
-
 const str = (value: YamlValue | undefined): string => (typeof value === "string" ? value : "");
 const outside = pythonRegex("[^a-z0-9]+");
 const slug = (value: YamlValue): string =>
@@ -116,7 +104,7 @@ export function plainAssets(assets: YamlMap, example: YamlMap, catalog: YamlMap)
   if (!isDeepStrictEqual(assets.get("harnesses") ?? new Map<string, YamlValue>(), new Map()))
     return false;
   const preferences = assets.get("preferences") ?? new Map<string, YamlValue>();
-  if (!(preferences instanceof Map) || !within(preferences, example.get("preferences")))
+  if (!(preferences instanceof Map) || !plainPreferences(preferences, example.get("preferences")))
     return false;
   const providers = assets.get("providers") ?? [];
   if (!Array.isArray(providers)) return false;

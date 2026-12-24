@@ -1,0 +1,120 @@
+import { isDeepStrictEqual } from "node:util";
+
+import type { YamlValue } from "../../core/yaml.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { validPrefixes } from "../plans/state-prefixes.ts";
+
+export type Rule = (value: YamlValue) => boolean;
+
+export const oneOf = (names: string): Rule => {
+  const all = names.split(" ");
+  return (value) => typeof value === "string" && all.includes(value);
+};
+
+// The reader defers a float that equals an integer, so an integral number here was written as one.
+const whole =
+  (low: number, high: number): Rule =>
+  (value) =>
+    Number.isInteger(value) && Number(value) >= low && Number(value) <= high;
+const INT_MAX = 2 ** 31 - 1;
+const positive = whole(1, INT_MAX);
+const natural = whole(0, INT_MAX);
+const flag: Rule = (value) => typeof value === "boolean";
+const ratio: Rule = (value) => typeof value === "number" && value >= 0 && value <= 1;
+const sources = oneOf("llm local");
+const language = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
+
+const group = (rule: Rule, keys: string): [string, Rule][] =>
+  keys.split(" ").map((key) => [key, rule]);
+
+/**
+ * Preferences whose value `check` only validates: an accepted one prints nothing and moves no other
+ * line. Every other preference still has to equal the shipped example.
+ */
+const RULES = new Map<string, Rule>([
+  ["runtime.engine", oneOf("python hybrid ts")],
+  ["runtime.native", flag],
+  ["daemon.mode", oneOf("off auto on")],
+  ["daemon.durability", oneOf("off on")],
+  ["daemon.event_capacity", whole(1, 65_536)],
+  ["daemon.http_port", whole(0, 65_535)],
+  ["daemon.idle_exit_seconds", whole(1, 2_147_483)],
+  ["daemon.group_commit_ms", whole(0, 25)],
+  ["fleet.supervisor", oneOf("off on")],
+  ["fleet.exception_digest_top_k", whole(1, 50)],
+  ["fleet.exception_digest_max_tokens", whole(500, 4000)],
+  ["tick.outbox_max_bytes", whole(4096, INT_MAX)],
+  ["tick.timer_minutes", whole(2, 60)],
+  [
+    "tick.sources",
+    (value) =>
+      value === "auto" ||
+      sources(value) ||
+      (Array.isArray(value) && value.length > 0 && value.every(sources)),
+  ],
+  ["handback.summary_bytes", whole(256, 65_536)],
+  ["supervision.report_progress", oneOf("on-state-change always")],
+  ["release.notify", oneOf("active-only all none")],
+  ["new_conversations", oneOf("ask allow")],
+  ["design_checkpoints", oneOf("ask delegate")],
+  ["rebalance", oneOf("auto suggest off")],
+  ["worker_self_review", oneOf("none cheap full")],
+  ["prod_changes", oneOf("delegate direct-on-incident ask")],
+  ["prod_window_override", oneOf("ask allow")],
+  ["worktrees.retire", oneOf("advise auto off")],
+  ["board.language", (value) => typeof value === "string" && language.test(value)],
+  ["board.state_prefixes", (value) => validPrefixes(value) !== undefined],
+  ...group(
+    positive,
+    "tick.interval_minutes tick.stall_minutes tick.max_quiet_ticks tick.pr_hold_hours " +
+      "tick.signal_timeout_seconds select.early_handback_window_hours board.stale_hours " +
+      "board.owner_question_reminder_hours board.forge_batch_size board.forge_timeout_seconds " +
+      "board.issue_growth_days board.thread_id_max_chars ledger.usage_source_bytes " +
+      "ledger.usage_max_rows ledger.retention_days ledger.optimistic_attempts " +
+      "ledger.daily_min_baseline_rows ledger.index_timeout_ms ledger.index_rebuild_attempts " +
+      "history.continuation_hours history.quality_window_minutes history.quality_min_turns " +
+      "refusal.max_families selection.receipt_ttl_hours select.measured_cost.min_items " +
+      "select.measured_cost.window_days backlog.auto_signal_threshold",
+  ),
+  ...group(
+    natural,
+    "tick.jitter_seconds select.early_handback_limit followups.expire_after_days " +
+      "board.close_after_days board.forge_cache_ttl_seconds ledger.rotate_bytes " +
+      "ledger.usage_rotate_bytes ledger.usage_live_seconds ledger.quota_sample_min_minutes " +
+      "relative_reset_lag_minutes refusal.retries worktrees.min_idle_hours " +
+      "worktrees.advise_over",
+  ),
+  ...group(
+    flag,
+    "handback.auto_classify select.count_design_blocks select.measured_cost.enabled " +
+      "board.reconcile ledger.usage_enabled ledger.retention_enabled ledger.index " +
+      "history.quality_events report_acks refusal.reword_first usage.flag_unapproved_fast",
+  ),
+  ...group(
+    ratio,
+    "ledger.daily_min_ratio ledger.session_export_skip_ratio ledger.context_unknown_window_ratio",
+  ),
+]);
+
+/**
+ * `preferences` that `check` reports nothing about: each leaf is the shipped one (any boolean where a
+ * boolean ships) or passes its rule.
+ */
+export function plainPreferences(
+  value: YamlValue,
+  example: YamlValue | undefined,
+  path = "",
+): boolean {
+  if (example !== undefined && isDeepStrictEqual(value, example)) return true;
+  if (typeof value === "boolean" && typeof example === "boolean") return true;
+  const rule = RULES.get(path);
+  if (rule !== undefined) return rule(value);
+  if (!(value instanceof Map && example instanceof Map)) return false;
+  return [...value].every(
+    ([key, item]) =>
+      // A literal dotted key is unknown to Python, not the nested key of the same spelling.
+      typeof key === "string" &&
+      !key.includes(".") &&
+      plainPreferences(item, example.get(key), path === "" ? key : `${path}.${key}`),
+  );
+}
