@@ -132,6 +132,15 @@ void test("plan ready matches Python for active, fenced and scoped pause records
     ((await typescript(inferred)) as Shape).ready.map((r) => r.id),
     ["a"],
   );
+  // An astral word character before `#13` hides that ref from Python's lookbehind.
+  const astral = plan(
+    root,
+    "astral",
+    [repo, pause({ "ref #13": "x" })],
+    [...rows, ["i", "pending", "\u{1d400}#13"]],
+  );
+  assert.deepEqual(await typescript(astral), python(root, astral).shape);
+  assert.ok(((await typescript(astral)) as Shape).ready.some((r) => r.id === "i"));
 });
 
 void test("plan ready matches Python for dispatch receipts and pending reservations", async (t) => {
