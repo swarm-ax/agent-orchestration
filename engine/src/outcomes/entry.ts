@@ -9,3 +9,4 @@ export { calibrationSettings } from "./settings.ts";
 export type { Settings } from "./settings.ts";
 export { calibrationFit, discountKey, quality, roundHalfEven, VERSION_WEIGHT } from "./fit.ts";
 export type { Estimate, Fit, Rates, Stratum } from "./fit.ts";
+export { calibrationSignals, rankingFit, selectionFit } from "./selection-fit.ts";
