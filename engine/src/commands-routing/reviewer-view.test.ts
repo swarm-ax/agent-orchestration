@@ -1,0 +1,61 @@
+// The readings of `reviewer-view.ts` no sandboxed host reaches: the assets check refuses the input,
+// or the shipped catalog has no such score.
+import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { PyFloat } from "../commands/landing/forge/py-json.ts";
+import { scores, spendsSpare, viewed } from "./reviewer-view.ts";
+import { guarded, handled } from "./types.ts";
+
+void test("a score keeps the int or float Python writes, once per rung", () => {
+  const rated = [
+    ["a", 57.5],
+    ["b", 60],
+    ["a", 1],
+  ] as const;
+  const found = scores(rated, join(tmpdir(), "no-such", "plans"));
+  assert.deepEqual(
+    [...found],
+    [
+      ["a", new Map([["capability", new PyFloat(57.5)]])],
+      ["b", new Map([["capability", 60]])],
+    ],
+  );
+});
+
+const spends = (tier: string | undefined, approved?: unknown) => {
+  const pool = new Map(tier === undefined ? [] : [["service_tier", tier]]);
+  const preferences = new Map(approved === undefined ? [] : [["approved_fast", approved]]);
+  let out: boolean | undefined;
+  const run = guarded(() => {
+    out = spendsSpare(new Map([["preferences", preferences as never]]), pool);
+    return handled(0, []);
+  });
+  return run.kind === "defer" ? run.reason : out;
+};
+
+void test("a tier Python could grant defers, and one it may grant reports no spare", () => {
+  assert.equal(spends(undefined), true);
+  assert.equal(spends("default", ["codex"]), true);
+  assert.equal(spends("fast"), "a fast service tier");
+  assert.equal(spends("fast-when-approved"), false);
+  assert.equal(spends("fast-when-approved", []), false);
+  assert.equal(spends("fast-when-approved", ["codex"]), "a fast service tier");
+  assert.equal(spends("fast-when-approved", 1), "a fast service tier");
+  assert.equal(spends("ultrafast"), false);
+});
+
+void test("an alias two pools claim is Python's to route", () => {
+  const claims = (id: string) =>
+    new Map<string, string | string[]>([
+      ["id", id],
+      ["aliases", ["x"]],
+    ]);
+  const run = guarded(() => {
+    viewed(new Map([["providers", [claims("a"), claims("b")]]]), []);
+    return handled(0, []);
+  });
+  assert.deepEqual(run, { kind: "defer", reason: "an ambiguous provider alias" });
+});

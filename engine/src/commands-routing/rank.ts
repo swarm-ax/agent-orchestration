@@ -14,9 +14,9 @@ import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "
 type Model = models.CatalogModel;
 
 const ROUTED = pythonRegex(String.raw`[^ -~]|[:/@+,;&|]|\s(?:and|with)\s`, "i");
-const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
-const COSTS = ["cheap", "normal", "expensive", "emergency"];
-const POLICIES = ["ending", "spend-first", "normal", "preserve"];
+export const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
+export const COSTS = ["cheap", "normal", "expensive", "emergency"];
+export const POLICIES = ["ending", "spend-first", "normal", "preserve"];
 const COMPLEXITY = ["trivial", "standard", "hard", "frontier"];
 const BY_PROVIDER = [
   "provider exhausted",
@@ -86,12 +86,14 @@ function independent(author: Model, model: Model): boolean {
   return touch ? deferNow("model identity needs Python") : true;
 }
 
-function bestEffort(
+type Effort = { effort: string; score: number; top: number; rated: [string, number][] };
+
+export function bestEffort(
   model: Model,
   blocked: ReadonlySet<string | null>,
   floor: number,
   cap: string | undefined,
-) {
+): Effort | string {
   const last = cap === undefined ? EFFORTS.length - 1 : EFFORTS.indexOf(cap);
   models.hasEffort(model, 0, blocked);
   const scores = model.get("scores");
@@ -121,12 +123,14 @@ function bestEffort(
     : `no non-emergency effort${capped} reaches ${floor}`;
 }
 
-function quota(
+type Offer = { pool: YamlMap; group: YamlMap | undefined; state: string };
+
+export function quota(
   context: Context,
   pair: string,
   found: Model | undefined,
   note: (r: string) => undefined,
-) {
+): Offer | undefined {
   const provider = pair.slice(0, pair.indexOf(":"));
   const mid = pair.slice(provider.length + 1);
   const { pool, status, expired } = models.providerState(context.assets, provider, context.now);
@@ -136,7 +140,7 @@ function quota(
     return note("pay-per-use/avoid, skipped");
   if (status === "exhausted") return note("provider exhausted");
   const group = models.modelGroup(pool, mid, found);
-  if (group === undefined) return { pool, group: undefined as YamlMap | undefined, state: status };
+  if (group === undefined) return { pool, group: undefined, state: status };
   const name = group.get("name") as string;
   const state = models.scopeState(group, context.now);
   if (state.expired)
@@ -153,7 +157,7 @@ function quota(
   return { pool, group, state: state.status };
 }
 
-function catalogSkip(found: Model | undefined, ladder: boolean): string | undefined {
+export function catalogSkip(found: Model | undefined, ladder: boolean): string | undefined {
   if (found === undefined)
     return "not in catalog -> research once (references/research-unrated.md)";
   if (found.get("cost") === "emergency") return "emergency, skipped";
@@ -206,7 +210,7 @@ function consider(context: Context, scan: Scan, pair: string): void {
   scan.rows.push({ pair, provider, model: found, id, ...calibration, effort, rated, key });
 }
 
-const before = (a: readonly number[], b: readonly number[]): number => {
+export const before = (a: readonly number[], b: readonly number[]): number => {
   const at = a.findIndex((value, index) => value !== b[index]);
   return at < 0 ? 0 : (a[at] ?? 0) - (b[at] ?? 0);
 };
