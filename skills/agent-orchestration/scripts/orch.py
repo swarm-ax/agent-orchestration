@@ -32,16 +32,22 @@ if __name__ == "__main__":
     # Hand a direct call to the sibling launcher unless the launcher would pick Python (skill_main in
     # orch-launcher.sh). Its Python answer is this process or the engine's child; _AO_HANDED_OFF bounds a
     # forking python3. Both markers stop here and stay outside the AO_ names the engine treats as steering.
+    # AO_PYTHON_CLI naming this file marks a launcher's child that lost them. Text the engine refuses as lossy
+    # (U+FFFD or bytes that are not UTF-8, lossy in engine/src/dispatcher.ts) stays in Python.
     _answer = os.environ.pop("_AO_LAUNCHER_PID", None) in (str(os.getpid()), str(os.getppid()))
     if not os.environ.pop("_AO_HANDED_OFF", None) and not _answer and os.environ.get("AO_NATIVE") != "0" \
             and (os.environ.get("AO_ENGINE") or "python") != "python":
         import shutil
 
         _launcher = os.path.join(os.path.dirname(__file__), "orch")
-        if os.path.isfile(_launcher) and os.access(_launcher, os.X_OK) and shutil.which("python3"):
+        _cli = os.environ.get("AO_PYTHON_CLI")
+        _text = "\0".join([__file__, *sys.argv[1:], *os.environ, *os.environ.values()])
+        if os.path.isfile(_launcher) and os.access(_launcher, os.X_OK) and shutil.which("python3") \
+                and not (_cli and (_cli == __file__ or os.path.realpath(_cli) == os.path.realpath(__file__))) \
+                and "\ufffd" not in _text and _text == _text.encode(errors="ignore").decode():
             try:
                 os.execve(_launcher, [_launcher, *sys.argv[1:]], {**os.environ, "_AO_HANDED_OFF": "1"})
-            except OSError:
+            except (OSError, ValueError):
                 pass
     if sys.argv[1:] in (["-h"], ["--help"]):
         _load_sibling("orch_cli", "orch_cli.py").build_parser(lazy=True).print_help()

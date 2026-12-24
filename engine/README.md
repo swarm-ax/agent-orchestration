@@ -376,6 +376,6 @@ The engine also reads the skill's `SKILL.md`, `catalog.yaml` and
 Unless `AO_ENGINE` is unset, empty or `python`, or `AO_NATIVE` is `0`,
 that `orch.py` hands a call to the `scripts/orch` beside it. The launcher
 marks its own Python answers with `_AO_LAUNCHER_PID`, and the checkout
-bridge marks the engine's. A binary started without the launcher and
-with an absolute `AO_PYTHON_CLI` sends each Python answer through
-`scripts/orch` once more. Set `_AO_HANDED_OFF=1` to keep it in Python.
+bridge marks the engine's. The script that `AO_PYTHON_CLI` names never
+hands a call off. Neither does a call whose arguments or environment
+hold U+FFFD or bytes that are not UTF-8, because the engine refuses them.

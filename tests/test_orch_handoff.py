@@ -21,6 +21,14 @@ THROUGH_PYTHON = {
     "forking wrapper": "export _AO_LAUNCHER_PID=$$\nsh -c 'python3 \"$0\" \"$@\"; exit $?' \"${0%/*}/orch.py\" \"$@\"\n"
                        "exit $?\n",
 }
+# Execs argv with the caller's environment plus an entry of empty name, which os.environ keeps and os.execve refuses.
+RAW_EXECVE = ("import ctypes, os, sys\n"
+              "args = [os.fsencode(a) for a in sys.argv[1:]]\n"
+              "env = [b'=odd', *(k + b'=' + v for k, v in os.environb.items())]\n"
+              "argv = (ctypes.c_char_p * (len(args) + 1))(*args, None)\n"
+              "envp = (ctypes.c_char_p * (len(env) + 1))(*env, None)\n"
+              "ctypes.CDLL(None, use_errno=True).execve(args[0], argv, envp)\n"
+              "sys.exit(f'execve: errno {ctypes.get_errno()}')\n")
 
 
 class DirectCall(unittest.TestCase):
@@ -97,6 +105,42 @@ class DirectCall(unittest.TestCase):
                 # The launcher answers through python3 on PATH, so without one the direct call keeps its own.
                 env = {"PATH": str(empty)} if case == "no python3 on PATH" else {}
                 self.assert_python(self.orch("--help", AO_ENGINE="hybrid", **env))
+
+    def test_what_the_engine_would_refuse_stays_in_python(self):
+        # The engine refuses arguments and variables it cannot carry losslessly (lossy in engine/src/dispatcher.ts).
+        self.fake(ECHO)
+        for case, args, extra in (("non-UTF-8 argument", [b"x\xff"], {}), ("U+FFFD argument", ["x\ufffdy"], {}),
+                                  ("U+FFFD variable", [], {"NOTE": "x\ufffdy"}),
+                                  ("non-UTF-8 variable", [], {b"NOTE": b"x\xff"}), ("non-UTF-8 name", [], {b"N\xff": b"1"})):
+            with self.subTest(case):
+                run = [sys.executable, self.scripts / "orch.py", "--help", *args]
+                python, hybrid = (subprocess.run(run, env=self.env | extra | {"AO_ENGINE": engine}, capture_output=True,
+                                                 stdin=subprocess.DEVNULL, timeout=60) for engine in ("python", "hybrid"))
+                self.assertEqual((hybrid.stdout, hybrid.stderr, hybrid.returncode),
+                                 (python.stdout, python.stderr, python.returncode))
+                self.assertEqual(self.launches(), [])
+
+    def test_an_environment_that_execve_refuses_keeps_python(self):
+        self.fake(ECHO)
+        done = subprocess.run([sys.executable, "-c", RAW_EXECVE, sys.executable, self.scripts / "orch.py", "--help"],
+                              env=self.env | {"AO_ENGINE": "hybrid"}, stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=60)
+        self.assert_python(done)
+
+    def test_a_python_child_that_lost_the_markers_ends_in_one_pass(self):
+        # The real launcher's engine forwards only AO_* variables: AO_PYTHON_CLI, set by the launcher, still stops it.
+        engine = self.root / "engine"
+        engine.write_text(f'#!/bin/sh\necho "$*" >> "{self.log}"\n[ "$(wc -l < "{self.log}")" -le 5 ] || exit 99\n'
+                          'exec env -i AO_ENGINE="$AO_ENGINE" AO_BIN_PATH="$AO_BIN_PATH" AO_PYTHON_CLI="$AO_PYTHON_CLI" '
+                          f'"{sys.executable}" "$AO_PYTHON_CLI" "$@"\n')
+        engine.chmod(0o755)
+        self.assert_python(self.orch("--help", AO_ENGINE="hybrid", AO_BIN_PATH=str(engine)), ["--help"])
+        self.fake(ECHO)
+        (self.root / "link").symlink_to(self.scripts)
+        self.assert_python(self.orch("--help", AO_ENGINE="hybrid", AO_PYTHON_CLI=str(self.root / "link/orch.py")))
+        # A variable that names another orch.py does not stop the hand-off.
+        other = self.orch("--help", AO_ENGINE="hybrid", AO_PYTHON_CLI=str(self.root / "orch.py"))
+        self.assertEqual(other.stdout, b"[1][--help]\n")
 
     def test_exec_keeps_the_process_so_exit_codes_and_signals_pass_through(self):
         self.fake("echo $$\nexit 3\n")
