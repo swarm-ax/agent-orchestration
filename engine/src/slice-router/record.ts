@@ -81,6 +81,14 @@ const SUBCOMMANDS: ReadonlyMap<string, readonly string[]> = new Map([
   ["plan", ["close", "reopen"]],
 ]);
 
+/**
+ * The subcommand a record names for `command args`, as the counts key a form.
+ *
+ * @public
+ */
+export const subcommandOf = (command: string, args: readonly string[]): string | undefined =>
+  SUBCOMMANDS.get(command)?.find((name) => name === args[0]);
+
 /** The defer reasons that are fixed text; anything else may embed input and becomes `other`. */
 const REASONS: ReadonlySet<string> = new Set([
   // The router and the dispatchers.
@@ -226,7 +234,7 @@ export function recordCall(
       v: 1,
       at: new Date().toISOString(),
       command,
-      sub: SUBCOMMANDS.get(command)?.find((name) => name === args[0]),
+      sub: subcommandOf(command, args),
       flags: flagsOf(args),
       stage: approved(argv) ? 1 : null,
       exit: "exit" in outcome ? outcome.exit : undefined,

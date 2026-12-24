@@ -420,6 +420,7 @@ jobs:
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: 1/4
+      AO_REQUIRE_ENGINE_SANDBOX: "1"
     steps: &process-steps
       - *checkout
       - *node
@@ -438,6 +439,7 @@ jobs:
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: 2/4
+      AO_REQUIRE_ENGINE_SANDBOX: "1"
     steps: *process-steps
 
   ts-process-3:
@@ -448,6 +450,7 @@ jobs:
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: 3/4
+      AO_REQUIRE_ENGINE_SANDBOX: "1"
     steps: *process-steps
 
   ts-process-4:
@@ -458,6 +461,7 @@ jobs:
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: 4/4
+      AO_REQUIRE_ENGINE_SANDBOX: "1"
     steps: *process-steps
 
   # Runs only the engine tests that read references/ or SKILL.md when just those skill files changed.

@@ -1,0 +1,118 @@
+// #617 twin replay T3a: the report by form, the command and the subcommand the call records name.
+// Real and generated calls are counted apart and judged apart, never added for a threshold. A
+// form's source passes with at least `min` distinct compared calls (a call whose folder is gone is
+// not compared), none diverged and none deferred but wrote. Skipped calls are counted by form and
+// reason. Lines hold counts and fixed words only: a command `orch.py` does not name is `other`.
+// The report says what the boxes leave out: the daemon, live lock holders, /tmp and the runtime
+// folder.
+import { subcommandOf } from "../../../src/slice-router/record.ts";
+import type { Reason } from "./calls.ts";
+import type { Row, Verdict } from "./replay.ts";
+
+const VERDICTS = [
+  "answered equal",
+  "deferred without writing",
+  "deferred but wrote",
+  "diverged",
+  "no working folder",
+] as const satisfies readonly Verdict[];
+const REASONS = ["variable", "pattern", "unparsed"] as const satisfies readonly Reason[];
+
+/** One distinct call that was replayed, how many times it was made, and its row. */
+export interface Replayed {
+  readonly argv: readonly string[];
+  readonly count: number;
+  readonly row: Row;
+}
+
+interface Counts {
+  distinct: number;
+  total: number;
+  verdicts: Record<Verdict, number>;
+}
+
+export interface Form {
+  readonly real: Counts;
+  readonly generated: Counts;
+  readonly skipped: Record<Reason, number>;
+}
+
+/** The form of `argv`: `other` unless `known` (the commands `orch.py` takes) holds its command. */
+export function formOf(
+  [command = "", ...args]: readonly string[],
+  known: ReadonlySet<string>,
+): string {
+  if (!known.has(command)) return "other";
+  const sub = subcommandOf(command, args);
+  return sub === undefined ? command : `${command} ${sub}`;
+}
+
+const counts = (): Counts => ({
+  distinct: 0,
+  total: 0,
+  verdicts: Object.fromEntries(VERDICTS.map((name) => [name, 0])) as Record<Verdict, number>,
+});
+
+/** The forms of the calls, by name. */
+export function tally(
+  calls: {
+    readonly real: readonly Replayed[];
+    readonly generated: readonly Replayed[];
+    readonly skipped: readonly { argv: readonly string[]; count: number; skip?: Reason }[];
+  },
+  known: ReadonlySet<string>,
+): Map<string, Form> {
+  const forms = new Map<string, Form>();
+  const formAt = (argv: readonly string[]): Form => {
+    const name = formOf(argv, known);
+    const skipped = Object.fromEntries(REASONS.map((reason) => [reason, 0]));
+    const form = forms.get(name) ?? { real: counts(), generated: counts(), skipped };
+    forms.set(name, form as Form);
+    return form as Form;
+  };
+  for (const source of ["real", "generated"] as const)
+    for (const { argv, count, row } of calls[source]) {
+      const side = formAt(argv)[source];
+      side.distinct++;
+      side.total += count;
+      side.verdicts[row.verdict]++;
+    }
+  for (const { argv, count, skip } of calls.skipped)
+    if (skip !== undefined) formAt(argv).skipped[skip] += count;
+  return new Map([...forms].sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** One source of a form: it fails on any difference, and passes only with `min` compared calls. */
+function judged({ verdicts }: Counts, min: number): "pass" | "fail" | "too few calls" {
+  if (verdicts.diverged > 0 || verdicts["deferred but wrote"] > 0) return "fail";
+  const compared = VERDICTS.slice(0, 4).reduce((sum, name) => sum + verdicts[name], 0);
+  return compared < min ? "too few calls" : "pass";
+}
+
+/** How many forms fail on their real calls; generated calls never fail the real report. */
+export const failing = (forms: ReadonlyMap<string, Form>, min: number): number =>
+  [...forms.values()].filter((form) => judged(form.real, min) === "fail").length;
+
+/** The report's lines: the rule, one line per form, and the totals of each source. */
+export function report(forms: ReadonlyMap<string, Form>, min: number): string[] {
+  const totals = { real: new Map<string, number>(), generated: new Map<string, number>() };
+  const lines = [...forms].map(([name, { real, generated, skipped }]) => {
+    const [ours, theirs] = [judged(real, min), judged(generated, min)];
+    totals.real.set(ours, (totals.real.get(ours) ?? 0) + 1);
+    totals.generated.set(theirs, (totals.generated.get(theirs) ?? 0) + 1);
+    const verdicts = VERDICTS.map((verdict) => `${real.verdicts[verdict]} ${verdict}`).join(", ");
+    const skips = `${skipped.variable} with a variable, ${skipped.pattern} with a pattern, ${skipped.unparsed} unparsed`;
+    return (
+      `${name}: real ${real.distinct} distinct of ${real.total} calls (${verdicts}); skipped ${skips}; ` +
+      `generated ${generated.distinct} distinct; real ${ours}, generated ${theirs}`
+    );
+  });
+  const sum = (by: Map<string, number>) =>
+    ["pass", "fail", "too few calls"].map((verdict) => `${by.get(verdict) ?? 0} ${verdict}`);
+  return [
+    `twin replay: a form passes with at least ${min} distinct compared calls, 0 diverged and 0 deferred but wrote; real and generated calls are judged apart`,
+    "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace and with empty /tmp and runtime folders, so what needs the daemon or a live lock holder is not compared",
+    ...lines,
+    `real: ${sum(totals.real).join(", ")}; generated: ${sum(totals.generated).join(", ")}`,
+  ];
+}
