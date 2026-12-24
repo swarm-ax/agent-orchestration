@@ -135,6 +135,7 @@ void test("the report holds no value of the calls it replayed, and writes only i
     ]);
     const binary = join(top, "orch-native");
     writeFileSync(binary, '#!/bin/sh\nexec python3 -I "$AO_PYTHON_CLI" "$@"\n', { mode: 0o755 });
+    const beforeNative = snapshot(top);
     const native = spawnSync(
       process.execPath,
       [TWIN, "--scratch", scratch, "--engine-bin", binary],
@@ -156,6 +157,8 @@ void test("the report holds no value of the calls it replayed, and writes only i
       [true, true, true, true],
       "the binary handed every call to Python",
     );
+    assert.deepEqual(readdirSync(scratch), [], "the native run's work folder is gone");
+    assert.deepEqual(touched(beforeNative, snapshot(top)), [], "no path changed on the native run");
     const lost = spawnSync(process.execPath, [TWIN, "--scratch", join(top, "absent")], {
       env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
       encoding: "utf8",
@@ -275,6 +278,9 @@ void test("a flag the report does not take, or no home, prints its usage and exi
     [["extra"], "/nonexistent"],
     [["--engine-bin", "twin.ts"], "/nonexistent"],
     [["--engine-bin", "/nonexistent/orch"], "/nonexistent"],
+    [["--engine-bin", import.meta.dirname], "/nonexistent"],
+    [["--engine-bin", import.meta.filename], "/nonexistent"],
+    [["--engine-bin", `${"../".repeat(20)}bin/sh`], "/nonexistent"],
     [[], ""],
   ];
   for (const [flags, home] of cases) {
