@@ -4,7 +4,7 @@
 // sessions changed inside the window give their tool calls, each with its folder, counted once per
 // distinct form.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -141,6 +141,12 @@ void test("transcripts inside the window give their calls once per form and fold
     writeFileSync(join(codex, "old.jsonl"), use("o/scripts/orch.py severity", "/w", 1));
     utimesSync(join(codex, "old.jsonl"), new Date(since - 1000), new Date(since - 1000));
     writeFileSync(join(codex, "notes.txt"), use("o/scripts/orch.py severity", "/w", 1));
+    writeFileSync(join(claude, "locked.jsonl"), use("o/scripts/orch.py tick", "/w", 1), {
+      mode: 0,
+    });
+    symlinkSync(join(top, "gone"), join(claude, "gone.jsonl"));
+    mkdirSync(join(claude, "folder.jsonl"));
+    symlinkSync(join(claude, "0.jsonl"), join(claude, "link.jsonl"));
     const found = extract(
       [join(top, "claude"), join(top, "codex"), join(top, "absent")],
       since,
@@ -162,6 +168,7 @@ void test("transcripts inside the window give their calls once per form and fold
       found.skipped.map(({ argv, cwd, count, skip }) => [argv.join(" "), cwd, count, skip]),
       [["board --mine", "/w", 1, "variable"]],
     );
+    assert.equal(found.unreadable, 4, "a locked file, two links and a folder are not read");
   } finally {
     rmSync(top, { recursive: true, force: true });
   }

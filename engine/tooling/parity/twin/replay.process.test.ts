@@ -79,6 +79,8 @@ elif command == "fail":
     sys.exit(3)
 elif command == "echo":
     print(rest[0])
+elif command == "file":
+    print(open(rest[0]).read(), end="")
 elif command == "fresh":
     print(uuid.uuid4())
 elif command == "env":
@@ -94,6 +96,7 @@ else:
         print(given.read())
 `;
 const STAMPS_ENGINE = `import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 const argv = JSON.parse(process.argv[2]);
 const [command] = argv;
@@ -104,6 +107,7 @@ const answers = {
   fail: [3, ""],
   daemon: [0, ""],
 };
+if (command === "file") answers.file = [0, readFileSync(argv[1], "utf8")];
 const [exit, stdout] = answers[command] ?? [0, randomUUID() + "\\n"];
 const answer = { deferred: false, exit, stdout, stderr: "" };
 const deferred = { deferred: true, exit: null, stdout: "", stderr: "" };
@@ -275,6 +279,27 @@ void test("an id the calls found keeps its value, and a time is pinned or hidden
         ["env", "diverged", false],
       ],
     );
+  }));
+
+void test("both sides see a path under /tmp that the call names", () =>
+  inFakeHome((fixture) => {
+    const [orch, engine] = [join(fixture.top, "stamps.py"), join(fixture.top, "stamps.mjs")];
+    writeFileSync(orch, STAMPS);
+    writeFileSync(engine, STAMPS_ENGINE);
+    const named = mkdtempSync(join("/tmp", "ao-twin-named-"));
+    try {
+      writeFileSync(join(named, "receipt.json"), "kept\n");
+      const call = { argv: ["file", join(named, "receipt.json")], cwd: fixture.work };
+      const options = { ...fixture.options, orch, engine: [process.execPath, engine] };
+      const rows = replayed(fixture, [call], options);
+      if (rows !== undefined)
+        assert.deepEqual(
+          rows.map((row) => row.verdict),
+          ["answered equal"],
+        );
+    } finally {
+      rmSync(named, { recursive: true, force: true });
+    }
   }));
 
 void test("neither side reaches a daemon socket the caller's environment names", () =>

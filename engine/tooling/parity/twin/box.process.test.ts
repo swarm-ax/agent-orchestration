@@ -143,6 +143,15 @@ const holds = () =>
       [0, ""],
       "bwrap itself runs with no environment",
     );
+    const marker = join(copy.tmp, "ran");
+    const smuggled = [`/tmp/a\0--bind\0${top}\0/smuggled`];
+    const nuls = [{ env: { PATH, X: smuggled[0] ?? "" } }, { env: { PATH }, words: smuggled }];
+    for (const nul of [...nuls, { env: { PATH }, command: ["touch", `${marker}\0x`] }])
+      assert.equal(
+        inBox(copy, real, { cwd: top, command: ["touch", marker], ...nul }, 10_000).exit,
+        -1,
+      );
+    assert.equal(existsSync(marker), false, "an option or word with NUL never reaches bwrap");
     const bare = { cwd: top, env: { PATH: "/nonexistent" }, command: ["/usr/bin/env"] };
     assert.match(
       inBox(copy, real, bare, 10_000).stdout,

@@ -3,7 +3,8 @@
 // names, the user's runtime folder is hidden, the environment is only the call's and its TMPDIR, and
 // the box has no network and no other processes, and dies with the replay.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
@@ -58,6 +59,32 @@ void test("of /tmp the box shows only the paths the call names, read-only", () =
     ["/tmp/p", "/tmp/p"],
   ]);
   assert.ok(args.indexOf("/tmp/w") > args.indexOf("/tmp"), "after the empty /tmp");
+});
+
+void test("an engine's box shows the paths its call names, as words or after =", () => {
+  const argv = ["land-check", "--receipt", "/tmp/d/r.json", "--plans-dir=/tmp/p"];
+  const call = { ...CALL, command: ["/n/node", "/e/call.ts", JSON.stringify(argv)], words: argv };
+  assert.deepEqual(after(boxArgs(COPY, REAL, call), "--ro-bind-try", 2).slice(1), [
+    ["/tmp/d/r.json", "/tmp/d/r.json"],
+    ["/tmp/p", "/tmp/p"],
+  ]);
+});
+
+void test("a named path shows only when it, and what it leads to, is strictly under /tmp", () => {
+  const top = mkdtempSync(join("/tmp", "ao-twin-named-"));
+  try {
+    symlinkSync("/etc", join(top, "out"));
+    symlinkSync(top, join(top, "in"));
+    const words = ["/tmp", "/tmp/", "/tmp/.", "/tmp/..", "/tmp/a/../..", "/tmp/a/../b", "rel"];
+    words.push(join(top, "out"), join(top, "in"), "/tmpx/y", "--x=/tmp/..");
+    words.push(`${"../".repeat(40)}tmp/rel`);
+    assert.deepEqual(after(boxArgs(COPY, REAL, { ...CALL, words }), "--ro-bind-try", 2).slice(1), [
+      ["/tmp/b", "/tmp/b"],
+      [join(top, "in"), join(top, "in")],
+    ]);
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
 });
 
 void test("the box holds only the call's environment, its own TMPDIR and its folder", () => {

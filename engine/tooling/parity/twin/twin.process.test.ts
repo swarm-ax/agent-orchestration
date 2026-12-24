@@ -1,20 +1,30 @@
 // #617 twin replay T3a: the report over synthetic transcripts whose calls carry sentinel values. The
 // report names the engine and prints only counts and fixed words: no sentinel reaches stdout or
 // stderr, no path outside the private work folder changes, and the work folder is gone afterwards.
-// Without a working bwrap it prints the refusal instead, under the same guarantees.
+// Without a working bwrap it prints the refusal instead, under the same guarantees. Transcripts it
+// cannot read are counted, not printed, and a report with no form passing on real calls, or without
+// the commands orch.py takes, exits 1.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { bwrapWorks, REFUSAL } from "./box.ts";
 import { snapshot, touched } from "./tree.ts";
+import { run } from "./twin.ts";
 
-const TWIN = fileURLToPath(new URL("./twin.ts", import.meta.url));
+const TWIN = join(import.meta.dirname, "twin.ts");
 const SENTINEL = "sentinel-7f3a9c";
 const ASSETS = "version: 1\nupdated: 2026-11-20T09:00:00+00:00\npreferences: {}\nproviders: []\n";
 const PLAN = `# Fixture plan
@@ -112,8 +122,11 @@ void test("the report holds no value of the calls it replayed, and writes only i
     }
     assert.equal(done.stderr, "");
     assert.equal(done.status, 0);
-    assert.equal(done.stdout.split("\n")[1], "engine: node", "the report names its engine");
-    assert.deepEqual(done.stdout.split("\n").slice(3, -1), [
+    assert.deepEqual(done.stdout.split("\n").slice(1, 3), [
+      "engine: node",
+      "unreadable transcripts: 0",
+    ]);
+    assert.deepEqual(done.stdout.split("\n").slice(4, -1), [
       "board: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
       "classify: real 1 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
       "item: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
@@ -131,6 +144,63 @@ void test("the report holds no value of the calls it replayed, and writes only i
       "the work folder goes under --scratch",
     );
   } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+void test("unreadable transcripts are counted, and no real call compared exits 1", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-unread-"));
+  try {
+    const home = join(top, "home");
+    const transcripts = join(home, ".claude", "projects", "p");
+    mkdirSync(transcripts, { recursive: true });
+    mkdirSync(join(home, ".config", "agent-orchestration"), { recursive: true });
+    mkdirSync(join(home, ".local", "state", "agent-orchestration"), { recursive: true });
+    writeFileSync(join(transcripts, `${SENTINEL}-locked.jsonl`), "scripts/orch tick", { mode: 0 });
+    symlinkSync(join(top, SENTINEL), join(transcripts, `${SENTINEL}-gone.jsonl`));
+    mkdirSync(join(transcripts, `${SENTINEL}.jsonl`));
+    const scratch = join(top, "scratch");
+    mkdirSync(scratch);
+    const done = spawnSync(process.execPath, [TWIN, "--scratch", scratch], {
+      env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
+      encoding: "utf8",
+      timeout: 100_000,
+    });
+    assert.equal(`${done.stdout}${done.stderr}`.includes(SENTINEL), false, "no sentinel printed");
+    assert.equal(done.status, 1);
+    if (!bwrapWorks()) return;
+    const lines = done.stdout.split("\n");
+    assert.deepEqual(
+      [lines[2], lines.at(-2)],
+      [
+        "unreadable transcripts: 3",
+        "real: 0 pass, 0 fail, 0 too few calls; generated: 0 pass, 0 fail, 0 too few calls",
+      ],
+    );
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+void test("without the commands orch.py takes the report says so and exits 1", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-commands-"));
+  const write = process.stderr.write.bind(process.stderr);
+  let said = "";
+  try {
+    writeFileSync(join(top, "orch.py"), "print('no commands')\n");
+    process.stderr.write = (text: string) => ((said += text), true);
+    const code = run(["--scratch", top], { HOME: top }, join(top, "orch.py"));
+    process.stderr.write = write;
+    assert.deepEqual(
+      [code, said, readdirSync(top)],
+      [
+        1,
+        "the twin replay could not list orch.py's commands; action: run it where python3 runs orch.py\n",
+        ["orch.py"],
+      ],
+    );
+  } finally {
+    process.stderr.write = write;
     rmSync(top, { recursive: true, force: true });
   }
 });
