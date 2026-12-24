@@ -101,6 +101,26 @@ void test("the body of a here-document is the command's input, not a call", () =
   assert.deepEqual(orchCalls("scripts/orch item <<EOF\nscripts/orch tick", HOME), [
     { words: ["item"] },
   ]);
+  const twice = [
+    "cat <<A <<B",
+    "scripts/orch x",
+    "A",
+    "scripts/orch y",
+    "B",
+    "scripts/orch policy",
+  ];
+  assert.deepEqual(
+    orchCalls(twice.join("\n"), HOME),
+    [{ words: ["policy"] }],
+    "two here-documents opened on one line are read in turn",
+  );
+  const dashed = ["cat <<-END", "  END", "END ", "scripts/orch x", "\tEND"];
+  const plain = ["cat <<E", "\tE", "scripts/orch y", "E", "scripts/orch policy"];
+  assert.deepEqual(
+    orchCalls([...dashed, ...plain].join("\n"), HOME),
+    [{ words: ["policy"] }],
+    "only tabs may come before a <<- closer, and nothing else around a closer",
+  );
 });
 
 void test("transcripts inside the window give their calls once per form and folder", () => {
@@ -174,6 +194,26 @@ void test("transcripts inside the window give their calls once per form and fold
           2,
         ),
         call({ type: "custom_tool_call", input: 'cmd = "scripts/orch y"; exec({cmd})' }, 2),
+        call(
+          {
+            type: "custom_tool_call",
+            input: "tools.exec_command({cmd:`scripts/orch policy '$x'`})",
+          },
+          2,
+        ),
+        call(
+          {
+            type: "custom_tool_call",
+            input: "tools.exec_command({cmd:`scripts/orch tick \\\n--x`})",
+          },
+          2,
+        ),
+        ...[
+          'tools.exec_command({cmd:"sed -n 1,20p scripts/orch.py"})',
+          'tools.exec_command({cmd:"rg foo scripts/orch_review.py"})',
+          "*** Begin Patch\n*** Update File: scripts/orch_review.py\n@@\n-a\n+b\n*** End Patch",
+          'tools.exec_command({cmd:"python3 scripts/orch.py"})',
+        ].map((input) => call({ type: "custom_tool_call", input }, 2)),
       ].join("\n"),
     );
     writeFileSync(join(claude, "0.jsonl"), use("o/scripts/orch.py plan-check", "/w", 1));
@@ -202,6 +242,7 @@ void test("transcripts inside the window give their calls once per form and fold
         ["history --last 5", "/t", 1],
         ["severity", "/t", 1],
         ["scope", "/t", 1],
+        ["policy $x", "/t", 1],
       ],
     );
     assert.deepEqual(
@@ -210,7 +251,7 @@ void test("transcripts inside the window give their calls once per form and fold
         ["board --mine", "/w", 1, "variable"],
         ["tick", "/t", 1, "variable"],
         ["land-check ${pr}", "/t", 1, "variable"],
-        ["", "/t", 1, "unparsed"],
+        ["", "/t", 2, "unparsed"],
       ],
     );
     assert.equal(found.unreadable, 4, "a locked file, two links and a folder are not read");
