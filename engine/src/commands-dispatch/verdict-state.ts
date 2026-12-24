@@ -103,7 +103,7 @@ function parsedRow({ row, text }: Source): PyObject {
   const written = text ?? JSON.stringify(row);
   // `parseJson` keeps a float apart, which a parsed row cannot be written back from.
   if (text === undefined && written.includes(String.raw`\u0000float`))
-    deferNow("a float in a review row needs Python");
+    deferNow("a float in a review round needs Python");
   return pyJsonLoads(written) as PyObject;
 }
 
