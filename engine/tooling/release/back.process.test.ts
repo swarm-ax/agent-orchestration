@@ -199,3 +199,35 @@ void test("a rollback refuses a release that never reached stable", async (t) =>
     /never reached stable/u.test(error.message);
   await assert.rejects(back(rollback(w, { backTo: "v1.1.1" }).options), refused);
 });
+
+void test("a rollback forward on top of a deeper rollback keeps the --fixed guard", async (t) => {
+  const w = await released(t);
+  await release(w.run(w.C2));
+  await back(rollback(w).options);
+  await back(rollback(w, { backTo: "v1.1.0" }).options);
+  await assert.rejects(plan(w.run(w.C2).options), guarded);
+});
+
+void test("two rollbacks at once to different releases keep the newest bad cut, whichever wins", async (t) => {
+  for (const [first, second] of [
+    ["v1.0.0", "v1.1.0"],
+    ["v1.1.0", "v1.0.0"],
+  ] as const)
+    await t.test(`${first} wins over ${second}`, async (st) => {
+      const w = await released(st);
+      await release(w.run(w.C2));
+      let other: Promise<unknown> | undefined;
+      const after = async (step: string) => {
+        if (step === "tag" && other === undefined)
+          await (other = back(rollback(w, { backTo: first }).options));
+      };
+      await back(rollback(w, { backTo: second, after }).options);
+      await assert.rejects(plan(w.run(w.next(w.C2, {}), { fixed: w.C2 }).options), guarded);
+    });
+});
+
+void test("a rollback to the release already on stable does not turn the guard on", async (t) => {
+  const w = await released(t);
+  await back(rollback(w, { backTo: "v1.1.0" }).options);
+  await assert.doesNotReject(plan(w.run(w.C2).options));
+});

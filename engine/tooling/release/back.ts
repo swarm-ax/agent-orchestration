@@ -44,18 +44,17 @@ export function planBack(repo: string, tag: string, stable: string, reason: stri
   return { release, pins, from: { tree: source, version: pins.split(" ")[0] ?? "" } };
 }
 
-/**
- * The cut that `stable` went back from: the cut of the newest release below the rollbacks at its tip.
- * A rollback's cut is its parent's cut or older; a release's cut is always newer.
- */
+/** The newest cut released on stable, if the tip's cut is older: only rollbacks go back. */
 export function rolledBack(repo: string, stable: string): string | undefined {
   const git = gitAt(repo);
-  let bad: string | undefined;
-  for (let commit = stable; ;) {
-    const [parent = ""] = git(["show", "-s", "--format=%P", commit]).trim().split(" ");
-    const now = releaseCut(git, commit);
-    const before = parent === "" ? undefined : releaseCut(git, parent);
-    if (now === undefined || before === undefined || !isAncestor(repo, now, before)) return bad;
-    [bad, commit] = [before, parent];
+  const cuts: string[] = [];
+  for (const commit of git(["rev-list", "--first-parent", stable]).trim().split("\n")) {
+    const cut = releaseCut(git, commit);
+    if (cut === undefined) break;
+    cuts.push(cut);
   }
+  const [now] = cuts;
+  if (now === undefined) return undefined;
+  const newest = git(["merge-base", "--independent", ...cuts]).split("\n")[0] ?? "";
+  return now !== newest && isAncestor(repo, now, newest) ? newest : undefined;
 }
