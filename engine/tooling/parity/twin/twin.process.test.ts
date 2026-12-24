@@ -3,7 +3,7 @@
 // stderr, no path outside the private work folder changes, and the work folder is gone afterwards.
 // Without a working bwrap it prints the refusal instead, under the same guarantees. Transcripts it
 // cannot read are counted, not printed, and a report with no form but `other` passing on real calls,
-// or without the commands orch.py takes, exits 1.
+// or without the commands orch.py takes, exits 1. Given a native binary, its report says so.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -133,6 +133,29 @@ void test("the report holds no value of the calls it replayed, and writes only i
       "other: real 1 distinct of 1 calls (0 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
       "real: 3 pass, 0 fail, 1 too few calls; generated: 0 pass, 0 fail, 4 too few calls",
     ]);
+    const binary = join(top, "orch-native");
+    writeFileSync(binary, '#!/bin/sh\nexec python3 -I "$AO_PYTHON_CLI" "$@"\n', { mode: 0o755 });
+    const native = spawnSync(
+      process.execPath,
+      [TWIN, "--scratch", scratch, "--engine-bin", binary],
+      {
+        env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
+        encoding: "utf8",
+        timeout: 100_000,
+      },
+    );
+    assert.equal(
+      `${native.stdout}${native.stderr}`.includes(SENTINEL),
+      false,
+      "no sentinel printed",
+    );
+    const lines = native.stdout.split("\n");
+    assert.deepEqual([native.status, native.stderr, lines[1]], [0, "", "engine: native"]);
+    assert.deepEqual(
+      lines.slice(4, -2).map((line) => line.includes("(0 answered equal, ")),
+      [true, true, true, true],
+      "the binary handed every call to Python",
+    );
     const lost = spawnSync(process.execPath, [TWIN, "--scratch", join(top, "absent")], {
       env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
       encoding: "utf8",
@@ -250,10 +273,13 @@ void test("a flag the report does not take, or no home, prints its usage and exi
     [["--min-distinct", "0"], "/nonexistent"],
     [["--min-distinct", "1.5"], "/nonexistent"],
     [["extra"], "/nonexistent"],
+    [["--engine-bin", "twin.ts"], "/nonexistent"],
+    [["--engine-bin", "/nonexistent/orch"], "/nonexistent"],
     [[], ""],
   ];
   for (const [flags, home] of cases) {
     const done = spawnSync(process.execPath, [TWIN, ...flags], {
+      cwd: import.meta.dirname,
       env: { HOME: home, PATH: "/usr/bin:/bin" },
       encoding: "utf8",
     });
