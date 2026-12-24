@@ -25,8 +25,6 @@ const RECORD = "skill.";
 const RECORD_BYTES = 4096;
 const PINS_BYTES = 1 << 20;
 const FOLDER_LINE = pythonRegex("\\A/[^\\n\\x00]*\\n\\Z");
-/** One `engine.txt` line split like `read -r version target sha`: blanks separate, the rest is `sha`. */
-const PIN_ROW = pythonRegex("\\A[ \\t]*([^ \\t]*)[ \\t]*([^ \\t]*)[ \\t]*(.*?)[ \\t]*\\Z");
 
 export type GcReport = { removed: string[]; kept: string[]; ignored: string[] };
 
@@ -74,11 +72,31 @@ function readSmall(path: string, limit: number, flags: number): string | undefin
   }
 }
 
+const isBlank = (line: string, at: number): boolean =>
+  line.charCodeAt(at) === 32 || line.charCodeAt(at) === 9;
+
+/** Splits a line like `read -r version target sha` in one pass: blanks separate, the rest is `sha`. */
+function splitRow(line: string): [string, string, string] {
+  let at = 0;
+  const field = (): string => {
+    while (at < line.length && isBlank(line, at)) at++;
+    const start = at;
+    while (at < line.length && !isBlank(line, at)) at++;
+    return line.slice(start, at);
+  };
+  const version = field();
+  const target = field();
+  while (at < line.length && isBlank(line, at)) at++;
+  let end = line.length;
+  while (end > at && isBlank(line, end - 1)) end--;
+  return [version, target, line.slice(at, end)];
+}
+
 /** The version and SHA-256 of the first row for `target`; the launcher stops there, valid or not. */
 function firstRow(text: string, target: string): string[] | undefined {
   // `read` drops a last line that has no newline.
   for (const line of text.split("\n").slice(0, -1)) {
-    const [, version = "", found = "", sha256 = ""] = PIN_ROW.exec(line) ?? [];
+    const [version, found, sha256] = splitRow(line);
     if (found === target) return [version, sha256];
   }
   return undefined;

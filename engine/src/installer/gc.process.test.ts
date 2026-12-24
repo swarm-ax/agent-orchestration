@@ -184,3 +184,49 @@ await test("a FIFO engine.txt protects nothing and never blocks orch gc", (t) =>
   }
   assert.deepEqual(gc().removed, [join(cache, "1.0.0")]);
 });
+
+await test("a megabyte of blanks in an engine.txt row is split in linear time", (t) => {
+  const { root, cache, env } = sandbox(t);
+  const entry = `linux-x64-gnu-${"a".repeat(12)}`;
+  const dryRun = (dir: string) => {
+    const started = performance.now();
+    const run = spawnSync(launcher, ["gc", "--cache-dir", dir, "--dry-run"], {
+      encoding: "utf8",
+      env,
+      timeout: 120_000,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return {
+      ms: performance.now() - started,
+      removed: (JSON.parse(run.stdout) as { removed: string[] }).removed,
+    };
+  };
+  const baseline = dryRun(join(root, "empty")).ms;
+  const rows = [`1.0.0 linux-arm64-gnu ${"a".repeat(64)}`, `1.1.0 linux-x64-gnu ${"a".repeat(64)}`];
+  for (const [index, row] of rows.entries()) {
+    const version = `1.${index}.0`;
+    const scripts = join(root, version, "scripts");
+    mkdirSync(scripts, { recursive: true });
+    const blanks = " \t"
+      .repeat((1_048_575 - row.length - 2) / 2)
+      .padEnd(1_048_575 - row.length - 2, " ");
+    writeFileSync(join(scripts, "engine.txt"), `${row}${blanks}\r\n`);
+    mkdirSync(join(cache, version, entry), { recursive: true });
+    writeFileSync(join(cache, version, entry, "skill.record"), `${join(root, version)}\n`);
+  }
+  for (const [version, hours] of [
+    ["1.0.0", 900],
+    ["1.1.0", 900],
+    ["2.0.0", 600],
+    ["2.1.0", 500],
+  ] as const) {
+    mkdirSync(join(cache, version, entry), { recursive: true });
+    ageRelease(join(cache, version), hours);
+  }
+  const slow = dryRun(cache);
+  assert.deepEqual(slow.removed.sort(), [join(cache, "1.0.0"), join(cache, "1.1.0")]);
+  assert.ok(
+    slow.ms < baseline + 2000,
+    `${Math.round(slow.ms)} ms, baseline ${Math.round(baseline)} ms`,
+  );
+});
