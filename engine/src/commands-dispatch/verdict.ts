@@ -34,7 +34,8 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
   };
   const settings = verified(row, observed, assets, assetsPath);
   const budget = budgetOptions(assets, env);
-  requireFreshPull(ledger, row.run_id, checked.subject, budget);
+  const shadowed = requireFreshPull(ledger, row.run_id, checked.subject, budget);
+  if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   requireNoHold(ledger, checked.subject);
   const given = flagValue(args, "--now");
   if (given === undefined && vars.TZ !== process.env.TZ) deferNow("the time zone needs Python");
@@ -43,7 +44,7 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
   const named = flagValue(args, "--harness") ?? vars.AGENT_ORCHESTRATION_HARNESS;
   if (named !== undefined && !isRunId(named)) deferNow("the harness name needs Python");
   const harness = named ?? thread.harness ?? "unknown";
-  return { ...checked, now, settings, harness, budget };
+  return { ...checked, now, settings, harness, budget, shadowed };
 }
 
 export function runVerdict(args: Args, accepted: Accepted, env: DispatchEnv): DispatchResult {

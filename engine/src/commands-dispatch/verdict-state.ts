@@ -31,34 +31,59 @@ export function requireReviewer(
   return { subject, receipt, run };
 }
 
-/** Python answers for a bad line, a binding, a cap decision, a capped history and another repo,
- * ref or identity of the number. */
+// A gate's record and the skill's own friction signal: no reader of this verdict admits by them.
+const signal = (row: Record<string, unknown>): boolean =>
+  row.event === "gate" ||
+  (row.event === "friction" && row.component === "skill:agent-orchestration");
+
+/** Whether the row's ref or identity names the number. */
+function spelled(row: Record<string, unknown>, names: RegExp, number: string): boolean {
+  const { ref, ref_identity: held } = row;
+  const item = (held as { item_id?: unknown } | null | undefined)?.item_id;
+  return (typeof ref === "string" && names.test(ref)) || item === number;
+}
+
+/** Whether the row names another repository, ref or identity than the subject's. */
+function differs(row: Record<string, unknown>, { repo, ref, identity }: Subject): boolean {
+  if (row.repo !== repo || cleanRef(String(row.ref)) !== cleanRef(ref)) return true;
+  return JSON.stringify(row.ref_identity) !== JSON.stringify(identity);
+}
+
+/** Python answers for a bad line, a binding, a cap decision, a capped history, another ref or
+ * identity of the number, and another repository's row that could stand for this one. Returns
+ * whether it passed over a round of another repository, which Python prints an advisory about. */
 export function requireFreshPull(
   ledger: string,
   run: unknown,
   subject: Subject,
   budget?: BudgetOptions,
   only: { events?: readonly string[] } = {},
-): undefined {
+): boolean {
   const rounds: PyObject[] = [];
+  // An identity correction can make another repository's row stand for this pull request.
+  let [corrected, skipped, round] = [false, false, false];
   const names = pythonRegex(String.raw`(?<![0-9])0*${subject.number}(?![0-9])`);
-  const [ref, identity] = [cleanRef(subject.ref), JSON.stringify(subject.identity)];
   for (const { text } of ledgerLines(ledger, only)) {
     const row = parseJson(text) as Record<string, unknown> | null;
     if (typeof row !== "object" || row === null || Array.isArray(row))
       return deferNow("ledger line needs Python");
     if (row.event === "select" && row.run_id === run) deferNow("receipt bound");
-    // A recorded hold or pass of a gate: no reader of this verdict admits by it.
-    if (row.event === "gate") continue;
-    const [label, held] = [row.ref, row.ref_identity];
-    const item = (held as { item_id?: unknown } | null | undefined)?.item_id;
-    if (!(typeof label === "string" && names.test(label)) && item !== subject.number) continue;
-    const other = row.repo !== subject.repo || cleanRef(String(label)) !== ref;
-    if (row.event === "review-cap" || other || JSON.stringify(held) !== identity)
+    corrected ||= row.event === "identity-correction";
+    if (signal(row)) continue;
+    if (!spelled(row, names, subject.number)) continue;
+    const advised = subject.elsewhere(row);
+    if (advised !== undefined) {
+      skipped = true;
+      round ||= advised && row.event === "review-round";
+      continue;
+    }
+    if (row.event === "review-cap" || differs(row, subject))
       deferNow("other rows name the pull request");
     if (row.event === "review-round") rounds.push(pyJsonLoads(text) as PyObject);
   }
+  if (corrected && skipped) deferNow("identity corrections need Python");
   // A copy: natively an outcome item shares the two-key shape, and a narrowed subject would be one.
   if (budget !== undefined)
     requireUnderCap(rounds, { repo: subject.repo, ref: subject.ref }, budget);
+  return round;
 }

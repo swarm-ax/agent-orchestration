@@ -5,6 +5,7 @@ import { git, repoOf } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
+import { otherItems } from "./verdict-elsewhere.ts";
 
 // A lowercase github.com ref: the one spelling that needs no normalising to name its pull request.
 export const PULL = pythonRegex(
@@ -17,6 +18,9 @@ export type Subject = {
   number: string;
   /** The `ref_identity` a fetch remote proves for the ref. */
   identity: Record<string, unknown>;
+  /** For another repository's own item under the number: whether Python's advisory is about it.
+   * `undefined` when the row could stand for this pull request. */
+  elsewhere: (row: Record<string, unknown>) => boolean | undefined;
 };
 
 export function subjectOf(ref: string, repo: string, assets: YamlMap, env: DispatchEnv): Subject {
@@ -40,5 +44,6 @@ export function subjectOf(ref: string, repo: string, assets: YamlMap, env: Dispa
     item_id: number,
     proof: { fetch: `github.com/${path}` },
   };
-  return { ref, repo, number, identity };
+  const elsewhere = otherItems({ repo, number, alias, where });
+  return { ref, repo, number, identity, elsewhere };
 }
