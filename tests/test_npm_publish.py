@@ -505,17 +505,13 @@ class PublishTests(PackCases, unittest.TestCase):
             ["name", "if", "shell", "env", "run"], ["name", "env", "shell", "run"]])
         self.assertEqual(job["steps"][4]["if"], "github.event_name == 'release'")
         (_, assets), (_, final) = steps[4:]
-        self.assertLess(assets.index("sha256sum --strict -c SHA256SUMS"), assets.index("python3 -m tools.npm_stage"))
-        self.assertIn("jq -r '.platforms[].name | split(\"/\")[1]' engine/npm/packages.json", assets)
+        self.assertLess(assets.index("python3 -m tools.npm_engine_assets"), assets.index("python3 -m tools.npm_stage"))
+        self.assertIn('--release-tag "$RELEASE_TAG"', assets)
+        self.assertIn("--wait-seconds 1800", assets)
+        self.assertIn('echo "NPM_ENGINE_TAG=$engine_tag" >> "$GITHUB_ENV"', assets)
+        for gone in ("SHA256SUMS", "native-release", "gh release"):
+            self.assertNotIn(gone, assets)
         self.assertEqual(job["timeout-minutes"], 60)
-        calls = [line.strip() for line in assets.splitlines() if re.search(r"\bgh release (view|download)\b", line)]
-        self.assertEqual(len(calls), 2)
-        for call in calls:
-            self.assertRegex(call, r"^(uploaded=\$\()?timeout 120 gh release ")
-        loop = assets.split("until fetch_verified; do", 1)
-        self.assertEqual(len(loop), 2)
-        self.assertIn("sha256sum --strict -c SHA256SUMS", loop[0].split("fetch_verified() {", 1)[1])
-        self.assertIn("exit 1", loop[1].split("done", 1)[0])
         self.assertIn('--release-assets "$NPM_RELEASE_ASSETS"', final)
         for _, body in steps:
             self.assertNotIn("${{", body)

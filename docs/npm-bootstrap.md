@@ -248,29 +248,27 @@ The dry run reads only repository variables. Defining it at organization
 level could enable the workflow without appearing in that plan. Every value
 except `1` prints `npm: disabled` without entering the environment.
 `python3 tools/repo.py release` reports the switch in its dry run.
-In release mode `npm-publish.yml` waits for the release's assets.
-`native-release.yml` builds all five targets on Linux and uploads the
-binaries first and `SHA256SUMS` last. For up to 30 minutes the publish job
-retries until `SHA256SUMS` and every target in `engine/npm/packages.json`
-are uploaded, the downloaded files pass `sha256sum --strict -c`, and
-`SHA256SUMS` lists exactly those targets. It then stages them with
-`tools/npm_stage.py`. After the deadline the job fails without publishing.
+In release mode `npm-publish.yml` ships the binaries that `engine-release.yml`
+built, attested and published as the `engine-v<version>` release, not files
+uploaded to the `v*` release. `python3 -m tools.npm_engine_assets` picks the
+engine tag built from this tree's `engine/` (`engine-v<release version>`, else
+the version `engine.txt` pins), waits up to 30 minutes for that release to
+hold all five binaries and `engine.txt`, and then runs `gh attestation verify`
+on each file with the signer workflow `engine-release.yml`, the source ref
+`refs/tags/engine-v<version>` and the source digest of that tag's commit. It
+also checks the SHA-256 of each binary against the attested `engine.txt` and
+against the digest GitHub recorded for the asset, and stages the files with
+`tools/npm_stage.py`. Any failure ends the job without publishing, so tag the
+engine for the release first (`python3 tools/repo.py release` pushes
+`engine-v<version>`).
 
-`SHA256SUMS` only proves that the download matches the release. It does
-not prove where the binaries came from. It is stored in the same mutable
-release, so anyone with `contents: write` can replace binaries and sums
-together. Before enabling the switch, close that gap: attach build
-provenance attestations in `native-release.yml` and check them with
-`gh attestation verify` before staging. Immutable releases do not replace
-this. They only lock assets after publication and do not prove where the
-binaries came from. They also break the current flow, because
-`native-release.yml` uploads and deletes assets on an already published
-release, which then fails with HTTP 422. Using them would require uploading
-to a draft release and publishing it afterwards. Keep publication disabled
-until the attestation check exists and a tagged release has shown its
-assets verified. Once ready, enable it with
-`gh variable set AO_NPM_PUBLISH --body 1`. To disable it again, run
-`gh variable delete AO_NPM_PUBLISH`.
+A release that also changed `engine/` after its engine tag has no binaries to
+ship until a new `engine-v*` tag is built from it. The `v*` release carries no
+uploaded assets, so immutable releases fit it as well.
+
+Set `AO_NPM_PUBLISH` only after a tagged release has shown its attestations
+verified. Once ready, enable it with `gh variable set AO_NPM_PUBLISH --body 1`.
+To disable it again, run `gh variable delete AO_NPM_PUBLISH`.
 
 ## Use the pipeline from another repository
 
