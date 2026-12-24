@@ -329,6 +329,14 @@ class Probe(unittest.TestCase):
         self.artifact["workflow_run"]["head_repository_id"] = 999
         self.assertFalse(self.probe())
 
+    def test_queue_never_reuses_a_native_pr_run_that_skipped_the_suite(self):
+        self.fixture("native-engine")
+        self.assertTrue(self.probe())
+        self.steps[-1]["conclusion"] = "skipped"
+        self.assertFalse(self.probe())
+        self.fixture("native-engine")
+        self.assertFalse(self.probe(lambda uri: {"artifacts": []} if uri.startswith("actions/artifacts?") else self.api(uri)))
+
     def test_push_requires_exact_queue_commit_marker_and_real_build(self):
         self.fixture("native-engine", "push")
         self.artifact["workflow_run"]["head_sha"] = self.run["head_sha"] = PR

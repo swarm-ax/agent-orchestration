@@ -484,11 +484,52 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         d3_plan = self.plans / "cli_d3_repeat.md"
         _write_plan(d3_plan, [f"| a | Work | pending | {'[x] ' * 4000} | no | | | |"], repo="other/beta")
         d3_plan.write_text(d3_plan.read_text(encoding="utf-8") + "\n[x]: https://gitlab/team/" + "a" * 4000 + "\n", encoding="utf-8")
-        t0 = time.monotonic()
         d3_hit = _run_orch(self.assets, "item", str(d3_plan), "--by-ref", "acme/alpha#42", "--json", "--assets", str(self.assets))
-        self.assertLess(time.monotonic() - t0, 0.5)
         self.assertEqual(d3_hit.returncode, 0, d3_hit.stdout + d3_hit.stderr)
         self.assertEqual(json.loads(d3_hit.stdout)["data"]["matches"], [])
+
+    D3_STEP = 16
+    D3_RATIO_LIMIT = 45
+
+    def test_plan_with_repeated_reference_and_long_definition_is_read_in_linear_time(self) -> None:
+        """The d3 plan (4000 `[x] ` in one cell plus a 4000-character reference definition) and 16x that, read and
+        looked up in-process. The growth is a CPU ratio of best-of-3 scans per side (linear 15x to 20x, a quadratic read 100x or more
+        measured on cores pinned under 2x oversubscription; the limit is the geometric middle), not a wall-clock limit on a subprocess."""
+        spec = importlib.util.spec_from_file_location("orch_core_d3_test", ORCH)
+        assert spec and spec.loader
+        core = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(core)
+        plans, queries = core._sibling_module("orch_plans"), core._sibling_module("orch_plan_queries")
+
+        def write(size: int) -> str:
+            path = self.plans / f"d3_scale_{size}.md"
+            _write_plan(path, [f"| a | Work | pending | {'[x] ' * (4000 * size)} | no | | | |"], repo="other/beta")
+            path.write_text(path.read_text(encoding="utf-8") + "\n[x]: https://gitlab/team/" + "a" * (4000 * size) + "\n", encoding="utf-8")
+            return str(path)
+
+        def scan(path: str) -> float:
+            t0 = time.process_time()
+            plan = core._read_plan(path, strict=True)
+            queries.validate_item_markers(plan)
+            queries.validate_single_current_state(plan["plain"], plans=plans)
+            queries.validate_single_items_table(plan, plans=plans)
+            matches = queries.lookup_items_by_ref(core._item_rows(plan), "acme/alpha#42", default_repo=core._plan_repo(plan, {"default_repo": None}))
+            elapsed = time.process_time() - t0
+            self.assertEqual(matches, [])
+            return elapsed
+
+        small_path, full_path = write(1), write(self.D3_STEP)
+        small = full = float("inf")
+        for _ in range(3):
+            small = min(small, scan(small_path))
+            full = min(full, scan(full_path))
+            if full > 1.0:
+                break
+        self.assertLess(full, 1.0, f"d3 plan read used {full:.3f}s CPU: not linear")
+        # One ratio, at most 6 scans, no retry. A read too cheap to time is not checked.
+        if full >= 0.02:
+            ratio = full / max(small, 1e-4)
+            self.assertLess(ratio, self.D3_RATIO_LIMIT, f"{self.D3_STEP}x the d3 plan took {ratio:.1f}x the CPU")
 
     def test_legacy_second_table_duplicate_current_state_and_nbsp_parity(self) -> None:
         leg = self.plans / "legacy_two.md"

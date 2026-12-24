@@ -1,6 +1,5 @@
 import { parseFlags, text, type Flags, type Spec } from "../../commands-ledger/argv.ts";
 import { refuse } from "../../commands-ledger/types.ts";
-import type { YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import {
@@ -13,7 +12,7 @@ import {
 } from "./attempt.ts";
 import { ledgerBeside, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
 import { logFriction, logRevert } from "./friction.ts";
-import { logAssets, providerInstance } from "./log-assets.ts";
+import { logAssets, providerInstance, type LogAssets } from "./log-assets.ts";
 import { git, repoOf } from "./log-repo.ts";
 
 export type { LedgerMutationEnv } from "./common.ts";
@@ -186,10 +185,17 @@ function precheck(flags: Flags, ref: string): void {
 }
 
 /** The select a complete closes (`_ledger_attempt`), only when the port can copy it faithfully. */
-function attemptOf(real: string, flags: Flags, event: string, repo: string, ref: string): Attempt {
+function attemptOf(
+  real: string,
+  flags: Flags,
+  event: string,
+  repo: string,
+  ref: string,
+  repoKey: LogAssets["repoKey"],
+): Attempt {
   if (event !== "complete" || ref === "") return {};
   const role = text(flags, "--role") || "implementer";
-  const attempt = priorAttempt(real, repo, ref, role);
+  const attempt = priorAttempt(real, repo, ref, role, repoKey);
   if (attempt.select !== undefined) checkSelect(attempt.select, repo, ref, role);
   return attempt;
 }
@@ -214,7 +220,7 @@ const plainAttempt = (flags: Flags, event: string, ref: string): boolean =>
   flags.has("--repo") && !(event === "complete" && ref !== "");
 
 /** Only a select is stamped with the pool its provider belongs to. */
-const instanceOf = (assets: YamlMap, flags: Flags, event: string): string | undefined =>
+const instanceOf = (assets: LogAssets, flags: Flags, event: string): string | undefined =>
   event === "select" ? providerInstance(assets, text(flags, "--provider")) : undefined;
 
 /**
@@ -235,18 +241,18 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     if (event === "friction") return logFriction(flags, env, CATEGORIES);
     if (event === "revert") return logRevert(flags, env);
     precheck(flags, ref);
-    const assets = logAssets(env.cwd, env.assetsPath, env.env);
-    const repo = repoOf(text(flags, "--repo"), env);
+    const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
+    const repo = repoOf(text(flags, "--repo"), env, assets.repoKey);
     requireSelection(flags, event, ref);
     const ts = stampOf(flags, env);
     const target = ledgerBeside(assets, plainAttempt(flags, event, ref));
-    const attempt = attemptOf(target.real, flags, event, repo, ref);
+    const attempt = attemptOf(target.real, flags, event, repo, ref, assets.repoKey);
     const prior = attempt.select?.row;
     const role =
       text(flags, "--role") ||
       (event === "complete" && prior === undefined ? "unknown" : "implementer");
     const head = role === "implementer" ? checkoutHead(env) : undefined;
-    const instance = instanceOf(assets.assets, flags, event);
+    const instance = instanceOf(assets, flags, event);
     const tail = {
       role,
       ...(head === undefined ? {} : { checkout_head: head }),

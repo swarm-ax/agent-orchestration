@@ -4,15 +4,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { Defer } from "../../review/report-text.ts";
-import { fingerprint } from "../args.ts";
 import { landCheckCommand } from "../command.ts";
 import type { LandArgs } from "../command.ts";
 import type { JsonObject } from "../ports.ts";
-import { world } from "./base-world-harness.process.test.ts";
-import type { Answer, WorldSpec } from "./base-world-harness.process.test.ts";
+import type { Answer } from "./base-world-harness.process.test.ts";
 import {
-  finishLanding,
+  effectGuard,
   freshReceipt,
+  IDENTITY_CHANGED,
   LandingLockUnusable,
   PendingRequiredChecks,
   policyBlobDigest,
@@ -22,203 +21,29 @@ import {
   statusCommand,
   targetLockPath,
 } from "./entry.ts";
-import type {
-  FinishInput,
-  FinishPorts,
-  LandingPreflight,
-  OneCallPorts,
-  PyJson,
-  PyObject,
-  StateFiles,
-} from "./entry.ts";
-
-const [B, H, R, N, A1] = ["1a", "2b", "3c", "4d", "5e"].map((pair) => pair.repeat(20)) as [
-  string,
-  string,
-  string,
-  string,
-  string,
-];
-const REF = "github.com/o/r#12";
-const LEDGER = "led/ledger.jsonl";
-const RANGE: Record<string, PyJson> = {
-  repo: "github.com/o/r",
-  target: REF,
-  base: B,
-  base_ref: "main",
-  head: H,
-  merge_queue: true,
-  linked_issues: ["github.com/o/r#2", "github.com/o/r#1"],
-  draft: false,
-};
-const COORDINATES: [string, PyJson][] = [
-  ["repo", "github.com/o/r"],
-  ["target", REF],
-  ["base_tip", B],
-  ["base_ref", "main"],
-  ["head", H],
-  ["ref", REF],
-  ["risk", "high"],
-];
-const WRITE: LandArgs = {
-  ref: REF,
-  risk: "high",
-  adapter: "/opt/adapter",
-  target: REF,
-  receipt: null,
-  write_receipt: "w.json",
-  operation: null,
-  forge_state: null,
-  ledger: LEDGER,
-  base: R,
-  head: H,
-  _landing_retry_command: "orch.py land-check --retry",
-};
-const SAVED: LandArgs = { ...WRITE, receipt: "r.json", write_receipt: null, operation: "merge" };
-const INPUTS: JsonObject = { land: "make land", merged_result_check: null };
-const EVIDENCE: JsonObject = { selected: { reviews: [] }, rounds: [] };
-const ACTION = "land now; then announce";
-const dict = (fields: Record<string, PyJson>): PyObject => new Map(Object.entries(fields));
-
-type Event = readonly unknown[];
-
-/** The finish's fakes: every call lands in `events`; `script` answers the forge, the closing
- * references, the recheck and the two queue functions. */
-function setup(
-  script: Partial<Record<string, (...args: never[]) => unknown>> = {},
-  spec: WorldSpec = { local: [B, H], reads: {}, fetches: {} },
-) {
-  const events: Event[] = [];
-  const lines: string[] = [];
-  const files: StateFiles = {
-    readJson: () => assert.fail("no read"),
-    atomicText: (path, text) => {
-      events.push(["write", path, text]);
-      (script["write"] as (() => void) | undefined)?.();
-    },
-    unlink: () => assert.fail("no unlink"),
-    exists: () => false,
-    realpath: (path) => `/real/${path}`,
-    abspath: (path) => `/abs/${path}`,
-    makedirs: () => undefined,
-  };
-  const git = world(spec);
-  const call = (name: string, fallback: unknown) =>
-    (script[name] as ((...args: unknown[]) => unknown) | undefined) ?? (() => fallback);
-  const ports: FinishPorts = {
-    queue: {
-      files,
-      locks: {
-        lock: (path, work) => {
-          events.push(["lock", path]);
-          (script["lock"] as (() => void) | undefined)?.();
-          return work();
-        },
-        tryLock: () => assert.fail("blocking lock only"),
-      },
-      context: { env: { HOME: "/home/u" }, cwd: "/work" },
-      out: (line) => lines.push(line),
-      forge: (operation, current, options = {}) => {
-        events.push(["forge", operation, current === null ? null : current.get("head"), options]);
-        return call("forge", dict(RANGE))(operation) as PyJson;
-      },
-      repoDir: (directory) => (directory === "." ? "repo" : directory),
-      isBaseInvariant: () => assert.fail("the queue functions are faked"),
-      verifyLiveRange: () => assert.fail("the queue functions are faked"),
-      validateEffect: (live) => {
-        events.push(["effect", live === null ? null : live.get("head")]);
-        call("effect", undefined)();
-      },
-    },
-    git: { exec: git.exec, env: { PATH: "/usr/bin" }, clock: git.clock, gitDeadline: null },
-    closingIssues: (target, head, baseRef) => {
-      events.push(["closing", target, head, baseRef]);
-      return call("closing", ["github.com/o/r#2", "github.com/o/r#1"])() as string[];
-    },
-    oneCall: new Proxy({} as OneCallPorts, { get: () => assert.fail("see finish-once.test.ts") }),
-    recheck: (_a, ledger) => {
-      events.push(["recheck", ledger]);
-      return call("recheck", null)() as ReturnType<FinishPorts["recheck"]>;
-    },
-    advicePlan: () => ({ repoDir: "repo" }),
-    landingAdvice: (_a, head) => `; advice for ${head}`,
-    queueGithub: (queue, _a, current, live, receipt, attestation, land, options) => {
-      events.push(["github", current.get("head"), live === current, receipt.get("decision")]);
-      events.push(["options", attestation, land, options.regime, options.repoDir]);
-      queue.out("queued by github");
-      options.beforeMutate?.();
-      return call("github", "queued")() as string;
-    },
-    queueExecutable: (queue, _a, current, saved, receipt, _attestation, options) => {
-      events.push(["executable", current.get("head"), saved, receipt.get("decision")]);
-      queue.out("queued by the adapter");
-      options.beforeMutate?.();
-      return call("executable", "queued; run the status command above")() as string;
-    },
-  };
-  return { ports, events, lines, calls: git.calls };
-}
-
-function finish(
-  a: LandArgs,
-  saved: PyObject | null,
-  input: Partial<FinishInput> = {},
-  script: Parameters<typeof setup>[0] = {},
-  moved: { readonly spec?: WorldSpec; readonly preflight?: Partial<LandingPreflight> } = {},
-) {
-  const run = setup(script, moved.spec);
-  const preflight: LandingPreflight = {
-    item: { repo: "github.com/o/r", itemId: "12" },
-    current: dict(RANGE),
-    coordinates: COORDINATES,
-    ...moved.preflight,
-    saved,
-  };
-  const full: FinishInput = {
-    repo: "github.com/o/r",
-    inputs: INPUTS,
-    evidence: EVIDENCE,
-    action: ACTION,
-    attestation: null,
-    admission: { ledgerRealpath: "/real/led/ledger.jsonl", raw: a },
-    ...input,
-  };
-  try {
-    return { got: finishLanding(run.ports, { ...a }, preflight, full), ...run };
-  } catch (error) {
-    return { got: error, ...run };
-  }
-}
-
-/** The F14.2 decision for the fakes' range, policy and evidence. */
-function decision(extra: Record<string, PyJson> = {}, inputs = INPUTS, evidence = EVIDENCE) {
-  return new Map<string, PyJson>([
-    ["version", 1],
-    ["decision", "land"],
-    ...COORDINATES,
-    ["base", R],
-    ["ledger_repo", "github.com/o/r"],
-    ["linked_issues", ["github.com/o/r#1", "github.com/o/r#2"]],
-    ["policy", fingerprint(inputs)],
-    ["evidence", fingerprint(evidence)],
-    ...Object.entries(extra),
-  ]);
-}
-
-const passed = (action: string) => ({
-  rc: 0,
-  action,
-  recorded: null,
-  lastReason: null,
-  passed: true,
-});
-const held = (reason: string, action: string) => ({
-  rc: 3,
-  action: "hold landing; " + action,
-  recorded: reason,
-  lastReason: reason,
-  withoutInputs: true,
-});
+import type { PyJson, PyObject } from "./entry.ts";
+import {
+  A1,
+  B,
+  COORDINATES,
+  EVIDENCE,
+  H,
+  INPUTS,
+  LEDGER,
+  N,
+  R,
+  RANGE,
+  REF,
+  SAVED,
+  WRITE,
+  decision,
+  dict,
+  finish,
+  held,
+  passed,
+  setup,
+} from "./finish-fakes.test.ts";
+import type { Event } from "./finish-fakes.test.ts";
 
 void test("F14.2 and F14.4: the decision becomes the --write-receipt receipt after the effect guard", () => {
   const { got, events, lines } = finish(WRITE, null);
@@ -409,6 +234,58 @@ void test("F14.7: a live range that moved holds with the fresh receipt, and GitH
   assert.equal((closing.got as { rc: number }).rc, 3);
   assert.deepEqual(closing.events[2], ["closing", REF, H, "main"]);
   assert.equal((finish(github, decision()).got as { rc: number }).rc, 0);
+});
+
+void test("B7: an F14 merge never reaches its effect from a live range that drifted after admission", () => {
+  // The assets land-check decided from, unchanged before the effect (effect-guard.test.ts).
+  const SAME = { decided: "", read: () => "" };
+  const merge = (a: LandArgs, read: PyObject | Error) =>
+    finish(
+      a,
+      decision(),
+      {},
+      {
+        effect: (live: PyObject | null) => effectGuard(a, SAME)(live),
+        forge: (operation: string) => {
+          if (operation !== "read") return dict(RANGE);
+          if (read instanceof Error) throw read;
+          return read;
+        },
+      },
+    );
+  const live = (fields: Record<string, PyJson> = {}) => dict({ ...RANGE, ...fields });
+  const effects = (events: readonly Event[]) =>
+    events.filter((event) => event[0] === "forge" && event[1] !== "read");
+  const rows: [string, LandArgs, PyObject | Error][] = [
+    ["moved head", SAVED, live({ head: N })],
+    ["closed", SAVED, new PyValueError("the pull request is closed")],
+    ["draft", SAVED, live({ draft: true })],
+    ["linked issue changed", SAVED, live({ linked_issues: ["github.com/o/r#1"] })],
+    ["failed read", SAVED, new PyValueError("forge adapter read failed")],
+    ["unreadable", SAVED, new PyOSError("forge adapter unreachable")],
+    ["--head drift", { ...SAVED, head: H.toUpperCase() }, live()],
+  ];
+  for (const [name, a, read] of rows) {
+    const { got, events } = merge(a, read);
+    assert.notDeepEqual(got, passed(`merged; then announce; advice for ${H}`), name);
+    assert.deepEqual(effects(events), [], name);
+    if (name === "--head drift") assert.ok(JSON.stringify(got).includes(IDENTITY_CHANGED));
+  }
+  // The same range merges once, a reordered set of the same linked issues too.
+  for (const read of [live(), live({ linked_issues: ["github.com/o/r#1", "github.com/o/r#2"] })]) {
+    const { got, events } = merge(SAVED, read);
+    assert.deepEqual(got, passed(`merged; then announce; advice for ${H}`));
+    assert.deepEqual(
+      effects(events).map((event) => event.slice(0, 3)),
+      [["forge", "merge", H]],
+    );
+    // The guard runs after the live read, and the merge follows it with nothing between.
+    const at = (operation: string) =>
+      events.findIndex((event) => event[0] === "forge" && event[1] === operation);
+    const guard = events.findIndex((event) => event[0] === "effect");
+    assert.ok(at("read") !== -1 && at("read") < guard, JSON.stringify(events));
+    assert.equal(at("merge"), guard + 1, JSON.stringify(events));
+  }
 });
 
 void test("F14.8 and F14.10: the queue prints its status command first, and a recheck hold stops it", () => {
