@@ -90,7 +90,7 @@ const cases: Case[] = [
   ...["o/r#12", "github.com/o/r#12", "pr-012", "pr-0", "pr_12", "pr#12", "##12", "# 12"].flatMap(
     (name) => [
       d(`select ${name}`, [sel({}, ...at(name))]),
-      d(`friction ${name}`, [rub({ ref: name })]),
+      (name.includes("o/r") ? c : d)(`friction ${name}`, [rub({ ref: name })]),
       d(`revert ${name}`, [revert(name)]),
     ],
   ),

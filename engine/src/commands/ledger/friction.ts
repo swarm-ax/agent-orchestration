@@ -1,8 +1,10 @@
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import { runKey } from "../shared/run-id.ts";
 import { refIdentity, safeNote } from "./attempt.ts";
 import { ledgerBeside, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
+import { cleanLabel, fetchedRepositories, forgeIdentity, type ForgeRef } from "./forge-ref.ts";
 import { frictionDefault, logAssets, type LogAssets } from "./log-assets.ts";
 import { checkoutPolicy, repoOf } from "./log-repo.ts";
 import { cleanNote, rowLine } from "./note.ts";
@@ -12,7 +14,7 @@ const SHA = pythonRegex(String.raw`^[0-9a-fA-F]{7,64}\Z`);
 /** The only flags each non-attempt event takes here; every other flag defers. */
 const COMMON = ["--event", "--ref", "--note", "--repo", "--now", "--surface"];
 const ALLOWED = {
-  friction: new Set([...COMMON, "--category", "--severity", "--issue", "--unlinked"]),
+  friction: new Set([...COMMON, "--category", "--severity", "--issue", "--unlinked", "--run-id"]),
   revert: new Set([...COMMON, "--pr-head", "--revert-sha"]),
 };
 const SEVERITIES = ["P0", "P1", "P2", "P3"];
@@ -66,6 +68,7 @@ export function logFriction(
   flags: Flags,
   env: LedgerMutationEnv,
   categories: readonly string[],
+  forge?: ForgeRef,
 ): CommandResult {
   if ([...flags.keys()].some((name) => !ALLOWED.friction.has(name)))
     deferNow("friction flag needs Python");
@@ -77,14 +80,20 @@ export function logFriction(
       `action: rerun log --event friction with ${list}`,
     ]);
   }
-  const given = text(flags, "--note");
+  const written = text(flags, "--note");
   const issue = text(flags, "--issue");
   if (issue !== "" && !ISSUE.test(issue)) deferNow("friction needs the issue rules");
-  const { note, changed } = cleanNote(given);
+  const { note, changed } = cleanNote(written);
   const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
   const repo = repoOf(text(flags, "--repo"), env, assets.repoKey);
   const { category, severity, notes } = classify(flags, env, assets, categories);
-  const ref = text(flags, "--ref");
+  const given = text(flags, "--ref");
+  const ref = forge === undefined ? given : cleanLabel(given);
+  // Read before the ledger, so a remote the port cannot read defers with nothing written.
+  const identity =
+    forge === undefined
+      ? refIdentity(repo, given)
+      : forgeIdentity(forge, fetchedRepositories(env), text(flags, "--repo") !== "");
   const plain = flags.has("--repo") && notes.length === 0;
   if (changed) notes.push(REDACTED);
   append(flags, env, assets, plain, (ts) => {
@@ -100,7 +109,10 @@ export function logFriction(
     };
     if (issue !== "") row.issue = issue;
     else if (flags.has("--unlinked")) row.unlinked = true;
-    row.ref_identity = refIdentity(repo, ref);
+    // `_runs.key` keeps the raw spelling of a valid turn id; Python drops any other silently.
+    const run = runKey(text(flags, "--run-id"));
+    if (run !== undefined) row.run_id = run;
+    row.ref_identity = identity;
     return row;
   });
   return handled(0, [...notes, `ok: logged friction for ${repo}`]);
