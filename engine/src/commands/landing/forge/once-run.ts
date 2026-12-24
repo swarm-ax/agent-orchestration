@@ -40,7 +40,8 @@ export class RecheckHold extends Error {
 }
 
 export const DRIFT = "forge range or linked issues changed before execution";
-const UNFINISHED =
+/** What Python says of a pending marker an earlier attempt left. */
+export const UNFINISHED =
   "queue outcome unknown: a previous attempt for this head did not finish; verify queue status before retrying";
 
 /** `check_deadline()`. */

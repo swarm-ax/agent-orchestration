@@ -2,12 +2,12 @@
 // then each attempt under the target's landing lock (bounded by the deadline), and under
 // --wait-checks the backoff that retries pending checks until the deadline.
 import { Defer } from "../../review/report-text.ts";
-import { PendingRequiredChecks, UndecidedRequiredChecks } from "./errors.ts";
+import { PendingRequiredChecks, QueueOutcomeUnknown, UndecidedRequiredChecks } from "./errors.ts";
 import { attemptMarkerPath, targetLockPath } from "./markers.ts";
 import { attemptOnce } from "./once-attempt.ts";
 import type { OneCallPlan } from "./once-plan.ts";
 import type { OneCallInput, OneCallPorts } from "./once-ports.ts";
-import { checkDeadline, pendingNames } from "./once-run.ts";
+import { checkDeadline, pendingNames, UNFINISHED } from "./once-run.ts";
 import type { OneCallRun } from "./once-run.ts";
 import { policyBlobOidLocal } from "./policy-blob.ts";
 import { boundedLock, PyTimeoutError } from "./state-files.ts";
@@ -43,16 +43,16 @@ function oneCallRun(
 }
 
 /** No Defer past the call's first effect: Python would rerun on another world. One before this
- * attempt's queue or merge writes its marker holds instead on the last pending names; one after
- * stays (#1737 R2, G3). */
+ * attempt's queue or merge writes its marker holds on the last pending names (#1737 R2); one after
+ * holds as Python's next run reads the pending marker it leaves (G3). */
 function undecided(run: OneCallRun, error: unknown): unknown {
   const { effected, mutating } = run.stage;
-  const held =
-    error instanceof Defer && effected && !mutating
-      ? new UndecidedRequiredChecks(run.head, pendingNames(run), error.message)
-      : error;
-  if (held instanceof UndecidedRequiredChecks) run.ports.declared?.(held.reason);
-  return held;
+  if (error instanceof UndecidedRequiredChecks) run.ports.declared?.(error.reason);
+  if (!(error instanceof Defer) || !effected) return error;
+  run.ports.declared?.(error.message);
+  return mutating
+    ? new QueueOutcomeUnknown(UNFINISHED)
+    : new UndecidedRequiredChecks(run.head, pendingNames(run), error.message);
 }
 
 /** The attempts until one queues or merges, or a recheck holds; pending checks raise once the
