@@ -1,38 +1,11 @@
-import { runCases, tick, type Case } from "./harness.process.test.ts";
+import { runCases, type Case } from "./harness.process.test.ts";
+import { AT_WORK, defers, host, run, usage } from "./tick-tier-fixtures.process.test.ts";
 
 // The batch tick's tier actions (`_tick_tier_actions`): the native pools' settings files, the
 // catalog's standard tiers, and the usage rows of the threads at work. Where Python has nothing to
 // print or write the tick answers as Python does; anything else defers before the lock. Each
 // answered case runs the real orch.py on a twin sandbox.
-const NOW = ["--now", "2026-03-04T05:06:07Z"];
-const PLAN = [
-  "# plan",
-  "",
-  "## Current state",
-  "",
-  "- Owner thread: owner-1",
-  "",
-  "### Items",
-  "| ID | Item | State | Needs owner | Threads |",
-  "| --- | --- | --- | --- | --- |",
-  "| a-1 | a-1 title | in progress | no | t-1 |",
-  "",
-].join("\n");
-const AT_WORK = {
-  id: "t-1",
-  status: "running",
-  last_run_outcome: "unknown",
-  last_activity_at: "2026-03-04T05:00:00Z",
-};
 const DONE = { ...AT_WORK, status: "idle", last_run_outcome: "completed" };
-const usage = (tier: string, thread = "t-1", source = "codex"): string =>
-  JSON.stringify({
-    event: "usage",
-    ts: "2026-03-04T04:00:00Z",
-    source,
-    tier_thread: thread,
-    service_tier: tier,
-  }) + "\n";
 /** A standard T3 run of `t-1` on pool `pool-x` with model `m-x`, which Python weighs by its quirks. */
 const T3_RUN = {
   "ledger.jsonl":
@@ -47,24 +20,6 @@ const T3_RUN = {
     }) + "\n",
 };
 
-/** A plans folder with one supervised item on thread `t-1`, a snapshot of `threads`, and `home`. */
-function host(
-  home: Record<string, string>,
-  extra: Partial<Case> = {},
-  threads: unknown[] = [AT_WORK],
-): Partial<Case> {
-  return {
-    ...extra,
-    files: { "s.json": JSON.stringify({ threads }), ...extra.files },
-    home: { "plans/p.md": PLAN, ...home },
-    homeDirs: ["plans"],
-    mutates: true,
-  };
-}
-const run = (name: string, extra: Partial<Case>): Case =>
-  tick(name, ["--snapshot", "s.json", ...NOW], extra);
-const defers = (name: string, extra: Partial<Case>, reason: string): Case =>
-  run(name, { ...extra, mutates: false, defers: true, reason });
 const pools = (...lines: string[]): string => ["providers:", ...lines].join("\n") + "\n";
 
 const cases: Case[] = [
@@ -500,15 +455,6 @@ const cases: Case[] = [
     host({ "catalog.local.yaml": "models:\n  - id: m-x\n    family: [openai]\n", ...T3_RUN }, {}, [
       DONE,
     ]),
-  ),
-  // A line Node cannot parse may be one Python reads: the native reader stops at a depth Python
-  // passes.
-  defers(
-    "a usage line JSON.parse cannot read",
-    host({
-      "ledger.jsonl": '{"event": "usage", "tier_thread": "t-1", "service_tier": "default"\n',
-    }),
-    "ledger row needs Python",
   ),
 ];
 

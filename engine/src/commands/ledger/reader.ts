@@ -50,7 +50,7 @@ type Fail = NonNullable<ReadRequest["fail"]>;
 
 const CHUNK = 256 * 1024;
 /** JSON nested this deep defers in the Python-shaped decoder, so such a line is never skipped. */
-const BRACKETS = 200;
+export const BRACKETS = 200;
 const ARCHIVE = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const defers: Fail = (_kind, reason) => deferNow(reason);
 
