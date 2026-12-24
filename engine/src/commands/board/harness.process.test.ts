@@ -68,6 +68,8 @@ export type Case = {
   /** assets.yaml location relative to the sandbox root (default `home/assets.yaml`). */
   assetsAt?: string;
   defers?: boolean;
+  /** The guard a deferral must name, where an engine without the change also defers. */
+  reason?: string;
 };
 
 const make =
@@ -242,6 +244,7 @@ function check(spec: Case): void {
     assert.equal(openFiles(), descriptors, "the port must close every descriptor");
     if (spec.defers === true) {
       assert.equal(actual.status, "defer", spec.name);
+      if (spec.reason !== undefined) assert.equal(Reflect.get(actual, "reason"), spec.reason);
       assert.deepEqual(tree(mine.root), before, "a deferral must not write");
       return;
     }

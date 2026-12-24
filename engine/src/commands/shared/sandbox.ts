@@ -51,5 +51,8 @@ export function planTarget(full: string): string | undefined {
   }
   if (!info.isFile()) deferNow("plan is not a plain file");
   // `.native` follows a `..` inside a link target as Python does; Node before 26 drops it textually.
-  return realpathSync.native(full);
+  const path = realpathSync.native(full);
+  // Node reads a name that is not UTF-8 as U+FFFD, which would open another file.
+  if (path.includes("\ufffd")) deferNow("plan path needs Python");
+  return path;
 }

@@ -151,6 +151,14 @@ void test("what is not read exactly defers", () => {
       symlinkSync(target, join(at.plans, "linked.md"));
       defers(() => open(at), message);
     });
+  using({}, undefined, (at) => {
+    const bytes = [Buffer.from(join(at.home, "n-")), Buffer.from([0xff]), Buffer.from(".md")];
+    const target = Buffer.concat(bytes);
+    writeFileSync(target, ASKED);
+    writeFileSync(join(at.home, "n-\ufffd.md"), "# another file\n");
+    symlinkSync(target, join(at.plans, "alias.md"));
+    defers(() => open(at), "plan path needs Python");
+  });
   using({ "r.md": ASKED.replace("Rejected decisions", "Asked at") }, undefined, (at) => {
     defers(() => open(at), "repeated column needs Python");
   });

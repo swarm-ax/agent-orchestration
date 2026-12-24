@@ -87,8 +87,9 @@ const env: Record<string, string> = {
 for (const name of Object.keys(process.env)) delete process.env[name];
 Object.assign(process.env, env);
 
-// The retro claim must still be open, so its start is this run's time.
-const now = `${new Date().toISOString().slice(0, 19)}+00:00`;
+// The retro claim must still be open, so its start is recent; a minute back, no run writes that
+// second again, which would leave it unmasked on one side only.
+const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
 
 /** A fresh copy of the host, and the two commits of its checkout. */
 function build(): { base: string; head: string } {

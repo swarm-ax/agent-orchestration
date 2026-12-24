@@ -115,6 +115,7 @@ const cases: Case[] = [
     homeLinks: { "plans/first.md": "../notes/shared.md", "plans/second.md": "first.md" },
     // Two names of one plan share its refs, so the related-decision guard holds.
     defers: true,
+    reason: "related decision rows need Python",
   }),
   board("linked plan", ["--full"], {
     home: { "notes/shared.md": OWNED, "plans/plain.md": "# brief\n" },
@@ -124,6 +125,7 @@ const cases: Case[] = [
     home: { "plans/plain.md": "# brief\n" },
     homeLinks: { "plans/gone.md": "../notes/none.md" },
     defers: true,
+    reason: "handler failed: plan is a dangling link or unreadable",
   }),
   board("owner-question columns", ["--full"], { home: { "plans/asked.md": OWNED } }),
   board("plans folder present", [], { home: { "plans/x.md": "# x\n" } }),
