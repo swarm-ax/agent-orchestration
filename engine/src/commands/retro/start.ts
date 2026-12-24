@@ -1,8 +1,9 @@
 /**
  * `orch.py log --event retro --repo R --phase start [--if-due [--closed-issue REF]]`
  * (`_log_non_attempt` and `_log_retro_marker`). The retro lock is taken as Python takes it, before
- * the ledger's write lock; everything is decided once without it, so a defer creates no lock file,
- * and again under it. Closing a retro (`--claim`, `--defer-rows`) stays with Python.
+ * the ledger's write lock; the ledger is judged once without it, so a defer on its contents creates
+ * no lock file, and again under it. An unsafe write lock is found with the retro lock already made,
+ * as Python makes it. Closing a retro (`--claim`, `--defer-rows`) stays with Python.
  */
 import { randomUUID } from "node:crypto";
 

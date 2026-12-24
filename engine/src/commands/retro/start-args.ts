@@ -24,6 +24,9 @@ function closedIssues(argv: readonly string[]): { rest: string[]; closed: Set<st
       rest.push(token);
       continue;
     }
+    // Between a flag and its value, argparse refuses the call.
+    if (["--event", "--repo", "--phase", "--now"].includes(rest.at(-1) ?? ""))
+      deferNow("flag value needs argparse");
     const value = inline ? token.slice("--closed-issue=".length) : argv[++at];
     if (value === undefined || value === "" || value.startsWith("-"))
       deferNow("flag value needs argparse");

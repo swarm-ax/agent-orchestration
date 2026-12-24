@@ -18,6 +18,8 @@ const STAMP = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})?\Z`,
 );
 const DIGIT = pythonRegex(String.raw`^[0-9]`);
+// An alias key `_repo_key` leaves alone: printable, no separator, no outer space.
+const PLAIN_ALIAS = pythonRegex(String.raw`^[!-.0-\[\]-~](?:[ -.0-\[\]-~]*[!-.0-\[\]-~])?\Z`);
 
 /** `component_routes`: the `skill:NAME` components whose friction belongs to an approved repo. */
 export function routesOf(assets: LogAssets): ReadonlyMap<string, string> {
@@ -32,7 +34,7 @@ export function routesOf(assets: LogAssets): ReadonlyMap<string, string> {
   const canonical = new Map<string, string>();
   for (const old of aliases instanceof Map ? aliases.keys() : []) {
     const name = String(old).toLowerCase();
-    if (String(old).includes("/") || canonical.has(name)) deferNow("routed aliases need Python");
+    if (!PLAIN_ALIAS.test(name) || canonical.has(name)) deferNow("routed aliases need Python");
     canonical.set(name, assets.repoKey(String(old)));
   }
   for (const repo of approved) {
