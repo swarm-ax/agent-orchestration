@@ -4,34 +4,33 @@
  * A record error changes nothing: no output, no exit code, no routing. Line schema: README.md.
  */
 import {
+  chmodSync,
   closeSync,
-  constants,
-  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
-  renameSync,
+  readdirSync,
+  readFileSync,
   rmSync,
   writeSync,
 } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
+import { pythonRegex } from "../parity/regex.ts";
 import type { Env } from "./router.ts";
 import { approved } from "./stages.ts";
 
-/** A guard older than this was left by a dead process. */
-const GUARD_STALE_MS = 60_000;
+/** A day's file takes no more lines from this size on; concurrent writers may each add one over. */
+const DAY_LIMIT = 1024 * 1024;
 
-/** A file of this size is renamed to `.1`, replacing the older one, so two files are the most. */
-const RECORD_LIMIT = 1024 * 1024;
+/** A row is one short line; a longer one (hundreds of flags) is not recorded. */
+const LINE_LIMIT = 4096;
 
-const APPEND =
-  constants.O_WRONLY |
-  constants.O_CREAT |
-  constants.O_APPEND |
-  constants.O_NOFOLLOW |
-  constants.O_NONBLOCK;
+/** Day files older than this many days are deleted. */
+const KEEP_DAYS = 30;
+
+const DAY_FILE = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl$`);
 
 /** Every flag `orch.py` declares. */
 const FLAGS = `abandon-dispatch ack-version active-incident actor adapter add adjudicate after all
@@ -135,77 +134,41 @@ function flagsOf(args: readonly string[]): string[] {
   return names;
 }
 
-/** `$XDG_STATE_HOME` (else `~/.local/state`), or `undefined` when neither names an absolute path. */
-function recordPath(env: Env): string | undefined {
+/** Under `$XDG_STATE_HOME` (else `~/.local/state`); `undefined` when neither is absolute. */
+function recordDir(env: Env): string | undefined {
   const xdg = env.XDG_STATE_HOME ?? "";
   const home = env.HOME ?? "";
   const state = isAbsolute(xdg) ? xdg : isAbsolute(home) ? join(home, ".local", "state") : "";
-  return state === "" ? undefined : join(state, "agent-orchestration", "engine-calls.jsonl");
+  return state === "" ? undefined : join(state, "agent-orchestration", "engine-calls");
 }
 
-/** Opens `path` for appending, never through a link and never blocking; `-1` unless it is a file. */
-function openRecord(path: string): { fd: number; size: number; ino: number } {
-  const fd = openSync(path, APPEND, 0o600);
-  const info = fstatSync(fd);
-  if (info.isFile()) return { fd, size: info.size, ino: info.ino };
-  closeSync(fd);
-  return { fd: -1, size: 0, ino: 0 };
+/** Creates `dir` private; `false` when it is a link, not a folder or another user's. */
+function ownDir(dir: string): boolean {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const info = lstatSync(dir);
+  if (!info.isDirectory() || info.uid !== process.getuid?.()) return false;
+  if ((info.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+  return true;
 }
 
-const guardOf = (path: string, ino: number, turn: number) => `${path}.rotating-${ino}-${turn}`;
-
-/**
- * Takes the exclusive right to rename the full file `ino`, without waiting: the turn whose guard was
- * created, or `-1` while a live process holds one. A dead holder's guard is passed over, never
- * removed, so two callers cannot both take its place.
- */
-function claim(path: string, ino: number): number {
-  for (let turn = 0; ; turn++) {
-    const guard = guardOf(path, ino, turn);
-    try {
-      closeSync(openSync(guard, "wx", 0o600));
-      return turn;
-    } catch (error) {
-      // Any other failure (an unwritable folder) drops the line: the file could never be rotated.
-      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-      // A guard already gone was released by the process that rotated.
-      const held = lstatSync(guard, { throwIfNoEntry: false });
-      if (held === undefined || Date.now() - held.mtimeMs < GUARD_STALE_MS) return -1;
-    }
-  }
+function prune(dir: string, now: string): void {
+  const oldest = new Date(Date.parse(now.slice(0, 10)) - KEEP_DAYS * 86_400_000);
+  const first = `${oldest.toISOString().slice(0, 10)}.jsonl`;
+  for (const name of readdirSync(dir))
+    if (DAY_FILE.test(name) && name < first) rmSync(join(dir, name), { force: true });
 }
 
-/** Renames the full file `ino` to `.1`, unless another process is doing it or already has. */
-function rotate(path: string, ino: number): boolean {
-  const turn = claim(path, ino);
-  if (turn === -1) return false;
+/** One `O_APPEND` write to the day's file; its first line also deletes the expired days. */
+function append(dir: string, at: string, line: string): void {
+  if (Buffer.byteLength(line) > LINE_LIMIT || !ownDir(dir)) return;
+  const fd = openSync(join(dir, `${at.slice(0, 10)}.jsonl`), "a", 0o600);
   try {
-    // Only the guard's holder renames this file, so it cannot move between the look and the rename.
-    if (lstatSync(path, { throwIfNoEntry: false })?.ino === ino) renameSync(path, `${path}.1`);
-    return true;
-  } finally {
-    for (let at = 0; at <= turn; at++) rmSync(guardOf(path, ino, at), { force: true });
-  }
-}
-
-function append(path: string, line: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const first = openRecord(path);
-  let fd = first.fd;
-  if (fd === -1) return;
-  try {
-    // While another process rotates, the line goes to the full file, which `.1` keeps. The open
-    // descriptor keeps its inode number from being reused until then.
-    if (first.size >= RECORD_LIMIT && rotate(path, first.ino)) {
-      const next = openRecord(path).fd;
-      closeSync(fd);
-      fd = next;
-    }
-    if (fd === -1) return;
-    fchmodSync(fd, 0o600);
+    const size = fstatSync(fd).size;
+    if (size >= DAY_LIMIT) return;
     writeSync(fd, line);
+    if (size === 0) prune(dir, at);
   } finally {
-    if (fd !== -1) closeSync(fd);
+    closeSync(fd);
   }
 }
 
@@ -232,8 +195,8 @@ export function recordCall(
 ): void {
   if (env.AO_ENGINE_RECORD === "0") return;
   try {
-    const path = recordPath(env);
-    if (path === undefined) return;
+    const dir = recordDir(env);
+    if (dir === undefined) return;
     const [command = "", ...args] = argv;
     const row: Row = {
       v: 1,
@@ -246,8 +209,50 @@ export function recordCall(
       defer: "defer" in outcome ? bucket(outcome.defer) : undefined,
       ms: Math.max(0, Date.now() - started),
     };
-    append(path, JSON.stringify(row) + "\n");
+    append(dir, row.at, JSON.stringify(row) + "\n");
   } catch {
     // Fail open: the record is never worth a changed answer.
   }
+}
+
+const isText = (value: unknown): boolean => typeof value === "string";
+
+/** The row of one line, or `undefined` for a torn or invalid one. Added fields are kept. */
+function parseRow(line: string): Row | undefined {
+  try {
+    const row = JSON.parse(line) as Partial<Row> | null;
+    const whole =
+      row?.v === 1 &&
+      isText(row.at) &&
+      isText(row.command) &&
+      Array.isArray(row.flags) &&
+      typeof row.ms === "number";
+    return whole ? (row as Row) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Every recorded row, oldest day first, and how many lines were torn or invalid.
+ *
+ * @public
+ */
+export function readRecords(env: Env): { records: Row[]; skipped: number } {
+  const records: Row[] = [];
+  let skipped = 0;
+  const dir = recordDir(env);
+  if (dir === undefined || lstatSync(dir, { throwIfNoEntry: false }) === undefined)
+    return { records, skipped };
+  for (const name of readdirSync(dir)
+    .filter((entry) => DAY_FILE.test(entry))
+    .toSorted()) {
+    for (const line of readFileSync(join(dir, name), "utf8").split("\n")) {
+      if (line === "") continue;
+      const row = parseRow(line);
+      if (row === undefined) skipped++;
+      else records.push(row);
+    }
+  }
+  return { records, skipped };
 }

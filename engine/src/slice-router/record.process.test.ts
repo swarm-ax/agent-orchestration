@@ -27,6 +27,8 @@ const SECRET = "ghp_S3cretValue";
 
 const today = () => `${new Date().toISOString().slice(0, 10)}.jsonl`;
 
+const modeOf = (path: string) => statSync(path).mode & 0o777;
+
 function box() {
   const dir = mkdtempSync(join(tmpdir(), "ao-record-"));
   const folder = join(dir, "state/agent-orchestration/engine-calls");
@@ -71,7 +73,7 @@ await test("a hybrid call records command, subcommand, flag names, stage, outcom
     await call(["operator-turn", "acquire", "--owner", "t-1"], at.env);
     const rows = at.lines().map(({ at: when, ms, ...rest }) => {
       assert.equal(new Date(String(when)).toISOString(), when);
-      assert.equal(Number.isInteger(ms) && (ms as number) >= 0, true);
+      assert.equal(Number.isInteger(ms) && Number(ms) >= 0, true);
       return rest;
     });
     assert.deepEqual(rows, [
@@ -86,7 +88,10 @@ await test("a hybrid call records command, subcommand, flag names, stage, outcom
         defer: "stage not approved",
       },
     ]);
-    assert.deepEqual([modeOf(at.folder), modeOf(at.file)], [0o700, 0o600]);
+    assert.deepEqual(
+      [modeOf(join(at.folder, "..")), modeOf(at.folder), modeOf(at.file)],
+      [0o700, 0o700, 0o600],
+    );
     assert.equal(at.text().split("\n").length, rows.length + 1);
   } finally {
     at.done();
@@ -144,8 +149,6 @@ await test("without XDG_STATE_HOME the file is under HOME; with no absolute fold
   }
 });
 
-const modeOf = (path: string) => statSync(path).mode & 0o777;
-
 /** One `classify` row written now; a start in the future makes `ms` 0, so every row is as long. */
 const record = (env: Record<string, string>, args: string[] = []) =>
   recordCall(env, ["classify", ...args], Number.MAX_SAFE_INTEGER, { exit: 0 });
@@ -165,7 +168,7 @@ await test("a record folder that is a link, a file or another user's gets nothin
     "another user's": (at) => {
       mkdirSync(at.folder);
       chmodSync(at.folder, 0o755);
-      mock.method(process, "getuid", () => uid + 1);
+      mock.method(process as { getuid: () => number }, "getuid", () => uid + 1);
     },
   };
   for (const [name, setup] of Object.entries(setups)) {
@@ -205,7 +208,7 @@ await test("an own record folder that others could reach is made private", () =>
 });
 
 /** Runs `body` with the clock fixed at `at`. */
-function at_(when: string, body: () => void) {
+function atClock(when: string, body: () => void) {
   mock.timers.enable({ apis: ["Date"], now: Date.parse(when) });
   try {
     body();
@@ -217,8 +220,8 @@ function at_(when: string, body: () => void) {
 await test("each UTC day has its own file, and the reader reads them oldest first", () => {
   const at = box();
   try {
-    at_("2026-03-01T23:59:59.999Z", () => record(at.env));
-    at_("2026-03-02T00:00:00.000Z", () => record(at.env));
+    atClock("2026-03-01T23:59:59.999Z", () => record(at.env));
+    atClock("2026-03-02T00:00:00.000Z", () => record(at.env));
     assert.deepEqual(readdirSync(at.folder).toSorted(), ["2026-03-01.jsonl", "2026-03-02.jsonl"]);
     assert.deepEqual(
       readRecords(at.env).records.map((row) => row.at),
@@ -266,7 +269,7 @@ await test("a day's first record deletes day files past the age limit, and nothi
     mkdirSync(at.folder, { recursive: true });
     const names = ["2026-01-30.jsonl", "2026-01-31.jsonl", "2026-03-01.jsonl", "2020-01-01.txt"];
     for (const name of names) writeFileSync(join(at.folder, name), "");
-    at_("2026-03-02T12:00:00Z", () => record(at.env));
+    atClock("2026-03-02T12:00:00Z", () => record(at.env));
     assert.deepEqual(readdirSync(at.folder).toSorted(), [
       "2020-01-01.txt",
       "2026-01-31.jsonl",
@@ -283,7 +286,14 @@ await test("the reader skips and counts torn and invalid lines, and returns the 
   try {
     record(at.env);
     const good = at.text();
-    const invalid = ["null", "[1]", "7", '{"v":2}', good.replace('"ms":0', '"ms":"0"').trim()];
+    const broken = [
+      ['"v":1', '"v":2'],
+      ['"at":', '"was":'],
+      ['"command":"classify"', '"command":1'],
+      ['"flags":[]', '"flags":{}'],
+      ['"ms":0', '"ms":"0"'],
+    ] as const;
+    const invalid = ["null", "[1]", "7", ...broken.map(([a, b]) => good.replace(a, b).trim())];
     const torn = good.slice(0, 20);
     writeFileSync(at.file, `${good}${invalid.join("\n")}\n\n${torn}${good}${good}${torn}`);
     const read = readRecords(at.env);

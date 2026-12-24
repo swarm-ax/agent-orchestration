@@ -71,13 +71,26 @@ Node, and a command the native binary lacks runs on the Python bridge.
 ## Local record
 
 Under `hybrid`, `wire.ts` appends one JSON line per routed call (a ported or followed command) to
-`agent-orchestration/engine-calls.jsonl` under `$XDG_STATE_HOME` (absolute, else `~/.local/state`),
-mode 0600. `AO_ENGINE_RECORD=0` turns it off; `ts` and `python` never record. At 1 MiB the file is
-renamed to `engine-calls.jsonl.1`, replacing the previous one, so readers read both. Only one
-process renames a given file (a `.rotating-*` guard, passed over after 60 s if its holder died);
-the others add their line to the full file without waiting. A record error
-is silent and changes no answer, exit code or route. A call that never reaches the router (unported
-command, unreadable settings) has no line.
+`agent-orchestration/engine-calls/YYYY-MM-DD.jsonl` (UTC day) under `$XDG_STATE_HOME` (absolute,
+else `~/.local/state`): a 0700 folder, 0600 files. `AO_ENGINE_RECORD=0` turns it off; `ts` and
+`python` never record. A record error is silent and changes no answer, exit code or route. A call
+that never reaches the router (unported command, unreadable settings) has no line.
+
+The record is disposable telemetry, not a ledger:
+
+- A folder that is a link, not a folder or another user's gets nothing; an own one that others can
+  reach is set to 0700.
+- A day's file takes no more lines from 1 MiB. The limit is approximate: each concurrent writer may
+  add one line over it. A line over 4 KiB is not written.
+- A day's first line deletes the day files older than 30 days.
+- `readRecords` (`record.ts`) returns the rows and the number of torn or invalid lines it skipped.
+
+Out of scope:
+
+- Same-user tampering, hard links inside the folder included: a process with our user can already
+  write these files, and the 0700 folder keeps other users out.
+- An exact byte limit.
+- A torn line taking the next row with it: one lost count, reported as a skipped line.
 
 | Field     | Value                                                                                  |
 | --------- | -------------------------------------------------------------------------------------- |
