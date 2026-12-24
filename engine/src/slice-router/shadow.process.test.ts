@@ -121,7 +121,7 @@ await test("neither engine writes anything for a listed form", () => {
     const label = args.join(" ");
     assert.equal(
       due({ ...env, AO_ENGINE_SHADOW: "1" }, args, work, () => 0),
-      true,
+      "compare",
       label,
     );
     const [command = "", ...argv] = args;
@@ -214,7 +214,8 @@ await test("an argument naming a pipe, a device or stdin is never compared", () 
   assert.equal(spawnSync("mkfifo", [join(dir, "pipe")]).status, 0);
   writeFileSync(join(dir, "plain"), "");
   const rate = { ...env, AO_ENGINE_SHADOW: "1" };
-  const compared = (value: string): boolean => due(rate, ["plan-check", value], dir, () => 0);
+  const compared = (value: string): boolean =>
+    due(rate, ["plan-check", value], dir, () => 0) === "compare";
   for (const value of ["/dev/stdin", "/proc/self/status", "-", "pipe", "--assets=pipe"])
     assert.equal(compared(value), false, value);
   assert.equal(compared("plain"), true);

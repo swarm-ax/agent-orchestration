@@ -5,7 +5,8 @@
  * nothing past the assets file is read, no handler module is loaded and nothing is written. A
  * followed command (`review-round` on Node, #617) stays Python's: its hook runs Python itself and
  * then completes what TypeScript adds after it, or returns `undefined` so `main` runs Python alone.
- * Under `hybrid`, a sampled call of a write-free form is answered by Python and compared (`shadow.ts`).
+ * Under `hybrid`, a sampled call of a write-free form is answered by Python and compared (`shadow.ts`);
+ * an uncompared call gets the engine's answer only for a proven form (`stages.ts`).
  */
 import { closeSync, constants, fstatSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import process from "node:process";
@@ -26,8 +27,8 @@ import {
   type RouteContext,
   type RuntimeSettings,
 } from "./router.ts";
-import { compare, due, noteSlow, type Comparison } from "./shadow.ts";
-import { approved } from "./stages.ts";
+import { compare, due, timed, type Comparison } from "./shadow.ts";
+import { approved, PROVEN } from "./stages.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
 interface Hosting {
@@ -65,6 +66,8 @@ export interface WireOptions extends Hosting {
   python?: (argv: readonly string[]) => Captured | undefined;
   /** Picks the sampled calls; defaults to `Math.random`. */
   random?: () => number;
+  /** For tests of the engine's own answer; defaults to the constant list in `stages.ts`. */
+  proven?: ReadonlySet<string>;
 }
 
 const ported = new Set<string>(PORTED_COMMANDS);
@@ -174,6 +177,8 @@ interface Call {
   cwd: string;
   answers: boolean;
   shadow: boolean;
+  /** Why the call is Python's when the engine may not answer it. */
+  held: string;
   record: (outcome: Outcome) => void;
 }
 
@@ -226,7 +231,7 @@ async function answer(
   options: WireOptions,
   call: Call,
 ): Promise<number | undefined> {
-  const { env, cwd, answers, record } = call;
+  const { env, cwd, answers, held, record } = call;
   const run = await timed(options, argv, call);
   if (run === undefined) {
     record({ defer: "handler failed:" });
@@ -234,7 +239,7 @@ async function answer(
   }
   const { result, ms } = run;
   if (result.status === "defer") {
-    if (call.shadow) noteSlow(env, argv[0] ?? "", ms);
+    if (call.shadow) timed(env, argv[0] ?? "", ms, 0);
     record({ defer: result.reason });
     return undefined;
   }
@@ -245,7 +250,7 @@ async function answer(
       return done.exit;
     }
     if (!answers) {
-      record({ defer: "stage not approved" });
+      record({ defer: held });
       return undefined;
     }
   }
@@ -271,17 +276,26 @@ export async function runPorted(
   const read = options.read ?? readFile;
   const loaded = optedIn(argv, env, read);
   if (loaded === undefined) return undefined;
-  // Only `hybrid` records, and there only the forms of an approved stage are answered.
-  const record = (outcome: Outcome) => {
-    if (loaded.engine === "hybrid") recordCall(env, argv, started, outcome);
-  };
+  // Only `hybrid` records, and there only proven forms of an approved stage are answered.
   const hybrid = loaded.engine === "hybrid";
-  const answers = !hybrid || approved(argv);
+  const stage = approved(argv);
+  const answers = !hybrid || (stage && (options.proven ?? PROVEN).has(command));
+  const held = stage ? "form not proven" : "stage not approved";
   const cwd = options.cwd ?? process.cwd();
-  const shadow =
-    hybrid && follow === undefined && due(env, argv, cwd, options.random ?? Math.random);
+  const turn =
+    hybrid && follow === undefined ? due(env, argv, cwd, options.random ?? Math.random) : undefined;
+  const shadow = turn === "compare";
+  const record = (outcome: Outcome) => {
+    if (!hybrid) return;
+    recordCall(
+      env,
+      argv,
+      started,
+      turn === undefined || shadow ? outcome : { ...outcome, shadow: turn },
+    );
+  };
   if (!answers && !shadow) {
-    record({ defer: "stage not approved" });
+    record({ defer: held });
     return undefined;
   }
   if (follow !== undefined) {
@@ -293,5 +307,5 @@ export async function runPorted(
     nativeAvailable: options.native,
     nodeAvailable: options.node,
   };
-  return answer(argv, options, { route, env, cwd, answers, shadow, record });
+  return answer(argv, options, { route, env, cwd, answers, shadow, held, record });
 }

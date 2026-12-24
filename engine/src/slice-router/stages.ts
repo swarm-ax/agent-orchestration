@@ -18,6 +18,14 @@ const STAGE_1: ReadonlyMap<string, Accepts> = new Map([
   ["operator-turn", (argv: readonly string[]) => argv[0] === "status"],
 ]);
 
+/**
+ * The forms, by command, whose own answer `hybrid` may print: each had its 50 comparisons with 0
+ * differences. Python answers every other form of an approved stage, compared or not. A form is
+ * added only by a PR that cites its counts from `tooling/shadow-counts.ts`; nothing is added at run
+ * time.
+ */
+export const PROVEN: ReadonlySet<string> = new Set();
+
 /** Is this command line (command first) a form of an approved stage? */
 export function approved([command = "", ...argv]: readonly string[]): boolean {
   return STAGE_1.get(command)?.(argv) === true;
