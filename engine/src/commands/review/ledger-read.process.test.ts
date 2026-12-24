@@ -200,7 +200,7 @@ void test("prefilter: an escaped event, a BOM, brackets and malformed lines answ
 
 void test("a line that names an asked event yet is no such row answers as Python does", () => {
   // JSON.parse reads it as json.loads does, so the Python-shaped decoder, which would defer, is not asked.
-  const needle = (extra: string) => `{"event":"select","note":"review-round",${extra}}`;
+  const needle = (extra: string) => `{"event":"select","note":{"event":"review-round"},${extra}}`;
   const read = ledger({
     active: [
       needle(`"big":123456789012345678901`),

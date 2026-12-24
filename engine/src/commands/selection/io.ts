@@ -83,30 +83,39 @@ const markFloat = (token: string): string => {
   return isFloat(token) ? `{"\\u0000float":${token}}` : token;
 };
 
-// A number needs marking only as a float, which in valid JSON follows a separator, or as a
-// non-finite or overflowing number. A match inside a string only takes the slow path.
-const marked = pythonRegex(
-  String.raw`(?:^|[:\[,])[ \t\r\n]*-?[0-9]+[.eE]|NaN|Infinity|[0-9][eE]\+?[0-9]{3}`,
-);
-
 /**
- * Whether `raw` may hold such a number: 200 digits in a row, or a match of `marked`, which needs a
- * digit before `.`, `e` or `E`, or a spelled constant.
- * A loop, not a regex: this runs on every ledger row, and a native regex scan costs ten rows' parse.
+ * Whether `raw` may hold a number that needs marking, outside every string: a float (`.`, `e` or
+ * `E` after a digit), a non-finite constant, or 200 digits in a row. One pass, not a regex: this
+ * runs on every ledger row, and a timestamp's seconds must not send it down the slow path.
  */
 function mayMark(raw: string): boolean {
   let digits = 0;
-  let pointed = false;
   for (let at = 0; at < raw.length; at++) {
     const code = raw.charCodeAt(at);
-    if (code >= 48 && code <= 57) {
+    if (code === 34) {
+      at = closingQuote(raw, at);
+      if (at < 0) return false;
+      digits = 0;
+    } else if (code >= 48 && code <= 57) {
       if (++digits === 200) return true;
     } else {
-      pointed ||= digits > 0 && (code === 46 || code === 69 || code === 101);
+      if (digits > 0 && (code === 46 || code === 69 || code === 101)) return true;
+      // The `N` of `NaN` and the `I` of `Infinity`.
+      if (code === 78 || code === 73) return true;
       digits = 0;
     }
   }
-  return (pointed || raw.includes("NaN") || raw.includes("Infinity")) && marked.test(raw);
+  return false;
+}
+
+/** The quote that ends the string opened at `open`; -1 when none does, which is invalid JSON. */
+function closingQuote(raw: string, open: number): number {
+  for (let at = raw.indexOf('"', open + 1); at > 0; at = raw.indexOf('"', at + 1)) {
+    let slashes = 0;
+    while (raw.charCodeAt(at - 1 - slashes) === 92) slashes++;
+    if (slashes % 2 === 0) return at;
+  }
+  return -1;
 }
 
 /** Python `json.loads` with floats told apart from integers; `undefined` when invalid. */

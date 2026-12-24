@@ -264,7 +264,7 @@ const cases: Case[] = [
     fin({ ...NO_CORE, role: "orchestrator" }, ...ref("orch-0123456789abcdef01234567")),
   ]),
   // defer: a ledger Python would read differently
-  d("complete reads a row that is not JSON", [close()], { ...ledger(row({}), "not json\n") }),
+  c("complete reads a row that is not JSON", [close()], { ...ledger(row({}), "not json\n") }),
   d("complete reads a NaN", [close()], {
     ...ledger(row({ outcome: "NaN" }).replace('"NaN"', "NaN")),
   }),
@@ -322,7 +322,7 @@ const cases: Case[] = [
   d("complete reads next to a rollup segment", [close()], {
     home: { "ledger.jsonl.rollup-0000000000000001": row({}) },
   }),
-  d("complete with a ledger just under the rotation size", [close()], {
+  c("complete with a ledger just under the rotation size", [close()], {
     setup: (box) => {
       writeFileSync(join(box.home, "ledger.jsonl"), row({}));
       truncateSync(join(box.home, "ledger.jsonl"), 2 * 1024 * 1024);
