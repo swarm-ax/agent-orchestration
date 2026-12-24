@@ -48,7 +48,7 @@ function otherPlans(env: PlansEnv, own: string): string[] {
   return names.flatMap((name) => {
     const link = join(dir, name);
     if (lstatSync(link).isSymbolicLink() && !existsSync(link)) return [];
-    const path = realpathSync(link);
+    const path = realpathSync.native(link);
     const info = statSync(path);
     if (info.isDirectory() || path === own) return [];
     if (!info.isFile()) return deferNow("a plan beside this one is not a plain file");

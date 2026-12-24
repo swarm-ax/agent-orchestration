@@ -30,8 +30,8 @@ export function checkPolicy(env: PlansEnv): void {
 export function gateIndexExists(env: PlansEnv): boolean {
   const dir = dirname(resolve(env.cwd, env.assetsPath));
   if (isAbsent(dir)) return false;
-  const ledger = join(realpathSync(dir), "ledger.jsonl");
-  const real = isAbsent(ledger) ? ledger : realpathSync(ledger);
+  const ledger = join(realpathSync.native(dir), "ledger.jsonl");
+  const real = isAbsent(ledger) ? ledger : realpathSync.native(ledger);
   return !isAbsent(`${real}.gates.json`);
 }
 

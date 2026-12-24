@@ -78,8 +78,7 @@ function dumpRecords(records: Records): string {
 export const recordLine = (records: Records, eol: string): string =>
   `${MARKER}${dumpRecords(records)}${END}${eol}`;
 
-const withoutMd = (path: string): string =>
-  path.endsWith(".md") ? path.slice(0, -3) : path;
+const withoutMd = (path: string): string => (path.endsWith(".md") ? path.slice(0, -3) : path);
 
 /** A pause lists the children and due wakeups it must cancel: only a plan with none has a fixed output. */
 export function requireNoChildren(plan: Plan, [start, end]: readonly [number, number]): void {

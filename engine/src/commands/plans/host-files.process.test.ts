@@ -81,6 +81,8 @@ type Case = {
   files: Record<string, string>;
   /** Links by the same naming: path -> target. */
   links?: Record<string, string>;
+  /** Links whose target is stored as written. */
+  raw?: Record<string, string>;
   defers?: string;
 };
 
@@ -195,6 +197,69 @@ const cases: Case[] = [
   },
 ];
 
+// `dirlink/..` is `store` for the kernel and Python, and the link's own folder for a textual join.
+const chain = (folder: string): Record<string, string> => ({
+  [`${folder}/dirlink`]: `${folder
+    .split("/")
+    .map(() => "..")
+    .join("/")}/store/inner`,
+});
+const inner = { "store/inner/keep": "" };
+const numbered = childless.replace("| pendiente |  |", "| pendiente | #1 |");
+cases.push(
+  {
+    name: "a link chain through a linked folder",
+    command: "pause",
+    args: ["--plan", "q.md", "--reason", "r"],
+    files: { ...assets, ...inner, "work/target.md": childless, "store/target.md": childless },
+    raw: { ...chain("work"), "work/q.md": "dirlink/../target.md" },
+  },
+  {
+    name: "a relative link that climbs out of the plans directory",
+    command: "pause",
+    args: pause,
+    files: { ...assets, "store/p.md": childless },
+    raw: { "home/plans/p.md": "../../store/p.md" },
+  },
+  {
+    name: "a link to a plan named .md",
+    command: "pause",
+    args: pause,
+    files: { ...assets, "store/.md": childless },
+    links: { "home/plans/p.md": "store/.md" },
+    defers: "named .md",
+  },
+  {
+    name: "a gate index behind a ledger link chain",
+    command: "decide",
+    args: ["p.md", "a", "yes", ...NOW],
+    files: {
+      ...local(childless),
+      ...inner,
+      "home/real.jsonl": "",
+      "store/real.jsonl": "",
+      "store/real.jsonl.gates.json": "{}",
+    },
+    raw: { ...chain("home"), "home/ledger.jsonl": "dirlink/../real.jsonl" },
+    defers: "gate index",
+  },
+  {
+    name: "a decision route behind a link chain",
+    command: "item",
+    args: ["p.md", "a", "--no-needs-owner", ...NOW],
+    files: { ...local(numbered), ...inner, "home/plans/o.md": "x\n", "store/o.md": numbered },
+    raw: { ...chain("home/plans"), "home/plans/z.md": "dirlink/../o.md" },
+    defers: "decision route",
+  },
+  {
+    name: "a plan slug behind a link chain",
+    command: "item",
+    args: ["p.md", "a", "--state", "in progress", "--no-needs-owner", ...NOW],
+    files: { ...local(childless), ...inner, "home/plans/o.md": "x\n", "store/o.md": "x\n" },
+    raw: { ...chain("home/plans"), "home/plans/p.md": "dirlink/../o.md" },
+  },
+);
+
 function build(spec: Case): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "host-files-")));
   for (const name of ["home", "work"]) mkdirSync(join(dir, name));
@@ -205,6 +270,10 @@ function build(spec: Case): string {
   for (const [name, target] of Object.entries(spec.links ?? {})) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
     symlinkSync(join(dir, target), join(dir, name));
+  }
+  for (const [name, target] of Object.entries(spec.raw ?? {})) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    symlinkSync(target, join(dir, name));
   }
   return dir;
 }

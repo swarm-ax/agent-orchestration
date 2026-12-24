@@ -99,8 +99,10 @@ function planAt(full: string): string | undefined {
     }
   }
   if (!info.isFile()) deferNow("plan is not a plain file");
-  const path = realpathSync(full);
+  // `.native` follows a `..` inside a link target as Python does; Node before 26 drops it textually.
+  const path = realpathSync.native(full);
   if (!PRINTED.test(path)) deferNow("plan path needs Python");
+  if (basename(path) === ".md") deferNow("a plan file named .md has no slug");
   return path;
 }
 
@@ -135,7 +137,7 @@ export function namesPlan(env: PlansEnv, assets: string, slug: string, plan: str
     if (isAbsent(here)) return false;
   }
   try {
-    return realpathSync(here) === plan;
+    return realpathSync.native(here) === plan;
   } catch {
     return deferNow("plan name is a dangling link or unreadable");
   }
