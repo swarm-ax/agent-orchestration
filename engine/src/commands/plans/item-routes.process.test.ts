@@ -54,8 +54,19 @@ const cases: Case[] = [
   beside(
     "a Markdown link label is not a ref",
     "#1",
-    waiting("[#1](https://github.com/o/r/pull/2)"),
+    waiting("[#1](https://github.com/o/r/pull/2)", repo("o/r")),
   ),
+  beside(
+    "a range whose first number passes ten digits",
+    "#2",
+    waiting("#00000000001-2", repo("o/r")),
+  ),
+  beside(
+    "a range whose last number passes ten digits",
+    "#2",
+    waiting("#1-00000000002", repo("o/r")),
+  ),
+  beside("a number glued to a word", "#1", waiting("a#1", repo("o/r"))),
   beside("a repo field after the Current state", "#1", waiting("o/r#1"), {
     files: { "p.md": historyRepo },
   }),
@@ -142,6 +153,14 @@ const cases: Case[] = [
     "",
     board("forge_batch_size: 1", waiting("#1", repo("o/r"))),
   ),
+  routes("a ref given with spaces around it", "x", waiting("Shared", repo("o/r")), {
+    args: ["p.md", "a", "--state", "done", "--ref", " Shared ", ...NOW],
+  }),
+  beside("a board batch size on the edited range", "#1-3", "", {
+    ...board("forge_batch_size: 5", waiting("#2", repo("o/r"))),
+    defers: true,
+    reason: "forge_batch_size",
+  }),
   routes("a board default repo gives the edited plan its repo", "#1", "", {
     ...board("default_repo: o/r", waiting("#1", repo("o/r"))),
     files: { "p.md": mineIn(["Owner thread: t-1"])("#1") },

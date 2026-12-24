@@ -136,22 +136,26 @@ const cases: Case[] = [
   item("a state change beside plans that cannot be routed to", ["--state", "done"], {
     home: {
       "assets.yaml": HOST,
-      "plans/other.md": plan(["| z | Other | pending | #2 | yes: pick |  |  |  |  |"]),
+      "plans/other.md": plan(["| z | Other | pending | #2 | yes: pick |  |  |  |  |"], OTHER),
       "plans/notes.md": "# Sin tabla \u2014 se\u00f1al\n",
-      "plans/other.log.md": plan(["| z | Log | pending | #1 | yes: pick |  |  |  |  |"]),
+      "plans/other.log.md": plan(["| z | Log | pending | #1 | yes: pick |  |  |  |  |"], OTHER),
     },
-    files: { "p.md": plan([numbered]) },
+    files: { "p.md": plan([numbered], ROUTED) },
   }),
   item("a plan beside it without an Items table may hold any text", ["--state", "done"], {
     home: { "assets.yaml": HOST, "plans/notes.md": "# Sin tabla \u{1f331}\n#1\n" },
-    files: { "p.md": plan([numbered]) },
+    files: { "p.md": plan([numbered], ROUTED) },
+  }),
+  item("a plan beside it without a needs-owner column may hold any text", ["--state", "done"], {
+    home: { "assets.yaml": HOST, "plans/notes.md": "## Current state\n\n\u017f #1\n" },
+    files: { "p.md": plan([numbered], ROUTED) },
   }),
   item("a plan beside it with an Items table and an emoji", ["--state", "done"], {
     home: {
       "assets.yaml": HOST,
-      "plans/other.md": `${plan(["| z | Other | pending | #2 | no |  |  |  |  |"])}\u{1f331}\n`,
+      "plans/other.md": `${plan(["| z | Other | pending | #2 | no |  |  |  |  |"], OTHER)}\u{1f331}\n`,
     },
-    files: { "p.md": plan([numbered]) },
+    files: { "p.md": plan([numbered], ROUTED) },
   }),
   defers("a linked plan beside it routes like any other", ["--state", "done"], {
     home: {
@@ -165,7 +169,7 @@ const cases: Case[] = [
   }),
   item("a dangling link beside it is skipped", ["--state", "done"], {
     home: { "assets.yaml": HOST, "plans/notes.md": "" },
-    files: { "p.md": plan([numbered]) },
+    files: { "p.md": plan([numbered], ROUTED) },
     link: ["../home/plans/gone.md", "../missing.md"],
   }),
   // Only a literal `false` turns the unblock marker off; any other value keeps it.
