@@ -178,8 +178,9 @@ void test("a named folder is read, and a missing one has no plans", () => {
 });
 
 void test("what is not read exactly defers", () => {
-  using(FILES, "preferences: {board: {state_prefixes: {done: [shipped]}}}\n", (at) => {
-    defers(() => open(at, undefined, true), "custom board state prefixes need Python");
+  using(FILES, "preferences: {board: {state_prefixes: {done: [en curso]}}}\n", (at) => {
+    const [first] = open(at, undefined, true).plans ?? [];
+    assert.equal(first?.rows?.[0]?.group, "done", "the configured prefixes group the rows");
   });
   using(
     { "w.md": "## Current state\n\n| ID | Work | Needs owner |\n|-|-|-|\n" },

@@ -599,12 +599,12 @@
   },
   {
     "args": ["board"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "deferred: backlog ranking needs Python",
     "stage": 2
   },
   {
     "args": ["board", "--mine", "t-1"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "deferred: owner view needs Python",
     "stage": 2
   },
   {
@@ -629,7 +629,7 @@
   },
   {
     "args": ["board", "--publish", "board.md"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "deferred: backlog ranking needs Python",
     "stage": 3
   },
   {
@@ -639,7 +639,7 @@
   },
   {
     "args": ["board", "--nudge"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "deferred: nudge claims need Python",
     "stage": 3
   },
   {

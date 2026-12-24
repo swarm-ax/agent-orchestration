@@ -109,7 +109,7 @@ const cases: Case[] = [
   }),
   board("long plans folder name", ["--plans-dir", "n".repeat(130)], { defers: true }),
   board("non-ASCII plans folder name", ["--plans-dir", "caf\u00e9"], { defers: true }),
-  board("assets file present", [], { home: { "assets.yaml": "providers: []\n" }, defers: true }),
+  board("assets file present", [], { home: { "assets.yaml": "providers: []\n" } }),
   board("linked plans", ["--full"], {
     home: { "notes/shared.md": OWNED },
     homeLinks: { "plans/first.md": "../notes/shared.md", "plans/second.md": "first.md" },

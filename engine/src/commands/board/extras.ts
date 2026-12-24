@@ -1,0 +1,38 @@
+// The sections `board_cmd` adds to the text report on a host with assets and that are not ported.
+// Each one Python could print defers; what passes here leaves only the plan report.
+import { dirname, join, resolve } from "node:path";
+
+import { preference } from "../../core/assets.ts";
+import type { AssetsView } from "../../host/types.ts";
+import { deferNow } from "../selection/types.ts";
+import type { Parsed } from "./args.ts";
+import { seconds } from "./board-plans.ts";
+import { quietLedger } from "./extras-ledger.ts";
+import { noWorktreeSummary } from "./extras-worktree.ts";
+import { absent, type BoardEnv } from "./sandbox.ts";
+import { clock } from "./state.ts";
+
+/** Board settings the report uses as fixed values, or that add a section: the values it models. */
+const BOARD_SETTINGS: readonly (readonly [string, readonly unknown[]])[] = [
+  ["stale_hours", [24]],
+  ["close_after_days", [2]],
+  ["default_repo", []],
+  ["reconcile", [false]],
+];
+
+export function requirePortedSections(env: BoardEnv, args: Parsed, assets: AssetsView): void {
+  // Owner questions, version notes and child health; nudge claims write.
+  if (args.flags.has("--mine")) deferNow("owner view needs Python");
+  if (args.flags.has("--nudge")) deferNow("nudge claims need Python");
+  for (const [key, allowed] of BOARD_SETTINGS) {
+    const value = preference(assets.raw, `board.${key}`);
+    if (value !== undefined && value !== null && !allowed.includes(value))
+      deferNow(`board.${key} needs Python`);
+  }
+  const dir = dirname(resolve(env.cwd, env.assetsPath));
+  // Issue flow, filed priorities and open signals come from the forge cache.
+  if (!absent(join(dir, ".forge-states.json"))) deferNow("forge cache needs Python");
+  noWorktreeSummary(env, dir);
+  const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
+  quietLedger(assets.raw, join(dir, "ledger.jsonl"), now);
+}
