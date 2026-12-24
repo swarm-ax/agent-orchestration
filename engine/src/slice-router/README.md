@@ -162,7 +162,8 @@ a stage is approved: add its fixed defer reasons to `record.ts`.
 ## Progress toward the cutover thresholds
 
 `node engine/tooling/shadow-counts.ts` prints, per compared form, the live verdicts, the engine
-defers, the paused and sampled-out calls, the form's progress and, as their own numbers, the record
+defers, the calls where the engine handler failed (a broken engine, counted apart and also totalled
+for every command), the paused and sampled-out calls, the form's progress and, as their own numbers, the record
 lines it skipped. It reads the local record, which keeps 30 days. `--since <ISO time>` ignores older
 records (for example those from before a difference was fixed): they neither count nor block.
 

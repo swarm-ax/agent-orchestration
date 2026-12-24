@@ -30,7 +30,15 @@ const NOTES = [
   "argument sets: only those --replay saw (live records hold no values)",
   "must-answer rows: not counted here; must-answer.process.test.ts must pass at the cited head",
 ];
-const COUNTED = ["same", "different", "unstable", "defer", "paused", "sampled-out"] as const;
+const COUNTED = [
+  "same",
+  "different",
+  "unstable",
+  "failed",
+  "defer",
+  "paused",
+  "sampled-out",
+] as const;
 const REPLAYS = "engine-shadow-replays.jsonl";
 
 /** `rows` in the kept replays is one per distinct argument set. */
@@ -41,6 +49,10 @@ const BY_DESIGN: ReadonlySet<unknown> = new Set(["stage not approved", "form not
 
 type Records = ReturnType<typeof readRecords>;
 type Row = Records["records"][number];
+
+/** The router records this when the handler threw: a broken engine, not a form it left to Python. */
+const failed = (row: Row) =>
+  typeof row.defer === "string" && row.defer.startsWith("handler failed");
 
 /** The counted outcomes of each listed form. */
 function tally({ records: rows }: Records): Map<string, Tally> {
@@ -53,7 +65,8 @@ function tally({ records: rows }: Records): Map<string, Tally> {
     if (counts === undefined) continue;
     counts.rows += 1;
     for (const name of COUNTED) if (row.shadow === name) counts[name] += 1;
-    if (row.defer !== undefined && !BY_DESIGN.has(row.defer)) counts.defer += 1;
+    if (failed(row)) counts.failed += 1;
+    else if (row.defer !== undefined && !BY_DESIGN.has(row.defer)) counts.defer += 1;
   }
   return forms;
 }
@@ -73,6 +86,14 @@ function toward(live: Tally, again: Tally): string {
   return `not met: ${runs} of ${MATCHES} matching, ${again.same} of ${again.rows} argument sets replay saw`;
 }
 
+/** Handler failures of every command, listed form or not, so that none reads as missing evidence. */
+function failures({ records }: Records): string {
+  const commands = new Map<unknown, number>();
+  for (const row of records.filter(failed))
+    commands.set(row.command, (commands.get(row.command) ?? 0) + 1);
+  return [...commands].map(([command, count]) => `${String(command)}=${count}`).join(" ") || "none";
+}
+
 function table(now: Records, before: Records): string {
   const live = tally(now);
   const replays = tally(before);
@@ -82,9 +103,10 @@ function table(now: Records, before: Records): string {
     const again = replays.get(form) as Tally;
     return (
       `${form.padEnd(20)} stage ${stage}  live ${columns(ran, COUNTED)} | ` +
-      `replay ${columns(again, COUNTED.slice(0, 4))} | ${toward(ran, again)}`
+      `replay ${columns(again, COUNTED.slice(0, 5))} | ${toward(ran, again)}`
     );
   });
+  lines.push(`handler failed: live ${failures(now)} | replay ${failures(before)}`);
   lines.push(...NOTES, `skipped record lines: live ${now.skipped}, replay ${before.skipped}`);
   return lines.join("\n") + "\n";
 }
