@@ -43,15 +43,15 @@ due() {
 }
 
 # Whether a miss may download (preferences.runtime.engine_install): AO_ENGINE_INSTALL,
-# else one grep of assets.yaml for engine_install or engine. No setting is auto.
-# Only the plain line `engine_install: auto` allows it and `engine: python`
-# forbids it; so does a form read here only in part, which sets what and edit
-# for `check`.
+# else one grep of assets.yaml for the words engine_install and engine. No
+# setting is auto. Only the plain line `engine_install: auto` allows it and
+# `engine: python` forbids it; so does any line naming either word that is not
+# such a plain line or a comment, which sets what and edit for `check`.
 wanted() {
-  choice= what= edit='Make it a readable file'
+  choice= what= edit='Make it a readable file' setting=preferences.runtime.engine_install
   case ${AO_ENGINE_INSTALL:-} in
     auto) return 0 ;;
-    ask|off) choice=$AO_ENGINE_INSTALL; return 1 ;;
+    ask|off) choice=$AO_ENGINE_INSTALL setting=AO_ENGINE_INSTALL; return 1 ;;
     ?*) what=AO_ENGINE_INSTALL edit='Set it to auto, ask or off, or unset it,'; return 1 ;;
   esac
   assets=${AGENT_ORCHESTRATION_ASSETS:-${HOME:+$HOME/.config/agent-orchestration/assets.yaml}}
@@ -59,39 +59,57 @@ wanted() {
   [ -e "$assets" ] || [ -h "$assets" ] || return 0
   what=$assets
   [ -f "$assets" ] || return 1
-  # Every key named engine or engine_install, in block or flow style, quoted or not.
-  lines=$(LC_ALL=C grep -n -E -e "(^[[:space:]]*|[{,][[:space:]]*)[\"']?engine(_install)?[\"']?[[:space:]]*:" -- "$assets" 2>/dev/null)
+  # Every line naming either word in any form: the YAML readers take a key
+  # only from the text of one grep line, never from escapes.
+  lines=$(LC_ALL=C grep -n -E -e '(^|[^[:alnum:]_])engine(_install)?([^[:alnum:]_]|$)' -- "$assets" 2>/dev/null)
   case $? in 0) ;; 1) return 0 ;; *) return 1 ;; esac
-  edit='Write engine_install and engine at most once each as plain lines such as "engine_install: auto" (no quotes, tabs, anchors, flow style or CR)'
-  newline='
+  case $lines in [0-9]*) ;; *) return 1 ;; esac # grep shows no line of a binary file
+  edit='Write engine_install and engine at most once each as a plain line such as "engine_install: auto", name them elsewhere only in comments with no quote before them, keep those lines printable ASCII within 512 bytes,'
+  # The readers also end a line at CR, VT, FF, NEL or U+2028 and strip Unicode
+  # spaces, so only a printable ASCII line reads the same here. Split by IFS:
+  # a pattern over a long line takes quadratic time.
+  ascii=' !"#$%&'\''()*+,./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~-'
+  case $- in *f*) glob= ;; *) glob=1; set -f ;; esac
+  seen= bad= IFS='
 '
-  lines=$lines$newline
-  seen=
-  while [ -n "$lines" ]; do
-    line=${lines%%"$newline"*}
-    lines=${lines#*"$newline"}
+  for line in $lines; do
     text=${line#*:}
+    [ "${#text}" -le 512 ] || { bad=${line%%:*}; break; }
+    case $text in *[!"$ascii"]*) bad=${line%%:*}; break ;; esac
     text=${text#"${text%%[! ]*}"}
     text=${text%% \#*}
     text=${text%"${text##*[! ]}"}
     case $text in
+      \#*) continue ;;
       'engine_install: auto') key=install ;;
       'engine_install: ask'|'engine_install: off') key=install choice=${choice:-${text#*: }} ;;
       'engine: python') key=engine choice=python ;;
       'engine: hybrid'|'engine: ts') key=engine ;;
-      *) key=unread ;;
+      *[\"\']*|*engine*) key=unread ;;
+      *) continue ;; # named only in the comment
     esac
-    case "$seen $key" in *unread*|*install*install*|*engine*engine*) what="line ${line%%:*} of $assets"; return 1 ;; esac
+    case "$seen $key" in *unread*|*install*install*|*engine*engine*) bad=${line%%:*}; break ;; esac
     seen="$seen $key"
   done
+  unset IFS
+  [ -z "$glob" ] || set +f
+  [ -z "$bad" ] || { what="line $bad of $assets"; return 1; }
   what=
   [ -z "$choice" ]
+}
+
+# Under ask, the one call that creates <entry>/.asked for this engine version
+# reports the missing engine, as the one that removes .told reports a failure.
+# It prepares the cache folders as an install would.
+asked() {
+  [ ! -e "$entry/.asked" ] && (umask 077; install=true probe=false; safe_cache && set -C && : >"$entry/.asked") 2>/dev/null
 }
 
 # A miss: start one detached install and let the fallback answer at once. No
 # attempt and no output offline, without curl or wget, or with a cache that we
 # cannot write or the install would refuse, nor unless wanted() allows it. The
-# one call that removes .told reports the failure.
+# one call that removes .told reports the failure; `check` also reports what
+# wanted() refused.
 background() {
   [ -z "${AO_OFFLINE:-}" ] && { command -v curl || command -v wget; } >/dev/null || return 0
   clean_cache || return 0
@@ -99,11 +117,10 @@ background() {
   while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir=${dir%/*}; done
   [ -w "${dir:-/}" ] || return 0
   if ! wanted; then
-    [ "$1" = check ] || return 0
     if [ -n "$what" ]; then
-      printf 'action: the launcher cannot read %s, so it downloads no engine. %s and rerun scripts/orch check\n' "$what" "$edit" >&2
-    elif [ "$choice" = ask ]; then
-      tell 'the pinned engine is not installed and engine_install is ask'
+      [ "$1" != check ] || printf 'action: the launcher cannot read %s, so it downloads no engine. %s and rerun scripts/orch check\n' "$what" "$edit" >&2
+    elif [ "$choice" = ask ] && { asked || [ "$1" = check ]; }; then
+      tell "the pinned engine is not installed and $setting is ask; set it to auto to download it in the background"
     fi
     return 0
   fi

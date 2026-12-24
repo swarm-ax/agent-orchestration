@@ -10,8 +10,10 @@ Python at once. When `preferences.runtime.engine_install` or `AO_ENGINE_INSTALL`
 ([setting](../../../skills/agent-orchestration/references/assets-updates.md#runtime-overrides)), it
 also starts the same `sh scripts/orch install` detached, with the launcher's own
 `--background` flag. `python3` starts it in its own session with input and output on `/dev/null`
-and no other descriptor of the caller. Nothing starts and nothing is printed with `AO_OFFLINE` set,
-without `curl` or `wget`, when the cache folder is not writable or not an absolute path the install
+and no other descriptor of the caller. Under `ask` nothing starts: the one call that creates
+`.asked` for the pin prints one `action:` line naming the install command and the setting. Nothing
+starts and nothing is printed with `AO_OFFLINE` set, without `curl` or `wget`, when the cache
+folder is not writable or not an absolute path the install
 would accept, or while another install holds a lock younger than 10 minutes. The background install
 takes the `.install` lock or leaves at once. It takes over a lock older than 10 minutes and deletes
 the partial downloads nobody wrote to for as long. A failure writes `.retry` (the next allowed time,
@@ -101,6 +103,7 @@ its output with the parsers of the installer.
 <cache>/<version>/<target>-<sha12>/.install       the skill launcher's install lock, with its owner token
 <cache>/<version>/<target>-<sha12>/.retry         the next background attempt, the failures, the reason
 <cache>/<version>/<target>-<sha12>/.told          a background failure that no call has reported yet
+<cache>/<version>/<target>-<sha12>/.asked         a miss under `ask` that one call has reported
 ```
 
 An install stages the download as `orch.tmp.<uuid>`, checks its size and SHA-256, runs
