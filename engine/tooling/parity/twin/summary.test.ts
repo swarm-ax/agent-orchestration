@@ -138,4 +138,9 @@ void test("each source of a form is judged apart, and too few compared calls nev
     KNOWN,
   );
   assert.equal(exitCode(generated, 1), 0, "generated calls never fail the real report");
+  const other = (verdict: Verdict) =>
+    tally({ real: [real("no-such", 1, verdict)], generated: [], skipped: [] }, KNOWN);
+  assert.equal(exitCode(other("deferred without writing"), 1), 1, "other alone never passes");
+  const both = new Map([...policy, ...other("diverged")]);
+  assert.equal(exitCode(both, 1), 1, "other still fails the report");
 });

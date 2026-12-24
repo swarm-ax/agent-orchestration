@@ -2,8 +2,8 @@
 // report names the engine and prints only counts and fixed words: no sentinel reaches stdout or
 // stderr, no path outside the private work folder changes, and the work folder is gone afterwards.
 // Without a working bwrap it prints the refusal instead, under the same guarantees. Transcripts it
-// cannot read are counted, not printed, and a report with no form passing on real calls, or without
-// the commands orch.py takes, exits 1.
+// cannot read are counted, not printed, and a report with no form but `other` passing on real calls,
+// or without the commands orch.py takes, exits 1.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -177,6 +177,43 @@ void test("unreadable transcripts are counted, and no real call compared exits 1
         "real: 0 pass, 0 fail, 0 too few calls; generated: 0 pass, 0 fail, 0 too few calls",
       ],
     );
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+void test("calls of no command orch.py takes never pass the report alone", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-other-"));
+  try {
+    const home = join(top, "home");
+    const transcripts = join(home, ".claude", "projects", "p");
+    mkdirSync(transcripts, { recursive: true });
+    mkdirSync(join(home, ".config", "agent-orchestration"), { recursive: true });
+    mkdirSync(join(home, ".local", "state", "agent-orchestration"), { recursive: true });
+    const timestamp = new Date(Date.now() - 3_600_000).toISOString();
+    const calls = [
+      ["--help", home],
+      ["no-such-command --x", home],
+      ["tick --x", join(top, "gone")],
+    ].map(([words, cwd]) => {
+      const content = [{ type: "tool_use", input: { command: `scripts/orch.py ${words}` } }];
+      return JSON.stringify({ type: "assistant", timestamp, cwd, message: { content } });
+    });
+    writeFileSync(join(transcripts, "a.jsonl"), calls.join("\n"));
+    const scratch = join(top, "scratch");
+    mkdirSync(scratch);
+    const done = spawnSync(process.execPath, [TWIN, "--scratch", scratch], {
+      env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
+      encoding: "utf8",
+      timeout: 100_000,
+    });
+    assert.equal(done.status, 1);
+    if (!bwrapWorks()) return;
+    assert.deepEqual(done.stdout.split("\n").slice(4, -1), [
+      "other: real 2 distinct of 2 calls (0 answered equal, 2 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
+      "tick: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+      "real: 1 pass, 0 fail, 1 too few calls; generated: 0 pass, 0 fail, 2 too few calls",
+    ]);
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
