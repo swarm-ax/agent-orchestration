@@ -149,3 +149,13 @@ await test("a followed command runs its hook under an opted-in engine, never the
   assert.equal(await runPorted(["review-round", "--ref", "v1"], native.options), undefined);
   assert.equal(native.log.reads, 0);
 });
+
+await test("hybrid leaves a form of a later stage, followed commands included, to Python", async () => {
+  const hybrid = { ...env, AO_ENGINE: "hybrid" };
+  const follow = new Map([["review-round", () => Promise.resolve(4)]]);
+  for (const argv of [["operator-turn", "acquire"], ["review-round"]]) {
+    const { log, options } = harness({ env: hybrid, read: () => undefined, follow });
+    assert.equal(await runPorted(argv, options), undefined, argv.join(" "));
+    assert.equal(log.loads, 0, argv.join(" "));
+  }
+});

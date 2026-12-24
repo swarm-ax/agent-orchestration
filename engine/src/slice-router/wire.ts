@@ -18,6 +18,7 @@ import {
 } from "../core/entry.ts";
 import { lossy, lossyEnvironment } from "../dispatcher.ts";
 import { PORTED_COMMANDS, runtimeSettings, type Env, type RouteContext } from "./router.ts";
+import { approved } from "./stages.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
 interface Hosting {
@@ -118,7 +119,7 @@ function note(text: string): void {
   for (let at = 0; at < bytes.length;) at += writeSync(2, bytes, at);
 }
 
-/** The assets when the settings opt in to the TypeScript engine; otherwise the bridge runs it. */
+/** The assets when the settings opt this command line in to the TypeScript engine; else the bridge. */
 function optedIn(
   argv: readonly string[],
   env: Env,
@@ -130,7 +131,8 @@ function optedIn(
   const loaded = tryLoad(assetsPath(env, home), read);
   if (loaded === undefined) return undefined;
   const settings = runtimeSettings(loaded.assets, env);
-  return settings.error !== null || settings.engine === "python" ? undefined : loaded;
+  if (settings.error !== null || settings.engine === "python") return undefined;
+  return settings.engine === "ts" || approved(argv) ? loaded : undefined;
 }
 
 /**

@@ -47,6 +47,11 @@ loads, so a host that sets neither `preferences.runtime.engine` nor `AO_ENGINE` 
 it ran before. `AO_ENGINE=ts` or `hybrid` (or the assets preference) opts in; an explicit `python`
 in either place wins.
 
+`ts` asks the engine for every command. `hybrid` asks it only for the forms of approved cutover
+stages (`stages.ts`), and runs every other command or form, followed commands included, on the bridge
+as `python` does. Only stage 1 is approved: `classify`, `policy` without `--check`, `plan-check` and
+`operator-turn status`. A `slice_overrides` entry of `python` moves one command back.
+
 | Entry                           | Runner                             | Commands                            | Hosting                       |
 | ------------------------------- | ---------------------------------- | ----------------------------------- | ----------------------------- |
 | `cli.ts` (`orch` on Node)       | `wire-node.ts` `runNodePorted`     | Slice A and Slice C                 | `native: false`, `node: true` |

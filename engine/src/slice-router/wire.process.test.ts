@@ -122,6 +122,12 @@ await test("preferences.runtime.engine opts in the same way", () => {
   expectHandled(["classify", ...rubric], {}, engine("hybrid"));
 });
 
+await test("under hybrid, a later stage and a python slice override run the bridge", () => {
+  expectBridge(["operator-turn", "acquire", "--owner", "t-1"], { AO_ENGINE: "hybrid" });
+  const pinned = `${engine("hybrid")}    slice_overrides:\n      classify: python\n`;
+  expectBridge(["classify", ...rubric], {}, pinned);
+});
+
 await test("a Slice C command is handled in TypeScript on an empty host", () => {
   expectHandled(["ledger-check"], { AO_ENGINE: "ts" });
   expectHandled(["plan-check", "missing.md"], { AO_ENGINE: "ts" });

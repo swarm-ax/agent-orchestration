@@ -275,7 +275,7 @@ await test("F6 the pinned freshness date follows the oldest catalog index", () =
 });
 
 // F7: the public entry point. The router takes the engine from the default assets file, which
-// opts in to hybrid, while `--assets` names the file under check. An empty PATH holds no
+// opts in to ts, while `--assets` names the file under check. An empty PATH holds no
 // Python, so a bridged run would fail instead of printing the oracle's bytes.
 for (const row of [
   undefined,
@@ -283,12 +283,12 @@ for (const row of [
   "{id: a, groups: [{name: a, models: [١]}]}",
   ...overlaps,
 ]) {
-  await test(`check through cli.ts on a hybrid host: ${row ?? "clean"}`, () => {
+  await test(`check through cli.ts on a ts host: ${row ?? "clean"}`, () => {
     const dir = mkdtempSync(join(tmpdir(), "check-cli-"));
     try {
-      const hybrid = "preferences:\n  runtime:\n    engine: hybrid\n";
+      const ts = "preferences:\n  runtime:\n    engine: ts\n";
       const files: Record<string, string> = {
-        "home/.config/agent-orchestration/assets.yaml": hybrid,
+        "home/.config/agent-orchestration/assets.yaml": ts,
       };
       if (row !== undefined) files["work/a.yaml"] = `providers:\n  - ${row}\n`;
       lay(dir, { name: "cli", files });
