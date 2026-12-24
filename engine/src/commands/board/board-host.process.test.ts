@@ -19,6 +19,7 @@ const LAUNCHER = {
   AO_PYTHON_CLI: orch,
   AO_BIN_CACHE_DIR: "/nonexistent",
   GIT_EDITOR: "true",
+  _AO_LAUNCHER_PID: "1",
 };
 
 const rich = "preferences: {board: {state_prefixes: {done: [shipped], in-progress: [hacking]}}}\n";

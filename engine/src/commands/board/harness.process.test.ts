@@ -228,6 +228,8 @@ function oracleRun(spec: Case, box: Sandbox) {
       ...box.env.env,
       ...(spec.defaultAssets === true ? {} : { AGENT_ORCHESTRATION_ASSETS: box.assets }),
       PYTHONDONTWRITEBYTECODE: "1",
+      // Python's own answer, as the launcher's child gives it: no hand-off to scripts/orch.
+      _AO_LAUNCHER_PID: String(process.pid),
     },
   });
 }

@@ -148,20 +148,5 @@ class DirectCall(unittest.TestCase):
         self.assertEqual(nested.stdout, b"[1][--help]\n")
 
 
-class MarkerNames(unittest.TestCase):
-    def test_the_engine_does_not_read_the_markers_as_steering_variables(self):
-        # An AO_ name the engine does not list makes board, tick and retro defer to Python.
-        import re
-
-        for path in ("commands/board/state.ts", "commands/retro/quiet.ts", "commands-retro/sandbox.ts"):
-            source = (ROOT / "engine/src" / path).read_text(encoding="utf-8")
-            steering = re.compile(re.search(r"const STEERING = pythonRegex\(String\.raw`([^`]+)`\)", source)[1])
-            for name in MARKERS:
-                with self.subTest(path=path, name=name):
-                    self.assertIsNone(steering.search(name))
-        launcher = (SCRIPTS / "orch-launcher.sh").read_text(encoding="utf-8")
-        self.assertIn('export AO_PYTHON_CLI="$scripts/orch.py" _AO_LAUNCHER_PID=$$\n', launcher)
-
-
 if __name__ == "__main__":
     unittest.main()

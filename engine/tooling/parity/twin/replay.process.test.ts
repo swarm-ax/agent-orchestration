@@ -70,7 +70,7 @@ const NATIVE = (orch: string) => `#!/bin/sh
 [ "$AO_ENGINE" = ts ] || exit 3
 [ -f "\${AO_PYTHON_CLI%/scripts/orch.py}/catalog.yaml" ] || exit 4
 case "$1" in
-  classify) exec python3 -I ${orch} "$@" ;;
+  classify) export _AO_LAUNCHER_PID=$$; exec python3 -I ${orch} "$@" ;;
   log) echo x > "$HOME/.config/agent-orchestration/engine-wrote" ;;
   noisy) echo printed ;;
   loud) echo printed >&2 ;;
