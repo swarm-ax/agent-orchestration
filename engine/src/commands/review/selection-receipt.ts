@@ -11,7 +11,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { isDict, PyFloat } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
-import { LedgerAccessError, ledgerEntries } from "./ledger-read.ts";
+import { LedgerAccessError, reviewEntries } from "./ledger-read.ts";
 import { Defer } from "./report-text.ts";
 import { runKey, sameRun } from "./resolutions.ts";
 import { parsePme } from "./review-identity.ts";
@@ -160,9 +160,10 @@ function stale(receipt: PyObject, now: number, hours: number): boolean {
 function rows(ledger: string, selection: string): PyObject[] {
   try {
     const read = { events: ["select-receipt", "select"], strict: true };
-    return ledgerEntries(ledger, read).flatMap(([, row]) =>
-      sameRun(row.get("run_id"), selection) ? [row] : [],
-    );
+    const found: PyObject[] = [];
+    for (const [, row] of reviewEntries(ledger, read))
+      if (sameRun(row.get("run_id"), selection)) found.push(row);
+    return found;
   } catch (error) {
     // Python's action names the ledger's path.
     if (error instanceof LedgerAccessError) throw new Defer("the ledger cannot be read");

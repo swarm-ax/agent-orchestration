@@ -13,7 +13,7 @@
 // so once and certifies nothing, and Python's closing rows still close the PR.
 import { realpathSync } from "node:fs";
 
-import { ledgerEntries, MalformedRowError } from "./ledger-read.ts";
+import { MalformedRowError, reviewEntries } from "./ledger-read.ts";
 import { authorKeys, certifyRound, uncertified } from "./lineage-round.ts";
 import { reviewOutcome } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
@@ -67,8 +67,9 @@ type Judged = {
 /** The mark: the ledger's next line position (0 when it is missing), or undefined when unreadable. */
 export function beforePython(ledger: string): number | undefined {
   try {
-    const entries = ledgerEntries(ledger, { events: EVENTS, strict: false });
-    return (entries.at(-1)?.[0] ?? -1) + 1;
+    let last = -1;
+    for (const [pos] of reviewEntries(ledger, { events: EVENTS, strict: false })) last = pos;
+    return last + 1;
   } catch {
     return undefined;
   }
@@ -93,7 +94,7 @@ function bridgeRows(
     // l2-r2 F7: `validate` rejects a line that is neither blank nor a JSON object, as
     // `_review_rows(..., strict=True, validate=True)` does; the lax read would skip it.
     const read = { events: EVENTS, strict: false, validate: true };
-    for (const [pos, raw] of ledgerEntries(ledger, read)) {
+    for (const [pos, raw] of reviewEntries(ledger, read)) {
       const event = raw.get("event");
       if (event !== "review-cap" && event !== "review-round")
         for (const key of authorKeys(raw)) authors.add(key);
