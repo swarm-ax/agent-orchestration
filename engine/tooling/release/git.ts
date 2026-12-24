@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 
 export type Git = (
   args: readonly string[],
-  options?: { env?: Record<string, string>; input?: string },
+  options?: { env?: Record<string, string>; input?: string; timeout?: number },
 ) => string;
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -12,6 +12,7 @@ function spawnGit(repo: string, args: readonly string[], options: Parameters<Git
     env: { ...process.env, ...options.env },
     input: options.input ?? "",
     maxBuffer: 1 << 30,
+    timeout: options.timeout,
   });
 }
 
