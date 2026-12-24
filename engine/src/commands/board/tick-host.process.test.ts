@@ -37,7 +37,10 @@ const LEDGER = '{"event": "usage", "ts": "2026-03-04T00:00:00Z", "tier": "fast"}
 const USAGE_ON = "preferences:\n  ledger:\n    usage_enabled: true\n";
 const POLICY = ".agents/orchestration.md";
 const prefs = (section: string, body: string): string =>
-  `preferences:\n  ${section}:\n${body.replace(/^/gm, "    ")}\n`;
+  `preferences:\n  ${section}:\n${body
+    .split("\n")
+    .map((line) => "    " + line)
+    .join("\n")}\n`;
 
 /** A plans folder with one supervised item on thread `t-1`, and a snapshot of `threads`. */
 function host(

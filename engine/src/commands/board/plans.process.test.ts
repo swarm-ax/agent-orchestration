@@ -334,7 +334,7 @@ const cases: Case[] = [
     ...folder,
     files: { "s.json": emptyThreads },
     dirs: ["p"],
-    defers: true,
+    mutates: true,
   }),
   tick("a folder that is a file", ["--snapshot", "s.json", "--plans-dir", "p", ...NOW], {
     files: { "s.json": emptyThreads, p: "x" },

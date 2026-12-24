@@ -8,7 +8,7 @@ import { report } from "./evaluation.ts";
 import type { Rows } from "./input.ts";
 import type { BoardEnv } from "./sandbox.ts";
 import { writeAtomic } from "./snapshot.ts";
-import { checkCaller, clock, failed, nextState, RESTORE, STATE } from "./state.ts";
+import { clock, failed, nextState, RESTORE, STATE, type TickHost } from "./state.ts";
 
 /**
  * `_batch_tick` over a plans folder: the report, then the claim lock and the rewrite of the claim
@@ -21,18 +21,21 @@ export function claim(
   pdir: string,
   names: readonly string[],
   input: Rows,
+  host: TickHost,
 ): SelectionResult {
-  const vars = env.env ?? process.env;
-  checkCaller(vars, parsed);
-  const when = clock(parsed, vars);
-  const lines = report(env, parsed, pdir, names, input, when);
+  const when = clock(parsed, env.env ?? process.env);
+  const lines = report(env, parsed, pdir, names, input, when, host);
   const state = join(pdir, STATE);
   const lock = state + ".lock.sqlite";
+  let ahead: ReturnType<typeof nextState>;
   try {
-    nextState(state, when);
+    ahead = nextState(state, when);
   } catch {
     deferNow("conversation state needs Python");
   }
+  // Claims only grow within a day, so the lock can only claim fewer of these blocks.
+  if (host.quality && ahead.stalled)
+    deferNow("stalled claims with the usage ledger on need Python");
   let held: ReturnType<typeof holdLockDb>;
   try {
     held = holdLockDb(lock);
@@ -42,7 +45,7 @@ export function claim(
     return failed(RESTORE);
   }
   try {
-    if (!writeAtomic(state, nextState(state, when))) return failed(RESTORE);
+    if (!writeAtomic(state, nextState(state, when).text)) return failed(RESTORE);
   } catch {
     return failed(RESTORE);
   } finally {

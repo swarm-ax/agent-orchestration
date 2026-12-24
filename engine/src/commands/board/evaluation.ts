@@ -1,14 +1,22 @@
 import { openPlans } from "../../host/plans.ts";
-import { evaluate, type ConversationRow, type PlanInput } from "../../supervision/entry.ts";
+import {
+  claimKey,
+  evaluate,
+  type ConversationRow,
+  type PlanInput,
+} from "../../supervision/entry.ts";
 import { action, deferNow } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import type { Rows } from "./input.ts";
 import { conversation } from "./listing.ts";
 import { legacySnapshot, planFile, type BoardEnv } from "./sandbox.ts";
-import type { Time } from "./state.ts";
+import type { TickHost, Time } from "./state.ts";
 import { recoveryLines, requireRecoverable } from "./tick-recovery.ts";
+import { requireNoSummary, requireNoTierActions } from "./tick-tiers.ts";
 
 const STALL_MINUTES = 60;
+// `_batch_tick`: a thread in these classes is no longer at work.
+const DONE = new Set(["finished-unreported", "not open", "cancelled"]);
 
 /** `_conversation_observations`' plans: the board's reader in tick use, as Python reads both. */
 function tickPlans(env: BoardEnv, pdir: string): PlanInput[] {
@@ -46,6 +54,7 @@ export function report(
   names: readonly string[],
   input: Rows,
   when: Time,
+  host: TickHost,
 ): string[] {
   const { threads, notes } = conversation(input.rows());
   const listing = notes.length > 0 && input.listing.coverage === "open" ? {} : input.listing;
@@ -53,6 +62,7 @@ export function report(
   if (planned && (parsed.flags.has("--mine") || names.some(legacySnapshot)))
     deferNow("child health and legacy owners need Python");
   const plans = planned ? tickPlans(env, pdir) : [];
+  const ids = new Set(threads.map((row) => (row as { id: string }).id));
   const lines: string[] = [];
   when.claim = (claimed) => {
     const found = evaluate({
@@ -63,6 +73,7 @@ export function report(
       listing,
       claimed,
       stall: { minutes: STALL_MINUTES },
+      ...(host.assets === undefined ? {} : { statePrefixes: host.assets.board.folded }),
     });
     const kinds = new Map<string, number>();
     for (const { classification } of found.observations)
@@ -77,9 +88,22 @@ export function report(
       ...recoveryLines(pdir, found.selected, found.alerts, claimed, when.day),
       action(found.decisions.join("; ") || "none"),
     );
-    return { days: found.days, alerts: found.alerts };
+    const stalled = found.alerts.some(
+      (alert) =>
+        alert.classification === "stalled" &&
+        (Object.hasOwn(claimed, claimKey(alert)) ? claimed[claimKey(alert)] : undefined) !==
+          when.day,
+    );
+    const active = found.observations.some(
+      (row) => row.thread !== null && ids.has(row.thread) && !DONE.has(row.classification),
+    );
+    return { days: found.days, alerts: found.alerts, stalled, active };
   };
-  // Every alert, claimed or not, must be one the blocks can print: decided before the lock.
-  requireRecoverable(when.claim({}).alerts, pdir);
+  // Every alert, claimed or not, must be one the blocks can print, and the tier actions must have
+  // nothing to say: decided before the lock.
+  const first = when.claim({});
+  requireRecoverable(first.alerts, pdir);
+  requireNoTierActions(env, host, first.active);
+  requireNoSummary(env, host);
   return lines;
 }
