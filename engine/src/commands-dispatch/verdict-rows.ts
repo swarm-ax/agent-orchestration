@@ -2,6 +2,7 @@ import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { BudgetOptions } from "./verdict-holds.ts";
+import type { Slot } from "./verdict-range.ts";
 import type { verified } from "./verdict-settings.ts";
 import type { Subject } from "./verdict-subject.ts";
 
@@ -13,11 +14,23 @@ export type Plan = {
   run: string;
   harness: string;
   budget: BudgetOptions;
+  /** The final review this dispatch claims. */
+  slot: Slot | undefined;
   /** Another repository's round shares the number: Python says so and marks both rows. */
   shadowed: boolean;
 };
 
 const SHADOW = { reader: "cap", current: "distinct", shadow: "unresolved" };
+
+/** The `ref_shadow` mark of a parsed row. */
+export function markShadow(row: Map<string, PyJson>): void {
+  const shadow = new Map<string, PyJson>([
+    ["reader", SHADOW.reader],
+    ["current", SHADOW.current],
+    ["shadow", SHADOW.shadow],
+  ]);
+  row.set("ref_shadow", [shadow]);
+}
 
 /** Built on the parsed receipt, so that its floats stay floats. */
 export function boundRow({ receipt, now, settings, run, shadowed }: Plan): Row {
@@ -46,14 +59,7 @@ export function boundRow({ receipt, now, settings, run, shadowed }: Plan): Row {
   };
   for (const [key, item] of Object.entries(bound)) row.set(key, item as PyJson);
   // The receipt's rows hold `Map`s: the native binary cannot put a typed object in one.
-  if (shadowed) {
-    const shadow = new Map<string, PyJson>([
-      ["reader", SHADOW.reader],
-      ["current", SHADOW.current],
-      ["shadow", SHADOW.shadow],
-    ]);
-    row.set("ref_shadow", [shadow]);
-  }
+  if (shadowed) markShadow(row);
   return row as unknown as Row;
 }
 

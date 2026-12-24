@@ -1,0 +1,171 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+
+import { cleanRef } from "../projection/clean-ref.ts";
+import {
+  flags,
+  identity,
+  lines,
+  NOW,
+  receipt,
+  ref,
+  round,
+  rounds,
+  runCases,
+  type Case,
+  type Checkout,
+  type Fields,
+} from "./verdict-harness.process.test.ts";
+
+const ONCE = '- Review-options: {"post_cap_fix_review": "once"}\n';
+const WITH_ONCE = `## Orchestration\n\n- Repo-name: r\n${ONCE}`;
+
+/** A pull request: `base` on the default branch Python finds without asking the remote, `head` on
+ * top of it. */
+function pull({ commit, git }: Checkout, policy?: string): { base: string; head: string } {
+  if (policy !== undefined) commit("AGENTS.md", policy);
+  commit("note.txt", "x");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  const base = git("rev-parse", "HEAD");
+  commit("note.txt", "y");
+  return { base, head: git("rev-parse", "HEAD") };
+}
+
+/** The commits `pull` makes, which fixed dates and authors make the same in every sandbox. */
+function shasOf(policy?: string): { base: string; head: string } {
+  const folder = mkdtempSync("/tmp/dispatch-final-");
+  const env = {
+    PATH: process.env.PATH,
+    HOME: folder,
+    GIT_AUTHOR_DATE: NOW,
+    GIT_COMMITTER_DATE: NOW,
+  };
+  const git = (...args: string[]): string => {
+    const author = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    return spawnSync("git", ["-C", folder, ...author, ...args], {
+      env,
+      encoding: "utf8",
+    }).stdout.trim();
+  };
+  git("init", "-q");
+  const commit = (file: string, text: string): void => {
+    writeFileSync(join(folder, file), text);
+    git("add", file);
+    git("commit", "-qm", "policy", "--allow-empty");
+  };
+  try {
+    return pull({ work: folder, git, commit }, policy);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+const range = shasOf();
+const { base, head } = range;
+const onced = shasOf(WITH_ONCE);
+
+const cap = (over: Fields = {}): Fields => ({
+  event: "review-cap",
+  repo: "r",
+  ref: cleanRef(ref),
+  decision: "final-review",
+  ts: "2026-03-02T10:00:00+00:00",
+  base,
+  head,
+  cycle: "c".repeat(32),
+  ref_identity: identity,
+  host_id: "h",
+  skill_version: "1.0.0",
+  idempotency_key: "1".repeat(32),
+  ...over,
+});
+const ledger = (decision: Fields = cap(), receiptOver: Fields = {}): string =>
+  lines(receipt({ ...range, review_families: ["claude"], ...receiptOver }), ...rounds(3), decision);
+const final = (over: Record<string, string | null> = {}): string[] => [
+  ...flags({ "--base": base, "--head": head, ...over }),
+  "--final-review",
+];
+const fetched = (repo: Checkout): void => {
+  pull(repo);
+};
+const made = (spec: Case): Case => ({ prepare: fetched, ledger: ledger(), args: final(), ...spec });
+const held = (name: string, spec: Partial<Case> = {}): Case =>
+  made({ name, defers: true, ...spec });
+
+const cases: Case[] = [
+  made({ name: "a final review" }),
+  made({ name: "with its repository", args: [...final(), "--repo-dir", "."] }),
+  made({
+    name: "from a directory of the checkout",
+    args: [...final(), "--repo-dir", ".."],
+    cwd: "sub",
+  }),
+  made({ name: "a named harness", args: [...final(), "--harness", "codex"] }),
+  made({ name: "a turn not given", args: final({ "--worker-run": null }) }),
+  made({ name: "a decision without a cycle", ledger: ledger(cap({ cycle: undefined })) }),
+  made({
+    name: "another repository's round under the number",
+    ledger: lines(
+      receipt(range),
+      ...rounds(3),
+      round({ repo: "s", ref: "PR-12", ref_identity: undefined }),
+      cap(),
+    ),
+  }),
+  made({ name: "a never preference", files: { "assets.yaml": preferred("never") } }),
+  held("the once preference", { files: { "assets.yaml": preferred("once") } }),
+  held("a once policy not committed", {
+    policy: 'Review-options: {"post_cap_fix_review": "once"}',
+  }),
+  held("a once policy of the target", {
+    prepare: (repo) => void pull(repo, WITH_ONCE),
+    ledger: ledger(cap(onced), onced),
+    args: final(onced),
+    refused: true,
+  }),
+  held("a once policy of an old commit", {
+    prepare: (repo) => {
+      repo.commit("AGENTS.md", WITH_ONCE);
+      repo.commit("AGENTS.md", "## Orchestration\n\n- Repo-name: r\n");
+      fetched(repo);
+    },
+  }),
+  held("no default branch", { prepare: ({ commit }) => commit("note.txt", "x") }),
+  held("no decision", { ledger: lines(receipt(range), ...rounds(3)), refused: true }),
+  held("a close decision", {
+    ledger: ledger(cap({ decision: "close-and-redesign" })),
+    refused: true,
+  }),
+  held("a correction cycle", { ledger: ledger(cap({ cap_v1: 1 })), refused: true }),
+  held("another pinned range", { ledger: ledger(cap({ head: "d".repeat(40) })), refused: true }),
+  held("a bound slot", { ledger: ledger(cap({ worker_run: "run-9" })), refused: true }),
+  held("another receipt range", { ledger: ledger(cap(), { head: "d".repeat(40) }), refused: true }),
+  held("a receipt without range", { ledger: lines(receipt(), ...rounds(3), cap()) }),
+  held("a round that used it", {
+    ledger: lines(receipt(range), round({ ref: cleanRef(ref), cap_decision: "land" }), cap()),
+  }),
+  held("a turn a round used", { args: final({ "--worker-run": "run-00" }) }),
+  held("a short SHA", { args: final({ "--head": head.slice(0, 12) }) }),
+  held("no final flag", { args: flags({ "--base": base, "--head": head }) }),
+  held("a directory inside the checkout", { args: [...final(), "--repo-dir", "sub"], cwd: "." }),
+  held("a directory that is not there", { args: [...final(), "--repo-dir", "gone"] }),
+  held("an observation file", { args: [...final(), "--observed", "seen.json"] }),
+];
+
+function preferred(value: string): string {
+  return `version: 1
+preferences:
+  pay_per_use: never
+  approved_emergency: [codex:*]
+  review:
+    post_cap_fix_review: ${value}
+providers:
+  - id: claude
+    models: [claude-opus-5-5]
+`;
+}
+
+void test("dispatch-check final review against orch.py", () => runCases(cases));
