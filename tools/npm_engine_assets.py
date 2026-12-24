@@ -25,6 +25,13 @@ def engine_tag(root, run, version):
                      "tag the engine for this release first")
 
 
+def attest(root, run, repo, tag, commit, path):
+    """Require an attestation that WORKFLOW built `path` from `tag` at `commit`."""
+    return engine_step(root, run, "gh", "attestation", "verify", str(path), "--repo", repo,
+                       "--signer-workflow", f"{repo}/{WORKFLOW}", "--source-ref", "refs/tags/" + tag,
+                       "--source-digest", commit)
+
+
 def retry_until(deadline, step):
     """Run `step`; a ValueError (a query or download that failed or is not complete yet) is retried until the deadline,
     and no attempt starts at or after it."""
@@ -65,9 +72,7 @@ def fetch(root, run, repo, tag, commit, out, wait_seconds=0):
 
         retry_until(deadline, download)
         for name in names:
-            engine_step(root, run, "gh", "attestation", "verify", str(Path(directory, name)), "--repo", repo,
-                        "--signer-workflow", f"{repo}/{WORKFLOW}", "--source-ref", "refs/tags/" + tag,
-                        "--source-digest", commit)
+            attest(root, run, repo, tag, commit, Path(directory, name))
         version, pins = parse_pins(Path(directory, "engine.txt").read_text(encoding="ascii"))
         if "engine-v" + version != tag:
             raise ValueError(f"the attested engine.txt names {version}, not {tag}")

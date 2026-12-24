@@ -25,6 +25,7 @@ from .repo_markdown import (
     check_pointers,
     check_private_terms,
 )
+from .engine_pin_check import check_engine_pins
 from .repo_added_comments import check_added_comments
 from .repo_gate_imports import check_gate_imports, has_gate_sources
 from .repo_identity_boundary import check_identity_boundary
@@ -298,6 +299,7 @@ def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
         if not any(error.startswith("version-git:") for error in report.errors):
             check_suite_cpu(root, report, base, run)
             check_test_weights(root, report, base, run)
+            check_engine_pins(root, report, base, run)
     check_harnesses(root, report)
     check_links(root, report, md_files, texts)
     check_pointers(root, report, md_files, texts)
