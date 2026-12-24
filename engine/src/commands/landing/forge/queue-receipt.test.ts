@@ -20,7 +20,9 @@ import { Defer } from "../../review/report-text.ts";
 import type { LandArgs } from "../command.ts";
 import {
   attemptPath,
+  effectGuard,
   githubMarkerPath,
+  IDENTITY_CHANGED,
   LandingRetry,
   manualQueueCheck,
   nodeStateFiles,
@@ -33,6 +35,7 @@ import {
   queueWithGithub,
   recoverQueueStatus,
   statusCommand,
+  verifyLiveRange,
 } from "./entry.ts";
 import type { ForgeCallOptions, PyJson, PyObject, QueuePorts } from "./entry.ts";
 import { release } from "./markers-harness.process.test.ts";
@@ -453,5 +456,79 @@ void test("a removed attempt Python cannot unlink ends as Python's, a Defer befo
     } finally {
       release(dir);
     }
+  }
+});
+
+void test("B7: an executable queue never reaches the adapter's queue from a live range that drifted", () => {
+  // The assets land-check decided from, unchanged before the effect (effect-guard.test.ts).
+  const SAME = { decided: "", read: () => "" };
+  const moved = "b".repeat(40);
+  const live = (fields: Record<string, PyJson> = {}): PyObject =>
+    new Map([...current(), ...Object.entries(fields)]);
+  const queue = (a: LandArgs, read: PyObject | Error, reviewed = current()) => {
+    const calls: string[] = [];
+    const { dir, ports } = world((operation) => {
+      calls.push(operation);
+      if (operation !== "read") return null;
+      if (read instanceof Error) throw read;
+      return read;
+    });
+    // `verify_live_range(..., use_queue=True, retry_exc=LandingRetry)` with no git to call.
+    const git = { exec: () => assert.fail("no git"), env: {}, clock: () => 0, gitDeadline: null };
+    const guarded: QueuePorts = {
+      ...ports,
+      verifyLiveRange: (repo, approved, range, check) =>
+        verifyLiveRange(git, repo, approved, range, {
+          ...check,
+          useQueue: true,
+          retry: LandingRetry,
+        }),
+      validateEffect: (range) => {
+        calls.push("guard");
+        effectGuard(a, SAME)(range);
+      },
+    };
+    try {
+      writeFileSync(join(dir, "receipt.json"), "{}");
+      let got: unknown;
+      try {
+        got = queueWithExecutable(guarded, a, reviewed, new Map(), decision(), null);
+      } catch (error) {
+        got = error;
+      }
+      return { got, calls };
+    } finally {
+      release(dir);
+    }
+  };
+  const rows: [string, LandArgs, PyObject | Error][] = [
+    ["moved head", args("/opt/adapter"), live({ head: moved })],
+    ["closed", args("/opt/adapter"), new PyValueError("the pull request is closed")],
+    ["draft", args("/opt/adapter"), live({ draft: true })],
+    ["linked issue changed", args("/opt/adapter"), live({ linked_issues: ["github.com/o/r#3"] })],
+    ["failed read", args("/opt/adapter"), new LandingRetry("forge adapter read failed")],
+    ["unreadable", args("/opt/adapter"), new PyOSError("forge adapter unreachable")],
+    ["--head drift", args("/opt/adapter", { head: SHA.toUpperCase() }), live()],
+  ];
+  for (const [name, a, read] of rows) {
+    const { got, calls } = queue(a, read);
+    assert.ok(got instanceof Error, name);
+    assert.deepEqual(
+      calls.filter((call) => call !== "guard"),
+      ["read"],
+      name,
+    );
+    if (name === "--head drift") assert.equal(got.message, IDENTITY_CHANGED);
+  }
+  // The same range, and a reordered set of the same linked issues, reach the adapter's queue.
+  const issues = { linked_issues: ["github.com/o/r#2", "github.com/o/r#1"] };
+  const reordered = live({ linked_issues: ["github.com/o/r#1", "github.com/o/r#2"] });
+  for (const [read, reviewed] of [
+    [live(), current()],
+    [reordered, live(issues)],
+  ] as const) {
+    const { calls } = queue(args("/opt/adapter", { head: SHA }), read, reviewed);
+    // The guard runs after the live read, and the adapter's queue follows it with nothing between.
+    assert.deepEqual(calls.slice(0, 3), ["read", "guard", "queue"]);
   }
 });
