@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import process from "node:process";
 
 import { localStamp } from "../commands/ledger/clock.ts";
-import { identityOf, repoNamer } from "./record-identity.ts";
+import { identityOf, repoNamer, requireRoot } from "./record-identity.ts";
 import { boundAction, floorRow, receiptRow } from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
 import { ledgerOf, requireNoPendingGate, runInputs } from "./record-state.ts";
@@ -25,6 +25,7 @@ function write(
   if (call.ref.trim() === "") deferNow("a blank ref");
   const { runId, rubric } = runInputs(call, host);
   const where = { cwd: resolve(env.cwd, call.repoDir ?? ""), env: env.env };
+  if ((call.repoDir ?? "") !== "") requireRoot(where);
   const named = repoNamer(host.assets, where);
   const repo = named(call.repo ?? "");
   if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");

@@ -1,12 +1,21 @@
 // The repo name and `ref_identity` `orch.py` stamps on the rows of a pick, for the ref forms
 // already ported. A `Map`, as the native binary cannot put a typed object into a parsed row.
+import { realpathSync } from "node:fs";
+
 import { PULL, subjectOf } from "../commands-dispatch/verdict-subject.ts";
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
-import { repoOf } from "../commands/ledger/log-repo.ts";
+import { repoOf, toplevel } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
+
+/** Python reads the policy of the `--repo-dir` itself, this port the one at the checkout's root. */
+export function requireRoot(where: { cwd: string; env: RoutingEnv["env"] }): void {
+  const top = toplevel(where);
+  if (top === undefined || realpathSync.native(where.cwd) !== realpathSync.native(top))
+    deferNow("a --repo-dir below the checkout root needs Python");
+}
 
 /** `_ledger_repo` of a name, or of the checkout for a blank one. */
 export function repoNamer(

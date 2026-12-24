@@ -56,6 +56,8 @@ type Case = {
   shadowed?: boolean;
   /** A second checkout at `../other` declaring this Repo-name. */
   other?: string;
+  /** A `pkg` folder of the checkout declaring this Repo-name; `""` declares none. */
+  nested?: string;
 };
 
 type Sandbox = { root: string; env: RoutingEnv };
@@ -85,6 +87,14 @@ function sandbox(spec: Case): Sandbox {
   const named = spec.named ?? "orchard";
   if (named !== "")
     writeFileSync(join(work, "AGENTS.md"), `## Orchestration\n\n- Repo-name: ${named}\n`);
+  if (spec.nested !== undefined) {
+    mkdirSync(join(work, "pkg"));
+    if (spec.nested !== "")
+      writeFileSync(
+        join(work, "pkg/AGENTS.md"),
+        `## Orchestration\n\n- Repo-name: ${spec.nested}\n`,
+      );
+  }
   if (spec.other !== undefined) {
     const other = join(root, "other");
     spawnSync("git", ["init", "-q", other], { env });
@@ -223,6 +233,7 @@ const same: readonly Case[] = [
     shadowed: true,
   },
   { name: "a second checkout named by --repo-dir", call: { repoDir: "../other" }, other: "grove" },
+  { name: "--repo-dir naming the checkout root", call: { repoDir: "." } },
   { name: "a gate index about another ref", home: { "ledger.jsonl.gates.json": gates("#99") } },
 ];
 
@@ -318,6 +329,12 @@ const deferred: readonly Defer[] = [
     reason: "a follow-up would be written",
   },
   { name: "a blank ref", call: { ref: "  " }, reason: "a blank ref" },
+  ...["basket", ""].map((nested) => ({
+    name: `a --repo-dir below the checkout root${nested === "" ? "" : " with its own policy"}`,
+    call: { repoDir: "pkg" },
+    nested,
+    reason: "a --repo-dir below the checkout root needs Python",
+  })),
   {
     name: "a ref of another form",
     call: { ref: "https://github.com/acme/orchard/pull/7" },
