@@ -1,13 +1,24 @@
-// `work_hold(ref=...)` in orch_pause.py, for the one answer it needs: no plan holds any ref. Which
-// refs a pause record covers is Python's: a paused or unreadable plan defers.
-import { readFileSync, statSync } from "node:fs";
+// `work_hold(ref=...)` in orch_pause.py, for the one answer it needs: no plan holds this ref. Python
+// holds a pull request only through a canonical `owner/repo#N` or `#N` record with its number, or through a
+// row, which is one line, that spells it and is the record's: every doubt about that defers.
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
+import { scanPlan } from "../commands/plans/plan-file.ts";
+import { itemsLayout } from "../commands/plans/table.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { pauseView } from "../plan-catalog/pauses.ts";
 import { deferNow } from "./result.ts";
+import { PULL } from "./verdict-subject.ts";
 
 const MARKER = "<!-- orch:paused ";
+// `owner/repo#N`, or `#N`, which Python reads in the plan's repository.
+const CANONICAL = pythonRegex(
+  String.raw`^ref (?:[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)?#([1-9][0-9]*)\Z`,
+);
+// Python reads the digits around these as one number: a link's end, or a tab a URL parser drops.
+const JOINS = pythonRegex(String.raw`\)[0-9]|[0-9]\t+[0-9]`);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** The plan's text, as `open` follows links; `undefined` when a link leads nowhere. */
@@ -22,16 +33,42 @@ function planText(path: string): string | undefined {
   }
 }
 
-export function requireNoPause(folder: string): void {
+/** Whether the paused plan at `path` could hold the pull request `number`. */
+function mayHold(path: string, keys: readonly string[], number: string): boolean {
+  let lines: readonly string[];
+  try {
+    const plan = scanPlan(realpathSync.native(path));
+    itemsLayout(plan);
+    lines = plan.plain.filter((line) => !line.startsWith(MARKER));
+  } catch {
+    return true;
+  }
+  if (existsSync(`${path.slice(0, -".md".length)}.threads.json`)) return true;
+  const spells = (value: string): RegExp => pythonRegex(String.raw`(?<![0-9])0*${value}(?![0-9])`);
+  const spelled = spells(number);
+  if (lines.some((line) => JOINS.test(line))) return true;
+  const rows = lines.filter((line) => spelled.test(line));
+  return keys.some((key) => {
+    if (!key.startsWith("ref ")) return spelled.test(key) || rows.length > 0;
+    const other = CANONICAL.exec(key)?.[1];
+    // A row carries a ref record when it spells the record's number too.
+    return other === undefined || other === number || rows.some((row) => spells(other).test(row));
+  });
+}
+
+export function requireNoPause(folder: string, ref: string): void {
+  const number = PULL.exec(ref)?.[2];
   for (const name of plansEntries(folder)?.filter(planFile) ?? []) {
-    const text = planText(join(folder, name));
+    const path = join(folder, name);
+    const text = planText(path);
     if (text === undefined || !text.includes(MARKER)) continue;
-    let paused: boolean;
+    let keys: string[];
     try {
-      paused = pauseView(text).keys.length > 0;
+      keys = pauseView(text).keys;
     } catch {
       return deferNow("invalid pause record");
     }
-    if (paused) deferNow("a plan is paused");
+    if (keys.length === 0) continue;
+    if (number === undefined || mayHold(path, keys, number)) deferNow("a plan may pause this ref");
   }
 }

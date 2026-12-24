@@ -18,10 +18,11 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
   const write = reviewWriter(ledger, { map: assets, text }, options);
   write.check();
   const [bound, checked] = [boundRow(plan), checkRow(plan)];
-  const admit = () => requireFreshPull(ledger, row.run_id, plan.subject, { events: ["select"] });
+  const select = { events: ["select"] };
+  const admit = () => requireFreshPull(ledger, row.run_id, plan.subject, undefined, select);
   try {
     underReviewsLock(realpathSync.native(ledger), undefined, () => {
-      requireFreshPull(ledger, row.run_id, plan.subject);
+      requireFreshPull(ledger, row.run_id, plan.subject, plan.budget);
       write(bound, admit);
       return true;
     });

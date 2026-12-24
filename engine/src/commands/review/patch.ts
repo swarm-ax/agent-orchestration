@@ -2,9 +2,10 @@
 // and the version observation (orch_gate_version_io.VersionObservation) are injected hooks.
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
+import { asPython } from "./python-rule.ts";
 import { shown } from "./resolutions.ts";
 import type { Retry } from "./resolutions.ts";
-import { asPython, need, pyEquals } from "./values.ts";
+import { need, pyEquals } from "./values.ts";
 
 /** `orch_gate_version.Unavailable`: the objects a version read is missing and how to fetch them. */
 export interface Unavailable {

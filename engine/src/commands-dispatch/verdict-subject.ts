@@ -7,7 +7,9 @@ import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
 // A lowercase github.com ref: the one spelling that needs no normalising to name its pull request.
-const PULL = pythonRegex(String.raw`^github\.com/([a-z0-9-]+/[a-z0-9_.-]+)#([1-9][0-9]{0,8})\Z`);
+export const PULL = pythonRegex(
+  String.raw`^github\.com/([a-z0-9-]+/[a-z0-9_.-]+)#([1-9][0-9]{0,8})\Z`,
+);
 
 export type Subject = {
   ref: string;

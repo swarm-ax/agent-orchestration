@@ -220,7 +220,7 @@ export function readReceipt(input: Selection, env: DispatchEnv): string | Accept
   requireQuietPolicy(env.repoRoot);
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
-  requireNoPause(`${home}/plans`);
+  requireNoPause(`${home}/plans`, input.ref);
   const now = input.now === undefined ? Date.now() : stampTime(input.now, true);
   const ledger = literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`);
   const entries = receiptEntries(ledger);

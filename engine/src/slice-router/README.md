@@ -327,10 +327,11 @@ a facet returns a value it models exactly or defers, and writers keep their own 
   when `canonicalProvider` is asked, as in the oracle.
 - `dispatch-check --selection` answers the receipt lookup refusals (unusable run ID, missing,
   duplicate, invalid or expired receipt) over a single or rotated ledger. Plans, links followed,
-  are read for pauses: any paused or unreadable plan in the folder defers. An accepted receipt is
+  are read for pauses: an unreadable plan defers, and so does a paused one that could hold the pull
+  request (`commands-dispatch/pause-check.ts`; any paused plan for another ref form). An accepted receipt is
   answered only for an `ok` verdict (`commands-dispatch/verdict.ts`): an unbound, range-less reviewer
-  receipt of a `github.com/owner/repo#N` ref a fetch remote names, in its first review round, with the
-  observed settings matching at the default tier and no held `dispatch-check`. It writes the `select`
+  receipt of a `github.com/owner/repo#N` ref a fetch remote names, under the review cap with no cap
+  decision, with the observed settings matching at the default tier and no held `dispatch-check`. It writes the `select`
   and `dispatch-check` rows Python writes. Everything else defers.
 - `log`, `dispatch-check` and `retro-check` answer a lone `--help` or `-h` from static text
   (`commands/shared/help.ts`) before reading the ledger, plans or the checkout's files;

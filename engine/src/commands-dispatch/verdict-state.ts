@@ -1,30 +1,14 @@
 // What keeps the verdict a first, unheld bind of a reviewer receipt: Python answers for any doubt
 // about the pull request's rows, a held dispatch or a bound receipt.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-
-import { pyJsonLoads, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
-import { gateLabel, gateRepoLabel, validEntry } from "../commands/ledger/gate-rows.ts";
+import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import { parseJson } from "../commands/selection/io.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { type Accepted, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
+import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { subjectOf, type Subject } from "./verdict-subject.ts";
-
-/** A `dispatch-check` hold this pass would resolve, or an index Python would report, is Python's. */
-export function requireNoHold(ledger: string, subject: Subject): void {
-  const index = `${realpathSync.native(ledger)}.gates.json`;
-  if (!existsSync(index)) return;
-  const held: unknown = pyJsonLoads(readFileSync(index, "utf8"));
-  if (
-    !(held instanceof Map) ||
-    [...held].some(([key, entry]) => !validEntry(String(key), entry as PyJson))
-  )
-    return deferNow("gate index needs Python");
-  const key = `dispatch-check:${gateRepoLabel(subject.repo)}/${gateLabel(subject.ref)}`;
-  if (held.has(key)) deferNow("a held dispatch-check awaits resolution");
-}
 
 /** The receipt, ref and run a plain reviewer of a range-less receipt has. */
 export function requireReviewer(
@@ -47,13 +31,16 @@ export function requireReviewer(
   return { subject, receipt, run };
 }
 
-/** Python answers for a bad line, a binding, a round and another repo, ref or identity of the number. */
+/** Python answers for a bad line, a binding, a cap decision, a capped history and another repo,
+ * ref or identity of the number. */
 export function requireFreshPull(
   ledger: string,
   run: unknown,
   subject: Subject,
+  budget?: BudgetOptions,
   only: { events?: readonly string[] } = {},
 ): undefined {
+  const rounds: PyObject[] = [];
   const names = pythonRegex(String.raw`(?<![0-9])0*${subject.number}(?![0-9])`);
   const [ref, identity] = [cleanRef(subject.ref), JSON.stringify(subject.identity)];
   for (const { text } of ledgerLines(ledger, only)) {
@@ -61,12 +48,15 @@ export function requireFreshPull(
     if (typeof row !== "object" || row === null || Array.isArray(row))
       return deferNow("ledger line needs Python");
     if (row.event === "select" && row.run_id === run) deferNow("receipt bound");
+    // A recorded hold or pass of a gate: no reader of this verdict admits by it.
+    if (row.event === "gate") continue;
     const [label, held] = [row.ref, row.ref_identity];
     const item = (held as { item_id?: unknown } | null | undefined)?.item_id;
     if (!(typeof label === "string" && names.test(label)) && item !== subject.number) continue;
-    const round = row.event === "review-round" || row.event === "review-cap";
     const other = row.repo !== subject.repo || cleanRef(String(label)) !== ref;
-    if (round || other || JSON.stringify(held) !== identity)
+    if (row.event === "review-cap" || other || JSON.stringify(held) !== identity)
       deferNow("other rows name the pull request");
+    if (row.event === "review-round") rounds.push(pyJsonLoads(text) as PyObject);
   }
+  if (budget !== undefined) requireUnderCap(rounds, subject, budget);
 }
