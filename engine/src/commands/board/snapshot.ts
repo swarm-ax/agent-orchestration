@@ -68,6 +68,9 @@ export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): Sele
     return handled(1, [action("pass --from for a supported snapshot adapter")]);
   if (harness !== "t3") return deferNow("Codex rollouts need the harness adapter");
   const failed = (decision: string) => handled(1, ["error: 1 problem(s); action: " + decision]);
+  // `resolve` folds `..` before a link is followed; Python does not.
+  if (listings.some((file) => lexical.test(pathArg(file))))
+    return deferNow("path form needs Python");
   const pages = readPages(listings.map((file) => resolve(env.cwd, pathArg(file))));
   if ("fault" in pages) return failed(pages.fault === UNREADABLE ? UNWRITABLE : pages.fault);
   const { threads, notes } = conversation(t3Rows(pages));

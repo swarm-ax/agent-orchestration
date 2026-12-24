@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { runBoard, runSnapshot, runTick, type BoardEnv } from "./entry.ts";
-import { pad, runCases, snap, tick, type Case } from "./harness.process.test.ts";
+import { emptyPage, pad, runCases, snap, tick, type Case } from "./harness.process.test.ts";
 
 // Real state: `snapshot --from t3` over non-empty listings (stdout and the atomic `--out` write)
 // and `tick` over listings and snapshots, each against the real orch.py on an identical sandbox.
@@ -415,6 +415,11 @@ const cases: Case[] = [
   snap("a listing that is a link", ["--from", "t3", "link.json"], {
     ...files(one, "real.json"),
     links: { "link.json": "real.json" },
+    defers: true,
+  }),
+  snap("a listing reached through a link and '..'", ["--from", "t3", "link/../l.json"], {
+    files: { "l.json": emptyPage, "real/l.json": emptyPage, "real/child/keep": "" },
+    links: { link: "real/child" },
     defers: true,
   }),
   snap("a listing in /dev/zero", ["--from", "t3", "/dev/zero"], { defers: true }),
