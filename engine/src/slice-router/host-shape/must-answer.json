@@ -85,7 +85,7 @@
       "--ref",
       "item-7"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: --ref needs Python",
     "stage": 3
   },
   {
@@ -104,7 +104,7 @@
       "--run-id",
       "auto"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: --ref needs Python",
     "stage": 3
   },
   {
@@ -123,7 +123,7 @@
       "--ref",
       "item-7"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: --ref needs Python",
     "stage": 3
   },
   {
@@ -144,7 +144,7 @@
       "--run-id",
       "auto"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: --ref needs Python",
     "stage": 3
   },
   {
@@ -159,7 +159,7 @@
       "--ref",
       "orchestrator-self-t-1"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: --ref needs Python",
     "stage": 3
   },
   {
@@ -176,7 +176,7 @@
       "--run-id",
       "auto"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: --ref needs Python",
     "stage": 3
   },
   {
@@ -973,7 +973,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: --ref needs Python",
     "stage": 3
   },
   {
