@@ -51,7 +51,11 @@ in either place wins.
 stages (`stages.ts`), and runs every other command or form, followed commands included, on the bridge
 as `python` does. Only stage 1 is approved: `classify`, `policy` without `--check`, `plan-check` and
 `operator-turn status`. A `slice_overrides` entry of `python` moves one command back.
-Under `hybrid` a compared call of a write-free form is answered by Python (see Shadow comparison).
+Until a form has its 50 comparisons with 0 differences, Python answers its calls, compared or not:
+the proven forms are the constant `PROVEN` in `stages.ts`, empty for now. An uncompared call of any
+other form goes straight to Python without starting the handler. A form is added only by a PR that
+cites its counts from `shadow-counts.ts`; nothing is promoted at run time. `ts` is unaffected. A
+compared call is answered by Python, proven or not (see Shadow comparison).
 
 | Entry                           | Runner                             | Commands                            | Hosting                       |
 | ------------------------------- | ---------------------------------- | ----------------------------------- | ----------------------------- |
@@ -75,21 +79,24 @@ Under `hybrid`, for a form that writes nothing, `shadow.ts` runs the engine hand
 prints Python's stderr, stdout and exit code, and compares the bytes. On a difference it runs Python
 again: a Python that differs from itself is `unstable` and does not count.
 
-| Form                                                               | Stage | Compared by default |
-| ------------------------------------------------------------------ | ----- | ------------------- |
-| `classify`, `policy` without `--check`, `plan-check`               | 1     | every call          |
-| `operator-turn status`                                             | 1     | every call          |
-| `item ready`                                                       | 2     | every call          |
-| `history` with only `--ref`, `--last`, `--role`, `--full`, `--now` | 2     | 1 call in 10        |
+| Form                                                               | Stage | Default rate |
+| ------------------------------------------------------------------ | ----- | ------------ |
+| `classify`, `plan-check`, `operator-turn status`                   | 1     | every call   |
+| `policy` without `--check`                                         | 1     | 1 call in 10 |
+| `item ready`                                                       | 2     | 1 call in 10 |
+| `history` with only `--ref`, `--last`, `--role`, `--full`, `--now` | 2     | 1 call in 10 |
+
+A form that added over 50 ms (median, native binary, loaded host) is sampled 1 in 10.
 
 The list is closed. A form joins it only with a case in `shadow.process.test.ts`, which shows that
 neither engine changes the host and that no adapter but `git rev-parse` runs.
 
 - `AO_ENGINE_SHADOW=0` turns it off; `N` compares one call in `N` of every listed form; any other
   value is off. `AO_ENGINE_RECORD=0` turns it off too.
-- An engine run over 250 ms pauses the comparison of that command for 24 hours
-  (`engine-shadow-slow-<command>` in the record's folder). A handler cannot be interrupted, so the
-  limit acts on the next call.
+- An engine run is slow when it takes over 250 ms and longer than Python took for the same call,
+  so a loaded host, which slows both, is not slowness. Three slow runs in a row pause the
+  comparison of that command for 24 hours (`engine-shadow-slow-<command>` in the record's folder,
+  removed by a fast run). A handler cannot be interrupted, so the limit acts on the next call.
 - An argument naming `-`, `/dev` (not `/dev/shm`), `/proc`, a pipe or a device is never compared:
   the engine would consume what Python reads.
 - A stdout that cannot be written (a reader that closed early, a full disk) gets Python's own
@@ -99,6 +106,8 @@ neither engine changes the host and that no adapter but `git rev-parse` runs.
   folder and both outputs (65,536 characters of each stream), mode 0600. A day's file takes no more
   lines from 1 MiB and expires with the record's days. Nothing reads it back or sends it anywhere.
 - When Python cannot be run, or the comparator fails, the call behaves as without a comparison.
+- A call that is not compared (sampled out, paused, off or unsafe) is the engine's to answer only
+  for a proven form.
 
 Because stdout and stderr are collected, Python sees no terminal, and stderr is printed first.
 
@@ -140,10 +149,30 @@ Out of scope:
 | `exit`    | exit code, when the engine answered or the call was compared                           |
 | `defer`   | when Python answered: a fixed reason, `handler failed`, `Node 26 unavailable`, `other` |
 | `ms`      | milliseconds in the engine; a deferred or compared call excludes Python                |
-| `shadow`  | `same`, `different` or `unstable` on a compared call; absent otherwise                 |
+| `shadow`  | `same`, `different`, `unstable`; on a listed call not compared, `paused`/`sampled-out` |
 
 No argument value is ever written: no positional, no `=value`, no path, ref or id. Keep it so when
 a stage is approved: add its fixed defer reasons to `record.ts`.
+
+## Progress toward the cutover thresholds
+
+`node engine/tooling/shadow-counts.ts` prints, per compared form, the live verdicts, the engine
+defers, and the paused and sampled-out calls toward 50 runs (stage 1) or 300 (stage 2), with a
+stage 2 total and, as their own numbers, the record lines it skipped. It reads the local record,
+which keeps 30 days.
+
+`--replay FILE` first compares earlier calls offline, one `{"argv":[...],"cwd":"..."}` per line,
+with the TypeScript source against the real `orch.py`. The file holds real argument values: keep it
+private and delete it afterwards.
+
+- Only listed write-free forms run, and Python only after the engine handled the call, so a form
+  that would write (such as `item handoff` with an open dispatch request) reaches neither.
+- Each call records into its own temporary state folder, removed after it, so `operator-turn
+  status` sees no turn and a difference's outputs are not kept: the input line number is printed.
+- The kept rows (names only, `engine-shadow-replays.jsonl`) are those of the latest replay. A call
+  repeated in the file counts once.
+- Live and replay counts are printed apart. Stage 1 adds them; stage 2 does not, since whether
+  replays count there is undecided.
 
 ## Slice A dispatcher
 

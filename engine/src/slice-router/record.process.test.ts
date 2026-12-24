@@ -75,6 +75,8 @@ async function call(argv: string[], env: Record<string, string>, reason?: string
     cwd: "/work",
     read: () => undefined,
     load: () => Promise.resolve(dispatch),
+    // Every stage 1 form counts as proven, so the engine's own answer is what is recorded.
+    proven: new Set(["classify", "policy", "plan-check", "operator-turn"]),
     stdout: (text) => out.push(text),
     stderr: (text) => out.push(text),
   };
