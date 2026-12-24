@@ -46,10 +46,9 @@ const cases: Case[] = [
   item("an empty thread clears the assignment", ["--thread", ""], assets(HOST)),
   item("an invalid thread ID is refused", ["--thread", "two words"], assets(HOST)),
   item("a thread ID past the cap is refused", ["--thread", `${threadId}t`], assets(HOST)),
-  defers("a thread assignment beside a harness column", ["--thread", "t-2"], {
+  item("a thread assignment beside a harness column", ["--thread", "t-2"], {
     ...assets(HOST),
     files: { "p.md": harnessPlan },
-    reason: "Thread harnesses column",
   }),
   item("assets without prefixes, note update", ["--note", "x"], assets("providers: []\n")),
   item("custom in-progress word", ["--state", "en curso"], assets(HOST)),
@@ -144,13 +143,12 @@ const cases: Case[] = [
     home: { "assets.yaml": HOST, "plans/notes.md": "# Sin tabla \u{1f331}\n#1\n" },
     files: { "p.md": plan([numbered]) },
   }),
-  defers("a plan beside it with an Items table and text outside the set", ["--state", "done"], {
+  item("a plan beside it with an Items table and an emoji", ["--state", "done"], {
     home: {
       "assets.yaml": HOST,
       "plans/other.md": `${plan(["| z | Other | pending | #2 | no |  |  |  |  |"])}\u{1f331}\n`,
     },
     files: { "p.md": plan([numbered]) },
-    reason: "Python may read differently",
   }),
   defers("a linked plan beside it routes like any other", ["--state", "done"], {
     home: {
