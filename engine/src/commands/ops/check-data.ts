@@ -10,6 +10,7 @@ import {
   parseTime,
   resolveModel,
 } from "../../reviewer-selection/entry.ts";
+import { plainFollowups } from "./check-followups.ts";
 import { oneOf, plainPreferences, type Rule } from "./check-prefs.ts";
 
 const scalar: Rule = (value) => !(value instanceof Map) && !Array.isArray(value);
@@ -187,10 +188,11 @@ function plainProvider(provider: YamlMap, catalog: YamlMap): boolean {
   return provider.has("id") && separateGroups(provider.get("groups") ?? [], catalog);
 }
 export function plainAssets(assets: YamlMap, example: YamlMap, catalog: YamlMap): boolean {
-  const top = ["version", "updated", "preferences", "providers", "harnesses"];
+  const top = ["version", "updated", "preferences", "providers", "harnesses", "followups"];
   if (![...assets.keys()].every((key) => top.includes(key))) return false;
   if (!isDeepStrictEqual(assets.get("harnesses") ?? new Map<string, YamlValue>(), new Map()))
     return false;
+  if (!plainFollowups(assets.get("followups"), catalog)) return false;
   const preferences = assets.get("preferences") ?? new Map<string, YamlValue>();
   if (!(preferences instanceof Map) || !plainPreferences(preferences, example.get("preferences")))
     return false;

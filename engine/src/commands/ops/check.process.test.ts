@@ -89,7 +89,6 @@ const cases: Case[] = [
   deferred("odd indentation", assets("version: 1\n   updated: 2\n")),
   deferred("tab", assets("preferences:\n\treport_acks: true\n")),
   deferred("own-line flow map", assets("preferences:\n  {report_acks: true}\n")),
-  deferred("followups", assets("followups: []\n")),
   deferred("harness overlay", assets("harnesses: {h: {}}\n")),
   deferred("provider without id", providers("policy: normal")),
   deferred("bad provider policy", providers("{id: a, policy: nope}")),
