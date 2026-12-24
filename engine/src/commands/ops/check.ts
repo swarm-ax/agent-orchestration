@@ -4,6 +4,7 @@ import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, type Parsed, type Spec } from "./argv.ts";
 import { plainAssets } from "./check-data.ts";
 import { currentGh, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
+import { runtimeNotes } from "./check-runtime.ts";
 import { hasLocalCatalog, mapping, pinned } from "./check-yaml.ts";
 import { assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
@@ -44,14 +45,13 @@ function cleanCheck({ flags }: Parsed, ctx: OpsContext): SelectionResult {
   const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
   if (!plainAssets(assets, example, catalog)) deferNow("the assets file needs the full check");
   if (now >= FRESH_UNTIL) deferNow("a catalog index is stale");
+  const notes = runtimeNotes(assets.get("preferences"), ctx.env);
   const quiet =
-    ["", "python"].includes(ctx.env.AO_ENGINE ?? "") &&
-    (ctx.env.AO_NATIVE ?? "") === "" &&
     plainPolicy(ctx) &&
     plainAccounts(ctx, assets.get("providers") ?? []) &&
     recentInstall(ctx, flags.get("--lockfile"), now) &&
     currentGh(ctx);
-  return quiet ? handled(0, ["ok: catalog and assets valid"]) : deferNow("host report");
+  return quiet ? handled(0, ["ok: catalog and assets valid", ...notes]) : deferNow("host report");
 }
 
 export function runCheck(argv: readonly string[], ctx: OpsContext): OpsCommandResult {
