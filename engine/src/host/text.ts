@@ -82,9 +82,13 @@ export function assetsText(bytes: Uint8Array): string {
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** Defers when the environment asks Python for another output encoding, which ASCII output shows too. */
-export function utf8Io({ PYTHONIOENCODING: io = "", PYTHONUTF8: mode = "" }: Env): void {
-  if (!UTF8_IO.test(io) || !["", "0", "1"].includes(mode)) deferNow("Python output is not UTF-8");
+/** Whether Python writes its output in UTF-8 under `env`: another encoding shows in ASCII output too. */
+export const utf8Output = ({ PYTHONIOENCODING: io = "", PYTHONUTF8: mode = "" }: Env): boolean =>
+  UTF8_IO.test(io) && ["", "0", "1"].includes(mode);
+
+/** Defers when the environment asks Python for another output encoding. */
+export function utf8Io(env: Env): void {
+  if (!utf8Output(env)) deferNow("Python output is not UTF-8");
 }
 
 /** Non-ASCII output is the oracle's bytes only where Python also writes UTF-8. */

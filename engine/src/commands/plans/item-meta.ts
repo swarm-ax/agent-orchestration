@@ -9,7 +9,7 @@ import type { Plan, PlansEnv } from "./plan-file.ts";
 import { unescape, type Layout, type Row } from "./table.ts";
 
 export const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
-export const GENERATED_ID = pythonRegex(String.raw`^i-[0-9a-f]{8}(?:-\d+)?\Z`, "i");
+const GENERATED_ID = pythonRegex(String.raw`^i-[0-9a-f]{8}(?:-\d+)?\Z`, "i");
 export const PLAN_LINE_MAX = 350;
 const HEADING = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*\Z`);
 const FIELD = pythonRegex(
@@ -118,7 +118,7 @@ function newId(layout: Layout, title: string): string {
 }
 
 /** The row `--new` adds: `_apply_item`'s default state and owner, cells filled in by `render`. */
-export const fresh = (
+const fresh = (
   layout: Layout,
   title: string,
   pending: string,
@@ -134,6 +134,39 @@ export const fresh = (
   };
   return { row, title, created: true };
 };
+
+/**
+ * `_item_target`: the one row whose ID, else whose title, is `sel`, or "ambiguous". A missing row
+ * is a new one in state `pending` when that is given.
+ */
+export function findMatch(
+  layout: Layout,
+  sel: string,
+  pending: string | undefined,
+): { row: Row; title: string; created: boolean } | "ambiguous" {
+  const counts = new Map<string, number>();
+  for (const r of layout.rows) counts.set(r.id, (counts.get(r.id) ?? 0) + 1);
+  const infos = layout.rows.map((row) => {
+    const [l, w] = [cellOf(row, layout.columns, "item"), cellOf(row, layout.columns, "what")];
+    return {
+      row,
+      created: false,
+      title: w || l || row.id,
+      item: [l || row.id, w].filter(Boolean).join(" "),
+      legacy: w ? l : "",
+    };
+  });
+  let hit = infos.filter((i) => i.row.id === sel);
+  if (hit.length === 0 && !GENERATED_ID.test(sel))
+    hit = infos.filter((i) => sel === i.title || sel === i.item || sel === i.legacy);
+  const found = hit[0];
+  if (hit.length > 1 || (found !== undefined && (counts.get(found.row.id) ?? 0) !== 1))
+    return "ambiguous" as const;
+  // A new object of the declared shape: the native build copies on any conversion to another.
+  if (found !== undefined) return { row: found.row, title: found.title, created: false };
+  if (pending !== undefined && !GENERATED_ID.test(sel)) return fresh(layout, sel, pending);
+  return deferNow("missing item needs Python");
+}
 
 /** An Items row as the dependency checks see it. */
 export type Edge = { id: string; after: string[] };
@@ -219,30 +252,35 @@ export function jsonRefusal(result: CommandResult): CommandResult {
   return handled(1, [jsonPage(false, line.slice("action: ".length), "{}")], result.stderr);
 }
 
-/** The data of an `item <plan> <id> --json` page: one row, with its owner decisions when it has any. */
-export const itemData = (
+/**
+ * The data of an `item <plan> <id> --json` page: one row, with its threads' harness tags and its
+ * owner decisions when it has any. The tags keep the threads' order, which an object loses for an
+ * ID of digits.
+ */
+export function itemData(
   id: string,
   title: string,
   state: string,
   threads: readonly string[],
   found: readonly DecisionEntry[],
-): string =>
-  JSON.stringify({
-    id,
-    title,
-    state,
-    threads,
-    ...(found.length > 0
-      ? {
-          decisions: found.map((e) => ({
-            at: e.at,
-            text: e.text,
-            source: e.source,
-            question: e.question,
-          })),
-        }
-      : {}),
-  });
+  tags: ReadonlyMap<string, string> = new Map(),
+): string {
+  const pairs = [...tags].map(
+    ([thread, tag]) => `${JSON.stringify(thread)}:${JSON.stringify(tag)}`,
+  );
+  const decisions = found.map((e) => ({
+    at: e.at,
+    text: e.text,
+    source: e.source,
+    question: e.question,
+  }));
+  return [
+    JSON.stringify({ id, title, state, threads }).slice(0, -1),
+    pairs.length > 0 ? `,"thread_harnesses":{${pairs.join(",")}}` : "",
+    found.length > 0 ? `,"decisions":${JSON.stringify(decisions)}` : "",
+    "}",
+  ].join("");
+}
 
 export const dumpDecisions = (entries: readonly DecisionEntry[]): string =>
   `[${entries.map((e) => `{"at": ${JSON.stringify(e.at)}, "text": ${JSON.stringify(e.text)}, "source": ${e.source === null ? "null" : JSON.stringify(e.source)}${e.question === undefined ? "" : `, "question": ${JSON.stringify(e.question)}`}}`).join(", ")}]`;

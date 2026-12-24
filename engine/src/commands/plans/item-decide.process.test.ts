@@ -203,7 +203,7 @@ const cases: Case[] = [
   item("non-printable selector refused", ["p.md", "a\tb", "--note", "x", ...NOW]),
   item("non-printable flag value refused", ["p.md", "a", "--note", "a\tb", ...NOW]),
   item("missing plan delegates to refusal", ["absent", "a"]),
-  item("missing plan with --now defers", ["absent.md", "a", ...NOW], { defers: true }),
+  item("missing plan with --now is refused", ["absent.md", "a", ...NOW]),
   // --- decide happy paths ---
   decide("answer owner question adds Decisions column", [
     "p.md",
@@ -304,7 +304,7 @@ const cases: Case[] = [
   item("--needs-owner flag defers", ["p.md", "a", "--needs-owner", "pick", ...NOW], {
     defers: true,
   }),
-  item("--json flag defers", ["p.md", "a", "--json", ...NOW], { defers: true }),
+  item("--json without a change reads the row", ["p.md", "a", "--json", ...NOW]),
   decide("gate index beside the ledger defers", ["p.md", "b", "yes", "--source", "t-9", ...NOW], {
     defers: true,
     home: { "assets.yaml": HOST, "ledger.jsonl.gates.json": "{}" },
