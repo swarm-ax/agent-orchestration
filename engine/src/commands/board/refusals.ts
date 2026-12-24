@@ -4,27 +4,25 @@ import { statSync } from "node:fs";
 import { openAssets } from "../../host/assets.ts";
 import { openPolicy } from "../../host/policy.ts";
 import { utf8Io } from "../../host/text.ts";
+import type { AssetsView } from "../../host/types.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { isThreadId, lexical, pathFlag, THREAD_ID_MAX, type Parsed } from "./args.ts";
 import type { BoardEnv } from "./sandbox.ts";
-import { checkCaller } from "./state.ts";
+import { checkBoardCaller } from "./state.ts";
 
 /** What `board_cmd` reads before its first refusal: assets, then the repository policy. */
-export function requireRealHost(env: BoardEnv, parsed: Parsed): void {
+export function requireRealHost(env: BoardEnv, parsed: Parsed): AssetsView {
   const vars = env.env ?? process.env;
   utf8Io(vars);
-  // Neither one changes what `board_cmd` reads before a refusal.
-  const steering = Object.entries(vars).filter(
-    ([name]) => name !== "AO_BIN_CACHE_DIR" && name !== "GIT_EDITOR",
-  );
-  checkCaller(Object.fromEntries(steering), parsed);
-  if (parsed.flags.has("--now")) deferNow("time needs Python");
-  const { board } = openAssets({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars });
+  checkBoardCaller(vars, parsed);
+  const assets = openAssets({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars });
+  const { board } = assets;
   if (board.threadIdMax !== undefined && board.threadIdMax !== THREAD_ID_MAX)
     deferNow("board.thread_id_max_chars is not the default");
   if (openPolicy(checkoutRoot(env.cwd, env.env)).fields.has("Board"))
     deferNow("repository policy overrides Board options");
+  return assets;
 }
 
 /** `os.path.isdir`: any error is false. */

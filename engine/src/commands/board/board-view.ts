@@ -14,11 +14,11 @@ import {
 } from "../../supervision/text.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
-import { seconds, stateKind, type Plan, type Row } from "./board-plans.ts";
+import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
 import { isMap, own } from "./listing.ts";
 import { readJson } from "./read.ts";
 import { absent, legacySnapshot, type BoardEnv } from "./sandbox.ts";
-import { checkCaller, clock, STATE } from "./state.ts";
+import { checkBoardCaller, clock, STATE } from "./state.ts";
 
 const STALE_HOURS = 24;
 const CLOSE_AFTER_DAYS = 2;
@@ -29,7 +29,7 @@ const AMBIGUOUS = pythonRegex(String.raw`(?:^|[^0-9])0[0-9]|[0-9]\s*[-–—]\s*
 const OFFSET = pythonRegex(String.raw`(?:Z|[+-][0-9]{2}:[0-9]{2})\Z`);
 
 type Status = { plan: Plan; rows: Row[]; path: string; age: number; stale: boolean };
-type Ctx = { now: number; full: boolean };
+type Ctx = { now: number; full: boolean; folded: StatePrefixes | undefined };
 const capped = <T>(ctx: Ctx, items: T[]): (T | string)[] =>
   ctx.full || items.length <= CAP ? items : [...items.slice(0, CAP), more(items.length - CAP)];
 
@@ -43,15 +43,16 @@ function status(ctx: Ctx, plan: Plan, path: string): Status {
   const rows = plan.rows ?? [];
   const age = Math.max(0, ctx.now - plan.mtime);
   const active =
-    rows.length === 0 || rows.some((row) => row.needs === true || stateKind(row.state) !== "done");
+    rows.length === 0 ||
+    rows.some((row) => row.needs === true || stateKind(row.state, ctx.folded) !== "done");
   const stale = active && age >= STALE_HOURS * 3600;
   return { plan, rows, path, age: Number(half(age / 3600)), stale };
 }
 
 function closeDue(ctx: Ctx, view: Status): boolean {
   if (view.rows.length === 0) return false;
-  if (!view.rows.every((row) => row.needs === false && stateKind(row.state) === "done"))
-    return false;
+  const done = (row: Row) => stateKind(row.state, ctx.folded) === "done";
+  if (!view.rows.every((row) => row.needs === false && done(row))) return false;
   const finished = Math.max(...view.rows.map((row) => seconds(row.updated) ?? view.plan.mtime));
   return ctx.now - finished >= CLOSE_AFTER_DAYS * 86_400;
 }
@@ -75,7 +76,7 @@ function peers(all: readonly Plan[], plan: Plan, row: Row): void {
 }
 
 /** `_board_conversations` when there is nothing to recover. */
-function noAlerts(pdir: string): void {
+export function noAlerts(pdir: string): void {
   const path = join(pdir, STATE);
   if (absent(path)) return;
   const state = readJson(path);
@@ -124,17 +125,16 @@ export function planBoard(
   parsed: Parsed,
   pdir: string,
   names: readonly string[],
+  folded: StatePrefixes | undefined,
   read: () => readonly Plan[],
 ): SelectionResult {
   const vars = env.env ?? process.env;
-  // `AO_BIN_CACHE_DIR` only locates the health record; it does not steer the report.
-  const steering = Object.entries(vars).filter(([name]) => name !== "AO_BIN_CACHE_DIR");
-  checkCaller(Object.fromEntries(steering), parsed);
+  checkBoardCaller(vars, parsed);
   if (names.some(legacySnapshot)) deferNow("legacy thread snapshots need Python");
   const forge = join(resolve(env.cwd, env.assetsPath, ".."), ".forge-states.json");
   if (!absent(forge)) deferNow("forge cache needs Python");
   const now = seconds(clock(parsed, vars).stamp) ?? deferNow("time needs Python");
-  const ctx: Ctx = { now, full: parsed.flags.has("--full") };
+  const ctx: Ctx = { now, full: parsed.flags.has("--full"), folded };
   const all = read();
   const views = all
     .filter((plan) => plan.span && !plan.closed)

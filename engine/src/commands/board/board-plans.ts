@@ -6,6 +6,7 @@ import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { pythonRegex } from "../../parity/regex.ts";
 import { heldItems, pauseView } from "../../plan-catalog/pauses.ts";
 import { scanFieldValues, trimNoBom } from "../../plan-catalog/queries.ts";
+import { defaultStatePrefixes, fold, type StatePrefixes } from "../../plan-catalog/states.ts";
 import { hold, owner, refsState } from "../../supervision/plan-fields.ts";
 import { readBounded } from "../../supervision/plans.ts";
 import { parseInstant } from "../../supervision/text.ts";
@@ -53,13 +54,7 @@ const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const CLOSURE = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
 const SPACES = pythonRegex(String.raw`\s+`);
 const WORD = pythonRegex(String.raw`^[\p{L}\p{N}]`, "u");
-const PREFIXES = [
-  ["needs-owner", "needs owner|needs-owner|owner decision"],
-  ["in-progress", "in progress|in-progress|running|review|implementing|queued"],
-  ["pending", "pending|open|opened|backlog|not started|scheduled|observing|waiting|ready"],
-  ["done", "done|closed|complete|completed|landed|merged|cancelled|canceled|aborted"],
-  ["blocked", "blocked|failed|held|quota"],
-] as const;
+const DEFAULT = fold(defaultStatePrefixes);
 
 export type Row = {
   id: string;
@@ -97,14 +92,16 @@ export type Plan = {
   held: ReadonlySet<string>;
 };
 
-/** `_state_kind` with the default prefixes; the longest matching prefix wins. */
-export function stateKind(state: string): string | undefined {
+export type { StatePrefixes };
+
+/** `_state_kind` over the folded prefixes; the longest matching prefix wins. */
+export function stateKind(state: string, folded: StatePrefixes = DEFAULT): string | undefined {
   if (state.toUpperCase().toLowerCase() !== state.toLowerCase()) deferNow("casefold needs Python");
   const text = state.toLowerCase().split(SPACES).filter(Boolean).join(" ");
   if (text === "dropped") return "done";
   let best: [number, string | undefined] = [0, undefined];
-  for (const [kind, prefixes] of PREFIXES)
-    for (const prefix of prefixes.split("|"))
+  for (const [kind, prefixes] of Object.entries(folded))
+    for (const prefix of prefixes)
       if (
         prefix.length > best[0] &&
         text.startsWith(prefix) &&
@@ -264,12 +261,12 @@ function addDependencyBlockers(
 }
 
 /** `_project_items`: group, readiness and blockers of each row. */
-function project(rows: readonly Row[]): void {
+function project(rows: readonly Row[], folded: StatePrefixes): void {
   const ids = new Map<string, Row[]>();
   for (const row of rows) ids.set(row.id, [...(ids.get(row.id) ?? []), row]);
   const candidates: Row[] = [];
   for (const row of rows) {
-    const kind = stateKind(row.state);
+    const kind = stateKind(row.state, folded);
     const group = row.needs === true || kind === "needs-owner" ? "needs-owner" : kind;
     row.group =
       group === "needs-owner" || group === "in-progress" || group === "done" ? group : "pending";
@@ -323,7 +320,12 @@ function holdsOf(plan: Plan, text: string, keys: readonly string[]): void {
  * `read_pause_plan` of one regular file; a link itself and odd bytes defer. The board also defers
  * on pause records; the tick reads them.
  */
-export function readBoardPlan(path: string, slug: string, use: Use = "board"): Plan {
+export function readBoardPlan(
+  path: string,
+  slug: string,
+  use: Use = "board",
+  folded: StatePrefixes = DEFAULT,
+): Plan {
   const { bytes, mtime } = snapshotOf(path);
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   const view = use === "board" ? pauseView(text) : tickView(text);
@@ -347,7 +349,7 @@ export function readBoardPlan(path: string, slug: string, use: Use = "board"): P
   plan.rows = itemRows(view.plain, start, end, use);
   plan.owner = owner(view.plain, end, THREAD_ID_MAX);
   plan.hasRepo = scanFieldValues(head, new Set(["repo", "forge repo", "repository"])).length > 0;
-  if (use === "board") project(plan.rows ?? []);
+  if (use === "board") project(plan.rows ?? [], folded);
   else holdsOf(plan, text, view.keys);
   return plan;
 }

@@ -27,6 +27,25 @@ export function checkCaller(vars: NodeJS.ProcessEnv, parsed: Parsed): void {
   if (lexical.test(pathFlag(parsed, "--plans-dir") ?? "")) deferNow("path form needs Python");
 }
 
+const absolute = (value: string): boolean => value.startsWith("/");
+/** What `bin/orch` and its launcher export, with the values that leave `board_cmd` unchanged. */
+const LAUNCHER: Readonly<Record<string, (value: string) => boolean>> = {
+  AO_ENGINE: (value) => ["", "python", "hybrid", "ts"].includes(value),
+  AO_ENGINE_DIR: absolute,
+  AO_PYTHON_CLI: absolute,
+  // It only locates the health record, and Python runs no command that opens an editor.
+  AO_BIN_CACHE_DIR: () => true,
+  GIT_EDITOR: () => true,
+};
+
+/** `checkCaller` for `board`, without the variables that steer nothing there. */
+export function checkBoardCaller(vars: NodeJS.ProcessEnv, parsed: Parsed): void {
+  const steering = Object.entries(vars).filter(
+    ([name, value]) => !(Object.hasOwn(LAUNCHER, name) && LAUNCHER[name]?.(value ?? "") === true),
+  );
+  checkCaller(Object.fromEntries(steering), parsed);
+}
+
 /** `get_now(--now)` and its claim day in UTC (the default `nudge_timezone`). The wall clock needs the caller's zone. */
 export function clock(parsed: Parsed, vars: NodeJS.ProcessEnv): Time {
   const given = parsed.flags.get("--now");
