@@ -92,6 +92,8 @@ const ROTATE = "preferences:\n  ledger:\n    rotate_bytes: ";
 const rotateAt = (size: string): Partial<Case> => assets(`${ROTATE}${size}\n`);
 const ITEM = { ref: "item-1" };
 const ALIASED = assets("preferences:\n  ledger:\n    repo_aliases:\n      r: s\n");
+const aliasedTo = (name: string): Partial<Case> =>
+  assets(`preferences:\n  ledger:\n    repo_aliases:\n      r: ${name}\n`);
 /** A select stored under the name an alias replaced. */
 const stored = (repo: string): Partial<Case> => ({
   home: {
@@ -258,6 +260,15 @@ const cases: Case[] = [
     has: rx`"repo":"s"`,
   }),
   c("a repo alias of friction and revert", [note("--repo", "r"), revert()], ALIASED),
+  c("an alias target of 80 characters is shown whole", [note("--repo", "r"), revert()], {
+    ...aliasedTo("n".repeat(80)),
+    has: rx`"repo":"n{80}"`,
+  }),
+  ...["n".repeat(81), "\u00e9quipe"].flatMap((name): Case[] =>
+    [sel(), note("--repo", "r"), revert()].map((run, index) =>
+      d(`run ${index} under the alias target ${name.slice(0, 8)}`, [run], aliasedTo(name)),
+    ),
+  ),
   d("a select stored under a replaced name", [fin(ITEM)], stored("r")),
   d("a select stored as a path an alias names", [fin(ITEM)], stored("o/r")),
   c("a complete under the alias reads its select", [sel(ITEM), fin(ITEM)], {

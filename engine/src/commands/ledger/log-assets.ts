@@ -104,6 +104,13 @@ const named = (value: YamlValue | undefined): boolean =>
 const ownPool = (assets: YamlMap, provider: string): string =>
   pools(assets).find(([id]) => id.toLowerCase() === provider.toLowerCase())?.[0] ?? provider;
 
+/** A replaced name Python's messages would show as written: ASCII, within `_shown`'s 80. */
+function plainKey(name: string, key: string): string {
+  if (key !== name && (key.length > 80 || !PRINTABLE.test(key)))
+    deferNow("aliased repository name needs Python");
+  return key;
+}
+
 /** Aliases are read through the host layer, which models both kinds. */
 function namesOf(input: HostInput, assets: YamlMap): Names {
   const aliased = named(preference(assets, "ledger.repo_aliases"));
@@ -112,7 +119,7 @@ function namesOf(input: HostInput, assets: YamlMap): Names {
   if (input.assetsPath.split("/").includes("..")) deferNow("assets path needs Python");
   const view = openAssets(input);
   return {
-    repoKey: (name) => view.repoKey(name),
+    repoKey: (name) => plainKey(name, view.repoKey(name)),
     pool: (id) => view.canonicalProvider(id),
   };
 }
