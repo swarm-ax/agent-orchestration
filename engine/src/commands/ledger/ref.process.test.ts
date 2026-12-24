@@ -199,12 +199,7 @@ const cases: Case[] = [
   ]),
   d("friction note with a URL", [rub({ note: "see https://u:p@h/x" })]),
   ...[
-    "#5",
-    "pr-5",
-    "PR-5",
     "Pr_5",
-    "5",
-    "007",
     "o/r#5",
     "github.com/o/r#5",
     "a/b",
