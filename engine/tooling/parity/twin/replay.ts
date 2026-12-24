@@ -83,11 +83,15 @@ export function engineOutput(text: string): EngineOutput | undefined {
   return { deferred, exit: exit as number | null, stdout, stderr };
 }
 
-/** The native binary's run as `engine-call.ts` would print it: exit 97 is the stub `orch.py`, and a
- *  run cut at its time limit, like a cut `engine-call.ts`, gives no answer. */
-function nativeOutput({ exit, stdout, stderr }: Ran): EngineOutput | undefined {
-  if (exit === -1) return undefined;
-  if (exit === 97) return { deferred: true, exit: null, stdout: "", stderr: "" };
+/** The native binary's run as `engine-call.ts` would print it. Exit 97 with no output is the stub
+ *  `orch.py`; a run its box never started or cut at its time limit, like a cut `engine-call.ts`,
+ *  gives no answer, and so does a 97 after the binary printed. */
+function nativeOutput({ exit, stdout, stderr, started }: Ran): EngineOutput | undefined {
+  if (!started) return undefined;
+  if (exit === 97)
+    return stdout === "" && stderr === ""
+      ? { deferred: true, exit: null, stdout: "", stderr: "" }
+      : undefined;
   return { deferred: false, exit, stdout, stderr };
 }
 
@@ -145,14 +149,9 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
     const rows: Row[] = [];
     for (const { argv: words, cwd } of calls) {
       const command = words[0] ?? "";
+      const unreached = { command, verdict: "no working folder", pinned: false, wrote: 0 } as const;
       if (!existsSync(cwd)) {
-        rows.push({
-          command,
-          verdict: "no working folder",
-          pinned: false,
-          wrote: 0,
-          differences: [],
-        });
+        rows.push({ ...unreached, differences: [] });
         continue;
       }
       const run = (copy: Copy, line: readonly string[], env = options.env) =>
@@ -169,6 +168,11 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       for (const id of uuids(argv.join("\n"))) ids.add(id);
       const start = Date.now();
       const ran = onPython(argv);
+      // A box that never started Python (its folder is not in the box) leaves nothing to compare.
+      if (!ran.started && ran.exit !== -1) {
+        rows.push({ ...unreached, differences: [] });
+        continue;
+      }
       const pythonAfter = snapshot(work.python.root, python);
       const env = { ...options.env, AO_ENGINE: "ts" };
       const line = [...(options.engine ?? [process.execPath, ENGINE_CALL]), JSON.stringify(argv)];

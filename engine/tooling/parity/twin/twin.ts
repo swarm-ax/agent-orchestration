@@ -3,10 +3,10 @@
 // the real config and state folders, and prints the report by form. Only counts and fixed words
 // reach stdout and stderr; the calls' values stay in memory and in the work folder, which goes.
 // Exit 0 when a form but `other` passes on real calls and none fails, 1 when one fails, none
-// passes or the replay cannot run, 2 on a usage error. With `--engine-bin`, the engine side is
-// that native binary and the report says so.
+// passes or the replay cannot run, 2 on a usage error. With `--engine-bin`, an absolute path to a
+// file this user can run, the engine side is that native binary and the report says so.
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
@@ -35,6 +35,16 @@ function commands(orch: string): Set<string> {
   return new Set(/valid values: ([a-z0-9|-]+)/u.exec(done.stderr)?.[1]?.split("|") ?? []);
 }
 
+/** Whether `path` is an absolute path to a file this user can run. */
+function runnable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return isAbsolute(path) && statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** The flags and HOME the report runs with; none on a usage error. */
 function parsed(flags: readonly string[], env: NodeJS.ProcessEnv) {
   let values;
@@ -50,7 +60,7 @@ function parsed(flags: readonly string[], env: NodeJS.ProcessEnv) {
   }
   const [hours, min] = [Number(values.hours ?? 48), Number(values["min-distinct"] ?? 1)];
   const [home, native] = [env["HOME"] ?? "", values["engine-bin"]];
-  if (native !== undefined && !(isAbsolute(native) && existsSync(native))) return undefined;
+  if (native !== undefined && !runnable(native)) return undefined;
   if (!(hours > 0) || !Number.isSafeInteger(min) || min < 1 || !home) return undefined;
   return { hours, min, home, native, scratch: values.scratch ?? tmpdir() };
 }
