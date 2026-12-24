@@ -41,11 +41,11 @@ await test("live rows are counted per form, from every day file", () => {
   const folder = join(state, "agent-orchestration/engine-calls");
   mkdirSync(folder, { recursive: true });
   writeFileSync(
-    join(folder, "2026-11-30.jsonl"),
+    join(folder, "engine-calls-2026-11-30.jsonl"),
     line("classify", { shadow: "same" }) + line("history", { shadow: "same" }),
   );
   writeFileSync(
-    join(folder, "2026-12-01.jsonl"),
+    join(folder, "engine-calls-2026-12-01.jsonl"),
     line("classify", { shadow: "same" }) +
       line("classify", { shadow: "different" }) +
       line("classify", { shadow: "unstable" }) +

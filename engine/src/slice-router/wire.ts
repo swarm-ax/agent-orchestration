@@ -261,6 +261,30 @@ async function answer(
 }
 
 /**
+ * Whether the engine may answer this call, whether it is compared, and how it is recorded. Only
+ * `hybrid` records, and there only proven forms of an approved stage are answered.
+ */
+function gate(
+  argv: readonly string[],
+  options: WireOptions,
+  at: { env: Env; cwd: string; hybrid: boolean; followed: boolean; started: number },
+): Pick<Call, "answers" | "shadow" | "held" | "record"> {
+  const { env, cwd, hybrid } = at;
+  const stage = approved(argv);
+  const proven = options.proven ?? PROVEN;
+  const answers = !hybrid || (stage && proven.has(argv[0] ?? ""));
+  const turn =
+    hybrid && !at.followed ? due(env, argv, cwd, options.random ?? Math.random, proven) : undefined;
+  const shadow = turn === "compare";
+  const record = (outcome: Outcome) => {
+    if (!hybrid) return;
+    const noted = turn === undefined || shadow ? outcome : { ...outcome, shadow: turn };
+    recordCall(env, argv, at.started, noted);
+  };
+  return { answers, shadow, held: stage ? "form not proven" : "stage not approved", record };
+}
+
+/**
  * The exit code of a command the TypeScript engine handled (its output is already written), or
  * `undefined` when the Python bridge must run it.
  */
@@ -276,24 +300,11 @@ export async function runPorted(
   const read = options.read ?? readFile;
   const loaded = optedIn(argv, env, read);
   if (loaded === undefined) return undefined;
-  // Only `hybrid` records, and there only proven forms of an approved stage are answered.
   const hybrid = loaded.engine === "hybrid";
-  const stage = approved(argv);
-  const answers = !hybrid || (stage && (options.proven ?? PROVEN).has(command));
-  const held = stage ? "form not proven" : "stage not approved";
   const cwd = options.cwd ?? process.cwd();
-  const turn =
-    hybrid && follow === undefined ? due(env, argv, cwd, options.random ?? Math.random) : undefined;
-  const shadow = turn === "compare";
-  const record = (outcome: Outcome) => {
-    if (!hybrid) return;
-    recordCall(
-      env,
-      argv,
-      started,
-      turn === undefined || shadow ? outcome : { ...outcome, shadow: turn },
-    );
-  };
+  const followed = follow !== undefined;
+  const call = gate(argv, options, { env, cwd, hybrid, followed, started });
+  const { answers, shadow, held, record } = call;
   if (!answers && !shadow) {
     record({ defer: held });
     return undefined;
@@ -307,5 +318,5 @@ export async function runPorted(
     nativeAvailable: options.native,
     nodeAvailable: options.node,
   };
-  return answer(argv, options, { route, env, cwd, answers, shadow, held, record });
+  return answer(argv, options, { route, env, cwd, ...call });
 }

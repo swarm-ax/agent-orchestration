@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Captured } from "../dispatcher.ts";
 import { appendDay, ownDir, recordDir } from "./record.ts";
 import type { Env } from "./router.ts";
-import { noCheck } from "./stages.ts";
+import { noCheck, PROVEN } from "./stages.ts";
 
 type Accepts = (argv: readonly string[]) => boolean;
 
@@ -85,13 +85,15 @@ function paused(slow: string): boolean {
 
 /**
  * Whether to compare this call; `undefined` when it is not one to count (off, unlisted or unsafe).
- * `AO_ENGINE_SHADOW`: `0` is off, `N` compares one call in `N`.
+ * `AO_ENGINE_SHADOW`: `0` is off, `N` compares one call in `N`. Only a `proven` form is sampled;
+ * until then every call counts toward its comparisons.
  */
 export function due(
   env: Env,
   argv: readonly string[],
   cwd: string,
   random: () => number,
+  proven: ReadonlySet<string> = PROVEN,
 ): "compare" | "paused" | "sampled-out" | undefined {
   try {
     // Without the record a comparison counts nothing.
@@ -103,7 +105,7 @@ export function due(
     const slow = marker(env, command);
     if (slow === undefined) return undefined;
     if (paused(slow)) return "paused";
-    if (!(random() * n < 1)) return "sampled-out";
+    if (proven.has(command) && !(random() * n < 1)) return "sampled-out";
     return args.some((arg) => consumable(arg, cwd)) ? undefined : "compare";
   } catch {
     return undefined;

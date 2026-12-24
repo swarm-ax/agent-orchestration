@@ -269,7 +269,11 @@ function dayText(path: string): string {
   }
 }
 
-/** The rows of one file of record lines, and how many lines were torn or invalid. */
+/**
+ * The rows of one file of record lines, and how many lines were torn or invalid.
+ *
+ * @public
+ */
 export function readRows(path: string): { records: Row[]; skipped: number } {
   const records: Row[] = [];
   let skipped = 0;
