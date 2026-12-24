@@ -59,11 +59,43 @@ const cases: Case[] = [
   blocked("a marker that is not JSON sets no cutoff", [entry("a")], {
     files: { "p.md": plan([PENDING], [...REPO, marker("{")]) },
   }),
+  blocked("a marker that is a list sets no cutoff", [entry("a")], {
+    files: { "p.md": plan([PENDING], [...REPO, marker('["a"]')]) },
+  }),
+  blocked("a marker below the Items table sets no cutoff", [entry("a")], {
+    files: { "p.md": plan([PENDING, "", marker(`{"a":"${at(10)}"}`)], REPO) },
+  }),
+  blocked("quiet after friction at the unblock time", [entry("a")], {
+    files: { "p.md": plan([PENDING], [...REPO, marker(`{"a":"${at(30)}"}`)]) },
+  }),
+  blocked("quiet after friction at now", [entry("a", { ts: at(0) })]),
+  blocked("quiet when a later friction is past now", [entry("a"), entry("a", { ts: at(-30) })]),
+  blocked("a ledger row whose repository is a number", [entry("a", { repo: 5 })], {
+    files: { "p.md": plan([PENDING], ["Owner thread: t-1", "Repo: o/5"]) },
+  }),
+  blocked("a ledger repository with a path on another ref beside aliases", [], {
+    ...assets("preferences:\n  ledger:\n    repo_aliases:\n      x: s\n", [
+      entry("b", { repo: "o/r" }),
+    ]),
+  }),
+  blocked("an alias with a space is quoted in the command", [], {
+    ...assets("preferences:\n  ledger:\n    repo_aliases:\n      r: s s\n", []),
+  }),
   blocked("quiet after friction on a forge ref of the row", [entry("#5")], withRef("#5")),
   blocked("quiet after friction on the pull request form", [entry("PR-5")], withRef("#5")),
   blocked("quiet after friction on the qualified form", [entry("o/r#5")], withRef("o/r#5")),
   blocked("quiet after friction on an issue URL", [entry("https://github.com/o/r/issues/5")], {
     ...withRef("#5"),
+  }),
+  blocked("quiet after friction on the github.com form", [entry("github.com/o/r#5")], {
+    ...withRef("#5"),
+  }),
+  blocked("quiet after friction on a pull request URL", [entry("https://github.com/o/r/pull/5")], {
+    ...withRef("#5"),
+  }),
+  blocked("a bare forge ref takes the lowercased checkout name", [entry("#5", { repo: "d" })], {
+    files: { "p.md": plan([row("pending", "#5")]) },
+    git: "https://github.com/o/D.git",
   }),
   blocked("a forge ref of another repository", [entry("#5", { repo: "x" })], withRef("x/x#5")),
   blocked("quiet after friction on a part of a text ref", [entry("y2")], withRef("y1, y2")),
