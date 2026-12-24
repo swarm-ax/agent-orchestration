@@ -1,10 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { pythonRegex } from "../../parity/regex.ts";
 
 export type Tree = Record<string, string>;
+export type Outcome = { code: number | null; stdout: string; stderr: string };
 
 /** Type, mode and bytes of everything below `dir`; nothing is left out. */
 export function tree(dir: string): Tree {
@@ -94,11 +106,27 @@ export function comparableFile(name: string, text: string, ran: Ran): string {
   return `${text.slice(0, start + 96)}<library>${text.slice(start + 100)}`;
 }
 
+const REFUSAL_LINES = ["error:", "action:", "note:", "usage:"];
+
+/** Exit 1 or 2 with nothing but error, usage and next-step lines: the command answered nothing. */
+export function refusal({ code, stdout, stderr }: Outcome): boolean {
+  if (code !== 1 && code !== 2) return false;
+  return `${stdout}${stderr}`
+    .split("\n")
+    .every(
+      (line) =>
+        line === "" ||
+        REFUSAL_LINES.some((start) => line.startsWith(start)) ||
+        line.startsWith("orch.py ") ||
+        line.startsWith(" "),
+    );
+}
+
 /**
  * Makes `dir` a checkout with a base commit (also `origin/main`) and one change on `main`, with
  * fixed authors and dates. Fetching is disabled: the remote only names the plan's repository.
  */
-export function commit(dir: string, path: string): { base: string; head: string } {
+function commit(dir: string, path: string): { base: string; head: string } {
   const who = { NAME: "fixture", EMAIL: "fixture@example.invalid", DATE: "2026-12-01T00:00:00Z" };
   const env: Record<string, string> = { PATH: path, GIT_CONFIG_GLOBAL: "/dev/null" };
   env.GIT_CONFIG_NOSYSTEM = "1";
@@ -117,4 +145,28 @@ export function commit(dir: string, path: string): { base: string; head: string 
   git("remote", "add", "origin", "https://github.com/maintainers/orchard.git");
   git("config", "protocol.allow", "never");
   return { base, head: git("rev-parse", "HEAD") };
+}
+
+/**
+ * A fresh copy of the host in `box` (`home`, and the checkout `orchard`) with `{box}` and `{now}`
+ * filled in its ledger, and the two commits of its checkout.
+ */
+export function buildHost(box: string, now: string, path: string): { base: string; head: string } {
+  const shape = fileURLToPath(new URL("./", import.meta.url));
+  const home = join(box, "home");
+  const work = join(box, "orchard");
+  rmSync(box, { recursive: true, force: true });
+  cpSync(join(shape, "home"), home, { recursive: true });
+  cpSync(join(shape, "work"), work, { recursive: true });
+  const state = join(home, ".config/agent-orchestration");
+  // Made here: the compiler comparison rejects a committed link among the engine sources.
+  symlinkSync("../../../notes/shared-plan.md", join(state, "plans/irrigation.md"));
+  const ledger = join(state, "ledger.jsonl");
+  const rows = readFileSync(ledger, "utf8").replaceAll("{box}", box).replaceAll("{now}", now);
+  writeFileSync(ledger, rows);
+  // Git keeps no directory or private file modes, and the receipt store requires both.
+  const receipts = `${ledger}.receipts`;
+  chmodSync(receipts, 0o700);
+  for (const name of readdirSync(receipts)) chmodSync(join(receipts, name), 0o600);
+  return commit(work, path);
 }
