@@ -431,8 +431,8 @@ def main(argv=None):
                     print(f"packed: {name} {digest}")
                 return 0
             if mode == "release":
-                inspect = ["gh", "release", "view", os.environ["GITHUB_REF"].removeprefix("refs/tags/"),
-                           "--repo", target["repository"]]
+                tag = os.environ.get("NPM_ENGINE_TAG") or os.environ["GITHUB_REF"].removeprefix("refs/tags/")
+                inspect = ["gh", "release", "view", tag, "--repo", target["repository"]]
                 check_assets(batch, packages, args.release_assets or root / "assets", inspect)
             lock = release_lock_path()
             lock.parent.mkdir(parents=True, exist_ok=True)

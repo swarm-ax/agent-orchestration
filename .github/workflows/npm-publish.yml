@@ -44,11 +44,10 @@ jobs:
           package-manager-cache: false
       # The owner requires npm@latest for trusted publishing (#622).
       - run: npm install --global npm@latest --ignore-scripts # zizmor: ignore[adhoc-packages]
-      # Release mode only: native-release.yml uploads the assets for the same
-      # release event, binaries first and SHA256SUMS last. Retry download and
-      # verification until they agree, so a --clobber rerun in flight cannot
-      # fail the job early; it still fails closed at the deadline.
-      - name: Download and verify GitHub Release assets
+      # Release mode only: the binaries are the ones engine-release.yml built, attested and published as
+      # engine-v<version>. Each file is checked against that tag and its commit before it is staged; the
+      # job waits up to 30 minutes for the engine release and fails closed at the deadline.
+      - name: Download and verify the attested engine binaries
         if: github.event_name == 'release'
         shell: bash
         env:
@@ -56,40 +55,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          targets=$(jq -r '.platforms[].name | split("/")[1]' engine/npm/packages.json | sort)
-          patterns=(--pattern SHA256SUMS)
-          while IFS= read -r asset; do
-            patterns+=(--pattern "$asset")
-          done <<< "$targets"
-          download="$RUNNER_TEMP/release-download"
-          fetch_verified() {
-            local uploaded name missing=""
-            uploaded=$(timeout 120 gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets \
-              --jq '.assets[] | select(.state == "uploaded") | .name') || return 1
-            while IFS= read -r name; do
-              grep -Fqx -- "$name" <<< "$uploaded" || missing+=" $name"
-            done <<< "$targets"$'\n'SHA256SUMS
-            [ -z "$missing" ] || { echo "waiting for:$missing"; return 1; }
-            rm -rf "$download"
-            mkdir "$download" || return 1
-            timeout 120 gh release download "$RELEASE_TAG" --repo "$GH_REPO" --dir "$download" "${patterns[@]}" || return 1
-            (cd "$download" && sha256sum --strict -c SHA256SUMS) || return 1
-            [ "$(sed 's/^[0-9a-f]\{64\}  //' "$download/SHA256SUMS" | sort)" = "$targets" ] || {
-              echo "SHA256SUMS does not list exactly the engine/npm/packages.json targets"; return 1; }
-          }
-          deadline=$((SECONDS + 1800))
-          until fetch_verified; do
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::Release $RELEASE_TAG has no verified SHA256SUMS and target assets after 30 minutes; fix the native-release.yml run for this tag (if its smoke-macos job is still queued or running, gh run cancel <run-id> first, then gh run rerun <run-id> --failed), then rerun this job"
-              exit 1
-            fi
-            sleep 30
-          done
           assets="$GITHUB_WORKSPACE/engine/npm/assets"
-          mkdir "$assets"
-          while IFS= read -r asset; do
-            install -m 0755 "$download/$asset" "$assets/$asset"
-          done <<< "$targets"
+          engine_tag=$(python3 -m tools.npm_engine_assets --repo "$GH_REPO" --release-tag "$RELEASE_TAG" --out "$assets" --wait-seconds 1800)
+          echo "NPM_ENGINE_TAG=$engine_tag" >> "$GITHUB_ENV"
           payload="$RUNNER_TEMP/npm-payload"
           python3 -m tools.npm_stage --assets "$assets" --out "$payload"
           cp engine/npm/packages.json "$payload/packages.json"

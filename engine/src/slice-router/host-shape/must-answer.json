@@ -50,7 +50,7 @@
   },
   {
     "args": ["policy", "--context-tokens", "1000", "--context-window", "200000"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 1
   },
   {
@@ -655,7 +655,7 @@
   },
   {
     "args": ["decide", "harvest", "item-8", "go ahead"],
-    "expect": "deferred: assets hold bytes beyond plain ASCII text",
+    "expect": "deferred: gate index present",
     "stage": 3
   },
   {
@@ -665,7 +665,7 @@
   },
   {
     "args": ["pause", "--plan", "harvest", "--reason", "waiting"],
-    "expect": "deferred: assets present or unreadable",
+    "expect": "deferred: a pause lists due followups",
     "stage": 3
   },
   {
@@ -675,7 +675,7 @@
   },
   {
     "args": ["plan", "reopen", "harvest"],
-    "expect": "deferred: assets present or unreadable",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -736,7 +736,7 @@
   },
   {
     "args": ["snapshot", "--from", "t3", "page.json", "--out", "out.json"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -881,7 +881,7 @@
   },
   {
     "args": ["severity"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -1173,7 +1173,7 @@
   },
   {
     "args": ["decide", "harvest", "item-8", "approved", "--source", "t-1"],
-    "expect": "deferred: assets hold bytes beyond plain ASCII text",
+    "expect": "deferred: gate index present",
     "stage": 3
   },
   {
@@ -1283,7 +1283,7 @@
   },
   {
     "args": ["policy", "--context-tokens", "1000", "--context-window", "200000", "--repo", "."],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 1
   },
   {
@@ -1383,7 +1383,7 @@
   },
   {
     "args": ["snapshot", "--from", "codex", "rollout.jsonl", "--out", "out.json"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "deferred: Codex rollouts need the harness adapter",
     "stage": 3
   },
   {
@@ -1811,7 +1811,7 @@
   },
   {
     "args": ["decide", "harvest", "item-9", "no"],
-    "expect": "deferred: assets hold bytes beyond plain ASCII text",
+    "expect": "deferred: gate index present",
     "stage": 3
   },
   {

@@ -5,9 +5,9 @@ import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { quoted, RULES } from "./hold.ts";
-import { requireHost, type Host } from "./host.ts";
 import * as meta from "./item-meta.ts";
-import { editPlan, locate, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
+import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
+import { decideHost, type Host } from "./read-host.ts";
 import { isClosed, itemsLayout, OWNER, render, stateKind, Unsupported } from "./table.ts";
 
 const SPEC: Spec = {
@@ -106,8 +106,8 @@ export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandR
     const sourceRaw = flags.get("--source");
     const source = typeof sourceRaw === "string" ? sourceRaw : undefined;
     const { stamp, micro } = meta.parseNow(flags.get("--now"), env);
-    const host = requireHost(env, { policy: true, gates: true });
-    const path = locate(env, name);
+    const host = decideHost(env);
+    const path = locateNamed(env, name);
     if (path === undefined) return runDecide(argv, env);
     if (!meta.ITEM_ID.test(item)) return handled(1, ["action: pass an existing item ID"]);
     const text = pyStrip(dec);

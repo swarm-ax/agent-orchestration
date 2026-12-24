@@ -2,7 +2,7 @@ import type { YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold, defaultStatePrefixes, type StatePrefixes } from "../../plan-catalog/states.ts";
 
-// The callers admit only ASCII bytes (`requireHost`) or interpreted text (`openAssets`): no `ß`,
+// The callers read no assets (`requireHost`) or admit interpreted text only (`openAssets`): no `ß`,
 // non-ASCII digit or space, so `isprintable` and `isalnum` are the Latin-1 ones.
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e\xc0-\xd6\xd8-\xf6\xf8-\xff]+$`);
 const LEAD = pythonRegex(String.raw`^[A-Za-z0-9\xc0-\xd6\xd8-\xf6\xf8-\xff]`);

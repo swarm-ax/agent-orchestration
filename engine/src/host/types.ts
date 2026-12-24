@@ -8,6 +8,8 @@ export type HostInput = {
 };
 
 export type AssetsView = {
+  /** Whether `followups` holds anything: a pause lists the ones that are due. */
+  followups: boolean;
   board: {
     prefixes: StatePrefixes;
     folded: StatePrefixes;

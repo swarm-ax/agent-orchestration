@@ -249,9 +249,8 @@ const cases: Case[] = [
   item("URL ref defers", ["p.md", "a", "--ref", "https://u:p@github.com/o/r/pull/1", ...NOW], {
     defers: true,
   }),
-  item("symlink plan defers", ["link.md", "a", "--note", "x", ...NOW], {
-    defers: true,
-    setup: (w) => symlinkSync(join(w, "p.md"), join(w, "link.md")),
+  item("symlink plan", ["link.md", "a", "--note", "x", ...NOW], {
+    setup: (w) => symlinkSync("p.md", join(w, "link.md")),
   }),
   item("FIFO plan defers", ["fifo.md", "a", "--note", "x", ...NOW], {
     defers: true,
@@ -314,15 +313,10 @@ const cases: Case[] = [
     home: { "assets.yaml": HOST },
     files: { "p.md": plan([needOwnerRow.replace("needs owner", "te necesita")]) },
   }),
-  decide(
-    "host: a blocked word beyond ASCII defers",
-    ["p.md", "c", "yes", "--source", "t-9", ...NOW],
-    {
-      defers: true,
-      home: { "assets.yaml": HOST.replace("[bloqueado,", "[bloqué,") },
-      files: { "p.md": plan([needOwnerRow.replace("needs owner", "te necesita")]) },
-    },
-  ),
+  decide("host: a blocked word beyond ASCII", ["p.md", "c", "yes", "--source", "t-9", ...NOW], {
+    home: { "assets.yaml": HOST.replace("[bloqueado,", "[bloqué,") },
+    files: { "p.md": plan([needOwnerRow.replace("needs owner", "te necesita")]) },
+  }),
   decide("host: answer without a gate index", ["p.md", "b", "yes", "--source", "t-9", ...NOW], {
     home: { "assets.yaml": HOST },
   }),

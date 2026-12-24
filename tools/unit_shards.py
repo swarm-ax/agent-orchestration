@@ -229,7 +229,7 @@ NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | {"test_ci_recovery", "test_index_set
 ENGINE_INPUTS = {
     "bridge.py": {"test_daemon_durability", "test_landing_adapter", "test_engine_oracle", "test_engine_workflow"},
     "contracts/": {"test_engine_contracts", "test_orch_sequential", "test_daemon_durability", "test_repo_cli_spec"},
-    "npm/": {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_native_release_workflow",
+    "npm/": {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_npm_engine_assets",
              "test_repo_output_contract"},
     "node_modules/": NODE_TESTS,
     "tooling/bridge_checks.py": {"test_engine_workflow", "test_engine_oracle"},
