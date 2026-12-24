@@ -31,15 +31,15 @@ const withDecisions = (cell: string, name = "Decisions"): string =>
   );
 // Tags in another order than the threads, one that is not a harness tag, one for no thread of the row.
 const TAGS = '{"7": "codex", "t-2": "claude", "t-1": "Bad Tag", "t-9": "x"}';
-const withTags = (threadsCell: string, tags: string): string =>
+const withTags = (threadsCell: string, tags: string, decisions?: string): string =>
   plan(
     [
-      `| a | First | pending | #1 | no | ${threadsCell} |  |  |  | ${tags} |`,
-      "| b | Second | pending | #1 | no |  |  |  |  |  |",
+      `| a | First | pending | #1 | no | ${threadsCell} |  |  |  | ${tags} |${decisions === undefined ? "" : ` ${decisions} |`}`,
+      `| b | Second | pending | #1 | no |  |  |  |  |  |${decisions === undefined ? "" : "  |"}`,
     ],
     ["Owner thread: t-1"],
-    `${HEAD} Thread harnesses |`,
-    `${SEP} --- |`,
+    `${HEAD} Thread harnesses |${decisions === undefined ? "" : " Decisions |"}`,
+    `${SEP} --- |${decisions === undefined ? "" : " --- |"}`,
   );
 const cases: Case[] = [
   one("state change", ["a", "--state", "done"], base),
@@ -106,7 +106,9 @@ const cases: Case[] = [
   }),
   one("read a row's thread harnesses", ["a"], withTags("t-1, t-2, 7", TAGS)),
   one("read an empty thread harnesses cell", ["a"], withTags("t-1", "")),
-  one("read thread harnesses that are not an object", ["a"], withTags("t-1", '["t-1"]')),
+  // A list is no map of tags, though its indexes name a thread here.
+  one("read thread harnesses that are not an object", ["a"], withTags("0", '["codex"]')),
+  one("read thread harnesses and decisions", ["a"], withTags("t-1, 7", TAGS, DEC)),
   one("read thread harnesses without threads", ["a"], withTags("", TAGS)),
   one("read an unreadable thread harnesses cell defers", ["a"], withTags("t-1", "{bad"), {
     defers: true,
