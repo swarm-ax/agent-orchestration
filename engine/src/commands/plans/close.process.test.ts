@@ -450,6 +450,16 @@ cases.push(
     setup: (work) => symlinkSync(".", join(work, "d")),
   }),
 );
+// A hidden segment is a plain name to `realpath`; `.` and `..` are not.
+const at = (what: string, path: string, files: Record<string, string>, defers = false): Case =>
+  close(what, [], { args: ["close", path, "--note", "x", ...NOW], files, defers });
+cases.push(
+  at("a plan in a hidden directory", ".d/p.md", { ".d/p.md": base }),
+  at("a hidden plan file", ".p.md", { ".p.md": base }),
+  at("a directory of two dots and a name", "..d/p.md", { "..d/p.md": base }),
+  at("a parent segment", "d/../p.md", { "p.md": base, "d/x": "" }, true),
+  at("a current-directory segment", "./p.md", { "p.md": base }, true),
+);
 
 type Tree = Record<string, string>;
 const content = (path: string): string => {

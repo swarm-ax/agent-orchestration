@@ -426,6 +426,15 @@ cases.push(
   resume("a symlinked directory", ["--plan", "d/p.md"], { ...linked, files: { "p.md": paused } }),
   reopen("a symlinked directory", ["d/p.md"], { ...linked, files: { "p.md": state([closed]) } }),
 );
+// A hidden segment is a plain name to `realpath`; `.` and `..` are not.
+const hidden = (text: string, name = ".d/p.md"): Partial<Case> => ({ files: { [name]: text } });
+cases.push(
+  pause("a plan in a hidden directory", ["--plan", ".d/p.md", "--reason", "r"], hidden(plain)),
+  resume("a plan in a hidden directory", ["--plan", ".d/p.md"], hidden(paused)),
+  reopen("a plan in a hidden directory", [".d/p.md"], hidden(state([closed]))),
+  pause("a hidden plan file", ["--plan", ".p.md", "--reason", "r"], hidden(plain, ".p.md")),
+  pause("a parent segment", ["--plan", "d/../p.md", "--reason", "r"], { defers: true }),
+);
 cases.push(
   pause("/dev/zero", ["--plan", "/dev/zero", "--reason", "r"], { files: {}, defers: true }),
   resume("/dev/zero", ["--plan", "/dev/zero"], { files: {}, defers: true }),
