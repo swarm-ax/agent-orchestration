@@ -29,7 +29,7 @@ const PATH = process.env.PATH ?? "";
 
 // The fake gh keeps each published release in $FAKE_GH/<tag>/ and refuses what gh refuses.
 const FAKE_GH = `import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 const [command, sub, tag = "", ...rest] = process.argv.slice(2);
 const flag = (name) => rest[rest.indexOf(name) + 1];
@@ -37,7 +37,13 @@ const fail = (text) => { process.stderr.write(text + "\\n"); process.exit(1); };
 const dir = join(process.env.FAKE_GH, tag);
 const LATEST = join(process.env.FAKE_GH, "..", "latest");
 if (command !== "release" || flag("--repo") !== "${GITHUB}") fail("unexpected gh call");
-if (sub === "view") process.exit(existsSync(dir) ? 0 : (fail("release not found"), 1));
+if (sub === "view") {
+  if (!existsSync(dir)) fail("release not found");
+  const meta = join(dir, ".release.json");
+  const { draft = false } = existsSync(meta) ? JSON.parse(readFileSync(meta, "utf8")) : {};
+  process.stdout.write(JSON.stringify({ isDraft: draft }) + "\\n");
+  process.exit(0);
+}
 if (sub === "download") {
   if (!existsSync(dir)) fail("release not found");
   mkdirSync(flag("--dir"), { recursive: true });
@@ -58,6 +64,12 @@ try {
 } catch { fail("tag " + tag + " does not exist in the remote"); }
 mkdirSync(dir);
 const assets = rest.slice(0, rest.findIndex((arg) => arg.startsWith("--")));
+// gh creates a release with assets as a draft, uploads them, and publishes it last.
+if (assets.length > 0 && existsSync(join(process.env.FAKE_GH, "..", "upload-dies"))) {
+  copyFileSync(assets[0], join(dir, basename(assets[0])));
+  writeFileSync(join(dir, ".release.json"), JSON.stringify({ draft: true }));
+  fail("upload interrupted");
+}
 for (const asset of assets) copyFileSync(asset, join(dir, basename(asset)));
 const latest = rest.find((arg) => arg.startsWith("--latest="));
 writeFileSync(join(dir, ".release.json"), JSON.stringify({ latest, notes: flag("--notes") }));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -223,4 +223,13 @@ void test("the command prints one final line and exits 0 or 1", (t) => {
     1,
     "failed at plan: the remote has no stable branch yet; the release bot creates it when it takes over (#842); action: gh workflow run release.yml --ref main -f publish=false",
   ]);
+});
+
+void test("an engine release left as a draft is never finished: its number is burnt", async (t) => {
+  const w = world(t);
+  const dies = join(w.gh, "..", "upload-dies");
+  writeFileSync(dies, "");
+  await assert.rejects(release(w.run(w.C1)), failed("engine-release", /upload interrupted/u));
+  rmSync(dies);
+  assert.equal(await release(w.run(w.C1)), `released v1.1.1 contains ${short(w.C1)}`);
 });

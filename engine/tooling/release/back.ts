@@ -21,6 +21,7 @@ export function planBack(repo: string, tag: string, stable: string, reason: stri
   if (!TAG.test(tag)) throw new Error(`back_to takes a tag vX.Y.Z, not ${JSON.stringify(tag)}`);
   if (!/^\S[^\n]*$/u.test(reason)) throw new Error("reason takes one line for the changelog");
   const source = git(["rev-parse", "--verify", `refs/tags/${tag}^{commit}`]).trim();
+  if (!isAncestor(repo, source, stable)) throw new Error(`${tag} never reached stable`);
   // Its cut is the cut of `tag`, so the next release lists every fragment after that cut again.
   const cut = releaseCut(git, source);
   if (cut === undefined)
@@ -43,12 +44,18 @@ export function planBack(repo: string, tag: string, stable: string, reason: stri
   return { release, pins, from: { tree: source, version: pins.split(" ")[0] ?? "" } };
 }
 
-/** The cut of the release that `stable` rolled back, when its tip went back to an older cut. */
+/**
+ * The cut that `stable` went back from: the cut of the newest release below the rollbacks at its tip.
+ * A rollback's cut is its parent's cut or older; a release's cut is always newer.
+ */
 export function rolledBack(repo: string, stable: string): string | undefined {
   const git = gitAt(repo);
-  const [parent = ""] = git(["show", "-s", "--format=%P", stable]).trim().split(" ");
-  const now = releaseCut(git, stable);
-  const before = parent === "" ? undefined : releaseCut(git, parent);
-  if (now === undefined || before === undefined || now === before) return undefined;
-  return isAncestor(repo, now, before) ? before : undefined;
+  let bad: string | undefined;
+  for (let commit = stable; ;) {
+    const [parent = ""] = git(["show", "-s", "--format=%P", commit]).trim().split(" ");
+    const now = releaseCut(git, commit);
+    const before = parent === "" ? undefined : releaseCut(git, parent);
+    if (now === undefined || before === undefined || !isAncestor(repo, now, before)) return bad;
+    [bad, commit] = [before, parent];
+  }
 }

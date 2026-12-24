@@ -294,6 +294,7 @@ export async function back(o: Options): Promise<string> {
       await checkRelease(o.repo, commit, o.state, { version: from.version }, o.validate);
     });
     try {
+      if (stableTip(git, o) !== stable) throw new Failure("base", "stable moved since the plan");
       await perform(o, releaseSteps(o, release.version, commit));
       return outcome(o, "release", release.version, release.cut);
     } catch (error) {

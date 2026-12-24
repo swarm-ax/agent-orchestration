@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { back, Failure, plan, type Options } from "./publish.ts";
 import { LOG } from "./scratch-repo.process.test.ts";
-import { GITHUB, release, short, world, type World } from "./world.process.test.ts";
+import { GITHUB, ready, release, short, world, type World } from "./world.process.test.ts";
 
 const BACK = { backTo: "v1.0.0", reason: "1.1.0 breaks the launcher" };
 
@@ -118,4 +119,83 @@ void test("a rollback that fails after moving stable plans no other rollback and
     error instanceof Failure && error.step === "latest" && error.action === action,
     String(error),
   );
+});
+
+const GUARD = "gh workflow run release.yml --ref main -f publish=true -f fixed=<sha>";
+const guarded = (error: unknown) =>
+  error instanceof Failure && error.step === "plan" && error.action === GUARD;
+
+void test("the same rollback asked twice keeps the --fixed guard", async (t) => {
+  const w = await released(t);
+  await back(rollback(w).options);
+  await back(rollback(w).options);
+  await assert.rejects(plan(w.run(w.C2).options), guarded);
+});
+
+void test("two rollbacks at once keep the --fixed guard", async (t) => {
+  for (const reason of [BACK.reason, "another agent saw it too"])
+    await t.test(
+      `the other one gives ${reason === BACK.reason ? "the same" : "another"} reason`,
+      async (st) => {
+        const w = await released(st);
+        let other: Promise<unknown> | undefined;
+        const after = async (step: string) => {
+          if (step === "tag" && other === undefined)
+            await (other = back(rollback(w, { reason }).options));
+        };
+        await back(rollback(w, { after }).options);
+        await assert.rejects(plan(w.run(w.C2).options), guarded);
+      },
+    );
+});
+
+void test("a deeper rollback to an older release keeps the newest rolled-back cut", async (t) => {
+  const w = await released(t);
+  await release(w.run(w.C2));
+  await back(rollback(w, { backTo: "v1.1.0" }).options);
+  await back(rollback(w).options);
+  await assert.rejects(plan(w.run(w.next(w.C2, {}), { fixed: w.C2 }).options), guarded);
+});
+
+void test("a rollback that sees stable move before its first push plans again and leaves no stray tag", async (t) => {
+  const w = await released(t);
+  const other = w.run(w.C2);
+  await ready(other);
+  const { commit } = JSON.parse(
+    readFileSync(join(other.options.state, "release.json"), "utf8"),
+  ) as {
+    commit: string;
+  };
+  const run = rollback(w);
+  const say = run.options.say;
+  let moved = false;
+  run.options.say = (line) => {
+    if (line.startsWith("release commit: ") && !moved) {
+      moved = true;
+      execFileSync("git", [
+        "-C",
+        other.options.repo,
+        "push",
+        "-q",
+        "origin",
+        `${commit}:refs/heads/stable`,
+      ]);
+    }
+    say?.(line);
+  };
+  await back(run.options);
+  assert.deepEqual([w.tip("refs/tags/v1.1.1"), existsSync(join(w.gh, "v1.1.1"))], ["", false]);
+});
+
+void test("a rollback refuses a release that never reached stable", async (t) => {
+  const w = await released(t);
+  const halt = (step: string) => {
+    if (step === "release") throw new Error("stopped");
+  };
+  await release(w.run(w.C2, { after: halt })).catch(String);
+  const refused = (error: unknown) =>
+    error instanceof Failure &&
+    error.step === "plan" &&
+    /never reached stable/u.test(error.message);
+  await assert.rejects(back(rollback(w, { backTo: "v1.1.1" }).options), refused);
 });
