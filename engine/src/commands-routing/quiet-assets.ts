@@ -53,8 +53,9 @@ export function requireQuietAssets(assets: YamlMap, path: string): void {
   if (Array.isArray(pools)) for (const pool of pools) requireQuietPool(pool);
   const avoid = preference(assets, "models.avoid") ?? [];
   const floors = preference(assets, "tier_floors") ?? new Map<string, YamlValue>();
+  const declared = preference(assets, "models");
   const shaped =
-    (preference(assets, "models") ?? new Map()) instanceof Map &&
+    (declared === undefined || declared === null || declared instanceof Map) &&
     Array.isArray(avoid) &&
     avoid.every((entry) => typeof entry === "string" && printable.test(entry)) &&
     floors instanceof Map &&
