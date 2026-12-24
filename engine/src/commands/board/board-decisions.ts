@@ -94,6 +94,8 @@ export function itemDecisions(row: Row): Decision[] | undefined {
   return Array.isArray(read) && read.every(isDecision) ? read : undefined;
 }
 
+const INDEXLIKE = pythonRegex(String.raw`^(0|[1-9][0-9]*)\Z`);
+
 /** `_decision_id`: the digest of `json.dumps` with sorted keys, for flat entries. */
 function decisionId(id: string, decision: Decision): string {
   const entries = Object.entries(decision).sort(([a], [b]) =>
@@ -102,7 +104,9 @@ function decisionId(id: string, decision: Decision): string {
   const flat = entries.every(
     ([key, value]) =>
       (value === null || typeof value === "boolean" || typeof value === "string") &&
-      !SURROGATE.test(key + String(value)),
+      !SURROGATE.test(key + String(value)) &&
+      // An object lists an index-like key first, out of the sorted order.
+      !INDEXLIKE.test(key),
   );
   if (!flat) deferNow("decision entry needs Python");
   const payload = dump([id, Object.fromEntries(entries)]);

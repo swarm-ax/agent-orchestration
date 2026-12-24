@@ -135,6 +135,10 @@ const cases: Case[] = [
       "p.md": plan([["a-1", "t", "in progress", "", "yes: pick", "t-1,,t-2", ""], item("a-2")]),
     }),
   ),
+  run(
+    "a pause record beside an item ID the board would not take",
+    host({ "p.md": plan([item("#1"), item("a-2", "", "t-2")], [paused({ "item a-2": "x" })]) }),
+  ),
   defers(
     "a malformed pause record",
     { "p.md": plan([item("a-1")], [paused({ plan: "x" }).replace('"x"', "5")]) },

@@ -317,7 +317,7 @@ function planRepo(last: string | undefined): string | null {
  * `plan_holds`, and `plan_hold(plan, ref=<item ID>)` for each row. `heldItems` takes one PR / issue
  * cell per ID, so repeated IDs whose cells differ defer.
  */
-function holdsOf(plan: Plan, text: string, keys: readonly string[]): void {
+function holdsOf(plan: Plan, text: string, keys: readonly string[], use: Use): void {
   if (keys.length === 0) return;
   const refs = new Map<string, string | undefined>();
   for (const row of plan.rows ?? []) {
@@ -327,8 +327,9 @@ function holdsOf(plan: Plan, text: string, keys: readonly string[]): void {
   }
   plan.paused = keys.includes("plan");
   plan.holds = (plan.paused ? ["plan"] : keys).map((key) => hold(plan.slug, key));
-  if (keys.some((key) => BLANK_REF.test(key)) || [...refs.keys()].some((id) => !ITEM_ID.test(id)))
-    deferNow("pause records over this plan need Python");
+  const odd = () =>
+    keys.some((key) => BLANK_REF.test(key)) || [...refs.keys()].some((id) => !ITEM_ID.test(id));
+  if (use === "board" && odd()) deferNow("pause records over this plan need Python");
   plan.held = heldItems(text, refsState([...refs]), [...refs.keys()]);
 }
 
@@ -366,7 +367,7 @@ export function readBoardPlan(
   plan.hasRepo = repos.length > 0;
   plan.repo = planRepo(repos.at(-1));
   if (use === "board") project(plan.rows ?? [], folded);
-  if (use === "tick" || !plan.closed) holdsOf(plan, text, view.keys);
+  if (use === "tick" || !plan.closed) holdsOf(plan, text, view.keys, use);
   return plan;
 }
 
