@@ -4,10 +4,13 @@
 // writes over to the engine's copy and undoes the engine's, an id the calls found keeps its value,
 // a time is pinned where the form takes `--now` and hidden elsewhere, and the work folder is gone
 // afterwards. Neither side reaches a daemon socket, and a home under /tmp and real folders behind
-// links replay alike. Without a working bwrap the replay refuses
-// before it copies anything.
+// links replay alike. A call whose folder the boxes cannot reach is not compared. A native binary's
+// call that it hands to Python, printing nothing, counts as deferred, its answer is compared like
+// Node's, and a run cut at its time limit is no answer. Without a working bwrap the replay refuses before it copies
+// anything.
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -59,6 +62,20 @@ const stderr = existsSync(wrote) ? "left over\\n" : "";
 const answer = { deferred: false, exit: 0, stdout: "not python's\\n", stderr };
 const deferred = { deferred: true, exit: null, stdout: "", stderr: "" };
 process.stdout.write(JSON.stringify(command === "item" ? deferred : answer));
+`;
+// A native binary that, with `AO_ENGINE=ts` and a skill folder around the Python it is given, answers
+// `classify` as Python does, hands `item` to that Python, writes into its copy before it hands `log`
+// over, and prints before it hands `noisy` and `loud` over.
+const NATIVE = (orch: string) => `#!/bin/sh
+[ "$AO_ENGINE" = ts ] || exit 3
+[ -f "\${AO_PYTHON_CLI%/scripts/orch.py}/catalog.yaml" ] || exit 4
+case "$1" in
+  classify) exec python3 -I ${orch} "$@" ;;
+  log) echo x > "$HOME/.config/agent-orchestration/engine-wrote" ;;
+  noisy) echo printed ;;
+  loud) echo printed >&2 ;;
+esac
+exec python3 -I "$AO_PYTHON_CLI" "$@"
 `;
 // A Python side that prints its time with or without `--now`, a given id, an id in a file, an id
 // from its environment, or a fresh id, fails with exit 3, writes a fresh id into its copy, and
@@ -238,6 +255,72 @@ void test("an engine that writes while it defers, or answers unlike Python, is c
         ["classify", "diverged", [{ where: "stdout", line: 1 }]],
       ],
     );
+  }));
+
+void test("a native binary's call handed to Python is deferred, and its answer is compared", () =>
+  inFakeHome((fixture) => {
+    const binary = join(fixture.top, "orch-native");
+    writeFileSync(binary, NATIVE(ORCH));
+    chmodSync(binary, 0o755);
+    const calls = [
+      { argv: ["item", "p", "item-1", "--owner-thread", "t-2"], cwd: fixture.work },
+      { argv: CLASSIFY, cwd: fixture.work },
+      { argv: ["log"], cwd: fixture.work },
+      { argv: ["noisy"], cwd: fixture.work },
+      { argv: ["loud"], cwd: fixture.work },
+    ];
+    const rows = replayed(fixture, calls, { ...fixture.options, native: binary });
+    if (rows === undefined) return;
+    assert.deepEqual(
+      rows.map((row) => [row.command, row.verdict, row.differences]),
+      [
+        ["item", "deferred without writing", []],
+        ["classify", "answered equal", []],
+        ["log", "deferred but wrote", []],
+        ["noisy", "diverged", [{ where: "exit" }]],
+        ["loud", "diverged", [{ where: "exit" }]],
+      ],
+    );
+  }));
+
+void test("a call whose folder the boxes cannot reach is not compared, on either engine", () =>
+  inFakeHome((fixture) => {
+    const link = join(mkdtempSync(join("/tmp", "ao-twin-link-")), "work");
+    try {
+      symlinkSync(import.meta.dirname, link);
+      const binary = join(fixture.top, "orch-native");
+      writeFileSync(binary, NATIVE(ORCH));
+      chmodSync(binary, 0o755);
+      for (const options of [fixture.options, { ...fixture.options, native: binary }]) {
+        const rows = replayed(fixture, [{ argv: CLASSIFY, cwd: link }], options);
+        if (rows !== undefined)
+          assert.deepEqual(
+            rows.map((row) => row.verdict),
+            ["no working folder"],
+          );
+      }
+    } finally {
+      rmSync(dirname(link), { recursive: true, force: true });
+    }
+  }));
+
+void test("a native binary cut at its time limit gives no answer, even beside a cut Python", () =>
+  inFakeHome((fixture) => {
+    const skill = join(fixture.top, "skill");
+    mkdirSync(join(skill, "scripts"), { recursive: true });
+    writeFileSync(join(skill, "catalog.yaml"), "");
+    writeFileSync(join(skill, "scripts", "orch.py"), "import time\ntime.sleep(30)\n");
+    const binary = join(fixture.top, "orch-native");
+    writeFileSync(binary, "#!/bin/sh\nexec sleep 30\n");
+    chmodSync(binary, 0o755);
+    const orch = join(skill, "scripts", "orch.py");
+    const options = { ...fixture.options, orch, native: binary, timeoutMs: 1_000 };
+    const rows = replayed(fixture, [{ argv: ["hang"], cwd: fixture.work }], options);
+    if (rows !== undefined)
+      assert.deepEqual(
+        rows.map((row) => [row.verdict, row.differences]),
+        [["diverged", [{ where: "exit" }]]],
+      );
   }));
 
 void test("an id the calls found keeps its value, and a time is pinned or hidden", () =>
