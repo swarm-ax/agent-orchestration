@@ -1,0 +1,207 @@
+// #617 P4a: the checkout policy a review round reads, as `_selected_repo_policy(check_fs=False)`
+// loads it: `_project_options`'s typed `Review-options` (`_typed_process_field` with
+// `project_options`) and the hold `report_compatibility(root, gate=True)` returns. A policy Python
+// could read otherwise defers: an unknown key of a JSON field, whose warning names the install's update
+// command; an outdated install; the glob options; an unreadable or non-UTF-8 file.
+import { realpathSync } from "node:fs";
+
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { pyRepr } from "../../core/policy-text.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { DupKeyError, JsonDecodeError, PyValueError } from "../landing/forge/errors.ts";
+import { isDict, pyJsonLoads, type PyJson } from "../landing/forge/py-json.ts";
+import { skillVersion } from "../ops/usage-store.ts";
+import { checkoutRoot, readPolicy } from "../selection/io.ts";
+import { Defer } from "./report-text.ts";
+import { REVIEW_OPTION_CHECKS } from "./round-options.ts";
+
+/** The `Review-options` globs, whose checks need the High risk parser. */
+const GLOBS = ["auto_activating_exclude", "hygiene_paths"];
+/** The keys of orch_policy_schema's `_PROCESS_MAPS`, and the nested options `project_options` keeps. */
+const PROCESS_MAPS: Readonly<Record<string, string>> = {
+  Context: "refresh_tokens refresh_percent",
+  Usage: "flag_unapproved_fast",
+  Ledger:
+    "daily_min_ratio daily_min_baseline_rows daily_timezone friction_default_category " +
+    "friction_default_severity usage_enabled usage_source_bytes usage_max_rows",
+  Tick:
+    "interval_minutes jitter_seconds stall_minutes stall_minutes_by_work_type max_quiet_ticks " +
+    "pr_hold_hours signal_timeout_seconds signals",
+  Worktrees: "retire min_idle_hours advise_over",
+  Board:
+    "language stale_hours owner_question_reminder_hours state_prefixes default_repo reconcile " +
+    "forge_cache_ttl_seconds forge_batch_size forge_timeout_seconds issue_growth_days " +
+    "nudge_timezone close_after_days thread_id_max_chars",
+  Supervision: "report_progress child_health",
+  Release: "notify",
+  Surface:
+    "delegate_high_risk orchestrator_min_phases orchestrator_min_children orchestrator_min_hours " +
+    "orchestrator_on_stacked orchestrator_on_other_repo orchestrator_on_owner_steers",
+  "Review-options": [...Object.keys(REVIEW_OPTION_CHECKS), ...GLOBS].join(" "),
+  Refusal: "retries reword_first max_families",
+  Priority: "enabled default_reach skill_reach thresholds",
+  Retro:
+    "advise_on_land advise_on_item_done gate_manual_clear_ratio gate_min_resolved " +
+    "max_groups_per_day min_gap_hours bypass_severity reservation_hours hold_dedupe_minutes " +
+    "cap_exempt_severity",
+};
+const NESTED: Readonly<Record<string, string>> = {
+  "Board.state_prefixes": "needs-owner in-progress pending done blocked",
+  "Priority.thresholds": "P0 P1 P2",
+  "Supervision.child_health": "window_hours cap_closures repeat_friction escalations",
+};
+const words = (text: string | undefined): readonly string[] => text?.split(" ") ?? [];
+
+type Decoded = ReadonlyMap<string, PyJson>;
+
+/** `json.loads(raw)` as `_typed_process_field` reads it: the object, else undefined. */
+function decoded(key: string, raw: string): Decoded | undefined {
+  try {
+    const value = pyJsonLoads(raw, key === "Retro");
+    return isDict(value) ? value : undefined;
+  } catch (error) {
+    if (error instanceof JsonDecodeError || error instanceof DupKeyError) return undefined;
+    throw error;
+  }
+}
+
+/** `project_options` for one option: its value without the keys it drops, and whether it dropped one. */
+function projected(field: string, option: string, value: PyJson): [PyJson, boolean] {
+  if (!isDict(value)) return [value, false];
+  const keep = (inner: Decoded, known: readonly string[]): [Decoded, boolean] => {
+    const kept = new Map([...inner].filter(([key]) => known.includes(key)));
+    return [kept, kept.size < inner.size];
+  };
+  const nested = NESTED[`${field}.${option}`];
+  if (nested !== undefined) return keep(value, words(nested));
+  if (field !== "Review-options" || option !== "by_harness") return [value, false];
+  const result = new Map<string, PyJson>();
+  let dropped = false;
+  for (const [name, options] of value) {
+    if (!isDict(options)) {
+      result.set(name, options);
+      continue;
+    }
+    const [kept, lost] = keep(options, ["cross_family_high_risk"]);
+    dropped ||= lost;
+    if (kept.size > 0 || options.size === 0) result.set(name, kept);
+  }
+  return [result, dropped];
+}
+
+/** `_typed_process_field(key, raw)` on a `_PROCESS_MAPS` field: the kept options and whether any key
+ *  was unknown, or undefined when it is not an object. */
+function typed(key: string, raw: string): [Map<string, PyJson>, boolean] | undefined {
+  const value = decoded(key, raw);
+  if (value === undefined) return undefined;
+  const known = words(PROCESS_MAPS[key]);
+  let unknown = [...value.keys()].some((name) => !known.includes(name));
+  const kept = new Map<string, PyJson>();
+  for (const [name, item] of value) {
+    if (!known.includes(name)) continue;
+    const [option, lost] = projected(key, name, item);
+    unknown ||= lost;
+    kept.set(name, option);
+  }
+  return [kept, unknown];
+}
+
+/** The decoded value as plain JSON: every option the checks accept is one. */
+const plain = (value: PyJson): unknown =>
+  isDict(value)
+    ? Object.fromEntries([...value].map(([key, item]) => [key, plain(item)]))
+    : Array.isArray(value)
+      ? value.map(plain)
+      : value;
+
+/** `parsed["Review-options"]`: the typed value, or null when Python rejects it. */
+function reviewOptionsField(raw: string): Readonly<Record<string, unknown>> | null {
+  const found = typed("Review-options", raw);
+  if (found === undefined) return null;
+  const [options] = found;
+  if (GLOBS.some((name) => options.has(name))) throw new Defer("the glob review options");
+  const valid = [...options].every(([name, value]) => REVIEW_OPTION_CHECKS[name]?.(value) === true);
+  return valid ? (plain(options) as Record<string, unknown>) : null;
+}
+
+const realpath = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    throw new Defer("realpath of a missing directory");
+  }
+};
+
+type Policy = ReturnType<typeof readPolicy>;
+
+/** `_selected_repo_policy(repo_dir, check_fs=False)`: the policy's directory and the policy. */
+function selectedPolicy(dir: string): readonly [string, Policy] {
+  const load = (at: string): Policy => {
+    const policy = readPolicy(at, () => [], true);
+    if (policy.errors.some((error) => error.startsWith("cannot read ")))
+      throw new Defer("an unreadable policy");
+    return policy;
+  };
+  const policy = load(dir);
+  if (policy.found) return [dir, policy];
+  const root = checkoutRoot(dir);
+  return realpath(root) === realpath(dir) ? [dir, policy] : [root, load(root)];
+}
+
+/** `os.path.join(directory, name)`. */
+const joined = (directory: string, name: string): string =>
+  directory === "" || directory.endsWith("/") ? directory + name : `${directory}/${name}`;
+
+/** `core._project_options(root, strict_review=strict)`: the parsed `Review-options` it holds. */
+export function projectOptions(root: string, strict: boolean): Readonly<Record<string, unknown>> {
+  const [selected, policy] = selectedPolicy(root);
+  const raw = policy.fields.get("Review-options");
+  const value = raw === undefined ? null : reviewOptionsField(raw);
+  if (
+    strict &&
+    (policy.invalidFields.has("Review-options") || (raw !== undefined && value === null))
+  ) {
+    const shown = raw === undefined || raw === "" ? "(invalid or duplicate field)" : raw;
+    const source = joined(selected, policy.source ?? "AGENTS.md");
+    throw new PyValueError(
+      `repair Review-options value ${pyRepr(shown)} in ${source}; ` +
+        `then run orch.py policy --check --repo-dir ${shellQuote(selected)}`,
+    );
+  }
+  return value === null ? {} : { "Review-options": value };
+}
+
+const VERSION = pythonRegex(String.raw`\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z`);
+/** `installed_version`: components compared by digit count, then as text. */
+const version = (text: string): readonly string[] | undefined =>
+  VERSION.exec(text)
+    ?.slice(1)
+    .map((part) => `${String(part.length).padStart(4, "0")}:${part}`);
+const older = (left: readonly string[], right: readonly string[]): boolean =>
+  left.join(" ") < right.join(" ");
+
+/** `report_compatibility(root, gate=True)`: the hold, else undefined; it prints no warning here. */
+export function compatibility(root: string): string | undefined {
+  const [, policy] = selectedPolicy(root);
+  if (!policy.found) return undefined;
+  for (const [key, raw] of policy.fields)
+    if (Object.hasOwn(PROCESS_MAPS, key) && typed(key, raw)?.[1] === true)
+      throw new Defer("an unknown policy key warns with the install's update command");
+  const declared = policy.fields.get("Skill-version");
+  const minimum = declared?.startsWith(">=") === true ? version(declared.slice(2)) : undefined;
+  if (
+    policy.invalidFields.has("Skill-version") ||
+    (declared !== undefined && minimum === undefined)
+  ) {
+    const source = policy.source ?? "AGENTS.md";
+    const edit = policy.fields.has("Skill-version")
+      ? "replace the Skill-version declaration with one"
+      : "keep one";
+    return `edit ${source}: ${edit} '- Skill-version: >=X.Y.Z' line using the required release numbers`;
+  }
+  if (minimum === undefined) return undefined;
+  const installed = version(skillVersion());
+  if (installed === undefined || older(installed, minimum))
+    throw new Defer("an outdated install holds with the update command");
+  return undefined;
+}
