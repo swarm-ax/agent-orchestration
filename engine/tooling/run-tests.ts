@@ -46,7 +46,10 @@ function testConcurrency(override: string | undefined): number {
   return count;
 }
 
-const NATIVE_CLASSIFY_TEST = "src/supervision/classify-native.process.test.ts";
+const NATIVE_TESTS = new Set([
+  "src/core/policy-native.process.test.ts",
+  "src/supervision/classify-native.process.test.ts",
+]);
 const EXCLUSIVE_TEST = "src/daemon.process.test.ts";
 
 // Slow files from CI's test report, in seconds. Give new files the same default weight.
@@ -84,7 +87,7 @@ function processShard(paths: string[], shard: string | undefined): string[] {
 const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
 const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
 const exclusiveTests = processTests.filter((file) => file === EXCLUSIVE_TEST);
-const nativeTests = processTests.filter((file) => file === NATIVE_CLASSIFY_TEST);
+const nativeTests = processTests.filter((file) => NATIVE_TESTS.has(file));
 const parallelProcessTests = processTests.filter((file) => file !== EXCLUSIVE_TEST);
 const unitTests = files.filter((file) => !file.endsWith(".process.test.ts"));
 const { values } = parseArgs({ options: { group: { type: "string" }, shard: { type: "string" } } });
@@ -102,7 +105,7 @@ const groups: [string, string[], number][] = [
     "process",
     group === "process"
       ? processShard(
-          parallelProcessTests.filter((file) => file !== NATIVE_CLASSIFY_TEST),
+          parallelProcessTests.filter((file) => !NATIVE_TESTS.has(file)),
           values.shard,
         )
       : parallelProcessTests,

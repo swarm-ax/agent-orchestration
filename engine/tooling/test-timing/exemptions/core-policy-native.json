@@ -1,0 +1,6 @@
+{
+  "path": "src/core/policy-native.process.test.ts",
+  "rule": "no-skipped-node-tests",
+  "line": 20,
+  "request": "#618"
+}
