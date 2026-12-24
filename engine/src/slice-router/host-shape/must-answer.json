@@ -509,7 +509,7 @@
   },
   {
     "args": ["log", "--event", "retro", "--repo", "orchard", "--phase", "start", "--if-due"],
-    "expect": "deferred: invalid choice",
+    "expect": "handled",
     "stage": 3
   },
   {
