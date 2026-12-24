@@ -28,7 +28,7 @@ import {
   roundLineage,
   runReviewRound,
 } from "./entry.ts";
-import type { RecordPorts, RoundPorts, Row, StartHook, TailHooks } from "./entry.ts";
+import type { RecordPorts, RoundPorts, Row, StartHook, StorageAssets, TailHooks } from "./entry.ts";
 import { capRecorder, recorder } from "./record-harness.process.test.ts";
 import type { CapState } from "./record-harness.process.test.ts";
 import { body, roundPorts } from "./round-harness.process.test.ts";
@@ -114,11 +114,12 @@ function recordPorts(
   env = HOST,
   rounds: readonly Row[] = [],
   evidence: TailHooks["evidence"] = () => undefined,
+  assets: StorageAssets = { map: new Map(), text: "" },
 ): RecordPorts {
   const observed = { source: "checkout", supplied: base, target: null };
   const cap = capRecorder({ ...CAP, observed, rounds: [...rounds] }).hooks;
   const options = { env, skillVersion: "1.2.3", durable: false };
-  const write = reviewWriter(path, new Map(), options);
+  const write = reviewWriter(path, assets, options);
   return {
     ...(locks === undefined ? {} : { locks }),
     realpath: (file) => file,
@@ -187,8 +188,8 @@ export type Run = {
  * One review-round in `range`'s checkout: with `env` the real lineage ports run, else none does.
  * `probe` is the v4 store whose certified rows `events` counts at the append and at the report.
  * `out` and `warned` take the printed lines and the lineage warnings, so a test can read what a round
- * that throws printed. `host` is the writer's environment, and `selection` reads `--selection`'s
- * receipt (A2b).
+ * that throws printed. `host` is the writer's environment, `selection` reads `--selection`'s
+ * receipt (A2b), and `assets` are the writer's assets (none by default).
  */
 export function run(
   a: Row,
@@ -201,6 +202,7 @@ export function run(
   host = HOST,
   warned: string[] = [],
   selection: Pick<RoundPorts<unknown>, "selection"> = {},
+  assets?: StorageAssets,
 ): Run {
   const events: string[] = [];
   const earlier: number[] = [];
@@ -217,6 +219,7 @@ export function run(
         host,
         range.rounds,
         range.evidence,
+        assets,
       ),
     );
     events.push(`appended ${count()}`);

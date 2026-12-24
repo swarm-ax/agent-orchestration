@@ -1,6 +1,12 @@
-import { parseFlags, text, type Spec } from "./argv.ts";
-import { offeredPairs } from "./inputs.ts";
+import { pyRepr } from "../core/entry.ts";
+import type { AssetsView } from "../host/types.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { norm } from "../reviewer-selection/entry.ts";
+import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { assetsPresent } from "./assets-shape.ts";
+import { badPairs, offeredPairs } from "./inputs.ts";
 import { requireQuietState } from "./quiet-state.ts";
+import { requireRefusalHost } from "./real-host.ts";
 import {
   action,
   deferNow,
@@ -23,6 +29,8 @@ const DEFER: Spec = {
     "--implementer": null,
     "--needs": null,
     "--after": null,
+    "--pool-busy": null,
+    "--pool-cap": "digits",
   },
   switches: ["--on-recovery"],
   required: ["--ref"],
@@ -76,6 +84,73 @@ function workerRefusal(given: Given, effective: string): RoutingResult | null {
   return null;
 }
 
+type Busy = { key: string; group: boolean };
+
+const BUSY_NEXT = "rerun defer with --pool-busy <provider>=<N>[,<provider>/<group>=<N>]";
+const nonAscii = pythonRegex(String.raw`[^\x20-\x7e]`);
+const count = pythonRegex(String.raw`^[0-9]+\Z`);
+
+/** `_parse_pool_busy`: the entries, or the refusal of the first one that does not parse. */
+function busyEntries(raw: string): Busy[] | RoutingResult {
+  if (nonAscii.test(raw)) deferNow("non-ASCII pool entry");
+  const entries: Busy[] = [];
+  for (const token of raw.split(",").map((part) => part.trim())) {
+    if (token === "") continue;
+    const cut = token.indexOf("=");
+    const key = token.slice(0, Math.max(cut, 0)).trim();
+    const running = token.slice(cut + 1).trim();
+    const invalid = (shape: string) =>
+      refuse(`invalid --pool-busy entry ${pyRepr(token)} (expected ${shape})`, BUSY_NEXT);
+    if (cut < 0 || key === "" || !count.test(running))
+      return invalid("<provider>=<N> or <provider>/<group>=<N>");
+    if (running.length > 4300) deferNow("integer text");
+    const slash = key.indexOf("/");
+    if (slash < 0) {
+      entries.push({ key, group: false });
+      continue;
+    }
+    const provider = key.slice(0, slash).trim();
+    if (provider === "" || key.slice(slash + 1).trim() === "")
+      return invalid("<provider>/<group>=<N>");
+    entries.push({ key: provider, group: true });
+  }
+  return entries.length > 0
+    ? entries
+    : refuse("--pool-busy must list at least one <provider>=<N> entry", BUSY_NEXT);
+}
+
+/** `_defer_pool_limits`, then `_pool_cap_filter` up to its first provider that no offer names. */
+function poolRefusal(
+  flags: Flags,
+  pairs: readonly string[],
+  host: AssetsView | undefined,
+): RoutingResult | null {
+  if (flags.get("--pool-busy") === "") deferNow("an empty pool flag");
+  const cap = flags.get("--pool-cap");
+  if (typeof cap === "string" && BigInt(cap) < 1n)
+    return refuse(
+      `--pool-cap must be >= 1 (got ${BigInt(cap)})`,
+      "rerun defer with --pool-cap >= 1",
+    );
+  const raw = flags.get("--pool-busy");
+  if (typeof raw !== "string") return null;
+  const busy = busyEntries(raw);
+  if (!Array.isArray(busy)) return busy;
+  // A malformed offer is refused through `select`'s own path first.
+  if (host === undefined || badPairs(pairs).length > 0) return null;
+  const pool = (id: string): string => norm(host.canonicalProvider(id));
+  const offered = new Set(pairs.map((pair) => pool(pair.slice(0, pair.indexOf(":")))));
+  for (const { key, group } of busy) {
+    if (!offered.has(pool(key)))
+      return refuse(
+        `--pool-busy provider ${pyRepr(key)} has no entry in --available`,
+        "rerun defer with valid --pool-busy <provider>=<N>[,<provider>/<group>=<N>] matching --available and assets.yaml",
+      );
+    if (group) deferNow("a quota group needs the catalog match");
+  }
+  return null;
+}
+
 /**
  * `orch.py defer`: the argument-validation refusals that precede any catalog, quota or ledger
  * access. A gate verdict (dispatch refusal, staged or recorded deferral) defers to Python.
@@ -83,8 +158,14 @@ function workerRefusal(given: Given, effective: string): RoutingResult | null {
 export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
     const flags = parseFlags(DEFER, argv);
-    requireQuietState(env);
-    const available = offeredPairs(text(flags, "--available")).join(",");
+    const present = assetsPresent(env);
+    if (!present) requireQuietState(env);
+    const pairs = offeredPairs(text(flags, "--available"));
+    // The pause scan, the alias view and the assets checks all come before any refusal.
+    const host = present
+      ? requireRefusalHost(env, pairs, { pausedRef: text(flags, "--ref") })
+      : undefined;
+    const available = pairs.join(",");
     if (text(flags, "--ref") === "")
       return refuse("defer requires --ref <item>", "rerun defer with --ref <item>");
     if (
@@ -108,6 +189,8 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     const refusal =
       effective === "orchestrator" ? orchestratorRefusal(given) : workerRefusal(given, effective);
     if (refusal !== null) return refusal;
+    const pooled = poolRefusal(flags, pairs, host);
+    if (pooled !== null) return pooled;
     return deferNow("the gate verdict needs the catalog, quota state and ledger");
   });
 }

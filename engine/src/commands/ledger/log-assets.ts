@@ -1,6 +1,7 @@
 // The part of assets.yaml that decides what `log` writes. Everything the port does not mirror
-// (split layout, ledger settings in a harness overlay) defers. Repository and
-// provider aliases are resolved by the host layer, for a `reader`.
+// (split layout, ledger settings in a harness overlay) defers. Repository and provider aliases are
+// resolved by the host layer, for a `reader`. The storage checks are shared with the review append,
+// which takes repo aliases as they are.
 import { resolve } from "node:path";
 
 import { parseYaml, preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
@@ -46,17 +47,29 @@ const FIXED: readonly (readonly [string, readonly YamlValue[]])[] = [
   ["index_rebuild_attempts", [2]],
 ];
 
-function checkLedger(assets: YamlMap, reader: boolean): void {
+/** Text the parser reads differently from Python where the storage settings are concerned. */
+export const oddStorageText = (content: string): boolean =>
+  FLOAT.test(content) || ODD_ROTATE.test(content);
+
+/** The ledger settings that must be absent or hold the value the port behaves as. */
+export function checkStorage(assets: YamlMap): void {
   for (const [key, allowed] of FIXED) {
     const value = preference(assets, `ledger.${key}`);
     if (value !== undefined && !allowed.includes(value)) deferNow(`ledger.${key} needs Python`);
   }
+}
+
+/** The ledger keys `checkStorage` and `rotateAt` decide. */
+export const STORAGE_KEYS: readonly string[] = ["rotate_bytes", ...FIXED.map(([key]) => key)];
+
+function checkLedger(assets: YamlMap, reader: boolean): void {
+  checkStorage(assets);
   const aliases = preference(assets, "ledger.repo_aliases");
   if (!reader && aliases !== undefined && !(aliases instanceof Map && aliases.size === 0))
     deferNow("repo aliases need Python");
 }
 
-function rotateAt(assets: YamlMap): number {
+export function rotateAt(assets: YamlMap): number {
   const value = preference(assets, "ledger.rotate_bytes") ?? ROTATE_BYTES;
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_CAP
     ? value
@@ -64,7 +77,7 @@ function rotateAt(assets: YamlMap): number {
 }
 
 /** A harness overlay is merged over the preferences: one that touches the ledger defers. */
-function checkOverlays(assets: YamlMap): void {
+export function checkOverlays(assets: YamlMap): void {
   if (!assets.has("harnesses")) return;
   const scopes = assets.get("harnesses");
   if (!(scopes instanceof Map)) deferNow("harness overlays need Python");
@@ -147,8 +160,7 @@ export function logAssets(
     return { path, present: false, assets: none, text: "", rotateAt: ROTATE_BYTES, ...names };
   }
   const content = textOf(readBounded(opened, MAX_BYTES), MAX_BYTES);
-  if (content === undefined || FLOAT.test(content) || ODD_ROTATE.test(content))
-    deferNow("assets need Python to read");
+  if (content === undefined || oddStorageText(content)) deferNow("assets need Python to read");
   const assets = parseYaml(content, { pythonNumerals: true });
   if (!(assets instanceof Map)) deferNow("assets are not a mapping");
   checkLedger(assets, reader);
