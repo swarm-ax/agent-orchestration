@@ -33,13 +33,15 @@ function write(
   const now = localStamp(new Date(host.now.ms));
   const stamp = { now, repo, identity, shadowed: pick.shadowed === true };
   const ledger = ledgerOf(host);
-  requireNoPendingGate(ledger, call.ref, () => named(""));
+  const ungated = () => requireNoPendingGate(ledger, call.ref, () => named(""));
+  ungated();
   const row =
     runId === undefined
       ? floorRow(call, stamp)
       : receiptRow(call, pick, stamp, { run: runId, rubric });
   const assetsPath = resolve(env.cwd, env.assetsPath);
-  const target = { ledger, assetsPath, assets: host.assets, env: env.env };
+  const { assets, mark } = host;
+  const target = { ledger, assetsPath, assets, env: env.env, mark, ungated };
   if (!append(target, row, runId))
     return { action: "restore ledger access and rerun select", failed: true };
   return { action: runId === undefined ? pick.action : boundAction(pick.action, runId) };

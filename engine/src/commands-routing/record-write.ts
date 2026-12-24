@@ -7,7 +7,8 @@ import { skillVersion } from "../commands/ops/usage-store.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
 import { underReviewsLock } from "../commands/review/reviews-lock.ts";
-import { used } from "./record-state.ts";
+import { rowsSince, type Mark } from "./ledger-mark.ts";
+import { overtaken } from "./record-state.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
 
@@ -16,7 +17,19 @@ export type Target = {
   assetsPath: string;
   assets: SelectHost["assets"];
   env: Readonly<Record<string, string | undefined>>;
+  mark: Mark;
+  /** Python holds the lock for the whole call, so no gate appears there between check and row. */
+  ungated: () => void;
 };
+
+/** Why not to append; returned, as the writer words anything its check throws as its own. */
+function late({ ledger, mark }: Target, run: string): string | undefined {
+  try {
+    return overtaken(rowsSince(ledger, mark), run);
+  } catch (error) {
+    return error instanceof Error ? error.message : "the appended rows need Python";
+  }
+}
 
 /** `false` when the append broke off after it began, which Python reports and does not retry. */
 export function append(target: Target, row: Row, run: string | undefined): boolean {
@@ -29,10 +42,11 @@ export function append(target: Target, row: Row, run: string | undefined): boole
       writer(row, () => undefined);
       return true;
     }
-    const held = underReviewsLock(realpathSync.native(ledger), undefined, () =>
-      writer(row, () => (used(ledger, run) ? "in use" : undefined)),
-    );
-    if (held !== undefined) deferNow("the run ID was taken meanwhile");
+    const held = underReviewsLock(realpathSync.native(ledger), undefined, () => {
+      target.ungated();
+      return writer(row, () => late(target, run));
+    });
+    if (held !== undefined) deferNow(held);
     return true;
   } catch (error) {
     if (!(error instanceof AppendFailed)) throw error;

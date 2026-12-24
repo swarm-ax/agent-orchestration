@@ -5,11 +5,11 @@ import { dirname, join, resolve as absolute } from "node:path";
 import { stamped } from "../commands/ops/check-followups.ts";
 import { checkedAssets } from "../commands/ops/check.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
-import { entriesOf, retention } from "../host/ledger.ts";
-import type { Row } from "../outcomes/entry.ts";
+import { entriesOf, retention, type Row } from "../host/ledger.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { assetsPresent } from "./assets-shape.ts";
+import { markOf, type Mark } from "./ledger-mark.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 /**
@@ -55,6 +55,8 @@ export type SelectHost = {
   plansDir: string;
   /** Every row of an event in `EVENTS`, whole and in file order. */
   rows: readonly Row[];
+  /** Where the read of `rows` began: what was appended since is read under the reviews lock. */
+  mark: Mark;
 };
 
 function ledgerRows(folder: string): Row[] {
@@ -92,6 +94,7 @@ function read(env: RoutingEnv): SelectHost {
   const catalog =
     local?.catalog ?? models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined);
   const folder = dirname(path);
+  const mark = markOf(join(folder, "ledger.jsonl"));
   return {
     assets,
     catalog,
@@ -99,6 +102,7 @@ function read(env: RoutingEnv): SelectHost {
     now: { ms: Date.now(), offsetMinutes: -new Date().getTimezoneOffset() },
     plansDir: join(folder, "plans"),
     rows: ledgerRows(folder),
+    mark,
   };
 }
 
