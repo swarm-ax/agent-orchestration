@@ -1,4 +1,5 @@
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
@@ -34,6 +35,21 @@ function sourceAvailable(engine: string): boolean {
 }
 
 /**
+ * Python looks beside the `orch.py` it runs, which the launcher names in `AO_PYTHON_CLI`: an
+ * installed skill or another checkout answers for its own engine, not for this one.
+ */
+function ownCli(env: OpsContext["env"], engine: string): boolean {
+  const cli = env.AO_PYTHON_CLI ?? "";
+  if (cli === "") return true;
+  try {
+    const own = `${engine}/../skills/agent-orchestration/scripts/orch.py`;
+    return isAbsolute(cli) && realpathSync(cli) === realpathSync(own);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * `_check_runtime` for settings that draw no repair or conflict line: the notes it prints after the
  * verdict. The values themselves are already validated as preferences.
  */
@@ -54,6 +70,7 @@ export function runtimeNotes(
     deferNow("AO_NATIVE conflicts");
   const requested = override || (typeof pin === "string" ? pin : "python");
   if (requested === "python") return [];
-  if (!sourceAvailable(engine)) deferNow("the engine sources need Python's note");
+  if (!ownCli(env, engine) || !sourceAvailable(engine))
+    deferNow("the engine sources need Python's note");
   return requested === "ts" ? [TS_NOTE] : [];
 }

@@ -12,7 +12,9 @@ import type { OpsContext } from "./result.ts";
 const MAX = 1 << 20;
 const set = (value: string | undefined) => (value === "" ? undefined : value);
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
-const odd = pythonRegex(String.raw`(^|[\s";,])\./|/\./|/\.($|[\s";,])|//|\[|!`);
+const unreadable = pythonRegex(String.raw`[^\t -~]`);
+const items = pythonRegex(String.raw`[\t ;,"'\x60>]+`);
+const oddGlob = pythonRegex(String.raw`\[|!|//`);
 const tier = pythonRegex(String.raw`^\s*service_tier\s*=\s*"(default|standard|flex|auto)"\s*$`);
 const ghVersion = pythonRegex(String.raw`gh version (\d+)\.(\d+)`);
 
@@ -52,6 +54,22 @@ function knownKeys(key: string, value: string): boolean {
   );
 }
 
+/** Covers every glob `_path_glob_error` or the leading `./` rule reports, and then some. */
+const badGlob = (glob: string): boolean => oddGlob.test(glob) || glob.split("/").includes(".");
+
+/** Python reads the High risk, Review-skip and Prod items as globs, and the Retro lanes keys. */
+function plainGlobs(fields: ReadonlyMap<string, string>): boolean {
+  const listed = ["High risk", "Review-skip", "Prod"].every((key) => {
+    const value = fields.get(key) ?? "";
+    return !unreadable.test(value) && !value.split(items).some(badGlob);
+  });
+  const lanes = fields.get("Retro lanes") ?? "";
+  if (!listed || !lanes.startsWith("{")) return listed;
+  // Python also reads documents `JSON.parse` refuses, so an unparsed one is not proven clean.
+  const map = parsed(lanes);
+  return map !== undefined && !Object.keys(map).some(badGlob);
+}
+
 function checkoutRoot(ctx: OpsContext): string {
   const git = runGit(spawnTextExec, ["rev-parse", "--show-toplevel"], ctx);
   return git.code === 0 && existsSync(git.stdout.trim()) ? git.stdout.trim() : ctx.cwd;
@@ -66,10 +84,8 @@ export function plainPolicy(ctx: OpsContext): boolean {
   if (policy.errors.length > 0 || policy.invalidFields.size > 0) return false;
   if (policy.fields.has("Skill-version")) return false;
   if (str(policy.fields.get("High risk")).includes("auto-activating")) return false;
-  const globs = ["High risk", "Review-skip", "Prod", "Retro lanes"];
   return (
-    !globs.some((key) => odd.test(policy.fields.get(key) ?? "")) &&
-    [...policy.fields].every(([key, value]) => knownKeys(key, value))
+    plainGlobs(policy.fields) && [...policy.fields].every(([key, value]) => knownKeys(key, value))
   );
 }
 
