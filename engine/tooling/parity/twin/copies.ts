@@ -1,7 +1,8 @@
 // #617 twin replay T2: the private work folder with one copy of the real config and state folders
-// per engine. Python's copy comes from the real folders and the engine's from Python's copy, so both
-// start equal even while other writers change the real ones. After each call a resync makes the
-// engine's copy match Python's on the paths either side touched, so the next call starts equal.
+// per engine, and a third for Python's second run of a call that diverged. Python's copy comes from
+// the real folders and the others from Python's copy, so all start equal even while other writers
+// change the real ones. After each call a resync makes the other copies match Python's on the paths
+// any side touched, so the next call starts equal.
 // A watcher outside the replay removes the work folder once the replay's end of a pipe closes, so a
 // signal that stops the replay (or any other death) takes the folder with it.
 import { spawn, spawnSync } from "node:child_process";
@@ -15,6 +16,8 @@ export interface Workdir {
   readonly root: string;
   readonly python: Copy;
   readonly engine: Copy;
+  /** The copy Python runs a diverged call on again. */
+  readonly again: Copy;
   /** This process's end of the watcher's stdin. */
   readonly watcher: Socket;
 }
@@ -38,7 +41,7 @@ function copied(from: string, to: string): void {
   if (done.status !== 0) throw new Error("the twin replay could not copy a folder");
 }
 
-/** A new work folder under `scratch`, readable only by its owner, with both copies made; a copy
+/** A new work folder under `scratch`, readable only by its owner, with its copies made; a copy
  *  that fails takes the folder with it. */
 export function workdir(real: Real, scratch: string): Workdir {
   if (!existsSync(real.config) || !existsSync(real.state))
@@ -50,12 +53,13 @@ export function workdir(real: Real, scratch: string): Workdir {
     return { root: join(root, name), tmp: join(root, `${name}.tmp`) };
   };
   try {
-    const [python, engine] = [side("python"), side("engine")];
+    const [python, engine, again] = [side("python"), side("engine"), side("again")];
     mkdirSync(python.root);
     copied(real.config, join(python.root, "config"));
     copied(real.state, join(python.root, "state"));
     copied(python.root, engine.root);
-    return { root, python, engine, watcher: watching };
+    copied(python.root, again.root);
+    return { root, python, engine, again, watcher: watching };
   } catch (error) {
     rmSync(root, { recursive: true, force: true });
     watching.end();
