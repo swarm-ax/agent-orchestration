@@ -5,21 +5,51 @@ import type { YamlMap } from "../../core/yaml.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { JsonDecodeError } from "../landing/forge/errors.ts";
+import { pyJsonLoads } from "../landing/forge/py-json.ts";
 import { checkStorage } from "../ledger/log-assets.ts";
-import { ledgerLines } from "../ledger/reader.ts";
+import { BRACKETS, ledgerLines } from "../ledger/reader.ts";
+import { Defer } from "../review/report-text.ts";
 import { deferNow } from "../selection/types.ts";
 
 // A line that holds none of these cannot be a usage row with a tier.
 const MAYBE = pythonRegex(String.raw`service_tier|\\`);
 const STANDARD = new Set(["default", "standard", "auto"]);
 
-// A line `JSON.parse` cannot read may be one Python reads: the native reader stops at a nesting
-// depth Python passes.
-function rowOf(text: string): Record<string, unknown> | null {
+type Row = Record<string, unknown>;
+
+/** Whether a line holds `BRACKETS` opening brackets, which the reader yields whatever its event. */
+function deep(text: string): boolean {
+  let count = 0;
+  for (const bracket of ["{", "["])
+    for (
+      let at = text.indexOf(bracket);
+      at >= 0 && count < BRACKETS;
+      at = text.indexOf(bracket, at + 1)
+    )
+      count++;
+  return count >= BRACKETS;
+}
+
+/**
+ * What `json.loads` gives for a line, or undefined where Python skips it. `JSON.parse` reads the
+ * same strings from a line it accepts that is not deep; any other line takes the Python-shaped
+ * decoder, which defers where Python may raise RecursionError (the native reader stops sooner).
+ */
+function rowOf(text: string, nested: boolean): Row | null | undefined {
+  if (!nested)
+    try {
+      return JSON.parse(text) as Row | null;
+    } catch {
+      // `NaN` or `Infinity` Python reads, or a line Python skips too.
+    }
   try {
-    return JSON.parse(text) as Record<string, unknown> | null;
-  } catch {
-    return deferNow("ledger row needs Python");
+    const value = pyJsonLoads(text);
+    return value instanceof Map ? Object.fromEntries(value) : undefined;
+  } catch (error) {
+    if (error instanceof JsonDecodeError) return undefined;
+    if (error instanceof Defer) return deferNow(error.message);
+    throw error;
   }
 }
 
@@ -38,8 +68,9 @@ export function requireNoFastRuns(
     if (Array.isArray(family) || family instanceof Map) deferNow("catalog family needs Python");
   }
   for (const { text } of ledgerLines(ledger, { events: ["usage"] })) {
-    if (!MAYBE.test(text)) continue;
-    const row = rowOf(text);
+    const nested = deep(text);
+    if (!nested && !MAYBE.test(text)) continue;
+    const row = rowOf(text, nested);
     if (row?.event !== "usage") continue;
     const { tier_thread: thread, service_tier: tier, provider } = row;
     if (typeof thread !== "string" || !active.has(thread) || typeof tier !== "string") continue;
