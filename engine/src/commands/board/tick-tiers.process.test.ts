@@ -33,6 +33,19 @@ const usage = (tier: string, thread = "t-1", source = "codex"): string =>
     tier_thread: thread,
     service_tier: tier,
   }) + "\n";
+/** A standard T3 run of `t-1` on pool `pool-x` with model `m-x`, which Python weighs by its quirks. */
+const T3_RUN = {
+  "ledger.jsonl":
+    JSON.stringify({
+      event: "usage",
+      ts: "2026-03-04T04:00:00Z",
+      source: "t3",
+      provider: "pool-x",
+      model: "m-x",
+      tier_thread: "t-1",
+      service_tier: "default",
+    }) + "\n",
+};
 
 /** A plans folder with one supervised item on thread `t-1`, a snapshot of `threads`, and `home`. */
 function host(
@@ -448,6 +461,54 @@ const cases: Case[] = [
       "ledger.jsonl": '{"event": "usage", "tier_thread": "t-1", "service\\u005ftier": "fast"}\n',
     }),
     "tier runs need Python",
+  ),
+  // `_provider_quirk` looks a run's probe kind and model family up as dict keys: Python fails on a
+  // list or a mapping, after it has written the claim.
+  defers(
+    "a probe kind that is a list",
+    host({ "assets.yaml": pools("  - id: pool-x", "    probe: {kind: [codex]}"), ...T3_RUN }),
+    "probe kind needs Python",
+  ),
+  defers(
+    "a probe kind that is a mapping",
+    host({ "assets.yaml": pools("  - id: pool-x", "    probe: {kind: {name: codex}}"), ...T3_RUN }),
+    "probe kind needs Python",
+  ),
+  run(
+    "an avoided pool whose probe kind is a list",
+    host({
+      "assets.yaml": pools("  - id: pool-x", "    policy: avoid", "    probe: {kind: [codex]}"),
+      ...T3_RUN,
+    }),
+  ),
+  run(
+    "a probe kind that is an empty list",
+    host({ "assets.yaml": pools("  - id: pool-x", "    probe: {kind: []}"), ...T3_RUN }),
+  ),
+  defers(
+    "a local model whose family is a list",
+    host({ "catalog.local.yaml": "models:\n  - id: m-x\n    family: [openai]\n", ...T3_RUN }),
+    "catalog family needs Python",
+  ),
+  defers(
+    "a local model whose family is a mapping",
+    host({ "catalog.local.yaml": "models:\n  - id: m-x\n    family: {name: openai}\n", ...T3_RUN }),
+    "catalog family needs Python",
+  ),
+  run(
+    "a local model whose family is a list, with no thread at work",
+    host({ "catalog.local.yaml": "models:\n  - id: m-x\n    family: [openai]\n", ...T3_RUN }, {}, [
+      DONE,
+    ]),
+  ),
+  // A line Node cannot parse may be one Python reads: the native reader stops at a depth Python
+  // passes.
+  defers(
+    "a usage line JSON.parse cannot read",
+    host({
+      "ledger.jsonl": '{"event": "usage", "tier_thread": "t-1", "service_tier": "default"\n',
+    }),
+    "ledger row needs Python",
   ),
 ];
 
