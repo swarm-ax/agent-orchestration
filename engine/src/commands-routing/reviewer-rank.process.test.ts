@@ -46,6 +46,13 @@ const closedByAlias = [
 ].map((row) => ({ ...row, model: "gpt-6-2-sol" }));
 const goneByHand = pool("gm", "manual_reset: true", "status: exhausted");
 
+const FABLE = "claude:claude-fable-5-2";
+const granted = (...grants: [string, string][]): string[] => [
+  "approved_emergency:",
+  ...grants.map(([target, when]) => `  - {target: ${target}, when: ${when}}`),
+];
+const HARD = "{complexity: [hard, frontier], risk: [high]}";
+
 const picked: Case[] = [
   { name: "another family", offers: [OPUS, SOL] },
   { name: "another model of the family", offers: [OPUS, SONNET] },
@@ -75,6 +82,26 @@ const picked: Case[] = [
     preferences: ["approved_emergency:", "  - claude-opus-5-5@max"],
   },
   { name: "high risk", offers: [OPUS, SOL], risk: "high" },
+  {
+    name: "a grant for an offered model does not cover this call",
+    offers: [FABLE, SOL],
+    preferences: granted(["claude-fable-5-2", HARD]),
+  },
+  {
+    name: "grants for the author's model and an offer note in the order Python reads them",
+    offers: [FABLE, SOL],
+    preferences: granted(
+      ["claude-fable-5-2", "{risk: [medium, high]}"],
+      ["claude-opus-5-5@max", "{complexity: [frontier]}"],
+      ["claude-fable-5-2", HARD],
+    ),
+  },
+  {
+    name: "a grant for a model of an exhausted pool",
+    offers: [FABLE, SOL],
+    pools: [...pool("claude", "status: exhausted"), ...pool("codex")],
+    preferences: granted(["claude-fable-5-2", HARD]),
+  },
   {
     name: "a success under a pool alias closes its cooldown",
     offers: [SOL, SONNET],
@@ -110,14 +137,27 @@ const left: [Case, string][] = [
   ],
   [
     {
-      name: "a grant Python may skip with a note",
-      offers: [SOL],
-      preferences: [
-        "approved_emergency:",
-        "  - {target: claude-opus-5-5@max, when: {role: [implementer]}}",
-      ],
+      name: "a grant that covers this call",
+      offers: [FABLE, SOL],
+      preferences: granted(["claude-fable-5-2", "{complexity: [standard]}"]),
     },
-    "a pending or conditional grant",
+    "an emergency approval",
+  ],
+  [
+    {
+      name: "a grant on the role",
+      offers: [SOL],
+      preferences: granted(["claude-opus-5-5@max", "{role: [implementer]}"]),
+    },
+    "a grant condition",
+  ],
+  [
+    {
+      name: "a grant for a pool's models",
+      offers: [SOL],
+      preferences: granted(['"claude:*"', HARD]),
+    },
+    "a conditional grant target",
   ],
   [
     {
@@ -138,11 +178,11 @@ const left: [Case, string][] = [
   ],
   [
     {
-      name: "a pending or conditional grant",
+      name: "a pending grant",
       offers: [SOL],
       preferences: ["approved_emergency:", "  - {target: claude-opus-5-5@max, until: next-reset}"],
     },
-    "a pending or conditional grant",
+    "a pending grant",
   ],
 ];
 
@@ -230,8 +270,8 @@ for (const spec of picked)
       assert.ok(action.startsWith(`action: ${got.action}`), `${action}\n${got.action}`);
       const fresh = "; use a fresh review context";
       assert.equal(got.action.endsWith(fresh), action.includes(fresh), action);
-      const shown = want.lines.filter(
-        (line) => line.startsWith("[note]") || line.startsWith("advisory: quota"),
+      const shown = want.lines.filter((line) =>
+        ["[note]", "advisory: quota", "note: grant"].some((at) => line.startsWith(at)),
       );
       assert.deepEqual(got.notes, shown);
       const receipt = want.receipt ?? {};
@@ -269,7 +309,11 @@ for (const [spec, reason] of left)
 void test("a preference the ranking does not read is left to Python", () => {
   for (const name of ["quota", "select", "selection", "below_tier"]) {
     const given = new Map([["preferences", new Map([[name, "set"]])]]);
-    const run = guarded(() => handled(requireDefaults(given) ? 1 : 0, []));
+    const call = { complexity: "standard", risk: "low" };
+    const run = guarded(() => {
+      requireDefaults(given, new Map(), call);
+      return handled(0, []);
+    });
     assert.deepEqual(run, { kind: "defer", reason: `a ${name} preference` });
   }
 });

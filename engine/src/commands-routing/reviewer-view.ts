@@ -9,6 +9,7 @@ import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { skillFile } from "../skill-dir.ts";
+import { emergencyGrants } from "./reviewer-grants.ts";
 import { deferNow } from "./types.ts";
 
 const PROVIDER_ID = pythonRegex(String.raw`^[A-Za-z0-9_-]+\Z`);
@@ -81,21 +82,20 @@ function writtenAsDecimal(value: number, plansDir: string): boolean {
   return files.some((file) => existsSync(file) && literal.test(readFileSync(file, "utf8")));
 }
 
-/** The configuration Python reads here and this cut does not: defaults only. */
-export function requireDefaults(assets: YamlMap): boolean {
+/** The configuration Python reads here: defaults only, and the emergency approvals of this call. */
+export function requireDefaults(
+  ...[assets, catalog, call]: Parameters<typeof emergencyGrants>
+): ReturnType<typeof emergencyGrants> {
   for (const name of ["quota", "select", "selection", "below_tier"])
     if (preference(assets, name) !== undefined) deferNow(`a ${name} preference`);
   const pools = assets.get("providers");
   for (const pool of Array.isArray(pools) ? pools : [])
     if (pool instanceof Map && pool.has("max_concurrent")) deferNow("instance caps");
-  for (const name of ["approved_fast", "approved_emergency"]) {
-    const entries = preference(assets, name) ?? [];
-    if (!Array.isArray(entries)) deferNow("unreadable approvals");
-    if (entries.some((entry) => entry instanceof Map && (entry.has("until") || entry.has("when"))))
-      deferNow("a pending or conditional grant");
-  }
-  const emergency = preference(assets, "approved_emergency");
-  return Array.isArray(emergency) && emergency.length > 0;
+  const fast = preference(assets, "approved_fast") ?? [];
+  if (!Array.isArray(fast)) deferNow("unreadable approvals");
+  if (fast.some((entry) => entry instanceof Map && (entry.has("until") || entry.has("when"))))
+    deferNow("a pending grant");
+  return emergencyGrants(assets, catalog, call);
 }
 
 /** `score_breakdown` without measurements, by rung in candidate order. */
