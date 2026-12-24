@@ -68,6 +68,48 @@ performance warnings `SC6101` and `SC6104` remain).
 A compile gap in one command never moves the others: in the Node source all of Slice C stays on
 Node, and a command the native binary lacks runs on the Python bridge.
 
+## Local record
+
+Under `hybrid`, `wire.ts` appends one JSON line per routed call (a ported or followed command) to
+`agent-orchestration/engine-calls/engine-calls-YYYY-MM-DD.jsonl` (UTC day) under `$XDG_STATE_HOME` (absolute,
+else `~/.local/state`): a 0700 folder, 0600 files. `AO_ENGINE_RECORD=0` turns it off; `ts` and
+`python` never record. A record error is silent and changes no answer, exit code or route. A call
+that never reaches the router (unported command, unreadable settings) has no line.
+
+The record is disposable telemetry, not a ledger:
+
+- A folder that is a link, not a folder, another user's or in any mode but 0700 gets nothing, and
+  its mode is not changed. A day file that is a link, not a regular file or another user's gets
+  nothing either.
+- A day's file takes no more lines from 1 MiB. The limit is approximate: each concurrent writer may
+  add one line over it. A line over 4 KiB is not written.
+- A day's first line deletes the `engine-calls-*.jsonl` day files older than 30 days, and no
+  other file.
+- `readRecords` (`record.ts`) returns the rows and the number of torn or invalid lines it skipped. A
+  last line with no newline counts as skipped; a file deleted while it reads is passed over.
+
+Out of scope:
+
+- Same-user tampering, hard links inside the folder included: a process with our user can already
+  write these files, and the 0700 folder keeps other users out.
+- An exact byte limit.
+- A torn line taking the next row with it: one lost count, reported as a skipped line.
+
+| Field     | Value                                                                                  |
+| --------- | -------------------------------------------------------------------------------------- |
+| `v`       | `1`                                                                                    |
+| `at`      | UTC time, ISO 8601                                                                     |
+| `command` | the command                                                                            |
+| `sub`     | subcommand, only one of the closed list in `record.ts`; absent otherwise               |
+| `flags`   | flag names in order, before `--`; a word that is not an `orch.py` flag is `--?`        |
+| `stage`   | `1` for a form of an approved stage, else `null`                                       |
+| `exit`    | exit code, when the engine answered                                                    |
+| `defer`   | when Python answered: a fixed reason, `handler failed`, `Node 26 unavailable`, `other` |
+| `ms`      | milliseconds in the engine; a deferred call excludes Python                            |
+
+No argument value is ever written: no positional, no `=value`, no path, ref or id. Keep it so when
+a stage is approved: add its fixed defer reasons to `record.ts`.
+
 ## Slice A dispatcher
 
 `dispatchSliceA(command, argv, ctx)` (`slice-a.ts`) runs the ported `classify`,

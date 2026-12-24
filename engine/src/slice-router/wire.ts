@@ -17,7 +17,14 @@ import {
   type YamlValue,
 } from "../core/entry.ts";
 import { lossy, lossyEnvironment } from "../dispatcher.ts";
-import { PORTED_COMMANDS, runtimeSettings, type Env, type RouteContext } from "./router.ts";
+import { recordCall, type Outcome } from "./record.ts";
+import {
+  PORTED_COMMANDS,
+  runtimeSettings,
+  type Env,
+  type RouteContext,
+  type RuntimeSettings,
+} from "./router.ts";
 import { approved } from "./stages.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
@@ -119,12 +126,12 @@ function note(text: string): void {
   for (let at = 0; at < bytes.length;) at += writeSync(2, bytes, at);
 }
 
-/** The assets when the settings opt this command line in to the TypeScript engine; else the bridge. */
+/** The assets and engine when the settings opt in to the TypeScript engine; else the bridge. */
 function optedIn(
   argv: readonly string[],
   env: Env,
   read: ReadBytes,
-): { assets: unknown } | undefined {
+): { assets: unknown; engine: RuntimeSettings["engine"] } | undefined {
   if (argv.some(lossy) || lossyEnvironment()) return undefined; // the bridge refuses with its message
   const home = env.HOME ?? "";
   if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
@@ -132,7 +139,7 @@ function optedIn(
   if (loaded === undefined) return undefined;
   const settings = runtimeSettings(loaded.assets, env);
   if (settings.error !== null || settings.engine === "python") return undefined;
-  return settings.engine === "ts" || approved(argv) ? loaded : undefined;
+  return { assets: loaded.assets, engine: settings.engine };
 }
 
 /**
@@ -144,12 +151,21 @@ export async function runPorted(
   options: WireOptions,
 ): Promise<number | undefined> {
   const command = argv[0];
+  const started = Date.now();
   const env = options.env ?? process.env;
   const follow = command === undefined ? undefined : options.follow?.get(command);
   if (command === undefined || (!ported.has(command) && follow === undefined)) return undefined;
   const read = options.read ?? readFile;
   const loaded = optedIn(argv, env, read);
   if (loaded === undefined) return undefined;
+  // Only `hybrid` records, and there only the forms of an approved stage are answered.
+  const record = (outcome: Outcome) => {
+    if (loaded.engine === "hybrid") recordCall(env, argv, started, outcome);
+  };
+  if (loaded.engine === "hybrid" && !approved(argv)) {
+    record({ defer: "stage not approved" });
+    return undefined;
+  }
   const cwd = options.cwd ?? process.cwd();
   if (follow !== undefined) {
     return follow(argv.slice(1), { env, cwd, read, stderr: options.stderr ?? note });
@@ -161,8 +177,12 @@ export async function runPorted(
     nodeAvailable: options.node,
   };
   const result = (await options.load())(command, argv.slice(1), { route, cwd });
-  if (result.status === "defer") return undefined;
+  if (result.status === "defer") {
+    record({ defer: result.reason });
+    return undefined;
+  }
   if (result.stdout !== "") write(options.stdout, process.stdout, result.stdout);
   if (result.stderr !== "") write(options.stderr, process.stderr, result.stderr);
+  record({ exit: result.exitCode });
   return result.exitCode;
 }
