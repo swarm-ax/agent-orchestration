@@ -241,6 +241,8 @@ exit "${{FAIL:-0}}"
             '#!/bin/sh\nn=0\nuntil test -f "$1"; do\n'
             '  test -d "$HOME" || exit 1\n'
             '  test ! -f "$PEER_DONE" || exit 1\n'
+            "  n=$((n + 1))\n"
+            "  [ $n -lt 1500 ] || exit 1\n"
             "  /bin/sleep 0.01\n"
             "done\n"
         )
