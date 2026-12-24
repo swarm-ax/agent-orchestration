@@ -40,8 +40,12 @@ void test("R2: the attempt after a queue that wrote its marker starts outside th
       },
     },
   );
-  const kinds = run.events.map((event) => event[0]);
-  assert.ok(kinds.indexOf("write") < kinds.indexOf("sleep"));
+  // The whole sequence, so a missing marker write fails too: the queue writes its marker, holds,
+  // removes it, and the backoff sleeps before the next attempt's read.
+  assert.deepEqual(
+    run.events.map((event) => event[0]),
+    "try forge forge recheck effect read write forge unlink sleep try forge".split(" "),
+  );
   holds(run, "ci");
 });
 

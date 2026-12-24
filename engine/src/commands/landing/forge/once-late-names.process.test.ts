@@ -97,6 +97,7 @@ type Declared = Extract<Compared, { declared: string }>;
  * lock, under the deadline. */
 function held(got: Declared, { row, answer, queue, fresh }: Case, label: string) {
   const first = got.fakes.findIndex((call) => call[0] === "forge" || call[0] === "state");
+  assert.ok(first >= 0, `${label}: no forge or state call`);
   const waited = got.fakes.slice(0, first).some((call) => call[0] === "sleep");
   const names = row === "6 R first" && waited ? RARE_NAME : SPLIT[row];
   assert.ok(answer === "A" && queue && names !== undefined, label);
