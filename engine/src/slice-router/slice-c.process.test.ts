@@ -375,7 +375,7 @@ const specs: Spec[] = [
   dfr("log --handback with real flags", "flag needs argparse", [["log", ...SELECT, "--handback"]], {
     host: true,
   }),
-  dfr("history with rows", "select row without a model", [["history"]], { home: LEDGER }),
+  ro("history with rows", [["history"]], { home: LEDGER }),
   dfr("ledger-check with rows", "plans or ledger present", [["ledger-check"]], { home: LEDGER }),
   dfr(
     "digest of a present input",

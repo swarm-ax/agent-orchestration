@@ -1,25 +1,33 @@
-// What `history` takes from assets.yaml: the pending follow-ups, and only from a file whose
-// providers `_provider_choice_errors` cannot warn about.
+// What `history` takes from assets.yaml: the pending follow-ups and the repository aliases, and only
+// from a file whose providers `_provider_choice_errors` cannot warn about.
 import { dirname, join } from "node:path";
 
-import { gitEnv, type YamlMap } from "../../core/entry.ts";
-import { pythonRegex } from "../../parity/regex.ts";
+import { gitEnv, preference, type YamlMap } from "../../core/entry.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { plainPool } from "../ops/check-data.ts";
+import { repoKey } from "../landing/identity.ts";
 import { fromCwd } from "../ops/files.ts";
 import { checkoutRoot, readPolicy } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
+import {
+  aliased,
+  openAssets,
+  requirePlainProviders,
+  requireStandardTiers,
+} from "./history-host.ts";
 import { logAssets, type LogAssets } from "./log-assets.ts";
 
-/**
- * The YAML reader folds `2.0` into 2, which Python keeps a float and warns about: a provider limit
- * must be written as plain digits.
- */
-const ODD_LIMIT = pythonRegex(
-  String.raw`(?:max_concurrent|tpm_limit)(?!["']?[ \t]*:[ \t]*[0-9]+[ \t]*(?=[#,}\r\n]|$))`,
-);
+type Env = Readonly<Record<string, string | undefined>>;
 
-export type HistoryAssets = { folder: string; followups: { ref: string; kind: string }[] };
+export { repoKey };
+
+export type HistoryAssets = {
+  folder: string;
+  followups: { ref: string; kind: string }[];
+  /** `_alias_repo(_repo_key(name))`. */
+  repoKey(name: string): string;
+  /** For a ledger with `service_tier` rows: what Python then loads, which may warn or fail. */
+  checkTiers(): void;
+};
 
 function followupsOf(assets: YamlMap): HistoryAssets["followups"] {
   const list = assets.get("followups") ?? [];
@@ -37,22 +45,23 @@ function followupsOf(assets: YamlMap): HistoryAssets["followups"] {
 
 /**
  * assets.yaml, only in the shapes that change nothing but the pending follow-ups. `guard` sees every
- * file this opens before it is opened, and throws to leave it closed.
+ * file this opens before it is opened, and throws to leave it closed. With `aliases`, repository and
+ * provider aliases are admitted through the host layer.
  */
 export function historyAssets(
   cwd: string,
   given: string,
-  env: Readonly<Record<string, string | undefined>>,
+  env: Env,
   guard: (file: string) => void = () => {},
+  aliases = false,
 ): HistoryAssets & Pick<LogAssets, "assets" | "rotateAt"> {
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path needs Python");
   guard(fromCwd(cwd, given));
-  const { path, assets, text, rotateAt } = logAssets(cwd, given, env);
+  const { path, present, assets, text, rotateAt } = logAssets(cwd, given, env, aliases);
+  const host = { cwd, assetsPath: given, env };
+  const view = aliases && aliased(assets) ? openAssets(host) : undefined;
   if (assets.has("harnesses")) deferNow("harness overlays need Python");
-  // Any provider Python could warn about, before the listing or a refusal, is Python's.
-  const pools = assets.get("providers") ?? [];
-  if (!Array.isArray(pools) || !pools.every(plainPool) || ODD_LIMIT.test(text))
-    deferNow("provider validation may warn");
+  requirePlainProviders(assets, text, view !== undefined);
   // Python holds the listing when the checkout's repository policy cannot be read. Its Git gets
   // the whole environment: a `GIT_*` variable the engine drops can move the checkout root.
   const passed = gitEnv(env);
@@ -63,5 +72,19 @@ export function historyAssets(
   const { errors } = readPolicy(root, () => [], true);
   if (errors.some((error) => error.startsWith("cannot read ")))
     deferNow("repository policy is unreadable");
-  return { folder: dirname(path), followups: followupsOf(assets), assets, rotateAt };
+  const checkTiers = (): void => {
+    if (errors.length > 0) deferNow("policy errors may warn");
+    const flag = preference(assets, "usage.flag_unapproved_fast");
+    if (flag !== undefined && typeof flag !== "boolean") deferNow("usage.flag_unapproved_fast");
+    if (present) openAssets(host);
+    requireStandardTiers(host);
+  };
+  return {
+    folder: dirname(path),
+    followups: followupsOf(assets),
+    repoKey: view === undefined ? repoKey : (name) => view.repoKey(name),
+    checkTiers,
+    assets,
+    rotateAt,
+  };
 }

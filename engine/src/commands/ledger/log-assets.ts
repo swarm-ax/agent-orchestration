@@ -39,13 +39,13 @@ const FIXED: readonly (readonly [string, readonly YamlValue[]])[] = [
   ["index_rebuild_attempts", [2]],
 ];
 
-function checkLedger(assets: YamlMap): void {
+function checkLedger(assets: YamlMap, reader: boolean): void {
   for (const [key, allowed] of FIXED) {
     const value = preference(assets, `ledger.${key}`);
     if (value !== undefined && !allowed.includes(value)) deferNow(`ledger.${key} needs Python`);
   }
   const aliases = preference(assets, "ledger.repo_aliases");
-  if (aliases !== undefined && !(aliases instanceof Map && aliases.size === 0))
+  if (!reader && aliases !== undefined && !(aliases instanceof Map && aliases.size === 0))
     deferNow("repo aliases need Python");
 }
 
@@ -79,11 +79,11 @@ const pools = (assets: YamlMap): [string, YamlMap][] => {
 };
 
 /** Aliases and repeated or non-ASCII ids make Python's provider mapping more than a lookup. */
-function checkProviders(assets: YamlMap): void {
+function checkProviders(assets: YamlMap, reader: boolean): void {
   const seen = new Set<string>();
   for (const [id, pool] of pools(assets)) {
     const key = id.toLowerCase();
-    if (pool.has("aliases") || seen.has(key) || !PRINTABLE.test(id))
+    if ((!reader && pool.has("aliases")) || seen.has(key) || !PRINTABLE.test(id))
       deferNow("provider mapping needs Python");
     seen.add(key);
   }
@@ -92,12 +92,14 @@ function checkProviders(assets: YamlMap): void {
 /**
  * The assets file next to the ledger: absent reads as empty, any surprise defers. Like Python, it
  * opens the name as given (a `..` follows the link before it) and puts the ledger beside `path`,
- * the normalized name.
+ * the normalized name. A `reader` takes repo and provider aliases, which the host layer must then
+ * admit.
  */
 export function logAssets(
   cwd: string,
   given: string,
   env: Readonly<Record<string, string | undefined>>,
+  reader = false,
 ): LogAssets {
   const path = resolve(cwd, given);
   if (given.startsWith("~") || given.startsWith("//")) deferNow("assets path needs Python");
@@ -110,9 +112,9 @@ export function logAssets(
     deferNow("assets need Python to read");
   const assets = parseYaml(content, { pythonNumerals: true });
   if (!(assets instanceof Map)) deferNow("assets are not a mapping");
-  checkLedger(assets);
+  checkLedger(assets, reader);
   checkOverlays(assets);
-  checkProviders(assets);
+  checkProviders(assets, reader);
   return { path, present: true, assets, text: content, rotateAt: rotateAt(assets) };
 }
 
