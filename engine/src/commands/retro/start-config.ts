@@ -1,7 +1,7 @@
 // The `--if-due` settings of `log --event retro --phase start` (`_retro_policy`, `_retro_options`).
 import { join } from "node:path";
 
-import { preference, type YamlValue } from "../../core/entry.ts";
+import { preference, preferenceNumber, preferenceString } from "../../core/entry.ts";
 import { openPolicy } from "../../host/policy.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { PyFloat, type PyJson } from "../landing/forge/py-json.ts";
@@ -81,14 +81,21 @@ export function configOf(env: Where, assets: LogAssets, repo: string): Config {
     }
   if (FLOAT_GAP.test(assets.text)) deferNow("assets need Python to read");
   const project = retroPolicy(env, assets, repo);
-  const option = (key: string, fallback: YamlValue): unknown => {
+  // One type per lookup: a union of the policy's and the assets' values has no native layout.
+  const checked = (key: string): void => {
     const set = preference(assets.assets, `retro.${key}`);
     if (set !== undefined && CHECKS[key]?.(set) !== true) deferNow(`retro.${key} needs Python`);
-    return project.get(key) ?? set ?? fallback;
   };
-  const urgent = option("bypass_severity", "high") as string;
+  checked("bypass_severity");
+  const named = project.get("bypass_severity");
+  const urgent =
+    typeof named === "string"
+      ? named
+      : preferenceString(assets.assets, "retro.bypass_severity", "high");
+  checked("min_gap_hours");
+  const own = project.get("min_gap_hours");
   return {
-    gap: option("min_gap_hours", 6) as number,
+    gap: typeof own === "number" ? own : preferenceNumber(assets.assets, "retro.min_gap_hours", 6),
     urgent: SEVERITIES.slice(0, BYPASS[urgent]),
   };
 }

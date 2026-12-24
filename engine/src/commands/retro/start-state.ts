@@ -68,9 +68,15 @@ function retained(row: PyObject): ReadonlySet<number> {
 
 function lineNumbers(value: PyJson | undefined): number[] {
   if (value === undefined || !pyTruthy(value)) return [];
-  if (Array.isArray(value) && value.every((line) => Number.isSafeInteger(line)))
-    return value as number[];
-  return deferNow("friction line numbers need Python");
+  if (!Array.isArray(value)) return deferNow("friction line numbers need Python");
+  // Copied one by one: a native build cannot convert the list in place.
+  const lines: number[] = [];
+  for (const line of value) {
+    if (typeof line !== "number" || !Number.isSafeInteger(line))
+      return deferNow("friction line numbers need Python");
+    lines.push(line);
+  }
+  return lines;
 }
 
 /** `_retro_state` and `_retro_events` in one pass over the ledger. */
