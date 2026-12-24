@@ -128,7 +128,7 @@ class BridgeChecks(unittest.TestCase):
                         entry = [sys.executable, "-I", "-c", AUDITED_ENTRY, SCRIPT]
                         status, _, errors = self.invoke(entry, args, 0)
                         self.assertEqual(status, 0, errors)
-                        ported = args in (["severity"], ["history"]) or (args in (ranking, ladder) and not pin)
+                        ported = args in (["severity"], ["check"], ["history"]) or (args in (ranking, ladder) and not pin)
                         children = 0 if ported and engine == "ts" else 1
                         self.assertEqual(self.invoke(ENTRY, args, children)[0], status)
 
