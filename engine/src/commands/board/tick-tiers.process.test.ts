@@ -273,6 +273,140 @@ const cases: Case[] = [
     host({ "assets.yaml": "unknown_section: 1\n" }),
     "assets hold a section that is not modelled",
   ),
+  // Pins: each holds one branch of the guards above.
+  run(
+    "an indented single-quoted Codex tier with a CRLF",
+    host({ ".codex/config.toml": "  service_tier = 'auto'\r\n" }),
+  ),
+  run("Claude settings that are a number", host({ ".claude/settings.json": "5\n" })),
+  run("a standard run named standard", host({ "ledger.jsonl": usage("standard") })),
+  run(
+    "a run whose tier is not a string",
+    host({
+      "ledger.jsonl":
+        JSON.stringify({ event: "usage", tier_thread: "t-1", service_tier: 5 }) + "\n",
+    }),
+  ),
+  run(
+    "a standard run of a provider that is no pool ID",
+    host({
+      "ledger.jsonl":
+        JSON.stringify({
+          event: "usage",
+          source: "codex",
+          provider: "pool\u0100",
+          tier_thread: "t-1",
+          service_tier: "default",
+        }) + "\n",
+    }),
+  ),
+  run(
+    "a row that mentions usage but is no usage row",
+    host({
+      "ledger.jsonl":
+        JSON.stringify({
+          event: "select",
+          note: "usage",
+          tier_thread: "t-1",
+          service_tier: "fast",
+        }) + "\n",
+    }),
+  ),
+  run(
+    "a split ledger and no thread at work",
+    host({ "assets.yaml": "preferences:\n  ledger:\n    layout: split\n" }, {}, [DONE]),
+  ),
+  defers(
+    "a split ledger and a thread at work",
+    host({ "assets.yaml": "preferences:\n  ledger:\n    layout: split\n" }),
+    "ledger.layout needs Python",
+  ),
+  defers(
+    "a Codex tier under an escaped key",
+    host({ ".codex/config.toml": '"service\\u005Ftier" = "fast"\n' }),
+    "fast tier settings need Python",
+  ),
+  defers(
+    "a Codex settings file over 1 MiB",
+    host({ ".codex/config.toml": "#" + "x".repeat(1 << 20) + "\n" }),
+    "tier settings file needs Python",
+  ),
+  defers(
+    "Claude settings in CLAUDE_CONFIG_DIR in fast mode",
+    host(
+      {},
+      {
+        files: { "claude-a/settings.json": '{"fastMode": true}\n' },
+        vars: { CLAUDE_CONFIG_DIR: "claude-a" },
+      },
+    ),
+    "fast tier settings need Python",
+  ),
+  defers(
+    "a pool with an empty home falls back to CODEX_HOME",
+    host(
+      { "assets.yaml": pools("  - id: pool-codex", '    probe: {kind: codex, codex_home: ""}') },
+      {
+        files: { "codex-a/config.toml": 'service_tier = "fast"\n' },
+        vars: { CODEX_HOME: "codex-a" },
+      },
+    ),
+    "fast tier settings need Python",
+  ),
+  defers(
+    "an empty CODEX_HOME falls back to the default home",
+    host({ ".codex/config.toml": 'service_tier = "fast"\n' }, { vars: { CODEX_HOME: "" } }),
+    "fast tier settings need Python",
+  ),
+  defers(
+    "a native pool named Claude beside a pool with its own home",
+    host(
+      {
+        "assets.yaml": pools(
+          "  - id: pool-claude",
+          "    probe: {kind: claude, config_dir: claude-a}",
+          "  - id: Claude",
+        ),
+        ".claude/settings.json": '{"fastMode": true}\n',
+      },
+      { files: { "claude-a/settings.json": "{}\n" } },
+    ),
+    "fast tier settings need Python",
+  ),
+  defers(
+    "a pool whose ID another pool claims as an alias",
+    host(
+      {
+        "assets.yaml": pools(
+          "  - id: pool-codex",
+          "    probe: {kind: codex, codex_home: codex-a}",
+          "  - id: pool-b",
+          "    aliases: [pool-codex]",
+        ),
+      },
+      { files: { "codex-a/config.toml": 'service_tier = "default"\n' } },
+    ),
+    "ambiguous provider alias",
+  ),
+  defers(
+    "a standard run of an alias two pools claim",
+    host({
+      "assets.yaml": pools(
+        "  - id: pool-a",
+        "    aliases: [shared]",
+        "  - id: pool-b",
+        "    aliases: [shared]",
+      ),
+      "ledger.jsonl":
+        JSON.stringify({
+          event: "usage",
+          provider: "shared",
+          tier_thread: "t-1",
+          service_tier: "default",
+        }) + "\n",
+    }),
+    "ambiguous provider alias",
+  ),
 ];
 
 await runCases(cases);
