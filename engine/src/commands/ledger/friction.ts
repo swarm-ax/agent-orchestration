@@ -5,6 +5,7 @@ import { localIdentity, safeNote } from "./attempt.ts";
 import { ledgerBeside, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
 import { frictionDefault, logAssets, type LogAssets } from "./log-assets.ts";
 import { checkoutPolicy, repoOf } from "./log-repo.ts";
+import { cleanNote, rowLine } from "./note.ts";
 
 const ISSUE = pythonRegex(String.raw`^#[1-9][0-9]{0,8}\Z`);
 const SHA = pythonRegex(String.raw`^[0-9a-fA-F]{7,64}\Z`);
@@ -26,8 +27,11 @@ function append(
 ): void {
   const ts = stampOf(flags, env);
   const target = ledgerBeside(assets, plain);
-  write(target, JSON.stringify({ ...row(ts), ...sealed(env) }) + "\n", env);
+  write(target, rowLine({ ...row(ts), ...sealed(env) }), env);
 }
+
+const REDACTED =
+  "note: --note redacted to one line without paths, secrets, or prompt text; write a one-line summary";
 
 /** The category and severity of a friction row, and the note Python prints when it picked one. */
 function classify(
@@ -55,7 +59,7 @@ function classify(
 }
 
 /**
- * `log --event friction`: the note must be one `_clean_note` leaves alone and `--issue` is `#N`.
+ * `log --event friction`: the note is stored as `_clean_note` leaves it and `--issue` is `#N`.
  * The `--ref` was already checked by the caller.
  */
 export function logFriction(
@@ -73,15 +77,16 @@ export function logFriction(
       `action: rerun log --event friction with ${list}`,
     ]);
   }
-  const note = text(flags, "--note");
+  const given = text(flags, "--note");
   const issue = text(flags, "--issue");
-  if (!safeNote(note) || (issue !== "" && !ISSUE.test(issue)))
-    deferNow("friction needs the redaction or issue rules");
-  const assets = logAssets(env.cwd, env.assetsPath, env.env);
-  const repo = repoOf(text(flags, "--repo"), env);
+  if (issue !== "" && !ISSUE.test(issue)) deferNow("friction needs the issue rules");
+  const { note, changed } = cleanNote(given);
+  const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
+  const repo = repoOf(text(flags, "--repo"), env, assets.repoKey);
   const { category, severity, notes } = classify(flags, env, assets, categories);
   const ref = text(flags, "--ref");
   const plain = flags.has("--repo") && notes.length === 0;
+  if (changed) notes.push(REDACTED);
   append(flags, env, assets, plain, (ts) => {
     const row: Record<string, unknown> = {
       ts,
@@ -114,8 +119,8 @@ export function logRevert(flags: Flags, env: LedgerMutationEnv): CommandResult {
   }
   const note = text(flags, "--note");
   if (flags.has("--note") && !safeNote(note)) deferNow("note needs the redaction rules");
-  const assets = logAssets(env.cwd, env.assetsPath, env.env);
-  const repo = repoOf(text(flags, "--repo"), env);
+  const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
+  const repo = repoOf(text(flags, "--repo"), env, assets.repoKey);
   append(flags, env, assets, false, (ts) => ({
     ts,
     event: "revert",

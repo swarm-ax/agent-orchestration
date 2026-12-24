@@ -284,7 +284,8 @@ const cases: Case[] = [
   d("a failed outcome without a class", [fin({ outcome: "failed" })]),
   d("a quota outcome without a class", [fin({ outcome: "quota" })]),
   d("no repository", [sel({ repo: null })]),
-  ...["a/b", ".hidden", "a b", "a".repeat(81), "..", "-r", "r\n"].map((repo) =>
+  c('repository "a/b" names its last segment', [sel({ repo: "a/b" })]),
+  ...[".hidden", "a b", "a".repeat(81), "..", "-r", "r\n"].map((repo) =>
     d(`repository ${JSON.stringify(repo)}`, [sel({ repo })]),
   ),
   ...["-1", "+1", "01", "1.5", "abc", "1234567890", " 1"].map((count) =>
