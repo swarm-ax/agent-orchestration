@@ -4,7 +4,6 @@ import { PULL, subjectOf } from "../commands-dispatch/verdict-subject.ts";
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
 import type { YamlMap } from "../core/yaml.ts";
-import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export function identityOf(ref: string, repo: string, assets: YamlMap, env: RoutingEnv): PyObject {
@@ -19,8 +18,8 @@ export function identityOf(ref: string, repo: string, assets: YamlMap, env: Rout
     identity.set("proof", new Map<string, PyJson>([["fetch", `github.com/${path}`]]));
     return identity;
   }
-  // A local label the ledger would rewrite names its row otherwise than the input does.
-  if (!portedRef(ref) || cleanRef(ref) !== ref) deferNow("ref form needs the claim rules");
+  // A ported label is one the ledger keeps as typed.
+  if (!portedRef(ref)) deferNow("ref form needs the claim rules");
   for (const [key, value] of Object.entries(refIdentity(repo, ref))) identity.set(key, value);
   return identity;
 }

@@ -329,6 +329,13 @@ const deferred: readonly Defer[] = [
   { name: "an empty run ID", call: { runId: "" }, reason: "the run ID is refused" },
   { name: "a short rubric", call: { rubric: "size=1" }, reason: "the rubric is refused" },
   {
+    name: "a score given twice",
+    call: {
+      rubric: "size=1,size=1,uncertainty=0,deps=0,consequences=0,verification=0,coordination=0",
+    },
+    reason: "the rubric is refused",
+  },
+  {
     name: "a score out of range",
     call: { rubric: "size=3,uncertainty=0,deps=0,consequences=0,verification=0,coordination=0" },
     reason: "the rubric is refused",
@@ -346,8 +353,8 @@ const deferred: readonly Defer[] = [
     reason: "a pending select gate would resolve",
   },
   {
-    name: "a local label the ledger would cut",
-    call: { ref: `item-${"a".repeat(70)}` },
+    name: "a repository-qualified label",
+    call: { ref: "other#7" },
     reason: "ref form needs the claim rules",
   },
   {
