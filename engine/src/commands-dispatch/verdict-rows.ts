@@ -17,10 +17,7 @@ export type Plan = {
   shadowed: boolean;
 };
 
-const marked = (shadowed: boolean) =>
-  shadowed
-    ? { ref_shadow: [{ reader: "cap", current: "distinct", shadow: "unresolved" }] }
-    : undefined;
+const SHADOW = { reader: "cap", current: "distinct", shadow: "unresolved" };
 
 /** Built on the parsed receipt, so that its floats stay floats. */
 export function boundRow({ receipt, now, settings, run, shadowed }: Plan): Row {
@@ -46,9 +43,17 @@ export function boundRow({ receipt, now, settings, run, shadowed }: Plan): Row {
     effective: `${provider}:${model}@${effort}`,
     effective_service_tier: "default",
     ...(executed === null ? {} : { executed_model: executed }),
-    ...marked(shadowed),
   };
   for (const [key, item] of Object.entries(bound)) row.set(key, item as PyJson);
+  // The receipt's rows hold `Map`s: the native binary cannot put a typed object in one.
+  if (shadowed) {
+    const shadow = new Map<string, PyJson>([
+      ["reader", SHADOW.reader],
+      ["current", SHADOW.current],
+      ["shadow", SHADOW.shadow],
+    ]);
+    row.set("ref_shadow", [shadow]);
+  }
   return row as unknown as Row;
 }
 
@@ -71,6 +76,6 @@ export function checkRow(plan: Plan): Row {
     provider,
     provider_instance: provider,
     ref_identity: subject.identity,
-    ...marked(shadowed),
+    ...(shadowed ? { ref_shadow: [SHADOW] } : {}),
   };
 }
