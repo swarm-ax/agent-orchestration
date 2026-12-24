@@ -58,12 +58,12 @@ function knownKeys(key: string, value: string): boolean {
 const badGlob = (glob: string): boolean => oddGlob.test(glob) || glob.split("/").includes(".");
 
 /** Python reads the High risk, Review-skip and Prod items as globs, and the Retro lanes keys. */
-function plainGlobs(fields: ReadonlyMap<string, string>): boolean {
+function plainGlobs(declared: ReadonlyMap<string, string>): boolean {
   const listed = ["High risk", "Review-skip", "Prod"].every((key) => {
-    const value = fields.get(key) ?? "";
+    const value = declared.get(key) ?? "";
     return !unreadable.test(value) && !value.split(items).some(badGlob);
   });
-  const lanes = fields.get("Retro lanes") ?? "";
+  const lanes = declared.get("Retro lanes") ?? "";
   if (!listed || !lanes.startsWith("{")) return listed;
   // Python also reads documents `JSON.parse` refuses, so an unparsed one is not proven clean.
   const map = parsed(lanes);
