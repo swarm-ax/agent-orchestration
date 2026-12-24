@@ -1,12 +1,27 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join, relative } from "node:path";
 import test from "node:test";
 
+import { nodeLocks } from "../commands/landing/forge/node-locks.ts";
+import { reviewsLockPath } from "../commands/landing/forge/state-files.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { runDispatchCheck } from "./entry.ts";
+
+const pause = (milliseconds: number): void =>
+  void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 
 const root = new URL("../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
@@ -86,8 +101,13 @@ type Case = {
   files?: Record<string, string>;
   remote?: string;
   defers?: boolean;
+  /** orch.py, run on the same sandbox, does not pass the call either. */
+  refused?: boolean;
+  env?: Record<string, string>;
   /** Runs Python first, so that the sandbox holds what it wrote. */
   before?: string[];
+  /** Replaces the ledger Python wrote. */
+  rewrite?: string;
 };
 
 const emergency = (name: string, grant: string, defers: boolean): Case => {
@@ -152,6 +172,7 @@ const cases: Case[] = [
     ledger: lines(receipt(), round({ ref: "github.com/o/r#120", ref_identity: null })),
   },
   { name: "a held dispatch", before: held, defers: true },
+  { name: "a hold without its row", before: held, rewrite: lines(receipt()), defers: true },
   { name: "invalid gate index", files: { "ledger.jsonl.gates.json": "[]" }, defers: true },
   { name: "a ref outside github.com", args: flags({ "--ref": "o/r#12" }), defers: true },
   { name: "another repository", ledger: lines(receipt({ repo: "s" })), defers: true },
@@ -196,6 +217,11 @@ const cases: Case[] = [
   },
   { name: "a round of this pull request", ledger: lines(receipt(), round()), defers: true },
   {
+    name: "a round under the recorded ref",
+    ledger: lines(receipt(), round({ ref: cleanRef(ref) })),
+    defers: true,
+  },
+  {
     name: "a short form of the number",
     ledger: lines(receipt(), round({ ref: "PR-12" })),
     defers: true,
@@ -203,6 +229,90 @@ const cases: Case[] = [
   {
     name: "a round without an identity",
     ledger: lines(receipt(), round({ ref: "PR-12", ref_identity: null })),
+    defers: true,
+  },
+  ...(
+    [
+      ["an observed file", flags().concat("--observed", "seen.json")],
+      ["an observed file, joined", flags().concat("--observed=seen.json")],
+    ] as const
+  ).map(([name, args]) => ({
+    name,
+    args,
+    files: { "seen.json": "{}" },
+    defers: true,
+    refused: true,
+  })),
+  { name: "a resumed check", args: flags().concat("--resumed"), defers: true },
+  ...["5", "[a]", "{foo: bar}"].map((value) => ({
+    name: `repository transfers ${value}`,
+    files: {
+      "assets.yaml": assets.replace("never", `never\n  review:\n    repo_transfers: ${value}`),
+    },
+    defers: true,
+    refused: true,
+  })),
+  {
+    name: "a renamed repository's row",
+    ledger: lines(receipt(), {
+      ...round({
+        ref: cleanRef(ref),
+        ref_identity: { ...identity, repo_path: "o/old", proof: { fetch: "github.com/o/old" } },
+      }),
+      event: "implementation",
+    }),
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "another ref carrying the identity",
+    ledger: lines(receipt(), { ...round({ ref: "#45" }), event: "implementation" }),
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "an earlier row of the same pull request",
+    ledger: lines({ ...round({ ref: cleanRef(ref) }), event: "implementation" }, receipt()),
+  },
+  {
+    name: "an earlier row under the raw ref",
+    ledger: lines({ ...round(), event: "implementation" }, receipt()),
+  },
+  {
+    name: "a bad line before",
+    ledger: `{"event": \n${lines(receipt())}`,
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "a bad line after",
+    ledger: `${lines(receipt())}not json\n`,
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "a truncated line",
+    ledger: `${lines(receipt())}{"event":"implementation","ref":"x`,
+    defers: true,
+    refused: true,
+  },
+  { name: "a line that is no row", ledger: `${lines(receipt())}5\n`, defers: true },
+  ...["  codex ", "co\ndex", ""].map((name) => ({
+    name: `harness flag ${JSON.stringify(name)}`,
+    args: flags({ "--harness": name }),
+    defers: true,
+  })),
+  {
+    name: "a tab in the harness variable",
+    env: { AGENT_ORCHESTRATION_HARNESS: "co\tdex" },
+    defers: true,
+  },
+  { name: "a plain harness variable", env: { AGENT_ORCHESTRATION_HARNESS: "codex" } },
+  {
+    name: "another time zone without --now",
+    args: flags({ "--now": null }),
+    env: { TZ: "Pacific/Chatham" },
+    ledger: lines(receipt({ ts: `${new Date().toISOString().slice(0, 19)}+00:00` })),
     defers: true,
   },
   {
@@ -229,6 +339,7 @@ function sandbox(spec: Case, base: string) {
     T3CODE_THREAD_ID: "t",
     LANG: "C.UTF-8",
     PYTHONDONTWRITEBYTECODE: "1",
+    ...spec.env,
   };
   const git = (...args: string[]) => assert.equal(spawnSync("git", args, { env }).status, 0);
   git("init", "-q", work);
@@ -242,15 +353,22 @@ function sandbox(spec: Case, base: string) {
       timeout: 60_000,
       env,
     });
-  /** The ledger and gate index, without the writers' random keys. */
+  /** Every file under the home and the checkout, without the writers' random keys and Python's
+   * derived caches, which the engine neither reads nor writes. */
   const state = () =>
-    ["ledger.jsonl", "ledger.jsonl.gates.json"].map((name) => {
-      try {
-        return readFileSync(join(home, name), "utf8").replaceAll(KEY, "K");
-      } catch {
-        return "";
-      }
-    });
+    Object.fromEntries(
+      [home, work].flatMap((folder) =>
+        readdirSync(folder, { recursive: true, withFileTypes: true })
+          .filter((entry) => entry.isFile())
+          .map((entry) => join(entry.parentPath, entry.name))
+          .filter((path) => !path.includes("/.git/") && !path.endsWith("-cache.json"))
+          .sort()
+          .map((path) => [
+            relative(base, path),
+            path.endsWith(".sqlite") ? "" : readFileSync(path, "utf8").replaceAll(KEY, "K"),
+          ]),
+      ),
+    );
   return { home, work, env, python, state };
 }
 
@@ -263,7 +381,11 @@ for (const spec of cases) {
         return sandbox(spec, join(base, name));
       });
       assert.ok(engine !== undefined && oracle !== undefined);
-      if (spec.before !== undefined) for (const side of [engine, oracle]) side.python(spec.before);
+      for (const side of [engine, oracle]) {
+        if (spec.before !== undefined) side.python(spec.before);
+        if (spec.rewrite !== undefined)
+          writeFileSync(join(side.home, "ledger.jsonl"), spec.rewrite);
+      }
       const before = engine.state();
       const args = spec.args ?? flags();
       const actual = runDispatchCheck(args, {
@@ -275,6 +397,7 @@ for (const spec of cases) {
       if (spec.defers === true) {
         assert.equal(actual.status, "defer", JSON.stringify(actual));
         assert.deepEqual(engine.state(), before, "a defer writes nothing");
+        if (spec.refused === true) assert.notEqual(oracle.python(args).status, 0);
         return;
       }
       assert.equal(actual.status, "handled", JSON.stringify(actual));
@@ -283,6 +406,57 @@ for (const spec of cases) {
       assert.equal(actual.exitCode, expected.status);
       assert.equal(expected.stderr, "");
       assert.deepEqual(engine.state(), oracle.state());
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+}
+
+const late: [string, Fields][] = [
+  ["a review round", round()],
+  ["a binding", { event: "select", run_id: "sel-1", ref: "x" }],
+];
+for (const [name, row] of late) {
+  await test(`dispatch-check verdict waits for the reviews lock and sees ${name}`, async () => {
+    const base = realpathSync(mkdtempSync("/tmp/dispatch-verdict-"));
+    try {
+      const side = sandbox({ name }, base);
+      const ledger = join(side.home, "ledger.jsonl");
+      const started = join(base, "started");
+      const entry = new URL("entry.ts", import.meta.url).href;
+      const call = [
+        flags(),
+        {
+          cwd: side.work,
+          assetsPath: side.env.AGENT_ORCHESTRATION_ASSETS,
+          repoRoot: side.work,
+          env: side.env,
+        },
+      ];
+      const script = `import { runDispatchCheck } from ${JSON.stringify(entry)};
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(started)}, "");
+process.stdout.write(runDispatchCheck(...${JSON.stringify(call)}).status);`;
+      let child: ReturnType<typeof spawn> | undefined;
+      let output = "";
+      let closed: Promise<unknown> | undefined;
+      nodeLocks({ sleep: () => assert.fail("the test holds the lock first") }).lock(
+        reviewsLockPath(ledger),
+        () => {
+          child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+            env: side.env,
+          });
+          child.stdout?.on("data", (chunk) => (output += String(chunk)));
+          closed = new Promise((done) => child?.on("close", done));
+          for (let waited = 0; !existsSync(started) && waited < 600; waited++) pause(50);
+          // Long enough for the checks made before the lock.
+          pause(2000);
+          appendFileSync(ledger, lines(row));
+        },
+      );
+      await closed;
+      assert.equal(output, "defer");
+      assert.equal(readFileSync(ledger, "utf8"), lines(receipt(), row), "nothing but the holder's");
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

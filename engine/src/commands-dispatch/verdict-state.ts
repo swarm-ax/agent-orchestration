@@ -1,10 +1,11 @@
-// What keeps the verdict a first, unheld bind of a reviewer receipt: Python answers for any pull
-// request with a review row, a held dispatch or a bound receipt.
+// What keeps the verdict a first, unheld bind of a reviewer receipt: Python answers for any doubt
+// about the pull request's rows, a held dispatch or a bound receipt.
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 
 import { pyJsonLoads, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { gateLabel, gateRepoLabel, validEntry } from "../commands/ledger/gate-rows.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
+import { parseJson } from "../commands/selection/io.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { type Accepted, isRunId } from "./receipt-lookup.ts";
@@ -23,13 +24,6 @@ export function requireNoHold(ledger: string, subject: Subject): void {
     return deferNow("gate index needs Python");
   const key = `dispatch-check:${gateRepoLabel(subject.repo)}/${gateLabel(subject.ref)}`;
   if (held.has(key)) deferNow("a held dispatch-check awaits resolution");
-}
-
-export function requireUnbound(ledger: string, run: unknown): void {
-  for (const { text } of ledgerLines(ledger, { events: ["select"] })) {
-    const row = pyJsonLoads(text) as PyObject;
-    if (row.get("event") === "select" && row.get("run_id") === run) deferNow("receipt bound");
-  }
 }
 
 /** The receipt, ref and run a plain reviewer of a range-less receipt has. */
@@ -55,17 +49,21 @@ export function requireReviewer(
   return { subject, receipt, run };
 }
 
-/** Defers when a review round or cap row names the pull request's number in any form. */
-export function requireFirstRound(number: string, ledger: string): void {
-  const names = pythonRegex(String.raw`(?<![0-9])0*${number}(?![0-9])`);
-  for (const { text } of ledgerLines(ledger, { events: ["review-round", "review-cap"] })) {
-    const row = pyJsonLoads(text) as PyObject;
-    const event = row.get("event");
-    if (event !== "review-round" && event !== "review-cap") continue;
-    const label = row.get("ref");
-    const identity: unknown = row.get("ref_identity");
-    const item: unknown = identity instanceof Map ? identity.get("item_id") : undefined;
-    if ((typeof label === "string" && names.test(label)) || item === number)
-      deferNow("the pull request has review rounds");
+/** Python answers for a bad line, a binding, a round and another ref or identity of the number. */
+export function requireFreshPull(ledger: string, run: unknown, subject: Subject): void {
+  const names = pythonRegex(String.raw`(?<![0-9])0*${subject.number}(?![0-9])`);
+  const [ref, identity] = [cleanRef(subject.ref), JSON.stringify(subject.identity)];
+  for (const { text } of ledgerLines(ledger)) {
+    const row = parseJson(text) as Record<string, unknown> | null;
+    if (typeof row !== "object" || row === null) return deferNow("ledger line needs Python");
+    const event = row.event;
+    if (event === "select-receipt") continue;
+    if (event === "select" && row.run_id === run) deferNow("receipt bound");
+    const [label, held] = [row.ref, row.ref_identity];
+    const item = (held as { item_id?: unknown } | null | undefined)?.item_id;
+    if (!(typeof label === "string" && names.test(label)) && item !== subject.number) continue;
+    const round = event === "review-round" || event === "review-cap";
+    if (round || cleanRef(String(label)) !== ref || JSON.stringify(held) !== identity)
+      deferNow("other rows name the pull request");
   }
 }

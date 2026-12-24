@@ -1,5 +1,5 @@
 // `receipts.bind` and the `ok` row of `_dispatch_result`. The bind holds the reviews lock as Python
-// does, reading the rounds and the binding again inside it.
+// does, reading the pull request's rows again inside it.
 import { readFileSync, realpathSync } from "node:fs";
 
 import { AppendFailed } from "../commands/ledger/store.ts";
@@ -9,7 +9,7 @@ import { underReviewsLock } from "../commands/review/reviews-lock.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import { action, type DispatchEnv, type DispatchResult, handled } from "./result.ts";
 import { boundRow, checkRow, type Plan } from "./verdict-rows.ts";
-import { requireFirstRound, requireUnbound } from "./verdict-state.ts";
+import { requireFreshPull } from "./verdict-state.ts";
 
 export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): DispatchResult {
   const { ledger, assets, assetsPath, row } = accepted;
@@ -18,13 +18,10 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
   const write = reviewWriter(ledger, { map: assets, text }, options);
   write.check();
   const [bound, checked] = [boundRow(plan), checkRow(plan)];
-  const unbound = (): undefined => {
-    requireUnbound(ledger, row.run_id);
-  };
   try {
     underReviewsLock(realpathSync.native(ledger), undefined, () => {
-      requireFirstRound(plan.subject.number, ledger);
-      write(bound, unbound);
+      requireFreshPull(ledger, row.run_id, plan.subject);
+      write(bound, () => undefined);
       return true;
     });
   } catch (error) {
