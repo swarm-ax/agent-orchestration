@@ -8,15 +8,20 @@ import {
   constants,
   fchmodSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   renameSync,
+  rmSync,
   writeSync,
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 import type { Env } from "./router.ts";
 import { approved } from "./stages.ts";
+
+/** A guard older than this was left by a dead process. */
+const GUARD_STALE_MS = 60_000;
 
 /** A file of this size is renamed to `.1`, replacing the older one, so two files are the most. */
 const RECORD_LIMIT = 1024 * 1024;
@@ -139,28 +144,68 @@ function recordPath(env: Env): string | undefined {
 }
 
 /** Opens `path` for appending, never through a link and never blocking; `-1` unless it is a file. */
-function openRecord(path: string): { fd: number; size: number } {
+function openRecord(path: string): { fd: number; size: number; ino: number } {
   const fd = openSync(path, APPEND, 0o600);
   const info = fstatSync(fd);
-  if (info.isFile()) return { fd, size: info.size };
+  if (info.isFile()) return { fd, size: info.size, ino: info.ino };
   closeSync(fd);
-  return { fd: -1, size: 0 };
+  return { fd: -1, size: 0, ino: 0 };
+}
+
+const guardOf = (path: string, ino: number, turn: number) => `${path}.rotating-${ino}-${turn}`;
+
+/**
+ * Takes the exclusive right to rename the full file `ino`, without waiting: the turn whose guard was
+ * created, or `-1` while a live process holds one. A dead holder's guard is passed over, never
+ * removed, so two callers cannot both take its place.
+ */
+function claim(path: string, ino: number): number {
+  for (let turn = 0; ; turn++) {
+    const guard = guardOf(path, ino, turn);
+    try {
+      closeSync(openSync(guard, "wx", 0o600));
+      return turn;
+    } catch (error) {
+      // Any other failure (an unwritable folder) drops the line: the file could never be rotated.
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      // A guard already gone was released by the process that rotated.
+      const held = lstatSync(guard, { throwIfNoEntry: false });
+      if (held === undefined || Date.now() - held.mtimeMs < GUARD_STALE_MS) return -1;
+    }
+  }
+}
+
+/** Renames the full file `ino` to `.1`, unless another process is doing it or already has. */
+function rotate(path: string, ino: number): boolean {
+  const turn = claim(path, ino);
+  if (turn === -1) return false;
+  try {
+    // Only the guard's holder renames this file, so it cannot move between the look and the rename.
+    if (lstatSync(path, { throwIfNoEntry: false })?.ino === ino) renameSync(path, `${path}.1`);
+    return true;
+  } finally {
+    for (let at = 0; at <= turn; at++) rmSync(guardOf(path, ino, at), { force: true });
+  }
 }
 
 function append(path: string, line: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  let file = openRecord(path);
-  if (file.fd !== -1 && file.size >= RECORD_LIMIT) {
-    closeSync(file.fd);
-    renameSync(path, `${path}.1`);
-    file = openRecord(path);
-  }
-  if (file.fd === -1) return;
+  const first = openRecord(path);
+  let fd = first.fd;
+  if (fd === -1) return;
   try {
-    fchmodSync(file.fd, 0o600);
-    writeSync(file.fd, line);
+    // While another process rotates, the line goes to the full file, which `.1` keeps. The open
+    // descriptor keeps its inode number from being reused until then.
+    if (first.size >= RECORD_LIMIT && rotate(path, first.ino)) {
+      const next = openRecord(path).fd;
+      closeSync(fd);
+      fd = next;
+    }
+    if (fd === -1) return;
+    fchmodSync(fd, 0o600);
+    writeSync(fd, line);
   } finally {
-    closeSync(file.fd);
+    if (fd !== -1) closeSync(fd);
   }
 }
 
