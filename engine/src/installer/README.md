@@ -10,16 +10,18 @@ Python at once. When `preferences.runtime.engine_install` or `AO_ENGINE_INSTALL`
 ([setting](../../../skills/agent-orchestration/references/assets-updates.md#runtime-overrides)), it
 also starts the same `sh scripts/orch install` detached, with the launcher's own
 `--background` flag. `python3` starts it in its own session with input and output on `/dev/null`
-and no other descriptor of the caller. Under `ask` nothing starts: the one call that creates
-`.asked` for the pin prints one `action:` line naming the install command and the setting. Nothing
-starts and nothing is printed with `AO_OFFLINE` set, without `curl` or `wget`, when the cache
-folder is not writable or not an absolute path the install
-would accept, or while another install holds a lock younger than 10 minutes. The background install
-takes the `.install` lock or leaves at once. It takes over a lock older than 10 minutes and deletes
-the partial downloads nobody wrote to for as long. A failure writes `.retry` (the next allowed time,
-10 minutes and then 1 hour later, the count and the reason) and `native.health.json`. The first
-failure for a pin also leaves `.told`, and the one later call that removes it prints one `action:`
-line. `install` ignores `.retry`, and a success removes both files.
+and no other descriptor of the caller. Nothing starts and nothing is printed with `AO_OFFLINE` set,
+without `curl` or `wget`, when the nearest existing cache folder is not writable, or when the cache
+path is relative or holds an empty, `.` or `..` component. Otherwise nothing starts when the install
+would refuse the cache or while another install holds a lock younger than 10 minutes. Under `ask`
+nothing starts: the one call that creates `.asked` for the pin prints one `action:` line naming the
+install command and the setting. No call creates it while the install would refuse the cache, and
+`scripts/orch check` prints the line on every miss, even then. Neither looks at the lock. The
+background install takes the `.install` lock or leaves at once. It takes over a lock older than 10
+minutes and deletes the partial downloads nobody wrote to for as long. A failure writes `.retry`
+(the next allowed time, 10 minutes and then 1 hour later, the count and the reason) and
+`native.health.json`. The first failure for a pin also leaves `.told`, and the one later call that
+removes it prints one `action:` line. `install` ignores `.retry`, and a success removes both files.
 
 ## Legacy checkout and manifest workflow
 
