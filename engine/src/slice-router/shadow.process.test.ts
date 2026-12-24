@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import test, { after } from "node:test";
+import test from "node:test";
 
 import { SLICE_A_COMMANDS, dispatchSliceA, dispatchSliceC } from "./entry.ts";
 import { tree } from "./host-shape/tree.ts";
@@ -35,7 +35,8 @@ const orch =
       };
 
 const base = mkdtempSync(join(tmpdir(), "ao-shadow-process-"));
-after(() => rmSync(base, { recursive: true, force: true }));
+// Not a root `after` hook: it can run between the awaited tests below, while one still needs the folder.
+process.on("exit", () => rmSync(base, { recursive: true, force: true }));
 const host = join(base, "host");
 const home = join(host, "home");
 const work = join(host, "work");
@@ -139,7 +140,7 @@ await test("neither engine writes anything for a listed form", () => {
   }
 });
 
-await test("the hybrid CLI prints Python's bytes, records same and reaches no writing adapter", () => {
+await test("the hybrid CLI prints Python's bytes, records same and reaches no writing adapter", async () => {
   const before = tree(host);
   rmSync(adapters, { force: true });
   for (const args of forms) {
@@ -167,6 +168,25 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
     used.filter((line) => !line.startsWith("git rev-parse ")),
     [],
   );
+
+  // A reader that closed stdout gets Python's own broken-pipe failure.
+  const closed = (file: string, args: readonly string[], extra: Record<string, string> = {}) =>
+    new Promise<{ code: number | null; stderr: string }>((resolve) => {
+      const child = spawn(file, args, { cwd: work, env: { ...env, ...extra } });
+      let stderr = "";
+      child.stdout.destroy();
+      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+      child.on("close", (code) => resolve({ code, stderr }));
+    });
+  const [args = []] = forms;
+  const python = await closed(orch.file, [...orch.lead, ...args]);
+  assert.ok(python.stderr.includes("BrokenPipeError"), python.stderr);
+  const hybrid = await closed(process.execPath, [cli, ...args], {
+    AO_ENGINE: "hybrid",
+    AO_ENGINE_SHADOW: "1",
+    XDG_STATE_HOME: mkdtempSync(join(base, "closed-")),
+  });
+  assert.deepEqual(hybrid, python);
 });
 
 await test("an argument naming a pipe, a device or stdin is never compared", () => {

@@ -100,15 +100,19 @@ export interface Captured {
  * The command `dispatch` would run, with its output collected: for a command that writes nothing,
  * which the caller may run again. `undefined` when it did not run to an exit code.
  */
-export function captureDispatch(argv: readonly string[], native?: boolean): Captured | undefined {
+export function captureDispatch(
+  argv: readonly string[],
+  native?: boolean,
+  stdout: "pipe" | "inherit" = "pipe",
+): Captured | undefined {
   try {
     const done = spawnSync("python3", pythonArgs(argv, native), {
       env: process.env,
-      stdio: ["inherit", "pipe", "pipe"],
+      stdio: ["inherit", stdout, "pipe"],
       maxBuffer: 16 * 1024 * 1024,
     });
     if (done.error !== undefined || done.status === null) return undefined;
-    return { code: done.status, stdout: done.stdout, stderr: done.stderr };
+    return { code: done.status, stdout: stdout === "inherit" ? Buffer.alloc(0) : done.stdout, stderr: done.stderr };
   } catch {
     return undefined;
   }

@@ -124,6 +124,22 @@ function write(
 }
 
 /**
+ * Writes `data` to stdout at once; `false` when its reader has closed the pipe. A stream would
+ * raise that error later, as an uncaught one.
+ */
+function delivered(data: Buffer): boolean {
+  let at = 0;
+  try {
+    while (at < data.length) at += writeSync(1, data, at);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EPIPE") return false;
+    // A full non-blocking pipe: the stream writes the rest.
+    process.stdout.write(data.subarray(at));
+  }
+  return true;
+}
+
+/**
  * A followed command's note on stderr, written at once. A stream would raise its write error (EPIPE
  * on a pipe its reader closed) later, after Python's exit code was returned, and replace it; here it
  * throws in the hook, which keeps Python's exit code.
@@ -191,7 +207,13 @@ function shadowCall(
     // Python's piped stderr is written as it goes, its stdout at exit.
     print: (stdout, stderr) => {
       write(options.stderr, process.stderr, stderr);
-      write(options.stdout, process.stdout, stdout);
+      if (options.stdout !== undefined) write(options.stdout, process.stdout, stdout);
+      if (options.stdout !== undefined || delivered(stdout)) return undefined;
+      // The reader closed the pipe. Python, with the pipe as its stdout, fails as it would alone.
+      const again = captureDispatch(argv, options.native, "inherit");
+      if (again === undefined) return undefined;
+      write(options.stderr, process.stderr, again.stderr.subarray(stderr.length));
+      return again.code;
     },
   });
 }

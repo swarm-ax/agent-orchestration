@@ -92,6 +92,8 @@ neither engine changes the host and that no adapter but `git rev-parse` runs.
   limit acts on the next call.
 - An argument naming `-`, `/dev` (not `/dev/shm`), `/proc`, a pipe or a device is never compared:
   the engine would consume what Python reads.
+- A reader that closes stdout early gets Python's own broken-pipe failure: the call, which writes
+  nothing, is run again with that pipe as its stdout.
 - A difference is appended to `engine-calls-<day>.diffs.jsonl` in the record's folder: arguments,
   folder and both outputs (65,536 characters of each stream), mode 0600. A day's file takes no more
   lines from 1 MiB and expires with the record's days. Nothing reads it back or sends it anywhere.

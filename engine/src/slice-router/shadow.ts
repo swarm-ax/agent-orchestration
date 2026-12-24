@@ -155,7 +155,8 @@ export interface Comparison {
   cwd: string;
   engine: Answer;
   python: () => Captured | undefined;
-  print: (stdout: Buffer, stderr: Buffer) => void;
+  /** Returns the exit code when it is no longer `python`'s: its output had to be produced again. */
+  print: (stdout: Buffer, stderr: Buffer) => number | undefined;
 }
 
 /** Prints Python's answer and judges it; `undefined`, having printed nothing, if it cannot run. */
@@ -174,12 +175,12 @@ export function compare(
   }
   const first = python();
   if (first === undefined) return undefined;
-  run.print(first.stdout, first.stderr);
+  const exit = run.print(first.stdout, first.stderr) ?? first.code;
   let verdict: Verdict | undefined;
   try {
     verdict = judge(env, argv, cwd, engine, first, python);
   } catch {
     verdict = undefined;
   }
-  return { exit: first.code, verdict };
+  return { exit, verdict };
 }
