@@ -42,6 +42,8 @@ export type View = {
   assets: YamlMap;
   /** An offer under the pool its provider names; the offered spelling stays the dispatch route. */
   shared: (pair: string) => string;
+  /** The ledger with each provider alias read as its pool, as Python's cooldown reader does. */
+  rows: readonly Row[];
 };
 
 /** The harness view where only global provider aliases shape it, else a defer. */
@@ -49,11 +51,12 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
   if (assets.has("harnesses")) deferNow("per-harness settings");
   const pools = assets.get("providers");
   const aliases = Array.isArray(pools) ? aliasMap(pools) : new Map<string, string>();
-  if (!Array.isArray(pools) || aliases.size === 0) return { assets, shared: (pair) => pair };
-  const named = (provider: unknown) =>
-    typeof provider === "string" && aliases.has(provider.toLowerCase());
-  if (rows.some((row) => row.event === "capacity" && named(row.provider)))
-    deferNow("a capacity row names a provider alias");
+  if (!Array.isArray(pools) || aliases.size === 0) return { assets, shared: (pair) => pair, rows };
+  const pooled = (row: Row): Row => {
+    const { provider } = row;
+    const pool = typeof provider === "string" ? aliases.get(provider.toLowerCase()) : undefined;
+    return pool === undefined ? row : { ...row, provider: pool };
+  };
   const bare = pools.map((pool) => {
     if (!(pool instanceof Map)) return pool;
     const copy: YamlMap = new Map();
@@ -65,7 +68,7 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
     const pool = aliases.get(pair.slice(0, at).toLowerCase());
     return pool === undefined ? pair : `${pool}${pair.slice(at)}`;
   };
-  return { assets: new Map(assets).set("providers", bare), shared };
+  return { assets: new Map(assets).set("providers", bare), shared, rows: rows.map(pooled) };
 }
 
 /**
@@ -88,8 +91,8 @@ export function requireDefaults(assets: YamlMap): boolean {
   for (const name of ["approved_fast", "approved_emergency"]) {
     const entries = preference(assets, name) ?? [];
     if (!Array.isArray(entries)) deferNow("unreadable approvals");
-    if (entries.some((entry) => entry instanceof Map && entry.has("until")))
-      deferNow("a pending grant");
+    if (entries.some((entry) => entry instanceof Map && (entry.has("until") || entry.has("when"))))
+      deferNow("a pending or conditional grant");
   }
   const emergency = preference(assets, "approved_emergency");
   return Array.isArray(emergency) && emergency.length > 0;

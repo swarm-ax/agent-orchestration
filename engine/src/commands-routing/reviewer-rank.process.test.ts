@@ -24,6 +24,7 @@ type Case = {
   preferences?: string[];
   risk?: string;
   implementer?: string;
+  ledger?: object[];
 };
 
 const stamp = (hours: number): string =>
@@ -37,6 +38,13 @@ const spare = [
   "windows:",
   `  - {window: 5h, used_percent: 20, resets_at: "${stamp(0.5)}", observed_at: "${stamp(-0.1)}"}`,
 ];
+
+/** A cooldown of the Codex model, then its success logged under the pool's alias. */
+const closedByAlias = [
+  { event: "capacity", provider: "codex", ts: stamp(-0.02), until: stamp(1) },
+  { event: "complete", provider: "cx", ts: stamp(-0.01), outcome: "ok" },
+].map((row) => ({ ...row, model: "gpt-6-2-sol" }));
+const goneByHand = pool("gm", "manual_reset: true", "status: exhausted");
 
 const picked: Case[] = [
   { name: "another family", offers: [OPUS, SOL] },
@@ -68,6 +76,12 @@ const picked: Case[] = [
   },
   { name: "high risk", offers: [OPUS, SOL], risk: "high" },
   {
+    name: "a success under a pool alias closes its cooldown",
+    offers: [SOL, SONNET],
+    pools: [...pool("claude"), ...pool("codex", "aliases: [cx]")],
+    ledger: closedByAlias,
+  },
+  {
     name: "an offer that may not review counts nowhere",
     offers: [SOL, "gm:gemini-pro-orchestrator-neon"],
     implementer: "gemini-4-neon",
@@ -95,6 +109,26 @@ const left: [Case, string][] = [
     "a fast service tier",
   ],
   [
+    {
+      name: "a grant Python may skip with a note",
+      offers: [SOL],
+      preferences: [
+        "approved_emergency:",
+        "  - {target: claude-opus-5-5@max, when: {role: [implementer]}}",
+      ],
+    },
+    "a pending or conditional grant",
+  ],
+  [
+    {
+      name: "a manual reset over an offer that may not review",
+      offers: [SOL, "gm:gemini-pro-orchestrator-neon"],
+      implementer: "gemini-4-neon",
+      pools: [...pool("codex"), ...goneByHand],
+    },
+    "a manual reset may be offered",
+  ],
+  [
     { name: "a reserve pool", offers: [SOL], pools: pool("codex", "policy: preserve") },
     "a reserve pick",
   ],
@@ -104,11 +138,11 @@ const left: [Case, string][] = [
   ],
   [
     {
-      name: "a pending grant",
+      name: "a pending or conditional grant",
       offers: [SOL],
       preferences: ["approved_emergency:", "  - {target: claude-opus-5-5@max, until: next-reset}"],
     },
-    "a pending grant",
+    "a pending or conditional grant",
   ],
 ];
 
@@ -127,6 +161,8 @@ function within(spec: Case, run: (home: string, rank: () => Pick | string) => vo
   try {
     const path = join(home, "assets.yaml");
     writeFileSync(path, assets(spec));
+    const rows = (spec.ledger ?? []).map((row) => `${JSON.stringify(row)}\n`);
+    writeFileSync(join(home, "ledger.jsonl"), rows.join(""));
     run(home, () => {
       let pick: Pick | undefined;
       const out = guarded(() => {

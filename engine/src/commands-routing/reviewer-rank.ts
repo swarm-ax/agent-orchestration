@@ -35,8 +35,7 @@ export type RankCall = {
 
 /**
  * Cut 6 records it. `candidates` and `scoreBreakdown` list the rungs that meet the tier, the chosen
- * one first; the mask counts every reason in Python's order; `notes` hold the spare-capacity and
- * same-family lines, as a chosen offer with a tier advisory of its own defers.
+ * one first. A chosen offer with a tier advisory of its own defers, so `notes` hold none.
  */
 export type Pick = {
   pair: string;
@@ -149,7 +148,11 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   const suffixOnly = found !== undefined && context.resolve(mid, false, true)[0] === undefined;
   const pool = models.providerState(context.assets, account, context.now).pool;
   if (ambiguous || (suffixOnly && pool.size === 0)) deferNow("model route needs Python");
-  if (found !== undefined && stageOf(author, found) === undefined) return;
+  if (found !== undefined && stageOf(author, found) === undefined) {
+    // Python's reset preview counts a pool's offers whoever wrote the work.
+    if (pool.get("manual_reset") === true) deferNow("a manual reset may be offered");
+    return;
+  }
   const note = (reason: string): undefined => {
     scan.notes.push([pair, reason]);
     const category = exclusion(reason);
@@ -228,10 +231,10 @@ function sameFamily(stage: 1 | 2 | 3, native: boolean, rt: string): string[] {
 
 function rank(call: RankCall, host: SelectHost): Pick {
   const { catalog, resolve, now } = host;
-  const { assets: given, shared } = viewed(host.assets, host.rows);
+  const { assets: given, shared, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
   const approvals = requireDefaults(given);
-  const assets = cooled(given, host.rows, resolve, now);
+  const assets = cooled(given, rows, resolve, now);
   const author = models.resolveImplementer(catalog, call.implementer);
   if (author === undefined) return deferNow("unknown implementer");
   const bump = call.risk === "high" ? 1 : 0;
