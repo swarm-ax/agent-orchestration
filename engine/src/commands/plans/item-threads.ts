@@ -22,24 +22,33 @@ export type ThreadFlags = {
   replace: string | undefined;
 };
 
-/** Takes the repeatable `--thread` out of the argv (argparse appends it); the rest parses as before. */
+/**
+ * Takes the repeatable `--thread` out of the argv (argparse appends it); the rest parses as before.
+ * A flag in `valued` keeps the token that follows it, so lifting a `--thread` never hands that
+ * flag another one. A value that starts with `-` still defers here or in the flag reader.
+ */
 export function takeThreads(
   rules: Rules,
   argv: readonly string[],
+  valued: readonly string[],
 ): { ids: string[] | undefined; rest: string[] } {
   const [ids, rest]: [string[], string[]] = [[], []];
-  for (let at = 0; at < argv.length; at++) {
+  let at = 0;
+  const next = (): string => {
+    const value = argv[++at];
+    if (value === undefined) return deferNow("flag value needs argparse");
+    rules.token(value);
+    return value;
+  };
+  for (; at < argv.length; at++) {
     const token = argv[at] ?? "";
     rules.token(token);
-    if (token !== "--thread" && !token.startsWith("--thread=")) {
-      rest.push(token);
-      continue;
-    }
-    const value = token === "--thread" ? argv[++at] : token.slice("--thread=".length);
-    if (value === undefined || value.startsWith("-")) deferNow("flag value needs argparse");
-    rules.token(value);
-    ids.push(value);
+    if (token === "--thread") ids.push(next());
+    else if (token.startsWith("--thread=")) ids.push(token.slice("--thread=".length));
+    else if (valued.includes(token)) rest.push(token, next());
+    else rest.push(token);
   }
+  if (ids.some((id) => id.startsWith("-"))) deferNow("flag value needs argparse");
   return { ids: ids.length > 0 ? ids : undefined, rest };
 }
 

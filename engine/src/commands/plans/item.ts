@@ -274,7 +274,7 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
       [name, sel].some((s) => s.startsWith("-"))
     )
       return runItem(argv, env);
-    const taken = takeThreads(rules, rest);
+    const taken = takeThreads(rules, rest, Object.keys(SPEC.valued));
     const flags = parseFlagsWith(rules, SPEC, taken.rest);
     const threads = threadFlags(flags, taken.ids);
     const json = flags.has("--json");

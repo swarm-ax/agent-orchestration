@@ -90,6 +90,18 @@ await runCases([
     args: ["p.md", "Fresh", "--new", "--thread=t-2", "--thread-harness=t3", ...NOW],
     files: { "p.md": bare },
   },
+  defers(
+    "a value flag left without its value",
+    untagged,
+    ["--note", "--thread", "t-3", "x"],
+    "argparse",
+  ),
+  defers(
+    "a harness flag left without its value",
+    untagged,
+    ["--thread-harness", "--thread=t", "x"],
+    "argparse",
+  ),
   defers("a thread value that starts a flag", untagged, ["--thread=-x"], "argparse"),
   defers("a tags cell that is not JSON", tagged("{"), ["--thread=t-2"], "Thread harnesses cell"),
   defers("--json beside a tags column", tagged(""), ["--note", "x", "--json"], "Thread harnesses"),
@@ -140,6 +152,23 @@ await runCases([
   beside("another plan with an astral digit", waiting("\u{1d7cf}"), {
     defers: true,
     reason: "text Python may read differently",
+  }),
+  // The oracle reads these as written: no emoji line is a code fence, no symbol in a ref is rewritten.
+  beside(
+    "an emoji line is not a code fence",
+    waiting("x")
+      .replace("Owner thread: t-9", "Owner thread: t-9\nRepo: o/r")
+      .replace("| ID |", "\u{1f6a7}\u{1f6a7}\u{1f6a7}\n| ID |"),
+    {
+      defers: true,
+      reason: "decision route",
+      files: { "p.md": untagged.replace("Owner thread: t-1", "Owner thread: t-1\nRepo: o/r") },
+    },
+  ),
+  beside("a ref with a symbol still matches", waiting("x").replace("| #1 |", "| ADR \u2605 |"), {
+    defers: true,
+    reason: "decision route",
+    files: { "p.md": untagged.replace("| #1 |", "| ADR \u2605 |") },
   }),
   beside("another plan with a letter that folds", waiting("Me\u017fsage"), {
     defers: true,

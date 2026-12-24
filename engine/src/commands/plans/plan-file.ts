@@ -175,11 +175,15 @@ export function viewPlan(path: string): Plan {
 const SYMBOL = pythonRegex(String.raw`[\p{So}\ufe0f]`, "gu");
 const WORD = pythonRegex(String.raw`\p{No}|(?=\p{L})[\u{10000}-\u{10FFFF}]`, "gu");
 
-/** A plan only searched for rows, never printed or written: those characters become stand-ins. */
+/**
+ * A plan only searched for rows, never printed or written. It is parsed as written, so no line
+ * changes shape and no cell changes value; those characters are only set aside to admit the rest.
+ */
 export function scanPlan(path: string): Plan {
   const base = readStable(path, readBounded);
-  const text = utf8.decode(base.bytes).replace(SYMBOL, "~").replace(WORD, "_");
-  return planOf(path, base, opaqueText(Buffer.from(text, "utf8"), "plan"));
+  const text = utf8.decode(base.bytes);
+  opaqueText(Buffer.from(text.replace(SYMBOL, "~").replace(WORD, "_"), "utf8"), "plan");
+  return planOf(path, base, text);
 }
 
 /** The oracle's `_atomic_text(expected=...)`: staged beside the plan, same mode, replaced only if unchanged. */
