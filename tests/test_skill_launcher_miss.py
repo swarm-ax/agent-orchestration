@@ -114,12 +114,13 @@ class MissPath(unittest.TestCase):
         self.marker = self.final.with_name("orch.verified")
         self.addCleanup(self.stop_background)
 
-    def call(self, *args, wrapper=(), timeout=20, pass_fds=(), **env):
+    def call(self, *args, wrapper=(), timeout=20, pass_fds=(), stdin=None, **env):
         # its own session, as a harness that kills the call's group would start it
         child = subprocess.Popen(
             [*wrapper, *self.shell, self.launcher, *args],
             env=self.env | env,
             cwd=self.root,
+            stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
@@ -168,6 +169,16 @@ class MissPath(unittest.TestCase):
 
     def hit(self):
         return f"{self.scripts}/orch.py|x\n".encode(), b"", 0
+
+    def host_without(self, *names):
+        # the host's own commands but these: the cache probe needs id, stat and find
+        tools = self.root / f"without-{'-'.join(names)}"
+        tools.mkdir()
+        for folder in ("/usr/bin", "/bin"):
+            for path in Path(folder).iterdir():
+                if path.name not in names and not os.path.lexists(tools / path.name):
+                    (tools / path.name).symlink_to(path)
+        return tools
 
     def leftovers(self):
         return sorted(p.name for p in self.entry.iterdir() if not p.name.startswith("skill."))
@@ -254,13 +265,17 @@ class MissPath(unittest.TestCase):
         lock = self.root / "job.lock"
         hold = 'exec 9>"$1"; flock -n 9 || exit 7; ' if shutil.which("flock") else ""
         wrapper = ("/bin/sh", "-c", hold + 'shift; exec "$@"', "sh", str(lock))
+        stdin, feed = os.pipe()
+        self.addCleanup(os.close, feed)
         try:
-            outcome = self.call("--help", wrapper=wrapper, pass_fds=[fd for _, fd in pipes])
+            outcome = self.call("--help", wrapper=wrapper, pass_fds=[fd for _, fd in pipes], stdin=stdin)
         finally:
-            for _, fd in pipes:
+            for fd in (stdin, *(fd for _, fd in pipes)):
                 os.close(fd)
         self.assertEqual(outcome, self.expected)
         self.assertTrue(self.mirror.started.wait(20))
+        with self.assertRaises(BrokenPipeError):  # nobody reads the caller's input any more
+            os.write(feed, b"x")
         for read, fd in pipes:
             with self.subTest(fd=fd):
                 self.assertTrue(select.select([read], [], [], 2)[0], "the pipe stays open")
@@ -444,11 +459,7 @@ class MissPath(unittest.TestCase):
             quiet(AO_BIN_CACHE_DIR=str(parent / "cache"))
             self.assertEqual(list(parent.iterdir()), [])
         with self.subTest("no curl or wget"):
-            tools = self.root / "tools"
-            tools.mkdir()
-            for name in ("uname", "python3"):
-                (tools / name).symlink_to(shutil.which(name))
-            quiet(PATH=f"{self.bin}:{tools}")
+            quiet(PATH=f"{self.bin}:{self.host_without('curl', 'wget')}")
             self.assertEqual(self.leftovers(), [".told"])
 
     def test_the_lock_holder_rechecks_the_pin_and_retry(self):
@@ -469,15 +480,13 @@ class MissPath(unittest.TestCase):
 
     def test_without_a_fallback_a_miss_starts_nothing(self):
         # a host without Python waits for a bounded download in a later change
-        tools = self.root / "tools"
-        tools.mkdir()
-        for name in ("uname", "curl"):
-            (tools / name).symlink_to(shutil.which(name))
-        for env in (dict(AO_NATIVE="require"), dict(PATH=f"{self.bin}:{tools}")):
+        self.lock_dir()
+        (self.entry / ".told").touch()  # a later call with the fallback reports it
+        for env in (dict(AO_NATIVE="require"), dict(PATH=f"{self.bin}:{self.host_without('python3')}")):
             stdout, stderr, code = self.call("--help", **env)
             self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
         self.settle()
-        self.assertEqual((self.pids("bg.start"), self.mirror.requests), ([], 0))
+        self.assertEqual((self.pids("bg.start"), self.mirror.requests, self.leftovers()), ([], 0, [".told"]))
 
     def test_a_hit_runs_the_binary_and_reads_no_miss_record(self):
         self.assertEqual(self.call("install")[2], 0)
