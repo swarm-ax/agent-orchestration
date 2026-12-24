@@ -1,9 +1,10 @@
-// Every file system call of the review ledger reader, failing with each errno or with a value that is
-// no OSError. An errno where Python's store stat raises (`_segment_stamp`, the rollup index probe)
-// is a ledger access error whatever `strict` is; one inside the read is an access error when strict
-// and defers otherwise; one Python never sees (a link swapped in, a folder it cannot list, a change
-// while reading) defers. Anything that is not an OSError propagates as it was thrown. The process
-// tests compare the errnos a real file system can produce with Python.
+// Every file system call of the review ledger reader (its own stat probe, then `ledgerLines`), failing
+// with each errno or with a value that is no OSError. An errno where Python's store stat raises
+// (`_segment_stamp`, the rollup index probe) is a ledger access error whatever `strict` is; one
+// inside the read is an access error when strict and defers otherwise; one Python never sees (a link
+// swapped in, a folder it cannot list, a change while reading) defers. Anything that is not an
+// OSError propagates as it was thrown. The process tests compare the errnos a real file system can
+// produce with Python.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -69,44 +70,41 @@ const strictly = (strict: boolean) => (strict ? "access" : "defer");
 /** Each target and what an errno there gives: by code, else `other`. */
 const CASES: readonly [string, Target, (code: Code, strict: boolean) => string][] = [
   [
-    "realpath of the folder",
-    { call: "realpathSync", nth: 1 },
-    (code) => (code === "ENOENT" ? "rows:0" : "access"),
-  ],
-  // An active file that is gone yet there after the read was created meanwhile: the read defers.
-  [
-    "lstat of the active file",
-    { call: "lstatSync", nth: 1, on: path },
-    (code) => (code === "ENOENT" ? "defer" : "access"),
-  ],
-  [
-    "lstat of the rollup index",
+    "the probe's lstat of the rollup index",
     { call: "lstatSync", nth: 1, on: `${path}.rollup` },
     (code) => (code === "ENOENT" ? "rows:2" : "access"),
   ],
   [
-    "lstat of an archive",
-    { call: "lstatSync", nth: 1, on: archive },
-    (code, strict) => (code === "ENOENT" ? strictly(strict) : "access"),
+    "the probe's lstat of the active file",
+    { call: "lstatSync", nth: 1, on: path },
+    (code) => (code === "ENOENT" ? "rows:2" : "access"),
   ],
-  ["lstat after the read", { call: "lstatSync", nth: 2, on: path }, () => "defer"],
-  ["listing the folder", { call: "readdirSync", nth: 1 }, () => "defer"],
-  ["listing the folder again", { call: "readdirSync", nth: 2 }, () => "defer"],
+  [
+    "realpath of the folder",
+    { call: "realpathSync", nth: 1 },
+    (code) => (code === "ENOENT" ? "rows:0" : "access"),
+  ],
+  // An active file that is gone yet there after the open was created meanwhile: the read defers.
   [
     "open of the active file",
     { call: "openSync", nth: 1, on: path },
     (code, strict) => (code === "ENOENT" || code === "ELOOP" ? "defer" : strictly(strict)),
   ],
+  ["fstat of the active file", { call: "fstatSync", nth: 1 }, (_code, strict) => strictly(strict)],
+  ["listing the folder", { call: "readdirSync", nth: 1 }, () => "defer"],
+  // The reader's stat of the active file, before and after the lines: `ledgerLines`' `unreachable`.
+  ["lstat before the lines", { call: "lstatSync", nth: 2, on: path }, () => "access"],
   [
     "open of an archive",
     { call: "openSync", nth: 1, on: archive },
     (code, strict) => (code === "ELOOP" ? "defer" : strictly(strict)),
   ],
-  ["fstat of the active file", { call: "fstatSync", nth: 1 }, (_code, strict) => strictly(strict)],
   ["fstat of an archive", { call: "fstatSync", nth: 2 }, (_code, strict) => strictly(strict)],
   ["read of an archive", { call: "readSync", nth: 1 }, (_code, strict) => strictly(strict)],
-  ["read of the active file", { call: "readSync", nth: 3 }, (_code, strict) => strictly(strict)],
   ["close of an archive", { call: "closeSync", nth: 1 }, (_code, strict) => strictly(strict)],
+  ["read of the active file", { call: "readSync", nth: 3 }, (_code, strict) => strictly(strict)],
+  ["listing the folder again", { call: "readdirSync", nth: 2 }, () => "defer"],
+  ["lstat after the lines", { call: "lstatSync", nth: 3, on: path }, () => "access"],
   ["close of the active file", { call: "closeSync", nth: 2 }, (_code, strict) => strictly(strict)],
 ];
 
@@ -133,26 +131,20 @@ void test("a value that is no OSError propagates from each call as it was thrown
         assert.equal(read(target, thrown, strict), "thrown", `${name} ${String(thrown)} ${strict}`);
 });
 
-void test("only an encoding error of the decoder is the ledger's UTF-8 error", () => {
-  const decode = (thrown: unknown, strict: boolean, validate = false) => {
-    mock.method(TextDecoder.prototype, "decode", () => {
-      throw thrown;
-    });
-    try {
-      return ledgerEntries(path, { events: ["review-round"], strict, validate });
-    } finally {
-      mock.restoreAll();
-    }
-  };
-  const encoding = Object.assign(new TypeError("bad"), {
-    code: "ERR_ENCODING_INVALID_ENCODED_DATA",
-  });
-  assert.throws(() => decode(encoding, true), LedgerAccessError);
-  assert.throws(() => decode(encoding, false), Defer);
-  assert.throws(() => decode(encoding, true, true), Defer);
-  for (const thrown of [new Defer("injected"), "boom", new TypeError("bug")])
+void test("invalid UTF-8 raises when strict; when lax or under validation it defers", () => {
+  const bad = join(folder, "bad", "ledger.jsonl");
+  fs.mkdirSync(join(folder, "bad"));
+  fs.writeFileSync(bad, Buffer.concat([Buffer.from(row("r1")), Buffer.from([0xff, 0x0a])]));
+  const decode =
+    (strict: boolean, validate = false) =>
+    () =>
+      ledgerEntries(bad, { events: ["review-round"], strict, validate });
+  assert.throws(decode(true), LedgerAccessError);
+  assert.throws(decode(false), (error: unknown) => error instanceof Defer);
+  for (const strict of [true, false])
     assert.throws(
-      () => decode(thrown, true),
-      (error: unknown) => error === thrown,
+      decode(strict, true),
+      (error: unknown) =>
+        error instanceof Defer && error.message === "an undecodable ledger under validation",
     );
 });

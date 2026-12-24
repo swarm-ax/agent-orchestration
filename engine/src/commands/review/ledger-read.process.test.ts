@@ -198,12 +198,25 @@ void test("prefilter: an escaped event, a BOM, brackets and malformed lines answ
   same([rounds(started), entries(started), entries(started, true)]);
 });
 
-void test("prefilter: a parsed line the decoder cannot keep exact defers, kept or not", () => {
-  // Over-deferral: the event name appears, so the line is parsed, and only then is it seen as no row.
-  defers({ active: [`{"event":"select","note":"review-round","big":123456789012345678901}`] });
-  defers({
-    active: [`{"event":"select","note":"review-round","x":${"[".repeat(210)}${"]".repeat(210)}}`],
+void test("a line that names an asked event yet is no such row answers as Python does", () => {
+  // JSON.parse reads it as json.loads does, so the Python-shaped decoder, which would defer, is not asked.
+  const needle = (extra: string) => `{"event":"select","note":"review-round",${extra}}`;
+  const read = ledger({
+    active: [
+      needle(`"big":123456789012345678901`),
+      needle(`"long":${"9".repeat(640)}`),
+      needle(`"x":${"[".repeat(198)}${"]".repeat(198)}`),
+      line("r1"),
+    ],
   });
+  same([rounds(read), entries(read), entries(read, true)]);
+  assert.deepEqual(
+    answer<{ run_id: string }>(rounds(read)).map((row) => row.run_id),
+    ["r1"],
+  );
+  // Past 640 digits Python's answer depends on PYTHONINTMAXSTRDIGITS; nesting decides RecursionError.
+  defers({ active: [needle(`"long":${"9".repeat(641)}`)] });
+  defers({ active: [needle(`"x":${"[".repeat(210)}${"]".repeat(210)}`)] });
   const skipped = ledger({
     active: [`{"event":"select","big":123456789012345678901}`, line("r1")],
   });
@@ -233,6 +246,9 @@ void test("a kept row that repeats a key, or holds NaN, a float or a big integer
   defers({ active: [line("b1").replace("}", ',"charge_v1":123456789012345678901}')] });
   defers({ active: [`{"event":"select","x":${"[".repeat(250)}${"]".repeat(250)}}`] });
   defers({ active: [`{"event":"select","x":${"[".repeat(1200)}${"]".repeat(1200)}}`] });
+  // A kept row JSON.parse refuses (NaN) is still checked for a repeated key.
+  const slow = `{"event":"review-round","repo":"o/r","repo":"o/r","ref":"PR-7","run_id":"d2","x":NaN}`;
+  assert.equal(local(entries(ledger({ active: [slow] }))), DEFER);
   const ignored = ledger({ active: [`{"event":"select","a":1,"a":2}`, line("r1")] });
   same([rounds(ignored)]);
 });
