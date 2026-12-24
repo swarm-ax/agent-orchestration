@@ -289,12 +289,37 @@ jobs:
           then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"
             echo 'No suite paths changed.'
+            exit 0
           else
             status=$?
-            echo 'run_suite=true' >> "$GITHUB_OUTPUT"
-            if [ "$status" -ne 1 ]; then
-              echo "::warning::Could not compare candidate paths (git diff exited $status); running the full suite."
+          fi
+          if [ "$status" -eq 1 ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # Pull requests run the suite only when they change the native build
+            # itself. The merge queue runs it for every other suite change.
+            native_build=(
+              '.github/workflows/native-engine.yml'
+              '.nvmrc'
+              'engine/package.json'
+              ':(glob)engine/**/pnpm-lock.yaml'
+              'engine/pnpm-workspace.yaml'
+              'engine/tsconfig.json'
+              'engine/tooling/cross/'
+              'engine/tooling/native-build*'
+              'engine/tooling/scratch-root.ts'
+              'scripts/worktree-setup.sh'
+              'tools/validation_key.py'
+            )
+            if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- "${native_build[@]}"; then
+              echo 'run_suite=false' >> "$GITHUB_OUTPUT"
+              echo 'The pull request does not change the native build; the merge queue runs the suite.'
+              exit 0
+            else
+              status=$?
             fi
+          fi
+          echo 'run_suite=true' >> "$GITHUB_OUTPUT"
+          if [ "$status" -ne 1 ]; then
+            echo "::warning::Could not compare candidate paths (git diff exited $status); running the full suite."
           fi
 
   native-linux-host:
