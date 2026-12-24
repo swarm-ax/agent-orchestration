@@ -103,9 +103,13 @@ function aliasTargets(pools: readonly Pool[]): Targets {
   return targets;
 }
 
-function canonical(pools: readonly Pool[], input: HostInput, provider: string): string {
+function canonical(
+  pools: readonly Pool[],
+  targets: Targets,
+  input: HostInput,
+  provider: string,
+): string {
   const { harness } = openThread(input);
-  const targets = aliasTargets(pools);
   const key = casefold(interpreted(provider));
   const own = pools.find((pool) => casefold(pool.id) === key)?.id;
   const found = new Set<string>();
@@ -140,6 +144,8 @@ export function openAssets(input: HostInput): AssetsView {
   const aliases = repoAliases(preference(assets, "ledger.repo_aliases"));
   const pools = poolsOf(assets.get("providers"));
   const followups = assets.get("followups");
+  // Validated whole when opened: a bad alias stops Python before any answer.
+  const targets = aliasTargets(pools);
   return {
     followups:
       !(followups === undefined || followups === null) &&
@@ -154,6 +160,6 @@ export function openAssets(input: HostInput): AssetsView {
       const key = baseName(name);
       return aliases.get(key) ?? key;
     },
-    canonicalProvider: (id) => canonical(pools, input, id),
+    canonicalProvider: (id) => canonical(pools, targets, input, id),
   };
 }

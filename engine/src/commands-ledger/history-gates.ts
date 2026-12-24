@@ -1,5 +1,5 @@
 // `history --gates` (`_gate_history` in orch_ledger_audit.py). Read only: no lock, no gate index.
-import { repoKey, validRepoName } from "../commands/landing/identity.ts";
+import { validRepoName } from "../commands/landing/identity.ts";
 import { instant } from "../commands/ledger/gate-rows.ts";
 import { gateLines, gateStats } from "../commands/ledger/gate-stats.ts";
 import type { HistoryAssets } from "../commands/ledger/history-assets.ts";
@@ -17,8 +17,7 @@ export function gateView(flags: Flags, source: HistoryAssets): LedgerCommandResu
   const name = text(flags, "--repo");
   if (flags.has("--repo") && !validRepoName(name))
     refuse("pass a canonical repository name or alias to --repo");
-  // `historyAssets` defers any repository alias, so the key is the whole answer.
-  const repo = name === "" ? "" : repoKey(name);
+  const repo = name === "" ? "" : source.repoKey(name);
   const filter = { since: since?.micros ?? null, repo, ref: text(flags, "--ref") };
   const stats = gateStats(rowsOf(source.folder, ["gate"]), { ...filter, routes: new Map() });
   return handled(0, gateLines(stats));

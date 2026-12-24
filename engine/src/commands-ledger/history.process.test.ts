@@ -198,9 +198,63 @@ const GATE_VIEWS: [string, string[]][] = [
 /** Longer than the reader's first buffer. */
 const LONG_ROW = `{"note":"${"x".repeat(2 ** 20)}"}\n`;
 
+const ALIASES = `preferences:
+  ledger:
+    repo_aliases: {demo-old: demo, "huerto-añejo": demo}
+providers:
+  - id: claude
+    aliases: {claude-local: [bramble]}
+  - id: codex
+    aliases: [thistle]
+followups:
+  - ref: PR-1
+`;
+const aliased: Setup = { home: { "ledger.jsonl": GATES + RICH, "assets.yaml": ALIASES } };
+
+const usage = (tier: unknown, thread: unknown = "run-1"): string =>
+  line({ event: "usage", ref: "PR-1", service_tier: tier, tier_thread: thread, provider: "codex" });
+const tiers = (rows: string, catalog?: string): Setup => ({
+  home: {
+    "ledger.jsonl": RICH + rows,
+    "assets.yaml": FOLLOWUPS,
+    ...(catalog === undefined ? {} : { "catalog.local.yaml": catalog }),
+  },
+});
+const STANDARD = usage("default") + usage(" Standard ") + usage("auto") + usage(null) + usage("");
+
 const handled: [string, string[], Setup][] = [
+  [
+    "an ambiguous provider alias",
+    [],
+    {
+      home: {
+        "ledger.jsonl": RICH,
+        "assets.yaml": "providers:\n  - id: a\n    aliases: [x]\n  - id: b\n    aliases: [x]\n",
+      },
+    },
+  ],
+  [
+    "gates beside an ambiguous provider alias",
+    ["--gates", "--repo", "demo"],
+    {
+      home: {
+        "ledger.jsonl": GATES,
+        "assets.yaml": "providers:\n  - id: a\n    aliases: [x]\n  - id: b\n    aliases: [x]\n",
+      },
+    },
+  ],
+  ["aliases", [], aliased],
+  ["aliases ref", ["--ref", "PR-1"], aliased],
+  ["aliases last", ["--last", "5"], aliased],
+  ["gates an aliased repo", ["--gates", "--repo", "demo-old"], aliased],
+  ["gates a canonical repo beside aliases", ["--gates", "--repo", "demo"], aliased],
   ["gates torn line", ["--gates"], ledger(GATES + '{"event":')],
   ["gates skipped NaN line", ["--gates"], ledger(GATES + '{"event":"select","x":NaN}\n')],
+  ["select without a model", [], ledger(line({ event: "select", ref: "a", provider: "p" }))],
+  ["standard tiers", [], tiers(STANDARD)],
+  ["standard tiers by ref", ["--ref", "PR-1"], tiers(STANDARD)],
+  ["standard tiers with a local catalog", [], tiers(STANDARD, "models:\n  - id: own\n")],
+  ["a fast tier on no tracked run", [], tiers(usage("fast", null) + usage("fast", "a b"))],
   ["a long row", [], ledger(LONG_ROW)],
   ...GATE_VIEWS.map(([name, args]): [string, string[], Setup] => [
     `gates ${name}`,
@@ -278,6 +332,29 @@ const handled: [string, string[], Setup][] = [
 ];
 
 const deferred: [string, string[], Setup][] = [
+  [
+    "an alias that is not a provider ID",
+    [],
+    { home: { "assets.yaml": "providers:\n  - id: a\n    aliases: ['b c']\n" } },
+  ],
+  ["a fast tier", [], tiers(usage("fast"))],
+  ["a priority tier", ["--ref", "PR-1"], tiers(usage("priority"))],
+  [
+    "local quirks that change the standard tiers",
+    [],
+    tiers(STANDARD, "quirks:\n  codex: {standard_service_tiers: [flex]}\n"),
+  ],
+  ["tiers with a broken local catalog", [], tiers(STANDARD, "index_versions: 1\n")],
+  [
+    "a repo alias cycle",
+    [],
+    { home: { "assets.yaml": "preferences:\n  ledger:\n    repo_aliases: {a: b, b: a}\n" } },
+  ],
+  [
+    "aliases beside an unmodelled section",
+    [],
+    { home: { "assets.yaml": "other: 1\nproviders:\n  - id: a\n    aliases: [b]\n" } },
+  ],
   ["gates torn gate line", ["--gates"], ledger(GATES + '{"event":"gate",')],
   ["gates json", ["--gates", "--json"], gates],
   ["gates with models", ["--gates", "--models"], {}],
@@ -295,11 +372,6 @@ const deferred: [string, string[], Setup][] = [
     "gates linked ledger",
     ["--gates"],
     { home: { real: GATES }, links: { "ledger.jsonl": "real" } },
-  ],
-  [
-    "gates repo aliases",
-    ["--gates", "--repo", "demo"],
-    { home: { "assets.yaml": "preferences:\n  ledger:\n    repo_aliases:\n      demo: other\n" } },
   ],
   ["context", ["--context", "--role", "orchestrator"], rich],
   ["context quality events", ["--context", "--quality-events"], rich],
@@ -342,9 +414,7 @@ const deferred: [string, string[], Setup][] = [
   ["float findings", [], ledger('{"event":"complete","ref":"a","findings":2.0,"outcome":"ok"}\n')],
   ["text findings", [], ledger(complete("a", { findings: "3" }))],
   ["lone surrogate", [], ledger('{"event":"select","model":"\\ud800","ref":"a"}\n')],
-  ["select without a model", [], ledger(line({ event: "select", repo: "r" }))],
   ["non-string model", [], ledger(select("a", { model: 5 }))],
-  ["tiered usage", [], ledger(line({ event: "usage", service_tier: "fast" }))],
   ["split layout", [], { home: { "assets.yaml": "preferences:\n  ledger:\n    layout: split\n" } }],
   ["harness overlay", [], { home: { "assets.yaml": "harnesses:\n  t3: {}\n" } }],
   ["bad policy", [], { home: { "assets.yaml": "providers:\n  - id: a\n    policy: sometimes\n" } }],

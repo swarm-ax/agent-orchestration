@@ -124,7 +124,7 @@ const cases: Case[] = [
   c("assets flag", retro("--repo", "r", "--assets", "a.yaml"), later),
   c("now flag", retro("--repo", "r", "--now", "2026-01-01T00:00:00+00:00"), later),
   c("closed issue", retro("--repo", "r", "--closed-issue", "#1"), later),
-  c("help", retro("--help"), later),
+  c("help", retro("--help")),
   c("abbreviated flag", retro("--rep", "r"), later),
   c("repeated flag", retro("--repo", "r", "--repo", "s"), later),
   c("positional", retro("--repo", "r", "extra"), later),

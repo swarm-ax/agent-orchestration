@@ -30,8 +30,6 @@ const digits = "[0-9](?:_?[0-9])*";
 const float = pythonRegex(
   String.raw`^ *[+-]?(?:(?:${digits}(?:\.(?:${digits})?)?|\.${digits})(?:[eE][+-]?${digits})?|[iI][nN][fF](?:[iI][nN][iI][tT][yY])?|[nN][aA][nN]) *$`,
 );
-// Tokens argparse still reads as a value although they start with `-`.
-const negative = pythonRegex(String.raw`^-(?:\d+|\d*\.\d+)$`);
 /** The known `Surface` options, or `null` when Python calls the field invalid. */
 function surfacePolicy(raw: string): Map<string, number | boolean> | null {
   const value = parseJson(raw);
@@ -65,11 +63,8 @@ function option(
 }
 
 /** `--expected-hours` as Python's argparse and `float()` read it. */
-function hoursFrom(argv: readonly string[], expected: string): number {
-  const next = argv[argv.indexOf("--expected-hours") + 1] ?? "";
-  const flagLike =
-    argv.includes("--expected-hours") && next.startsWith("-") && !negative.test(next);
-  if (flagLike || !float.test(expected)) deferNow("expected hours need argparse");
+function hoursFrom(expected: string): number {
+  if (!float.test(expected)) deferNow("expected hours need argparse");
   return Number(expected.trim().replaceAll("_", ""));
 }
 
@@ -96,7 +91,7 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     const phases = wholeNumber(given("--phases"));
     const children = wholeNumber(given("--children"));
     const expected = given("--expected-hours");
-    const expectedHours = hoursFrom(argv, expected);
+    const expectedHours = hoursFrom(expected);
     if (phases < 0 || children < 0 || !(expectedHours >= 0 && expectedHours < Infinity))
       return handled(1, [action("pass non-negative counts and finite expected hours")]);
     const assets = resolve(env.cwd, flagText(flags, "--assets", env.assetsPath));

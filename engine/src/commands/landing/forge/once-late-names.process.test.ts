@@ -21,13 +21,14 @@ type Answer = keyof typeof ANSWERS;
 const check = (name: string, status: string) => ({ name, required: true, status });
 const S = check("Сборка", "pending");
 // The design's rows (#1737 R2): the second probe's checks for R's stand-in `n`; row 6 brings R in
-// the first probe, which defers before any effect (R3).
+// the first probe, which defers before any effect (R3), and in row 8 both answers fail on Сборка.
 const ROWS: Readonly<Record<string, (n: string) => unknown[]>> = {
   "1 R pending": (n) => [check(n, "pending")],
   "2 R failure": (n) => [check(n, "failure")],
   "3 S and R pending": (n) => [S, check(n, "pending")],
   "4 S pending, R failure": (n) => [S, check(n, "failure")],
   "5 R success": (n) => [check(n, "success")],
+  "8 S failed, R pending": (n) => [check("Сборка", "failure"), check(n, "pending")],
 };
 /** The rows whose answers lead Python two ways, and the names the port's hold gives. */
 const SPLIT: Readonly<Record<string, string>> = {
@@ -96,6 +97,7 @@ type Declared = Extract<Compared, { declared: string }>;
  * lock, under the deadline. */
 function held(got: Declared, { row, answer, queue, fresh }: Case, label: string) {
   const first = got.fakes.findIndex((call) => call[0] === "forge" || call[0] === "state");
+  assert.ok(first >= 0, `${label}: no forge or state call`);
   const waited = got.fakes.slice(0, first).some((call) => call[0] === "sleep");
   const names = row === "6 R first" && waited ? RARE_NAME : SPLIT[row];
   assert.ok(answer === "A" && queue && names !== undefined, label);
@@ -121,7 +123,7 @@ function covered(seen: ReadonlyMap<string, number>, stats: string) {
       const other = `${adapter} queue ${row} B past the first probe`;
       assert.ok((seen.get(other) ?? 0) >= 5, `${other}: ${stats}`);
     }
-    for (const row of ["3 S and R pending", "5 R success"])
+    for (const row of ["3 S and R pending", "5 R success", "8 S failed, R pending"])
       for (const answer of ["A", "B"]) {
         const key = `${adapter} queue ${row} ${answer} past the first probe`;
         assert.ok((seen.get(key) ?? 0) >= 5, `${key}: ${stats}`);
