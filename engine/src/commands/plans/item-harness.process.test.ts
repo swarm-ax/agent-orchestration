@@ -81,6 +81,8 @@ export type Case = {
   dir?: string;
   /** Extra environment variables. */
   env?: Record<string, string>;
+  /** The work folder becomes a git checkout whose `origin` is this URL. */
+  git?: string;
 };
 type Box = { dir: string; home: string; work: string };
 function build(c: Case): Box {
@@ -95,6 +97,10 @@ function build(c: Case): Box {
   for (const [name, body] of Object.entries(c.files ?? {})) writeFileSync(join(work, name), body);
   if (c.link !== undefined) symlinkSync(c.link[1], join(work, c.link[0]));
   if (c.dir !== undefined) mkdirSync(join(work, c.dir));
+  if (c.git !== undefined) {
+    execFileSync("git", ["init", "-q", work]);
+    execFileSync("git", ["-C", work, "remote", "add", "origin", c.git]);
+  }
   return { dir, home, work };
 }
 function tree(dir: string): Record<string, string> {
