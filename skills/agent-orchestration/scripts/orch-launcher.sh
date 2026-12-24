@@ -142,11 +142,88 @@ s.Popen(["sh", sys.argv[1], "install", "--background"], stdin=s.DEVNULL, stdout=
         stderr=s.DEVNULL, start_new_session=True)' "$scripts/orch" 2>/dev/null || :
 }
 
+has_python() {
+  command -v python3 >/dev/null && [ -f "$scripts/orch.py" ]
+}
+
 python_cli() {
-  if command -v python3 >/dev/null && [ -f "$scripts/orch.py" ]; then
+  if has_python; then
     exec python3 "$scripts/orch.py" "$@"
   fi
   manual 'Python or the engine is unavailable'
+}
+
+# Sleep half a second where sleep accepts decimals, else one second.
+nap() {
+  if [ -n "${nap_cmd:-}" ]; then
+    $nap_cmd
+    waited=$((waited + nap_ms))
+  elif sleep 0.5 2>/dev/null; then
+    nap_cmd='sleep 0.5'
+    nap_ms=500
+    waited=$((waited + 500))
+  else
+    nap_cmd='sleep 1'
+    nap_ms=1000
+    sleep 1
+    waited=$((waited + 1000))
+  fi
+}
+
+# Clear .told when reporting a failed background install so a later fallback
+# call does not repeat it.
+report_failed() {
+  rm -f "$entry/.told" 2>/dev/null || :
+  case $reason in ''|*[!a-z_]*) reason=error ;; esac
+  manual "the background engine download failed ($reason)"
+}
+
+# Wait on a host with no Python fallback: start one shared background install,
+# poll the verified marker up to AO_ENGINE_WAIT_SECONDS (default 60), stop
+# early on failure, then run the verified binary.
+wait_install() {
+  [ -z "${AO_OFFLINE:-}" ] || manual 'Python is unavailable and AO_OFFLINE is set'
+  { command -v curl || command -v wget; } >/dev/null || manual 'Python is unavailable; install curl or wget'
+  clean_cache || manual 'Python is unavailable; choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks'
+  dir=$entry
+  while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir=${dir%/*}; done
+  [ -w "${dir:-/}" ] || manual 'Python is unavailable; choose a writable AO_BIN_CACHE_DIR'
+  if ! wanted; then
+    if [ -n "$what" ]; then
+      manual "the launcher cannot read $what, so it downloads no engine. $edit and retry"
+    elif [ "$choice" = ask ]; then
+      asked || :
+      manual "the pinned engine is not installed and $setting is ask; set it to auto to download it"
+    elif [ "$choice" = python ]; then
+      manual 'Python is unavailable and preferences.runtime.engine is python'
+    else
+      manual "Python is unavailable and $setting is $choice"
+    fi
+  fi
+  ! [ -f "$entry/.retry" ] || due || report_failed
+  probe=true
+  safe_cache 2>/dev/null || manual "Python is unavailable; ${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
+  if [ ! -e "$entry/.install" ] || stale "$entry/.install"; then
+    sh "$scripts/orch" install --background </dev/null >/dev/null 2>&1 &
+  fi
+  wait_seconds=${AO_ENGINE_WAIT_SECONDS:-60}
+  case $wait_seconds in ''|*[!0-9]*|????????*) wait_seconds=60 ;; esac
+  start=$(date +%s 2>/dev/null) || start=
+  case $start in ''|*[!0-9]*) start= ;; esac
+  waited=0
+  limit=$((wait_seconds * 1000))
+  nap_cmd=
+  nap_ms=0
+  while :; do
+    verified 2>/dev/null && run_native "$native" "$@"
+    ! [ -f "$entry/.retry" ] || due || report_failed
+    [ "$waited" -lt "$limit" ] || break
+    if [ -n "$start" ] && cur=$(date +%s 2>/dev/null); then
+      case $cur in ''|*[!0-9]*) ;; *) [ "$cur" -lt $((start + wait_seconds)) ] || break ;; esac
+    fi
+    nap
+  done
+  manual "timed out waiting ${wait_seconds}s for the engine download"
 }
 
 # Walk from a trusted parent. A sticky shared ancestor (e.g. /tmp) protects
@@ -394,10 +471,14 @@ skill_main() {
       fi
       verified 2>/dev/null && run_native "$native" "$@" 3<&-
       if [ -e "$native" ] || [ -h "$native" ]; then
-        if [ "$required" = true ] || ! command -v python3 >/dev/null; then manual 'invalid engine marker'; fi
+        if [ "$required" = true ] || ! has_python; then manual 'invalid engine marker'; fi
         printf 'action: run sh "%s/orch" install to repair the engine cache\n' "$scripts" >&2
-      elif [ "$required" = false ] && command -v python3 >/dev/null; then
-        background "${1:-}"
+      elif [ "$required" = false ]; then
+        if has_python; then
+          background "${1:-}"
+        else
+          wait_install "$@" 3<&-
+        fi
       fi
       break
     done 3<"$scripts/engine.txt"

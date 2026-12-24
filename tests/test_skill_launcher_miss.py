@@ -478,13 +478,11 @@ class MissPath(unittest.TestCase):
         self.assertEqual((self.mirror.requests, self.leftovers()), (1, ["orch", "orch.verified"]))
         self.assertEqual(len(list(self.entry.glob("skill.*"))), 1)
 
-    def test_without_a_fallback_a_miss_starts_nothing(self):
-        # a host without Python waits for a bounded download in a later change
+    def test_require_native_starts_nothing(self):
         self.lock_dir()
         (self.entry / ".told").touch()  # a later call with the fallback reports it
-        for env in (dict(AO_NATIVE="require"), dict(PATH=f"{self.bin}:{self.host_without('python3')}")):
-            stdout, stderr, code = self.call("--help", **env)
-            self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
+        stdout, stderr, code = self.call("--help", AO_NATIVE="require")
+        self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
         self.settle()
         self.assertEqual((self.pids("bg.start"), self.mirror.requests, self.leftovers()), ([], 0, [".told"]))
 
