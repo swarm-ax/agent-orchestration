@@ -4,12 +4,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -415,6 +418,77 @@ for (const spec of deferred)
       assert.deepEqual(result, { kind: "defer", reason: spec.reason });
       assert.equal(listing(box.root), before);
       assert.ok(existsSync(join(box.root, "home/ledger.jsonl")));
+    } finally {
+      rmSync(box.root, { recursive: true, force: true });
+    }
+  });
+
+const line = (row: object): string => `${JSON.stringify(row)}\n`;
+const ROUND = line({ ts: "2026-01-01T00:00:00+00:00", event: "review-round", ref: "item-2" });
+const appendedSince: readonly [string, (ledger: string) => void, string | undefined][] = [
+  [
+    "a selection took the run ID",
+    (l) => appendFileSync(l, `${TAKEN}\n`),
+    "the run ID was taken meanwhile",
+  ],
+  [
+    "a review round",
+    (l) => appendFileSync(l, ROUND),
+    "a round, cap or cooldown was recorded meanwhile",
+  ],
+  ["a line still being written", (l) => appendFileSync(l, '{"event":'), "ledger row needs Python"],
+  [
+    "a rotation",
+    (l) => {
+      renameSync(l, `${l}.archive-0000000000000001`);
+      writeFileSync(l, "");
+    },
+    "the ledger rotated meanwhile",
+  ],
+  [
+    "a replaced file",
+    (l) => {
+      copyFileSync(l, `${l}.tmp`);
+      renameSync(`${l}.tmp`, l);
+    },
+    "the ledger rotated meanwhile",
+  ],
+  [
+    "a new archive",
+    (l) => writeFileSync(`${l}.archive-0000000000000001`, ""),
+    "the ledger rotated meanwhile",
+  ],
+  [
+    "a whole row not yet ended",
+    (l) => appendFileSync(l, '{"event":"usage"}'),
+    "ledger row needs Python",
+  ],
+  [
+    "a cooldown",
+    (l) => appendFileSync(l, line({ event: "capacity" })),
+    "a round, cap or cooldown was recorded meanwhile",
+  ],
+  ["a usage row", (l) => appendFileSync(l, line({ event: "usage" })), undefined],
+];
+
+for (const [name, change, reason] of appendedSince)
+  await test(`record after the host's read: ${name}`, () => {
+    const box = sandbox({ name, home: { "ledger.jsonl": line({ event: "usage" }) } });
+    try {
+      const host = loadSelectHost(box.env);
+      change(join(box.root, "home/ledger.jsonl"));
+      // The locks a deferred record leaves are Python's own.
+      const unlocked = () =>
+        listing(box.root)
+          .split("\n")
+          .filter((entry) => !entry.includes(".lock.sqlite"));
+      const before = unlocked();
+      const result = guarded(() => {
+        recordSelection({ ...BASE, runId: "run-1" }, host, PICK, box.env);
+        return handled(0, []);
+      });
+      assert.equal(result.kind === "defer" ? result.reason : undefined, reason);
+      if (reason !== undefined) assert.deepEqual(unlocked(), before);
     } finally {
       rmSync(box.root, { recursive: true, force: true });
     }
