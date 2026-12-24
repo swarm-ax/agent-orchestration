@@ -34,6 +34,8 @@ type Case = {
   policy?: string;
   /** Where the remote's `HEAD` points: the checkout's commit or the one before it. */
   head?: "here" | "before";
+  /** The repository the checkout's remote names. */
+  remote?: string;
 };
 
 const LOCAL = (ref: string, repo = "orchard"): Row => ({
@@ -65,8 +67,8 @@ const rounds = (count: number, ref: string, identity: Row, repo = "orchard"): Ro
     outcome: "findings",
   }));
 
-const paused = (key: string, cell: string): Record<string, string> => ({
-  "plans/p.md": `# P
+const paused = (key: string, cell: string, plan = "p"): Record<string, string> => ({
+  [`plans/${plan}.md`]: `# P
 
 ## Current state
 <!-- orch:paused ${JSON.stringify({ [key]: "wait" })} -->
@@ -116,7 +118,7 @@ function sandbox(spec: Case): Sandbox {
   const git = (...args: string[]): string =>
     spawnSync("git", args, { cwd: work, env, encoding: "utf8" }).stdout.trim();
   git("init", "-q");
-  git("remote", "add", "origin", `https://${BASE}.git`);
+  git("remote", "add", "origin", `https://${spec.remote ?? BASE}.git`);
   const policy = `## Orchestration\n\n- Repo-name: orchard\n${spec.policy ?? ""}`;
   writeFileSync(join(work, "AGENTS.md"), policy);
   const commit = ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q"];
@@ -139,7 +141,7 @@ function sandbox(spec: Case): Sandbox {
 }
 
 /** The lines `selectHold` answers for, as `orch.py` prints them. */
-function python(box: Sandbox, call: HeldCall): { said: string[]; status: number | null } {
+function python(box: Sandbox, call: HeldCall): { said: string[]; held: boolean } {
   const flags: [string, string | undefined][] = [
     ["--ref", call.ref],
     ["--repo", call.repo],
@@ -155,11 +157,11 @@ function python(box: Sandbox, call: HeldCall): { said: string[]; status: number 
     timeout: 60_000,
   });
   const lines = done.stdout.split("\n").filter((line) => line !== "");
-  const stopped = done.status === 3;
-  const said = lines.filter(
-    (line) => line.startsWith("advisory: ") || (stopped && line.startsWith("action: ")),
-  );
-  return { said, status: done.status };
+  // The cap exits 3; a paused plan's hold exits 0.
+  const holding = (line: string): boolean =>
+    line.startsWith("action: hold ") || (done.status === 3 && line.startsWith("action: "));
+  const said = lines.filter((line) => line.startsWith("advisory: ") || holding(line));
+  return { said, held: said.some(holding) };
 }
 
 /** `review` preferences the host loader does not let through yet. */
@@ -282,7 +284,7 @@ for (const spec of answered)
         appendFileSync(box.env.assetsPath, `preferences:\n  review:\n${review.join("")}`);
       const own = python(box, call);
       assert.equal(result.kind, "handled", JSON.stringify(result));
-      assert.equal(own.status, spec.holds === true ? 3 : 0, own.said.join("\n"));
+      assert.equal(own.held, spec.holds === true, own.said.join("\n"));
       const lines = out?.hold === undefined ? [] : [`action: ${out.hold}`];
       assert.deepEqual([...(out?.advisories ?? []), ...lines], own.said);
       assert.equal(out?.shadowed === true, spec.advised === true);
@@ -293,11 +295,21 @@ for (const spec of answered)
     }
   });
 
-type Defer = Case & { reason: string; review?: Map<string, string> };
+/** `pythonSays`: a line `orch.py` prints for the call, which an answer would have to carry. */
+type Defer = Case & { reason: string; review?: Map<string, string>; pythonSays?: string };
+
+const UNVERIFIED: Row = {
+  version: 1,
+  kind: "unverified",
+  item_kind: "unknown",
+  item_id: "7",
+  claim: "",
+};
+const LONG = `github.com/${"acme".repeat(8)}/${"orchard".repeat(5)}`;
 
 const deferred: readonly Defer[] = [
   { name: "a blank ref", call: { ref: " " }, reason: "a blank or very long ref" },
-  { name: "a very long ref", call: { ref: "a".repeat(161) }, reason: "a blank or very long ref" },
+  { name: "a very long ref", call: { ref: "a".repeat(65) }, reason: "a blank or very long ref" },
   { name: "a ref of another form", call: { ref: "r#7" }, reason: "ref form needs the claim rules" },
   {
     name: "repository transfers",
@@ -309,6 +321,50 @@ const deferred: readonly Defer[] = [
     call: { ref: PULL },
     files: paused("ref acme/orchard#7", "#7"),
     reason: "a plan may pause this ref",
+  },
+  {
+    name: "a whole-plan pause on the plan named as the ref",
+    files: paused("plan", "other-item", "cut-a"),
+    reason: "a plan may pause this ref",
+    pythonSays: "action: hold plan cut-a until the owner resumes it",
+  },
+  {
+    name: "a number's own round, which Python advises on",
+    call: { ref: "#7" },
+    rows: rounds(1, "#7", UNVERIFIED),
+    reason: "an unverified number's own rounds print an advisory",
+    pythonSays: "advisory: #7 (cap) current=same shadow=unresolved",
+  },
+  {
+    name: "a ref Python cuts short",
+    call: { ref: `${LONG}#7` },
+    remote: LONG,
+    rows: rounds(1, `${LONG}#7`.replaceAll("/", "-").replaceAll("#", "-").slice(0, 64), {
+      ...PROVEN,
+      repo_path: LONG.slice("github.com/".length),
+      proof: { fetch: LONG },
+    }),
+    reason: "a blank or very long ref",
+    pythonSays: "advisory: ",
+  },
+  {
+    name: "a number with a leading zero",
+    call: { ref: "007" },
+    rows: [foreignRound],
+    reason: "a ref Python reads another way",
+  },
+  {
+    name: "a pr number without a dash",
+    call: { ref: "pr7" },
+    rows: [foreignRound],
+    reason: "a ref Python reads another way",
+  },
+  // Python counts no round under the name an empty ref cleans to.
+  {
+    name: "the placeholder ref at its cap",
+    call: { ref: "item" },
+    rows: atCap("item"),
+    reason: "a ref Python reads another way",
   },
   {
     name: "a plan pausing the label",
@@ -382,9 +438,19 @@ for (const spec of deferred)
     try {
       if (spec.call?.repoDir === "pkg") mkdirSync(join(box.env.cwd, "pkg"));
       const before = readFileSync(join(box.root, "home/ledger.jsonl"), "utf8");
-      const { result } = engine(box, { ref: "cut-a", ...spec.call }, spec.review);
+      const call = { ref: "cut-a", ...spec.call };
+      const { result } = engine(box, call, spec.review);
       assert.deepEqual(result, { kind: "defer", reason: spec.reason });
       assert.equal(readFileSync(join(box.root, "home/ledger.jsonl"), "utf8"), before);
+      // Python writes to the ledger, so it runs last.
+      const says = spec.pythonSays;
+      if (says !== undefined) {
+        const { said } = python(box, call);
+        assert.ok(
+          said.some((line) => line.startsWith(says)),
+          said.join("\n"),
+        );
+      }
     } finally {
       rmSync(box.root, { recursive: true, force: true });
     }

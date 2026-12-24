@@ -85,7 +85,9 @@ export function requireNoPause(
       return deferNow("invalid pause record");
     }
     if (keys.length === 0) continue;
-    if ((named ?? wanted) === undefined || mayHold(path, keys, number, spelled))
+    // A whole-plan pause also holds a ref that is the plan's own name, whatever its text says.
+    const own = ref === name.slice(0, -".md".length);
+    if (own || (named ?? wanted) === undefined || mayHold(path, keys, number, spelled))
       deferNow("a plan may pause this ref");
   }
 }

@@ -14,6 +14,10 @@ import { deferNow, type RoutingEnv } from "./types.ts";
 // The refs Python reads a number from: `7`, `#7`, `pr-7` and `name#7`.
 const CLAIM = pythonRegex(String.raw`^(?:pr[-_ #]*|#|[\w./-]+#)?0*([0-9]+)\Z`, "i");
 
+// `pr7` and `007` name a number to the claim rules and not to the rows' readers; `item` is what an
+// empty ref cleans to.
+const ODD = pythonRegex(String.raw`^(?:pr[0-9]|#?0|item\Z)`, "i");
+
 type Where = Parameters<typeof git>[0];
 
 export type Item = Subject & { number: string | undefined };
@@ -34,6 +38,7 @@ export function itemOf(
     return { ...subject, number: pull[2] };
   }
   if (!portedRef(ref)) deferNow("ref form needs the claim rules");
+  if (ODD.test(ref)) deferNow("a ref Python reads another way");
   const identity: Record<string, unknown> = refIdentity(repo, ref);
   const number = CLAIM.exec(ref)?.[1];
   const aliases = repoAliases(assets);

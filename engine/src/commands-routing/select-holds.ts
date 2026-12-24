@@ -47,7 +47,8 @@ function capHold(
 
 function held(call: HeldCall, host: SelectHost, env: RoutingEnv): SelectHold {
   const { ref } = call;
-  if (ref.trim() === "" || ref.length > 160) deferNow("a blank or very long ref");
+  // Python cuts a cleaned ref at 64 characters and advises on what then differs.
+  if (ref.trim() === "" || ref.length > 64) deferNow("a blank or very long ref");
   const inside = (call.repoDir ?? "") !== "";
   const where = { cwd: resolve(env.cwd, call.repoDir ?? ""), env: env.env };
   const root = inside ? requireRoot(where) : env.repoRoot;
@@ -61,6 +62,8 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv): SelectHold {
   const rows = [...host.rows, ...host.unranked].map((row) => ({ row }));
   const { rounds, round, other } = scanItem(rows, false, item);
   if (other) deferNow("another repository's row has an advisory of its own");
+  if (rounds.length > 0 && item.identity["kind"] === "unverified")
+    deferNow("an unverified number's own rounds print an advisory");
   const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
   const shadowed = round ? true : undefined;
   // Python reads the repository policy only for its own repository or a named checkout.
