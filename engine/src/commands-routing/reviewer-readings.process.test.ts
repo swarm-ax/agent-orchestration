@@ -9,7 +9,7 @@ import test from "node:test";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import type { Row } from "./rank.ts";
 import { stageOf, supersede } from "./reviewer-identity.ts";
-import { nextReset, pacing } from "./reviewer-pacing.ts";
+import { nextReset, pacing, partitions } from "./reviewer-pacing.ts";
 import { guarded, handled } from "./types.ts";
 
 const scripts = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts");
@@ -24,7 +24,7 @@ policy=orch._sibling_module("orch_review_policy")
 ranking=orch._sibling_module("orch_ranking")
 job=json.load(sys.stdin)
 now=datetime.fromtimestamp(job["now"]/1000,timezone.utc)
-out={"pools":[],"stages":[],"keys":[]}
+out={"pools":[],"stages":[],"keys":[],"partitions":[bool(quota.partitions_quota(orch,p)) for p in job["partitions"]]}
 for case in job["pools"]:
     p,g=case["pool"],case.get("group")
     over,_=quota.window_pace_state(orch,p,g,now,margin_pct=10)
@@ -101,6 +101,27 @@ const POOLS: PoolCase[] = [
     pool: { id: "a", resets_at: iso(2) },
     group: { name: "g", resets_at: iso(9) },
   },
+  {
+    name: "an empty group of separate pools",
+    pool: { id: "antigravity", ...window(20, 0.5) },
+    group: {},
+  },
+];
+
+const PARTITIONS = [
+  { id: "antigravity" },
+  { id: "Antigravity" },
+  { id: "antigravity", probe: {} },
+  { id: "antigravity", probe: { kind: null } },
+  { id: "antigravity", probe: { kind: "" } },
+  { id: "antigravity", probe: { kind: "codex" } },
+  { id: "antigravity", policy: "avoid" },
+  { id: "antigravity", pay_per_use: true },
+  { id: "gemini" },
+  { id: "x", probe: { kind: "antigravity" } },
+  { id: "x", policy: "avoid", probe: { kind: "antigravity" } },
+  { id: "x", groups: [{ window: "5h" }] },
+  { id: "x", groups: [{ name: "g" }] },
 ];
 
 const model = (id: string, family: string, more: object = {}) => ({ id, family, ...more });
@@ -151,6 +172,7 @@ function python(): {
   }[];
   stages: (number | null)[];
   keys: number[][];
+  partitions: boolean[];
 } {
   const job = {
     now: NOW,
@@ -159,6 +181,7 @@ function python(): {
     models: MODELS,
     rows: ROWS,
     catalog: CATALOG,
+    partitions: PARTITIONS,
   };
   const run = spawnSync("python3", ["-I", "-c", ORACLE, scripts], {
     encoding: "utf8",
@@ -192,6 +215,11 @@ for (const [at, one] of POOLS.entries())
     const reset = nextReset(pool, group, ending, now);
     assert.equal(reset, want.reset ?? Infinity);
   });
+
+void test("which pools split into separate quota groups", () => {
+  const got = PARTITIONS.map((one) => partitions(map(one)));
+  assert.deepEqual(got, oracle.partitions);
+});
 
 void test("which models may review the author, and in what order of preference", () => {
   const got = MODELS.map((one) => {

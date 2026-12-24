@@ -15,7 +15,6 @@ const ALIASES = new Map([
   ["session", "5h"],
   ["daily", "1d"],
 ]);
-const INFERRED = pythonRegex("antigravity|gemini", "i");
 const DAY = 86_400_000;
 const CADENCES = new Map([
   ["session", DAY / 4.8],
@@ -33,14 +32,20 @@ const windowsOf = (scope: YamlMap): YamlMap[] => {
   return Array.isArray(windows) ? windows.filter((one): one is YamlMap => one instanceof Map) : [];
 };
 
+/** `infer_probe`: the probe an `avoid` or metered pool never gets, else its own or its id's. */
+function probeKind(pool: YamlMap): YamlValue | undefined {
+  if (pool.get("policy") === "avoid") return undefined;
+  const probe = pool.get("probe");
+  const own = probe instanceof Map ? probe.get("kind") : undefined;
+  if (own !== undefined && models.truthy(own)) return own;
+  const id = pool.get("id");
+  if (models.truthy(pool.get("pay_per_use")) || typeof id !== "string") return undefined;
+  return id.toLowerCase();
+}
+
 /** `partitions_quota`: the pool's groups are separate pools rather than per-model caps. */
 export function partitions(pool: YamlMap): boolean {
-  const probe = pool.get("probe");
-  const kind = probe instanceof Map ? probe.get("kind") : undefined;
-  if (kind === "antigravity") return true;
-  const id = pool.get("id");
-  if (kind === undefined && typeof id === "string" && INFERRED.test(id))
-    deferNow("an inferred probe kind");
+  if (probeKind(pool) === "antigravity") return true;
   const groups = pool.get("groups");
   return (
     Array.isArray(groups) &&
@@ -81,7 +86,8 @@ function reading(scope: YamlMap, window: YamlMap, now: models.Now): Reading | un
 /** `_pacing_windows`: the windows that bind an offer, a scope without any counting as one. */
 function readings(pool: YamlMap, group: YamlMap | undefined, now: models.Now): Reading[] {
   const scopes: YamlMap[] = [];
-  const separate = group !== undefined && partitions(pool) && windowsOf(pool).length === 0;
+  const separate =
+    group !== undefined && group.size > 0 && partitions(pool) && windowsOf(pool).length === 0;
   if (!separate) scopes.push(pool);
   if (group !== undefined) scopes.push(group);
   const found: Reading[] = [];
