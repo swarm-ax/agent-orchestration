@@ -29,10 +29,17 @@ function missing({ work, git }: Pick<Checkout, "work" | "git">): string {
   return join(work, ".git", "objects", id.slice(0, 2), id.slice(2));
 }
 
-/** Moves the policy to its own file as `r`, leaving `name` in a section of AGENTS.md no reader takes. */
-function move({ work, commit }: Checkout, name: string): void {
-  writeFileSync(join(work, "AGENTS.md"), policy(name).replace("Orchestration", "Notes"));
+/** Commits the policy to its own file as `r`, and drops the AGENTS.md section without committing
+ * that, so that no later commit holds what the earlier one declared. */
+function supersede({ work, commit }: Checkout): void {
   commit(".agents/orchestration.md", "- Repo-name: r\n");
+  writeFileSync(join(work, "AGENTS.md"), "## Notes\n");
+}
+
+/** Removes the object `name` resolves to, as a clone that never fetched it would lack it. */
+function drop({ work, git }: Checkout, name: string): void {
+  const id = git("rev-parse", name);
+  rmSync(join(work, ".git", "objects", id.slice(0, 2), id.slice(2)));
 }
 
 await runCases([
@@ -48,6 +55,13 @@ await runCases([
     defers: true,
   },
   {
+    name: "a clone without an old tree",
+    history: ["work"],
+    ledger: row("other"),
+    prepare: (repo) => drop(repo, "HEAD~1^{tree}"),
+    defers: true,
+  },
+  {
     name: "an earlier name outside ASCII",
     history: ["café"],
     ledger: row("café"),
@@ -60,9 +74,7 @@ await runCases([
     prepare: (repo) => {
       const { git, commit } = repo;
       commit("AGENTS.md", policy("old"));
-      move(repo, "old");
-      git("add", "AGENTS.md");
-      git("commit", "-qm", "heading");
+      supersede(repo);
       git("config", "log.showRoot", "false");
     },
     defers: true,
@@ -81,9 +93,7 @@ await runCases([
       commit("main", "main");
       git("merge", "-q", "--no-commit", "side");
       commit("AGENTS.md", policy("merged"));
-      move(repo, "merged");
-      git("add", "AGENTS.md");
-      git("commit", "-qm", "heading");
+      supersede(repo);
       git("config", "log.diffMerges", "off");
     },
     defers: true,
