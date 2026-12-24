@@ -87,6 +87,12 @@ const cases: Case[] = [
   run("a ledger and no thread at work", host({ "ledger.jsonl": LEDGER }, [])),
   run("the usage ledger on and no stalled block", host({ "assets.yaml": USAGE_ON }, [])),
   run(
+    "the usage ledger on and a finished thread",
+    host({ "assets.yaml": USAGE_ON }, [
+      { ...thread(), status: "idle", last_run_outcome: "completed" },
+    ]),
+  ),
+  run(
     "the usage ledger on and a stalled block claimed today",
     host({ "assets.yaml": USAGE_ON, "plans/.conversations.tick.json": claimed }, [STALLED]),
   ),
@@ -100,6 +106,7 @@ const cases: Case[] = [
     "the launcher's other variables",
     host({}, [thread()], {
       vars: {
+        GIT_EDITOR: "true",
         AO_NATIVE: "0",
         AO_ENGINE_SHADOW: "0",
         AO_ENGINE_RECORD: "x",
@@ -113,6 +120,37 @@ const cases: Case[] = [
   run(
     "a worktree summary of another checkout",
     host({ [`.worktrees-${"0".repeat(64)}.json`]: "{}\n" }, [thread()], repo),
+  ),
+  run(
+    "a worktree summary outside a checkout",
+    host({ [`.worktrees-${"0".repeat(64)}.json`]: "{}\n" }),
+  ),
+  tick(
+    "assets in a folder that does not exist",
+    ["--snapshot", "s.json", "--plans-dir", "plans", ...NOW],
+    {
+      files: { "s.json": JSON.stringify({ threads: [thread()] }), "plans/p.md": plan() },
+      assetsAt: "nowhere/assets.yaml",
+      mutates: true,
+    },
+  ),
+  run("an empty provider list", host({ "assets.yaml": "providers: []\n" })),
+  run("a provider list left empty", host({ "assets.yaml": "providers:\n" })),
+  run(
+    "fast flags off, a ledger and a thread at work",
+    host({ "assets.yaml": prefs("usage", "flag_unapproved_fast: false"), "ledger.jsonl": LEDGER }),
+  ),
+  run("a stalled block with the usage ledger off", host({}, [STALLED])),
+  ...[
+    ["finished", "completed"],
+    ["cancelled", "cancelled"],
+  ].map(([name = "", outcome = ""]) =>
+    run(
+      `a ledger and a ${name} thread`,
+      host({ "ledger.jsonl": LEDGER }, [
+        { ...thread(), status: "idle", last_run_outcome: outcome },
+      ]),
+    ),
   ),
 
   defers(
@@ -142,6 +180,11 @@ const cases: Case[] = [
     "a Codex home under the tilde",
     host({}, [thread()], { vars: { CODEX_HOME: "~/c" } }),
     "tier settings path needs Python",
+  ),
+  defers(
+    "an empty Codex home beside a Codex config",
+    host({ ".codex/config.toml": 'model = "x"\n' }, [thread()], { vars: { CODEX_HOME: "" } }),
+    "fast tier settings need Python",
   ),
   defers(
     "a local catalog",
@@ -205,6 +248,27 @@ const scripts = new URL("../../../../skills/agent-orchestration/scripts/", impor
 const LOCATION =
   "import sys; sys.path.insert(0, sys.argv[1]); import orch_worktrees as w; " +
   "print(w._worktree_summary_location(None, sys.argv[2])[0])";
+
+await test("the batch tick defers on an empty home folder", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tick-host-"));
+  try {
+    mkdirSync(join(dir, "plans"));
+    writeFileSync(join(dir, "s.json"), JSON.stringify({ threads: [thread()] }));
+    writeFileSync(join(dir, "plans/p.md"), plan());
+    // Python's `expanduser` reads an empty HOME as the root folder.
+    const vars = { PATH: process.env.PATH, HOME: "", LANG: "C.UTF-8", TZ: process.env.TZ };
+    const result = runTick(["--snapshot", "s.json", ...NOW], {
+      cwd: dir,
+      assetsPath: join(dir, "assets.yaml"),
+      home: "",
+      env: vars,
+    });
+    assert.deepEqual(result, { status: "defer", reason: "tier settings path needs Python" });
+    assert.deepEqual(readdirSync(join(dir, "plans")), ["p.md"], "a deferral must not write");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 await test("the batch tick defers on its own checkout's worktree summary", () => {
   const dir = mkdtempSync(join(tmpdir(), "tick-host-"));
