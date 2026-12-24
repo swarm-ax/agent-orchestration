@@ -18,13 +18,30 @@ const marker = pythonRegex(String.raw`^[&!*>|%@?"']`);
 const opener = pythonRegex(String.raw`^[\[{]`);
 const flow = pythonRegex(String.raw`^(?:\[.*\]|\{.*\})$`);
 const anchor = pythonRegex(String.raw`[&!*]`);
-const numeric = pythonRegex(String.raw`(-?\.?[0-9][0-9_.]*(?:[eE][+-]?[0-9]+)?)`);
+// What both parsers read as a number; every other unquoted scalar stays a string.
+const number = pythonRegex(String.raw`^-?[0-9]+(?:\.[0-9]+)?\Z`);
+const delimiter = pythonRegex(String.raw`[\[\]{},:]`);
 // Rounding can turn a float, which Python refuses as an integer, into one.
-const inexact = (token: string, at: number): boolean =>
-  at % 2 === 1 &&
-  (token.length >= 15 || (pythonRegex("[.eE]").test(token) && Number.isInteger(Number(token))));
-const foreign = pythonRegex(String.raw`[^\x00-\x7F]|\?`); // "?" marks an explicit key
-const SPACES = ["\t", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"];
+const inexact = (part: string): boolean => {
+  const token = part.trim();
+  return (
+    number.test(token) &&
+    (token.length >= 15 || (token.includes(".") && Number.isInteger(Number(token))))
+  );
+};
+// Beyond ASCII only letters, marks, punctuation and symbols: no digit, space, separator or format
+// character, which either parser may read as more than text. "?" marks an explicit key.
+const foreign = pythonRegex(String.raw`[^\x00-\x7F\p{L}\p{M}\p{P}\p{S}]|\?`);
+const SPACES = "\t \r \v \f \x1c \x1d \x1e \x1f \x85 \u2028 \u2029".split(" ");
+// A quoted key is read as its unquoted spelling, so it can collide with a plain one.
+const bareKey = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
+const dashed = pythonRegex(String.raw`^ *(?:- +)+\Z`);
+const trailer = pythonRegex(String.raw`^ *(?:#.*)?\Z`);
+// A bracket that does not open or close a whole node: Python reads text, or one map over two.
+const stray = pythonRegex(String.raw`[^\[{,: ] *[\[{]|[\]}] *[^\]}, ]`);
+const openQuote = pythonRegex(String.raw`(?<![^\s\[{,:])["']`);
+// Python reads such a dash item as a map even though the key is not one `line` reads.
+const nestedItem = pythonRegex(String.raw`^[^\s"'{\[][^:]*:(\s|$)`);
 
 function balanced(value: string): boolean {
   const open: string[] = [];
@@ -40,7 +57,9 @@ function uniqueFlowKeys(value: string): boolean {
   let rest = value;
   for (let inner = innermost.exec(rest); inner; inner = innermost.exec(rest)) {
     const body = inner[0].startsWith("{") ? inner[0].slice(1, -1) : "";
-    const parts = body.split(",").filter((part) => part.trim() !== "");
+    const parts = body.split(",");
+    // Python drops only a blank last part; two blank ones are a repeated empty key.
+    if (parts.at(-1)?.trim() === "") parts.pop();
     const keys = parts.map((part) => part.slice(0, part.indexOf(":")).trim());
     if (parts.some((part) => !part.includes(":")) || new Set(keys).size < keys.length) return false;
     rest = rest.slice(0, inner.index) + "0" + rest.slice(inner.index + inner[0].length);
@@ -51,7 +70,9 @@ function uniqueFlowKeys(value: string): boolean {
 function plainValue(value: string): boolean {
   if (marker.test(value)) return false;
   if (!opener.test(value)) return true;
-  return flow.test(value) && balanced(value) && !anchor.test(value) && uniqueFlowKeys(value);
+  // A quote left open would hide brackets from Python.
+  if (!flow.test(value) || openQuote.test(value) || stray.test(value)) return false;
+  return balanced(value) && !anchor.test(value) && uniqueFlowKeys(value);
 }
 
 type Level = { indent: number; keys: Set<string>; seq: boolean };
@@ -61,6 +82,7 @@ function entryOf(text: string): Entry | undefined {
   const match = line.exec(text);
   if (match === null) return undefined;
   const [, spaces = "", dash, key, value, item] = match;
+  if (dash !== undefined && item !== undefined && nestedItem.test(item)) return undefined;
   return {
     indent: spaces.length + (dash === undefined ? 0 : 2),
     dash: dash !== undefined,
@@ -88,26 +110,32 @@ function place(levels: Level[], entry: Entry, opened: boolean): boolean {
   return true;
 }
 
+/** The line with each quoted key unquoted and each other quoted scalar as `q`. */
+function unquotedLine(source: string): string | undefined {
+  const pieces = source.split(quoted);
+  for (let at = 1; at < pieces.length; at += 2) {
+    const before = at === 1 ? (pieces[0] ?? "") : "";
+    const key = pieces[at + 1]?.trimStart().startsWith(":") === true;
+    const content = pieces[at]?.slice(1, -1) ?? "";
+    // Python reads a dash item that opens with a quote as one scalar, never as a map.
+    if (dashed.test(before) && !trailer.test(pieces.slice(at + 1).join(""))) return undefined;
+    if (key && !bareKey.test(content)) return undefined;
+    pieces[at] = key ? content : "q";
+  }
+  return pieces.join("");
+}
+
 function plainYaml(text: string): boolean {
   if (SPACES.some((char) => text.includes(char))) return false;
-  const names: string[] = [];
   const levels: Level[] = [];
   let opened = true;
   for (const source of text.split("\n")) {
-    const pieces = source.split(quoted);
-    if (pieces.some((part, at) => at % 2 === 0 && at > 0 && part.trimStart().startsWith(":")))
-      return false;
-    const parts = pieces.map((part, at) => {
-      if (at % 2 === 0) return part;
-      if (!names.includes(part)) names.push(part);
-      return `q${names.indexOf(part)}`;
-    });
-    const bare = parts.join("").replace(comment, "");
+    const bare = unquotedLine(source)?.replace(comment, "");
     if (bare === "") continue;
-    if (foreign.test(bare) || bare.split(numeric).some(inexact)) return false;
+    if (bare === undefined || foreign.test(bare)) return false;
     const entry = entryOf(bare);
-    if (entry === undefined || !plainValue(entry.value) || !place(levels, entry, opened))
-      return false;
+    if (entry === undefined || entry.value.split(delimiter).some(inexact)) return false;
+    if (!plainValue(entry.value) || !place(levels, entry, opened)) return false;
     opened = entry.key !== undefined && entry.value === "";
   }
   return true;

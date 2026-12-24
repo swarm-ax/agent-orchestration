@@ -5,7 +5,7 @@ const KINDS: readonly YamlValue[] = ["ui-review", "preferred-review", "resume"];
 const PRINTABLE = pythonRegex(String.raw`^[ -~]*\Z`);
 const TIER = pythonRegex(String.raw`^t[1-4]\Z`);
 const STAMP = pythonRegex(
-  String.raw`^[1-9]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)\Z`,
+  String.raw`^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.([0-9]{3}|[0-9]{6}))?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\Z`,
 );
 const text = (value: YamlValue | undefined): value is string =>
   typeof value === "string" && value !== "";
