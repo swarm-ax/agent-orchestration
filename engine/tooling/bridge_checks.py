@@ -46,6 +46,7 @@ def reject_interpreter(event, args):
         os._exit(97)
 sys.addaudithook(reject_interpreter)
 sys.argv = sys.argv[1:]
+os.environ["_AO_LAUNCHER_PID"] = str(os.getpid())  # Python's own answer, as the bridge runs it
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 

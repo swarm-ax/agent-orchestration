@@ -87,7 +87,7 @@ exit "${{FAIL:-0}}"
     def test_fallback(self):
         cli = self.scripts / "orch.py"
         expected = subprocess.run(
-            ["python3", cli, "--help"], env=self.env, capture_output=True
+            ["python3", cli, "--help"], env=self.env | {"AO_ENGINE": "python"}, capture_output=True
         )
         self.assertEqual(expected.returncode, 0)
         self.root.chmod(0o555)
@@ -100,6 +100,31 @@ exit "${{FAIL:-0}}"
             )
         self.assertFalse(self.cache.exists())
         self.assertFalse((self.root / "log").exists())
+
+    def test_a_direct_orch_py_call_answers_as_the_launcher_does(self):
+        # An engine that leaves `py` to Python runs it as a child, as the native binary does (#1879).
+        self.payload.write_text(
+            '#!/bin/sh\n[ "$1" != --self-check ] || exit 0\necho run >> "$HOME/engine-runs"\n'
+            'if [ "$1" = py ]; then python3 -I "$AO_PYTHON_CLI" --help; exit $?; fi\necho "$AO_PYTHON_CLI|$*"\n'
+        )
+        sha = hashlib.sha256(self.payload.read_bytes()).hexdigest()
+        (self.scripts / "engine.txt").write_text(f"1.2.3 {TARGET} {sha}\n")
+        self.assertEqual(self.call("install").returncode, 0)
+        runs = self.root / "engine-runs"
+        base = {key: value for key, value in self.env.items() if key != "AO_ENGINE"}
+        # The edges of the launcher's Python rule: `${AO_ENGINE:-python}` is python, or AO_NATIVE is 0.
+        for engine, native in ((None, None), ("", "require"), ("python", None), ("hybrid", None), ("hybrid", "0"),
+                               ("ts", "require"), ("node", None)):
+            env = base | {key: value for key, value in (("AO_ENGINE", engine), ("AO_NATIVE", native)) if value is not None}
+            seen = []
+            for command in (["python3", self.scripts / "orch.py"], [*self.shell, self.launcher]):
+                runs.unlink(missing_ok=True)
+                done = subprocess.run([*command, "py"], env=env, cwd=self.root, capture_output=True, timeout=20)
+                seen.append((done.stdout, done.stderr, done.returncode,
+                             len(runs.read_text().splitlines()) if runs.exists() else 0))
+            with self.subTest(engine=engine, native=native):
+                self.assertEqual(seen[0], seen[1])
+                self.assertEqual(seen[0][3], int(engine not in (None, "", "python") and native != "0"))
 
     def group_writable_cache(self, parent="agent-orchestration"):
         # the cache as our own tools leave it under umask 002

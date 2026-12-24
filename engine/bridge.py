@@ -163,6 +163,7 @@ def main():
             signal.signal(number, exit_signal)
     script = Path(__file__).resolve().parents[1] / "skills/agent-orchestration/scripts/orch.py"
     if sys.argv[1:2] == ["--cli"]:
+        os.environ["_AO_LAUNCHER_PID"] = str(os.getpid())  # the engine's own Python answer
         sys.argv = [str(script), *sys.argv[2:]]
         runpy.run_path(str(script), run_name="__main__")
         return
