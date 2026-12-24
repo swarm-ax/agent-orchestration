@@ -3,7 +3,7 @@
 // would pass, up to the first operator. A call the shell would expand (a variable, a command
 // substitution, a pattern) or that does not parse is skipped, keeping the words before it so it is
 // counted by command. The values stay in memory: nothing here writes.
-import { globSync, readFileSync, statSync } from "node:fs";
+import { globSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type Reason = "variable" | "pattern" | "unparsed";
@@ -144,18 +144,28 @@ function linesIn(path: string, since: number): [string, string][] {
   return found;
 }
 
-/** The calls in the `*.jsonl` files under `roots` changed since `since`, once per distinct call. */
+/** The calls in the `*.jsonl` files under `roots` changed since `since`, once per distinct call,
+ *  and how many of those are not regular files it can read. */
 export function extract(
   roots: readonly string[],
   since: number,
   home: string,
-): { calls: Found[]; skipped: Found[] } {
+): { calls: Found[]; skipped: Found[]; unreadable: number } {
+  let unreadable = 0;
   const seen = new Map<string, { argv: string[]; cwd: string; count: number; skip?: Reason }>();
   for (const root of roots)
     for (const name of globSync("**/*.jsonl", { cwd: root }).sort()) {
       const path = join(root, name);
-      if (statSync(path).mtimeMs <= since) continue;
-      for (const [line, cwd] of linesIn(path, since))
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      if (entry?.isFile() === true && entry.mtimeMs <= since) continue;
+      let lines: [string, string][] = [];
+      try {
+        if (entry?.isFile() !== true) throw new Error("not a regular file");
+        lines = linesIn(path, since);
+      } catch {
+        unreadable++;
+      }
+      for (const [line, cwd] of lines)
         for (const { words: argv, skip } of orchCalls(line, home)) {
           const key = JSON.stringify([argv, cwd, skip ?? null]);
           const known = seen.get(key) ?? { argv, cwd, count: 0, ...(skip && { skip }) };
@@ -164,5 +174,6 @@ export function extract(
         }
     }
   const all: Found[] = [...seen.values()];
-  return { calls: all.filter((call) => !call.skip), skipped: all.filter((call) => call.skip) };
+  const skipped = all.filter((call) => call.skip);
+  return { calls: all.filter((call) => !call.skip), skipped, unreadable };
 }

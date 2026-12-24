@@ -4,7 +4,7 @@
 // not compared), none diverged and none deferred but wrote. Skipped calls are counted by form and
 // reason. Lines hold counts and fixed words only: a command `orch.py` does not name is `other`.
 // The report names the engine that ran, so no count taken on Node reads as the native binary's,
-// and says what the boxes leave out: the daemon, live lock holders, /tmp and the runtime folder.
+// and what the boxes leave out: the daemon, live lock holders, unnamed /tmp paths, runtime folder.
 import { subcommandOf } from "../../../src/slice-router/record.ts";
 import type { Reason } from "./calls.ts";
 import type { Row, Verdict } from "./replay.ts";
@@ -89,15 +89,19 @@ function judged({ verdicts }: Counts, min: number): "pass" | "fail" | "too few c
   return compared < min ? "too few calls" : "pass";
 }
 
-/** How many forms fail on their real calls; generated calls never fail the real report. */
-export const failing = (forms: ReadonlyMap<string, Form>, min: number): number =>
-  [...forms.values()].filter((form) => judged(form.real, min) === "fail").length;
+/** 1 when a form fails on its real calls or none passes on them; generated calls never count. */
+export function exitCode(forms: ReadonlyMap<string, Form>, min: number): 0 | 1 {
+  const real = [...forms.values()].map((form) => judged(form.real, min));
+  return real.includes("fail") || !real.includes("pass") ? 1 : 0;
+}
 
-/** The report's lines: the rule, the engine, one line per form, and the totals of each source. */
+/** The report's lines: the rule, the engine, the transcripts it could not read, one line per form,
+ *  and the totals of each source. */
 export function report(
   forms: ReadonlyMap<string, Form>,
   min: number,
   engine: "node" | "native",
+  unreadable: number,
 ): string[] {
   const totals = { real: new Map<string, number>(), generated: new Map<string, number>() };
   const lines = [...forms].map(([name, { real, generated, skipped }]) => {
@@ -116,7 +120,8 @@ export function report(
   return [
     `twin replay: a form passes with at least ${min} distinct compared calls, 0 diverged and 0 deferred but wrote; real and generated calls are judged apart`,
     `engine: ${engine}`,
-    "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace and with empty /tmp and runtime folders, so what needs the daemon or a live lock holder is not compared",
+    `unreadable transcripts: ${unreadable}`,
+    "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace, with only the paths the call names under /tmp and an empty runtime folder, so what needs the daemon or a live lock holder is not compared",
     ...lines,
     `real: ${sum(totals.real).join(", ")}; generated: ${sum(totals.generated).join(", ")}`,
   ];
