@@ -6,7 +6,7 @@
 // would read (a1b-r2 F4), it throws, so the round certifies nothing.
 import { family, loadCatalog } from "../../reviewer-selection/entry.ts";
 import type { Catalog } from "../../reviewer-selection/entry.ts";
-import { ledgerEntries } from "./ledger-read.ts";
+import { reviewEntries } from "./ledger-read.ts";
 import { authorKeys } from "./lineage-round.ts";
 import type { CertifyInput } from "./lineage-round.ts";
 import { truthy } from "./projection.ts";
@@ -29,7 +29,10 @@ export interface IndependenceSources {
 /** The author runs anywhere in the ledger: a superset of `_review_author_runs`'s. */
 export function ledgerAuthors(ledger: string): Set<string> {
   const read = { events: ["self-review", "complete", "select"], strict: false, validate: true };
-  return new Set(ledgerEntries(ledger, read).flatMap(([, raw]) => authorKeys(raw)));
+  const authors = new Set<string>();
+  for (const [, raw] of reviewEntries(ledger, read))
+    for (const key of authorKeys(raw)) authors.add(key);
+  return authors;
 }
 
 /** Whether land-check counts the round's reviewer for its implementer. */
