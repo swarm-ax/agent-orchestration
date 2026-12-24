@@ -42,6 +42,8 @@ function checkedValue(spec: Spec, name: string, value: string): string {
  * flags and values that start with `-` all defer to argparse; only exact flags are read.
  */
 export function parseFlags(spec: Spec, argv: readonly string[]): Flags {
+  // Python prints an advisory before parsing when it strips credentials from a `--ref` URL.
+  if (argv.some((token) => token.includes("://"))) deferNow("a URL can draw an advisory");
   const found = new Map<string, string | true>();
   for (let at = 0; at < argv.length; at++) {
     const token = argv[at] ?? "";

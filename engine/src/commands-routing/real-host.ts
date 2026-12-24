@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { openAssets } from "../host/assets.ts";
 import type { AssetsView } from "../host/types.ts";
-import { requireReadablePolicy } from "./assets-shape.ts";
+import { hasLedger, requireReadablePolicy } from "./assets-shape.ts";
 import { requireNoPause } from "./pause-scan.ts";
 import { requireQuietAssets } from "./quiet-assets.ts";
 import { requirePlainPath } from "./quiet-state.ts";
@@ -19,7 +19,7 @@ import { deferNow, type RoutingEnv } from "./types.ts";
 export function requireRefusalHost(
   env: RoutingEnv,
   pairs: readonly string[],
-  also: { pausedRef?: string; policy?: boolean },
+  also: { pausedRef?: string; select?: boolean },
 ): AssetsView {
   requirePlainPath(env);
   try {
@@ -28,9 +28,11 @@ export function requireRefusalHost(
     requireQuietAssets(view.raw, path);
     // An alias that names two pools drops or refuses an offer.
     for (const pair of ["", ...pairs]) view.canonicalProvider(pair.split(":")[0] ?? "");
-    if (also.policy === true) {
+    if (also.select === true) {
       if (env.repoRoot === "") deferNow("checkout root");
       requireReadablePolicy(env.repoRoot);
+      // Python reads the ledger before a `select` refusal, and writes its selection cache.
+      if (hasLedger(dirname(path))) deferNow("Python writes the selection cache first");
     }
     const ledger = join(dirname(path), "ledger.jsonl");
     if (!isAbsent(ledger) && !lstatSync(ledger).isFile())

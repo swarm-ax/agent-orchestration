@@ -3,7 +3,15 @@
 // nothing; a deferred case must hand over to Python, whatever Python then does.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
@@ -22,6 +30,8 @@ export type Case = {
   home?: Record<string, string | Uint8Array>;
   files?: Record<string, string>;
   links?: Record<string, string>;
+  /** Files below the working directory that nothing may read. */
+  locked?: string[];
   git?: boolean;
   assetsAt?: string;
   env?: Record<string, string>;
@@ -61,6 +71,7 @@ function inSandbox(
     lay(home, spec.assets === null ? {} : { "assets.yaml": spec.assets });
     lay(home, spec.home ?? {});
     lay(cwd, spec.files ?? {});
+    for (const path of spec.locked ?? []) chmodSync(join(cwd, path), 0);
     for (const [path, target] of Object.entries(spec.links ?? {}))
       symlinkSync(target, join(home, path));
     if (spec.git === true) spawnSync("git", ["init", "-q"], { cwd });

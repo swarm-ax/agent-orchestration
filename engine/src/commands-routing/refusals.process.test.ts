@@ -2,10 +2,11 @@
 // nothing; every verdict, and any state Python reads first, hands over.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
+import { dispatchSliceA } from "../slice-router/entry.ts";
 import { assets, compare, plain, pool, type Case } from "./select-sandbox.process.test.ts";
 
 const known = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
@@ -206,6 +207,43 @@ const deferred: Case[] = [
   esc("provider warning", {}, { assets: assets(pool("codex", "tpm_limit: 0")) }),
 ];
 
+const supervise = [
+  "--available=codex:gpt-6-2-sol",
+  "--role=orchestrator",
+  "--phase=supervise",
+  "--current=codex:gpt-6-2-sol@high",
+];
+const url = "--ref=https://github.com/example/example/pull/42?tab=files";
+const sel = (name: string, args: string[], extra: Partial<Case>): Case => ({
+  name: "select " + name,
+  args,
+  assets: plain,
+  ...extra,
+});
+
+deferred.push(
+  // Python reads the ledger before a `select` refusal, and writes its selection cache.
+  sel("a refusal over a ledger", supervise, {
+    home: { "ledger.jsonl": "" },
+    python: "--coordination",
+  }),
+  sel("a refusal over an archive without assets", supervise, {
+    assets: null,
+    home: { [history]: "" },
+    python: "--coordination",
+  }),
+  dfr("a URL ref loses its query", [url, "--ref=X", "--pool-busy"], {
+    python: "removed URL credentials",
+  }),
+  sel("an unreadable policy without assets", supervise, {
+    assets: null,
+    files: { "AGENTS.md": "# policy\n" },
+    locked: ["AGENTS.md"],
+    git: true,
+    python: "policy --check",
+  }),
+);
+
 await compare(handled, deferred);
 
 // A blocked synchronous read cannot be timed out from inside, so the dispatch runs in a child.
@@ -219,16 +257,21 @@ const route = {
   nativeAvailable: true,
   nodeAvailable: true,
 };
-const argv = command === "select" ? ["--available", "a:b", "--complexity", "hard", "--risk", "low"] : ["--ref", "X"];
+const argv = command === "select" ? ["--available", "a:b", "--role", "orchestrator"] : ["--ref", "X"];
 process.stdout.write(dispatchSliceA(command, argv, { cwd, route }).status);
 `;
 
-for (const command of ["defer", "select"])
-  await test(`${command}: an assets FIFO without a writer defers without blocking`, () => {
+for (const [command, name] of [
+  ["defer", "assets.yaml"],
+  ["select", "assets.yaml"],
+  ["select", "catalog.local.yaml"],
+] as const)
+  await test(`${command}: a ${name} FIFO without a writer defers without blocking`, () => {
     const sandbox = mkdtempSync("/tmp/fifo-assets-");
     try {
       const path = join(sandbox, "assets.yaml");
-      assert.equal(spawnSync("mkfifo", [path]).status, 0);
+      if (name !== "assets.yaml") writeFileSync(path, plain);
+      assert.equal(spawnSync("mkfifo", [join(sandbox, name)]).status, 0);
       const child = spawnSync(
         process.execPath,
         ["--input-type=module", "-e", script, command, sandbox, path],
@@ -240,3 +283,21 @@ for (const command of ["defer", "select"])
       rmSync(sandbox, { recursive: true, force: true });
     }
   });
+
+await test("without git, the policy of the working directory is still read", () => {
+  const sandbox = mkdtempSync("/tmp/no-git-policy-");
+  try {
+    writeFileSync(join(sandbox, "AGENTS.md"), "# policy\n", { mode: 0 });
+    const env = { AGENT_ORCHESTRATION_ASSETS: join(sandbox, "none/assets.yaml") };
+    const argv = ["--available", "a:b", "--role", "orchestrator"];
+    const route = { assets: { preferences: { runtime: { engine: "ts" } } }, env };
+    const answer = dispatchSliceA("select", argv, {
+      cwd: sandbox,
+      repoRoot: "",
+      route: { ...route, nativeAvailable: true, nodeAvailable: true },
+    });
+    assert.equal(answer.status, "defer");
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});

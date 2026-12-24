@@ -2,4 +2,4 @@
 bump: patch
 ---
 
-- The TypeScript engine now answers the argument refusals of `select` and `defer` on a host with an assets file, `select --rubric` and other flags given without a value, and the `defer --pool-busy` / `--pool-cap` refusals (part of `#618`).
+- The TypeScript engine now answers `select --rubric` and other flags given without a value, the `defer --pool-busy` / `--pool-cap` refusals, and the `select` argument refusals on a host with an assets file and no ledger (part of `#618`).

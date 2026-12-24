@@ -1,4 +1,8 @@
 // The assets values Python refuses, or reads more state for, before an argument refusal.
+import { statSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { isAbsent } from "../commands/shared/sandbox.ts";
 import { preference } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -50,6 +54,8 @@ function requireQuietPool(pool: YamlValue): void {
 /** The preferences Python refuses or adds a note for while it ranks. */
 export function requireQuietAssets(assets: YamlMap, path: string): void {
   // A local catalog Python would refuse is read before any argument.
+  const local = join(dirname(path), "catalog.local.yaml");
+  if (!isAbsent(local) && !statSync(local).isFile()) deferNow("the local catalog is not a file");
   models.loadCatalog(skillFile("catalog.yaml"), path);
   const pools = assets.get("providers") ?? [];
   if (Array.isArray(pools)) for (const pool of pools) requireQuietPool(pool);
