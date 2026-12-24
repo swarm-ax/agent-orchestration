@@ -1,5 +1,22 @@
 # Orchestrator changelog
 
+## 0.144.3
+
+- `hybrid` now answers in the engine only the forms of approved cutover stages (`#618`): `classify`, `policy` without `--check`, `plan-check` and `operator-turn status`. Every other command and form runs on Python, as under `python`. `ts` is unchanged.
+- Pin the verified engine 0.144.2 binaries.
+- The engine answers `severity` and `policy --context-tokens` itself, byte for byte as `orch.py` does.
+- The native `snapshot --from t3` answers on a host with an assets file, and the engine gains a read-only plans reader that the plan board uses.
+- The engine reads large ledgers faster: the native binary's per-row JSON reader no longer scans each row with a regex, and `history --gates` parses only rows that may be gate rows. The row reader is now `engine/src/host/ledger.ts`.
+- The TypeScript engine now answers `item` row writes on a host with an assets file, including `--thread`, and `item ready`/`item handoff` no longer defer on dispatch receipts whose state or target words are not ASCII (part of `#618`).
+- The engine changelog tests derive their version range from the live changelog, so a release no longer breaks them.
+- The native engine reads `SKILL.md`, `catalog.yaml` and the example assets from the installed skill folder the launcher passes, so it answers on a host with no checkout and stamps ledger rows with the installed skill's version.
+- The npm publish job now takes its binaries from the attested `engine-v<version>` release instead of assets uploaded to the `v*` release, checking each file's attestation against `engine-release.yml`, the engine tag and its commit. The `native-release.yml` workflow that uploaded and replaced assets on a published release is removed, so the `v*` release carries no uploaded assets and immutable releases fit it. A release whose `engine/` has no matching `engine-v*` tag cannot be published to npm until that tag is built; `AO_NPM_PUBLISH` stays off until then.
+- Parallel `orch install` runs no longer both take the install lock on hosts whose `mkdir` is not atomic, such as Ubuntu 26.04 with uutils coreutils. The lock is now a file created with the shell's exclusive create, released only by the installer that holds it, and taken over once it is ten minutes old (a lock folder left by an older launcher included).
+- If your harness allows only the previous command (`python3 .../scripts/orch.py`), also allow the `scripts/orch` launcher used by the skill instructions.
+- `orch install` now removes group and world write access itself from a cache folder it owns that is named `agent-orchestration` or lies below one, and hashes the binary again before using it. Folders created under umask 002 (the Ubuntu default) no longer make it refuse with "chmod go-w". Other owners, links and parents such as `~/.cache` are still refused. The command guard now creates its compile cache folders private (0700).
+- `land-check` no longer holds `required verification` forever after a rebase with added fix commits (`#1767`). A clean full review that qualifies as the independent reviewer, has no `UNEXECUTED:` of its own and examined exactly the landing `base..head` now verifies every gap recorded before it. Before, only a review of the gap's own range, or of a range git proved carries it (same base and lineage, or an identical patch), cleared a gap. A delta, a review of any other range, a same-family review and a gap recorded after the review still hold.
+- Start the parallel install test's second process after the first reaches the download. Report both shell traces and the cache directory on failure.
+
 ## 0.144.2
 
 - `supervise digest` ranks `unparsed` plans after every other kind (`#1631`), so Markdown drafts in a plans dir can no longer fill `top_k` or the token budget ahead of `failed`, `stalled`, `not open`, `owner-missing` or `repo-unavailable` alerts. The guide says to keep review reports and briefs outside the plans dirs.

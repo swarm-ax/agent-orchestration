@@ -134,7 +134,7 @@ const cases: Case[] = [
   check("repeated flag", ["--ref", "x", "--ref", "y", "--expected", "nothing"], { defers: true }),
   check("value with a leading dash", ["--ref", "-x", "--expected", "nothing"], { defers: true }),
   check("expected with a leading dash", ["--ref", "x", "--expected", "-1"], { defers: true }),
-  check("help", ["--help"], { defers: true }),
+  check("help", ["--help"]),
   // launch: usage refusals.
   launch("no arguments", []),
   launch("print-brief without a spec", ["--print-brief"]),

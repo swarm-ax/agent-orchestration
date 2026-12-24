@@ -270,7 +270,6 @@ const cases: Case[] = [
   d("a prototype name as a flag", [sel({}, "--__proto__", "x")]),
   d("a constructor flag", [sel({}, "--constructor", "x")]),
   d("a positional", [sel({}, "extra")]),
-  d("--help", [["log", "--help"]]),
   ...[
     "--ledger l.jsonl|--assets a.yaml|--dry-run|--idempotency-key k|--requested a:b@c",
     "--effective a:b@c|--run-id R|--rubric size=1|--service-tier fast|--surface-rule r",

@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { helpText } from "../commands/shared/help.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
 import { receiptRefusal } from "./receipt-lookup.ts";
 import {
@@ -88,6 +89,8 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
 }
 
 export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {
+  const help = helpText("dispatch-check", argv);
+  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   return guarded(() => {
     const valued = ["--ref", "--expected", "--selection", "--ledger", "--now", ...observation];
     const args = readArgs(argv, valued, ["--resumed"]);
