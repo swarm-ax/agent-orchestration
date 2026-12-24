@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      base: ${{ steps.diff-base.outputs.sha }}
       count: ${{ steps.selection.outputs.count }}
       shards: ${{ steps.selection.outputs.shards }}
       ruff_free: ${{ steps.selection.outputs.ruff_free }}
@@ -28,9 +29,15 @@ jobs:
         with: { ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
+      - name: Find the diff base
+        id: diff-base
+        if: github.event_name == 'pull_request'
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I tools/ci_diff_base.py
       - id: selection
         env:
-          AO_BASE: ${{ github.event.pull_request.base.sha }}
+          AO_BASE: ${{ steps.diff-base.outputs.sha }}
         run: |
           args=(--all)
           if [ -n "$AO_BASE" ]; then
@@ -215,6 +222,12 @@ jobs:
         if: env.METADATA_ONLY != 'true'
       - run: python3 -I tools/repo.py check --self-test
         if: env.METADATA_ONLY != 'true'
+      - name: Find the diff base
+        id: diff-base
+        if: env.METADATA_ONLY != 'true' && github.event_name == 'pull_request'
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I tools/ci_diff_base.py
       - name: Check repo rules (PRs also require a fragment for guarded changes)
         id: rules
         if: env.METADATA_ONLY != 'true'
@@ -222,7 +235,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           GH_TOKEN: ${{ github.token }} # read-only: a changed engine.txt row is checked against its attested release
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BASE: ${{ steps.diff-base.outputs.sha }}
           MARKER: ${{ steps.validation-key.outputs.marker }}
           GATE_REUSED: ${{ steps.gate-reuse.outputs.verified }}
         run: |
@@ -314,7 +327,7 @@ jobs:
         env:
           AO_METADATA: ${{ github.event.action == 'edited' && needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true' }}
           AO_EVENT: ${{ github.event_name }}
-          AO_BASE: ${{ github.event.pull_request.base.sha }}
+          AO_BASE: ${{ needs.unit_selection.outputs.base }}
           AO_RULES_RESULT: ${{ needs.repo-rules-check.result }}
           AO_FUZZ_RESULT: ${{ needs.gate-fuzz.result }}
           AO_SELECTION_RESULT: ${{ needs.unit_selection.result }}
