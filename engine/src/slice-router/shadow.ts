@@ -62,13 +62,15 @@ function marker(env: Env, command: string): string | undefined {
 
 /**
  * Could reading this argument consume what Python would read: stdin, a pipe, a device, or a
- * `/dev` or `/proc` name, which another process resolves to another file?
+ * `/dev` or `/proc` name, which another process resolves to another file? `/dev/shm` holds
+ * ordinary files, so it is judged by what is there.
  */
 function consumable(arg: string, cwd: string): boolean {
   const value = arg.startsWith("-") ? arg.slice(arg.indexOf("=") + 1) : arg;
   if (value === "-") return true;
   const path = resolve(cwd, value);
-  if (["/dev/", "/proc/"].some((root) => `${path}/`.startsWith(root))) return true;
+  const under = (root: string) => `${path}/`.startsWith(root);
+  if (under("/proc/") || (under("/dev/") && !under("/dev/shm/"))) return true;
   const info = statSync(path, { throwIfNoEntry: false });
   return info !== undefined && !info.isFile() && !info.isDirectory();
 }

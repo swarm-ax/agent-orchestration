@@ -90,8 +90,8 @@ neither engine changes the host and that no adapter but `git rev-parse` runs.
 - An engine run over 250 ms pauses the comparison of that command for 24 hours
   (`engine-shadow-slow-<command>` in the record's folder). A handler cannot be interrupted, so the
   limit acts on the next call.
-- An argument naming `-`, `/dev`, `/proc`, a pipe or a device is never compared: the engine would
-  consume what Python reads.
+- An argument naming `-`, `/dev` (not `/dev/shm`), `/proc`, a pipe or a device is never compared:
+  the engine would consume what Python reads.
 - A difference is appended to `engine-calls-<day>.diffs.jsonl` in the record's folder: arguments,
   folder and both outputs (65,536 characters of each stream), mode 0600. A day's file takes no more
   lines from 1 MiB and expires with the record's days. Nothing reads it back or sends it anywhere.

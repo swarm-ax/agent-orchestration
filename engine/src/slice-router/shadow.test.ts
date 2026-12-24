@@ -47,6 +47,15 @@ await test("only the listed write-free forms are compared", () => {
     assert.equal(listed(args), false, args.join(" "));
 });
 
+await test("a file under /dev/shm is an ordinary file, not a device", () => {
+  const compared = (value: string, cwd: string): boolean =>
+    due({ XDG_STATE_HOME: "/nonexistent" }, ["plan-check", value], cwd, () => 0);
+  assert.equal(compared("plan.md", "/dev/shm/ao-none"), true);
+  assert.equal(compared("/dev/shm/ao-none/plan.md", "/nonexistent"), true);
+  for (const value of ["/dev/stdin", "/dev/shm/../stdin", "/dev/shmx"])
+    assert.equal(compared(value, "/nonexistent"), false, value);
+});
+
 const bytes = (stdout: string, code = 0, stderr = ""): Captured => ({
   code,
   stdout: Buffer.from(stdout),
