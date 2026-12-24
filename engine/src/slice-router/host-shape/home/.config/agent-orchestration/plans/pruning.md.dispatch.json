@@ -1,0 +1,18 @@
+{
+  "launch-11111111111111111111111111111111": {
+    "item": "item-10",
+    "step": "implement",
+    "state": "en revisi\u00f3n \u2192 se\u00f1al",
+    "thread": "t-1",
+    "harness": "t3",
+    "run": "run-fixture-10"
+  },
+  "complete-22222222222222222222222222222222": {
+    "item": "item-10",
+    "step": "review",
+    "state": "en curso \u2014 a\u00f1adido",
+    "target": "se\u00f1alado \u2265 1",
+    "thread": "t-1",
+    "applied": true
+  }
+}

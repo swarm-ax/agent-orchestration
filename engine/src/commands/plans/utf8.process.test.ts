@@ -103,6 +103,12 @@ const cases: Case[] = [
     args: ["p.md", "b", "yes", "--source", "t-9", ...NOW],
   },
   {
+    name: "decide leaves no unblock marker when the warning is off",
+    command: "decide",
+    args: ["p.md", "b", "yes", "--source", "t-9", ...NOW],
+    assets: "preferences:\n  plans:\n    warn_blocked_without_friction: false\n",
+  },
+  {
     name: "decide routes to a non-ASCII owner thread",
     command: "decide",
     args: ["p.md", "b", "yes", ...NOW],
@@ -217,8 +223,10 @@ await test(
   { timeout: 60000 },
   async () => {
     const ids = Array.from({ length: 16 }, (_, i) => `r${i}`);
+    // With an assets file the engine takes the host route (`itemHost`), under the same lock.
     const box = build({
       text: plan(ids.map((id) => `| ${id} | \u00c1rbol ${id} | pending |  | no |  |  |  |  |  |`)),
+      assets: "# poda \u2014 se\u00f1al\npreferences: {}\n",
     });
     const entry = new URL("./entry.ts", import.meta.url).href;
     // A busy or changed plan defers or refuses before a write; such a writer runs again.

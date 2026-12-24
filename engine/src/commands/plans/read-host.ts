@@ -1,8 +1,9 @@
-import { resolve } from "node:path";
+import { readdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 import { openAssets } from "../../host/assets.ts";
 import { printable, utf8Io } from "../../host/text.ts";
-import type { CommandResult } from "../shared/result.ts";
+import { deferNow, type CommandResult } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { checkPolicy, requireHost, type Host } from "./host.ts";
 import type { PlansEnv } from "./plan-file.ts";
@@ -24,4 +25,20 @@ export function readHost(env: PlansEnv): ReadHost {
   const { board } = openAssets(env);
   checkPolicy(env);
   return board;
+}
+
+/** Any `ledger.jsonl*` beside the assets file: done transitions read it for the retro advisory. */
+const hasLedger = (dir: string): boolean =>
+  readdirSync(dir).some((name) => name.startsWith("ledger.jsonl"));
+
+/** The host of a plan row edit: `readHost`, plus what only a write depends on. */
+export function itemHost(env: PlansEnv): Host {
+  utf8Io(env.env);
+  const path = resolve(env.cwd, env.assetsPath);
+  if (isAbsent(path)) return requireHost(env, { policy: true, gates: false });
+  const { board } = openAssets(env);
+  checkPolicy(env);
+  if (board.threadIdMax !== undefined && board.threadIdMax !== 200)
+    deferNow("board.thread_id_max_chars is not the default");
+  return { ...board, assets: true, ledger: hasLedger(dirname(path)) };
 }

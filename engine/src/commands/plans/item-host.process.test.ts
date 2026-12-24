@@ -16,6 +16,12 @@ const free = "| a | First | pendiente |  | no |  |  |  |  |";
 const numbered = "| a | First | pending | #1 | no |  |  |  |  |";
 const named = "| a | First | pending | Shared | no |  |  |  |  |";
 const one = { "p.md": plan([free]) };
+const threadId = "t".repeat(200);
+// One more cell on every table line.
+const harnessPlan = plan([free])
+  .replace("| Updated |", "| Updated | Thread harnesses |")
+  .replace("|---|\n", "|---|---|\n")
+  .replace(free, `${free}  |`);
 const item = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
   name: `host ${name}`,
   args: ["p.md", "a", ...args, ...NOW],
@@ -23,14 +29,28 @@ const item = (name: string, args: string[], extra: Partial<Case> = {}): Case => 
   ...extra,
 });
 const assets = (body: string): Partial<Case> => ({ home: { "assets.yaml": body } });
-const nonAscii = (body: string): Partial<Case> => ({
+const unread = (body: string): Partial<Case> => ({
   ...assets(body),
-  reason: "beyond plain ASCII",
+  reason: "Python may read differently",
 });
 const defers = (name: string, args: string[], extra: Partial<Case>): Case =>
   item(name, args, { defers: true, ...extra });
 
 const cases: Case[] = [
+  item("a thread assignment", ["--thread", "t-2"], assets(HOST)),
+  item(
+    "a thread assignment on a started row",
+    ["--state", "en curso", "--thread", threadId],
+    assets(HOST),
+  ),
+  item("an empty thread clears the assignment", ["--thread", ""], assets(HOST)),
+  item("an invalid thread ID is refused", ["--thread", "two words"], assets(HOST)),
+  item("a thread ID past the cap is refused", ["--thread", `${threadId}t`], assets(HOST)),
+  defers("a thread assignment beside a harness column", ["--thread", "t-2"], {
+    ...assets(HOST),
+    files: { "p.md": harnessPlan },
+    reason: "Thread harnesses column",
+  }),
   item("assets without prefixes, note update", ["--note", "x"], assets("providers: []\n")),
   item("custom in-progress word", ["--state", "en curso"], assets(HOST)),
   item("custom done word", ["--state", "hecho"], assets(HOST)),
@@ -89,7 +109,7 @@ const cases: Case[] = [
     assets("providers:\n  - id: Codex\n  - id: codex\n"),
   ),
   defers("assets that are not a mapping", ["--note", "x"], assets("- a\n")),
-  defers("a harness thread env", ["--note", "x"], {
+  item("a harness thread env, on a plan with an owner", ["--note", "x"], {
     ...assets(HOST),
     env: { CODEX_THREAD_ID: "t" },
   }),
@@ -101,13 +121,78 @@ const cases: Case[] = [
     ...assets(HOST),
     link: ["AGENTS.md", "p.md"],
   }),
-  defers("a state change on a numbered ref scans the plans", ["--state", "done"], {
+  item("a state change on a numbered ref with no other plan", ["--state", "done"], {
     ...assets(HOST),
     files: { "p.md": plan([numbered]) },
   }),
-  defers("a state change on a textual ref scans the plans", ["--state", "done"], {
+  item("a state change on a textual ref, the same ref waiting in this plan", ["--state", "done"], {
     ...assets(HOST),
+    files: {
+      "p.md": plan([named, "| b | Second | pending | Shared | yes: pick |  |  |  |  |"]),
+    },
+  }),
+  item("a state change beside plans that cannot be routed to", ["--state", "done"], {
+    home: {
+      "assets.yaml": HOST,
+      "plans/other.md": plan(["| z | Other | pending | #2 | yes: pick |  |  |  |  |"]),
+      "plans/notes.md": "# Sin tabla \u2014 se\u00f1al\n",
+      "plans/other.log.md": plan(["| z | Log | pending | #1 | yes: pick |  |  |  |  |"]),
+    },
+    files: { "p.md": plan([numbered]) },
+  }),
+  item("a plan beside it without an Items table may hold any text", ["--state", "done"], {
+    home: { "assets.yaml": HOST, "plans/notes.md": "# Sin tabla \u{1f331}\n#1\n" },
+    files: { "p.md": plan([numbered]) },
+  }),
+  defers("a plan beside it with an Items table and text outside the set", ["--state", "done"], {
+    home: {
+      "assets.yaml": HOST,
+      "plans/other.md": `${plan(["| z | Other | pending | #2 | no |  |  |  |  |"])}\u{1f331}\n`,
+    },
+    files: { "p.md": plan([numbered]) },
+    reason: "Python may read differently",
+  }),
+  defers("a linked plan beside it routes like any other", ["--state", "done"], {
+    home: {
+      "assets.yaml": HOST,
+      "plans/notes.md": "",
+      "target.md": plan(["| z | Other | pending | #1 | yes: pick |  |  |  |  |"]),
+    },
+    files: { "p.md": plan([numbered]) },
+    link: ["../home/plans/linked.md", "../target.md"],
+    reason: "decision route",
+  }),
+  item("a dangling link beside it is skipped", ["--state", "done"], {
+    home: { "assets.yaml": HOST, "plans/notes.md": "" },
+    files: { "p.md": plan([numbered]) },
+    link: ["../home/plans/gone.md", "../missing.md"],
+  }),
+  // Only a literal `false` turns the unblock marker off; any other value keeps it.
+  ...["false", "False", "true", "no", '"false"', "0"].map((value) =>
+    item(`an unblocked row with warn_blocked_without_friction ${value}`, ["--state", "pending"], {
+      ...assets(
+        `# se\u00f1al\npreferences:\n  plans:\n    warn_blocked_without_friction: ${value}\n`,
+      ),
+      files: { "p.md": plan([free.replace("pendiente", "blocked")]) },
+    }),
+  ),
+  ...["#1", "o/r#1", "#001", "#1-3", "https://github.com/o/r/pull/1"].map((ref) =>
+    defers(`a route to another plan waiting on ${ref}`, ["--state", "done"], {
+      home: {
+        "assets.yaml": HOST,
+        "plans/other.md": plan([`| z | Other | pending | ${ref} | yes: pick |  |  |  |  |`]),
+      },
+      files: { "p.md": plan([numbered]) },
+      reason: "decision route",
+    }),
+  ),
+  defers("a route on a textual ref", ["--no-needs-owner"], {
+    home: {
+      "assets.yaml": HOST,
+      "plans/other.md": plan(["| z | Other | te necesita | Shared | no |  |  |  |  |"]),
+    },
     files: { "p.md": plan([named]) },
+    reason: "decision route",
   }),
   defers("completing an item reads the ledger", ["--state", "hecho"], {
     home: { "assets.yaml": HOST, "ledger.jsonl": "" },
@@ -115,24 +200,24 @@ const cases: Case[] = [
   defers("completing an item reads a rotated ledger archive", ["--state", "hecho"], {
     home: { "assets.yaml": HOST, "ledger.jsonl.archive-0000000000000001": "" },
   }),
-  defers("a non-ASCII comment in the assets", ["--note", "x"], nonAscii(`# caf\u00e9\n${HOST}`)),
+  item("a non-ASCII comment in the assets", ["--note", "x"], assets(`# caf\u00e9\n${HOST}`)),
   defers(
     "a thread ID cap in Arabic digits",
     ["--note", "x"],
-    nonAscii("preferences:\n  board:\n    thread_id_max_chars: \u0665\u0660\n"),
+    unread("preferences:\n  board:\n    thread_id_max_chars: \u0665\u0660\n"),
   ),
   defers("a thread ID cap given as text", ["--note", "x"], {
     ...assets('preferences:\n  board:\n    thread_id_max_chars: "50"\n'),
     reason: "thread_id_max_chars",
   }),
-  defers("a word beyond Latin letters", ["--note", "x"], nonAscii(prefixes("pending: [прием]"))),
+  defers("a word beyond Latin letters", ["--note", "x"], unread(prefixes("pending: [прием]"))),
   defers(
     "digits beyond ASCII parse as numbers in Python",
     ["--note", "x"],
-    nonAscii(prefixes("pending: [١٢٣]")),
+    unread(prefixes("pending: [١٢٣]")),
   ),
-  defers("a new row in a word beyond ASCII", ["--new"], {
-    ...nonAscii(prefixes("pending: [prêt, pending]")),
+  item("a new row in a Latin-1 word", ["--new"], {
+    ...assets(prefixes("pending: [prêt, pending]")),
     args: ["p.md", "Brand new", "--new", ...NOW],
   }),
 ];

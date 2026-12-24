@@ -68,6 +68,8 @@ export type RenderOpts = {
   created?: { row: Row; title: string } | undefined;
   /** The casefolded `board.state_prefixes` (the defaults when absent). */
   folded?: StatePrefixes;
+  /** False when the host turns the `orch:unblocked` marker off. */
+  unblocks?: boolean;
 };
 
 const starts = (line: string | undefined): boolean => pyStrip(line ?? "", false).startsWith("|");
@@ -149,6 +151,33 @@ export function itemsLayout(plan: Plan): Layout | undefined {
   return undefined;
 }
 
+/** Adds the `orch:unblocked` marker to `result` for the rows that stop being blocked. */
+function markUnblocked(
+  plan: Plan,
+  { start, rows }: Layout,
+  changed: ReadonlyMap<Row, Changes>,
+  stamp: string,
+  eol: string,
+  folded: StatePrefixes,
+  result: string[],
+): void {
+  const [open] = plan.span ?? deferNow("no Current state");
+  const moved = rows.filter((row) => {
+    const now = changed.get(row);
+    return (
+      blocked(row.state, row.owner, folded) &&
+      !blocked(now?.get("state") ?? row.state, now?.get("owner") ?? row.owner, folded)
+    );
+  });
+  if (moved.length === 0) return;
+  const ids = [...new Set(moved.map((row) => row.id))];
+  const marks = plan.plain.slice(open + 1, start).some((line) => UNBLOCKED.test(rstrip(line)));
+  if (marks || !ids.every((id) => PLAIN_ID.test(id)))
+    throw new Unsupported("an unblock marker needs Python");
+  const data = ids.map((id) => `"${id}":"${stamp}"`).join(",");
+  result.splice(open + 1, 0, `<!-- orch:unblocked {${data}} -->${eol}`);
+}
+
 /**
  * `_render_items` for an unchanged header: the plan's lines with each changed row rebuilt, the
  * `orch:unblocked` marker for rows that stop being blocked and, when `note` is given, the closure
@@ -211,21 +240,7 @@ export function render(
     ...body,
     ...plan.lines.slice(end),
   ];
-  const moved = rows.filter((row) => {
-    const now = changed.get(row);
-    return (
-      blocked(row.state, row.owner, folded) &&
-      !blocked(now?.get("state") ?? row.state, now?.get("owner") ?? row.owner, folded)
-    );
-  });
-  if (moved.length > 0) {
-    const ids = [...new Set(moved.map((row) => row.id))];
-    const marks = plan.plain.slice(open + 1, start).some((line) => UNBLOCKED.test(rstrip(line)));
-    if (marks || !ids.every((id) => PLAIN_ID.test(id)))
-      throw new Unsupported("an unblock marker needs Python");
-    const data = ids.map((id) => `"${id}":"${stamp}"`).join(",");
-    result.splice(open + 1, 0, `<!-- orch:unblocked {${data}} -->${eol}`);
-  }
+  if (opts?.unblocks !== false) markUnblocked(plan, layout, changed, stamp, eol, folded, result);
   if (note !== undefined)
     result.splice(
       open + 1,

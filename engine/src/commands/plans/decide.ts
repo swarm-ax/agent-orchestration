@@ -79,6 +79,7 @@ function deciding(
         extra,
         addColumns: ["decisions"],
         folded: host.folded,
+        unblocks: host.unblocks,
       });
     }
     return { result: handled(0, routeLines(file, item, text, source, owner)), lines };
