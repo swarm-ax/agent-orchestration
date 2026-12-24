@@ -2,7 +2,6 @@ import { parseFlags, text, type Flags, type Spec } from "../../commands-ledger/a
 import { refuse } from "../../commands-ledger/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { runKey } from "../shared/run-id.ts";
 import { ledgerBeside, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
 import { logFriction, logRevert } from "./friction.ts";
 import { logAssets, providerInstance, type LogAssets } from "./log-assets.ts";
@@ -16,6 +15,7 @@ import {
   type Row,
   type Seen,
 } from "./log-item.ts";
+import { receiptOf, type Receipt } from "./log-receipt.ts";
 import { git, repoOf } from "./log-repo.ts";
 
 export type { LedgerMutationEnv } from "./common.ts";
@@ -67,6 +67,11 @@ const LOG: Spec = {
     ],
     "--now": null,
     "--run-id": null,
+    "--rubric": null,
+    "--service-tier": null,
+    "--effective": null,
+    "--ledger": null,
+    "--component": null,
   },
   switches: ["--ui", "--provisional", "--unlinked"],
   exclusive: [["--issue", "--unlinked"]],
@@ -77,7 +82,15 @@ const COMMIT = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 const printable = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const MANAGED = pythonRegex(String.raw`^orch-[0-9a-f]{24}\Z`);
 const MULTIPLIER = pythonRegex(String.raw`"quota_multiplier"\s*:\s*1\s*[,}]`);
-const FRICTION_ONLY = ["--note", "--category", "--severity", "--issue", "--unlinked"];
+const FRICTION_ONLY = [
+  "--note",
+  "--category",
+  "--severity",
+  "--issue",
+  "--unlinked",
+  "--ledger",
+  "--component",
+];
 /** The outcomes Python wants a `--failure-class` for. */
 const FAILURES = ["failed", "quota", "stall"];
 
@@ -207,14 +220,10 @@ function rowOf(
 }
 
 /** Everything about the flags that Python would answer differently or read more state for. */
-function precheck(flags: Flags, event: string, ref: string): void {
+function precheck(flags: Flags, ref: string): void {
   if (FRICTION_ONLY.some((name) => flags.has(name))) deferNow("friction flag on an attempt");
   if (flags.has("--pr-head") || flags.has("--revert-sha")) deferNow("revert flag on an attempt");
   const role = text(flags, "--role") || "implementer";
-  // Only an implementer select stores `--run-id`; Python refuses it elsewhere.
-  const stored =
-    event === "select" && role === "implementer" && runKey(text(flags, "--run-id")) !== undefined;
-  if (flags.has("--run-id") && !stored) deferNow("--run-id needs Python");
   count(text(flags, "--findings"));
   count(text(flags, "--unflagged"));
   if (role === "orchestrator" && MANAGED.test(ref)) deferNow("managed phase refs need Python");
@@ -228,8 +237,9 @@ function identityOf(
   event: string,
   role: string,
   prior: Row | undefined,
+  { rubric: own, effective }: Receipt,
 ): Record<string, unknown> {
-  const rubric = rubricOf(prior);
+  const rubric = own ?? rubricOf(prior);
   const head = role === "implementer" ? checkoutHead(env) : undefined;
   const instance = instanceOf(assets, flags, event);
   const run = text(flags, "--run-id");
@@ -238,6 +248,7 @@ function identityOf(
     ...(rubric === undefined ? {} : { rubric }),
     ...(head === undefined ? {} : { checkout_head: head }),
     ...(instance === undefined ? {} : { provider_instance: instance }),
+    ...(effective === undefined ? {} : { effective }),
     ...(run === "" ? {} : { run_id: run }),
   };
 }
@@ -300,7 +311,8 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     const forge = refForm(flags, event, ref);
     if (event === "friction") return logFriction(flags, env, CATEGORIES, forge);
     if (event === "revert") return logRevert(flags, env);
-    precheck(flags, event, ref);
+    precheck(flags, ref);
+    const receipt = receiptOf(flags, env, event);
     const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
     const repo = repoOf(text(flags, "--repo"), env, assets.repoKey);
     requireSelection(flags, event, ref);
@@ -322,9 +334,9 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
       (event === "complete" && prior === undefined ? "unknown" : "implementer");
     const failure = failureOf(flags, item.ref, role);
     const tail = {
-      ...identityOf(flags, env, assets, event, role, prior),
-      service_tier: "default",
-      quota_multiplier: 1,
+      ...identityOf(flags, env, assets, event, role, prior, receipt),
+      service_tier: receipt.tier,
+      quota_multiplier: receipt.multiplier,
       ...failure.inferred,
       ...(ref !== "" && prior === undefined ? { ref_identity: item.own } : {}),
       ...sealed(env),

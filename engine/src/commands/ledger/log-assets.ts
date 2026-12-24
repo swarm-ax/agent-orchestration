@@ -2,7 +2,7 @@
 // (split layout, ledger settings in a harness overlay) defers. Repository and provider aliases are
 // resolved by the host layer, for a `reader`. The storage checks are shared with the review append,
 // which takes repo aliases as they are.
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 import { parseYaml, preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { openAssets } from "../../host/assets.ts";
@@ -135,6 +135,23 @@ function namesOf(input: HostInput, assets: YamlMap): Names {
     repoKey: (name) => plainKey(name, view.repoKey(name)),
     pool: (id) => view.canonicalProvider(id),
   };
+}
+
+/** `--ledger` as Python opens it; a spelling that `resolve` would read differently defers. */
+export function namedLedger(given: string, cwd: string): string | undefined {
+  if (given === "") return undefined;
+  const parts = given.split("/");
+  if (
+    given.startsWith("~") ||
+    given.startsWith("//") ||
+    given.endsWith("/") ||
+    parts.includes("..")
+  )
+    deferNow("ledger path needs Python");
+  const path = resolve(cwd, given);
+  // Python creates a missing folder.
+  if (isAbsent(dirname(path))) deferNow("ledger folder is missing");
+  return path;
 }
 
 /**

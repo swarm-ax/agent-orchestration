@@ -221,11 +221,6 @@ const cases: Case[] = [
   ),
   c("a policy with no Retro", [start()], policy("- Land: queue")),
   c("an existing lock file", [start()], { home: { "ledger.jsonl.retro.lock.sqlite": "" } }),
-  d(
-    "closing a retro",
-    [["log", "--event", "retro", "--repo", "r", "--claim", "one", "--now", NOW]],
-    ledger(recent),
-  ),
   d("a close with no claim", [["log", "--event", "retro", "--repo", "r", "--now", NOW]]),
   d("deferred rows at start", [start("--defer-rows", "1")]),
   d("a closed issue without --if-due", [start("--closed-issue", "#1")]),

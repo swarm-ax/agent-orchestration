@@ -1,4 +1,4 @@
-// The flags of `log --event retro --phase start`; anything else defers.
+// The flags of `log --event retro --phase start` and `--claim`; anything else defers.
 import { parseFlags, text, type Flags, type Spec } from "../../commands-ledger/argv.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
@@ -6,7 +6,13 @@ import { deferNow } from "../shared/result.ts";
 
 const RETRO: Spec = {
   command: "log",
-  valued: { "--event": ["retro"], "--repo": null, "--phase": ["start"], "--now": null },
+  valued: {
+    "--event": ["retro"],
+    "--repo": null,
+    "--phase": ["start"],
+    "--now": null,
+    "--claim": null,
+  },
   switches: ["--if-due"],
   required: [],
 };
@@ -25,7 +31,7 @@ function closedIssues(argv: readonly string[]): { rest: string[]; closed: Set<st
       continue;
     }
     // Between a flag and its value, argparse refuses the call.
-    if (["--event", "--repo", "--phase", "--now"].includes(rest.at(-1) ?? ""))
+    if (["--event", "--repo", "--phase", "--now", "--claim"].includes(rest.at(-1) ?? ""))
       deferNow("flag value needs argparse");
     const value = inline ? token.slice("--closed-issue=".length) : argv[++at];
     if (value === undefined || value === "" || value.startsWith("-"))
@@ -40,6 +46,8 @@ export type RetroArgs = {
   flags: Flags;
   repo: string;
   ifDue: boolean;
+  /** The claim of the retro to close; absent when one is opened. */
+  claim: string | undefined;
   closed: ReadonlySet<string>;
 };
 
@@ -47,9 +55,12 @@ export function retroArgs(argv: readonly string[]): RetroArgs {
   const { rest, closed } = closedIssues(argv);
   const flags = parseFlags(RETRO, rest);
   const ifDue = flags.has("--if-due");
-  if (!flags.has("--phase")) deferNow("closing a retro needs Python");
+  const claim = flags.has("--claim") ? text(flags, "--claim") : undefined;
+  if (claim === undefined && !flags.has("--phase")) deferNow("retro without --phase or --claim");
+  if (claim !== undefined && flags.has("--phase")) deferNow("--phase with --claim is refused");
+  if (claim !== undefined && ifDue) deferNow("--if-due with --claim is refused");
   if (closed.size > 0 && !ifDue) deferNow("--closed-issue needs --if-due");
   const repo = text(flags, "--repo");
   if (repo.trim() === "") deferNow("a blank repository name");
-  return { flags, repo, ifDue, closed };
+  return { flags, repo, ifDue, claim, closed };
 }

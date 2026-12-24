@@ -379,7 +379,7 @@ const specs: Spec[] = [
   ]),
   dfr(
     "log --event retro",
-    "closing a retro needs Python",
+    "retro without --phase or --claim",
     [["log", "--event", "retro", "--repo", "r"]],
     {
       host: true,

@@ -135,13 +135,10 @@ const cases: Case[] = [
     (repo) => d(`friction repo ${JSON.stringify(repo)}`, [rub({ repo })]),
   ),
   ...[
-    ["--component", "project"],
-    ["--component", "skill:x"],
     ["--complexity", "trivial"],
     ["--outcome", "ok"],
     ["--role", "reviewer"],
     ["--repo-dir", "."],
-    ["--ledger", "l.jsonl"],
     ["--assets", "a.yaml"],
     ["--dry-run"],
     ["--handback"],
