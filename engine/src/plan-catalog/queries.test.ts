@@ -8,6 +8,7 @@ import { importTable } from "./projection.ts";
 import { blankIndentedHeadings, extractPlanRepo, lookupByRef } from "./queries.ts";
 
 const clock = nextClock("test", 10);
+const SCAN_RATIO_LIMIT = 8;
 
 function item(values: Record<string, string>): PlanItem {
   return {
@@ -351,47 +352,69 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     ).matches.map((m) => m.id),
     ["a"],
   );
-  for (const [sample, expected] of [
-    ['[issue](https://github.com/acme/alpha/issues/42 "Title")', ["a"]],
-    ['[issue](https://github.com/acme/alpha/issues/42 "a)b")', ["a"]],
-    ["[issue](https://github.com/acme/alpha/issues/42", []],
-    ["[#42](https://gitlab.example/acme/alpha?project=acme/alpha #42)", []],
-    ["[".repeat(5000), []],
-    ["[".repeat(5000) + "]", []],
-    ["[a](x ".repeat(1000), []],
-    ["[x](<".repeat(8000), []],
-    ["[x](<".repeat(8000) + ">", []],
-    ["[x](a".repeat(8000), []],
-    ["[x](a".repeat(8000) + ")", []],
-    ["[x](a()".repeat(8000), []],
-    ["[x](a (".repeat(4000) + ")", []],
-    ["[x](a".repeat(32000) + " ".repeat(32000) + "z", []],
-    ["[x](a (".repeat(32000) + ")" + " ".repeat(32000) + "z", []],
-    ["[x] ".repeat(4000), []],
-    ["`".repeat(20000), []],
-    ["[`".repeat(8000) + "]", []],
-    ["[[".repeat(8000), []],
-    ["[a".repeat(8000) + "]", []],
-    ['[a](x "`") '.repeat(2000) + "[b `c`]", []],
-    ["[fix [a](https://x.com/ ".repeat(4000) + "](https://gitlab/z)", []],
-    ["[fix [a](https://x.com/ b".repeat(4000) + "]", []],
-    ["[fix [a](https://x.com/ ".repeat(4000) + ")".repeat(4000), []],
-    ["a/b#1 ".repeat(64000), []],
-    ["github.com/a/b#1 ".repeat(32000), []],
-    ["https://gitlab/a/b ".repeat(32000), []],
-    ["https://example.com/" + ")".repeat(40000), []],
-    ["https://example.com/" + "]".repeat(40000), []],
-    ["https://example.com/" + "}".repeat(40000), []],
+  const scan = (sample: string) => {
+    let ms = Infinity;
+    let ids: string[] = [];
+    for (let run = 0; run < 3; run++) {
+      const start = process.cpuUsage();
+      ids = lookupByRef(
+        { a: item({ state: "pending", item: "Work", prIssue: sample }) },
+        "acme/alpha#42",
+        ["a"],
+        "other/beta",
+      ).matches.map((m) => m.id);
+      const used = process.cpuUsage(start);
+      ms = Math.min(ms, (used.user + used.system) / 1000);
+      if (ms < 50) break;
+    }
+    return { ms, ids };
+  };
+  for (const [make, expected] of [
+    [() => '[issue](https://github.com/acme/alpha/issues/42 "Title")', ["a"]],
+    [() => '[issue](https://github.com/acme/alpha/issues/42 "a)b")', ["a"]],
+    [() => "[issue](https://github.com/acme/alpha/issues/42", []],
+    [() => "[#42](https://gitlab.example/acme/alpha?project=acme/alpha #42)", []],
+    [(size: number) => "[".repeat(5000 / size), []],
+    [(size: number) => "[".repeat(5000 / size) + "]", []],
+    [(size: number) => "[a](x ".repeat(1000 / size), []],
+    [(size: number) => "[x](<".repeat(8000 / size), []],
+    [(size: number) => "[x](<".repeat(8000 / size) + ">", []],
+    [(size: number) => "[x](a".repeat(8000 / size), []],
+    [(size: number) => "[x](a".repeat(8000 / size) + ")", []],
+    [(size: number) => "[x](a()".repeat(8000 / size), []],
+    [(size: number) => "[x](a (".repeat(4000 / size) + ")", []],
+    [(size: number) => "[x](a".repeat(32000 / size) + " ".repeat(32000 / size) + "z", []],
+    [(size: number) => "[x](a (".repeat(32000 / size) + ")" + " ".repeat(32000 / size) + "z", []],
+    [(size: number) => "[x] ".repeat(4000 / size), []],
+    [(size: number) => "`".repeat(20000 / size), []],
+    [(size: number) => "[`".repeat(8000 / size) + "]", []],
+    [(size: number) => "[[".repeat(8000 / size), []],
+    [(size: number) => "[a".repeat(8000 / size) + "]", []],
+    [(size: number) => '[a](x "`") '.repeat(2000 / size) + "[b `c`]", []],
+    [(size: number) => "[fix [a](https://x.com/ ".repeat(4000 / size) + "](https://gitlab/z)", []],
+    [(size: number) => "[fix [a](https://x.com/ b".repeat(4000 / size) + "]", []],
+    [
+      (size: number) => "[fix [a](https://x.com/ ".repeat(4000 / size) + ")".repeat(4000 / size),
+      [],
+    ],
+    [(size: number) => "a/b#1 ".repeat(64000 / size), []],
+    [(size: number) => "github.com/a/b#1 ".repeat(32000 / size), []],
+    [(size: number) => "https://gitlab/a/b ".repeat(32000 / size), []],
+    [(size: number) => "https://example.com/" + ")".repeat(40000 / size), []],
+    [(size: number) => "https://example.com/" + "]".repeat(40000 / size), []],
+    [(size: number) => "https://example.com/" + "}".repeat(40000 / size), []],
   ] as const) {
-    const start = performance.now();
-    const got = lookupByRef(
-      { a: item({ state: "pending", item: "Work", prIssue: sample }) },
-      "acme/alpha#42",
-      ["a"],
-      "other/beta",
-    ).matches.map((m) => m.id);
-    const elapsedMs = performance.now() - start;
-    assert.ok(elapsedMs < 500, `slow scan (${elapsedMs.toFixed(1)}ms) on ${sample.slice(0, 40)}`);
-    assert.deepEqual(got, [...expected], sample.slice(0, 40));
+    const sample = make(1);
+    const full = scan(sample);
+    assert.deepEqual(full.ids, [...expected], sample.slice(0, 40));
+    // Linear growth is checked as a ratio of best-of-3 CPU times (linear ~4x for 4x the input, quadratic
+    // ~16x): at most 6 scans per input, no retry. Inputs too cheap to time are not checked.
+    if (full.ms >= 50) {
+      const ratio = full.ms / Math.max(scan(make(4)).ms, 0.1);
+      assert.ok(
+        ratio < SCAN_RATIO_LIMIT,
+        `4x the input took ${ratio.toFixed(1)}x the CPU on ${sample.slice(0, 40)}`,
+      );
+    }
   }
 });

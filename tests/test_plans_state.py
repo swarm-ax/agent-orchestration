@@ -261,18 +261,18 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         self.assertEqual(empty.returncode, 0, empty.stdout + empty.stderr)
         self.assertIn("report", empty.stdout)
 
-    SCAN_RATIO_LIMIT = 11
+    SCAN_RATIO_LIMIT = 6
 
     @staticmethod
     def _scan_cpu(qmod, sample):
-        """CPU time of a scan of `sample` and the matched IDs; a slow scan is repeated twice and the best kept."""
+        """Best CPU time of 3 scans of `sample` (one when the first is already over a second) and the matched IDs."""
         best = None
         for _ in range(3):
             t0 = time.process_time()
             got = [r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": sample}], "acme/alpha#42", default_repo="other/beta")]
             elapsed = time.process_time() - t0
             best = elapsed if best is None else min(best, elapsed)
-            if best < 0.25:
+            if best > 1.0:
                 break
         return best, got
 
@@ -433,18 +433,11 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             elapsed, got = self._scan_cpu(qmod, sample)
             self.assertLess(elapsed, 1.0, f"scan used {elapsed:.3f}s CPU on {sample[:40]!r}")
             self.assertEqual(got, expected_ids, sample[:40])
-            # Linear growth is checked as a ratio (linear ~4x for 4x the input, quadratic ~16x). Load on one
-            # side of a pair inflates it, so measure up to 3 pairs and fail only if every pair is over the limit.
+            # Linear growth is checked as a ratio of best-of-3 times (linear ~4x for 4x the input, quadratic
+            # ~16x): at most 6 scans per input, no retry. Inputs too cheap to time are not checked.
             if elapsed >= 0.05:
-                ratios = []
-                for attempt in range(3):
-                    if attempt:
-                        elapsed, _ = self._scan_cpu(qmod, sample)
-                    quarter, _ = self._scan_cpu(qmod, make(4))
-                    ratios.append(elapsed / max(quarter, 0.005))
-                    if ratios[-1] < self.SCAN_RATIO_LIMIT:
-                        break
-                self.assertLess(min(ratios), self.SCAN_RATIO_LIMIT, f"4x the input took {[round(r, 1) for r in ratios]}x the CPU on {sample[:40]!r}")
+                quarter, _ = self._scan_cpu(qmod, make(4))
+                self.assertLess(elapsed / max(quarter, 1e-4), self.SCAN_RATIO_LIMIT, f"4x the input took {elapsed / max(quarter, 1e-4):.1f}x the CPU on {sample[:40]!r}")
 
         for idx, (cell, extra_tail) in enumerate((
             ('[acme/alpha#42](https://gitlab/team/app "Bug")', ""),
