@@ -61,6 +61,25 @@ const run = (name: string, extra: Partial<Case>): Case =>
 const defers = (name: string, extra: Partial<Case>, reason: string): Case =>
   run(name, { ...extra, mutates: false, defers: true, reason });
 
+// An item whose thread the open t3 listing does not show: `not open`, a thread no longer at work.
+const listed = [
+  "# plan",
+  "",
+  "## Current state",
+  "",
+  "- Owner thread: owner-1",
+  "",
+  "### Items",
+  "| ID | Item | State | Needs owner | Threads | Thread harnesses |",
+  "| --- | --- | --- | --- | --- | --- |",
+  '| a-1 | a-1 title | in progress | no | t-1 | {"t-1": "t3"} |',
+  "",
+].join("\n");
+const unlisted = JSON.stringify({
+  threads: [{ ...thread(), harness: "cursor" }],
+  listing: { coverage: "open", harness: "t3" },
+});
+
 const claimed = JSON.stringify({ days: { '["owner-1", "t-1"]': "2026-03-04" } }) + "\n";
 const repo = {
   files: { ".git/HEAD": "ref: refs/heads/main\n" },
@@ -141,6 +160,10 @@ const cases: Case[] = [
     host({ "assets.yaml": prefs("usage", "flag_unapproved_fast: false"), "ledger.jsonl": LEDGER }),
   ),
   run("a stalled block with the usage ledger off", host({}, [STALLED])),
+  run(
+    "a ledger and a thread the open listing does not show",
+    host({ "ledger.jsonl": LEDGER, "plans/p.md": listed }, [], { files: { "s.json": unlisted } }),
+  ),
   ...[
     ["finished", "completed"],
     ["cancelled", "cancelled"],
