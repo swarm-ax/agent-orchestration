@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { collectGarbage } from "./gc.ts";
@@ -175,4 +175,149 @@ await test("deletes nothing when current is not an installer link", (t) => {
     );
     assert.equal(readdirSync(cache).length, 5);
   }
+});
+
+const SHA = "a".repeat(64);
+const pin = (version: string, sha = SHA) => `${version} linux-x64-gnu ${sha}\n`;
+
+/** A skill folder whose `scripts/engine.txt` holds `pins`. */
+function skill(root: string, name: string, pins: string): string {
+  const folder = join(root, name);
+  mkdirSync(join(folder, "scripts"), { recursive: true });
+  writeFileSync(join(folder, "scripts", "engine.txt"), pins);
+  return folder;
+}
+
+/** A release `hours` old whose entry holds one `skill.*` record per text. */
+function recorded(cache: string, version: string, hours: number, ...texts: string[]): string {
+  const dir = release(cache, version, hours);
+  for (const [index, text] of texts.entries()) {
+    writeFileSync(join(dir, `skill.record${index}`), text);
+    age(join(dir, `skill.record${index}`), hours);
+  }
+  age(dir, hours);
+  return dir;
+}
+
+await test("keeps every release a recorded skill folder still pins, however old", (t) => {
+  const cache = sandbox(t);
+  const root = sandbox(t);
+  recorded(cache, "1.0.0", 900, `${skill(root, "one", pin("1.0.0"))}\n`);
+  const other = skill(root, "two", `${pin("1.1.0").replace("gnu", "musl")}${pin("1.1.0")}`);
+  recorded(cache, "1.1.0", 800, "garbage\n", `${other}\n`);
+  recorded(cache, "1.2.0", 700, `${skill(root, "three", pin("1.0.0"))}\n`);
+  for (const [version, hours] of [
+    ["2.0.0", 600],
+    ["2.1.0", 500],
+  ] as const)
+    release(cache, version, hours);
+  const report = collectGarbage(cache, NOW);
+  assert.deepEqual(report.kept.sort(), ["1.0.0", "1.1.0", "2.0.0", "2.1.0"]);
+  assert.deepEqual(report.removed, [join(cache, "1.2.0")]);
+  assert.deepEqual(report.ignored, []);
+});
+
+await test("a record protects nothing once its folder is gone, pins another release or is unsafe", (t) => {
+  const cache = sandbox(t);
+  const root = sandbox(t);
+  const pinned = (name: string, version: string) => skill(root, name, pin(version));
+  const linked = (name: string, target: string) => {
+    symlinkSync(target, join(root, name));
+    return join(root, name);
+  };
+  const scriptsLink = join(root, "scripts-link");
+  mkdirSync(scriptsLink);
+  symlinkSync(join(pinned("real-scripts", "1.6.0"), "scripts"), join(scriptsLink, "scripts"));
+  const pinsLink = pinned("pins-link", "1.0.0");
+  rmSync(join(pinsLink, "scripts", "engine.txt"));
+  symlinkSync(
+    join(pinned("real-pins", "1.7.0"), "scripts", "engine.txt"),
+    join(pinsLink, "scripts", "engine.txt"),
+  );
+  const cases: [string, string[]][] = [
+    ["1.0.0", [`${join(root, "missing")}\n`]],
+    ["1.1.0", [`${pinned("moved-on", "2.0.0")}\n`]],
+    ["1.2.0", [`${skill(root, "other-sha", pin("1.2.0", "b".repeat(64)))}\n`]],
+    ["1.3.0", [`${skill(root, "other-target", pin("1.3.0").replace("gnu", "musl"))}\n`]],
+    ["1.4.0", [`${relative(process.cwd(), pinned("relative", "1.4.0"))}\n`]],
+    ["1.5.0", [`${linked("folder-link", pinned("real-folder", "1.5.0"))}\n`]],
+    ["1.6.0", [`${scriptsLink}\n`]],
+    ["1.7.0", [`${pinsLink}\n`]],
+    ["1.8.0", [`${skill(root, "huge-pins", pin("1.8.0") + "\n".repeat(5000))}\n`]],
+    [
+      "1.9.0",
+      [
+        "",
+        "garbage",
+        `/${"x".repeat(10_000)}\n`,
+        `${root}\0\n`,
+        `${pinned("no-newline", "1.9.0")}`,
+      ],
+    ],
+  ];
+  for (const [version, texts] of cases) recorded(cache, version, 900, ...texts);
+  for (const [version, hours] of [
+    ["3.0.0", 600],
+    ["3.1.0", 500],
+  ] as const)
+    release(cache, version, hours);
+  const report = collectGarbage(cache, NOW);
+  assert.deepEqual(report.kept.sort(), ["3.0.0", "3.1.0"]);
+  for (const [version] of cases) assert.ok(report.removed.includes(join(cache, version)), version);
+  assert.ok(existsSync(join(root, "real-folder", "scripts", "engine.txt")));
+  assert.ok(existsSync(join(root, "real-pins", "scripts", "engine.txt")));
+});
+
+await test("a skill record that is not a regular file makes its release foreign and is not followed", (t) => {
+  const cache = sandbox(t);
+  const outside = sandbox(t);
+  const target = join(skill(outside, "folder", pin("1.0.0")), "record");
+  writeFileSync(target, `${join(outside, "folder")}\n`);
+  const linked = release(cache, "1.0.0", 900);
+  symlinkSync(target, join(linked, "skill.link"));
+  mkdirSync(join(release(cache, "1.1.0", 900), "skill.dir"));
+  for (const [version, hours] of [
+    ["2.0.0", 600],
+    ["2.1.0", 500],
+  ] as const)
+    release(cache, version, hours);
+  const report = collectGarbage(cache, NOW);
+  assert.deepEqual(report.removed, []);
+  assert.deepEqual(report.ignored.sort(), ["1.0.0", "1.1.0"]);
+  assert.ok(lstatSync(join(linked, "skill.link")).isSymbolicLink());
+  assert.ok(existsSync(target));
+});
+
+await test("keeps the release just installed, however old", (t) => {
+  const cache = sandbox(t);
+  for (const [version, hours] of [
+    ["1.0.0", 900],
+    ["1.1.0", 800],
+    ["1.2.0", 700],
+    ["1.3.0", 600],
+  ] as const)
+    release(cache, version, hours);
+  const report = collectGarbage(cache, NOW, false, "1.0.0");
+  assert.deepEqual(report.kept.sort(), ["1.0.0", "1.2.0", "1.3.0"]);
+  assert.deepEqual(report.removed, [join(cache, "1.1.0")]);
+});
+
+await test("a dry run keeps records and a real run deletes an unprotected one with its release", (t) => {
+  const cache = sandbox(t);
+  const root = sandbox(t);
+  const kept = recorded(cache, "1.0.0", 900, `${skill(root, "kept", pin("1.0.0"))}\n`);
+  const dropped = recorded(cache, "1.1.0", 900, `${join(root, "gone")}\n`);
+  for (const [version, hours] of [
+    ["2.0.0", 600],
+    ["2.1.0", 500],
+  ] as const)
+    release(cache, version, hours);
+  const before = readdirSync(cache, { recursive: true, encoding: "utf8" }).sort();
+  const dry = collectGarbage(cache, NOW, true);
+  assert.deepEqual(readdirSync(cache, { recursive: true, encoding: "utf8" }).sort(), before);
+  assert.deepEqual(dry.removed, [join(cache, "1.1.0")]);
+  const real = collectGarbage(cache, NOW);
+  assert.deepEqual(real, dry);
+  assert.ok(!existsSync(dropped));
+  assert.ok(existsSync(join(kept, "skill.record0")));
 });

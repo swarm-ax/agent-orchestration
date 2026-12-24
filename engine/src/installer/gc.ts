@@ -1,13 +1,28 @@
-import { lstatSync, readdirSync, readlinkSync, rmSync, utimesSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readlinkSync,
+  readSync,
+  rmSync,
+  utimesSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { STAGE_PREFIX } from "./files.ts";
-import { isVersion } from "./manifest.ts";
+import { isSha256, isVersion } from "./manifest.ts";
 
 const HOUR_MS = 3_600_000;
 const RECENT_RELEASES = 2;
 const ENTRY = pythonRegex("\\A[a-z0-9]+(?:-[a-z0-9]+){1,2}-[0-9a-f]{12}\\Z");
+/** The launcher records the skill folder that installed a release in `skill.XXXXXXXX`. */
+const RECORD = "skill.";
+const MAX_BYTES = 4096;
+const FOLDER_LINE = pythonRegex("\\A/[^\\n\\x00]*\\n\\Z");
 
 export type GcReport = { removed: string[]; kept: string[]; ignored: string[] };
 
@@ -37,41 +52,85 @@ function sweepStaged(dir: string, now: number, dryRun: boolean, removed: string[
   }
 }
 
-/** The last change of a release (stale staged files do not count), or `NaN` for a foreign one. */
-function inspectRelease(dir: string, now: number): number {
-  let modified = lstatSync(dir).mtimeMs;
-  for (const name of readdirSync(dir)) {
-    const entry = join(dir, name);
-    if (!ENTRY.test(name) || !lstatSync(entry).isDirectory()) return Number.NaN;
-    modified = Math.max(modified, lstatSync(entry).mtimeMs);
-    for (const file of readdirSync(entry)) {
-      const found = lstatSync(join(entry, file));
-      const known = file === "orch" || file === "orch.verified" || file.startsWith(STAGE_PREFIX);
-      if (!known || !found.isFile()) return Number.NaN;
-      if (!isStale(file, found.mtimeMs, now)) modified = Math.max(modified, found.mtimeMs);
-    }
+/** A small regular file, read without following a final link and without blocking on a FIFO. */
+function readSmall(path: string): string | undefined {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const buffer = Buffer.alloc(MAX_BYTES + 1);
+    const size = fstatSync(fd).isFile() ? readSync(fd, buffer, 0, buffer.length, 0) : Infinity;
+    return size <= MAX_BYTES ? buffer.toString("utf8", 0, size) : undefined;
+  } finally {
+    closeSync(fd);
   }
-  return modified;
 }
 
-export function collectGarbage(cache: string, now: number, dryRun = false): GcReport {
+/** Whether the skill folder a record names still exists and pins `<version>/<entry>`, as the launcher reads it. */
+function pinnedBy(record: string, version: string, entry: string): boolean {
+  try {
+    const text = readSmall(record) ?? "";
+    if (!FOLDER_LINE.test(text)) return false;
+    const folder = text.slice(0, -1);
+    const scripts = join(folder, "scripts");
+    if (!lstatSync(folder).isDirectory() || !lstatSync(scripts).isDirectory()) return false;
+    return (readSmall(join(scripts, "engine.txt")) ?? "").split("\n").some((line) => {
+      const [pinned, target = "", sha256 = "", ...rest] = line.split(" ");
+      const valid = pinned === version && isSha256(sha256) && rest.length === 0;
+      return valid && `${target}-${sha256.slice(0, 12)}` === entry;
+    });
+  } catch {
+    return false;
+  }
+}
+
+type Inspected = { modified: number; pinned: boolean };
+
+/** The last change of a release (stale staged files do not count), or `undefined` for a foreign one. */
+function inspectRelease(dir: string, version: string, now: number): Inspected | undefined {
+  const release = { modified: lstatSync(dir).mtimeMs, pinned: false };
+  for (const name of readdirSync(dir)) {
+    const entry = join(dir, name);
+    if (!ENTRY.test(name) || !lstatSync(entry).isDirectory()) return undefined;
+    release.modified = Math.max(release.modified, lstatSync(entry).mtimeMs);
+    for (const file of readdirSync(entry)) {
+      const found = lstatSync(join(entry, file));
+      const record = file.startsWith(RECORD);
+      const known = file === "orch" || file === "orch.verified" || file.startsWith(STAGE_PREFIX);
+      if (!(known || record) || !found.isFile()) return undefined;
+      if (!isStale(file, found.mtimeMs, now))
+        release.modified = Math.max(release.modified, found.mtimeMs);
+      if (record && !release.pinned) release.pinned = pinnedBy(join(entry, file), version, name);
+    }
+  }
+  return release;
+}
+
+/**
+ * Keeps `current`, `keep` (the release just installed), releases a recorded skill folder still
+ * pins, the 2 most recent others and any release changed in the last 24 hours.
+ */
+export function collectGarbage(
+  cache: string,
+  now: number,
+  dryRun = false,
+  keep?: string,
+): GcReport {
   const report: GcReport = { removed: [], kept: [], ignored: [] };
   const active = currentLink(cache)?.split("/")[0];
   sweepStaged(cache, now, dryRun, report.removed);
-  const releases: { name: string; modified: number }[] = [];
+  const releases: ({ name: string } & Inspected)[] = [];
   for (const name of readdirSync(cache).filter(isVersion)) {
     const dir = join(cache, name);
-    const modified = lstatSync(dir).isDirectory() ? inspectRelease(dir, now) : Number.NaN;
-    if (!Number.isNaN(modified))
+    const found = lstatSync(dir).isDirectory() ? inspectRelease(dir, name, now) : undefined;
+    if (found !== undefined)
       for (const entry of readdirSync(dir))
         sweepStaged(join(dir, entry), now, dryRun, report.removed);
-    if (name === active) report.kept.push(name);
-    else if (Number.isNaN(modified)) report.ignored.push(name);
-    else releases.push({ name, modified });
+    if (name === active || name === keep) report.kept.push(name);
+    else if (found === undefined) report.ignored.push(name);
+    else releases.push({ name, ...found });
   }
   releases.sort((a, b) => b.modified - a.modified);
-  for (const [index, { name, modified }] of releases.entries()) {
-    if (index < RECENT_RELEASES || now - modified < 24 * HOUR_MS) {
+  for (const [index, { name, modified, pinned }] of releases.entries()) {
+    if (pinned || index < RECENT_RELEASES || now - modified < 24 * HOUR_MS) {
       report.kept.push(name);
       continue;
     }
