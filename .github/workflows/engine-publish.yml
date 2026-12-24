@@ -18,8 +18,8 @@ concurrency:
 jobs:
   # Each run also attests the five engine binaries' digests. The attestation API lists the newest
   # first and `gh attestation verify` reads at most 30 (its --limit), so after enough runs on one
-  # engine the attestation of engine-release.yml would drop out of what tools/engine_pin_check.py,
-  # tools/npm_engine_assets.py and tools/repo_engine_release.py verify. Hence at most 25 runs, first
+  # engine the attestation of engine-release.yml would drop out of what tools/engine_pin_check.py
+  # and tools/npm_engine_assets.py verify. Hence at most 25 runs, first
   # attempts only (a re-run keeps its run_number): run_number counts every run of this workflow,
   # failed ones included, so a digest gets at most 25 probe attestations plus the build's own.
   # After run 25 the workflow is inert; delete or replace it. More runs need a PR that raises the
