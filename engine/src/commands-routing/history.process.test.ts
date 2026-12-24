@@ -11,7 +11,9 @@ const work = (...more: string[]): string[] => [
   "low",
   ...more,
 ];
-const env = { AO_LEDGER_CACHE: "0" };
+// Off UTC, so a time without an offset tells the two readings apart.
+process.env.TZ = "Asia/Kolkata";
+const env = { AO_LEDGER_CACHE: "0", TZ: "Asia/Kolkata" };
 const ago = (hours: number): string =>
   new Date(Date.now() - hours * 3_600_000).toISOString().slice(0, 19) + "+00:00";
 const ledger = (...rows: object[]): Record<string, string> => ({
@@ -63,6 +65,18 @@ const cooling = (provider: string, model: string): object => ({
   model,
   run_id: "c1",
 });
+/** Thirty minutes ahead on the local clock, written without an offset. */
+const localSoon = new Date(Date.now() + (1_830 + 19_800) * 1000).toISOString().slice(0, 19);
+const checks = (mismatches: string[]): object[] =>
+  Array.from({ length: 7 }, (_, n) => ({
+    event: "dispatch-check",
+    ts: ago(7 - n),
+    harness: "t3",
+    provider_instance: "claude",
+    result: mismatches.length > 0 ? "mismatch" : "ok",
+    verified: mismatches.length === 0,
+    mismatches,
+  }));
 const complete = (n: number, outcome = "ok", role?: string): object => ({
   event: "complete",
   ts: ago(1),
@@ -107,6 +121,10 @@ const ranked: Case[] = [
     plain,
     work("--implementer", "gpt-6-2-sol"),
   ),
+  over("a cooldown without an offset", [
+    { ...cooling("claude", "claude-sonnet-5-5"), until: localSoon },
+  ]),
+  over("checks that matched", checks([])),
   over("a cooldown a success ended", [
     cooling("claude", "claude-sonnet-5-5"),
     { ...complete(1), ts: ago(0), provider: "claude", model: "claude-sonnet-5-5" },
@@ -128,6 +146,12 @@ const ranked: Case[] = [
 ];
 
 const deferred: Case[] = [
+  {
+    ...over("a quarantined capability", checks(["effort"])),
+    env: { ...env, T3CODE_THREAD_ID: "t-1" },
+    reason: "a quarantined capability needs Python",
+    python: "quarantined until five consecutive verified checks",
+  },
   {
     ...over("advisory over a long history", judged("gpt-6-2-sol")),
     reason: "measured cost needs Python",
