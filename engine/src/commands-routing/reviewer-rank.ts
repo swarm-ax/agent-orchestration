@@ -61,13 +61,15 @@ const COMPLEXITY = ["trivial", "standard", "hard", "frontier"];
 type Scanned = Scan & {
   excluded: Map<string, Set<string>>;
   surplus: { pair: string; provider: string; surplus: number }[];
+  /** Skipped-grant notes, in the order Python first reads each. */
+  granted: Set<string>;
 };
 
 type Ranking = {
   context: Context;
   author: Model;
   highRisk: boolean;
-  approvals: boolean;
+  grants: ReturnType<typeof requireDefaults>;
   shared: View["shared"];
 };
 
@@ -139,7 +141,7 @@ type Eligible = NonNullable<ReturnType<typeof quota>> & {
 
 /** The offer when its author, route, pool and catalog entry allow a review; else its skip note. */
 function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | undefined {
-  const { context, author, approvals } = ranking;
+  const { context, author, grants } = ranking;
   const provider = pair.slice(0, pair.indexOf(":"));
   const mid = pair.slice(provider.length + 1);
   const routed = ranking.shared(pair);
@@ -161,16 +163,18 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   };
   const offer = quota(context, routed, found, note);
   if (offer === undefined) return;
+  const read = found?.get("id") as string | undefined;
+  for (const one of read === undefined ? [] : grants.skipped(read)) scan.granted.add(one);
   const skipped = catalogSkip(found, false);
   if (found === undefined || skipped !== undefined) {
-    if (approvals && found?.get("cost") === "emergency") deferNow("an emergency approval");
+    if (grants.approvals && found?.get("cost") === "emergency") deferNow("an emergency approval");
     return note(skipped ?? "");
   }
   return { provider, mid, found, ...offer };
 }
 
 function consider(ranking: Ranking, scan: Scanned, pair: string): void {
-  const { context, highRisk, approvals } = ranking;
+  const { context, highRisk, grants } = ranking;
   const offer = eligible(ranking, scan, pair);
   if (offer === undefined) return;
   const { provider, mid, found, pool, group, state } = offer;
@@ -180,13 +184,13 @@ function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const blocked = models.instanceBlocked(pool, context.emergency, mid, found, context.resolve);
   const best = bestEffort(found, blocked, context.floor, undefined);
   if (typeof best === "string") {
-    if (approvals) deferNow("an emergency approval");
+    if (grants.approvals) deferNow("an emergency approval");
     scan.notes.push([pair, best]);
     return;
   }
   const policy = models.modelPolicy(pool, mid, found, group, context.avoid);
   const nearFloor = best.top < context.floor + 3;
-  if (approvals && context.paced && nearFloor) deferNow("an emergency approval");
+  if (grants.approvals && context.paced && nearFloor) deferNow("an emergency approval");
   const spends = spare && found.get("cost") !== "emergency" && !context.emergency.has(best.effort);
   const read = pacing(pool, group, context.now, { highRisk, policy, spends });
   if (read.over && context.paced && (policy === "normal" || policy === "preserve"))
@@ -233,7 +237,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
   const { catalog, resolve, now } = host;
   const { assets: given, shared, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
-  const approvals = requireDefaults(given);
+  const grants = requireDefaults(given, catalog, call);
   const assets = cooled(given, rows, resolve, now);
   const author = models.resolveImplementer(catalog, call.implementer);
   if (author === undefined) return deferNow("unknown implementer");
@@ -252,15 +256,17 @@ function rank(call: RankCall, host: SelectHost): Pick {
     avoid: models.avoidMatch(assets, resolve),
     author,
   };
-  const scan: Scanned = { rows: [], notes: [], excluded: new Map(), surplus: [] };
+  const granted = new Set(grants.skipped(author.get("id") as string));
+  const scan: Scanned = { rows: [], notes: [], excluded: new Map(), surplus: [], granted };
   const ranking = {
     context,
     author,
     highRisk: call.risk === "high" || rt === "T4",
-    approvals,
+    grants,
     shared,
   };
   for (const pair of call.available) consider(ranking, scan, pair);
+  if (scan.granted.size > 10) deferNow("a capped note list");
   const meet = [...scan.rows];
   if (new Set(meet.map((row) => `${row.provider}\n${row.id}`)).size !== meet.length)
     deferNow("two routes to one model");
@@ -293,7 +299,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
       scoreBreakdown,
       provisional: false,
       quotaReasonMask: mask,
-      notes: [...spareAdvisory(scan), ...sameFamily(stage, native, rt)],
+      notes: [...spareAdvisory(scan), ...sameFamily(stage, native, rt), ...scan.granted],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
     };
   }
