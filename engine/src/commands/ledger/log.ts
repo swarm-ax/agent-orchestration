@@ -3,9 +3,10 @@ import { refuse } from "../../commands-ledger/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import {
-  localIdentity,
+  inheritedIdentity,
+  portedRef,
   priorAttempt,
-  safeRef,
+  refIdentity,
   type Attempt,
   type Row,
   type Seen,
@@ -123,7 +124,7 @@ function checkSelect({ row, line }: Seen, repo: string, ref: string, role: strin
     (row.has("quota_multiplier") &&
       (row.get("quota_multiplier") !== 1 || !MULTIPLIER.test(line))) ||
     (identity !== undefined &&
-      JSON.stringify(identity) !== JSON.stringify(localIdentity(repo, ref))) ||
+      JSON.stringify(identity) !== JSON.stringify(refIdentity(repo, ref))) ||
     (typeof rubric === "object" && rubric !== null && !Array.isArray(rubric)) ||
     (role === "orchestrator" && truthy(row.get("effective")))
   )
@@ -166,7 +167,11 @@ function rowOf(
   if (unflagged !== null) row.unflagged = unflagged;
   if (ref !== "") row.ref = ref;
   if (failure !== "") row.failure_class = failure;
-  if (event === "complete" && prior !== undefined) row.ref_identity = localIdentity(repo, ref);
+  // A select's stored identity is copied; `checkSelect` defers unless it is this ref's own.
+  if (event === "complete" && prior !== undefined)
+    row.ref_identity = prior.has("ref_identity")
+      ? refIdentity(repo, ref)
+      : inheritedIdentity(repo, ref);
   if (event === "complete" && prior === undefined) row.select_missing = true;
   return JSON.stringify({ ...row, ...tail }) + "\n";
 }
@@ -225,8 +230,8 @@ const instanceOf = (assets: LogAssets, flags: Flags, event: string): string | un
 
 /**
  * `orch.py log --event select|complete|friction|revert`: one row appended to the ledger beside
- * the assets file, which is only read. A `--ref` is taken only as a plain item name (no `://`, `#`
- * or `/`): Python strips URL credentials and resolves forge items. A `complete` reads its select
+ * the assets file, which is only read. A `--ref` is taken only as a plain item name or a number
+ * (`#N`, `N`, `pr-N`; no `://` or `/`): Python strips URL credentials and resolves forge items. A `complete` reads its select
  * back from the ledger. Split or rotated layouts, aliases, host identity setup and anything else
  * the port does not mirror defer before writing.
  */
@@ -236,7 +241,7 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
     const ref = text(flags, "--ref");
-    if (flags.has("--ref") && !safeRef(ref) && !(event === "friction" && ref.trim() === ""))
+    if (flags.has("--ref") && !portedRef(ref) && !(event === "friction" && ref.trim() === ""))
       deferNow("--ref needs Python");
     if (event === "friction") return logFriction(flags, env, CATEGORIES);
     if (event === "revert") return logRevert(flags, env);
@@ -259,7 +264,7 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
       ...(instance === undefined ? {} : { provider_instance: instance }),
       service_tier: "default",
       quota_multiplier: 1,
-      ...(ref !== "" && prior === undefined ? { ref_identity: localIdentity(repo, ref) } : {}),
+      ...(ref !== "" && prior === undefined ? { ref_identity: refIdentity(repo, ref) } : {}),
       ...sealed(env),
     };
     const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, ref, role) : [];

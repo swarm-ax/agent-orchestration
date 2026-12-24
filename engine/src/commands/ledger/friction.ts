@@ -1,7 +1,7 @@
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { localIdentity, safeNote } from "./attempt.ts";
+import { refIdentity, safeNote } from "./attempt.ts";
 import { ledgerBeside, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
 import { frictionDefault, logAssets, type LogAssets } from "./log-assets.ts";
 import { checkoutPolicy, repoOf } from "./log-repo.ts";
@@ -100,7 +100,7 @@ export function logFriction(
     };
     if (issue !== "") row.issue = issue;
     else if (flags.has("--unlinked")) row.unlinked = true;
-    row.ref_identity = localIdentity(repo, ref);
+    row.ref_identity = refIdentity(repo, ref);
     return row;
   });
   return handled(0, [...notes, `ok: logged friction for ${repo}`]);
@@ -128,7 +128,7 @@ export function logRevert(flags: Flags, env: LedgerMutationEnv): CommandResult {
     ref,
     ...shas,
     ...(flags.has("--note") ? { note } : {}),
-    ref_identity: localIdentity(repo, ref),
+    ref_identity: refIdentity(repo, ref),
   }));
   return handled(0, [`ok: logged revert for ${repo}`]);
 }

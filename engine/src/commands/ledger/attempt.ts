@@ -11,6 +11,8 @@ export type Attempt = { select?: Seen; complete?: Seen };
 
 /** A `--ref` that `_clean_ref` keeps as typed and that names no forge item (no `#`, `:`, `/`, bare number or `pr-N`). */
 const REF = pythonRegex(String.raw`^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,61}[A-Za-z0-9._]|[A-Za-z])\Z`);
+/** A ref that is only a number: `_clean_ref` keeps it as typed and `_claim` names no repository. */
+const NUMBERED = pythonRegex(String.raw`^(?:#?[0-9]{1,32}|pr-[1-9][0-9]{0,31})\Z`, "i");
 const ITEM = pythonRegex(String.raw`^(?:pr[-_]+)?[0-9]+\Z`, "i");
 /** A `--note` that `_clean_note` returns untouched: plain words, one space apart, at most 160 characters. */
 const NOTE = pythonRegex(String.raw`^[A-Za-z0-9.,;:!?()'"_= -]{1,160}\Z`);
@@ -27,6 +29,11 @@ const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
 
 export const safeRef = (ref: string): boolean => REF.test(ref) && !ITEM.test(ref);
 
+const numberedRef = (ref: string): boolean => NUMBERED.test(ref);
+
+/** The `--ref` shapes `log` answers. */
+export const portedRef = (ref: string): boolean => safeRef(ref) || numberedRef(ref);
+
 /** Anything `_clean_note` could redact (prompt text, secret values, paths, token-like runs) is not safe. */
 export const safeNote = (note: string): boolean =>
   NOTE.test(note) &&
@@ -34,15 +41,36 @@ export const safeNote = (note: string): boolean =>
   !TOKEN.test(note) &&
   !((note.includes(":") || note.includes("=")) && KEYWORD.test(note));
 
-type Identity = { version: 1; kind: "local"; namespace: string; local_id: string };
+type Identity = Record<string, string | number>;
 
-/** `_local_identity`: what the oracle stamps on a row whose ref names no forge item. */
-export const localIdentity = (repo: string, ref: string): Identity => ({
+const localIdentity = (repo: string, ref: string): Identity => ({
   version: 1,
   kind: "local",
   namespace: repo,
   local_id: ref,
 });
+
+const unverified = (item: string): Identity => ({
+  version: 1,
+  kind: "unverified",
+  item_kind: "unknown",
+  item_id: item,
+  claim: "",
+});
+
+/**
+ * `_resolve_input`: what the oracle stamps on a row whose `safeRef` or `numberedRef` names no
+ * forge item. `pr-N` stays a local name marked unverified; `#N` and `N` name no repository.
+ */
+export function refIdentity(repo: string, ref: string): Identity {
+  if (!numberedRef(ref)) return localIdentity(repo, ref);
+  if (ref.includes("-")) return { ...localIdentity(repo, ref), external: "unverified" };
+  return unverified(ref.replace("#", ""));
+}
+
+/** `inherited_ref` for a select that stored no identity: a numbered ref gains no item number. */
+export const inheritedIdentity = (repo: string, ref: string): Identity =>
+  numberedRef(ref) ? unverified("") : localIdentity(repo, ref);
 
 /**
  * `_ledger_attempt`: the latest select of `ref` by `role` and the complete logged after it, over the
