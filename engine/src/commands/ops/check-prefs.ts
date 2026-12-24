@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
-import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import type { YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { validPrefixes } from "../plans/state-prefixes.ts";
 
@@ -110,11 +110,11 @@ export function plainPreferences(
   const rule = RULES.get(path);
   if (rule !== undefined) return rule(value);
   if (!(value instanceof Map && example instanceof Map)) return false;
-  return [...(value as YamlMap)].every(
+  return [...value].every(
     ([key, item]) =>
       // A literal dotted key is unknown to Python, not the nested key of the same spelling.
       typeof key === "string" &&
       !key.includes(".") &&
-      plainPreferences(item, (example as YamlMap).get(key), path === "" ? key : `${path}.${key}`),
+      plainPreferences(item, example.get(key), path === "" ? key : `${path}.${key}`),
   );
 }

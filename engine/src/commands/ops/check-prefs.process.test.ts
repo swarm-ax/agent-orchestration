@@ -15,12 +15,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { runtimeNotes, sourceAvailable } from "./check-runtime.ts";
+import { runtimeNotes } from "./check-runtime.ts";
 import { runOpsCommand } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
 const scripts = join(root, "skills/agent-orchestration/scripts");
-const OK = "ok: catalog and assets valid\n";
 
 // One interpreter for a whole batch: argv is each case's assets file and environment.
 const BATCH = `
@@ -298,7 +297,6 @@ await test("an engine pin needs the checkout Python would accept", () => {
     try {
       const engine = checkout(dir, fault);
       const whole = name === "a whole checkout";
-      assert.equal(sourceAvailable(engine), whole, name);
       const pinned = new Map([["runtime", new Map([["engine", "hybrid"]])]]);
       if (whole) assert.deepEqual(runtimeNotes(pinned, {}, engine), [], name);
       else assert.throws(() => runtimeNotes(pinned, {}, engine), name);

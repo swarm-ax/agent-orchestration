@@ -15,7 +15,7 @@ const TS_NOTE =
   "note: Node source hooks can exceed the latency budget. Use AO_ENGINE=python only on the hook command";
 
 /** `source_available`: a checkout whose pinned Node and engine sources are all in place. */
-export function sourceAvailable(engine: string): boolean {
+function sourceAvailable(engine: string): boolean {
   try {
     const node = `${engine}/node_modules/.bin/node`;
     const pkg = `${engine}/node_modules/node`;
@@ -42,7 +42,7 @@ export function runtimeNotes(
   env: OpsContext["env"],
   engine = fileURLToPath(new URL("../../../", import.meta.url)),
 ): string[] {
-  const runtime = preferences instanceof Map ? (preferences as YamlMap).get("runtime") : undefined;
+  const runtime = preferences instanceof Map ? preferences.get("runtime") : undefined;
   const own: YamlMap = runtime instanceof Map ? runtime : new Map();
   const [pin, native] = [own.get("engine"), own.get("native")];
   const override = env.AO_ENGINE ?? "";
