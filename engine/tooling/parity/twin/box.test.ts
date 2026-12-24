@@ -1,7 +1,10 @@
 // #617 twin replay T2: the bwrap arguments of one side's box. The root is read-only before anything
-// is mounted on it, the copy covers the real folders, the environment is only the call's, and the
-// box has no network and dies with the replay.
+// is mounted on it, the copy covers the real folders, /tmp stays visible, the user's runtime folder
+// is hidden, no environment value is on bwrap's command line, and the box has no network and no
+// other processes, and dies with the replay.
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import process from "node:process";
 import test from "node:test";
 
 import { boxArgs } from "./box.ts";
@@ -34,24 +37,20 @@ void test("the root is read-only and the copy covers the real folders", () => {
     ["/w/engine/state", REAL.state],
     ["/w/engine.tmp", "/w/engine.tmp"],
   ]);
-  assert.deepEqual(after(args, "--tmpfs", 1), [["/tmp"]]);
+  const runtime = `/run/user/${process.getuid?.() ?? 0}`;
+  assert.deepEqual(after(args, "--tmpfs", 1), existsSync(runtime) ? [[runtime]] : []);
 });
 
-void test("the box holds only the call's environment, its own TMPDIR and its folder", () => {
+void test("no value of the call's environment is on bwrap's command line", () => {
   const args = boxArgs(COPY, REAL, CALL);
-  assert.ok(args.includes("--clearenv"));
-  assert.ok(args.indexOf("--clearenv") < args.indexOf("--setenv"));
-  assert.deepEqual(after(args, "--setenv", 2), [
-    ["HOME", "/h"],
-    ["PATH", "/usr/bin"],
-    ["TMPDIR", "/w/engine.tmp"],
-  ]);
+  for (const flag of ["--clearenv", "--setenv"]) assert.equal(args.includes(flag), false, flag);
+  for (const value of Object.values(CALL.env)) assert.equal(args.includes(value), false, value);
   assert.deepEqual(after(args, "--chdir", 1), [["/repo"]]);
 });
 
-void test("the box has no network, its own session, dies with the replay and ends with the command", () => {
+void test("the box has no network and no other processes, dies with the replay and ends with the command", () => {
   const args = boxArgs(COPY, REAL, CALL);
-  for (const flag of ["--unshare-net", "--new-session", "--die-with-parent"])
+  for (const flag of ["--unshare-net", "--unshare-pid", "--new-session", "--die-with-parent"])
     assert.ok(args.includes(flag), flag);
   assert.deepEqual(args.slice(-4), ["--", "python3", "-I", "x"]);
   assert.equal(args.indexOf("--"), args.length - 4, "nothing after the command's own arguments");

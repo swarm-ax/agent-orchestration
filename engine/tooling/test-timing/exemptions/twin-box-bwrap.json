@@ -1,0 +1,6 @@
+{
+  "path": "tooling/parity/twin/box.process.test.ts",
+  "rule": "no-skipped-node-tests",
+  "line": 133,
+  "request": "#617"
+}

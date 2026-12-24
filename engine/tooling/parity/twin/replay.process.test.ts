@@ -3,22 +3,30 @@
 // is compared, a deferred call must leave the engine's copy as it was, a resync carries Python's
 // writes over to the engine's copy and undoes the engine's, an id the calls found keeps its value,
 // a time is pinned where the form takes `--now` and hidden elsewhere, and the work folder is gone
-// afterwards. Without a working bwrap the replay refuses before it copies anything.
+// afterwards. Neither side reaches a daemon socket, and a home under /tmp and real folders behind
+// links replay alike. Without a working bwrap the replay refuses
+// before it copies anything.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { bwrapWorks, REFUSAL } from "./box.ts";
 import { replay, type Call, type ReplayOptions } from "./replay.ts";
 import { same, snapshot, touched } from "./tree.ts";
 
-const ORCH = fileURLToPath(
-  new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
-);
+const ORCH = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const ASSETS = "version: 1\nupdated: 2026-11-20T09:00:00+00:00\npreferences: {}\nproviders: []\n";
 const PLAN = `# Fixture plan
 
@@ -37,6 +45,7 @@ const CLASSIFY =
     " ",
   );
 const SEED = "8f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+const THREAD = "3c9d8e7f-6a5b-4c4d-8e3f-2a1b0c9d8e7f";
 const GIVEN = "0b7e6f5d-1c2a-4b3e-9f8d-7a6b5c4d3e2f";
 // An engine that writes into its copy on `item` and still says it deferred, and answers anything
 // else unlike Python, with an error line while that write is still in its copy. Without
@@ -51,10 +60,11 @@ const answer = { deferred: false, exit: 0, stdout: "not python's\\n", stderr };
 const deferred = { deferred: true, exit: null, stdout: "", stderr: "" };
 process.stdout.write(JSON.stringify(command === "item" ? deferred : answer));
 `;
-// A Python side that prints its time with or without `--now`, a given id, an id in a file, or a
-// fresh id, fails with exit 3, and writes a fresh id into its copy. Its engine prints the time or a
-// fresh id, fails alike, and defers the write.
-const STAMPS = `import datetime, os, sys, uuid
+// A Python side that prints its time with or without `--now`, a given id, an id in a file, an id
+// from its environment, or a fresh id, fails with exit 3, writes a fresh id into its copy, and
+// dials the daemon unless told not to. Its engine prints the time or a fresh id, fails alike, defers
+// the write, and dials alike.
+const STAMPS = `import datetime, os, socket, sys, uuid
 command, *rest = sys.argv[1:]
 if rest == ["--now"]:
     pinned = "argument --now: expected one argument"
@@ -71,6 +81,11 @@ elif command == "echo":
     print(rest[0])
 elif command == "fresh":
     print(uuid.uuid4())
+elif command == "env":
+    print(os.environ["CODEX_THREAD_ID"])
+elif command == "daemon":
+    if os.environ.get("AO_NO_DAEMON") != "1":
+        socket.socket(socket.AF_UNIX).connect(os.environ["XDG_RUNTIME_DIR"] + "/ao/d.sock")
 elif command == "mint":
     with open(os.path.join(config, "minted"), "w") as out:
         out.write(str(uuid.uuid4()))
@@ -79,6 +94,7 @@ else:
         print(given.read())
 `;
 const STAMPS_ENGINE = `import { randomUUID } from "node:crypto";
+import { connect } from "node:net";
 const argv = JSON.parse(process.argv[2]);
 const [command] = argv;
 const at = argv.indexOf("--now");
@@ -86,11 +102,17 @@ const answers = {
   stamp: [0, new Date().toISOString() + "\\n"],
   pinned: [0, (at < 0 ? new Date().toISOString() : argv[at + 1]) + "\\n"],
   fail: [3, ""],
+  daemon: [0, ""],
 };
 const [exit, stdout] = answers[command] ?? [0, randomUUID() + "\\n"];
 const answer = { deferred: false, exit, stdout, stderr: "" };
 const deferred = { deferred: true, exit: null, stdout: "", stderr: "" };
-process.stdout.write(JSON.stringify(command === "mint" ? deferred : answer));
+const reply = () => process.stdout.write(JSON.stringify(command === "mint" ? deferred : answer));
+if (command !== "daemon" || process.env.AO_NO_DAEMON === "1") reply();
+else {
+  const socket = connect(process.env.XDG_RUNTIME_DIR + "/ao/d.sock");
+  socket.on("connect", () => (socket.destroy(), reply())).on("error", reply);
+}
 `;
 
 interface Fixture {
@@ -101,9 +123,12 @@ interface Fixture {
   readonly options: ReplayOptions;
 }
 
-/** `check` over a fake home with a plan, assets and a work folder, removed afterwards. */
-function inFakeHome(check: (fixture: Fixture) => void): void {
-  const top = mkdtempSync(join(tmpdir(), "ao-twin-replay-"));
+/** `check` over a fake home with a plan, assets and a work folder under `parent`, removed afterwards. */
+async function inFakeHome(
+  check: (fixture: Fixture) => void | Promise<void>,
+  parent = tmpdir(),
+): Promise<void> {
+  const top = mkdtempSync(join(parent, "ao-twin-replay-"));
   try {
     const home = join(top, "home");
     const real = {
@@ -122,7 +147,7 @@ function inFakeHome(check: (fixture: Fixture) => void): void {
     mkdirSync(scratch);
     const env = { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" };
     const now = "2026-12-24T12:00:00+00:00";
-    check({ top, home, work, scratch, options: { real, env, now, scratch, orch: ORCH } });
+    await check({ top, home, work, scratch, options: { real, env, now, scratch, orch: ORCH } });
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
@@ -143,7 +168,7 @@ function replayed(fixture: Fixture, calls: readonly Call[], options = fixture.op
   return rows;
 }
 
-void test("a replay writes only into its copies and compares each call", () => {
+void test("a replay writes only into its copies and compares each call", () =>
   inFakeHome((fixture) => {
     const rows = replayed(fixture, [
       { argv: CLASSIFY, cwd: fixture.work },
@@ -163,10 +188,33 @@ void test("a replay writes only into its copies and compares each call", () => {
         ["board", "no working folder", false, false],
       ],
     );
+  }));
+
+void test("a home under /tmp, and real folders behind links, replay alike", async () => {
+  await inFakeHome((fixture) => {
+    const rows = replayed(fixture, [{ argv: CLASSIFY, cwd: fixture.work }]);
+    assert.deepEqual(rows?.map((row) => row.verdict) ?? [], bwrapWorks() ? ["answered equal"] : []);
+  }, "/tmp");
+  await inFakeHome((fixture) => {
+    const linked = join(fixture.top, "linked");
+    mkdirSync(linked);
+    for (const name of ["config", "state"] as const) {
+      renameSync(fixture.options.real[name], join(linked, name));
+      symlinkSync(join(linked, name), fixture.options.real[name]);
+    }
+    const before = snapshot(linked);
+    const call = { argv: ["item", "p", "item-1", "--state", "in progress"], cwd: fixture.work };
+    const rows = replayed(fixture, [call]);
+    assert.deepEqual(touched(before, snapshot(linked)), [], "the folders behind the links");
+    if (rows === undefined) return;
+    assert.deepEqual(
+      rows.map((row) => [row.verdict, row.wrote > 0]),
+      [["answered equal", true]],
+    );
   });
 });
 
-void test("an engine that writes while it defers, or answers unlike Python, is caught", () => {
+void test("an engine that writes while it defers, or answers unlike Python, is caught", () =>
   inFakeHome((fixture) => {
     const fake = join(fixture.top, "fake-engine.mjs");
     writeFileSync(fake, FAKE);
@@ -186,10 +234,9 @@ void test("an engine that writes while it defers, or answers unlike Python, is c
         ["classify", "diverged", [{ where: "stdout", line: 1 }]],
       ],
     );
-  });
-});
+  }));
 
-void test("an id the calls found keeps its value, and a time is pinned or hidden", () => {
+void test("an id the calls found keeps its value, and a time is pinned or hidden", () =>
   inFakeHome((fixture) => {
     const [orch, engine] = [join(fixture.top, "stamps.py"), join(fixture.top, "stamps.mjs")];
     writeFileSync(orch, STAMPS);
@@ -203,15 +250,17 @@ void test("an id the calls found keeps its value, and a time is pinned or hidden
       ["read", "seed"],
       ["mint"],
       ["read", "minted"],
+      ["env"],
     ].map((argv) => ({ argv, cwd: fixture.work }));
     const rows = replayed(fixture, calls, {
       ...fixture.options,
+      env: { ...fixture.options.env, CODEX_THREAD_ID: THREAD },
       orch,
       engine: [process.execPath, engine],
     });
     if (rows === undefined) return;
-    // The given id, the one already in a file and the one Python wrote stay as they are, so a
-    // fresh id on the engine's side is a difference; two fresh ids are not.
+    // The given id, the one already in a file, the one Python wrote and the one in the environment
+    // stay as they are, so a fresh id on the engine's side is a difference; two fresh ids are not.
     assert.deepEqual(
       rows.map((row) => [row.command, row.verdict, row.pinned]),
       [
@@ -223,12 +272,41 @@ void test("an id the calls found keeps its value, and a time is pinned or hidden
         ["read", "diverged", false],
         ["mint", "deferred without writing", false],
         ["read", "diverged", false],
+        ["env", "diverged", false],
       ],
     );
-  });
-});
+  }));
 
-void test("without a working bwrap the replay refuses before it copies anything", () => {
+void test("neither side reaches a daemon socket the caller's environment names", () =>
+  inFakeHome(async (fixture) => {
+    const [orch, engine] = [join(fixture.top, "stamps.py"), join(fixture.top, "stamps.mjs")];
+    writeFileSync(orch, STAMPS);
+    writeFileSync(engine, STAMPS_ENGINE);
+    const runtime = join(fixture.top, "runtime");
+    mkdirSync(join(runtime, "ao"), { recursive: true, mode: 0o700 });
+    let reached = 0;
+    const server = createServer((socket) => {
+      reached++;
+      socket.destroy();
+    });
+    await new Promise<void>((listening) => server.listen(join(runtime, "ao", "d.sock"), listening));
+    try {
+      const env = { ...fixture.options.env, XDG_RUNTIME_DIR: runtime, AO_NO_DAEMON: "0" };
+      const options = { ...fixture.options, env, orch, engine: [process.execPath, engine] };
+      const rows = replayed(fixture, [{ argv: ["daemon"], cwd: fixture.work }], options);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(reached, 0, "no side dialled the daemon");
+      if (rows !== undefined)
+        assert.deepEqual(
+          rows.map((row) => row.verdict),
+          ["answered equal"],
+        );
+    } finally {
+      server.close();
+    }
+  }));
+
+void test("without a working bwrap the replay refuses before it copies anything", () =>
   inFakeHome((fixture) => {
     const path = process.env["PATH"];
     process.env["PATH"] = join(fixture.top, "no-bin");
@@ -240,5 +318,4 @@ void test("without a working bwrap the replay refuses before it copies anything"
       process.env["PATH"] = path;
     }
     assert.deepEqual(readdirSync(fixture.scratch), [], "nothing was copied");
-  });
-});
+  }));

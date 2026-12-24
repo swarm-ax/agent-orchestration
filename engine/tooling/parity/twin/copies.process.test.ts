@@ -1,7 +1,9 @@
 // #617 twin replay T2: the private work folder with one copy of the config and state folders per
 // engine. Both copies start byte for byte as the real folders, the real folders stay as they were,
-// and a resync makes the engine's copy match Python's on the paths a call touched.
+// a resync makes the engine's copy match Python's on the paths a call touched without reaching
+// through a link, and a signal that stops the process takes the work folder with it.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -23,7 +25,9 @@ import { removeWorkdir, resync, workdir } from "./copies.ts";
 import { same, snapshot, touched } from "./tree.ts";
 
 /** `work(real, scratch)` over real folders with a plan, a lock, a link and a state file. */
-function folders(work: (real: { config: string; state: string }, scratch: string) => void): void {
+async function folders(
+  work: (real: { config: string; state: string }, scratch: string) => void | Promise<void>,
+): Promise<void> {
   const top = mkdtempSync(join(tmpdir(), "ao-twin-copies-"));
   try {
     const real = { config: join(top, "config"), state: join(top, "state") };
@@ -35,9 +39,24 @@ function folders(work: (real: { config: string; state: string }, scratch: string
     symlinkSync("p.md", join(real.config, "plans", "l"));
     writeFileSync(join(real.state, "s.json"), "{}\n");
     mkdirSync(join(top, "scratch"));
-    work(real, join(top, "scratch"));
+    await work(real, join(top, "scratch"));
   } finally {
     rmSync(top, { recursive: true, force: true });
+  }
+}
+
+/** Sends `signal` to each process in the group `leader` leads, as a terminal does on Ctrl-C. */
+function signalled(leader: number, signal: NodeJS.Signals): void {
+  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/u.test(name))) {
+    let stat = "";
+    try {
+      stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    } catch {
+      continue;
+    }
+    // After the command's name: state, parent, group.
+    const group = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
+    if (group === leader) process.kill(Number(pid), signal);
   }
 }
 
@@ -48,7 +67,7 @@ const both = (config: string, state: string) =>
     ...[...snapshot(state)].map(([path, entry]) => [`state/${path}`, entry] as const),
   ]);
 
-void test("each engine's copy starts as the real folders, in a private folder", () => {
+void test("each engine's copy starts as the real folders, in a private folder", () =>
   folders((real, scratch) => {
     const before = both(real.config, real.state);
     const work = workdir(real, scratch);
@@ -62,10 +81,9 @@ void test("each engine's copy starts as the real folders, in a private folder", 
     removeWorkdir(work);
     assert.equal(existsSync(work.root), false);
     assert.equal(same(before, both(real.config, real.state)), true, "the real folders");
-  });
-});
+  }));
 
-void test("a resync makes the engine's copy match Python's on the touched paths", () => {
+void test("a resync makes the engine's copy match Python's on the touched paths", () =>
   folders((real, scratch) => {
     const work = workdir(real, scratch);
     const [python, engine] = [work.python.root, work.engine.root];
@@ -93,19 +111,79 @@ void test("a resync makes the engine's copy match Python's on the touched paths"
     assert.equal(theirs.get("config/plans/p.md")?.mode, 0o600);
     assert.equal(readFileSync(join(engine, "config", "plans", "p.tick.json"), "utf8"), "{}\n");
     removeWorkdir(work);
-  });
-});
+  }));
 
-void test("a work folder refuses real folders that do not exist", () => {
+void test("a resync never reaches through a link into another tree", () =>
+  folders((real, scratch) => {
+    const work = workdir(real, scratch);
+    const [python, engine] = [work.python.root, work.engine.root];
+    // Python turns a folder into a link to the real state folder; the engine's copy still has the
+    // folder, with a file of the same name as one in the real folder.
+    mkdirSync(join(python, "config", "moved"));
+    writeFileSync(join(python, "config", "moved", "s.json"), "{}\n");
+    mkdirSync(join(engine, "config", "moved"));
+    writeFileSync(join(engine, "config", "moved", "s.json"), "{}\n");
+    // A link on one side only, with only the file under it listed.
+    symlinkSync(real.state, join(engine, "config", "in-engine"));
+    mkdirSync(join(python, "config", "in-engine"));
+    writeFileSync(join(python, "config", "in-engine", "s.json"), "python\n");
+    symlinkSync(real.state, join(python, "config", "in-python"));
+    mkdirSync(join(engine, "config", "in-python"));
+    writeFileSync(join(engine, "config", "in-python", "s.json"), "engine\n");
+    const middle = snapshot(python);
+    rmSync(join(python, "config", "moved"), { recursive: true });
+    symlinkSync(real.state, join(python, "config", "moved"));
+    const before = both(real.config, real.state);
+    resync(python, engine, [
+      ...touched(middle, snapshot(python)),
+      "config/moved/s.json",
+      "config/in-engine/s.json",
+      "config/in-python/s.json",
+    ]);
+    assert.equal(same(before, both(real.config, real.state)), true, "the real folders");
+    assert.equal(snapshot(engine).get("config/moved")?.kind, "link");
+    assert.equal(readFileSync(join(engine, "config", "in-python", "s.json"), "utf8"), "engine\n");
+    removeWorkdir(work);
+  }));
+
+void test("a work folder goes when its process ends, by a signal to its group or untidily", () =>
+  folders(async (real, scratch) => {
+    const copies = join(import.meta.dirname, "copies.ts");
+    const made = `import { workdir } from ${JSON.stringify(copies)};
+workdir(${JSON.stringify(real)}, ${JSON.stringify(scratch)});`;
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    for (const signal of ["SIGTERM", "SIGINT", undefined] as const) {
+      // A signal goes to the whole process group, as a terminal sends Ctrl-C; without one the
+      // process ends on its own without removing the folder.
+      const script = signal === undefined ? made : `${made}\nsetInterval(() => {}, 1000);`;
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+        stdio: "ignore",
+        detached: true,
+      });
+      const exited = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
+      if (signal !== undefined) {
+        for (let tries = 0; tries < 100 && readdirSync(scratch).length === 0; tries++)
+          await wait(100);
+        assert.equal(readdirSync(scratch).length, 1, "the work folder was made");
+        signalled(child.pid ?? 0, signal);
+      }
+      const ended = await Promise.race([exited, wait(10_000).then(() => "still running")]);
+      if (ended === "still running") child.kill("SIGKILL");
+      assert.equal(ended, signal === undefined ? 0 : null, "the process ended");
+      for (let tries = 0; tries < 50 && readdirSync(scratch).length > 0; tries++) await wait(100);
+      assert.deepEqual(readdirSync(scratch), [], signal ?? "an untidy end");
+    }
+  }));
+
+void test("a work folder refuses real folders that do not exist", () =>
   folders((real, scratch) => {
     assert.throws(
       () => workdir({ ...real, state: join(real.state, "absent") }, scratch),
       /the real config and state folders must exist/u,
     );
-  });
-});
+  }));
 
-void test("a copy that fails leaves no work folder behind", () => {
+void test("a copy that fails leaves no work folder behind", () =>
   folders((real, scratch) => {
     const shims = join(scratch, "..", "shims");
     mkdirSync(shims);
@@ -119,5 +197,4 @@ void test("a copy that fails leaves no work folder behind", () => {
       process.env["PATH"] = path;
     }
     assert.deepEqual(readdirSync(scratch), []);
-  });
-});
+  }));
