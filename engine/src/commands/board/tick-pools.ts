@@ -18,15 +18,15 @@ const HOMES = {
 } as const;
 const NATIVE = new Set(["antigravity", "claude", "codex"]);
 const MAX = 1 << 20;
-// Every Codex line that may name a tier must assign a standard one: then the root and every profile
-// Python could select read as standard, or the file fails to parse and Python skips it.
+// Every Codex line that may name a tier must assign one the pool keeps standard: then the root and
+// every profile Python could select read as standard, or the file fails to parse and Python skips it.
 const TIER_WORDS = pythonRegex(String.raw`service_tier|\\[uU]`);
-const STANDARD_LINE = pythonRegex(
-  String.raw`^[ \t]*service_tier[ \t]*=[ \t]*["'](?:default|standard|auto)["'][ \t]*(?:#.*)?\r?\Z`,
+const TIER_LINE = pythonRegex(
+  String.raw`^[ \t]*service_tier[ \t]*=[ \t]*(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)')[ \t]*(?:#.*)?\r?\Z`,
 );
 
 /** `infer_probe`: the probe Python reads for a pool, or undefined where it reads none. */
-function probeOf(pool: YamlMap, id: string): YamlMap | undefined {
+export function probeOf(pool: YamlMap, id: string): YamlMap | undefined {
   if (pool.get("policy") === "avoid") return undefined;
   const probe = pool.get("probe");
   if (probe instanceof Map && truthy(probe.get("kind"))) {
@@ -55,17 +55,8 @@ function expanded(path: string, vars: NodeJS.ProcessEnv): string {
   return home + path.slice(1);
 }
 
-/**
- * The settings file of every pool `_native_tier_pools` gives for `source`. Python weighs each tier
- * read under the pool's canonical ID, so an alias it cannot resolve defers here.
- */
-function settingsFiles(
-  view: AssetsView | undefined,
-  source: Source,
-  cwd: string,
-  vars: NodeJS.ProcessEnv,
-): string[] {
-  const [key, variable, fallback, file] = HOMES[source];
+/** `_native_tier_pools`: each pool's ID and probe. */
+export function nativePools(view: AssetsView | undefined, source: Source): [string, YamlMap][] {
   const pools: [string, YamlMap][] = [];
   const providers = view?.raw.get("providers");
   // `openAssets` admits only mappings with a string ID.
@@ -76,7 +67,21 @@ function settingsFiles(
     if (probe?.get("kind") === source) pools.push([id, probe]);
   }
   if (pools.length === 0) pools.push([source, new Map()]);
-  return pools.map(([id, probe]) => {
+  return pools;
+}
+
+/**
+ * The settings file of every pool `_native_tier_pools` gives for `source`, by pool ID. Python weighs
+ * each tier read under the pool's canonical ID, so an alias it cannot resolve defers here.
+ */
+function settingsFiles(
+  view: AssetsView | undefined,
+  source: Source,
+  cwd: string,
+  vars: NodeJS.ProcessEnv,
+): [string, string][] {
+  const [key, variable, fallback, file] = HOMES[source];
+  return nativePools(view, source).map(([id, probe]) => {
     view?.canonicalProvider(id);
     const own = probe.get(key);
     const set = vars[variable];
@@ -86,7 +91,7 @@ function settingsFiles(
         : set !== undefined && set !== ""
           ? set
           : fallback;
-    return resolve(cwd, expanded(home, vars), file);
+    return [id, resolve(cwd, expanded(home, vars), file)];
   });
 }
 
@@ -108,13 +113,16 @@ function opened(path: string): Buffer | undefined {
 }
 
 /** Whether Python would read a fast tier from `path` (`_configured_codex_tier`, `fastMode`). */
-function requireStandardFile(path: string, source: Source): void {
+function requireStandardFile(path: string, source: Source, kept: (tier: string) => boolean): void {
   const bytes = opened(path);
   if (bytes === undefined) return;
   if (source === "codex") {
-    for (const line of bytes.toString("latin1").split("\n"))
-      if (TIER_WORDS.test(line) && !STANDARD_LINE.test(line))
+    for (const line of bytes.toString("latin1").split("\n")) {
+      if (!TIER_WORDS.test(line)) continue;
+      const tier = TIER_LINE.exec(line);
+      if (tier === null || !kept(tier[1] ?? tier[2] ?? ""))
         deferNow("fast tier settings need Python");
+    }
     return;
   }
   let settings: unknown;
@@ -128,12 +136,15 @@ function requireStandardFile(path: string, source: Source): void {
     deferNow("fast tier settings need Python");
 }
 
-/** `_fast_provider_defaults` yields nothing: no native pool's settings file sets a fast tier. */
+/** `_fast_provider_defaults` yields nothing: each tier a native pool's settings file sets is one
+ * `kept` proves standard for that pool. */
 export function requireStandardSettings(
   view: AssetsView | undefined,
   cwd: string,
   vars: NodeJS.ProcessEnv,
+  kept: (pool: string, tier: string) => boolean,
 ): void {
   for (const source of ["codex", "claude"] as const)
-    for (const path of settingsFiles(view, source, cwd, vars)) requireStandardFile(path, source);
+    for (const [id, path] of settingsFiles(view, source, cwd, vars))
+      requireStandardFile(path, source, (tier) => kept(id, tier));
 }
