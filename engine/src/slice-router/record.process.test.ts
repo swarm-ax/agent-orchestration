@@ -2,12 +2,16 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -25,7 +29,13 @@ const DAY_LIMIT = 1024 * 1024;
 
 const SECRET = "ghp_S3cretValue";
 
-const today = () => `${new Date().toISOString().slice(0, 10)}.jsonl`;
+const today = () => `engine-calls-${new Date().toISOString().slice(0, 10)}.jsonl`;
+
+/** A record folder as the writer makes it. */
+function ownFolder(folder: string) {
+  mkdirSync(folder, { recursive: true });
+  chmodSync(folder, 0o700);
+}
 
 const modeOf = (path: string) => statSync(path).mode & 0o777;
 
@@ -121,6 +131,21 @@ await test("no value of any argument reaches the file", async () => {
   }
 });
 
+await test("the off switch leaves an existing folder and file as they are", async () => {
+  const at = box();
+  try {
+    ownFolder(at.folder);
+    writeFileSync(at.file, "kept\n");
+    chmodSync(at.file, 0o640);
+    await call(["classify"], { ...at.env, AO_ENGINE_RECORD: "0" });
+    assert.deepEqual(readdirSync(at.folder), [today()]);
+    assert.equal(at.text(), "kept\n");
+    assert.deepEqual([modeOf(at.folder), modeOf(at.file)], [0o700, 0o640]);
+  } finally {
+    at.done();
+  }
+});
+
 await test("ts, python and the off switch record nothing", async () => {
   const at = box();
   try {
@@ -160,14 +185,13 @@ await test("a record folder that is a link, a file or another user's gets nothin
   const uid = process.getuid?.() ?? 0;
   const setups: Record<string, (at: ReturnType<typeof box>) => void> = {
     "link to a folder": (at) => {
-      mkdirSync(join(at.dir, "target"), { mode: 0o755 });
+      ownFolder(join(at.dir, "target"));
       symlinkSync(join(at.dir, "target"), at.folder);
     },
     "dangling link": (at) => symlinkSync(join(at.dir, "target"), at.folder),
     file: (at) => writeFileSync(at.folder, "kept"),
     "another user's": (at) => {
-      mkdirSync(at.folder);
-      chmodSync(at.folder, 0o755);
+      ownFolder(at.folder);
       mock.method(process as { getuid: () => number }, "getuid", () => uid + 1);
     },
   };
@@ -180,13 +204,13 @@ await test("a record folder that is a link, a file or another user's gets nothin
       mock.restoreAll();
       const target = join(at.dir, "target");
       if (name === "link to a folder") {
-        assert.deepEqual([readdirSync(target), modeOf(target)], [[], 0o755]);
+        assert.deepEqual([readdirSync(target), modeOf(target)], [[], 0o700]);
         assert.equal(lstatSync(at.folder).isSymbolicLink(), true);
       }
       if (name === "dangling link") assert.equal(existsSync(target), false);
       if (name === "file") assert.equal(readFileSync(at.folder, "utf8"), "kept");
       if (name === "another user's")
-        assert.deepEqual([readdirSync(at.folder), modeOf(at.folder)], [[], 0o755]);
+        assert.deepEqual([readdirSync(at.folder), modeOf(at.folder)], [[], 0o700]);
     } finally {
       mock.restoreAll();
       at.done();
@@ -194,15 +218,61 @@ await test("a record folder that is a link, a file or another user's gets nothin
   }
 });
 
-await test("an own record folder that others could reach is made private", () => {
+await test("an existing folder with another mode is not adopted", () => {
+  for (const mode of [0o777, 0o755, 0o500]) {
+    const at = box();
+    try {
+      mkdirSync(at.folder, { recursive: true });
+      chmodSync(at.folder, mode);
+      record(at.env);
+      assert.deepEqual([readdirSync(at.folder), modeOf(at.folder)], [[], mode]);
+    } finally {
+      chmodSync(at.folder, 0o700);
+      at.done();
+    }
+  }
+});
+
+await test("a link or a FIFO at the day file is not written, and does not block", () => {
+  for (const kind of ["link", "fifo", "fifo with a reader"]) {
+    const at = box();
+    let reader = -1;
+    try {
+      ownFolder(at.folder);
+      const target = join(at.dir, "target");
+      if (kind === "link") {
+        writeFileSync(target, "kept\n");
+        symlinkSync(target, at.file);
+      } else {
+        assert.equal(spawnSync("mkfifo", [at.file]).status, 0);
+      }
+      if (kind === "fifo with a reader")
+        reader = openSync(at.file, constants.O_RDONLY | constants.O_NONBLOCK);
+      record(at.env);
+      if (kind === "link") assert.equal(readFileSync(target, "utf8"), "kept\n");
+      if (reader !== -1) assert.equal(readSync(reader, Buffer.alloc(1)), 0, kind);
+    } finally {
+      if (reader !== -1) closeSync(reader);
+      at.done();
+    }
+  }
+});
+
+await test("another user's day file is not written", () => {
   const at = box();
+  const uid = process.getuid?.() ?? 0;
   try {
-    mkdirSync(at.folder, { recursive: true });
-    chmodSync(at.folder, 0o777);
+    ownFolder(at.folder);
+    writeFileSync(at.file, "kept\n");
+    // The folder is looked at first and is ours; the file is not.
+    let looks = 0;
+    mock.method(process as { getuid: () => number }, "getuid", () =>
+      looks++ === 0 ? uid : uid + 1,
+    );
     record(at.env);
-    assert.equal(modeOf(at.folder), 0o700);
-    assert.equal(at.lines().length, 1);
+    assert.equal(at.text(), "kept\n");
   } finally {
+    mock.restoreAll();
     at.done();
   }
 });
@@ -222,7 +292,10 @@ await test("each UTC day has its own file, and the reader reads them oldest firs
   try {
     atClock("2026-03-01T23:59:59.999Z", () => record(at.env));
     atClock("2026-03-02T00:00:00.000Z", () => record(at.env));
-    assert.deepEqual(readdirSync(at.folder).toSorted(), ["2026-03-01.jsonl", "2026-03-02.jsonl"]);
+    assert.deepEqual(readdirSync(at.folder).toSorted(), [
+      "engine-calls-2026-03-01.jsonl",
+      "engine-calls-2026-03-02.jsonl",
+    ]);
     assert.deepEqual(
       readRecords(at.env).records.map((row) => row.at),
       ["2026-03-01T23:59:59.999Z", "2026-03-02T00:00:00.000Z"],
@@ -235,7 +308,7 @@ await test("each UTC day has its own file, and the reader reads them oldest firs
 await test("a day file at the limit gets no more lines", () => {
   const at = box();
   try {
-    mkdirSync(at.folder, { recursive: true });
+    ownFolder(at.folder);
     writeFileSync(at.file, "x".repeat(DAY_LIMIT - 2) + "\n");
     record(at.env);
     const size = statSync(at.file).size;
@@ -266,15 +339,19 @@ await test("an overlong line is skipped", () => {
 await test("a day's first record deletes day files past the age limit, and nothing else", () => {
   const at = box();
   try {
-    mkdirSync(at.folder, { recursive: true });
-    const names = ["2026-01-30.jsonl", "2026-01-31.jsonl", "2026-03-01.jsonl", "2020-01-01.txt"];
-    for (const name of names) writeFileSync(join(at.folder, name), "");
+    ownFolder(at.folder);
+    const day = (date: string) => `engine-calls-${date}.jsonl`;
+    // The last two are not this record's files, however old their names look.
+    const names = [day("2026-01-30"), day("2026-01-31"), day("2026-03-01")];
+    for (const name of [...names, "2020-01-01.jsonl", "engine-calls-2020-01-01.txt"])
+      writeFileSync(join(at.folder, name), "");
     atClock("2026-03-02T12:00:00Z", () => record(at.env));
     assert.deepEqual(readdirSync(at.folder).toSorted(), [
-      "2020-01-01.txt",
-      "2026-01-31.jsonl",
-      "2026-03-01.jsonl",
-      "2026-03-02.jsonl",
+      "2020-01-01.jsonl",
+      "engine-calls-2020-01-01.txt",
+      day("2026-01-31"),
+      day("2026-03-01"),
+      day("2026-03-02"),
     ]);
   } finally {
     at.done();
@@ -300,6 +377,34 @@ await test("the reader skips and counts torn and invalid lines, and returns the 
     assert.equal(read.records.length, 2);
     // Each invalid row, the torn line that took the next row with it, and the torn tail.
     assert.equal(read.skipped, invalid.length + 2);
+  } finally {
+    at.done();
+  }
+});
+
+await test("a last line with no newline is skipped, even one that parses", () => {
+  const at = box();
+  try {
+    record(at.env);
+    const good = at.text();
+    writeFileSync(at.file, `${good}${good.trim()}`);
+    const read = readRecords(at.env);
+    assert.deepEqual([read.records.length, read.skipped], [1, 1]);
+  } finally {
+    at.done();
+  }
+});
+
+await test("a day file gone after the listing is passed over, other failures are not", () => {
+  const at = box();
+  try {
+    record(at.env);
+    // Listed, and absent when read, as one pruned in between.
+    symlinkSync(join(at.dir, "gone"), join(at.folder, "engine-calls-2000-01-01.jsonl"));
+    const read = readRecords(at.env);
+    assert.deepEqual([read.records.length, read.skipped], [1, 0]);
+    mkdirSync(join(at.folder, "engine-calls-2000-01-02.jsonl"));
+    assert.throws(() => readRecords(at.env), { code: "EISDIR" });
   } finally {
     at.done();
   }
