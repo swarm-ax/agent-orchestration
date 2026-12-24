@@ -346,7 +346,7 @@ const cases: Case[] = [
   ),
   run(
     "a plan with two tables",
-    deferred(ticked({ p: one([active]) + "\n" + one([active]) }, [thread("t-1")])),
+    ticked({ p: one([active]) + "\n" + one([active]) }, [thread("t-1")]),
   ),
   run(
     "a plan that is a folder",
@@ -354,11 +354,9 @@ const cases: Case[] = [
   ),
   run(
     "a plan that is a link",
-    deferred(
-      ticked({ target: one([active]) }, [thread("t-1")], {
-        homeLinks: { "plans/p.md": "target.md" },
-      }),
-    ),
+    ticked({ target: one([active]) }, [thread("t-1")], {
+      homeLinks: { "plans/p.md": "target.md" },
+    }),
   ),
   run(
     "a plan with a non-ASCII line",

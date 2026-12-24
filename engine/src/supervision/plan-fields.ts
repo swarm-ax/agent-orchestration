@@ -102,11 +102,18 @@ function trimTicks(value: string): string {
 /** The PR / issue cells `heldItems` matches pause refs against. */
 export function refState(table: Table): PlanState {
   const index = table.columns.findIndex((entry) => entry.key === "prIssue");
+  return refsState(
+    [...table.rows].map(([id, row]) => [id, index === -1 ? undefined : decode(row[index] ?? "")]),
+  );
+}
+
+/** The same from each item ID and its PR / issue cell (undefined without that column). */
+export function refsState(rows: readonly (readonly [string, string | undefined])[]): PlanState {
   const clock = nextClock("markdown-import", 0);
   return Object.fromEntries(
-    [...table.rows].map(([id, row]) => {
+    rows.map(([id, ref]) => {
       const item = emptyItem();
-      if (index !== -1) item.fields.prIssue = { value: decode(row[index] ?? ""), clock };
+      if (ref !== undefined) item.fields.prIssue = { value: ref, clock };
       return [id, item];
     }),
   );
