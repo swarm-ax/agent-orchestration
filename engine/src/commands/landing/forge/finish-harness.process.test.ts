@@ -15,7 +15,13 @@ import { generator } from "./gh-harness.process.test.ts";
 import type { Gen } from "./gh-harness.process.test.ts";
 
 /** A fake's answer: a value, or an error by its Python class and message. */
-export type Step = { readonly return?: unknown; readonly raise?: readonly [string, unknown] };
+/** A fake's answer; `mutate` makes the port's direct queue call its before-mutate hook first, where
+ * GitHub's enqueue would (Python's direct call passes none). */
+export type Step = {
+  readonly return?: unknown;
+  readonly raise?: readonly [string, unknown];
+  readonly mutate?: true;
+};
 export type Fake =
   | "read"
   | "merge"
@@ -312,7 +318,8 @@ def step(name):
         if cls == "Pending":
             raise landing.PendingRequiredChecks(*message)
         raise {"ValueError": ValueError, "OSError": OSError, "LandingRetry": landing.LandingRetry,
-               "Unusable": base.LandingLockUnusable, "TypeError": TypeError}[cls](message)
+               "Unusable": base.LandingLockUnusable, "TypeError": TypeError,
+               "QueueOutcomeUnknown": landing.QueueOutcomeUnknown}[cls](message)
     return entry.get("return")
 
 def record(*row):

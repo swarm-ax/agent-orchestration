@@ -1,7 +1,8 @@
 // G3 (#617, before B7a): once a queue or merge call has written its marker or attempt file, a
 // Defer raised inside the call holds as Python's queue-outcome-unknown path does. The marker stays
 // byte for byte, the reason is declared, and no adapter call or write follows.
-// mutation-defers.process.test.ts checks the same points against Python.
+// Against Python: mutation-defers.process.test.ts (points 1 and 2), queue-receipt.process.test.ts
+// (3 and 4) and finish.process.test.ts (5), each in its test named G3.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,8 +10,6 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { Defer } from "../../review/report-text.ts";
-import type { LandArgs } from "../command.ts";
-import type { LandingStop } from "../stop.ts";
 import {
   attemptPath,
   githubMarkerPath,
@@ -34,7 +33,7 @@ const UNFINISHED =
 const NOT_ADMITTED = dict({ status: "not admitted" });
 
 /** The hold `_execute_one_call` returns for a QueueOutcomeUnknown with `detail`. */
-const unknown = (detail: string): LandingStop => ({
+const unknown = (detail: string) => ({
   rc: 3,
   action: "hold landing; " + detail,
   recorded: "receipt-or-forge",
@@ -61,7 +60,7 @@ function stopped(run: Run, detail: string, label: string): void {
 }
 
 void test("G3.1: a Defer in the queue or merge call past the pending marker holds as Python's next run does", () => {
-  const rows: [string, LandArgs, boolean][] = [
+  const rows: [string, typeof A, boolean][] = [
     ["executable merge", A, false],
     ["executable queue", A, true],
     ["GitHub queue", GITHUB, true],
@@ -71,7 +70,7 @@ void test("G3.1: a Defer in the queue or merge call past the pending marker hold
       a,
       { useQueue },
       {
-        forge: (operation: string, _a: LandArgs, options: ForgeCallOptions) => {
+        forge: (operation: string, _a: typeof A, options: ForgeCallOptions) => {
           if (operation === "status") return NOT_ADMITTED;
           if (operation === "queue" || operation === "merge") {
             options.beforeMutate?.();
@@ -152,7 +151,7 @@ const current = (): PyObject =>
     ["head", HEAD],
     ["base", "c".repeat(40)],
   ]);
-const receiptArgs = (adapter: string): LandArgs => ({
+const receiptArgs = (adapter: string): typeof A => ({
   ref: "github.com/o/r#12",
   risk: "low",
   adapter,
@@ -260,7 +259,7 @@ void test("G3.4: a Defer in an executable queue past its attempt file keeps it a
 });
 
 void test("G3.5: a Defer in an executable merge holds as Python's failed merge does; GitHub's direct merge defers", () => {
-  const merge = (fail: () => never, a: LandArgs = SAVED) =>
+  const merge = (fail: () => never, a: typeof A = SAVED) =>
     finish(
       a,
       decision(),
@@ -305,7 +304,7 @@ void test("G3.5: a Defer in an executable merge holds as Python's failed merge d
 });
 
 void test("G3.6: a Defer in GitHub's direct queue past its mutation holds as its unknown outcome does", () => {
-  const QUEUE: LandArgs = { ...SAVED, adapter: "github", operation: "queue" };
+  const QUEUE: typeof A = { ...SAVED, adapter: "github", operation: "queue" };
   const queue = (fail: () => never, mutate = true) =>
     finish(
       QUEUE,

@@ -68,6 +68,8 @@ const ERRORS: Readonly<Record<string, (message: unknown) => Error>> = {
   OSError: (message) => new PyOSError(String(message)),
   FileNotFound: (message) => new PyFileNotFoundError(String(message)),
   TypeError: (message) => new PyTypeError(String(message)),
+  // Python's side raises a BaseException no handler catches (mutation-defers.process.test.ts).
+  Interrupt: (message) => new Defer(String(message)),
 };
 
 /** The defers that can only come after the reads: git output Python's text pipe cannot decode
@@ -116,7 +118,7 @@ type Python = [
   unknown[][],
   string[],
 ];
-type Row =
+export type Row =
   | {
       readonly got: unknown;
       readonly calls: Call[];
@@ -266,7 +268,7 @@ function fakes(op: OnceOp, model: ReturnType<typeof world>) {
 }
 
 /** The port on the namespace Python's call started from: its row, or what a defer left. */
-function typescript(op: OnceOp, entry: Record<string, unknown>): Row {
+export function typescript(op: OnceOp, entry: Record<string, unknown>): Row {
   const model = world(op.world);
   const { ports, calls, lines, forged, declared } = fakes(op, model);
   const a: Record<string, unknown> = { ...entry };
