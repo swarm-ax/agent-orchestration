@@ -69,6 +69,8 @@ export interface Fakes {
   readonly forges: [string, ForgeCallOptions][];
   /** The fake clock's time. */
   readonly now: () => number;
+  /** The reasons the port declared where it held in place of a Defer. */
+  readonly declared: string[];
 }
 
 /** The ports; `script.forge(operation, a, options, advance)` answers the forge (`advance(seconds)`
@@ -84,6 +86,7 @@ export function setup(
   const events: Event[] = [];
   const lines: string[] = [];
   const forges: [string, ForgeCallOptions][] = [];
+  const declared: string[] = [];
   let now = 0;
   const call = (name: string, fallback: unknown) =>
     (script[name] as ((...args: unknown[]) => unknown) | undefined) ?? (() => fallback);
@@ -155,8 +158,9 @@ export function setup(
     },
     advicePlan: (a) => call("plan", { repoDir: "repo" })(a) as AdvicePlan,
     landingAdvice: (_a, head, plan) => call("advice", `; advice for ${head}`)(head, plan) as string,
+    declared: (reason) => void declared.push(reason),
   };
-  return { ports, events, lines, forges, now: () => now };
+  return { ports, events, lines, forges, now: () => now, declared };
 }
 
 /** One execution: what it returned or threw, the namespace afterwards and the fakes. */

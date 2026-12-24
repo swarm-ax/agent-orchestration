@@ -120,7 +120,7 @@ export function setup(
       out: (line) => lines.push(line),
       forge: (operation, current, options = {}) => {
         events.push(["forge", operation, current === null ? null : current.get("head"), options]);
-        return call("forge", dict(RANGE))(operation) as PyJson;
+        return call("forge", dict(RANGE))(operation, current, options) as PyJson;
       },
       repoDir: (directory) => (directory === "." ? "repo" : directory),
       isBaseInvariant: () => assert.fail("the queue functions are faked"),
@@ -129,6 +129,7 @@ export function setup(
         events.push(["effect", live === null ? null : live.get("head")]);
         call("effect", undefined)(live);
       },
+      declared: (reason) => void events.push(["declared", reason]),
     },
     git: { exec: git.exec, env: { PATH: "/usr/bin" }, clock: git.clock, gitDeadline: null },
     closingIssues: (target, head, baseRef) => {

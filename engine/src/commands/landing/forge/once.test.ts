@@ -504,7 +504,8 @@ void test("O25: past the first probe's effect a name Python's Unicode decides ho
   );
   assert.ok(first.got instanceof Defer);
   assert.deepEqual([first.lines, first.a], [[], { ...A, wait_checks: true }]);
-  // The queue call's own Defer, past the pending marker, is G3's: its PR, before B7a.
+  // The queue call's own Defer, past the pending marker, holds as Python's next run reads that
+  // marker; mutation-defers.test.ts has the rows (G3).
   const queued = execute(
     A,
     { useQueue: true },
@@ -515,5 +516,5 @@ void test("O25: past the first probe's effect a name Python's Unicode decides ho
       },
     },
   );
-  assert.ok(queued.got instanceof Defer);
+  assert.equal((queued.got as LandingStop).recorded, "receipt-or-forge");
 });
