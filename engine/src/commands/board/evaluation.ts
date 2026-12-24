@@ -1,6 +1,7 @@
-import { evaluate, readPlans, type ConversationRow } from "../../supervision/entry.ts";
+import { openPlans } from "../../host/plans.ts";
+import { evaluate, type ConversationRow, type PlanInput } from "../../supervision/entry.ts";
 import { action, deferNow } from "../selection/types.ts";
-import { THREAD_ID_MAX, type Parsed } from "./args.ts";
+import type { Parsed } from "./args.ts";
 import type { Rows } from "./input.ts";
 import { conversation } from "./listing.ts";
 import { legacySnapshot, planFile, type BoardEnv } from "./sandbox.ts";
@@ -9,10 +10,28 @@ import { recoveryLines, requireRecoverable } from "./tick-recovery.ts";
 
 const STALL_MINUTES = 60;
 
+/** `_conversation_observations`' plans: the board's reader in tick use, as Python reads both. */
+function tickPlans(env: BoardEnv, pdir: string): PlanInput[] {
+  const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
+  return (openPlans(input, undefined, pdir, "tick").plans ?? []).map((plan) => ({
+    slug: plan.slug,
+    owner: plan.owner,
+    holds: plan.holds,
+    items: (plan.rows ?? []).map((row) => ({
+      id: row.id,
+      state: row.state,
+      needs: row.needs !== false,
+      threads: row.threads,
+      thread_harnesses: row.harnesses,
+      held: plan.held.has(row.id),
+    })),
+  }));
+}
+
 /**
  * `_batch_tick`: the conversations in progress in the folder's plans, their recovery blocks and
- * what the oracle decides about them. A plan the supervision reader cannot take in full and
- * anything that reads children's health or legacy owners defers. `when.claim` evaluates against
+ * what the oracle decides about them. A plan the board's reader cannot take and anything that
+ * reads children's health or legacy owners defers. `when.claim` evaluates against
  * the claimed days and rewrites the returned lines, so the run under the lock decides the output.
  */
 export function report(
@@ -28,14 +47,13 @@ export function report(
   const planned = names.some(planFile);
   if (planned && (parsed.flags.has("--mine") || names.some(legacySnapshot)))
     deferNow("child health and legacy owners need Python");
-  const read = planned ? readPlans(pdir, THREAD_ID_MAX, env.home) : { plans: [], unparsed: [] };
-  if (read.unparsed.length > 0) deferNow("a plan cannot be read in full");
+  const plans = planned ? tickPlans(env, pdir) : [];
   const lines: string[] = [];
   when.claim = (claimed) => {
     const found = evaluate({
       now: when.stamp,
       day: when.day,
-      plans: read.plans,
+      plans,
       threads: threads as unknown as ConversationRow[],
       listing,
       claimed,

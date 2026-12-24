@@ -1,17 +1,21 @@
-// `orch.py board`'s reading of one plan (`_read_plan`, `_items_layout`, `_project_items`). It takes
-// the common table shape only: anything Python would read in a way not ported here defers.
+// `orch.py board`'s reading of one plan (`_read_plan`, `_items_layout`, `_project_items`), and the
+// batch tick's (`read_pause_plan`, `_item_rows`, `plan_holds`). It takes the common table shape
+// only: anything Python would read in a way not ported here defers.
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { pauseView } from "../../plan-catalog/pauses.ts";
+import { heldItems, pauseView } from "../../plan-catalog/pauses.ts";
 import { scanFieldValues, trimNoBom } from "../../plan-catalog/queries.ts";
-import { owner } from "../../supervision/plan-fields.ts";
+import { hold, owner, refsState } from "../../supervision/plan-fields.ts";
 import { readBounded } from "../../supervision/plans.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 import { THREAD_ID_MAX } from "./args.ts";
 
 const OTHER_URL = pythonRegex(String.raw`://(?!github\.com/)`);
+const HARNESS = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
+/** What `json.loads` reads as a number and `JSON.parse` rejects. */
+const NONFINITE = pythonRegex(String.raw`NaN|Infinity`);
 const INSTANT = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,6})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?\Z`,
 );
@@ -70,7 +74,12 @@ export type Row = {
   group: string;
   readiness: string;
   blockers: string[];
+  threads: string[];
+  /** `thread_harnesses`: the valid tag of each of the row's threads that has one. */
+  harnesses: Record<string, string>;
 };
+/** `board` defers on what only its report reads; `tick` reads the pause records too. */
+export type Use = "board" | "tick";
 export type Plan = {
   slug: string;
   span: boolean;
@@ -82,6 +91,10 @@ export type Plan = {
   hasRepo: boolean;
   /** File modification time in seconds. */
   mtime: number;
+  /** `plan_holds` (tick only). */
+  holds: string[];
+  /** The item IDs a pause record holds (tick only). */
+  held: ReadonlySet<string>;
 };
 
 /** `_state_kind` with the default prefixes; the longest matching prefix wins. */
@@ -111,13 +124,33 @@ function cells(line: string): string[] {
 
 const list = (value: string): string[] => (value === "" ? [] : value.split(",").map(trimNoBom));
 
-function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>): Row {
+/** `_items_layout`'s thread harnesses: a JSON object's valid tags for the row's own threads. */
+function harnessesOf(raw: string, threads: readonly string[]): Record<string, string> {
+  if (raw === "") return {};
+  let stored: unknown;
+  try {
+    stored = JSON.parse(raw);
+  } catch {
+    return NONFINITE.test(raw) ? deferNow("harness cell needs Python") : {};
+  }
+  if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return {};
+  const tags = stored as Record<string, unknown>;
+  return Object.fromEntries(
+    threads.flatMap((tid) => {
+      const tag = Object.hasOwn(tags, tid) ? tags[tid] : undefined;
+      return typeof tag === "string" && HARNESS.test(tag) ? [[tid, tag] as const] : [];
+    }),
+  );
+}
+
+function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, use: Use): Row {
   const cell = (key: string): string =>
     (values[columns.get(key) ?? -1] ?? "").split(ESCAPED).join("");
-  if (cell("decisions") !== "") deferNow("recorded owner decisions need Python");
-  if (cell("updated").includes("W")) deferNow("week date needs Python");
+  if (use === "board" && cell("decisions") !== "") deferNow("recorded owner decisions need Python");
+  if (use === "board" && cell("updated").includes("W")) deferNow("week date needs Python");
   const owned = OWNER_CELL.exec(cell("owner"));
   const id = cell("id");
+  const threads = list(cell("threads"));
   return {
     id,
     item: cell("item") || id,
@@ -131,11 +164,18 @@ function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>):
     group: "",
     readiness: "",
     blockers: [],
+    threads,
+    harnesses: use === "tick" ? harnessesOf(cell("harnesses"), threads) : {},
   };
 }
 
 /** `_items_layout`: the first table in the span whose header names "Needs owner". */
-function itemRows(lines: readonly string[], start: number, end: number): Row[] | undefined {
+function itemRows(
+  lines: readonly string[],
+  start: number,
+  end: number,
+  use: Use,
+): Row[] | undefined {
   const isRow = (at: number) => at < end && trimNoBom(lines[at] ?? "").startsWith("|");
   for (let at = start; at < end; at++) {
     const head = isRow(at) ? cells(lines[at] ?? "").map((name) => name.toLowerCase()) : [];
@@ -155,8 +195,8 @@ function itemRows(lines: readonly string[], start: number, end: number): Row[] |
       const ruled = values.length > 0 && values.every((value) => SEPARATOR.test(value));
       if (next === at + 1 && ruled) continue;
       if (values.length !== head.length) deferNow("row width needs Python");
-      if (OTHER_URL.test(values.join(" "))) deferNow("URL refs need Python");
-      rows.push(rowOf(values, columns));
+      if (use === "board" && OTHER_URL.test(values.join(" "))) deferNow("URL refs need Python");
+      rows.push(rowOf(values, columns, use));
     }
     return rows;
   }
@@ -254,11 +294,40 @@ function snapshotOf(path: string): { bytes: Buffer; mtime: number } {
   }
 }
 
-/** `read_pause_plan` of one regular file; a link itself, odd bytes and pause records defer. */
-export function readBoardPlan(path: string, slug: string): Plan {
+/** `_records`: a pause record `orch_pause.py` would reject is the tick's unreadable note. */
+function tickView(text: string): ReturnType<typeof pauseView> {
+  try {
+    return pauseView(text);
+  } catch {
+    return deferNow("pause state needs Python");
+  }
+}
+
+/**
+ * `plan_holds`, and `plan_hold(plan, ref=<item ID>)` for each row. `heldItems` takes one PR / issue
+ * cell per ID, so repeated IDs whose cells differ defer.
+ */
+function holdsOf(plan: Plan, text: string, keys: readonly string[]): void {
+  if (keys.length === 0) return;
+  const refs = new Map<string, string>();
+  for (const row of plan.rows ?? []) {
+    if ((refs.get(row.id) ?? row.ref) !== row.ref)
+      deferNow("pause records over repeated item IDs need Python");
+    refs.set(row.id, row.ref);
+  }
+  plan.holds = (keys.includes("plan") ? ["plan"] : keys).map((key) => hold(plan.slug, key));
+  plan.held = heldItems(text, refsState(refs), [...refs.keys()]);
+}
+
+/**
+ * `read_pause_plan` of one regular file; a link itself and odd bytes defer. The board also defers
+ * on pause records; the tick reads them.
+ */
+export function readBoardPlan(path: string, slug: string, use: Use = "board"): Plan {
   const { bytes, mtime } = snapshotOf(path);
-  const view = pauseView(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
-  if (view.keys.length > 0) deferNow("pause records need Python");
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const view = use === "board" ? pauseView(text) : tickView(text);
+  if (use === "board" && view.keys.length > 0) deferNow("pause records need Python");
   const plan: Plan = {
     slug,
     span: false,
@@ -267,16 +336,19 @@ export function readBoardPlan(path: string, slug: string): Plan {
     owner: null,
     hasRepo: false,
     mtime,
+    holds: [],
+    held: new Set(),
   };
   if (view.span === undefined) return plan;
   const [start, end] = view.span;
   const head = view.plain.slice(0, end);
   plan.span = true;
   plan.closed = view.plain.slice(start + 1, end).some((line) => CLOSURE.test(line));
-  plan.rows = itemRows(view.plain, start, end);
+  plan.rows = itemRows(view.plain, start, end, use);
   plan.owner = owner(view.plain, end, THREAD_ID_MAX);
   plan.hasRepo = scanFieldValues(head, new Set(["repo", "forge repo", "repository"])).length > 0;
-  project(plan.rows ?? []);
+  if (use === "board") project(plan.rows ?? []);
+  else holdsOf(plan, text, view.keys);
   return plan;
 }
 

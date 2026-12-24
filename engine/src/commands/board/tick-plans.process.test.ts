@@ -104,6 +104,26 @@ const cases: Case[] = [
     "thread harnesses that are not all tags",
     host({ "p.md": plan([item("a-1", "", "t-1, t-2", '{"t-1": "t3", "t-2": 5}')]) }),
   ),
+  run(
+    "a plan hold beside an item hold",
+    host({
+      "p.md": plan([item("a-1"), item("a-2", "", "t-2")], [paused({ plan: "x", "item a-2": "y" })]),
+    }),
+  ),
+  run(
+    "a state the board cannot fold",
+    host({ "p.md": plan([["a-1", "t", "Straße", "", "no", "t-1", ""], item("a-2", "", "t-2")]) }),
+  ),
+  run(
+    "repeated item IDs with two refs and no pause record",
+    host({ "p.md": plan([item("a-1", "#3"), item("a-1", "a-2", "t-2"), item("a-2", "", "t-2")]) }),
+  ),
+  run(
+    "an item whose Needs owner cell is neither answer",
+    host({
+      "p.md": plan([["a-1", "t", "in progress", "", "maybe", "t-1", ""], item("a-2", "", "t-2")]),
+    }),
+  ),
   defers(
     "a malformed pause record",
     { "p.md": plan([item("a-1")], [paused({ plan: "x" }).replace('"x"', "5")]) },
@@ -133,6 +153,10 @@ const cases: Case[] = [
     { "p.md": plan([item("a-1", "", "t-1, t-2", '{"t-1": NaN, "t-2": "t3"}')]) },
     "harness cell needs Python",
   ),
+  board("board over a harness cell Python reads with a number in it", [], {
+    home: { "plans/p.md": plan([item("a-1", "", "t-1", '{"t-1": NaN, "t-2": "t3"}')]) },
+    homeDirs: ["plans"],
+  }),
   boardDefers("board over a URL ref", urlRef, "URL refs need Python"),
   boardDefers("board over recorded decisions", decisions, "recorded owner decisions need Python"),
   boardDefers("board over a week date", week, "week date needs Python"),

@@ -19,10 +19,23 @@ for name in sorted(os.listdir(sys.argv[2])):
     plan=orch._read_plan(os.path.join(sys.argv[2],name))
     rows=orch._item_rows(plan)
     orch._project_items(rows,options)
-    keys=("id","item","state","ref","after","updated","needs","decision","group","readiness","blockers")
+    keys=("id","item","state","ref","after","updated","needs","decision","group","readiness","blockers","threads")
     found.append({"slug":name[:-3],"span":bool(plan["span"]),"closed":plan["closed"],
                   "updated":int(plan["updated"].timestamp()),
                   "rows":[{k:r[k] for k in keys} for r in rows] if plan["layout"] else None})
+print(json.dumps(found))`;
+
+/** What the batch tick reads of each plan: `read_pause_plan`, its rows, holds and held items. */
+const TICK_ORACLE = `import json,os,sys
+sys.path.insert(0,sys.argv[1])
+import orch
+found=[]
+for name in sorted(os.listdir(sys.argv[2])):
+    if not name.endswith(".md") or name.endswith(".log.md"): continue
+    plan=orch.read_pause_plan(os.path.join(sys.argv[2],name))
+    rows=[{"id":r["id"],"threads":r["threads"],"harnesses":r["thread_harnesses"],
+           "held":orch.plan_hold(plan,ref=r["id"]) is not None} for r in orch._item_rows(plan)]
+    found.append({"slug":name[:-3],"holds":orch.plan_holds(plan),"rows":rows if plan["layout"] else None})
 print(json.dumps(found))`;
 
 const HEAD =
@@ -101,7 +114,7 @@ function compared(at: Box): void {
     closed,
     updated: Math.floor(mtime),
     rows:
-      rows?.map(({ problem: _problem, needs, decision, ...row }) => ({
+      rows?.map(({ problem: _problem, harnesses: _harnesses, needs, decision, ...row }) => ({
         ...row,
         needs,
         decision,
@@ -118,6 +131,42 @@ void test("linked plans and the owner-question columns read as the oracle reads 
   using({}, "providers: []\n", (at) => {
     linked(at);
     compared(at);
+  });
+});
+
+const TICKED = {
+  "held.md": plan(
+    "| h1 | H | in progress | #7 | no | | |\n| h2 | I | in progress | | no | | |\n",
+    '<!-- orch:paused {"ref #7": "x", "item h2": "y"} -->\n',
+  ),
+  "whole.md": plan("| w1 | W | in progress | | no | | |\n", '<!-- orch:paused {"plan": "x"} -->\n'),
+  "tagged.md":
+    "## Current state\n\n| ID | State | Needs owner | Threads | Thread harnesses |\n|-|-|-|-|-|\n" +
+    '| t1 | in progress | no | a, b,  , a | {"a": "t3", "b": "Codex", "c": "t3"} |\n' +
+    "| t2 | in progress | no | a | [1] |\n| t3 | in progress | no | a | {nope |\n",
+};
+
+void test("the batch tick reads holds, threads and harnesses as the oracle reads them", () => {
+  using({ ...FILES, ...TICKED }, "providers: []\n", (at) => {
+    linked(at);
+    const done = spawnSync("python3", ["-I", "-c", TICK_ORACLE, scripts, at.plans], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: at.home },
+    });
+    assert.equal(done.status, 0, done.stderr);
+    const input = { cwd: at.home, assetsPath: at.assets, env: {} };
+    const mine = openPlans(input, undefined, undefined, "tick").plans?.map((read) => ({
+      slug: read.slug,
+      holds: read.holds,
+      rows:
+        read.rows?.map(({ id, threads, harnesses }) => ({
+          id,
+          threads,
+          harnesses,
+          held: read.held.has(id),
+        })) ?? null,
+    }));
+    assert.deepEqual(mine, JSON.parse(done.stdout));
   });
 });
 

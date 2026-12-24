@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from "node:path";
 
-import { readBoardPlan, type Plan } from "../commands/board/board-plans.ts";
+import { readBoardPlan, type Plan, type Use } from "../commands/board/board-plans.ts";
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
 import { deferNow } from "../commands/shared/result.ts";
 import { planTarget } from "../commands/shared/sandbox.ts";
@@ -18,7 +18,13 @@ function requireDefaultStates(assets: AssetsView | undefined): void {
     deferNow("custom board state prefixes need Python");
 }
 
-export function openPlans(input: HostInput, assets: AssetsView | undefined, dir?: string): PlanSet {
+/** The plans of `dir` (default: `plans/` beside assets.yaml), as `board` or the batch `tick` reads them. */
+export function openPlans(
+  input: HostInput,
+  assets: AssetsView | undefined,
+  dir?: string,
+  use: Use = "board",
+): PlanSet {
   requireDefaultStates(assets);
   const folder = resolve(
     input.cwd,
@@ -28,14 +34,14 @@ export function openPlans(input: HostInput, assets: AssetsView | undefined, dir?
     ?.filter(planFile)
     .map((name) => name.slice(0, -3))
     .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
-    .map((slug) => readPlan(join(folder, slug + ".md"), slug));
+    .map((slug) => readPlan(join(folder, slug + ".md"), slug, use));
   return { dir: folder, plans };
 }
 
-function readPlan(path: string, slug: string): Plan {
+function readPlan(path: string, slug: string, use: Use): Plan {
   try {
     // The slug stays the entry's name: the oracle opens the entry and never renames it.
-    return readBoardPlan(planTarget(path) ?? deferNow("plan changed"), slug);
+    return readBoardPlan(planTarget(path) ?? deferNow("plan changed"), slug, use);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== undefined || error instanceof TypeError)
