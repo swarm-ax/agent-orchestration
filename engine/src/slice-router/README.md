@@ -79,7 +79,7 @@ again: a Python that differs from itself is `unstable` and does not count.
 | ------------------------------------------------------------------ | ----- | ------------------- |
 | `classify`, `policy` without `--check`, `plan-check`               | 1     | every call          |
 | `operator-turn status`                                             | 1     | every call          |
-| `item ready`, `item handoff`                                       | 2     | every call          |
+| `item ready`                                                       | 2     | every call          |
 | `history` with only `--ref`, `--last`, `--role`, `--full`, `--now` | 2     | 1 call in 10        |
 
 The list is closed. A form joins it only with a case in `shadow.process.test.ts`, which shows that
@@ -92,8 +92,9 @@ neither engine changes the host and that no adapter but `git rev-parse` runs.
   limit acts on the next call.
 - An argument naming `-`, `/dev` (not `/dev/shm`), `/proc`, a pipe or a device is never compared:
   the engine would consume what Python reads.
-- A reader that closes stdout early gets Python's own broken-pipe failure: the call, which writes
-  nothing, is run again with that pipe as its stdout.
+- A stdout that cannot be written (a reader that closed early, a full disk) gets Python's own
+  failure: the call, which writes nothing, is run again with that stdout. `item handoff` is not
+  compared: with a dispatch request open it records a hold.
 - A difference is appended to `engine-calls-<day>.diffs.jsonl` in the record's folder: arguments,
   folder and both outputs (65,536 characters of each stream), mode 0600. A day's file takes no more
   lines from 1 MiB and expires with the record's days. Nothing reads it back or sends it anywhere.

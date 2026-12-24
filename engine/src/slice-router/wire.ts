@@ -26,7 +26,7 @@ import {
   type RouteContext,
   type RuntimeSettings,
 } from "./router.ts";
-import { compare, due, type Comparison } from "./shadow.ts";
+import { compare, due, noteSlow, type Comparison } from "./shadow.ts";
 import { approved } from "./stages.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
@@ -124,17 +124,19 @@ function write(
 }
 
 /**
- * Writes `data` to stdout at once; `false` when its reader has closed the pipe. A stream would
- * raise that error later, as an uncaught one.
+ * Writes `data` to stdout at once; `false` when it cannot be written (a closed pipe, a full disk).
+ * A stream would raise that error later, as an uncaught one.
  */
 function delivered(data: Buffer): boolean {
-  let at = 0;
-  try {
-    while (at < data.length) at += writeSync(1, data, at);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EPIPE") return false;
-    // A full non-blocking pipe: the stream writes the rest.
-    process.stdout.write(data.subarray(at));
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let at = 0; at < data.length;) {
+    try {
+      at += writeSync(1, data, at);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EAGAIN")) return false;
+      // A full non-blocking pipe: wait for the reader.
+      Atomics.wait(pause, 0, 0, 5);
+    }
   }
   return true;
 }
@@ -209,7 +211,7 @@ function shadowCall(
       write(options.stderr, process.stderr, stderr);
       if (options.stdout !== undefined) write(options.stdout, process.stdout, stdout);
       if (options.stdout !== undefined || delivered(stdout)) return undefined;
-      // The reader closed the pipe. Python, with the pipe as its stdout, fails as it would alone.
+      // Python, with the same stdout, fails as it would alone.
       const again = captureDispatch(argv, options.native, "inherit");
       if (again === undefined) return undefined;
       write(options.stderr, process.stderr, again.stderr.subarray(stderr.length));
@@ -232,6 +234,7 @@ async function answer(
   }
   const { result, ms } = run;
   if (result.status === "defer") {
+    if (call.shadow) noteSlow(env, argv[0] ?? "", ms);
     record({ defer: result.reason });
     return undefined;
   }

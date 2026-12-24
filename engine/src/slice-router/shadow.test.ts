@@ -20,7 +20,6 @@ await test("only the listed write-free forms are compared", () => {
     ["plan-check", "p.md"],
     ["operator-turn", "status", "--resource", "r"],
     ["item", "ready", "p.md"],
-    ["item", "handoff", "p.md"],
     ["history"],
     ["history", "--ref=item-7", "--last", "5", "--role", "reviewer", "--full", "--now", "x"],
   ])
@@ -34,6 +33,8 @@ await test("only the listed write-free forms are compared", () => {
     ["operator-turn", "acquire"],
     ["item", "p.md", "item-7"],
     ["item", "sync", "p.md"],
+    // handoff records a hold when a dispatch request is open, so it is not write-free.
+    ["item", "handoff", "p.md"],
     ["history", "--gates"],
     ["history", "--models"],
     ["history", "--calibration"],
@@ -305,6 +306,16 @@ await test("a slow engine run pauses the comparison of that command for a day", 
     const { utimesSync } = await import("node:fs");
     utimesSync(marker, old, old);
     assert.equal((await at.call(["classify"])).python, 1);
+  } finally {
+    at.done();
+  }
+});
+
+await test("a slow engine run that ends in a defer pauses the comparison too", async () => {
+  const at = box();
+  try {
+    await at.call(["classify"], { slow: 300, defer: "repeated flag" });
+    assert.equal((await at.call(["classify"])).python, 0);
   } finally {
     at.done();
   }

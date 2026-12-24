@@ -31,10 +31,7 @@ const FORMS: ReadonlyMap<string, { accepts: Accepts; n: number }> = new Map([
   ["policy", { accepts: noCheck, n: 1 }],
   ["plan-check", { accepts: every, n: 1 }],
   ["operator-turn", { accepts: (argv: readonly string[]) => argv[0] === "status", n: 1 }],
-  [
-    "item",
-    { accepts: (argv: readonly string[]) => argv[0] === "ready" || argv[0] === "handoff", n: 1 },
-  ],
+  ["item", { accepts: (argv: readonly string[]) => argv[0] === "ready", n: 1 }],
   [
     "history",
     {
@@ -149,6 +146,18 @@ function judge(
   return "different";
 }
 
+/** Pauses the comparison of `command` after an engine run that took too long. */
+export function noteSlow(env: Env, command: string, ms: number): void {
+  if (ms <= SLOW) return;
+  try {
+    const slow = marker(env, command);
+    if (slow !== undefined && ownDir(dirname(slow)))
+      appendFileSync(slow, `${ms}\n`, { mode: 0o600 });
+  } catch {
+    // The next call is compared again.
+  }
+}
+
 export interface Comparison {
   env: Env;
   argv: readonly string[];
@@ -164,15 +173,7 @@ export function compare(
   run: Comparison,
 ): { exit: number; verdict: Verdict | undefined } | undefined {
   const { env, argv, cwd, engine, python } = run;
-  if (engine.ms > SLOW) {
-    try {
-      const slow = marker(env, argv[0] ?? "");
-      if (slow !== undefined && ownDir(dirname(slow)))
-        appendFileSync(slow, `${engine.ms}\n`, { mode: 0o600 });
-    } catch {
-      // The next call is compared again.
-    }
-  }
+  noteSlow(env, argv[0] ?? "", engine.ms);
   const first = python();
   if (first === undefined) return undefined;
   const exit = run.print(first.stdout, first.stderr) ?? first.code;

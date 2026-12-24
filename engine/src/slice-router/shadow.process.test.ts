@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -96,7 +98,6 @@ const forms = [
   ["operator-turn", "status"],
   ["operator-turn", "status", "--resource", "ci-runners"],
   ["item", "ready", "pruning"],
-  ["item", "handoff", "pruning"],
   ["history"],
   ["history", "--ref", "item-7"],
   ["history", "--last", "1", "--full"],
@@ -168,6 +169,25 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
     used.filter((line) => !line.startsWith("git rev-parse ")),
     [],
   );
+
+  // A stdout that cannot be written fails as Python does, not as a Node stream.
+  const full = openSync("/dev/full", "w");
+  const onFull = (file: string, args: readonly string[], extra: Record<string, string> = {}) =>
+    spawnSync(file, args, {
+      cwd: work,
+      encoding: "utf8",
+      stdio: ["ignore", full, "pipe"],
+      env: { ...env, ...extra },
+    });
+  const [first = []] = forms;
+  const alone = onFull(orch.file, [...orch.lead, ...first]);
+  const compared = onFull(process.execPath, [cli, ...first], {
+    AO_ENGINE: "hybrid",
+    AO_ENGINE_SHADOW: "1",
+    XDG_STATE_HOME: mkdtempSync(join(base, "full-")),
+  });
+  closeSync(full);
+  assert.deepEqual([compared.status, compared.stderr], [alone.status, alone.stderr]);
 
   // A reader that closed stdout gets Python's own broken-pipe failure.
   const closed = (file: string, args: readonly string[], extra: Record<string, string> = {}) =>
