@@ -138,10 +138,12 @@ export function write(base: string, index: number, rows: Row[]): string {
   return folder;
 }
 
-const yaml = (value: unknown): YamlValue =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
+const yaml = (value: unknown): YamlValue => {
+  if (Array.isArray(value)) return value.map(yaml);
+  return value !== null && typeof value === "object"
     ? new Map(Object.entries(value).map(([key, item]) => [key, yaml(item)]))
     : (value as YamlValue);
+};
 
 /** A plain object as the YAML reader would give it. */
 export const asYaml = (value: object): YamlMap => yaml(value) as YamlMap;
