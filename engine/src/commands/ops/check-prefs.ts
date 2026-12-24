@@ -27,6 +27,25 @@ const language = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`)
 const group = (rule: Rule, keys: string): [string, Rule][] =>
   keys.split(" ").map((key) => [key, rule]);
 
+const repo = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
+/** Names that are their own `_repo_key`, and no cycle: Python warns about one. */
+const aliases: Rule = (value) => {
+  if (value === null) return true;
+  if (!(value instanceof Map)) return false;
+  for (const [old, name] of value)
+    if (!repo.test(old) || typeof name !== "string" || !repo.test(name) || name === "unknown")
+      return false;
+  return [...value.keys()].every((start) => {
+    const seen = new Set<YamlValue>();
+    let at: YamlValue | undefined = start;
+    for (; typeof at === "string" && value.has(at); at = value.get(at)) {
+      if (seen.has(at)) return false;
+      seen.add(at);
+    }
+    return true;
+  });
+};
+
 /**
  * Preferences whose value `check` only validates: an accepted one prints nothing and moves no other
  * line. Every other preference still has to equal the shipped example.
@@ -64,6 +83,7 @@ const RULES = new Map<string, Rule>([
   ["worktrees.retire", oneOf("advise auto off")],
   ["board.language", (value) => typeof value === "string" && language.test(value)],
   ["board.state_prefixes", (value) => validPrefixes(value) !== undefined],
+  ["ledger.repo_aliases", aliases],
   ...group(
     positive,
     "tick.interval_minutes tick.stall_minutes tick.max_quiet_ticks tick.pr_hold_hours " +
