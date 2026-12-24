@@ -14,7 +14,8 @@ import { nativePools, probeOf, requireStandardSettings } from "./tick-pools.ts";
 const FIELD = "standard_service_tiers";
 const TRIPLE = ["default", "standard", "auto"];
 const STANDARD = new Set(TRIPLE);
-// A quirk key PyYAML reads as a string: any other key may be `None`, a bool or a number to Python.
+// A quirk key the engine models. Python's loader (`parse_assets_yaml`) reads every key as a string,
+// so it answers on any other key too: deferring there is only conservative.
 const PLAIN_KEY = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9._/-]*\Z`);
 const WORDS = new Set(
   ["yes", "no", "true", "false", "on", "off", "null"].flatMap((word) => [
@@ -95,7 +96,7 @@ function quirk(
   for (const key of quirks.keys()) if (!PLAIN_KEY.test(key) || WORDS.has(key)) return UNPROVEN;
   for (const key of keys) {
     if (key === UNPROVEN) return UNPROVEN;
-    // No plain key is `None`, which the last key, the run's family, always is here.
+    // Every quirk key is a string to Python, so a `None` key, as the run's family is here, matches none.
     const values = key === null ? undefined : quirks.get(key);
     if (values instanceof Map && values.has(FIELD)) return values.get(FIELD);
   }
@@ -169,7 +170,11 @@ export function requireStandardPools(
   cwd: string,
   vars: NodeJS.ProcessEnv,
 ): void {
-  requireStandardSettings(view, cwd, vars, (pool, tier) =>
-    standard(catalog, view, pool, tier, "codex"),
+  // `requireStandardTiers` keeps the triple standard for every pool, so it needs no lookup.
+  requireStandardSettings(
+    view,
+    cwd,
+    vars,
+    (pool, tier) => STANDARD.has(tier) || standard(catalog, view, pool, tier, "codex"),
   );
 }
