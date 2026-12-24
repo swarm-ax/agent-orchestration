@@ -14,10 +14,10 @@ import {
 } from "../../supervision/text.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
-import { readBoardPlan, seconds, stateKind, type Plan, type Row } from "./board-plans.ts";
+import { seconds, stateKind, type Plan, type Row } from "./board-plans.ts";
 import { isMap, own } from "./listing.ts";
 import { readJson } from "./read.ts";
-import { absent, legacySnapshot, planFile, type BoardEnv } from "./sandbox.ts";
+import { absent, legacySnapshot, type BoardEnv } from "./sandbox.ts";
 import { checkCaller, clock, STATE } from "./state.ts";
 
 const STALE_HOURS = 24;
@@ -124,6 +124,7 @@ export function planBoard(
   parsed: Parsed,
   pdir: string,
   names: readonly string[],
+  read: () => readonly Plan[],
 ): SelectionResult {
   const vars = env.env ?? process.env;
   // `AO_BIN_CACHE_DIR` only locates the health record; it does not steer the report.
@@ -134,12 +135,7 @@ export function planBoard(
   if (!absent(forge)) deferNow("forge cache needs Python");
   const now = seconds(clock(parsed, vars).stamp) ?? deferNow("time needs Python");
   const ctx: Ctx = { now, full: parsed.flags.has("--full") };
-  const all = names
-    .filter(planFile)
-    .map((name) => name.slice(0, -3))
-    // Python orders by code point, which is UTF-8 byte order.
-    .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
-    .map((slug) => readBoardPlan(join(pdir, slug + ".md"), slug));
+  const all = read();
   const views = all
     .filter((plan) => plan.span && !plan.closed)
     .map((plan) => status(ctx, plan, join(pdir, plan.slug + ".md")));
