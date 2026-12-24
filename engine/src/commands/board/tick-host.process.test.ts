@@ -176,53 +176,33 @@ const cases: Case[] = [
     ),
   ),
 
-  defers(
-    "provider pools",
-    host({ "assets.yaml": "providers:\n  - id: p1\n" }),
-    "tier actions need Python",
-  ),
-  defers(
-    "fast approvals",
-    host({ "assets.yaml": prefs("approved_fast", "") }),
-    "fast approvals need Python",
-  ),
+  run("provider pools without a native probe", host({ "assets.yaml": "providers:\n  - id: p1\n" })),
+  run("fast approvals", host({ "assets.yaml": prefs("approved_fast", "") })),
   defers(
     "Codex tier settings",
     host({ ".codex/config.toml": 'service_tier = "fast"\n' }),
     "fast tier settings need Python",
   ),
-  defers(
+  run(
     "Claude settings in their own folder",
     host({}, [thread()], {
       files: { "claude/settings.json": "{}\n" },
       vars: { CLAUDE_CONFIG_DIR: "claude" },
     }),
-    "fast tier settings need Python",
   ),
-  defers(
-    "a Codex home under the tilde",
-    host({}, [thread()], { vars: { CODEX_HOME: "~/c" } }),
-    "tier settings path needs Python",
-  ),
+  run("a Codex home under the tilde", host({}, [thread()], { vars: { CODEX_HOME: "~/c" } })),
   defers(
     "an empty Codex home beside a Codex config",
-    host({ ".codex/config.toml": 'model = "x"\n' }, [thread()], { vars: { CODEX_HOME: "" } }),
+    host({ ".codex/config.toml": 'service_tier = "fast"\n' }, [thread()], {
+      vars: { CODEX_HOME: "" },
+    }),
     "fast tier settings need Python",
   ),
-  defers(
-    "a local catalog",
-    host({ "catalog.local.yaml": "models: []\n" }),
-    "local catalog needs Python",
-  ),
-  defers(
-    "a ledger and a thread at work",
-    host({ "ledger.jsonl": LEDGER }),
-    "tier runs need Python",
-  ),
-  defers(
+  run("a local catalog", host({ "catalog.local.yaml": "models: []\n" })),
+  run("a ledger and a thread at work", host({ "ledger.jsonl": LEDGER })),
+  run(
     "a ledger archive and a thread at work",
     host({ "ledger.jsonl.archive-0000000000000001": LEDGER }),
-    "tier runs need Python",
   ),
   defers(
     "a stalled block the usage ledger records",
