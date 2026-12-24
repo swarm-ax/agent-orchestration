@@ -431,7 +431,11 @@ const appendedSince: readonly [string, (ledger: string) => void, string | undefi
     (l) => appendFileSync(l, `${TAKEN}\n`),
     "the run ID was taken meanwhile",
   ],
-  ["a review round", (l) => appendFileSync(l, ROUND), "a round or cap was recorded meanwhile"],
+  [
+    "a review round",
+    (l) => appendFileSync(l, ROUND),
+    "a round, cap or cooldown was recorded meanwhile",
+  ],
   ["a line still being written", (l) => appendFileSync(l, '{"event":'), "ledger row needs Python"],
   [
     "a rotation",
@@ -458,6 +462,11 @@ const appendedSince: readonly [string, (ledger: string) => void, string | undefi
     "a whole row not yet ended",
     (l) => appendFileSync(l, '{"event":"usage"}'),
     "ledger row needs Python",
+  ],
+  [
+    "a cooldown",
+    (l) => appendFileSync(l, line({ event: "capacity" })),
+    "a round, cap or cooldown was recorded meanwhile",
   ],
   ["a usage row", (l) => appendFileSync(l, line({ event: "usage" })), undefined],
 ];

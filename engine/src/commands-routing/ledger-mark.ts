@@ -23,8 +23,8 @@ const archived = (ledger: string): string => archivesOf(ledger).join("\n");
 export function markOf(ledger: string): Mark {
   const found = statSync(ledger, { throwIfNoEntry: false });
   if (found === undefined) return { archives: "", ino: 0, dev: 0, size: 0 };
-  const { ino, dev, size } = found;
-  return { archives: archived(ledger), ino, dev, size };
+  // Field by field: the native binary does not destructure `Stats`.
+  return { archives: archived(ledger), ino: found.ino, dev: found.dev, size: found.size };
 }
 
 /** The bytes after `mark` in the active file that was marked. */

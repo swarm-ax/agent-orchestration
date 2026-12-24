@@ -15,11 +15,12 @@ const SELECTION_EVENTS = ["select", "select-receipt", "dispatch-check"];
 
 export const ledgerOf = (host: SelectHost): string => join(dirname(host.plansDir), "ledger.jsonl");
 
-/** Events that can bring a hold `selectHold` did not see. */
+/** Events that can bring a hold `selectHold` did not see, or cool the model the ranking took. */
 const HOLDING = [
   "review-round",
   "ReviewRoundRecorded",
   "review-cap",
+  "capacity",
   "identity-correction",
   "plan",
 ];
@@ -35,7 +36,7 @@ function used(rows: SelectHost["rows"], run: string): boolean {
 export function overtaken(rows: SelectHost["rows"], run: string): string | undefined {
   if (used(rows, run)) return "the run ID was taken meanwhile";
   if (rows.some((row) => HOLDING.includes(row["event"] as string)))
-    return "a round or cap was recorded meanwhile";
+    return "a round, cap or cooldown was recorded meanwhile";
   return undefined;
 }
 
