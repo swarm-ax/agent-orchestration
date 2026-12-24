@@ -24,6 +24,9 @@ const LAUNCHER = new Set([
   "AO_NATIVE",
   "AO_PYTHON_CLI",
   "AO_BIN_CACHE_DIR",
+  "AO_BIN_PATH",
+  "AO_OFFLINE",
+  "AO_NO_DAEMON",
 ]);
 // Policy fields that override what the batch tick reads.
 const OVERRIDES = ["Tick", "Board", "Usage", "Ledger", "Worktrees"];

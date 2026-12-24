@@ -18,6 +18,7 @@ export function settle(
   command: Command,
   argv: readonly string[],
   env: BoardEnv,
+  hosted: (error: unknown) => string | undefined = () => undefined,
 ): BoardCommandResult {
   try {
     const raw = guarded(() => command(argv, env));
@@ -26,7 +27,9 @@ export function settle(
   } catch (error) {
     return {
       status: "defer",
-      reason: `handler failed: ${error instanceof Error ? error.message : String(error)}`,
+      reason:
+        hosted(error) ??
+        `handler failed: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }

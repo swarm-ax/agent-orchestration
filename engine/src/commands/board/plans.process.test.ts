@@ -409,7 +409,8 @@ const sandbox = (): {
   mkdirSync(join(dir, "home/plans"), { recursive: true });
   mkdirSync(join(dir, "work"));
   writeFileSync(join(dir, "work/s.json"), emptyThreads);
-  const vars = { PATH: process.env.PATH, TZ: process.env.TZ };
+  // A home of its own: the tier check reads the Codex and Claude settings under it.
+  const vars = { PATH: process.env.PATH, TZ: process.env.TZ, HOME: join(dir, "user") };
   const env = {
     cwd: join(dir, "work"),
     assetsPath: join(dir, "home/assets.yaml"),
@@ -467,7 +468,7 @@ await test("a state spoiled while the claim waits for the lock is an exit 1, nev
 await test("the claim needs no lock helper on PATH", () => {
   const { dir, env } = sandbox();
   try {
-    const bare = { ...env, env: { TZ: process.env.TZ } };
+    const bare = { ...env, env: { TZ: process.env.TZ, HOME: join(dir, "user") } };
     assert.equal(runTick(["--snapshot", "s.json", ...NOW], bare).status, "handled");
     assert.ok(existsSync(join(dir, "home/plans", LOCK)));
   } finally {

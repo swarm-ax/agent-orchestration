@@ -24,8 +24,8 @@ type Claim = (claimed: Days) => {
   alerts: readonly Observation[];
   /** A stalled alert not claimed today: claiming it appends a quality row. */
   stalled: boolean;
-  /** `_batch_tick`'s `active`: a thread of the snapshot that is still at work. */
-  active: boolean;
+  /** `_batch_tick`'s `active`: the snapshot's threads still at work. */
+  active: ReadonlySet<string>;
 };
 /** What `tickHost` read of the host for the batch tick. */
 export type TickHost = {

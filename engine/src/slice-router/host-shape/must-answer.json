@@ -760,7 +760,7 @@
       "--snapshot",
       "snapshot.json"
     ],
-    "expect": "deferred: tier actions need Python",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1412,7 +1412,7 @@
   },
   {
     "args": ["tick", "--snapshot", "snapshot.json"],
-    "expect": "deferred: tier actions need Python",
+    "expect": "handled",
     "stage": 3
   },
   {

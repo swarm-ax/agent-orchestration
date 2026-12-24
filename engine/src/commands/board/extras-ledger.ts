@@ -29,7 +29,7 @@ const DAY = 86_400;
 type Row = Record<string, unknown>;
 type Sighting = { snapshot: string; changed: boolean; recent: boolean };
 
-function parsed(text: string): Row | undefined {
+export function parsed(text: string): Row | undefined {
   let value: unknown;
   try {
     value = JSON.parse(text);

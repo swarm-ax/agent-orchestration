@@ -1,21 +1,18 @@
-// What the batch tick prints or writes after its claim that this port does not: the worktree note of
-// `worktree_advisory` and the actions of `_tick_tier_actions`. Each guard proves there is nothing to
-// say, or defers before the lock.
+// What the batch tick prints or writes after its claim: the worktree note of `worktree_advisory`
+// and the actions of `_tick_tier_actions`. Each guard proves there is nothing to say, or defers
+// before the lock.
 import { createHash } from "node:crypto";
 import { readdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { preference } from "../../core/assets.ts";
 import { runGit, spawnTextExec } from "../../core/entry.ts";
+import { requireStandardTiers } from "../ledger/history-host.ts";
 import { deferNow } from "../selection/types.ts";
-import { absent, type BoardEnv } from "./sandbox.ts";
+import type { BoardEnv } from "./sandbox.ts";
 import type { TickHost } from "./state.ts";
+import { requireStandardSettings } from "./tick-pools.ts";
+import { requireNoFastRuns } from "./tick-runs.ts";
 
-// `probe_account_home` of the default pools, and the file `_fast_provider_defaults` opens there.
-const FAST_FILES = [
-  ["CODEX_HOME", ".codex", "config.toml"],
-  ["CLAUDE_CONFIG_DIR", ".claude", "settings.json"],
-] as const;
 const SUMMARY = ".worktrees-";
 const GIT_SECONDS = 2;
 
@@ -53,32 +50,17 @@ export function requireNoSummary(env: BoardEnv, host: TickHost): void {
 }
 
 /**
- * `_tick_tier_actions` gives nothing: no provider pools or fast approvals of the assets' own, no
- * local catalog, no fast tier file in the default pools' homes, and, for a thread at work, no ledger
- * rows to scan. Anything else is T3's port and defers.
+ * `_tick_tier_actions` gives nothing: the catalog keeps the standard tiers standard, no native
+ * pool's settings file sets a fast tier, and no usage row of a thread at work names one. Approvals
+ * only matter for a fast tier. Anything else defers.
  */
-export function requireNoTierActions(env: BoardEnv, host: TickHost, active: boolean): void {
-  const raw = host.assets?.raw;
-  const providers = raw?.get("providers");
-  if (!(
-    providers === undefined ||
-    providers === null ||
-    (Array.isArray(providers) && providers.length === 0)
-  ))
-    deferNow("tier actions need Python");
-  if (raw !== undefined && preference(raw, "approved_fast") !== undefined)
-    deferNow("fast approvals need Python");
-  const found = names(host.dir);
-  if (found.includes("catalog.local.yaml")) deferNow("local catalog needs Python");
+export function requireNoTierActions(
+  env: BoardEnv,
+  host: TickHost,
+  active: ReadonlySet<string>,
+): void {
   const vars = env.env ?? process.env;
-  for (const [name, folder, file] of FAST_FILES) {
-    // Python's `or`: an empty value falls back to the home folder.
-    const given = vars[name];
-    const home = given === undefined || given === "" ? join(env.home, folder) : given;
-    if (home.startsWith("~") || !env.home.startsWith("/"))
-      deferNow("tier settings path needs Python");
-    if (!absent(resolve(env.cwd, home, file))) deferNow("fast tier settings need Python");
-  }
-  if (active && host.flagFast && found.some((entry) => entry.startsWith("ledger.jsonl")))
-    deferNow("tier runs need Python");
+  requireStandardTiers({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars });
+  requireStandardSettings(host.assets, resolve(env.cwd), vars);
+  if (host.flagFast) requireNoFastRuns(host.assets, join(host.dir, "ledger.jsonl"), active);
 }
