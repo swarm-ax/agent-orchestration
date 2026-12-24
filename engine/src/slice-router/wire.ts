@@ -27,7 +27,7 @@ import {
   type RouteContext,
   type RuntimeSettings,
 } from "./router.ts";
-import { compare, due, timed, type Comparison } from "./shadow.ts";
+import { compare, countRun, due, type Comparison } from "./shadow.ts";
 import { approved, PROVEN } from "./stages.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
@@ -239,7 +239,7 @@ async function answer(
   }
   const { result, ms } = run;
   if (result.status === "defer") {
-    if (call.shadow) timed(env, argv[0] ?? "", ms, 0);
+    if (call.shadow) countRun(env, argv[0] ?? "", ms, 0);
     record({ defer: result.reason });
     return undefined;
   }
