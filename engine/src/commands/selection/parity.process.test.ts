@@ -530,6 +530,16 @@ const cases: Case[] = [
     harness: "t3",
     says: "orchestrator: T4",
   }),
+  ...[
+    classify("duplicate provider ids", rubric(0, 0, 0, 0, 0, 0)),
+    policyCase("duplicate provider ids", policy("- Implement: a")),
+    surface("duplicate provider ids", ["--phases", "3", "--approved"]),
+  ].map((spec) => ({
+    ...spec,
+    assets: "providers:\n- id: a\n- id: A\n",
+    defers: true,
+    refused: 1,
+  })),
   classify("float threshold in assets", rubric(0, 0, 0, 0, 0, 0), {
     assets: prefs("surface:", "  orchestrator_min_phases: 2.0"),
   }),

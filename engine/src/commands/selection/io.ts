@@ -11,6 +11,7 @@ import {
   type PolicyFile,
   type YamlMap,
 } from "../../core/entry.ts";
+import { casefold } from "../../plan-catalog/states.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "./types.ts";
 
@@ -47,7 +48,18 @@ export function readAssets(path: string): YamlMap {
       throw error;
     }
   });
-  return load.ok ? load.assets : deferNow(load.message);
+  if (!load.ok) return deferNow(load.message);
+  requireDistinctPools(load.assets.get("providers"));
+  return load.assets;
+}
+
+/** Python refuses a provider id listed twice, ignoring case. */
+function requireDistinctPools(providers: unknown): void {
+  const ids = (Array.isArray(providers) ? providers : []).flatMap((pool: unknown) => {
+    const id: unknown = pool instanceof Map ? pool.get("id") : undefined;
+    return typeof id === "string" && id !== "" ? [casefold(id)] : [];
+  });
+  if (new Set(ids).size < ids.length) deferNow("duplicate provider ID");
 }
 
 /** Git checkout root of `cwd`, or `cwd` itself outside a checkout (`_default_repo_dir`). */
