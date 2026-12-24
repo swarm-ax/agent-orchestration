@@ -1,5 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 import { gitEnv, loadPolicy, runGit } from "../../core/entry.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
@@ -114,11 +114,22 @@ export function plainPolicy(ctx: OpsContext): boolean {
   );
 }
 
-function homePath(ctx: OpsContext, path: string): string {
+function expanded(ctx: OpsContext, path: string): string {
   if (!path.startsWith("~")) return fromCwd(ctx.cwd, path);
-  if ((path !== "~" && !path.startsWith("~/")) || ctx.env.HOME === undefined)
+  if ((path !== "~" && !path.startsWith("~/")) || (ctx.env.HOME ?? "") === "")
     deferNow("home directory needs Python");
   return `${ctx.env.HOME}${path.slice(1)}`;
+}
+
+/**
+ * The path without empty and `.` parts, as Python's `realpath` and `abspath` read it. They disagree
+ * on `..` after a link, so that is Python's.
+ */
+function homePath(ctx: OpsContext, path: string): string {
+  const full = expanded(ctx, path);
+  const parts = full.split("/").filter((part) => part !== "" && part !== ".");
+  if (parts.includes("..")) deferNow("a `..` in a home path needs Python");
+  return `${full.startsWith("/") ? "/" : ""}${parts.join("/")}`;
 }
 
 const ACCOUNTS = {
@@ -138,6 +149,15 @@ function standardTier(kind: string, path: string): boolean {
   return settings !== undefined && settings.fastMode !== true;
 }
 
+/** `os.path.realpath`: a missing tail keeps its spelling under the resolved parent. */
+function realPath(path: string): string {
+  if (existsSync(path)) return realpathSync(path);
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true)
+    deferNow("a dangling account link needs Python");
+  const parent = dirname(path);
+  return parent === path ? path : join(realPath(parent), basename(path));
+}
+
 export function plainAccounts(ctx: OpsContext, providers: YamlValue): boolean {
   const seen: string[] = [];
   const files = new Map<string, string>();
@@ -153,16 +173,19 @@ export function plainAccounts(ctx: OpsContext, providers: YamlValue): boolean {
     }
     if (provider.get("policy") === "avoid") continue;
     const kind = str(probe.get("kind"));
-    let account = kind;
-    if (kind === "claude" || kind === "codex") {
+    let found = kind;
+    if (kind === "antigravity") {
+      const own = probe.get("home");
+      found = `${kind}:${realPath(homePath(ctx, typeof own === "string" ? own : "~"))}`;
+    } else if (kind === "claude" || kind === "codex") {
       const [key, variable, home, file] = ACCOUNTS[kind];
       const own = probe.get(key);
       const path = homePath(ctx, typeof own === "string" ? own : (set(ctx.env[variable]) ?? home));
       files.set(`${path}/${file}`, kind);
-      account = `${kind}:${existsSync(path) ? realpathSync(path) : resolve(path)}`;
+      found = `${kind}:${realPath(path)}`;
     }
-    if (seen.includes(account)) return false;
-    seen.push(account);
+    if (seen.includes(found)) return false;
+    seen.push(found);
   }
   return [...files].every(([path, kind]) => standardTier(kind, path));
 }

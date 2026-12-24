@@ -21,4 +21,4 @@ export { hasEffort, instanceBlocked } from "./efforts.ts";
 export { emergencyEfforts, tierFloors } from "./floors.ts";
 export { checkView } from "./exposed.ts";
 export { resolver } from "./resolve.ts";
-export { norm } from "./text.ts";
+export { modelSnapshotBase, modelSpellings, norm } from "./text.ts";
