@@ -8,10 +8,10 @@ preferences:
   # Once the engine runs (AO_ENGINE=hybrid or ts), an explicit python on either side wins, so a stale AO_ENGINE
   # cannot undo rollback; otherwise nonempty AO_ENGINE wins, and empty variables inherit these values.
   runtime:
-    engine: python  # python | hybrid | ts. Export AO_ENGINE=hybrid in each harness to turn the engine on.
+    engine: python  # python | hybrid | ts. To turn the engine on, export AO_ENGINE=hybrid in each harness and remove this pin: an explicit python wins.
     # native: false or AO_NATIVE=0 disables native, even with a stale AO_NATIVE=1.
     native: true  # Prefer native by default. AO_NATIVE=1 can enable it only without a false pin.
-    # slice_overrides: {}  # In the engine, pin one command's runtime: {board: node}, or python | native | node.
+    # slice_overrides: {}  # Inside the engine, per command (not hook): {classify: python} returns it to Python; native | node pick a runtime the host has.
   daemon:
     mode: off  # auto or on connects engine --rpc to a running daemon. AO_NO_DAEMON=1 disables it.
     # durability: on  # Syncs keyed writes before reply, including local fallback.

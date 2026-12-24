@@ -18,7 +18,7 @@ const SPEC: Spec = {
 const MAX_LIST = 1 << 20;
 // Update with the files; the date is the oldest catalog index plus the days before it draws a note.
 const CATALOG_SHA = "82e0c58e3ac6274372b791fc672017bd47925f5fd754a3d979f05dfd7d96184c";
-const EXAMPLE_SHA = "f4b9467ca0be79cc7c30b7a33c66411fe7106107125ed926bc3aab3cf4d57a75";
+const EXAMPLE_SHA = "d9854e72d15ad6efbf710ce6efcc8d85a09a8d0463bb8037408e9bca0a299c4a";
 const FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 86_400_000;
 const PRINTABLE = pythonRegex(String.raw`^[ -~]*\Z`);
 
