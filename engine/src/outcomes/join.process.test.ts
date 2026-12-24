@@ -47,8 +47,8 @@ for index in range(int(sys.argv[3])):
     out.append([{
         "rung": list(a.rung()), "item": list(a.item), "order": a.order, "complexity": a.complexity,
         "risk": a.risk, "run": a.run, "start": us(a.start), "dispatch": us(a.dispatch),
-        "complete": [us(a.complete[0]), a.complete[1].get("outcome")] if a.complete else None,
-        "reviews": [[us(s), r.get("result")] for s, r in a.reviews.values()],
+        "complete": [us(a.complete[0]), dict(a.complete[1])] if a.complete else None,
+        "reviews": [[[*item, last], us(s), dict(r)] for (item, last), (s, r) in a.reviews.items()],
         "escalations": [list(e) for e in a.escalations], "rework": a.rework,
         "closed": us(a.closed), "closeReason": a.close_reason, "workerRuns": sorted(a.worker_runs),
         "initialRun": a.initial_run, "activity": us(a.activity), "evidenceAt": us(a.evidence_at),
@@ -66,8 +66,8 @@ const shown = (a: Attempt) => ({
   run: a.run,
   start: a.start,
   dispatch: a.dispatch,
-  complete: a.complete ? [a.complete.stamp, a.complete.row.outcome ?? null] : null,
-  reviews: [...a.reviews.values()].map(({ stamp, row }) => [stamp, row.result ?? null]),
+  complete: a.complete ? [a.complete.stamp, a.complete.row] : null,
+  reviews: [...a.reviews].map(([key, { stamp, row }]) => [JSON.parse(key) as unknown, stamp, row]),
   escalations: a.escalations,
   rework: a.rework,
   closed: a.closed,
@@ -89,6 +89,7 @@ function ledger(seed: number): Row[] {
   const pick = <T>(values: readonly T[]): T => values[next(values.length)] as T;
   const events = ["select", "select", "review-round", "review-round", "complete", "complete"];
   events.push("escalate", "friction", "stalled-tick", "dispatch-check", "gate", "usage");
+  events.push("capacity", "review-cap", "ReviewFindingAdjudicated", "quota-sample", "failure");
   const rung = ["codex:gpt-6-2-sol@low", "claude/claude-opus-5-5 @ high", "codex:other@max", "x"];
   const model = ["gpt-6-2-sol", "claude-opus-5-5", "other model", undefined];
   const effort = ["low", "high", "HIGH", undefined];
@@ -112,6 +113,14 @@ function ledger(seed: number): Row[] {
       effective: pick([...rung, undefined, undefined, undefined]),
       complexity: pick(["standard", "hard", undefined]),
       risk: pick(["low", "high", undefined]),
+      // Fields `_compact` keeps for some events and drops for others.
+      exact_run: pick([undefined, undefined, true]),
+      ref_identity: pick([undefined, "i-1"]),
+      base: pick([undefined, undefined, "c0"]),
+      extra: pick([undefined, "kept nowhere"]),
+      cap_cycle: pick([undefined, undefined, 0, 2]),
+      dirty: pick([undefined, false]),
+      evidence: pick([undefined, "note"]),
     };
     if (event === "review-round")
       Object.assign(row, {
@@ -151,6 +160,18 @@ const rung = { provider: "codex", model: "gpt-6-2-sol", effort: "low" };
 
 /** Edges the random ledgers rarely hit. */
 const EDGES: Row[][] = [
+  // A review without a run takes the position of its row, counted from zero.
+  [of("review-round", "01T10:00:00", { implementer: "gpt-6-2-sol", result: "findings" })],
+  // Ranked rows the join ignores take a position too.
+  [
+    of("capacity", "01T09:00:00", rung),
+    of("complete", "01T09:30:00", { ...rung, role: "reviewer", outcome: "ok" }),
+    of("select", "01T09:40:00", { ...rung, role: "reviewer", base: "c0" }),
+    of("review-round", "01T10:00:00", { implementer: "gpt-6-2-sol", result: "findings" }),
+  ],
+  // Digits outside ASCII make no timestamp.
+  [{ ...of("select", "01T10:00:00", rung), ts: "2026-12-01T10:00:00.\uff11Z" }],
+  [{ ...of("select", "01T10:00:00", rung), ts: "2026-12-01T10:00:00+00:0\u0660" }],
   // A gap of exactly the continuation window keeps the attempt; a second more closes it.
   [of("select", "01T10:00:00", rung), of("select", "02T10:00:00", rung)],
   [of("select", "01T10:00:00", rung), of("select", "02T10:00:01", rung)],
@@ -192,7 +213,9 @@ void test("the join matches Python's attempts over synthetic ledgers", () => {
   const seen = new Set<string>();
   let attempts = 0;
   folders.forEach((folder, index) => {
-    const actual = joined(folder).map(shown);
+    const actual = JSON.parse(JSON.stringify(joined(folder).map(shown))) as ReturnType<
+      typeof shown
+    >[];
     assert.deepEqual(actual, expected[index], `ledger ${index + 1}`);
     attempts += actual.length;
     for (const a of actual) seen.add(String(a.closeReason));
@@ -208,7 +231,8 @@ void test("the join leaves to Python what it does not read yet", () => {
     [{ event: "select-receipt", ts: at, repo: "orchard" }, "selection receipts"],
     [{ event: "stalled-tick", ts: at, ref: "item-1", classification: "stalled" }, "repository"],
     [{ event: "identity-correction", ts: at }, "identity corrections"],
-    [{ event: "select", ts: "20261201T1000", repo: "orchard", ref: "item-1" }, "timestamp"],
+    [{ event: "select", ts: "2026-W49-2", repo: "orchard", ref: "item-1" }, "week date"],
+    [{ event: "friction", ts: at, mismatches: ["model"] }, "capability evidence"],
     [{ event: "select", ts: 7, repo: "orchard", ref: "item-1" }, "timestamp"],
   ];
   rows.forEach(([row, reason], index) => {

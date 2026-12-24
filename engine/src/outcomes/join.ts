@@ -62,7 +62,6 @@ const compatible = (known: Rung, observed: Rung): boolean =>
 const rungKey = (rung: Rung): string => JSON.stringify(rung);
 const itemKey = (item: Item): string => JSON.stringify([item.repo, item.ref]);
 const runIn = (item: Item, run: string): string => JSON.stringify([item.repo, item.ref, run]);
-
 const HOUR = 3_600_000_000;
 
 /** The attempts, filled row by row in time order. */
@@ -175,8 +174,8 @@ class Join {
     if (event === "complete") return this.complete(item, row, rung, run, stamp);
     if (event === "escalate" || event === "friction" || event === "stalled-tick")
       return this.signal(item, row, rung, run, stamp);
-    if (event === "revert" || entryRole(row) !== "implementer" || rung[1] === null) return;
-    if (event !== "dispatch-check" || row.result === "ok")
+    if (event !== "select" && (event !== "dispatch-check" || row.result !== "ok")) return;
+    if (entryRole(row) === "implementer" && rung[1] !== null)
       this.started(item, row, rung, run, stamp);
   }
 
@@ -320,7 +319,7 @@ type Entry = { row: Row; pos: number; stamp: number };
 export function joinAttempts(ledger: Iterable<Row>, options: JoinOptions): Attempt[] {
   const { aliases, now } = options;
   const dated: Entry[] = [];
-  let pos = 0;
+  let pos = -1;
   for (const raw of ledger) {
     const row = outcomeRow(raw);
     if (row === undefined) continue;
