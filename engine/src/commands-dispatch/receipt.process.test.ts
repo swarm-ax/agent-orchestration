@@ -7,6 +7,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -45,6 +46,22 @@ const receipt = (over: Fields = {}): Fields => ({
 });
 const lines = (...rows: (Fields | string)[]): string =>
   rows.map((row) => (typeof row === "string" ? row : JSON.stringify(row)) + "\n").join("");
+const archive = "ledger.jsonl.archive-0000000000000001";
+const paused = (records: Record<string, string>): Record<string, string> => ({
+  "plans/p.md": [
+    "# Orchard",
+    "",
+    "## Current state",
+    "",
+    "| Item | Ref | State |",
+    "| --- | --- | --- |",
+    "| 12 | #12 Prune | pending |",
+    "",
+    "- Repo: o/r",
+    `<!-- orch:paused ${JSON.stringify(records)} -->`,
+    "",
+  ].join("\n"),
+});
 const only = (over: Fields = {}): Fields => ({ home: { "ledger.jsonl": lines(receipt(over)) } });
 
 type Case = {
@@ -52,7 +69,10 @@ type Case = {
   extra?: string[];
   args?: string[];
   home?: Record<string, string>;
+  /** Symlinks in `home`: name to target, relative to the link. */
+  links?: Record<string, string>;
   work?: Record<string, string>;
+  ref?: string;
   git?: boolean;
   defers?: boolean;
   tz?: string;
@@ -203,7 +223,7 @@ const cases: Case[] = [
   { name: "non-ASCII ref", args: ["--ref", "r\u00e9f", "--selection", "sel-1"], defers: true },
   { name: "non-ASCII run ID", args: ["--ref", "x", "--selection", "s\u00e9l"], defers: true },
   { name: "carriage returns", defers: true, home: { "ledger.jsonl": "{}\r\n" } },
-  ...[".order", ".usage.jsonl", ".archive-0000000000000001", ".rollup"].map((suffix) => ({
+  ...[".order", ".usage.jsonl", ".rollup"].map((suffix) => ({
     name: `split ledger ${suffix}`,
     defers: true,
     home: { "ledger.jsonl": "", [`ledger.jsonl${suffix}`]: "" },
@@ -229,7 +249,6 @@ const cases: Case[] = [
     defers: true,
     home: { "assets.yaml": ttl("2.0"), "ledger.jsonl": lines(receipt()) },
   },
-  { name: "plans directory", defers: true, home: { "plans/p.md": "# plan\n" } },
   {
     name: "version floor",
     defers: true,
@@ -268,15 +287,72 @@ const cases: Case[] = [
   {
     name: "rotated ledger with a blank ref",
     args: ["--ref", " ", "--selection", "sel-1"],
-    defers: true,
     home: { "ledger.jsonl.archive-0000000000000001": "" },
+  },
+  {
+    name: "receipt repeated across an archive",
+    home: { [archive]: lines(receipt()), "ledger.jsonl": lines(receipt()) },
+  },
+  { name: "expired receipt in an archive", home: { [archive]: lines(receipt(stale)) } },
+  {
+    name: "receipt bound in an archive",
+    defers: true,
+    home: { [archive]: lines(bound), "ledger.jsonl": lines(receipt(stale)) },
   },
   {
     name: "oversized ledger with an unusable run ID",
     args: ["--ref", "x", "--selection", "bad id"],
-    defers: true,
     home: { "ledger.jsonl": " ".repeat(1024 * 1024 + 1) },
   },
+  { name: "plans without a pause", home: { "plans/p.md": "# plan\n" } },
+  { name: "pause of another ref", ref: "o/r#7", home: paused({ "item 1": "wait" }) },
+  {
+    name: "pause of another label",
+    ref: "harvest",
+    home: paused({ plan: "wait" }),
+  },
+  { name: "a number inside a longer one", ref: "o/r#1", home: paused({ "item 12": "wait" }) },
+  {
+    name: "linked and dangling plans",
+    home: { "kept/p.md": "# plan\n" },
+    links: { "plans/p.md": "../kept/p.md", "plans/q.md": "../kept/none.md" },
+  },
+  {
+    name: "a marker outside Current state",
+    ref: "#12",
+    home: { "plans/p.md": `# #12\n<!-- orch:paused {"plan":"wait"} -->\n` },
+  },
+  ...[
+    { name: "a paused item", ref: "#12", records: { "item 12": "wait" } },
+    { name: "a paused row label", ref: "o/r#12", records: { plan: "wait" } },
+    { name: "a paused label in another case", ref: "PRUNE", records: { plan: "wait" } },
+  ].map(({ name, ref, records }) => ({ name, ref, defers: true, home: paused(records) })),
+  {
+    name: "a paused plan named as the ref",
+    ref: "zzq",
+    defers: true,
+    home: { "plans/zzq.md": paused({ plan: "wait" })["plans/p.md"] ?? "" },
+  },
+  {
+    name: "a paused linked plan",
+    ref: "#12",
+    defers: true,
+    home: { "kept/p.md": paused({ plan: "wait" })["plans/p.md"] ?? "" },
+    links: { "plans/p.md": "../kept/p.md" },
+  },
+  {
+    name: "a paused plan with child threads",
+    ref: "#99",
+    defers: true,
+    home: { ...paused({ plan: "wait" }), "plans/p.threads.json": "{}" },
+  },
+  {
+    name: "a broken pause record",
+    ref: "#99",
+    defers: true,
+    home: { "plans/p.md": "## Current state\n<!-- orch:paused {] -->\n" },
+  },
+  { name: "a plan that is a folder", defers: true, home: { "plans/p.md/x": "" } },
 ];
 
 function tree(dir: string): [string, string][] {
@@ -286,7 +362,8 @@ function tree(dir: string): [string, string][] {
     .sort()
     .map((name) => {
       const path = join(dir, name);
-      return [name, statSync(path).isFile() ? readFileSync(path, "latin1") : "/"];
+      const file = statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+      return [name, file ? readFileSync(path, "latin1") : "/"];
     });
 }
 
@@ -306,6 +383,10 @@ for (const spec of cases) {
       const work = join(sandbox, "work");
       lay(home, spec.home ?? {});
       lay(work, spec.work ?? {});
+      for (const [name, target] of Object.entries(spec.links ?? {})) {
+        mkdirSync(dirname(join(home, name)), { recursive: true });
+        symlinkSync(target, join(home, name));
+      }
       const env = {
         PATH: process.env.PATH,
         HOME: home,
@@ -317,7 +398,7 @@ for (const spec of cases) {
         assert.equal(spawnSync("git", ["init", "-q", work], { env }).status, 0);
       const args = spec.args ?? [
         "--ref",
-        "x",
+        spec.ref ?? "x",
         "--selection",
         "sel-1",
         "--now",
