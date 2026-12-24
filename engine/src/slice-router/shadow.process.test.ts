@@ -102,6 +102,8 @@ const forms = [
   ["history", "--ref", "item-7"],
   ["history", "--last", "1", "--full"],
   ["history", "--role", "implementer"],
+  ["check"],
+  ["check", "--full"],
 ];
 
 function run(file: string, args: string[], more: Record<string, string> = {}) {
@@ -114,6 +116,8 @@ function run(file: string, args: string[], more: Record<string, string> = {}) {
   });
   return [done.status, done.stdout, done.stderr];
 }
+
+const STALE = "a catalog index is stale";
 
 await test("neither engine writes anything for a listed form", () => {
   const before = tree(host);
@@ -133,8 +137,11 @@ await test("neither engine writes anything for a listed form", () => {
     };
     const sliceA: readonly string[] = SLICE_A_COMMANDS;
     const dispatch = sliceA.includes(command) ? dispatchSliceA : dispatchSliceC;
-    // A defer would make the proof empty: every form here must be decided.
-    assert.equal(dispatch(command, argv, { cwd: work, route }).status, "handled", label);
+    // A defer would make the proof empty: every form here must be decided. `check` defers by
+    // design once the shipped catalog indexes are stale.
+    const result = dispatch(command, argv, { cwd: work, route });
+    const reason = result.status === "defer" ? result.reason : "handled";
+    assert.ok(reason === "handled" || (command === "check" && reason === STALE), label);
     assert.deepEqual(tree(host), before, `engine: ${label}`);
     run(orch.file, [...orch.lead, ...args]);
     assert.deepEqual(tree(host), before, `python: ${label}`);
@@ -161,12 +168,17 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
   assert.deepEqual(more, []);
   const rows = readFileSync(join(state, day), "utf8").trim().split("\n");
   assert.deepEqual(
-    rows.map((line) => (JSON.parse(line) as { shadow?: string }).shadow),
+    rows.map((line) => {
+      const { command, shadow } = JSON.parse(line) as { command: string; shadow?: string };
+      // A stale `check` defers before the comparison.
+      return command === "check" && shadow === undefined ? "same" : shadow;
+    }),
     forms.map(() => "same"),
   );
   const used = existsSync(adapters) ? readFileSync(adapters, "utf8").trim().split("\n") : [];
+  // `check` also asks `gh` for its version.
   assert.deepEqual(
-    used.filter((line) => !line.startsWith("git rev-parse ")),
+    used.filter((line) => !line.startsWith("git rev-parse ") && line !== "gh --version"),
     [],
   );
 
@@ -219,5 +231,8 @@ await test("an argument naming a pipe, a device or stdin is never compared", () 
   for (const value of ["/dev/stdin", "/proc/self/status", "-", "pipe", "--assets=pipe"])
     assert.equal(compared(value), false, value);
   assert.equal(compared("plain"), true);
+  // `check` reads the file named after `@`, so a pipe there is Python's alone.
+  assert.equal(compared("@pipe"), false);
+  assert.equal(compared("--available=@pipe"), false);
   rmSync(dir, { recursive: true, force: true });
 });

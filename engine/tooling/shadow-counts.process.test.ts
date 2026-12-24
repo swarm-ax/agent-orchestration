@@ -69,17 +69,71 @@ await test("live rows are counted per form, from every day file", () => {
   const of = (name: string) => rows.find((row) => row.startsWith(`${name} `)) ?? "";
   assert.match(
     of("classify"),
-    /stage 1 +live same=2 different=1 unstable=1 defer=0 paused=1 sampled-out=1 \| replay same=1 different=0 unstable=0 defer=0 \| toward 50: blocked by 1 different$/u,
+    /stage 1 +live same=2 different=1 unstable=1 defer=0 paused=1 sampled-out=1 \| replay same=1 different=0 unstable=0 defer=0 \| blocked by 1 different$/u,
   );
   assert.match(
     of("history"),
-    /stage 2 +live same=1 .*\| toward 300: live 1; replay 2, not summed$/u,
+    /stage 2 +live same=1 .*\| met: all 2 argument sets replay saw matched$/u,
   );
   assert.match(of("item ready"), /live same=1 /u);
   assert.equal(of("item handoff"), "");
   assert.match(of("policy"), /live same=0 different=0 unstable=0 defer=0 paused=0 /u);
-  assert.match(of("stage 2 total"), /toward 300: live 2; replay 2, not summed$/u);
+  assert.equal(of("stage 2 total"), "");
+  assert.match(of("item ready"), /\| not met: 1 of 50 matching, no argument set replayed$/u);
+  assert.match(out, /^argument sets: only those --replay saw/mu);
+  assert.match(out, /^must-answer rows: not counted here/mu);
   assert.match(out, /^skipped record lines: live 2, replay 0$/mu);
+});
+
+await test("a threshold is 50 matching runs, or every argument set replay saw", () => {
+  const state = join(base, "threshold");
+  const folder = join(state, "agent-orchestration/engine-calls");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, "engine-calls-2026-12-01.jsonl"),
+    line("classify", { shadow: "same" }).repeat(49) + line("policy", { shadow: "same" }).repeat(3),
+  );
+  writeFileSync(
+    join(folder, "engine-shadow-replays.jsonl"),
+    line("classify", { shadow: "same" }) +
+      // One argument set replayed without a match keeps the fallback unmet.
+      line("policy", { shadow: "same" }) +
+      line("policy", {}),
+  );
+  const out = counts({ HOME: base, XDG_STATE_HOME: state });
+  const of = (name: string) => out.split("\n").find((row) => row.startsWith(`${name} `)) ?? "";
+  assert.match(of("classify"), /\| met: 50 matching runs \(live 49 \+ replay 1\)$/u);
+  assert.match(of("policy"), /\| not met: 4 of 50 matching, 1 of 2 argument sets replay saw$/u);
+});
+
+await test("--since drops older records, so they neither count nor block", () => {
+  const state = join(base, "since");
+  const folder = join(state, "agent-orchestration/engine-calls");
+  mkdirSync(folder, { recursive: true });
+  const old = { at: "2026-12-01T00:00:00.000Z" };
+  const fresh = { at: "2026-12-03T00:00:00.000Z" };
+  writeFileSync(
+    join(folder, "engine-calls-2026-12-01.jsonl"),
+    line("classify", { shadow: "different", ...old }) +
+      line("classify", { shadow: "same", ...fresh }),
+  );
+  writeFileSync(
+    join(folder, "engine-shadow-replays.jsonl"),
+    line("classify", { shadow: "different", ...old }),
+  );
+  const env = { HOME: base, XDG_STATE_HOME: state };
+  const of = (out: string) => out.split("\n").find((row) => row.startsWith("classify ")) ?? "";
+  assert.match(of(counts(env)), /blocked by 2 different$/u);
+  const out = counts(env, ["--since", "2026-12-02T00:00:00Z"]);
+  assert.match(
+    of(out),
+    /live same=1 different=0 .*replay same=0 different=0 .*\| not met: 1 of 50/u,
+  );
+  assert.match(out, /^records older than 2026-12-02T00:00:00.000Z are ignored$/mu);
+  for (const bad of [["--since"], ["--since", "soon"], ["--since", "1"], ["--other"]]) {
+    const done = spawnSync(process.execPath, [script, ...bad], { encoding: "utf8", env });
+    assert.notEqual(done.status, 0, bad.join(" "));
+  }
 });
 
 const host = join(base, "host");
@@ -174,6 +228,8 @@ await test("a replay compares only write-free calls with Python and keeps names 
     assert.match(of(name), /live same=0 .*replay same=1 different=0 unstable=0 defer=0 /u, name);
   assert.equal(of("item handoff"), "");
   assert.match(out, /^replayed 8 calls, skipped 9 not comparable and 1 repeated$/mu);
+  assert.match(of("classify"), /\| met: all 2 argument sets replay saw matched$/u);
+  assert.match(of("policy"), /\| blocked by 1 different$/u);
   assert.match(out, /^different: input lines 4$/mu);
   const folder = join(state, "agent-orchestration/engine-calls");
   assert.deepEqual(readdirSync(folder), ["engine-shadow-replays.jsonl"]);

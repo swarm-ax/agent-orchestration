@@ -85,12 +85,14 @@ again: a Python that differs from itself is `unstable` and does not count.
 | `policy` without `--check`                                         | 1     | 1 call in 10     |
 | `item ready`                                                       | 2     | 1 call in 10     |
 | `history` with only `--ref`, `--last`, `--role`, `--full`, `--now` | 2     | 1 call in 10     |
+| `check`                                                            | 2     | 1 call in 10     |
 
 Every call of a form not in `PROVEN` is compared: only a proven form is sampled. A form that added
 over 50 ms (median, native binary, loaded host) has the 1 in 10 rate.
 
 The list is closed. A form joins it only with a case in `shadow.process.test.ts`, which shows that
-neither engine changes the host and that no adapter but `git rev-parse` runs.
+neither engine changes the host and that no adapter but `git rev-parse` (and, for `check`,
+`gh --version`) runs.
 
 - `AO_ENGINE_SHADOW=0` turns it off; `N` compares one call in `N` of every proven listed form and
   leaves an unproven one compared on every call; any other value is off. `AO_ENGINE_RECORD=0` turns
@@ -101,7 +103,7 @@ neither engine changes the host and that no adapter but `git rev-parse` runs.
   removed by a fast run or when the pause ends). A handler cannot be interrupted, so the limit acts
   on the next call.
 - An argument naming `-`, `/dev` (not `/dev/shm`), `/proc`, a pipe or a device is never compared:
-  the engine would consume what Python reads.
+  the engine would consume what Python reads. A value after `@` is judged as that file too.
 - A stdout that cannot be written (a reader that closed early, a full disk) gets Python's own
   failure: the call, which writes nothing, is run again with that stdout. `item handoff` is not
   compared: with a dispatch request open it records a hold.
@@ -160,9 +162,15 @@ a stage is approved: add its fixed defer reasons to `record.ts`.
 ## Progress toward the cutover thresholds
 
 `node engine/tooling/shadow-counts.ts` prints, per compared form, the live verdicts, the engine
-defers, and the paused and sampled-out calls toward 50 runs (stage 1) or 300 (stage 2), with a
-stage 2 total and, as their own numbers, the record lines it skipped. It reads the local record,
-which keeps 30 days.
+defers, the paused and sampled-out calls, the form's progress and, as their own numbers, the record
+lines it skipped. It reads the local record, which keeps 30 days. `--since <ISO time>` ignores older
+records (for example those from before a difference was fixed): they neither count nor block.
+
+A form of any stage meets its threshold with no `different` call and either 50 matching runs (live
+plus replay) or, with fewer, a match for every distinct argument set of that form that `--replay`
+saw. Live records hold no argument values, so only replay knows argument sets. The must-answer rows
+(`host-shape/must-answer.json`) are also required: `must-answer.process.test.ts`, not this tool,
+proves them, and must pass at the cited head.
 
 `--replay FILE` first compares earlier calls offline, one `{"argv":[...],"cwd":"..."}` per line,
 with the TypeScript source against the real `orch.py`. The file holds real argument values: keep it
@@ -174,8 +182,9 @@ private and delete it afterwards.
   outputs are not kept: the input line number is printed.
 - The kept rows (names only, `engine-shadow-replays.jsonl`) are those of the latest replay. A call
   repeated in the file counts once.
-- Live and replay counts are printed apart. Stage 1 adds them; stage 2 does not, since whether
-  replays count there is undecided. A form with a `different` call shows no progress.
+- Live and replay counts are printed apart and added only for the threshold. A comparable argument
+  set the engine defers, or that cannot be compared with Python, stays unmatched. A form with a
+  `different` call shows no progress.
 
 ## Slice A dispatcher
 

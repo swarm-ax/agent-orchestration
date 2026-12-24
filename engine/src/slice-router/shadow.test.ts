@@ -23,6 +23,9 @@ await test("only the listed write-free forms are compared", () => {
     ["item", "ready", "p.md"],
     ["history"],
     ["history", "--ref=item-7", "--last", "5", "--role", "reviewer", "--full", "--now", "x"],
+    ["check"],
+    ["check", "--full", "--available", "claude:claude-opus-5-5"],
+    ["check", "--available", "@discovery.json"],
   ])
     assert.equal(listed(args), true, args.join(" "));
   for (const args of [
@@ -41,7 +44,7 @@ await test("only the listed write-free forms are compared", () => {
     ["history", "--calibration"],
     ["history", "--ga"],
     ["board"],
-    ["check"],
+    ["dispatch-check"],
     ["log", "--event", "select"],
     ["select"],
     ["review-round"],
@@ -56,6 +59,17 @@ await test("a file under /dev/shm is an ordinary file, not a device", () => {
   assert.equal(compared("/dev/shm/ao-none/plan.md", "/nonexistent"), true);
   for (const value of ["/dev/stdin", "/dev/shm/../stdin", "/dev/shmx"])
     assert.equal(compared(value, "/nonexistent"), false, value);
+});
+
+await test("a file named after @ is judged as the file check reads", () => {
+  for (const args of [
+    ["--available", "@/dev/stdin"],
+    ["--available=@/proc/self/fd/0"],
+    ["--available", "@-"],
+    ["--available", "@ /dev/stdin"],
+    ["--previous-discovery=@/dev/stdin"],
+  ])
+    assert.equal(listed(["check", ...args]), false, args.join(" "));
 });
 
 const bytes = (stdout: string, code = 0, stderr = ""): Captured => ({
