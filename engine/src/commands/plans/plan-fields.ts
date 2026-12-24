@@ -83,7 +83,7 @@ const MD_LINK = pythonRegex(
 /**
  * `_decision_keys`: the stripped Ref text, or every forge issue it names as `<repo>#<n>`. A number
  * without a repo, past ten digits or in a range wider than the batch size names nothing. `batch` is
- * undefined when the assets set it, and a range then defers.
+ * undefined when the assets set it, and a range then defers. Groups 1-4: url, repo, first, last.
  */
 export function decisionKeys(
   raw: string,
@@ -94,10 +94,10 @@ export function decisionKeys(
   const found = [...text.replace(MD_LINK, "$1").matchAll(FORGE_REF)];
   if (found.length === 0) return new Set(text === "" ? [] : [`text:${text}`]);
   const keys = new Set<string>();
-  for (const { groups = {} } of found) {
-    const named = groups.url ?? groups.repo;
+  for (const match of found) {
+    const named = match[1] ?? match[2];
     const owner = named === undefined ? repo : forgeRepo(named);
-    const [low = "", high = low] = [groups.first, groups.last];
+    const [low = "", high = low] = [match[3], match[4]];
     if (low.length > 10 || high.length > 10 || owner === undefined) continue;
     const [first, last] = [Number(low), Number(high)];
     if (first < 1 || last < first || last >= 2 ** 31) continue;
