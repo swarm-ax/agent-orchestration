@@ -89,14 +89,17 @@ function checkAfter(layout: Layout, target: Row, changes: Map<string, string>): 
   return undefined;
 }
 
-/** The side effects of a state change the oracle runs beyond the row edit; those not ported defer. */
-function deferStateEffects(
+/**
+ * The side effects of a state change the oracle runs beyond the row edit; those not ported defer.
+ * True when the change completes the row beside a ledger, which reads it for the retro advisory.
+ */
+function stateEffects(
   host: m.Host,
   plan: Plan,
   row: Row,
   changes: Map<string, string>,
   nextKind: string | undefined,
-): void {
+): boolean {
   const wasDone = stateKind(row.state, host.folded) === "done";
   if (
     wasDone &&
@@ -104,10 +107,9 @@ function deferStateEffects(
     OWNER.exec(changes.get("owner") ?? row.owner)?.[2] !== undefined
   )
     deferNow("reopening owner question writes local asked_at");
-  if (nextKind !== "done") return;
-  if (host.ledger && !wasDone)
-    deferNow("completing an item reads the ledger for the retro advisory");
+  if (nextKind !== "done") return false;
   if (!isAbsent(`${plan.path}.dispatch.json`)) deferNow("dispatch receipts present");
+  return host.ledger && !wasDone;
 }
 
 function validateItem(
@@ -138,8 +140,8 @@ function validateItem(
   const nextKind = stateKind(state ?? found.row.state, host.folded);
   if (nextKind === "blocked" || nextKind === "needs-owner")
     deferNow("blocked advisory needs repo discovery");
-  if (state !== undefined) deferStateEffects(host, plan, found.row, changes, nextKind);
-  return { found, nextState: state ?? found.row.state, nextKind };
+  const retro = state !== undefined && stateEffects(host, plan, found.row, changes, nextKind);
+  return { found, nextState: state ?? found.row.state, nextKind, retro };
 }
 
 /** The columns the changed row needs and the table lacks, in the order the oracle appends them. */
@@ -156,6 +158,7 @@ function applyItem(
   json: boolean,
   given: ThreadFlags,
 ) {
+  const advise = m.retroAdvisor(env, host.defaultRepo, stamp);
   return (plan: Plan): Edit => {
     if (plan.span === undefined || isClosed(plan))
       return { result: handled(1, ["action: use an open plan with a Current state section"]) };
@@ -185,7 +188,8 @@ function applyItem(
       folded: host.folded,
       unblocks: host.unblocks,
     });
-    const answer = answerOf(env, plan, c, threads, decisions, json);
+    const advisory = c.retro ? advise(plan) : undefined;
+    const answer = answerOf(env, plan, c, threads, decisions, json, advisory);
     return { result: answer, lines };
   };
 }
@@ -202,15 +206,16 @@ const nextAction = (plan: Plan, env: PlansEnv, c: Answer, threads: string[]): st
     ? inProgressAction(plan, env, c.found.row.id)
     : "none";
 
-/** The `--json` page of the row, ending with `action`. */
+/** The `--json` page of the row, ending with `action`; the retro advisory follows the decisions. */
 function jsonAnswer(
   c: Answer,
   threads: string[],
   decisions: m.DecisionEntry[],
   action: string,
   tags?: ReadonlyMap<string, string>,
+  advisory?: string,
 ): CommandResult {
-  const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions, tags);
+  const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions, tags, advisory);
   const page = m.jsonPage(true, action, data);
   if (Buffer.byteLength(page) >= JSON_LIMIT) deferNow("JSON page past the byte budget");
   return handled(0, [page]);
@@ -224,11 +229,13 @@ function answerOf(
   threads: string[],
   decisions: m.DecisionEntry[],
   json: boolean,
+  advisory: string | undefined,
 ): CommandResult {
   const act = nextAction(plan, env, c, threads);
-  if (json) return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act));
+  if (json) return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act), undefined, advisory);
   const last = decisions[decisions.length - 1];
   return handled(0, [
+    ...(advisory === undefined ? [] : [`advisory: ${advisory}`]),
     `item: ${m.shown(c.found.row.id, 40)} ${m.shown(c.found.title, 130)} -> ${m.shown(c.nextState, 80)}`,
     ...(last === undefined ? [] : [`owner decision: ${m.shown(last.text, 135)}`]),
     `action: ${ownerAction(plan, env, act)}`,
