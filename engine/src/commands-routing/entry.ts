@@ -11,4 +11,6 @@ export { ledgerLines } from "./ledger-lines.ts";
 // The first part of cut 3: what the ranking reads off a pool and a model.
 export { stageOf, supersede } from "./reviewer-identity.ts";
 export { nextReset, pacing, partitions } from "./reviewer-pacing.ts";
+// Cut 3, unwired; wired by cut 7.
+export { rankReviewer, type Pick, type RankCall } from "./reviewer-rank.ts";
 export type { RoutingEnv, RoutingResult } from "./types.ts";

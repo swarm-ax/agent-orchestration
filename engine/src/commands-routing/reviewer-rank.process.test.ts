@@ -1,0 +1,239 @@
+// Differential of `rankReviewer` over sandboxed pools against the reviewer Python picks: its lines,
+// its action and the receipt fields. No command reaches it yet, so this test is its only caller.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { rankReviewer, type Pick } from "./reviewer-rank.ts";
+import { requireDefaults } from "./reviewer-view.ts";
+import { loadSelectHost } from "./select-host.ts";
+import { guarded, handled } from "./types.ts";
+
+const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
+const OPUS = "claude:claude-opus-5-5";
+const SONNET = "claude:claude-sonnet-5-5";
+const SOL = "codex:gpt-6-2-sol";
+
+type Case = {
+  name: string;
+  offers: string[];
+  pools?: string[];
+  preferences?: string[];
+  risk?: string;
+  implementer?: string;
+};
+
+const stamp = (hours: number): string =>
+  `${new Date(Date.now() + hours * 3_600_000).toISOString().slice(0, 19)}+00:00`;
+const pool = (id: string, ...lines: string[]): string[] => [
+  `  - id: ${id}`,
+  ...(lines.some((line) => line.startsWith("status:")) ? [] : ["    status: ok"]),
+  ...lines.map((line) => `    ${line}`),
+];
+const spare = [
+  "windows:",
+  `  - {window: 5h, used_percent: 20, resets_at: "${stamp(0.5)}", observed_at: "${stamp(-0.1)}"}`,
+];
+
+const picked: Case[] = [
+  { name: "another family", offers: [OPUS, SOL] },
+  { name: "another model of the family", offers: [OPUS, SONNET] },
+  { name: "the author's model alone", offers: [OPUS] },
+  {
+    name: "an exhausted pool and group count in the mask",
+    offers: [SOL, OPUS, SONNET],
+    pools: pool(
+      "claude",
+      "groups:",
+      "  - {name: s, models: [claude-sonnet-5-5], status: exhausted}",
+    ).concat(pool("codex", "status: exhausted")),
+  },
+  {
+    name: "a provider alias names its pool",
+    offers: ["claudeAgent:claude-opus-5-5"],
+    pools: pool("claude", "aliases: [claudeAgent]"),
+  },
+  {
+    name: "spare capacity near a reset",
+    offers: [SOL],
+    pools: pool("codex", ...spare),
+  },
+  {
+    name: "a standing approval",
+    offers: [OPUS, SOL],
+    preferences: ["approved_emergency:", "  - claude-opus-5-5@max"],
+  },
+  { name: "high risk", offers: [OPUS, SOL], risk: "high" },
+  {
+    name: "an offer that may not review counts nowhere",
+    offers: [SOL, "gm:gemini-pro-orchestrator-neon"],
+    implementer: "gemini-4-neon",
+    pools: [...pool("codex"), ...pool("gm", "status: exhausted")],
+  },
+  {
+    name: "a pool that may go fast reports no spare capacity",
+    offers: [SOL],
+    pools: pool("codex", "service_tier: fast-when-approved", ...spare),
+  },
+];
+
+const left: [Case, string][] = [
+  [{ name: "no reviewer", offers: [] }, "no reviewer meets the tier"],
+  [
+    {
+      name: "an approval could let an emergency model in",
+      offers: [SOL, "claude:claude-fable-5-2"],
+      preferences: ["approved_emergency:", "  - claude-opus-5-5@max"],
+    },
+    "an emergency approval",
+  ],
+  [
+    { name: "a fast pool", offers: [SOL], pools: pool("codex", "service_tier: fast") },
+    "a fast service tier",
+  ],
+  [
+    { name: "a reserve pool", offers: [SOL], pools: pool("codex", "policy: preserve") },
+    "a reserve pick",
+  ],
+  [
+    { name: "instance caps", offers: [SOL], pools: pool("codex", "max_concurrent: 2") },
+    "instance caps",
+  ],
+  [
+    {
+      name: "a pending grant",
+      offers: [SOL],
+      preferences: ["approved_emergency:", "  - {target: claude-opus-5-5@max, until: next-reset}"],
+    },
+    "a pending grant",
+  ],
+];
+
+const assets = (spec: Case): string =>
+  [
+    "version: 1",
+    "providers:",
+    ...(spec.pools ?? [...pool("claude"), ...pool("codex")]),
+    ...(spec.preferences === undefined ? [] : ["preferences:"]),
+    ...(spec.preferences ?? []).map((line) => `  ${line}`),
+    "",
+  ].join("\n");
+
+function within(spec: Case, run: (home: string, rank: () => Pick | string) => void): void {
+  const home = mkdtempSync(join(tmpdir(), "reviewer-rank-"));
+  try {
+    const path = join(home, "assets.yaml");
+    writeFileSync(path, assets(spec));
+    run(home, () => {
+      let pick: Pick | undefined;
+      const out = guarded(() => {
+        const env = { cwd: home, assetsPath: path, repoRoot: "", env: {} };
+        const call = {
+          available: spec.offers,
+          implementer: spec.implementer ?? "claude-opus-5-5",
+          complexity: "standard",
+          risk: spec.risk ?? "low",
+        };
+        pick = rankReviewer(call, loadSelectHost(env));
+        return handled(0, []);
+      });
+      if (pick !== undefined) return pick;
+      return out.kind === "defer" ? out.reason : out.stdout;
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+function python(spec: Case, home: string) {
+  const argv = ["-I", orch, "select", "--role", "reviewer", "--implementer"].concat(
+    spec.implementer ?? "claude-opus-5-5",
+    ["--complexity", "standard", "--risk", spec.risk ?? "low"],
+    ["--available", spec.offers.join(","), "--ref", "item-1", "--repo", "orchard"],
+    ["--run-id", "auto"],
+  );
+  const run = spawnSync("python3", argv, {
+    cwd: home,
+    encoding: "utf8",
+    env: {
+      PATH: process.env["PATH"],
+      HOME: home,
+      AGENT_ORCHESTRATION_ASSETS: join(home, "assets.yaml"),
+      PYTHONDONTWRITEBYTECODE: "1",
+    },
+  });
+  const rows = readFileSync(join(home, "ledger.jsonl"), "utf8").trim().split("\n");
+  const receipt = rows
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .findLast((row) => row["event"] === "select-receipt");
+  return { lines: run.stdout.split("\n"), status: run.status, receipt };
+}
+
+const plain = (found: Pick["scoreBreakdown"]) =>
+  [...found].map(([rung, one]) => [
+    rung,
+    Object.fromEntries(
+      [...one].map(([key, value]) => [
+        key,
+        typeof value === "object" && value !== null && "value" in value ? value.value : value,
+      ]),
+    ),
+  ]);
+
+for (const spec of picked)
+  void test(`picks as Python does: ${spec.name}`, () => {
+    within(spec, (home, rank) => {
+      const got = rank();
+      assert.ok(typeof got !== "string", JSON.stringify(got));
+      const want = python(spec, home);
+      assert.equal(want.status, 0, want.lines.join("\n"));
+      const action = want.lines.findLast((line) => line.startsWith("action: ")) ?? "";
+      assert.ok(action.startsWith(`action: ${got.action}`), `${action}\n${got.action}`);
+      const fresh = "; use a fresh review context";
+      assert.equal(got.action.endsWith(fresh), action.includes(fresh), action);
+      const shown = want.lines.filter(
+        (line) => line.startsWith("[note]") || line.startsWith("advisory: quota"),
+      );
+      assert.deepEqual(got.notes, shown);
+      const receipt = want.receipt ?? {};
+      assert.deepEqual(
+        {
+          rung: got.rung,
+          pool: got.poolId,
+          tier: got.serviceTier,
+          candidates: got.candidates,
+          scores: plain(got.scoreBreakdown),
+          mask: [...got.quotaReasonMask],
+          provisional: got.provisional,
+        },
+        {
+          rung: receipt["rung"],
+          pool: receipt["provider_instance"],
+          tier: receipt["service_tier"],
+          candidates: receipt["candidates"],
+          scores: Object.entries(receipt["score_breakdown"] as object),
+          mask: Object.entries(receipt["quota_reason_mask"] as object),
+          provisional: receipt["provisional"],
+        },
+      );
+    });
+  });
+
+for (const [spec, reason] of left)
+  void test(`left to Python: ${spec.name}`, () => {
+    within(spec, (_home, rank) => {
+      assert.equal(rank(), reason);
+    });
+  });
+
+// `loadSelectHost` refuses these first today; the ranking must not read past them if it widens.
+void test("a preference the ranking does not read is left to Python", () => {
+  for (const name of ["quota", "select", "selection", "below_tier"]) {
+    const given = new Map([["preferences", new Map([[name, "set"]])]]);
+    const run = guarded(() => handled(requireDefaults(given) ? 1 : 0, []));
+    assert.deepEqual(run, { kind: "defer", reason: `a ${name} preference` });
+  }
+});
