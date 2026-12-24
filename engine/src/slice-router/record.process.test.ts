@@ -349,12 +349,14 @@ await test("a day's first record deletes day files past the age limit, and nothi
     const day = (date: string) => `engine-calls-${date}.jsonl`;
     // The last two are not this record's files, however old their names look.
     const names = [day("2026-01-30"), day("2026-01-31"), day("2026-03-01")];
-    for (const name of [...names, "2020-01-01.jsonl", "engine-calls-2020-01-01.txt"])
+    const diffs = ["engine-calls-2026-01-30.diffs.jsonl", "engine-calls-2026-01-31.diffs.jsonl"];
+    for (const name of [...names, ...diffs, "2020-01-01.jsonl", "engine-calls-2020-01-01.txt"])
       writeFileSync(join(at.folder, name), "");
     atClock("2026-03-02T12:00:00Z", () => record(at.env));
     assert.deepEqual(readdirSync(at.folder).toSorted(), [
       "2020-01-01.jsonl",
       "engine-calls-2020-01-01.txt",
+      "engine-calls-2026-01-31.diffs.jsonl",
       day("2026-01-31"),
       day("2026-03-01"),
       day("2026-03-02"),

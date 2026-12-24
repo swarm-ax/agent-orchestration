@@ -67,8 +67,8 @@ function box() {
   const dir = mkdtempSync(join(tmpdir(), "ao-shadow-"));
   const folder = join(dir, "state/agent-orchestration/engine-calls");
   const day = new Date().toISOString().slice(0, 10);
-  const calls = join(folder, `${day}.jsonl`);
-  const diffs = join(folder, `${day}.diffs.jsonl`);
+  const calls = join(folder, `engine-calls-${day}.jsonl`);
+  const diffs = join(folder, `engine-calls-${day}.diffs.jsonl`);
   const lines = (file: string) =>
     existsSync(file)
       ? readFileSync(file, "utf8")
@@ -220,7 +220,9 @@ await test("when Python cannot be run the call behaves as without a comparison",
 await test("a diff that cannot be written changes no answer", async () => {
   const at = box();
   try {
-    mkdirSync(at.diffs, { recursive: true });
+    // The record takes its folder only in mode 0700, which `mkdir` would not give it here.
+    mkdirSync(at.folder, { recursive: true, mode: 0o700 });
+    mkdirSync(at.diffs);
     const done = await at.call(["classify"], { python: [bytes("p\n")] });
     assert.deepEqual([done.code, done.out], [0, "o:p\n"]);
     assert.equal(at.rows()[0]?.shadow, "different");
