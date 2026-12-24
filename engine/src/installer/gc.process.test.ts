@@ -55,7 +55,11 @@ function sandbox(t: TestContext) {
   const cache = join(root, "cache");
   const env = { PATH: `${shims}:/usr/bin:/bin`, HOME: root, AO_BIN_CACHE_DIR: cache };
   const gc = () => {
-    const run = spawnSync(launcher, ["gc", "--cache-dir", cache], { encoding: "utf8", env });
+    const run = spawnSync(launcher, ["gc", "--cache-dir", cache], {
+      encoding: "utf8",
+      env,
+      timeout: 60_000,
+    });
     assert.equal(run.status, 0, run.stderr);
     return JSON.parse(run.stdout) as { kept: string[]; removed: string[]; ignored: string[] };
   };
@@ -160,4 +164,23 @@ await install(${JSON.stringify(release("2.0.0", stalled))}, {
   const later = gc();
   assert.deepEqual(later.removed, [staged]);
   assert.deepEqual(later.kept.sort(), ["1.0.0", "2.0.0"]);
+});
+
+await test("a FIFO engine.txt protects nothing and never blocks orch gc", (t) => {
+  const { root, cache, gc } = sandbox(t);
+  const entry = `linux-x64-gnu-${"a".repeat(12)}`;
+  const scripts = join(root, "fifo", "scripts");
+  mkdirSync(scripts, { recursive: true });
+  assert.equal(spawnSync("mkfifo", [join(scripts, "engine.txt")]).status, 0);
+  mkdirSync(join(cache, "1.0.0", entry), { recursive: true });
+  writeFileSync(join(cache, "1.0.0", entry, "skill.fifo"), `${join(root, "fifo")}\n`);
+  for (const [version, hours] of [
+    ["1.0.0", 900],
+    ["2.0.0", 600],
+    ["2.1.0", 500],
+  ] as const) {
+    mkdirSync(join(cache, version, entry), { recursive: true });
+    ageRelease(join(cache, version), hours);
+  }
+  assert.deepEqual(gc().removed, [join(cache, "1.0.0")]);
 });
