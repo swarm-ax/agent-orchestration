@@ -61,6 +61,7 @@ function thrown([name, text]: readonly [string, string]): Error {
   if (name === "UnknownRequiredChecks") return new UnknownRequiredChecks(text);
   if (name === "ValueError") return new PyValueError(text);
   if (name === "OSError") return new PyOSError(text);
+  if (name === "Defer") return new Defer(text);
   assert.equal(name, "Hold");
   return new Hold(text);
 }
@@ -390,6 +391,114 @@ void test("4,000 seeded queue receipt operations match Python's outcomes, output
       "recover:raise:ValueError",
     ])
       assert.ok(seen.has(key), key);
+  } finally {
+    release(parent);
+  }
+});
+
+// G3 (points 3 and 4): Python's real unknown outcome where the port's queue call defers past the
+// GitHub marker or the executable attempt file, whose text is fixed. Python's row, output, calls and
+// tree are the port's, so the file stays byte for byte and nothing follows the call.
+const UNREAD = "failed: the outcome could not be read";
+const INSIDE = new Set(["invariant", "before", "unlock"]);
+
+/** `op` whose queue call raises `raise`, past GitHub's marker. */
+function queueRaises(op: QueueOp, raise: readonly [string, string]): QueueOp | null {
+  const forge = [...(op.script.forge ?? [])];
+  const last = forge.at(-1);
+  // A receipt Python cannot decode defers before the queue call (the test above has those).
+  const undecodable = op.files.some(([, data]) =>
+    ["{", "\uFFFD"].includes(Buffer.from(data, "base64").toString()),
+  );
+  if (op.kind === "recover" || last === undefined || undecodable) return null;
+  if (op.kind === "github" && last.mutate === undefined) return null;
+  const { return: _return, raise: _raise, ...kept } = last;
+  forge[forge.length - 1] = { ...kept, ...(op.kind === "github" ? { mutate: true } : {}), raise };
+  return { ...op, script: { ...op.script, forge } };
+}
+
+void test("G3: a Defer in the queue call past its marker or attempt file holds as Python's unknown outcome does", (t) => {
+  const parent = mkdtempSync(join(resolve(tmpdir()), "ao-queue-g3-"));
+  try {
+    const root = join(parent, "root");
+    const fresh = () => {
+      release(root);
+      mkdirSync(root);
+    };
+    const pairs = operations(617_33, 9000).flatMap((op) => {
+      const lead = op.kind === "github" ? "GitHub enqueuePullRequest" : "forge adapter queue";
+      const oracle = queueRaises(op, ["QueueOutcomeUnknown", `${lead} ${UNREAD}`]);
+      const ts = queueRaises(op, ["Defer", "a reason only Python decides"]);
+      return oracle === null || ts === null ? [] : [{ oracle, ts }];
+    });
+    fresh();
+    const printed = pyJsonLoads(
+      python(
+        pairs.map(({ oracle }) => oracle),
+        root,
+      ),
+    );
+    const expected = isList(printed) ? printed.map(plain) : [];
+    const pythonTree = tree(root);
+    fresh();
+    const seen = new Map<string, number>();
+    const skipped = new Set<string>();
+    let [parsed, deferred] = [0, 0];
+    for (const [index, { ts }] of pairs.entries()) {
+      const here = join(root, `op${index}`);
+      mkdirSync(here);
+      const want = expected[index] as unknown[];
+      if (want.length === 1) continue;
+      parsed += 1;
+      const label = `op ${index}: ${JSON.stringify(ts)}`;
+      const got = typescript(here, ts, want[0] as Parameters<typeof queueWithGithub>[1]);
+      if (!Array.isArray(got)) {
+        // The port's own Defer before the queue call: its directory as it found it.
+        assert.ok(got.intact, label);
+        assert.ok(!got.calls.some((call) => kindOf(call) === "forge queue"), label);
+        skipped.add(`./op${index}`);
+        deferred += 1;
+        continue;
+      }
+      const theirs = want.slice(1);
+      const outcome = theirs[0] as unknown[];
+      if (outcome[0] === "raise") outcome[2] = untemp(String(outcome[2]));
+      // The live range the port reads before a removed attempt's failed unlink (as above).
+      if (unremovable(theirs)) got[2] = withoutReads(got[2] as unknown[], theirs[2] as unknown[]);
+      assert.deepEqual(got, theirs, label);
+      const calls = got[2] as unknown[];
+      const at = calls.findIndex((call) => kindOf(call) === "forge queue");
+      if (at < 0 || !String(outcome[2]).includes(UNREAD)) {
+        seen.set(`${ts.kind} not held`, (seen.get(`${ts.kind} not held`) ?? 0) + 1);
+        continue;
+      }
+      // No adapter call or write follows the queue call (GitHub's base check and ledger recheck
+      // run inside it, before its marker), and its marker or attempt file stays.
+      assert.ok(
+        calls.slice(at + 1).every((call) => INSIDE.has(kindOf(call))),
+        label,
+      );
+      const kept = Object.values(tree(here)).some((entry) => {
+        const text = entry.startsWith("file ")
+          ? Buffer.from(entry.split(" ")[2] ?? "", "hex").toString()
+          : "";
+        return ts.kind === "github" ? text.includes('"state": "pending"') : text === "queue\n";
+      });
+      assert.ok(kept, label);
+      seen.set(`${ts.kind} held`, (seen.get(`${ts.kind} held`) ?? 0) + 1);
+    }
+    const compared = (entries: Record<string, string>) =>
+      Object.fromEntries(
+        Object.entries(entries).filter(([path]) => !skipped.has(path.split("/", 2).join("/"))),
+      );
+    // Byte for byte: every file both sides left, the markers and attempt files with them.
+    assert.deepEqual(compared(tree(root)), compared(pythonTree));
+    const stats = JSON.stringify([...seen].sort(([x], [y]) => (x < y ? -1 : 1)));
+    t.diagnostic(`compared ${parsed}, deferred ${deferred}; ${stats}`);
+    for (const kind of ["github", "executable"])
+      assert.ok((seen.get(`${kind} held`) ?? 0) >= 200, `${kind} held: ${stats}`);
+    assert.ok(parsed >= 3000, `parsed ${parsed}`);
+    assert.ok(deferred < parsed * 0.05, `deferred ${deferred}`);
   } finally {
     release(parent);
   }

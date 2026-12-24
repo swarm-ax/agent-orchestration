@@ -21,6 +21,10 @@ export class DupKeyError extends PyValueError {
 /** `LandingRetry`: retry with the same landing inputs after resolving the reported cause. */
 export class LandingRetry extends PyValueError {}
 
+/** The fixed detail for a queue or merge call that deferred once its marker was written: Python's
+ * call ran there, so its outcome is unknown (G3). */
+export const unread = (call: string): string => `${call} failed: the outcome could not be read`;
+
 /** `QueueOutcomeUnknown`: the queue operation may have committed. */
 export class QueueOutcomeUnknown extends PyValueError {}
 

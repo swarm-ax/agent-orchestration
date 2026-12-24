@@ -1,6 +1,7 @@
 // F15.17-F15.20, the end of `attempt_once`: the pending marker, the forge's queue or merge with
 // GitHub's base check and last recheck, an unknown queue outcome's status check, then the admitted
 // marker and the admission file.
+import { Defer } from "../../review/report-text.ts";
 import type { LandingStop } from "../stop.ts";
 import { adapterAdmission, githubOneCallState } from "./admission-state.ts";
 import { saveAdmission } from "./admission.ts";
@@ -46,8 +47,12 @@ function unknownOutcome(run: OneCallRun, error: QueueOutcomeUnknown): QueueOutco
           : adapterAdmission(ports, a, run.admission, current, options),
       );
     } catch (status) {
-      if (!(status instanceof PyValueError)) throw status;
-      if (pyTruthy(a["_landing_recovery"] as PyJson)) detail += `; status check: ${status.message}`;
+      // Past the pending marker Python's status check decides what it adds (G3): the outcome
+      // stays unknown on the forge's detail.
+      if (status instanceof Defer) ports.declared?.(status.message);
+      else if (!(status instanceof PyValueError)) throw status;
+      else if (pyTruthy(a["_landing_recovery"] as PyJson))
+        detail += `; status check: ${status.message}`;
     }
   }
   return new QueueOutcomeUnknown(detail);

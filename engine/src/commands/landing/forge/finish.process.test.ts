@@ -59,6 +59,7 @@ const ERRORS: Readonly<Record<string, (message: unknown) => Error>> = {
   LandingRetry: (message) => new LandingRetry(String(message)),
   Unusable: (message) => new LandingLockUnusable(String(message)),
   TypeError: (message) => new PyTypeError(String(message)),
+  Defer: (message) => new Defer(String(message)),
 };
 const EFFECTS = new Set(["write", "github", "executable", "advice"]);
 /** The oracle stubs `_execute_one_call` with `"one-call"`; the port's first use stops it here. */
@@ -129,6 +130,7 @@ function fakes(op: FinishOp, model: ReturnType<typeof world>) {
     out: (line) => lines.push(line),
     forge: (operation, current, options = {}) => {
       record("forge", operation, headOf(current), options.attestation ?? null);
+      if (script.get(operation)?.[0]?.mutate === true) options.beforeMutate?.();
       return py(answer(operation));
     },
     repoDir: (directory) => (directory === "." ? "repo" : directory),
@@ -302,4 +304,87 @@ void test("4,000 seeded landing finishes match Python's _finish_landing (F14)", 
   assert.ok(ops.length - deferred >= 3000, `compared ${ops.length - deferred}`);
   assert.ok(deferred < ops.length * 0.05, `deferred ${deferred}: ${JSON.stringify([...why])}`);
   t.diagnostic(`deferred ${deferred} ${JSON.stringify([...why])}; cached ${cached}; ${stats}`);
+});
+
+// G3 (point 5): the finish's direct queue or merge call defers. An executable's call ran, so the
+// port holds as Python's failed call does (`orch_landing_base.run_executable_adapter`,
+// orch_landing_base.py:642) on a fixed detail; GitHub's direct queue past its mutation as its
+// unknown outcome. GitHub's direct merge refuses before any mutation, so its Defer stays.
+const UNREAD = "failed: the outcome could not be read";
+const direct = (call: readonly unknown[]): boolean =>
+  call[0] === "forge" && (call[1] === "merge" || call[1] === "queue");
+
+void test("G3: a Defer in the finish's direct queue or merge holds as Python's failed call does", (t) => {
+  const pairs = finishOperations(617_75, 12000).map((op) => {
+    const github = op.argv.includes("--adapter=github");
+    const real = (operation: string): Step => ({
+      raise: github
+        ? operation === "merge"
+          ? ["ValueError", "GitHub direct merge cannot condition on the target tip"]
+          : ["QueueOutcomeUnknown", `GitHub enqueuePullRequest ${UNREAD}`]
+        : ["LandingRetry", `forge adapter ${operation} ${UNREAD}`],
+    });
+    const port = (operation: string): Step => ({
+      raise: ["Defer", "a reason only Python decides"],
+      ...(github && operation === "queue" ? { mutate: true as const } : {}),
+    });
+    const script = (step: (operation: string) => Step) => ({
+      merge: [step("merge")],
+      queue: [step("queue")],
+    });
+    return {
+      github,
+      oracle: { ...op, script: { ...op.script, ...script(real) } },
+      ts: { ...op, script: { ...op.script, ...script(port) } },
+    };
+  });
+  const expected = python(
+    pairs.map(({ oracle }) => oracle),
+    FINISH_CALLS,
+  );
+  const seen = new Map<string, number>();
+  const count = (key: string) => seen.set(key, (seen.get(key) ?? 0) + 1);
+  let deferred = 0;
+  for (const [index, { github, ts }] of pairs.entries()) {
+    const [result, calls, local] = expected[index] ?? [[], [], []];
+    const where = `op ${index}: ${JSON.stringify(ts)}`;
+    assert.equal(result[0], "ok", `${where}: ${JSON.stringify(result)}`);
+    const [entry, outcome, gate, dropped, theirs, printed] = result[1] as Python;
+    const got = typescript(ts, entry);
+    const adapter = github ? "github" : "executable";
+    if ("deferred" in got) {
+      // Before any effect; GitHub's direct merge defers in its call, which is the last one.
+      const at = got.fakes.findIndex(direct);
+      assert.ok(at < 0 || (github && got.fakes[at]?.[1] === "merge"), where);
+      const before = at < 0 ? got.fakes : got.fakes.slice(0, at);
+      assert.ok(!before.some(effect) && (at < 0 || at === got.fakes.length - 1), where);
+      assert.deepEqual([got.lines, got.fakes], [[], theirs.slice(0, got.fakes.length)], where);
+      if (at < 0) deferred += 1;
+      count(at < 0 ? "the port's own Defer" : `${adapter} merge deferred`);
+      continue;
+    }
+    assert.deepEqual(got.got, json([outcome, gate, dropped, theirs, printed]), where);
+    assert.deepEqual(got.local, local, where);
+    if (!ts.cache) assert.deepEqual(got.calls, calls, where);
+    const at = theirs.findIndex(direct);
+    const text = JSON.stringify(gate);
+    if (at < 0 || !text.includes(UNREAD)) {
+      count(`${adapter} not held`);
+      continue;
+    }
+    // Nothing reaches an adapter or writes after the call.
+    assert.ok(!theirs.slice(at + 1).some(effect), where);
+    count(`${adapter} ${String(theirs[at]?.[1])} held`);
+  }
+  const stats = JSON.stringify([...seen].sort(([x], [y]) => (x < y ? -1 : 1)));
+  t.diagnostic(`compared ${pairs.length}, deferred ${deferred}; ${stats}`);
+  for (const key of [
+    "executable merge held",
+    "executable queue held",
+    "github queue held",
+    "github merge deferred",
+  ])
+    assert.ok((seen.get(key) ?? 0) >= 30, `${key}: ${stats}`);
+  assert.ok(pairs.length - deferred >= 3000, `compared ${pairs.length - deferred}`);
+  assert.ok(deferred < pairs.length * 0.05, `deferred ${deferred}`);
 });

@@ -9,6 +9,7 @@ import {
   PyValueError,
   QueueOutcomeUnknown,
   UnknownRequiredChecks,
+  unread,
 } from "./errors.ts";
 import {
   attemptPath,
@@ -49,6 +50,14 @@ const queueRange = (current: PyObject) => ({
 
 const manualCheck = (a: LandArgs, current: PyObject): string =>
   manualQueueCheck(a, queueRange(current));
+
+/** A Defer from the queue call once its marker is written: the outcome is unknown on a fixed
+ * detail, the marker stays (G3). */
+function pastMarker(ports: QueuePorts, error: unknown, call: string): unknown {
+  if (!(error instanceof Defer)) return error;
+  ports.declared?.(error.message);
+  return new QueueOutcomeUnknown(unread(call));
+}
 
 /** `result.get(key)` on the forge's reply, which counts only as a dict. */
 const field = (result: PyJson, key: string): PyJson | undefined =>
@@ -191,7 +200,8 @@ export function queueWithGithub(
       pendingChecks: pending,
       beforeMutate: markPending,
     });
-  } catch (error) {
+  } catch (caught) {
+    const error = mark.written ? pastMarker(ports, caught, "GitHub enqueuePullRequest") : caught;
     if (error instanceof UnknownRequiredChecks)
       manualQueue(text(a["ref"], "ref"), text(at(current, "head"), "head"), land, out);
     else if (error instanceof QueueOutcomeUnknown)
@@ -301,7 +311,8 @@ export function queueWithExecutable(
     files.atomicText(attempt, "queue\n");
     try {
       ports.forge("queue", live, { attestation, recoverQueue: true, pendingChecks: pending });
-    } catch (error) {
+    } catch (caught) {
+      const error = pastMarker(ports, caught, "forge adapter queue");
       if (error instanceof QueueOutcomeUnknown)
         throw new PyValueError(
           `${error.message}; queue outcome unknown; run ${command}; if adapter status is unavailable, ${manualCheck(a, current)}`,

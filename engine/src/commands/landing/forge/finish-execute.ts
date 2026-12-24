@@ -5,7 +5,7 @@
 import { Defer } from "../../review/report-text.ts";
 import type { LandArgs } from "../command.ts";
 import type { LandingStop } from "../stop.ts";
-import { PyKeyError } from "./errors.ts";
+import { LandingRetry, PyKeyError, QueueOutcomeUnknown, unread } from "./errors.ts";
 import { liveRange, statusAttestation } from "./finish-live.ts";
 import type { FinishCommands, FinishPlan, FinishPorts, LandingPreflight } from "./finish-ports.ts";
 import { heldOutput } from "./forge-text.ts";
@@ -110,7 +110,23 @@ export function executeQueueOrMerge(
         ledger,
         regime,
       });
-    ports.queue.forge(operation, live, { attestation: plan.attestation });
+    // An adapter's call can write before it answers; GitHub's mutates only in its enqueue and its
+    // direct merge refuses first. Past that point a Defer holds as the unknown outcome (G3).
+    const github = a["adapter"] === "github";
+    const call = { mutating: !github };
+    const beforeMutate = () => void (call.mutating = true);
+    try {
+      ports.queue.forge(operation, live, {
+        attestation: plan.attestation,
+        ...(github ? { beforeMutate } : {}),
+      });
+    } catch (error) {
+      if (!(error instanceof Defer) || !call.mutating) throw error;
+      ports.queue.declared?.(error.message);
+      throw github
+        ? new QueueOutcomeUnknown(unread("GitHub enqueuePullRequest"))
+        : new LandingRetry(unread(`forge adapter ${operation}`));
+    }
     const done = (operation === "queue" ? "queued" : "merged") + plan.suffix;
     // The plan read the advice for every merge.
     return plan.advice === null ? done : done + ports.landingAdvice(a, head, plan.advice);

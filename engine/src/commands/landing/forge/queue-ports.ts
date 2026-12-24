@@ -56,6 +56,8 @@ export interface QueuePorts {
   ) => PyObject;
   /** `orch_identity_admission.validate_effect(live=live)`; null is the call without `live`. */
   readonly validateEffect: (live: PyObject | null) => void;
+  /** Records why the port held where it could not decide past an effect. */
+  readonly declared?: (reason: string) => void;
 }
 
 /** The keyword arguments both queue functions take. */
