@@ -4,7 +4,6 @@ import { runItem } from "../../commands-plans/entry.ts";
 import { pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
 import * as m from "./item-meta.ts";
 import {
   assignThreads,
@@ -105,7 +104,8 @@ function stateEffects(
   )
     deferNow("reopening owner question writes local asked_at");
   if (nextKind !== "done") return false;
-  if (!isAbsent(`${plan.path}.dispatch.json`)) deferNow("dispatch receipts present");
+  if (m.openRequests(plan.path).some((request) => request.item === row.id))
+    deferNow("closing the item retires its dispatch receipts");
   return host.ledger && !wasDone;
 }
 

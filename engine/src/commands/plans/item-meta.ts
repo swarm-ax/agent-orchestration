@@ -293,6 +293,7 @@ export const dumpDecisions = (entries: readonly DecisionEntry[]): string =>
   `[${entries.map((e) => `{"at": ${JSON.stringify(e.at)}, "text": ${JSON.stringify(e.text)}, "source": ${e.source === null ? "null" : JSON.stringify(e.source)}${e.question === undefined ? "" : `, "question": ${JSON.stringify(e.question)}`}}`).join(", ")}]`;
 
 export { itemHost } from "./read-host.ts";
+export { openRequests } from "./records.ts";
 export { retroAdvisor } from "./item-retro.ts";
 export { requireNoRoute } from "./routes.ts";
 export type { Host } from "./host.ts";

@@ -288,9 +288,12 @@ const cases: Case[] = [
   item("needs-owner state defers", ["p.md", "a", "--state", "needs owner", ...NOW], {
     defers: true,
   }),
-  item("dispatch receipts beside plan defers on done", ["p.md", "a", "--state", "done", ...NOW], {
+  item("an unsettled dispatch receipt defers on done", ["p.md", "a", "--state", "done", ...NOW], {
     defers: true,
-    files: { "p.md": base, "p.md.dispatch.json": "{}" },
+    files: {
+      "p.md": base,
+      "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "a", "step": "s", "state": "p"}}`,
+    },
   }),
   item("existing unblock marker defers", ["p.md", "b", "--no-needs-owner", ...NOW], {
     defers: true,
