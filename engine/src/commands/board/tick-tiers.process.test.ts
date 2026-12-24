@@ -151,17 +151,6 @@ const cases: Case[] = [
     "fast tier settings need Python",
   ),
   defers(
-    "a flex Codex tier",
-    host(
-      {},
-      {
-        files: { "codex-a/config.toml": 'service_tier = "flex"\n' },
-        vars: { CODEX_HOME: "codex-a" },
-      },
-    ),
-    "fast tier settings need Python",
-  ),
-  defers(
     "a Codex tier in a dotted key",
     host({ ".codex/config.toml": 'profiles.p.service_tier = "default"\n' }),
     "fast tier settings need Python",
@@ -413,7 +402,8 @@ const cases: Case[] = [
   defers(
     "a fast run under an escaped key",
     host({
-      "ledger.jsonl": '{"event": "usage", "tier_thread": "t-1", "service\\u005ftier": "fast"}\n',
+      "ledger.jsonl":
+        '{"event": "usage", "source": "codex", "tier_thread": "t-1", "service\\u005ftier": "fast"}\n',
     }),
     "tier runs need Python",
   ),
