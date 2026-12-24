@@ -3,3 +3,7 @@ export { identityOf, implementationRounds, joinAttempts } from "./join.ts";
 export type { Attempt, Canonical, JoinOptions, Rung, Stamped } from "./join.ts";
 export { HANDBACK_OUTCOMES, itemOf, outcomeRow, stampOf, text } from "./rows.ts";
 export type { Aliases, Item, Row } from "./rows.ts";
+export { calibrationDataset, CLEAN, epochOf, FIXED, SEVERE } from "./samples.ts";
+export type { Boundary, Dataset, Revised, Sample } from "./samples.ts";
+export { calibrationSettings } from "./settings.ts";
+export type { Settings } from "./settings.ts";

@@ -1,27 +1,20 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
 import { rowsOf } from "../host/ledger.ts";
-import { loadCatalog, norm, resolver } from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
-import { joinAttempts, type Attempt, type Canonical, type Row } from "./entry.ts";
+import { joinAttempts, type Attempt, type Row } from "./entry.ts";
+import { ledger, of, options, write } from "./synthetic.test.ts";
 
 // Differential parity: Python's `Evidence` and the join read the same synthetic ledgers.
 const base = mkdtempSync(join(tmpdir(), "outcome-join-"));
 after(() => rmSync(base, { recursive: true, force: true }));
 
-const now = Date.parse("2026-12-10T00:00:00Z") * 1000;
-const aliases = new Map([["orchard-old", "orchard"]]);
-const match = resolver(loadCatalog(skillFile("catalog.yaml"), join(base, "assets.yaml")));
-const canonical: Canonical = (raw) => {
-  if (raw === null) return null;
-  const id = match(raw, true, true)[0]?.get("id");
-  return typeof id === "string" ? id : norm(raw) || null;
-};
+const given = options(base);
 
 const python = String.raw`
 import json, os, sys
@@ -80,88 +73,7 @@ const shown = (a: Attempt) => ({
   versionAt: a.versionAt,
 });
 
-/** A small fixed pool per field, so rows collide on items, runs, rungs and heads. */
-function ledger(seed: number): Row[] {
-  let state = seed * 2654435761 + 1;
-  const next = (n: number): number => {
-    state = (state * 48271) % 2147483647;
-    return state % n;
-  };
-  const pick = <T>(values: readonly T[]): T => values[next(values.length)] as T;
-  const events = ["select", "select", "review-round", "review-round", "complete", "complete"];
-  events.push("escalate", "friction", "stalled-tick", "dispatch-check", "gate", "usage");
-  events.push("capacity", "review-cap", "ReviewFindingAdjudicated", "quota-sample", "failure");
-  events.push("select-receipt", "select-receipt");
-  const rung = ["codex:gpt-6-2-sol@low", "claude/claude-opus-5-5 @ high", "codex:other@max", "x"];
-  const model = ["gpt-6-2-sol", "claude-opus-5-5", "other model", undefined];
-  const effort = ["low", "high", "HIGH", undefined];
-  const run = ["r1", "r2", "r3", "bad run", undefined, undefined];
-  const two = (value: number): string => String(value).padStart(2, "0");
-  return Array.from({ length: 4 + next(24) }, () => {
-    // Mostly in the past, some in the future, spread enough for attempts to expire.
-    const at = `2026-12-${two(pick([1, 1, 2, 3, 5, 9, 11]))}T${two(next(24))}:${two(next(4) * 15)}`;
-    const event = pick(events);
-    const row: Row = {
-      event,
-      ts: pick([`${at}:00+00:00`, `${at}:00Z`, `${at}:00.5+01:00`, at, "soon"]),
-      repo: pick(["orchard", "orchard", "/x/orchard-old", "grove", ""]),
-      ref: pick(["item-1", "item-1", " item-1 ", "item-2", 7]),
-      role: pick(["implementer", "implementer", undefined, "reviewer"]),
-      run_id: pick(run),
-      worker_run: pick([...run, undefined, undefined]),
-      provider: pick(["codex", "claude", undefined]),
-      model: pick(model),
-      effort: pick(effort),
-      effective: pick([...rung, undefined, undefined, undefined]),
-      complexity: pick(["standard", "hard", undefined]),
-      risk: pick(["low", "high", undefined]),
-      // Fields `_compact` keeps for some events and drops for others.
-      exact_run: pick([undefined, undefined, true]),
-      ref_identity: pick([undefined, "i-1"]),
-      base: pick([undefined, undefined, "c0"]),
-      extra: pick([undefined, "kept nowhere"]),
-      cap_cycle: pick([undefined, undefined, 0, 2]),
-      dirty: pick([undefined, false]),
-      evidence: pick([undefined, "note"]),
-    };
-    if (event === "review-round")
-      Object.assign(row, {
-        implementer: pick([...model, "gpt-6-2-sol"]),
-        implementer_run: pick(run),
-        implementer_effort: pick(effort),
-        result: pick(["clean", "clean", "findings", "regression"]),
-        head: pick(["a1", "b2", undefined]),
-        scope: pick([undefined, undefined, "range-diff"]),
-        full_rebase: pick([undefined, undefined, true]),
-      });
-    if (event === "complete") {
-      row.outcome = pick(["ok", "ok", "rework", "stall", "failed", "incomplete", "odd"]);
-      row.failure_class = pick([undefined, undefined, "context-cap", "regression"]);
-    }
-    if (event === "escalate") {
-      Object.assign(row, { from: pick(rung), to: pick(rung), cause: pick(["rework", "stuck"]) });
-    }
-    // A tick without a repository joins the only one that knows its ref.
-    if (event === "stalled-tick" && next(2) === 0) delete row.repo;
-    if (event === "friction") row.failure_class = pick(["context-cap", "context-cap", "tool"]);
-    if (event === "stalled-tick") row.classification = pick(["stalled", "stalled", "busy"]);
-    if (event === "dispatch-check") {
-      Object.assign(row, { result: pick(["ok", "ok", "mismatch"]), verified: pick([true, false]) });
-      row.executed_model = pick(["gpt-6-2-sol-20261101", undefined]);
-    }
-    return row;
-  });
-}
-
-const of = (event: string, day: string, extra: Row = {}): Row => ({
-  event,
-  ts: `2026-12-${day}+00:00`,
-  repo: "orchard",
-  ref: "item-9",
-  ...extra,
-});
 const rung = { provider: "codex", model: "gpt-6-2-sol", effort: "low" };
-
 const receipt = (day: string, extra: Row = {}): Row =>
   of("select-receipt", day, { run_id: "sel-1", ...rung, ...extra });
 const binding = (day: string, extra: Row = {}): Row =>
@@ -216,24 +128,13 @@ const EDGES: Row[][] = [
   [of("select", "01T10:00:00", rung), tick({ repo: "" })],
 ];
 
-function write(index: number, rows: Row[]): string {
-  const folder = join(base, String(index));
-  mkdirSync(folder, { recursive: true });
-  writeFileSync(
-    join(folder, "ledger.jsonl"),
-    rows.map((row) => JSON.stringify(row) + "\n").join(""),
-  );
-  return folder;
-}
-
-const joined = (folder: string) =>
-  joinAttempts(rowsOf(folder), { aliases, canonical, now, continuationHours: 24 });
+const joined = (folder: string) => joinAttempts(rowsOf(folder), given);
 
 const CASES = 600;
 
 void test("the join matches Python's attempts over synthetic ledgers", () => {
   const ledgers = Array.from({ length: CASES }, (_, index) => ledger(index + 1));
-  const folders = [...ledgers, ...EDGES].map((rows, index) => write(index, rows));
+  const folders = [...ledgers, ...EDGES].map((rows, index) => write(base, index, rows));
   const scripts = skillFile("scripts");
   const done = spawnSync("python3", ["-c", python, scripts, base, String(folders.length)], {
     encoding: "utf8",
@@ -267,7 +168,7 @@ void test("the join leaves to Python what it does not read yet", () => {
     [{ event: "select", ts: 7, repo: "orchard", ref: "item-1" }, "timestamp"],
   ];
   rows.forEach(([row, reason], index) => {
-    const folder = write(CASES + EDGES.length + index, [row]);
+    const folder = write(base, CASES + EDGES.length + index, [row]);
     assert.throws(
       () => joined(folder),
       (error: Error) => error.message.includes(reason),
