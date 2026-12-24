@@ -46,7 +46,7 @@ for index in range(int(sys.argv[3])):
     evidence = outcomes.Evidence(core, {"orchard-old": "orchard"}, canonical, rows, now, 24)
     out.append([{
         "rung": list(a.rung()), "item": list(a.item), "order": a.order, "complexity": a.complexity,
-        "risk": a.risk, "run": a.run, "start": us(a.start), "dispatch": us(a.dispatch),
+        "risk": a.risk, "run": a.run, "selection": a.selection, "start": us(a.start), "dispatch": us(a.dispatch),
         "complete": [us(a.complete[0]), dict(a.complete[1])] if a.complete else None,
         "reviews": [[[*item, last], us(s), dict(r)] for (item, last), (s, r) in a.reviews.items()],
         "escalations": [list(e) for e in a.escalations], "rework": a.rework,
@@ -64,6 +64,7 @@ const shown = (a: Attempt) => ({
   complexity: a.complexity,
   risk: a.risk,
   run: a.run,
+  selection: a.selection,
   start: a.start,
   dispatch: a.dispatch,
   complete: a.complete ? [a.complete.stamp, a.complete.row] : null,
@@ -90,6 +91,7 @@ function ledger(seed: number): Row[] {
   const events = ["select", "select", "review-round", "review-round", "complete", "complete"];
   events.push("escalate", "friction", "stalled-tick", "dispatch-check", "gate", "usage");
   events.push("capacity", "review-cap", "ReviewFindingAdjudicated", "quota-sample", "failure");
+  events.push("select-receipt", "select-receipt");
   const rung = ["codex:gpt-6-2-sol@low", "claude/claude-opus-5-5 @ high", "codex:other@max", "x"];
   const model = ["gpt-6-2-sol", "claude-opus-5-5", "other model", undefined];
   const effort = ["low", "high", "HIGH", undefined];
@@ -139,6 +141,8 @@ function ledger(seed: number): Row[] {
     if (event === "escalate") {
       Object.assign(row, { from: pick(rung), to: pick(rung), cause: pick(["rework", "stuck"]) });
     }
+    // A tick without a repository joins the only one that knows its ref.
+    if (event === "stalled-tick" && next(2) === 0) delete row.repo;
     if (event === "friction") row.failure_class = pick(["context-cap", "context-cap", "tool"]);
     if (event === "stalled-tick") row.classification = pick(["stalled", "stalled", "busy"]);
     if (event === "dispatch-check") {
@@ -157,6 +161,16 @@ const of = (event: string, day: string, extra: Row = {}): Row => ({
   ...extra,
 });
 const rung = { provider: "codex", model: "gpt-6-2-sol", effort: "low" };
+
+const receipt = (day: string, extra: Row = {}): Row =>
+  of("select-receipt", day, { run_id: "sel-1", ...rung, ...extra });
+const binding = (day: string, extra: Row = {}): Row =>
+  of("select", day, { run_id: "sel-1", worker_run: "w-1", ...rung, ...extra });
+const tick = (extra: Row = {}): Row => ({
+  ...of("stalled-tick", "01T12:00:00", { classification: "stalled" }),
+  repo: undefined,
+  ...extra,
+});
 
 /** Edges the random ledgers rarely hit. */
 const EDGES: Row[][] = [
@@ -181,6 +195,25 @@ const EDGES: Row[][] = [
     of("review-round", "01T11:00:00", { implementer: "gpt-6-2-sol", result: "clean" }),
     of("complete", "01T12:00:00", { ...rung, outcome: "ok" }),
   ],
+  // A receipt takes its binding's fields, and the turn logged again is dropped.
+  [
+    receipt("01T10:00:00", { complexity: "standard" }),
+    binding("01T11:00:00", { risk: "low", executed_model: "gpt-6-2-sol-20261101" }),
+    of("select", "01T11:30:00", { run_id: "w-1", ...rung, effort: "high" }),
+  ],
+  // A receipt logged after its binding, or for another ref, stays its own turn.
+  [binding("01T10:00:00"), receipt("01T11:00:00")],
+  [receipt("01T10:00:00", { ref: "item-8" }), binding("01T11:00:00")],
+  [receipt("01T10:00:00", { ref: null }), binding("01T11:00:00")],
+  // A tick without a repository joins the only owner of its ref, never one of two.
+  [of("select", "01T10:00:00", rung), tick()],
+  [
+    of("select", "01T10:00:00", rung),
+    of("select", "01T10:30:00", { ...rung, repo: "grove" }),
+    tick(),
+  ],
+  [of("select", "01T10:00:00", rung), tick({ repo: "grove" })],
+  [of("select", "01T10:00:00", rung), tick({ repo: "" })],
 ];
 
 function write(index: number, rows: Row[]): string {
@@ -228,8 +261,6 @@ void test("the join matches Python's attempts over synthetic ledgers", () => {
 void test("the join leaves to Python what it does not read yet", () => {
   const at = "2026-12-01T10:00:00+00:00";
   const rows: [Row, string][] = [
-    [{ event: "select-receipt", ts: at, repo: "orchard" }, "selection receipts"],
-    [{ event: "stalled-tick", ts: at, ref: "item-1", classification: "stalled" }, "repository"],
     [{ event: "identity-correction", ts: at }, "identity corrections"],
     [{ event: "select", ts: "2026-W49-2", repo: "orchard", ref: "item-1" }, "week date"],
     [{ event: "friction", ts: at, mismatches: ["model"] }, "capability evidence"],

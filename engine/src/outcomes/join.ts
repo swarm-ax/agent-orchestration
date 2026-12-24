@@ -5,6 +5,8 @@ import { entryRole } from "../commands/review/report-inputs.ts";
 import { runKey } from "../commands/review/resolutions.ts";
 import { parsePme } from "../commands/review/review-identity.ts";
 import { deferNow } from "../commands/shared/result.ts";
+import { orphan, runIn, selectionPairs } from "./pairs.ts";
+import type { Entry } from "./pairs.ts";
 import { HANDBACK_OUTCOMES, itemOf, outcomeRow, stampOf, text } from "./rows.ts";
 import type { Aliases, Item, Row } from "./rows.ts";
 
@@ -21,6 +23,7 @@ export type Attempt = {
   complexity: string | null;
   risk: string | null;
   run: string | null;
+  selection: string | null;
   start: number | null;
   dispatch: number | null;
   complete: Stamped | null;
@@ -61,7 +64,6 @@ const compatible = (known: Rung, observed: Rung): boolean =>
 
 const rungKey = (rung: Rung): string => JSON.stringify(rung);
 const itemKey = (item: Item): string => JSON.stringify([item.repo, item.ref]);
-const runIn = (item: Item, run: string): string => JSON.stringify([item.repo, item.ref, run]);
 const HOUR = 3_600_000_000;
 
 /** The attempts, filled row by row in time order. */
@@ -114,14 +116,18 @@ class Join {
     return pool.toSorted((a, b) => b.activity - a.activity || b.order - a.order)[0];
   }
 
+  private index(item: Item, run: string, attempt: Attempt): void {
+    const known = this.byRun.get(runIn(item, run));
+    if (known) known.push(attempt);
+    else this.byRun.set(runIn(item, run), [attempt]);
+  }
+
   private bind(item: Item, attempt: Attempt, run: string | null): void {
     if (run === null) return;
     const key = runKey(run);
     if (key !== undefined && attempt.workerRuns.has(key)) return;
     attempt.workerRuns.add(run);
-    const known = this.byRun.get(runIn(item, run));
-    if (known) known.push(attempt);
-    else this.byRun.set(runIn(item, run), [attempt]);
+    this.index(item, run, attempt);
   }
 
   private open(item: Item, rung: Rung, stamp: number, started = false): Attempt {
@@ -134,6 +140,7 @@ class Join {
       complexity: null,
       risk: null,
       run: null,
+      selection: null,
       dispatch: null,
       complete: null,
       reviews: new Map(),
@@ -174,18 +181,27 @@ class Join {
     if (event === "complete") return this.complete(item, row, rung, run, stamp);
     if (event === "escalate" || event === "friction" || event === "stalled-tick")
       return this.signal(item, row, rung, run, stamp);
-    if (event !== "select" && (event !== "dispatch-check" || row.result !== "ok")) return;
+    const checked = event === "dispatch-check" && row.result === "ok";
+    if (event !== "select" && event !== "select-receipt" && !checked) return;
     if (entryRole(row) === "implementer" && rung[1] !== null)
       this.started(item, row, rung, run, stamp);
   }
 
   private started(item: Item, row: Row, rung: Rung, run: string | null, stamp: number): void {
-    const worker = text(row, "worker_run") ?? run;
+    const receipt = row.event === "select-receipt" ? run : null;
+    const worker = text(row, "worker_run") ?? (row.event === "select-receipt" ? null : run);
     let attempt = worker === null ? undefined : this.bound(item, worker, rung);
     if (attempt === undefined || !this.active(attempt, stamp))
       attempt = this.current(item, rung, stamp, true) ?? this.open(item, rung, stamp, true);
     this.enrich(item, attempt, rung, row);
-    if (text(row, "executed_model") !== null && row.verified !== false) attempt.versionAt ??= stamp;
+    const bound = row.binding_ts === undefined ? undefined : stampOf(row.binding_ts);
+    if (bound !== undefined) attempt.evidenceAt = Math.max(attempt.evidenceAt ?? bound, bound);
+    if (text(row, "executed_model") !== null && row.verified !== false)
+      attempt.versionAt ??= bound ?? stamp;
+    if (receipt !== null) {
+      attempt.selection = receipt;
+      this.index(item, receipt, attempt);
+    }
     if (worker !== null) this.worker(item, attempt, row, worker, stamp);
     attempt.start ??= stamp;
     attempt.activity = stamp;
@@ -313,12 +329,11 @@ function cleanReview(reviews: readonly Stamped[], latest: Row): boolean {
   return head !== null && allClean(same);
 }
 
-type Entry = { row: Row; pos: number; stamp: number };
-
 /** Python's `Evidence(...).attempts` over the ledger's rows in file order. */
 export function joinAttempts(ledger: Iterable<Row>, options: JoinOptions): Attempt[] {
   const { aliases, now } = options;
   const dated: Entry[] = [];
+  const owners = new Map<string, Set<string>>();
   let pos = -1;
   for (const raw of ledger) {
     const row = outcomeRow(raw);
@@ -326,16 +341,17 @@ export function joinAttempts(ledger: Iterable<Row>, options: JoinOptions): Attem
     pos += 1;
     const stamp = stampOf(row.ts);
     if (stamp === undefined || stamp > now) continue;
-    // Pairing a receipt with its binding, and placing a tick without a repository, come next.
-    if (row.event === "select-receipt") deferNow("selection receipts need Python");
-    if (row.event === "stalled-tick" && (row.repo === undefined || row.repo === null))
-      deferNow("a tick without a repository needs Python");
     dated.push({ row, pos, stamp });
+    const item = itemOf(aliases, row);
+    if (item) owners.set(item.ref, (owners.get(item.ref) ?? new Set()).add(item.repo));
   }
+  const pairs = selectionPairs(aliases, dated);
   const join = new Join(options);
   for (const entry of dated.toSorted((a, b) => a.stamp - b.stamp || a.pos - b.pos)) {
-    const item = itemOf(aliases, entry.row);
-    if (item) join.fold(item, entry.row, entry.pos, entry.stamp);
+    const row = pairs.has(entry.pos) ? pairs.get(entry.pos) : entry.row;
+    if (row === null || row === undefined) continue;
+    const item = itemOf(aliases, row) ?? orphan(row, owners);
+    if (item) join.fold(item, row, entry.pos, entry.stamp);
   }
   for (const attempt of join.attempts) join.active(attempt, now);
   return join.attempts;
