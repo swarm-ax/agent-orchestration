@@ -468,6 +468,11 @@ const appendedSince: readonly [string, (ledger: string) => void, string | undefi
     (l) => appendFileSync(l, line({ event: "capacity" })),
     "a round, cap or cooldown was recorded meanwhile",
   ],
+  [
+    "a plan transfer",
+    (l) => appendFileSync(l, line({ event: "implementation" })),
+    "a round, cap or cooldown was recorded meanwhile",
+  ],
   ["a usage row", (l) => appendFileSync(l, line({ event: "usage" })), undefined],
 ];
 

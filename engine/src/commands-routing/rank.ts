@@ -23,7 +23,7 @@ const BY_PROVIDER = [
   "pay-per-use/avoid, skipped",
   "previous exhaustion expired -> treating provider as ok",
 ];
-const REPORT_CONTRACT = [
+export const REPORT_CONTRACT = [
   "REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.",
   "VERDICT: clean|findings|regression|design-gap",
   "FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)",

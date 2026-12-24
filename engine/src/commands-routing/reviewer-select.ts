@@ -1,0 +1,58 @@
+// The reviewer `select` of one item: Python's order of holds, refusals, ranking and record. Every
+// defer comes before the one write.
+import { ledgerLines } from "./ledger-lines.ts";
+import { requireNoOwnerDecision } from "./owner-answer.ts";
+import { REPORT_CONTRACT } from "./rank.ts";
+import { recordSelection } from "./record-selection.ts";
+import { runInputs } from "./record-state.ts";
+import { rankReviewer } from "./reviewer-rank.ts";
+import { selectHold } from "./select-holds.ts";
+import { loadSelectHost } from "./select-host.ts";
+import { action, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+
+export type ReviewerCall = {
+  /** `--role reviewer` was named; Python then prints the report contract. */
+  explicit: boolean;
+  available: readonly string[];
+  implementer: string;
+  complexity: string;
+  risk: string;
+  ref: string;
+  repo: string;
+  repoDir: string;
+  runId: string | undefined;
+  rubric: string | undefined;
+};
+
+export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResult {
+  const host = loadSelectHost(env);
+  requireNoOwnerDecision(host, call.ref);
+  const held = selectHold(call, host, env);
+  // The cap is the one hold the port answers, and it exits 3.
+  if (held.hold !== undefined) return handled(3, [...held.advisories, action(held.hold)]);
+  runInputs(call, host);
+  const pick = rankReviewer(call, host);
+  const selection = ledgerLines(host);
+  const chosen = {
+    poolId: pick.poolId,
+    rung: pick.rung,
+    serviceTier: pick.serviceTier,
+    candidates: pick.candidates,
+    scoreBreakdown: pick.scoreBreakdown,
+    provisional: pick.provisional,
+    quotaReasonMask: pick.quotaReasonMask,
+    action: pick.action,
+    followup: pick.followup,
+    shadowed: held.shadowed === true,
+  };
+  const recorded = recordSelection(call, host, chosen, env);
+  if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
+  const contract = call.explicit ? REPORT_CONTRACT : [];
+  return handled(0, [
+    ...held.advisories,
+    ...contract,
+    ...pick.notes,
+    ...selection,
+    action(recorded.action),
+  ]);
+}

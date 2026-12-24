@@ -67,15 +67,10 @@ function oracle(cases: readonly Case[]): string[][] {
 function engine(assets: string): { deferred: string } | { lines: string[] } {
   let lines: string[] = [];
   const result = guarded(() => {
-    const read = ledgerLines(
-      {},
-      {
-        assets: parseYaml(assets) as YamlMap,
-        now: { ms: Date.parse(NOW), offsetMinutes: 0 },
-      },
-      {},
-    );
-    lines = [...read.due, ...read.selection];
+    lines = ledgerLines({
+      assets: parseYaml(assets) as YamlMap,
+      now: { ms: Date.parse(NOW), offsetMinutes: 0 },
+    });
     return handled(0, []);
   });
   return result.kind === "defer" ? { deferred: result.reason } : { lines };

@@ -5,6 +5,7 @@ import { badPairs, badPairsNote, offeredPairs, requireEmptySandbox } from "./inp
 import { selectLadder } from "./ladder.ts";
 import { selectRanked } from "./rank.ts";
 import { requireRefusalHost } from "./real-host.ts";
+import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
 import {
   action,
   deferNow,
@@ -39,8 +40,8 @@ const SELECT: Spec = {
   required: [],
 };
 
-/** Flags whose answer reads the item's history, plans or receipts, or ranks another way. */
-const UNPORTED = ["--ref", "--repo", "--repo-dir", "--run-id", "--ui"];
+/** Flags that only the reviewer call of an item answers: it reads history, plans and receipts. */
+const ITEM = ["--ref", "--repo", "--repo-dir", "--run-id"];
 
 /** The role's own refusals, in `_eval_selection`'s order: the error line and the next step. */
 function roleRefusal(flags: Flags, effective: string): [string, string] | undefined {
@@ -77,10 +78,45 @@ function roleRefusal(flags: Flags, effective: string): [string, string] | undefi
   return undefined;
 }
 
+/** The flags of a reviewer call, when nothing in them is for Python to refuse or rank another way. */
+function reviewerCall(flags: Flags, pairs: readonly string[]): ReviewerCall | undefined {
+  const role = text(flags, "--role");
+  const ref = text(flags, "--ref");
+  const call = {
+    explicit: role !== "",
+    available: pairs,
+    implementer: text(flags, "--implementer"),
+    complexity: text(flags, "--complexity"),
+    risk: text(flags, "--risk"),
+    ref,
+    repo: text(flags, "--repo"),
+    repoDir: text(flags, "--repo-dir"),
+    runId: flags.has("--run-id") ? text(flags, "--run-id") : undefined,
+    rubric: flags.has("--rubric") ? text(flags, "--rubric") : undefined,
+  };
+  const reviews = (role === "" || role === "reviewer") && call.implementer !== "";
+  const levelled = call.complexity !== "" && call.risk !== "";
+  const otherRanking = ["--phase", "--current", "--coordination"].some((name) => flags.has(name));
+  const offered = pairs.length > 0 && badPairs([...pairs]).length === 0;
+  return reviews && levelled && offered && !otherRanking && ref.trim() !== "" ? call : undefined;
+}
+
+/** A call that names an item or a receipt. */
+function selectItem(
+  name: string,
+  flags: Flags,
+  pairs: readonly string[],
+  env: RoutingEnv,
+): RoutingResult {
+  const call = reviewerCall(flags, pairs);
+  if (call === undefined || !assetsPresent(env)) return deferNow(`${name} needs Python`);
+  return selectReviewer(call, env);
+}
+
 /**
  * `orch.py select`: argparse and argument-validation outcomes without an assets.yaml, and the
- * implementer, reviewer or orchestrator ranking over one `rankingAssets` accepts. The ledger,
- * receipts and every stop or question defer to Python.
+ * implementer, reviewer or orchestrator ranking over one `rankingAssets` accepts, and the reviewer
+ * call of an item with its cap hold and record. Every other stop or question defers to Python.
  */
 export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
@@ -94,8 +130,9 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
       );
     const pairs = offeredPairs(text(flags, "--available"));
     const phased = flags.has("--phase") || flags.has("--current");
-    const unported = UNPORTED.find((name) => flags.has(name));
-    if (unported !== undefined) deferNow(`${unported} needs Python`);
+    if (flags.has("--ui")) deferNow("--ui needs Python");
+    const item = ITEM.find((name) => flags.has(name));
+    if (item !== undefined) return selectItem(item, flags, pairs, env);
     // Python reads the rubric before any of these, and refuses a bad one first.
     if (flags.has("--rubric")) deferNow("a rubric needs Python");
     // With an assets.yaml Python validates it and the host around it before any of these.

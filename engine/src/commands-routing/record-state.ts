@@ -23,6 +23,7 @@ const HOLDING = [
   "capacity",
   "identity-correction",
   "plan",
+  "implementation",
 ];
 
 /** Whether a selection row already holds the run ID. */
