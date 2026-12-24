@@ -297,7 +297,7 @@ await test("keeps the release just installed, however old", (t) => {
     ["1.3.0", 600],
   ] as const)
     release(cache, version, hours);
-  const report = collectGarbage(cache, NOW, false, "1.0.0");
+  const report = collectGarbage(cache, NOW, false, { keep: "1.0.0" });
   assert.deepEqual(report.kept.sort(), ["1.0.0", "1.2.0", "1.3.0"]);
   assert.deepEqual(report.removed, [join(cache, "1.1.0")]);
 });
@@ -320,4 +320,48 @@ await test("a dry run keeps records and a real run deletes an unprotected one wi
   assert.deepEqual(real, dry);
   assert.ok(!existsSync(dropped));
   assert.ok(existsSync(join(kept, "skill.record0")));
+});
+
+await test("engine.txt is read like the launcher: blanks split fields and the first row for the target decides", (t) => {
+  const cache = sandbox(t);
+  const root = sandbox(t);
+  const arm = pin("0.0.0").replace("x64", "arm64");
+  const cases: [string, string, boolean][] = [
+    ["1.0.0", ` \t1.0.0 \t linux-x64-gnu\t\t${SHA} \t\n`, true],
+    ["1.1.0", `${pin("1.1.0", "b".repeat(64))}${pin("1.1.0")}`, false],
+    ["1.2.0", `1.2.0 linux-x64-gnu ${SHA}0\n${pin("1.2.0")}`, false],
+    ["1.3.0", `${arm}${pin("1.3.0")}`, true],
+    ["1.4.0", `1.4.0 linux-x64-gnu ${SHA}\r\n`, false],
+    ["1.5.0", pin("1.5.0").slice(0, -1), false],
+  ];
+  for (const [version, pins] of cases)
+    recorded(cache, version, 900, `${skill(root, version, pins)}\n`);
+  for (const [version, hours] of [
+    ["3.0.0", 600],
+    ["3.1.0", 500],
+  ] as const)
+    release(cache, version, hours);
+  const report = collectGarbage(cache, NOW);
+  for (const [version, , kept] of cases) assert.equal(report.kept.includes(version), kept, version);
+});
+
+await test("a release is checked again just before deletion and kept if a record now pins it", (t) => {
+  const cache = sandbox(t);
+  const root = sandbox(t);
+  const dir = release(cache, "1.0.0", 900);
+  for (const [version, hours] of [
+    ["2.0.0", 600],
+    ["2.1.0", 500],
+  ] as const)
+    release(cache, version, hours);
+  const seen: string[] = [];
+  const report = collectGarbage(cache, NOW, false, {
+    beforeRemove: (path) => {
+      seen.push(path);
+      writeFileSync(join(dir, "skill.late"), `${skill(root, "late", pin("1.0.0"))}\n`);
+    },
+  });
+  assert.deepEqual(seen, [join(cache, "1.0.0")]);
+  assert.deepEqual(report.removed, []);
+  assert.ok(existsSync(join(dir, "skill.late")));
 });
