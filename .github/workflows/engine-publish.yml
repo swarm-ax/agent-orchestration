@@ -16,8 +16,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Each run also attests the five engine binaries' digests. The attestation API lists the newest
+  # first and `gh attestation verify` reads at most 30 (its --limit), so after enough runs on one
+  # engine the attestation of engine-release.yml would drop out of what tools/engine_pin_check.py,
+  # tools/npm_engine_assets.py and tools/repo_engine_release.py verify. Hence at most 25 runs, first
+  # attempts only (a re-run keeps its run_number): run_number counts every run of this workflow,
+  # failed ones included, so a digest gets at most 25 probe attestations plus the build's own.
+  # After run 25 the workflow is inert; delete or replace it. More runs need a PR that raises the
+  # number and checks that limit again.
   attest:
-    if: github.repository == 'swarm-ax/agent-orchestration'
+    if: github.repository == 'swarm-ax/agent-orchestration' && github.run_number <= 25 && github.run_attempt == 1
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
@@ -40,7 +48,7 @@ jobs:
           set -euo pipefail
           SUBJECTS=$RUNNER_TEMP/subjects.txt
           fingerprint() (
-            cd "$1"
+            cd "$1" || exit 1
             if find . -type f | LC_ALL=C grep -q "[[:space:]\"'\\\\]"; then
               echo "::error::A file name under $1 has a space, quote or backslash; the launcher would hash it differently" >&2
               exit 1
@@ -50,7 +58,9 @@ jobs:
           )
           snapshot() {
             rm -rf "$RUNNER_TEMP/snapshot"; mkdir -p "$RUNNER_TEMP/snapshot"
-            git archive "$1" skills/agent-orchestration | tar -x -C "$RUNNER_TEMP/snapshot"
+            # errexit is off inside $(...), so each failure returns explicitly
+            git archive "$1" skills/agent-orchestration | tar -x -C "$RUNNER_TEMP/snapshot" || {
+              echo "::error::No skills/agent-orchestration at $1" >&2; return 1; }
             fingerprint "$RUNNER_TEMP/snapshot/skills/agent-orchestration"
           }
           prev=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/engine-publish.yml/runs?branch=main&event=push&status=success&per_page=1" \
@@ -59,18 +69,18 @@ jobs:
           commits=$GITHUB_SHA; total=1
           if [[ "$prev" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$prev" "$GITHUB_SHA" 2>/dev/null; then
             total=$(git rev-list --first-parent --count "$prev..$GITHUB_SHA")
-            [ "$total" -eq 0 ] || commits=$(git rev-list --first-parent --max-count=64 "$prev..$GITHUB_SHA")
+            [ "$total" -eq 0 ] || commits=$(git rev-list --first-parent --max-count=256 "$prev..$GITHUB_SHA")
           fi
           echo "Previous successful run: ${prev:-none}; $total commit(s) to sign"
-          if [ "$total" -gt 64 ]; then
-            echo "::warning::$total commits since the last successful run; the oldest $((total - 64)) get no skill subject"
+          if [ "$total" -gt 256 ]; then
+            echo "::warning::$total commits since the last successful run; the oldest $((total - 256)) get no skill subject"
           fi
           checkout=$(fingerprint skills/agent-orchestration)
           [ "$(snapshot "$GITHUB_SHA")" = "$checkout" ] || {
             echo "::error::git archive and the checkout give different fingerprints"; exit 1; }
           : >"$SUBJECTS"
           for commit in $commits; do
-            fp=$(snapshot "$commit")
+            fp=$(snapshot "$commit") || exit 1
             echo "$commit $fp"
             grep -qxF "$fp  skill" "$SUBJECTS" || printf '%s  skill\n' "$fp" >>"$SUBJECTS"
           done
