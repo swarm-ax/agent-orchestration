@@ -325,9 +325,13 @@ const cases: Case[] = [
   }),
   added("bad state is refused", ["Fresh work", "--new", "--state", "nonsense", ...NOW]),
   added("bad after is refused", ["Fresh work", "--new", "--after", "nope", ...NOW]),
-  added("blocked state defers", ["Fresh work", "--new", "--state", "blocked", ...NOW], {
-    defers: true,
-  }),
+  added("a blocked state outside a checkout", [
+    "Fresh work",
+    "--new",
+    "--state",
+    "blocked",
+    ...NOW,
+  ]),
   added("generated-looking title defers", ["i-0123abcd", "--new", ...NOW], { defers: true }),
   added("missing --new defers", ["Brand new thing", ...NOW], { defers: true }),
 ];
