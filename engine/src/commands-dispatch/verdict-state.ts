@@ -7,6 +7,7 @@ import { cleanRef } from "../projection/clean-ref.ts";
 import { type Accepted, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
+import { finalRange } from "./verdict-range.ts";
 import { subjectOf, type Subject } from "./verdict-subject.ts";
 
 /** The receipt, ref and run a plain reviewer of a range-less receipt has. */
@@ -18,15 +19,24 @@ export function requireReviewer(
   const { row } = accepted;
   if (row.role !== "reviewer" || (flagValue(args, "--role") ?? row.role) !== row.role)
     deferNow("only a reviewer verdict is ported");
-  if (Boolean(row.base) || Boolean(row.head) || row.exact_shorthand === true)
-    deferNow("a final range or a shorthand receipt");
+  if (row.exact_shorthand === true) deferNow("a shorthand receipt");
+  const range = finalRange(args);
+  if (range === undefined) {
+    if (Boolean(row.base) || Boolean(row.head)) deferNow("a final range receipt");
+  } else if (row.base !== range.base || row.head !== range.head) {
+    deferNow("the receipt names another range");
+  }
   const ref = flagValue(args, "--ref") ?? "";
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
-  const subject = subjectOf(ref, repo, accepted.assets, env);
+  // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
+  const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
+  const subject = subjectOf(ref, repo, accepted.assets, where);
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
   const receipt = pyJsonLoads(accepted.line) as PyObject;
   const run = flagValue(args, "--worker-run") ?? "";
-  if (!isRunId(run)) deferNow("worker run");
+  // A final review with no turn is refused after every other check, as Python does.
+  if (!isRunId(run) && (range === undefined || args.flags.has("--worker-run")))
+    deferNow("worker run");
   return { subject, receipt, run };
 }
 
@@ -56,6 +66,21 @@ function differs(row: Record<string, unknown>, { repo, ref, identity }: Subject)
   return JSON.stringify(row.ref_identity) !== JSON.stringify(identity);
 }
 
+/** Keeps a round of the item, or its `review-cap` row for a caller that reads them. */
+function keep(
+  row: Record<string, unknown>,
+  source: Source,
+  subject: Subject,
+  rounds: PyObject[],
+  caps: PyObject[] | undefined,
+): void {
+  const cap = row.event === "review-cap";
+  if ((cap && caps === undefined) || differs(row, subject))
+    deferNow("other rows name the pull request");
+  if (cap) caps?.push(parsedRow(source));
+  if (row.event === "review-round") rounds.push(parsedRow(source));
+}
+
 /** What the ledger holds under the item. */
 export type Scan = {
   /** The item's own review rounds. */
@@ -70,11 +95,11 @@ export type Scan = {
 export type Source = { row: unknown; text?: string };
 
 /** The rows of the ledger file, read as they are needed. */
-function* fileRows(ledger: string, only: { events?: readonly string[] }): Generator<Source> {
+export function* fileRows(ledger: string, only: { events?: readonly string[] }): Generator<Source> {
   for (const { text } of ledgerLines(ledger, only)) yield { row: parseJson(text), text };
 }
 
-function roundOf({ row, text }: Source): PyObject {
+function parsedRow({ row, text }: Source): PyObject {
   const written = text ?? JSON.stringify(row);
   // `parseJson` keeps a float apart, which a parsed row cannot be written back from.
   if (text === undefined && written.includes(String.raw`\u0000float`))
@@ -85,7 +110,12 @@ function roundOf({ row, text }: Source): PyObject {
 /** Python answers for a bad line, a binding, a cap decision, a capped history, another ref or
  * identity of the number, and another repository's row that could stand for this one. A `run`
  * no row can hold, such as `false`, looks for no binding. */
-export function scanItem(rows: Iterable<Source>, run: unknown, subject: Subject): Scan {
+export function scanItem(
+  rows: Iterable<Source>,
+  run: unknown,
+  subject: Subject,
+  caps?: PyObject[],
+): Scan {
   const rounds: PyObject[] = [];
   // An identity correction can make another repository's row stand for this pull request.
   let [corrected, skipped] = [false, false];
@@ -105,9 +135,7 @@ export function scanItem(rows: Iterable<Source>, run: unknown, subject: Subject)
       if (advised) passed.add(row.event);
       continue;
     }
-    if (row.event === "review-cap" || differs(row, subject))
-      deferNow("other rows name the pull request");
-    if (row.event === "review-round") rounds.push(roundOf(source));
+    keep(row, source, subject, rounds, caps);
   }
   if (corrected && skipped) deferNow("identity corrections need Python");
   const round = passed.has("review-round");

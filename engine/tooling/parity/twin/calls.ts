@@ -1,10 +1,16 @@
 // #617 twin replay T3a: the real calls to replay, from Claude transcripts and Codex sessions changed
 // inside the window. Each `scripts/orch` in a tool call's command line gives the words the shell
-// would pass, up to the first operator. A call the shell would expand (a variable, a command
-// substitution, a pattern) or that does not parse is skipped, keeping the words before it so it is
-// counted by command. The values stay in memory: nothing here writes.
-import { globSync, lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+// would pass, up to the first operator; a here-document's body is input, not a call. A call the
+// shell would expand (a variable, a command substitution, a pattern) or that does not parse is
+// skipped, keeping the words before it so it is counted by command. A Codex `exec` cell is read as
+// JavaScript: each object's `cmd` string or template is a command line, a variable when the
+// template holds `${…}`, run in the object's `workdir` string or template, a variable when the cell
+// computes it. A cell that does not parse never ran, and one whose text outside the commands read
+// calls orch but gives no call is counted as unparsed. The values stay in memory: nothing here
+// writes.
+import { globSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { isAbsolute, join, resolve } from "node:path";
 
 export type Reason = "variable" | "pattern" | "unparsed";
 export type Words = { readonly words: string[]; readonly skip?: Reason };
@@ -20,7 +26,16 @@ export interface Found {
 const STOP = new Set([";", "|", "&", "<", ">", "(", ")", "\n"]);
 const ESCAPED = new Set(["\\", '"', "$", "`", "\n"]);
 const ORCH = /scripts\/orch(?:\.py)?["']?[ \t]+/gu;
-const CMD = /\bcmd:\s*("(?:[^"\\]|\\.)*")/gu;
+const HEREDOC = /(?<!<)<<(-?)[ \t]*(["']?)(\w+)\2/gu;
+
+type Node = { readonly type: string; readonly start: number; readonly end: number } & Record<
+  string,
+  unknown
+>;
+type Parse = (name: string, text: string) => { program: Node; errors: readonly unknown[] };
+// The JavaScript parser the engine's tooling already has, through knip.
+const knip = realpathSync(join(import.meta.dirname, "../../../node_modules/knip/package.json"));
+const { parseSync } = createRequire(knip)("oxc-parser") as { parseSync: Parse };
 
 /** The double-quoted piece that opens at `at`: its value and its closing quote. */
 function doubleQuoted(text: string, open: number): { value: string; end: number } | Reason {
@@ -76,6 +91,7 @@ export function words(text: string, home: string): Words {
       if (word === undefined) [word, tilde] = ["", char === "~"];
       const part = piece(text, at);
       if (typeof part === "string") return skip(part);
+      if (part.value.includes("\0")) return skip("unparsed");
       word += part.value;
       at = part.end;
     }
@@ -84,11 +100,28 @@ export function words(text: string, home: string): Words {
   return { words: found };
 }
 
+/** `line` without the bodies of its here-documents, up to each closing line or the end. */
+function withoutBodies(line: string): string {
+  const kept: string[] = [];
+  const open: { word: string; tabs: boolean }[] = [];
+  for (const row of line.split("\n")) {
+    const body = open[0];
+    if (body === undefined) {
+      kept.push(row);
+      for (const [, dash, , word = ""] of row.matchAll(HEREDOC))
+        open.push({ word, tabs: dash === "-" });
+    } else if ((body.tabs ? row.replace(/^\t+/u, "") : row) === body.word) open.shift();
+  }
+  return kept.join("\n");
+}
+
 /** The words after each `scripts/orch` in a command line; a call without words is no call. */
-export const orchCalls = (line: string, home: string): Words[] =>
-  [...line.matchAll(ORCH)]
-    .map((match) => words(line.slice(match.index + match[0].length), home))
+export function orchCalls(line: string, home: string): Words[] {
+  const shown = withoutBodies(line);
+  return [...shown.matchAll(ORCH)]
+    .map((match) => words(shown.slice(match.index + match[0].length), home))
     .filter((call) => call.words.length > 0 || call.skip !== undefined);
+}
 
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -97,28 +130,100 @@ const record = (value: unknown): Record<string, unknown> =>
 const text = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;
 
-/** A Codex tool call's command lines: JSON arguments, or `cmd:"..."` in an `exec` cell. */
-function codexLines(payload: Record<string, unknown>, cwd: string): [string, string][] {
+/** Each node of the tree under `node`, parents first. */
+function* nodes(node: unknown): Generator<Node> {
+  if (typeof node !== "object" || node === null) return;
+  if (typeof (node as Node).type === "string") yield node as Node;
+  for (const value of Object.values(node)) yield* nodes(value);
+}
+
+/** The value of the object's last `name` property: null when a spread or a computed key may set
+ *  it, and undefined when nothing does. */
+function valueOf(object: Node, name: string): Node | null | undefined {
+  let found: Node | null | undefined;
+  for (const entry of object["properties"] as Node[]) {
+    const key = entry["key"] as Node | undefined;
+    if (entry.type !== "Property" || entry["computed"] === true) found = null;
+    else if ((key?.type === "Identifier" ? key["name"] : key?.["value"]) === name)
+      found = entry["value"] as Node;
+  }
+  return found;
+}
+
+/** A string literal's value, or a template's text with each `${…}` as written and whether it has
+ *  one; undefined for anything else. */
+function literal(node: Node, given: string): { text: string; variable: boolean } | undefined {
+  const value = node["value"];
+  if (node.type === "Literal")
+    return typeof value === "string" ? { text: value, variable: false } : undefined;
+  if (node.type !== "TemplateLiteral") return undefined;
+  // A template that is not tagged has no escape JavaScript cannot read, so it is always cooked.
+  const parts = (node["quasis"] as Node[]).map(
+    (quasi) => (quasi["value"] as { cooked: string }).cooked,
+  );
+  const holes = (node["expressions"] as Node[]).map(
+    ({ start, end }) => `\${${given.slice(start, end)}}`,
+  );
+  return {
+    text: parts.map((part, at) => (holes[at - 1] ?? "") + part).join(""),
+    variable: holes.length > 0,
+  };
+}
+
+/** The folder of an object's call: its `workdir` string or template, against `cwd` when that is
+ *  absolute; `cwd` without one; undefined when the cell computes it. */
+function folderOf(object: Node, cwd: string, given: string): string | undefined {
+  const value = valueOf(object, "workdir");
+  if (value === undefined) return cwd;
+  const folder = value === null ? undefined : literal(value, given);
+  if (folder === undefined || folder.variable) return undefined;
+  return isAbsolute(cwd) || isAbsolute(folder.text) ? resolve(cwd, folder.text) : "";
+}
+
+/** An `exec` cell's calls, from each object's `cmd` string or template, in its folder. */
+function cellCalls(given: string, cwd: string, home: string): [Words, string][] {
+  const { program, errors } = parseSync("cell.js", given);
+  if (errors.length > 0) return [];
+  const calls: [Words, string][] = [];
+  let rest = given;
+  for (const node of nodes(program)) {
+    const value = node.type === "ObjectExpression" ? valueOf(node, "cmd") : undefined;
+    const line = value ? literal(value, given) : undefined;
+    if (!value || line === undefined) continue;
+    rest = rest.slice(0, value.start) + " ".repeat(value.end - value.start) + rest.slice(value.end);
+    const at = folderOf(node, cwd, given);
+    for (const call of orchCalls(line.text, home))
+      calls.push([
+        line.variable || at === undefined ? { ...call, skip: "variable" } : call,
+        at ?? cwd,
+      ]);
+  }
+  if (calls.length === 0 && rest.search(ORCH) >= 0)
+    calls.push([{ words: [], skip: "unparsed" }, cwd]);
+  return calls;
+}
+
+/** A Codex tool call's calls: JSON arguments, or an `exec` cell's. */
+function codexCalls(
+  payload: Record<string, unknown>,
+  cwd: string,
+  home: string,
+): [Words, string][] {
   const given = text(payload["arguments"]) ?? text(payload["input"]) ?? "";
   try {
     const args = record(JSON.parse(given));
     const command = args["cmd"] ?? args["command"];
     const line: unknown = Array.isArray(command) ? (command as unknown[]).at(-1) : command;
-    return typeof line === "string" ? [[line, text(args["workdir"]) ?? cwd]] : [];
+    const at = text(args["workdir"]) ?? cwd;
+    return typeof line === "string" ? orchCalls(line, home).map((call) => [call, at]) : [];
   } catch {
-    return [...given.matchAll(CMD)].flatMap(([, quoted = ""]): [string, string][] => {
-      try {
-        return [[String(JSON.parse(quoted)), cwd]];
-      } catch {
-        return [];
-      }
-    });
+    return cellCalls(given, cwd, home);
   }
 }
 
-/** The command lines, with their folders, of the tool calls in one transcript made since `since`. */
-function linesIn(path: string, since: number): [string, string][] {
-  const found: [string, string][] = [];
+/** The calls, with their folders, of the tool calls in one transcript made since `since`. */
+function callsIn(path: string, since: number, home: string): [Words, string][] {
+  const found: [Words, string][] = [];
   let cwd = "";
   for (const line of readFileSync(path, "utf8").split("\n")) {
     if (!line.includes("scripts/orch") && !line.includes('"cwd"')) continue;
@@ -136,10 +241,12 @@ function linesIn(path: string, since: number): [string, string][] {
       const content = record(row["message"])["content"];
       for (const block of Array.isArray(content) ? content : []) {
         const command = text(record(record(block)["input"])["command"]);
-        if (command !== undefined) found.push([command, text(row["cwd"]) ?? ""]);
+        const at = text(row["cwd"]) ?? "";
+        if (command !== undefined)
+          found.push(...orchCalls(command, home).map((call): [Words, string] => [call, at]));
       }
     } else if (["function_call", "custom_tool_call"].includes(String(payload["type"])))
-      found.push(...codexLines(payload, cwd));
+      found.push(...codexCalls(payload, cwd, home));
   }
   return found;
 }
@@ -158,20 +265,19 @@ export function extract(
       const path = join(root, name);
       const entry = lstatSync(path, { throwIfNoEntry: false });
       if (entry?.isFile() === true && entry.mtimeMs <= since) continue;
-      let lines: [string, string][] = [];
+      let calls: [Words, string][] = [];
       try {
         if (entry?.isFile() !== true) throw new Error("not a regular file");
-        lines = linesIn(path, since);
+        calls = callsIn(path, since, home);
       } catch {
         unreadable++;
       }
-      for (const [line, cwd] of lines)
-        for (const { words: argv, skip } of orchCalls(line, home)) {
-          const key = JSON.stringify([argv, cwd, skip ?? null]);
-          const known = seen.get(key) ?? { argv, cwd, count: 0, ...(skip && { skip }) };
-          known.count++;
-          seen.set(key, known);
-        }
+      for (const [{ words: argv, skip }, cwd] of calls) {
+        const key = JSON.stringify([argv, cwd, skip ?? null]);
+        const known = seen.get(key) ?? { argv, cwd, count: 0, ...(skip && { skip }) };
+        known.count++;
+        seen.set(key, known);
+      }
     }
   const all: Found[] = [...seen.values()];
   const skipped = all.filter((call) => call.skip);

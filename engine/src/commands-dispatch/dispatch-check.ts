@@ -15,6 +15,7 @@ import {
   readArgs,
 } from "./result.ts";
 import { shorthandScope } from "./shorthand-scope.ts";
+import { finalCheckout, finalFlags } from "./verdict-range.ts";
 import { runVerdict } from "./verdict.ts";
 
 const missing = (path: string): boolean => {
@@ -76,6 +77,7 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   if (observation.some((name) => flagValue(args, name) === "")) deferNow("empty value");
   const role = flagValue(args, "--role");
   if (role !== undefined && !roles.includes(role)) deferNow("argparse choice");
+  const checkout = finalCheckout(args, env);
   const input = {
     ref,
     selection,
@@ -84,16 +86,17 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   };
   let found: ReturnType<typeof readReceipt>;
   try {
-    found = readReceipt(input, env);
+    found = readReceipt(input, checkout);
   } catch {
     return deferNow("receipt state needs Python");
   }
   if (typeof found === "string") return handled(1, [action(found)]);
-  const scoped = shorthandScope(ref, found, env);
-  if (scoped.status === "defer") deferNow(scoped.reason);
-  return scoped.status === "refuse"
-    ? handled(1, [action(scoped.message)])
-    : runVerdict(args, found, env);
+  if (!args.flags.has("--final-review")) {
+    const scoped = shorthandScope(ref, found, checkout);
+    if (scoped.status === "defer") deferNow(scoped.reason);
+    if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
+  }
+  return runVerdict(args, found, checkout);
 }
 
 export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {
@@ -101,7 +104,7 @@ export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): Dis
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   return guarded(() => {
     const valued = ["--ref", "--expected", "--selection", "--ledger", "--now", ...observation];
-    const args = readArgs(argv, valued, ["--resumed"]);
+    const args = readArgs(argv, [...valued, ...finalFlags], ["--resumed", "--final-review"]);
     if (args.flags.has("--selection")) return selectionRefusal(args, env);
     if ([...args.flags.keys()].some((name) => name !== "--ref" && name !== "--expected"))
       deferNow("an observation records a gate");

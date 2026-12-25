@@ -185,6 +185,7 @@ type EdgeCase = {
   ref: string;
   receiptOver?: Fields;
   extraRows?: Fields[];
+  extraArgs?: string[];
   dir?: string;
   defers: boolean;
 };
@@ -239,6 +240,12 @@ const edgeCases: EdgeCase[] = [
   { name: "F4 non-ASCII checkout path josé/work", ref: "#6", dir: "josé/work", defers: false },
   { name: "F4 non-ASCII checkout path 日本/work", ref: "#6", dir: "日本/work", defers: false },
   { name: "F4 doubtful NEL trim edge", ref: "#6", dir: "work\u0085", defers: true },
+  {
+    name: "final-review range flags on a rangeless shorthand receipt",
+    ref: "#6",
+    extraArgs: ["--final-review", "--base", "a".repeat(40), "--head", "b".repeat(40)],
+    defers: true,
+  },
 ];
 
 for (const spec of edgeCases) {
@@ -260,7 +267,15 @@ for (const spec of edgeCases) {
         assert.equal(toplevel({ cwd: work, env }), work);
         assert.equal(repoOf("", { cwd: work, env }), "r");
       }
-      const args = ["--ref", spec.ref, "--selection", "sel-1", "--now", NOW];
+      const args = [
+        "--ref",
+        spec.ref,
+        "--selection",
+        "sel-1",
+        "--now",
+        NOW,
+        ...(spec.extraArgs ?? []),
+      ];
       const actual = runDispatchCheck(args, {
         cwd: work,
         assetsPath: env.AGENT_ORCHESTRATION_ASSETS ?? "",

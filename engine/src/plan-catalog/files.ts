@@ -13,6 +13,7 @@ import {
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
+import { markWrite } from "../slice-router/wrote.ts";
 import { parseTable } from "./boundary.ts";
 
 type FileStat = ReturnType<typeof stat>;
@@ -61,6 +62,7 @@ export function replaceChecked(
     const current = readStable(path, readBytes);
     if (current.stamp !== base.stamp || !current.bytes.equals(base.bytes))
       throw new Error("Markdown changed before projection replace");
+    markWrite(path);
     renameSync(staged, path);
     if (process.platform !== "win32") {
       const dir = openSync(dirname(path), "r");

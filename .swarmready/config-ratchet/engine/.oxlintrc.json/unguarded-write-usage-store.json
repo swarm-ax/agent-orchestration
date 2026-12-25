@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "parity/no-unguarded-write",
+    "off",
+    [
+      "src/commands/ops/usage-store.ts"
+    ],
+    []
+  ],
+  "reason": "The usage store is a shared write helper: it calls markWrite before appending."
+}

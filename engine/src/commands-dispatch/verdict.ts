@@ -1,9 +1,7 @@
 // The `ok` verdict of a reviewer dispatch checked against its receipt: the guards of
 // `_check_receipt_dispatch`. Every doubt defers here, before the first byte.
-import { flagStamp, localStamp } from "../commands/ledger/clock.ts";
 import { preference } from "../core/entry.ts";
-import { openThread } from "../host/thread.ts";
-import { type Accepted, isRunId } from "./receipt-lookup.ts";
+import type { Accepted } from "./receipt-lookup.ts";
 import {
   deferNow,
   type DispatchEnv,
@@ -11,10 +9,12 @@ import {
   flagValue,
   type readArgs,
 } from "./result.ts";
+import { finalSlot, shadowOf } from "./verdict-final.ts";
 import { budgetOptions, requireNoHold } from "./verdict-holds.ts";
 import type { Plan } from "./verdict-rows.ts";
 import { verified } from "./verdict-settings.ts";
-import { requireFreshPull, requireReviewer } from "./verdict-state.ts";
+import { stampAndHarness } from "./verdict-stamp.ts";
+import { requireReviewer } from "./verdict-state.ts";
 import { record } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
@@ -34,17 +34,12 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
   };
   const settings = verified(row, observed, assets, assetsPath);
   const budget = budgetOptions(assets, env);
-  const shadowed = requireFreshPull(ledger, row.run_id, checked.subject, budget);
+  const slot = finalSlot(args, checked.run, assets, env);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   requireNoHold(ledger, checked.subject);
-  const given = flagValue(args, "--now");
-  if (given === undefined && vars.TZ !== process.env.TZ) deferNow("the time zone needs Python");
-  const now = given === undefined ? localStamp(new Date()) : flagStamp(given);
-  const thread = openThread({ env: vars, cwd: env.cwd, assetsPath });
-  const named = flagValue(args, "--harness") ?? vars.AGENT_ORCHESTRATION_HARNESS;
-  if (named !== undefined && !isRunId(named)) deferNow("the harness name needs Python");
-  const harness = named ?? thread.harness ?? "unknown";
-  return { ...checked, now, settings, harness, budget, shadowed };
+  const { now, harness } = stampAndHarness(args, vars, env.cwd, assetsPath);
+  const shadowed = shadowOf(ledger, row.run_id, checked.subject, budget, slot, now);
+  return { ...checked, now, settings, harness, budget, shadowed, slot };
 }
 
 export function runVerdict(args: Args, accepted: Accepted, env: DispatchEnv): DispatchResult {

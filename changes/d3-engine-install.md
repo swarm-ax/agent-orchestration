@@ -1,5 +1,0 @@
----
-bump: patch
----
-
-- `preferences.runtime.engine_install` (`auto` by default, `ask` or `off`) and `AO_ENGINE_INSTALL` now decide whether a launcher miss starts the background engine download. Only `auto`, or no setting, downloads; `ask`, `off` and `engine: python` never do. Under `ask`, the first miss for each pinned version on a host that could download prints one `action:` line naming the install command and the setting to change. The launcher reads the assets file with one `grep`: each line that names `engine_install` or `engine` must be printable ASCII within 512 bytes and must either be the one plain line for that key, such as `engine_install: off`, or name them only in a comment with no quote and no `engine` before it. Any other such line, a file grep reports as binary, or an unknown `AO_ENGINE_INSTALL` downloads nothing, and on that miss `scripts/orch check` prints one `action:` line naming the edit (under `ask`, the install command). `AO_OFFLINE=1` still forbids any download.
