@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -8,7 +8,13 @@ import { append } from "../../commands-routing/record-write.ts";
 import { runPorted } from "../../slice-router/wire.ts";
 import { reviewWriter } from "../review/review-append.ts";
 
-const skillVersion = "0.145.0";
+const skillVersion =
+  readFileSync(join(import.meta.dirname, "../../../../skills/agent-orchestration/SKILL.md"), "utf8")
+    .split("\n")
+    .find((line) => line.startsWith('  version: "'))
+    ?.slice('  version: "'.length)
+    .replace('"', "") ?? "";
+if (skillVersion === "") throw new Error("metadata.version not found in SKILL.md");
 
 function makeBox(prefix: string) {
   const base = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", prefix));
