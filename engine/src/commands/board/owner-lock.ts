@@ -30,6 +30,7 @@ const CAS_SCRIPT =
   'mv -f -- "$2" "$1" || exit 43';
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 const UNPRINTABLE = pythonRegex(String.raw`[^\x20-\x7e]`);
+const INDEX_KEY = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
 
 export const failResult = (msg: string): { kind: "exit"; result: SelectionResult } => ({
   kind: "exit",
@@ -85,7 +86,7 @@ export function casWrite(
   path: string,
   raw: RawState,
   text: string,
-): "ok" | "retry" | "err" {
+): "ok" | "retry" | "err" | "defer" {
   const dir = dirname(path);
   let temp: string | undefined;
   let expected: string | undefined;
@@ -105,19 +106,24 @@ export function casWrite(
       raw.exists ? "match" : "absent",
       expected ?? "",
     ];
-    markWrite(path);
     const end = Date.now() + 30_000;
     for (;;) {
       const res = spawnSync(flock, args, { stdio: "pipe", shell: false, timeout: 5_000 });
-      if (res.error !== undefined || res.status === 43) return "err";
-      if (res.status === 0) return "ok";
       if (res.status === 42) return "retry";
-      if (res.status !== 1 || res.stderr.toString("utf8").trim() !== "" || Date.now() >= end)
+      if (res.status === 0) {
+        markWrite(path);
+        return "ok";
+      }
+      if (res.error !== undefined || res.status === null || res.status === 43 || res.status > 128) {
+        markWrite(path);
         return "err";
+      }
+      if (res.status !== 1 || res.stderr.toString("utf8").trim() !== "" || Date.now() >= end)
+        return "defer";
       Atomics.wait(SLEEPER, 0, 0, 20);
     }
   } catch {
-    return "err";
+    return "defer";
   } finally {
     for (const file of [temp, expected]) {
       if (file === undefined) continue;
@@ -147,9 +153,21 @@ export function casCommit(
     if (body === undefined) return undefined;
     const out = casWrite(flock, path, curRaw, body);
     if (out === "ok") return undefined;
+    if (out === "defer") return deferNow("owner lock or write failed before replace");
     if (out === "err") return errMsg;
   }
-  return errMsg;
+  return deferNow("owner state changed concurrently");
+}
+
+function cmpCodePoints(a: string, b: string): number {
+  let i = 0;
+  for (let j = 0; i < a.length && j < b.length;) {
+    const [ca, cb] = [a.codePointAt(i) ?? 0, b.codePointAt(j) ?? 0];
+    if (ca !== cb) return ca - cb;
+    i += ca > 0xffff ? 2 : 1;
+    j += cb > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
 }
 
 /** Python `json.dumps` with default separators (`", "`, `": "`) and `ensure_ascii=True`. */
@@ -160,7 +178,9 @@ export function pyJson(value: unknown, sortKeys = false): string {
   if (Array.isArray(value)) return `[${value.map((entry) => pyJson(entry, sortKeys)).join(", ")}]`;
   if (isMap(value)) {
     const entries = Object.entries(value);
-    if (sortKeys) entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    if (sortKeys) entries.sort(([a], [b]) => cmpCodePoints(a, b));
+    else if (entries.some(([k]) => INDEX_KEY.test(k)))
+      deferNow("integer-like key order needs Python");
     return `{${entries.map(([k, v]) => `${pyDumps(k)}: ${pyJson(v, sortKeys)}`).join(", ")}}`;
   }
   return deferNow("JSON value needs Python");
