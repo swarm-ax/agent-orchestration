@@ -1,7 +1,7 @@
 // Archive reader/writer and value helpers for native `followups` (#618 K4).
 import * as fs from "node:fs";
 
-import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 import { pyJsonDumps } from "./approvals-edit.ts";
@@ -29,25 +29,35 @@ function localIso(d: Date): string {
 }
 export function fmtIso(raw: string | undefined): string {
   if (raw === undefined || raw === "") return localIso(new Date());
-  const m = AWARE_ISO_RE.exec(strip(raw));
+  const m = AWARE_ISO_RE.exec(raw);
   if (m === null) deferNow("naive, date-only, or non-ISO --now");
-  return `${m[1]}T${m[2]}${m[3] === "Z" ? "+00:00" : m[3]}`;
+  const iso = `${m[1]}T${m[2]}${m[3] === "Z" ? "+00:00" : m[3]}`;
+  parseMs(iso);
+  return iso;
 }
 export function parseMs(v: YamlValue | undefined): number | undefined {
-  if (typeof v !== "string") return undefined;
-  const m = ISO_RE.exec(strip(v));
-  if (m === null) return undefined;
+  if (v === undefined || v === null || v === "") return undefined;
+  if (typeof v !== "string") deferNow("non-string followup timestamp");
+  const m = ISO_RE.exec(v);
+  if (m === null) deferNow("unmodeled followup timestamp");
   const [y, mo, da] = [Number(m[1]), Number(m[2]), Number(m[3])];
   const [h, mi, s] = [Number(m[4] ?? "0"), Number(m[5] ?? "0"), Number(m[6] ?? "0")];
   const utc = Date.UTC(y, mo - 1, da, h, mi, s);
   const d = new Date(utc);
-  if (d.getUTCFullYear() !== y || d.getUTCMonth() !== mo - 1 || d.getUTCDate() !== da)
-    return undefined;
-  if (h > 23 || mi > 59 || s > 59) return undefined;
+  if (
+    d.getUTCFullYear() !== y ||
+    d.getUTCMonth() !== mo - 1 ||
+    d.getUTCDate() !== da ||
+    h > 23 ||
+    mi > 59 ||
+    s > 59
+  )
+    deferNow("invalid followup timestamp");
   const tz = m[7];
   if (tz === undefined || tz === "Z") return utc;
-  const min = Number(tz.slice(1, 3)) * 60 + Number(tz.slice(4, 6));
-  return utc - (tz.startsWith("-") ? -min : min) * 60_000;
+  const [oh, om] = [Number(tz.slice(1, 3)), Number(tz.slice(4, 6))];
+  if (oh > 23 || om > 59) deferNow("invalid timezone offset");
+  return utc - (tz.startsWith("-") ? -1 : 1) * (oh * 60 + om) * 60_000;
 }
 export function followupArchivePath(assetsPath: string): string {
   let real = assetsPath;

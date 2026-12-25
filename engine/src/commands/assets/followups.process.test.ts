@@ -1,6 +1,6 @@
 // Differential & regression tests for K4 native `followups` writer (#618).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -347,27 +347,48 @@ await test("followups --expire archives stale entries atomically and matches Pyt
   );
 });
 
-await test("followups --expire treats non-ISO dates as undated like Python (F3)", (t) => {
-  const nonIso = [
-    "version: 1",
-    "updated: 2026-12-01T00:00:00+00:00",
-    "providers:",
-    "  - id: codex",
-    "    status: ok",
-    "followups:",
-    "  - kind: ui-review",
-    '    ref: "slash-date"',
-    "    needs: ui-ux-review",
-    '    recorded_at: "2026/01/01"',
-    "  - kind: ui-review",
-    '    ref: "word-date"',
-    "    needs: ui-ux-review",
-    '    recorded_at: "January 1, 2026"',
-    "",
-  ].join("\n");
-  assertMatchesPython(t, nonIso, (a, l) => [
+await test("followups --expire defers non-ISO and unmodeled timestamps before lock K (F3/N1)", (t) => {
+  for (const [label, stamp] of [
+    ["N1-slash-date", "2026/01/01"],
+    ["N1-word-date", "January 1, 2026"],
+    ["N1-compact-offset", "2027-01-01T10:00:00+0000"],
+    ["N1-bad-offset", "2026-12-25T10:00:00+99:00"],
+    ["N1-leading-space", " 2027-01-01T10:00:00+00:00"],
+  ] as const) {
+    const content = [
+      "version: 1",
+      "updated: 2026-12-01T00:00:00+00:00",
+      "providers:",
+      "  - id: codex",
+      "    status: ok",
+      "followups:",
+      "  - kind: ui-review",
+      '    ref: "ts-case"',
+      "    needs: ui-ux-review",
+      `    recorded_at: ${JSON.stringify(stamp)}`,
+      "",
+    ].join("\n");
+    assertDefersCleanly(t, label, content, (a) => [
+      "followups",
+      "--expire",
+      "--assets",
+      a,
+      "--now",
+      NOW,
+    ]);
+  }
+});
+
+await test("followups --add with empty --needs falls back to Python defaults (N3)", (t) => {
+  assertMatchesPython(t, BASE_ASSETS, (a, l) => [
     "followups",
-    "--expire",
+    "--add",
+    "--kind",
+    "ui-review",
+    "--ref",
+    "empty-need-ui",
+    "--needs",
+    "",
     "--assets",
     a,
     "--ledger",
@@ -375,6 +396,111 @@ await test("followups --expire treats non-ISO dates as undated like Python (F3)"
     "--now",
     NOW,
   ]);
+  assertMatchesPython(t, BASE_ASSETS, (a, l) => [
+    "followups",
+    "--add",
+    "--kind",
+    "resume",
+    "--ref",
+    "empty-need-resume",
+    "--needs=",
+    "--assets",
+    a,
+    "--ledger",
+    l,
+    "--now",
+    NOW,
+  ]);
+});
+
+await test("followups defers invalid calendar dates and offsets in --now before lock K (N4)", (t) => {
+  for (const [label, now] of [
+    ["N4-bad-month-day-time", "2026-13-45T99:99:99+00:00"],
+    ["N4-feb-30", "2026-02-30T10:00:00+00:00"],
+    ["N4-bad-offset", "2026-12-25T10:00:00+99:00"],
+  ] as const) {
+    assertDefersCleanly(t, label, BASE_ASSETS, (a) => [
+      "followups",
+      "--add",
+      "--ref",
+      "bad-now",
+      "--assets",
+      a,
+      "--now",
+      now,
+    ]);
+  }
+});
+
+await test("followups --done does not delete when lock K race makes ref ambiguous (N2)", async (t) => {
+  const dir = makeSandbox(t);
+  const assets = join(dir, "assets.yaml");
+  writeFileSync(assets, BASE_ASSETS, { mode: 0o600 });
+  const lockMod = new URL("./lock.ts", import.meta.url).href;
+  const entryMod = new URL("./entry.ts", import.meta.url).href;
+  const waitLine = (child: ChildProcess, marker: string) =>
+    new Promise<void>((resolve, reject) => {
+      let buf = "";
+      child.stdout?.on("data", (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        if (buf.includes(marker)) resolve();
+      });
+      child.once("error", reject);
+      child.once("exit", (code) => reject(new Error(`holder exited early: ${String(code)}`)));
+    });
+  const holder = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { readFileSync, readSync, writeFileSync } from "node:fs";
+import { withAssetsLock } from ${JSON.stringify(lockMod)};
+const file = process.argv[1];
+withAssetsLock(file, () => {
+  process.stdout.write("HELD\\n");
+  const b = Buffer.alloc(1);
+  while (readSync(0, b, 0, 1, null) > 0) {}
+  const dup = "  - kind: preferred-review\\n    ref: task-active\\n    needs: code-review\\n    recorded_at: 2026-12-24T01:00:00+00:00\\n";
+  writeFileSync(file, readFileSync(file, "utf8") + dup, { mode: 0o600 });
+});`,
+      assets,
+    ],
+    { env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir }, stdio: ["pipe", "pipe", "pipe"] },
+  );
+  t.after(() => {
+    holder.stdin.end();
+    if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL");
+  });
+  await waitLine(holder, "HELD\n");
+  const contender = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { runFollowups } from ${JSON.stringify(entryMod)};
+const res = runFollowups(["followups", "--done", "task-active", "--assets", process.argv[1], "--now", ${JSON.stringify(NOW)}], { home: process.argv[2], env: { HOME: process.argv[2] } });
+process.stdout.write(JSON.stringify(res));`,
+      assets,
+      dir,
+    ],
+    { env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir }, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let out = "";
+  contender.stdout.on("data", (chunk: Buffer) => {
+    out += chunk.toString("utf8");
+  });
+  holder.stdin.end();
+  const code = await new Promise<number | null>((resolve) => contender.once("exit", resolve));
+  assert.equal(code, 0);
+  const parsed = JSON.parse(out) as { status: string; exitCode?: number; stdout?: string };
+  assert.ok(
+    parsed.status === "defer" ||
+      (parsed.status === "handled" &&
+        parsed.exitCode === 1 &&
+        (parsed.stdout ?? "").includes("assets changed during write")),
+    out,
+  );
+  assert.equal(readFileSync(assets, "utf8").split("ref: task-active").length - 1, 2);
 });
 
 await test("followups without --now uses local TZ offset matching Python under TZ=America/Bogota (F5)", (t) => {

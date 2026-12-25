@@ -62,10 +62,8 @@ const joinPath = (d: string, n: string) =>
   `${d === "/" ? "" : d.endsWith("/") ? d.slice(0, -1) : d}/${n}`;
 
 function isExpired(e: YamlMap, assets: YamlMap, nowMs: number): boolean {
-  const f =
-    assets.get("preferences") instanceof Map
-      ? (assets.get("preferences") as YamlMap).get("followups")
-      : undefined;
+  const prefs = assets.get("preferences");
+  const f = prefs instanceof Map ? prefs.get("followups") : undefined;
   const raw = f instanceof Map ? f.get("expire_after_days") : undefined;
   const days = typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 7;
   const stamp = fa.dateMs(e);
@@ -109,7 +107,8 @@ function readFlag(
     deferNow(`option value needs Python: ${flag}`);
   if (flag === "--kind" && !VALID_KINDS.has(val)) deferNow("invalid --kind needs Python");
   if (flag === "--done" && val === "") deferNow("empty --done needs Python");
-  vals.set(flag, val);
+  if (flag === "--needs" && val === "") vals.delete(flag);
+  else vals.set(flag, val);
   if (OPS.has(flag)) ops.push(flag.slice(2));
   return eq === -1 ? i + 1 : i;
 }
@@ -170,7 +169,7 @@ function mutateAdd(
   c.set("recorded_at", nowIso);
   fus.push(c);
 }
-function runTransform(ctx: Ctx, text: string, dryRun: boolean) {
+function runTransform(ctx: Ctx, text: string) {
   const { args, archivePath, ledgerPath, nowIso, nowMs } = ctx;
   const st = newState();
   const res = editFollowups(text, nowIso, (assets, fus) => {
@@ -183,7 +182,7 @@ function runTransform(ctx: Ctx, text: string, dryRun: boolean) {
       if (fs.existsSync(`${ledgerPath}.gates.json`)) deferNow("gate state update needs Python");
       const src = args.vals.get("--done") ?? "";
       const matches = fus.filter((f): f is YamlMap => f instanceof Map && f.get("ref") === src);
-      if (matches.length > 1 && dryRun) deferNow("ambiguous followup ref needs Python");
+      if (matches.length > 1) deferNow("ambiguous followup ref needs Python");
       if (matches[0] !== undefined) st.affected = [matches[0]];
     } else {
       stampUnseen(fus, nowIso);
@@ -266,7 +265,7 @@ function commitFollowups(ctx: Ctx, exists: boolean): CommandResult {
       editAssetsTransaction(
         realPath,
         ({ bytes }) => {
-          const run = runTransform(ctx, bytes.toString("utf8"), false);
+          const run = runTransform(ctx, bytes.toString("utf8"));
           if (run.res.status === "defer") deferNow(run.res.reason);
           if (run.res.status === "error") throw new FollowupEditError(run.res.message);
           if (run.st.archiveBody !== undefined)
@@ -315,7 +314,7 @@ function execFollowups(argv: readonly string[], options?: FollowupsOptions): Com
   }
   if (text !== undefined) {
     try {
-      const dry = runTransform(ctx, text, true);
+      const dry = runTransform(ctx, text);
       if (dry.res.status === "defer") deferNow(dry.res.reason);
     } catch (err) {
       if (deferralReason(err) !== undefined) throw err;
