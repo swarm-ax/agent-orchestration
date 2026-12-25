@@ -1,31 +1,36 @@
 import { createHash } from "node:crypto";
-import { posix } from "node:path";
+import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, posix } from "node:path";
 
-type PinExtractor = { readonly name: string; readonly pattern: RegExp };
-
+type PinRule = readonly [string, RegExp, boolean?];
 export type SourceHashInput =
-  | { readonly kind: "closure"; readonly entry: string }
-  | { readonly kind: "file"; readonly path: string }
-  | { readonly kind: "prefix"; readonly prefix: string; readonly exclude?: RegExp }
-  | {
-      readonly kind: "workflow-pins";
-      readonly path: string;
-      readonly extractors: readonly PinExtractor[];
-    };
-
+  | { kind: "closure"; entry: string }
+  | { kind: "file"; path: string }
+  | { kind: "prefix"; prefix: string; exclude?: RegExp }
+  | { kind: "workflow-pins"; path: string; extractors: readonly PinRule[] };
 export type RepoSnapshot = { readonly files: ReadonlyMap<string, () => string> };
-export type SourceHashResult = {
-  readonly hash: string;
-  readonly fullHash: string;
-  readonly files: readonly string[];
-};
+export type SourceHashResult = { hash: string; fullHash: string; files: readonly string[] };
 
-const WORKFLOW_PINS: readonly PinExtractor[] = [
-  { name: "ziglang", pattern: /\bziglang==([^\s"'`#]+)/gu },
-  { name: "node-version", pattern: /^\s*node-version:\s*["']?([^"'\s#]+)["']?/gmu },
-  { name: "node-version-file", pattern: /^\s*node-version-file:\s*["']?([^"'\s#]+)["']?/gmu },
+const WORKFLOW_PINS: readonly PinRule[] = [
+  ["ziglang", /\bziglang==(\$\{\{[^}]*\}\}|[^\s"'`#]+)/gu, true],
+  ["node-version", /^\s*node-version:\s*["']?([^"'\s#]+)["']?/gmu],
+  ["node-version-file", /^\s*node-version-file:\s*["']?([^"'\s#]+)["']?/gmu],
+  ["runs-on", /^\s*runs-on:\s*["']?([^"'\n#]+?)["']?\s*$/gmu],
 ];
-
+const RELEASE_PINS: readonly PinRule[] = [
+  ...WORKFLOW_PINS,
+  ["build-targets", /\bfor\s+target\s+in\s+([^;\n]+)/gu],
+  ["native-build-cmd", /^\s*(node\s+tooling\/native-build\.ts[^\n]*(?:\\\n[^\n]*)*)/gmu],
+  [
+    "compiler-env",
+    /^\s*(?:export\s+)?((?:AO_BUILD_|ZIG_|SCRIPTC_|CC|CXX|CFLAGS|LDFLAGS)\w*=[^\n]+)/gmu,
+  ],
+];
+const FIXED =
+  "engine/package.json engine/pnpm-lock.yaml engine/pnpm-workspace.yaml engine/tsconfig.json .nvmrc".split(
+    " ",
+  );
 export const SOURCE_HASH_INPUTS: readonly SourceHashInput[] = [
   { kind: "closure", entry: "engine/src/native.ts" },
   { kind: "closure", entry: "engine/tooling/native-build.ts" },
@@ -34,132 +39,78 @@ export const SOURCE_HASH_INPUTS: readonly SourceHashInput[] = [
     prefix: "engine/tooling/cross/",
     exclude: /(?:^|\/)node_modules\/|\.test\.[^/]+$/u,
   },
-  ...[
-    "engine/package.json",
-    "engine/pnpm-lock.yaml",
-    "engine/pnpm-workspace.yaml",
-    "engine/tsconfig.json",
-    ".nvmrc",
-  ].map((path): SourceHashInput => ({ kind: "file", path })),
-  ...[".github/workflows/native-engine.yml", ".github/workflows/engine-release.yml"].map(
-    (path): SourceHashInput => ({ kind: "workflow-pins", path, extractors: WORKFLOW_PINS }),
-  ),
+  ...FIXED.map((path): SourceHashInput => ({ kind: "file", path })),
+  { kind: "workflow-pins", path: ".github/workflows/native-engine.yml", extractors: WORKFLOW_PINS },
+  { kind: "workflow-pins", path: ".github/workflows/engine-release.yml", extractors: RELEASE_PINS },
 ];
 
-const REGEX_AFTER = new Set(
-  "return throw case delete void typeof instanceof in of yield await new".split(" "),
-);
+type AstNode = { type: string; [key: string]: unknown };
+type OxcResult = {
+  program: AstNode;
+  module: {
+    staticImports: readonly { moduleRequest: { value: string } }[];
+    staticExports: readonly { entries: readonly { moduleRequest: { value: string } | null }[] }[];
+    dynamicImports: readonly unknown[];
+  };
+};
+type ParseSyncFn = (file: string, src: string) => OxcResult;
+
 const SOURCE_EXT = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/u;
-const WS_COMMENT = /(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)+/uy;
-const STR_LIT = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/uy;
-const REGEX_LIT = /\/(?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\\\n])+\/[a-z]*/uy;
-const IDENT = /[\w$]+/uy;
-const TPL_CHUNK = /(?:\\[\s\S]|[^`\\$]|\$(?!\{))+/uy;
+const knipPkg = realpathSync(join(import.meta.dirname, "../node_modules/knip/package.json"));
+const { parseSync } = createRequire(knipPkg)("oxc-parser") as { parseSync: ParseSyncFn };
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const isRel = (s: string | undefined): s is string =>
+  s !== undefined && (s.startsWith("./") || s.startsWith("../"));
+const isNode = (v: unknown): v is AstNode =>
+  typeof v === "object" && v !== null && typeof (v as AstNode).type === "string";
 
-const asciiCompare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-const matchAt = (re: RegExp, src: string, i: number): string | undefined => {
-  re.lastIndex = i;
-  return re.exec(src)?.[0];
-};
-type Lex = { i: number; regex: boolean; prev: string; prev2: string; specs: string[] };
-const pushTok = (lex: Lex, tok: string, regex: boolean): void => {
-  lex.prev2 = lex.prev;
-  lex.prev = tok;
-  lex.regex = regex;
-};
-
-function scanTemplate(src: string, lex: Lex, scanBlock: (nested: boolean) => void): void {
-  lex.i += 1;
-  while (lex.i < src.length) {
-    lex.i += matchAt(TPL_CHUNK, src, lex.i)?.length ?? 0;
-    if (src[lex.i] === "`") {
-      lex.i += 1;
-      break;
-    }
-    if (!src.startsWith("${", lex.i)) break;
-    lex.i += 2;
-    lex.regex = true;
-    scanBlock(true);
-  }
-  pushTok(lex, "`", false);
+function readDynamicSpec(node: unknown): string | undefined {
+  if (!isNode(node)) return undefined;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type !== "TemplateLiteral") return undefined;
+  const ex = node.expressions as unknown[] | undefined;
+  const qs = node.quasis as unknown[] | undefined;
+  if (ex?.length !== 0 || qs?.length !== 1 || !isNode(qs[0])) return undefined;
+  const val = qs[0].value as { cooked?: string | null; raw?: string } | undefined;
+  return val?.cooked ?? val?.raw;
 }
 
-function scanString(src: string, lex: Lex, quote: string): void {
-  const raw = matchAt(STR_LIT, src, lex.i) ?? quote;
-  lex.i += raw.length;
-  const val = raw.slice(1, -1);
-  const ok =
-    lex.prev === "from" || lex.prev === "import" || (lex.prev2 === "import" && lex.prev === "(");
-  if (ok && (val.startsWith("./") || val.startsWith("../"))) lex.specs.push(val);
-  pushTok(lex, '"', false);
+function walkDynamic(v: unknown, specs: string[]): void {
+  if (Array.isArray(v)) {
+    for (const item of v as unknown[]) walkDynamic(item, specs);
+    return;
+  }
+  if (!isNode(v)) return;
+  if (v.type === "ImportExpression") {
+    const spec = readDynamicSpec(v.source);
+    if (isRel(spec)) specs.push(spec);
+  }
+  for (const child of Object.values(v)) walkDynamic(child, specs);
 }
 
-function consumeLexeme(
-  src: string,
-  lex: Lex,
-  braces: { depth: number },
-  nested: boolean,
-  scanBlock: (inner: boolean) => void,
-): boolean {
-  const ch = src[lex.i] ?? "";
-  if (ch === '"' || ch === "'") {
-    scanString(src, lex, ch);
-    return false;
-  }
-  if (ch === "`") {
-    scanTemplate(src, lex, scanBlock);
-    return false;
-  }
-  const hit =
-    (ch === "/" && lex.regex ? matchAt(REGEX_LIT, src, lex.i) : undefined) ??
-    matchAt(IDENT, src, lex.i);
-  if (hit !== undefined) {
-    lex.i += hit.length;
-    pushTok(lex, hit.startsWith("/") ? "/" : hit, !hit.startsWith("/") && REGEX_AFTER.has(hit));
-    return false;
-  }
-  lex.i += 1;
-  if (ch === "{") braces.depth += 1;
-  if (ch === "}" && nested && braces.depth === 0) return true;
-  if (ch === "}") braces.depth -= 1;
-  pushTok(lex, ch, ch !== ")" && ch !== "]" && ch !== "}");
-  return false;
+export function extractRelativeImports(source: string, filename = "file.ts"): string[] {
+  const { program, module: mod } = parseSync(filename, source);
+  const specs: string[] = [];
+  for (const imp of mod.staticImports)
+    if (isRel(imp.moduleRequest.value)) specs.push(imp.moduleRequest.value);
+  for (const exp of mod.staticExports)
+    for (const e of exp.entries)
+      if (isRel(e.moduleRequest?.value)) specs.push(e.moduleRequest.value);
+  if (mod.dynamicImports.length > 0) walkDynamic(program, specs);
+  return specs;
 }
 
-export function extractRelativeImports(source: string): string[] {
-  const nl = source.startsWith("#!") ? source.indexOf("\n") : -1;
-  const lex: Lex = {
-    i: source.startsWith("#!") ? (nl < 0 ? source.length : nl + 1) : 0,
-    regex: true,
-    prev: "",
-    prev2: "",
-    specs: [],
-  };
-  const scanBlock = (nested: boolean): void => {
-    const braces = { depth: 0 };
-    while (lex.i < source.length) {
-      lex.i += matchAt(WS_COMMENT, source, lex.i)?.length ?? 0;
-      if (lex.i >= source.length || consumeLexeme(source, lex, braces, nested, scanBlock)) return;
-    }
-  };
-  scanBlock(false);
-  return lex.specs;
-}
-
-function extractWorkflowPins(
-  path: string,
-  src: string,
-  extractors: readonly PinExtractor[],
-): string[] {
+function extractWorkflowPins(path: string, src: string, rules: readonly PinRule[]): string[] {
   const cleaned = src.replaceAll("\r\n", "\n").replaceAll(/(?:^|[ \t])#[^\n]*/gmu, "");
-  return extractors.map(({ name, pattern }) => {
+  return rules.map(([name, pattern, noDynamic]) => {
+    const matches = [...cleaned.matchAll(new RegExp(pattern.source, pattern.flags))];
     const vals = [
       ...new Set(
-        [...cleaned.matchAll(new RegExp(pattern.source, pattern.flags))]
-          .map((m) => m[1] ?? "")
-          .filter((v) => v !== ""),
+        matches.map((m) => (m[1] ?? "").replaceAll(/\\\n\s*/gu, " ").trim()).filter(Boolean),
       ),
-    ].sort(asciiCompare);
+    ].sort(cmp);
+    const dyn = noDynamic === true ? vals.find((v) => v.includes("$")) : undefined;
+    if (dyn !== undefined) throw new Error(`dynamic ${name} pin in ${path}: ${dyn}`);
     return `pin\0${path}\0${name}\0${vals.join(",")}`;
   });
 }
@@ -167,30 +118,29 @@ function extractWorkflowPins(
 function walkClosure(entry: string, snapshot: RepoSnapshot, collected: Set<string>): void {
   const queue = snapshot.files.has(entry) ? [entry] : [];
   while (queue.length > 0) {
-    const current = queue.pop();
-    if (current === undefined || collected.has(current)) continue;
-    collected.add(current);
-    const reader = SOURCE_EXT.test(current) ? snapshot.files.get(current) : undefined;
+    const cur = queue.pop();
+    if (cur === undefined || collected.has(cur)) continue;
+    collected.add(cur);
+    const reader = SOURCE_EXT.test(cur) ? snapshot.files.get(cur) : undefined;
     if (reader === undefined) continue;
-    for (const spec of extractRelativeImports(reader())) {
-      const target = posix.normalize(posix.join(posix.dirname(current), spec));
+    for (const spec of extractRelativeImports(reader(), cur)) {
+      const target = posix.normalize(posix.join(posix.dirname(cur), spec));
       if (snapshot.files.has(target) && !collected.has(target)) queue.push(target);
     }
   }
 }
 
-export function sourceInputSelectionPaths(
-  inputs: readonly SourceHashInput[] = SOURCE_HASH_INPUTS,
-): string[] {
-  const raw = inputs.map((i) =>
-    i.kind === "closure" ? i.entry : i.kind === "prefix" ? i.prefix : i.path,
-  );
-  return [...new Set(raw)].sort(asciiCompare);
+export function sourceInputSelectionPaths(inputs = SOURCE_HASH_INPUTS): string[] {
+  return [
+    ...new Set(
+      inputs.map((i) => (i.kind === "closure" ? i.entry : i.kind === "prefix" ? i.prefix : i.path)),
+    ),
+  ].sort(cmp);
 }
 
 export function computeSourceHash(
   snapshot: RepoSnapshot,
-  inputs: readonly SourceHashInput[] = SOURCE_HASH_INPUTS,
+  inputs = SOURCE_HASH_INPUTS,
 ): SourceHashResult {
   const fileSet = new Set<string>();
   const pinSet = new Set<string>();
@@ -198,29 +148,24 @@ export function computeSourceHash(
     if (input.kind === "closure") walkClosure(input.entry, snapshot, fileSet);
     else if (input.kind === "file" && snapshot.files.has(input.path)) fileSet.add(input.path);
     else if (input.kind === "prefix") {
-      for (const path of snapshot.files.keys()) {
-        if (path.startsWith(input.prefix) && !(input.exclude?.test(path) ?? false))
-          fileSet.add(path);
-      }
+      for (const p of snapshot.files.keys())
+        if (p.startsWith(input.prefix) && !(input.exclude?.test(p) ?? false)) fileSet.add(p);
     } else if (input.kind === "workflow-pins") {
-      const reader = snapshot.files.get(input.path);
-      if (reader !== undefined) {
-        for (const pin of extractWorkflowPins(input.path, reader(), input.extractors))
-          pinSet.add(pin);
-      }
+      const r = snapshot.files.get(input.path);
+      if (r !== undefined)
+        for (const pin of extractWorkflowPins(input.path, r(), input.extractors)) pinSet.add(pin);
     }
   }
-  const files = [...fileSet].sort(asciiCompare);
+  const files = [...fileSet].sort(cmp);
   const outer = createHash("sha256").update("ao-engine-source-hash-v1\n");
-  for (const file of files) {
-    const reader = snapshot.files.get(file);
-    if (reader === undefined) continue;
-    const digest = createHash("sha256")
-      .update(reader().replaceAll("\r\n", "\n"), "utf8")
-      .digest("hex");
-    outer.update(`file\0${file}\0${digest}\n`);
+  for (const f of files) {
+    const r = snapshot.files.get(f);
+    if (r === undefined) continue;
+    outer.update(
+      `file\0${f}\0${createHash("sha256").update(r().replaceAll("\r\n", "\n"), "utf8").digest("hex")}\n`,
+    );
   }
-  for (const pin of [...pinSet].sort(asciiCompare)) outer.update(`${pin}\n`);
+  for (const pin of [...pinSet].sort(cmp)) outer.update(`${pin}\n`);
   const fullHash = outer.digest("hex");
   return { hash: fullHash.slice(0, 16), fullHash, files };
 }

@@ -130,7 +130,7 @@ void test("extractRelativeImports follows static, dynamic, template, and re-expo
     '// import { ghost } from "./ghost-line.ts";',
     '/* export { ghost2 } from "./ghost-block.ts"; */',
     "const text = \"import x from './ghost-str.ts'\";",
-    'const re = /from "./ghost-re.ts"/u;',
+    'const re = /from ".\\/ghost-re.ts"/u;',
     'import { a } from "./alpha.ts";',
     'import "./side-effect.ts";',
     'const nested = `${[1].map((n) => `v:${n}`).join(",")}`;',

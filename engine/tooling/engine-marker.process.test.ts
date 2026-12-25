@@ -213,11 +213,10 @@ void test("merge_group and stale PRs behind main do not fail for other people's 
   writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v3-env-distinguish";\n' });
   git(root, "add", ".");
   git(root, "commit", "-qm", "change without marker on newMain");
-  const commitWithoutMarker = git(root, "rev-parse", "HEAD");
-  git(root, "update-ref", "refs/remotes/origin/main", forkPoint);
+  git(root, "update-ref", "refs/remotes/origin/main", newMain);
   const envPass = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root], {
     encoding: "utf8",
-    env: { ...process.env, CANDIDATE_BASE: commitWithoutMarker },
+    env: { ...process.env, CANDIDATE_BASE: forkPoint },
   });
   assert.equal(envPass.status, 0, envPass.stderr || envPass.stdout);
   const withoutEnv = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root], {
@@ -457,7 +456,10 @@ void test("F3/F5/F7/F8/F9: symlinked dirs, 100755/unreadable/non-hex/dir markers
   const validCommit = git(root, "rev-parse", "HEAD");
   assert.equal(evaluateMarker(root, { baseRef: "origin/main", headRef: validCommit }).status, "ok");
   assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "ok");
+});
 
+void test("F7/F8: readGitBlobs rejects missing/non-blob, two-commit revert passes, uncommitted edit prints note", (t) => {
+  const root = initFixtureRepo(t);
   const treeSha = git(root, "rev-parse", "HEAD^{tree}");
   assert.throws(
     () => readGitBlobs(root, ["0".repeat(40)], new Map()),
