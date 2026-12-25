@@ -1,4 +1,4 @@
-// #617 B7a P4c: unit, integration, wire-node, and silent-defer tests for nodeRoundPorts.
+// #617 B7a P4c: unit, integration, and silent-defer tests for nodeRoundPorts.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -14,7 +14,6 @@ import {
 import { after, test } from "node:test";
 
 import { parseAssets } from "../../core/entry.ts";
-import { runNodePorted } from "../../slice-router/wire-node.ts";
 import { recordGate, type Gate } from "../ledger/gate-state.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import {
@@ -346,21 +345,11 @@ void test("unported flags defer silently before any lock, write, gate state, or 
   );
 });
 
-void test("wire-node runs review-round natively on supported forms and falls back on Defer", async () => {
-  const repo = makeRepo("wire-node");
-  const sb = makeSandbox("wire-node", "preferences:\n  runtime:\n    engine: ts\n");
-  const noPyBin = join(TEMP, "no-py-bin");
-  mkdirSync(noPyBin, { recursive: true });
-  const pyMarker = join(TEMP, "wire-py-called");
-  writeFileSync(
-    join(noPyBin, "python3"),
-    `#!/bin/sh\necho "$@" >> ${JSON.stringify(pyMarker)}\nexit 99\n`,
-  );
-  chmodSync(join(noPyBin, "python3"), 0o755);
-  const [stdout, stderr]: [string[], string[]] = [[], []];
-  const rc = await runNodePorted(
+void test("runReviewRound with nodeRoundPorts runs supported forms natively and defers --cap", () => {
+  const repo = makeRepo("round-native");
+  const sb = makeSandbox("round-native", "preferences:\n  runtime:\n    engine: ts\n");
+  const ns = parsedNs(
     [
-      "review-round",
       "--ref",
       "PR-99",
       "--self",
@@ -373,32 +362,33 @@ void test("wire-node runs review-round natively on supported forms and falls bac
       "--now",
       "2026-12-25T10:00:00Z",
     ],
-    {
-      env: { ...sb.env, PATH: `${noPyBin}:${sb.env.PATH}` },
-      cwd: repo.cwd,
-      stdout: (t) => stdout.push(t),
-      stderr: (t) => stderr.push(t),
-    },
+    repo.cwd,
+    sb.home,
   );
-  assert.equal(rc, 0, stderr.join(""));
-  assert.equal(existsSync(pyMarker), false);
-  assert.ok(stdout.join("").includes("self-review: 1/2 for PR-99"));
+  const out: string[] = [];
+  const rc = runReviewRound(
+    ns,
+    nodeRoundPorts(ns, { env: sb.env, cwd: repo.cwd, print: (l) => out.push(l) }),
+  );
+  assert.equal(rc, 0);
+  assert.ok(out.join("\n").includes("self-review: 1/2 for PR-99"));
   assert.equal(readRows(sb.ledger).length, 1);
-  const sbCap = makeSandbox("wire-node-cap", "preferences:\n  runtime:\n    engine: ts\n");
+  const sbCap = makeSandbox("round-native-cap", "preferences:\n  runtime:\n    engine: ts\n");
+  const capNs = parsedNs(
+    ["--ref", "PR-99", "--cap", "--repo-dir", repo.cwd, "--ledger", sbCap.ledger],
+    repo.cwd,
+    sbCap.home,
+  );
   const capOut: string[] = [];
-  const capRc = await runNodePorted(
-    ["review-round", "--ref", "PR-99", "--cap", "--repo-dir", repo.cwd, "--ledger", sbCap.ledger],
-    {
-      env: { ...sbCap.env, PATH: `${noPyBin}:${sbCap.env.PATH}` },
-      cwd: repo.cwd,
-      stdout: (t) => capOut.push(t),
-      stderr: () => undefined,
-    },
+  assert.throws(
+    () =>
+      runReviewRound(
+        capNs,
+        nodeRoundPorts(capNs, { env: sbCap.env, cwd: repo.cwd, print: (l) => capOut.push(l) }),
+      ),
+    Defer,
   );
-  assert.deepEqual(
-    [capRc, capOut.join(""), readFileSync(sbCap.ledger, "utf8")],
-    [undefined, "", ""],
-  );
+  assert.deepEqual([capOut, readFileSync(sbCap.ledger, "utf8")], [[], ""]);
 });
 
 void test("F1: busy or deferred ledger lock during finish warns instead of throwing Defer after write", async () => {

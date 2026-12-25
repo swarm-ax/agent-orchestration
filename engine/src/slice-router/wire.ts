@@ -50,13 +50,7 @@ export type Dispatch = (
 /** A followed command's hook: Python's exit code once it ran, or `undefined` before it runs. */
 export type Follow = (
   argv: readonly string[],
-  ctx: {
-    env: Env;
-    cwd: string;
-    read: ReadBytes;
-    stdout?: (text: string) => void;
-    stderr: (text: string) => void;
-  },
+  ctx: { env: Env; cwd: string; read: ReadBytes; stderr: (text: string) => void },
 ) => Promise<number | undefined>;
 
 export interface WireOptions extends Hosting {
@@ -138,7 +132,7 @@ function write(
  * Writes `data` to stdout at once; `false` when it cannot be written (a closed pipe, a full disk).
  * A stream would raise that error later, as an uncaught one.
  */
-export function delivered(data: Buffer): boolean {
+function delivered(data: Buffer): boolean {
   const pause = new Int32Array(new SharedArrayBuffer(4));
   for (let at = 0; at < data.length;) {
     try {
@@ -377,14 +371,9 @@ export async function runPorted(
     record({ defer: held });
     return undefined;
   }
-  if (follow !== undefined)
-    return follow(argv.slice(1), {
-      env,
-      cwd,
-      read,
-      ...(options.stdout ? { stdout: options.stdout } : {}),
-      stderr: options.stderr ?? note,
-    });
+  if (follow !== undefined) {
+    return follow(argv.slice(1), { env, cwd, read, stderr: options.stderr ?? note });
+  }
   const route: RouteContext = {
     assets: loaded.assets,
     env,
