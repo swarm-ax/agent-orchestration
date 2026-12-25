@@ -1,0 +1,35 @@
+# Advisory check (not in branch protection) until coordinator decides (#842 N5, #618 comment 8067915324).
+name: Node bundle no-Python smoke
+
+on:
+  pull_request:
+    paths:
+      - skills/agent-orchestration/scripts/engine.mjs
+      - skills/agent-orchestration/scripts/engine-node.txt
+      - skills/agent-orchestration/scripts/engine.txt
+      - skills/agent-orchestration/scripts/orch-launcher.sh
+      - skills/agent-orchestration/scripts/orch
+      - engine/**
+      - .nvmrc
+      - .github/workflows/node-bundle-no-python.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  no-python-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    container:
+      image: node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run committed Node bundle without Python and with empty HOME
+        run: node engine/tooling/no-python-bundle-smoke.ts

@@ -67,7 +67,7 @@ function cleanup(dir: string): void {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-test("baseline: real launcher and bundle pass with isolated shared roots", () => {
+void test("baseline: real launcher and bundle pass with isolated shared roots", () => {
   const ctx = runSmoke();
   try {
     assert.equal(ctx.res.status, 0, ctx.out);
@@ -79,7 +79,7 @@ test("baseline: real launcher and bundle pass with isolated shared roots", () =>
   }
 });
 
-test("case 1: python3 by name in PATH fails with ENOENT", () => {
+void test("case 1: python3 by name in PATH fails with ENOENT", () => {
   const dir = makeTmp("ao-c1-");
   const launcher = makeFakeLauncher(
     dir,
@@ -96,7 +96,7 @@ test("case 1: python3 by name in PATH fails with ENOENT", () => {
   }
 });
 
-test("case 2: absolute path to absent python3 fails with ENOENT", () => {
+void test("case 2: absolute path to absent python3 fails with ENOENT", () => {
   const dir = makeTmp("ao-c2-");
   const absent = join(dir, "usr/bin/python3");
   const launcher = makeFakeLauncher(
@@ -114,7 +114,7 @@ test("case 2: absolute path to absent python3 fails with ENOENT", () => {
   }
 });
 
-test("case 3: python3 with -I -E -S and env -u PYTHONPATH fails with ENOENT", () => {
+void test("case 3: python3 with -I -E -S and env -u PYTHONPATH fails with ENOENT", () => {
   const dir = makeTmp("ao-c3-");
   const launcher = makeFakeLauncher(
     dir,
@@ -131,7 +131,7 @@ test("case 3: python3 with -I -E -S and env -u PYTHONPATH fails with ENOENT", ()
   }
 });
 
-test("case 4: detached child in new session cannot run Python", async () => {
+void test("case 4: detached child in new session cannot run Python", async () => {
   const dir = makeTmp("ao-c4-");
   const witness = join(dir, "witness");
   const launcher = makeFakeLauncher(
@@ -149,7 +149,7 @@ test("case 4: detached child in new session cannot run Python", async () => {
   }
 });
 
-test("case 5: process chain ending in python3 cannot run Python", async () => {
+void test("case 5: process chain ending in python3 cannot run Python", async () => {
   const dir = makeTmp("ao-c5-");
   const witness = join(dir, "witness");
   const step = join(dir, "step.sh");
@@ -173,7 +173,7 @@ test("case 5: process chain ending in python3 cannot run Python", async () => {
   }
 });
 
-test("case 6: hybrid-mode bundle leak outside HOME fails and delayed child cannot run Python", async () => {
+void test("case 6: hybrid-mode bundle leak outside HOME fails and delayed child cannot run Python", async () => {
   const dir = makeTmp("ao-c6-");
   const witness = join(dir, "witness");
   const leak = join(dir, "leak");
@@ -207,7 +207,7 @@ process.exit(1);`,
   }
 });
 
-test("case 7a: self-check fails and names executable python* under root", () => {
+void test("case 7a: self-check fails and names executable python* under root", () => {
   const root = makeTmp("ao-c7a-");
   const py = join(root, "usr/bin/python3.12");
   fs.mkdirSync(join(root, "usr/bin"), { recursive: true });
@@ -223,7 +223,7 @@ test("case 7a: self-check fails and names executable python* under root", () => 
   }
 });
 
-test("case 7b: self-check fails and names python/python3 found via command -v", () => {
+void test("case 7b: self-check fails and names python/python3 found via command -v", () => {
   const bin = makeTmp("ao-c7b-");
   const py = join(bin, "python3");
   fs.writeFileSync(py, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -238,7 +238,7 @@ test("case 7b: self-check fails and names python/python3 found via command -v", 
   }
 });
 
-test("case 8a: rejects write to shared root outside HOME", () => {
+void test("case 8a: rejects write to shared root outside HOME", () => {
   const dir = makeTmp("ao-c8a-");
   const shared = join(dir, "shared");
   fs.mkdirSync(shared, { recursive: true });
@@ -256,7 +256,7 @@ test("case 8a: rejects write to shared root outside HOME", () => {
   }
 });
 
-test("case 8b: rejects same-size overwrite with restored mtime in real HOME (ctimeMs)", () => {
+void test("case 8b: rejects same-size overwrite with restored mtime in real HOME (ctimeMs)", () => {
   const dir = makeTmp("ao-c8b-");
   const home = makeTmp("ao-c8b-home-");
   const target = join(home, "data.txt");
@@ -284,7 +284,7 @@ test("case 8b: rejects same-size overwrite with restored mtime in real HOME (cti
   }
 });
 
-test("case 8c: rejects write to $HOME/.. in hybrid probe (nested probeHome)", () => {
+void test("case 8c: rejects write to $HOME/.. in hybrid probe (nested probeHome)", () => {
   const dir = makeTmp("ao-c8c-");
   const bundle = makeFakeBundle(
     dir,
@@ -311,7 +311,7 @@ process.exit(1);`,
   }
 });
 
-test("case 9: snapshot cap fails closed even in the last root (real HOME)", () => {
+void test("case 9: snapshot cap fails closed even in the last root (real HOME)", () => {
   const root = makeTmp("ao-c9-");
   const shared = join(root, "shared");
   const home = join(root, "home");
@@ -334,7 +334,7 @@ test("case 9: snapshot cap fails closed even in the last root (real HOME)", () =
   }
 });
 
-test("contract: rejects wrong exit code on pass row", () => {
+void test("contract: rejects wrong exit code on pass row", () => {
   const dir = makeTmp("ao-exit-");
   const launcher = makeFakeLauncher(
     dir,
@@ -350,7 +350,7 @@ test("contract: rejects wrong exit code on pass row", () => {
   }
 });
 
-test("contract: rejects xfail row with wrong stderr", () => {
+void test("contract: rejects xfail row with wrong stderr", () => {
   const dir = makeTmp("ao-xf-");
   const launcher = makeFakeLauncher(
     dir,
@@ -366,7 +366,7 @@ test("contract: rejects xfail row with wrong stderr", () => {
   }
 });
 
-test("contract: rejects Python traceback and JS stack trace", () => {
+void test("contract: rejects Python traceback and JS stack trace", () => {
   const dir = makeTmp("ao-tb-");
   const launcher = makeFakeLauncher(
     dir,
@@ -382,7 +382,7 @@ test("contract: rejects Python traceback and JS stack trace", () => {
   }
 });
 
-test("contract: kills TERM-ignoring hung launcher promptly with SIGKILL", () => {
+void test("contract: kills TERM-ignoring hung launcher promptly with SIGKILL", () => {
   const dir = makeTmp("ao-hang-");
   const launcher = makeFakeLauncher(
     dir,
