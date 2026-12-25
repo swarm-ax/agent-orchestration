@@ -354,6 +354,6 @@ process.stdout.write(JSON.stringify(res));`,
   assert.equal(parsed.stdout?.includes(GATE_WARN), false, out);
   assert.equal(existsSync(gates), false, "gates.json should be cleared after holder updates it");
   const rows = normLedger(readOpt(ledger));
-  assert.equal(rows?.length, 1);
-  assert.equal((rows?.[0] as Record<string, unknown>).reason, "resolved-followups-done");
+  assert.ok(rows !== undefined && rows.length === 1);
+  assert.equal((rows[0] as Record<string, unknown>).reason, "resolved-followups-done");
 });

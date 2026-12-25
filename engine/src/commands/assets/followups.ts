@@ -21,6 +21,7 @@ import {
 } from "./followups-actions.ts";
 import * as fa from "./followups-archive.ts";
 import { editFollowups } from "./followups-edit.ts";
+import { clearGateFollowups, precheckGateUpdate } from "./followups-gates.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import {
   editAssetsTransaction,
@@ -44,6 +45,7 @@ type RunState = {
   scheduled: boolean;
   affected: YamlMap[];
   rekeyed: [string, YamlMap][];
+  gateRotate: number | undefined;
   archiveBody: string | undefined;
   durability: boolean;
   output: { exitCode: number; lines: string[] } | undefined;
@@ -51,6 +53,7 @@ type RunState = {
 type Ctx = {
   args: Args;
   argv: readonly string[];
+  env: Readonly<Record<string, string | undefined>>;
   harness: string | undefined;
   realPath: string;
   archivePath: string;
@@ -81,6 +84,7 @@ const newState = (): RunState => ({
   scheduled: false,
   affected: [],
   rekeyed: [],
+  gateRotate: undefined,
   archiveBody: undefined,
   durability: false,
   output: undefined,
@@ -203,7 +207,7 @@ function mutateAdd(
   fus.push(c);
 }
 function runTransform(ctx: Ctx, text: string) {
-  const { args, archivePath, harness, ledgerPath, nowIso, nowMs } = ctx;
+  const { args, archivePath, env, harness, ledgerPath, nowIso, nowMs } = ctx;
   const st = newState();
   const res = editFollowups(text, nowIso, (assets, fus) => {
     const durability = effectivePreference(assets, "daemon.durability", harness);
@@ -216,11 +220,11 @@ function runTransform(ctx: Ctx, text: string) {
       return;
     }
     if (args.op === "done" || args.op === "rekey") {
-      if (fs.existsSync(`${ledgerPath}.gates.json`)) deferNow("gate state update needs Python");
       const done = resolveDoneOrRekey(args.op, args.vals, fus, shQuote);
       if (!done.ok) throw new FollowupEditError(done.message, done.lines);
       st.affected = done.affected;
       st.rekeyed = done.rekeyed;
+      st.gateRotate = precheckGateUpdate(ledgerPath, text, assets, st.affected, env);
     } else {
       if (hasFloatExpireDays(text)) deferNow("float expire_after_days needs Python");
       stampUnseen(fus, nowIso);
@@ -238,9 +242,9 @@ function runTransform(ctx: Ctx, text: string) {
   });
   return { st, res };
 }
-function formatResult(args: Args, st: RunState): CommandResult {
+function formatResult(args: Args, st: RunState, gateLines: readonly string[]): CommandResult {
   const out = formatOutcome(args.op, args.vals, st, fa.displayText, shQuote);
-  return handled(out.exitCode, out.lines);
+  return handled(out.exitCode, [...gateLines, ...out.lines]);
 }
 function formatErr(error: unknown): CommandResult {
   if (error instanceof AssetsContentionError) return handled(1, [error.actionLine]);
@@ -278,7 +282,7 @@ function commitFollowups(
   durability: boolean,
   options?: FollowupsOptions,
 ): CommandResult {
-  const { args, argv, realPath, archivePath } = ctx;
+  const { args, argv, env, ledgerPath, nowIso, realPath, archivePath } = ctx;
   const ops: AssetsFileOps = { ...nodeAssetsFileOps(), ...options?.ops };
   let st = newState();
   try {
@@ -303,9 +307,6 @@ function commitFollowups(
         },
         { create: args.op === "add", argv, durability, ops, hooks },
       );
-    return st.output !== undefined
-      ? handled(st.output.exitCode, st.output.lines)
-      : formatResult(args, st);
   } catch (err) {
     if (deferralReason(err) !== undefined)
       return handled(1, [
@@ -313,6 +314,14 @@ function commitFollowups(
       ]);
     return formatErr(err);
   }
+  const gateLines: string[] = [];
+  if ((args.op === "done" || args.op === "rekey") && st.gateRotate !== undefined) {
+    const why = args.op === "rekey" ? "resolved-association" : "resolved-followups-done";
+    clearGateFollowups(ledgerPath, st.affected, nowIso, why, env, st.gateRotate, gateLines);
+  }
+  return st.output !== undefined
+    ? handled(st.output.exitCode, [...gateLines, ...st.output.lines])
+    : formatResult(args, st, gateLines);
 }
 function validateArgs(args: Args): CommandResult | undefined {
   const rekeyVal = args.vals.get("--rekey");
@@ -344,6 +353,7 @@ function execFollowups(argv: readonly string[], options?: FollowupsOptions): Com
   const ctx: Ctx = {
     args,
     argv,
+    env,
     harness: detectHarness(env),
     realPath,
     archivePath,
