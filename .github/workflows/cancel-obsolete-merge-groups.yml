@@ -7,6 +7,7 @@ on:
   workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [Native engine, TypeScript, validate]
     types: [completed]
+    branches: ['gh-readonly-queue/**']
 
 concurrency:
   group: cancel-obsolete-merge-groups
@@ -15,6 +16,7 @@ concurrency:
 permissions:
   actions: write
   contents: read
+  pull-requests: read
 
 jobs:
   cancel-obsolete-merge-groups:

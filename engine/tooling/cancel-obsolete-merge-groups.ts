@@ -4,15 +4,24 @@ import { readFileSync } from "node:fs";
 export const DEFAULT_GRACE_MS = 20_000;
 export const GRACE_MS_ENV = "CANCEL_OBSOLETE_GRACE_MS";
 
-const QUERIED_STATUSES = ["queued", "in_progress"] as const;
+const QUERIED_STATUSES = ["queued", "in_progress", "waiting", "pending", "requested"] as const;
+const ACTIVE_STATUSES = new Set<string>([
+  "queued",
+  "in_progress",
+  "waiting",
+  "pending",
+  "requested",
+]);
 const MAX_PAGES = 20;
+const MAX_QUEUE_RETRIES = 2;
+const QUEUE_RETRY_DELAY_MS = 1_500;
+const TOTAL_COUNT_CHANGED_REASON = "queue totalCount changed during pagination";
 const SHA_RE = /^[0-9a-f]{40}$/u;
 const POS_INT_RE = /^[1-9]\d*$/u;
 const NON_NEG_INT_RE = /^(?:0|[1-9]\d*)$/u;
 const WORKFLOW_FILE_RE = /^[A-Za-z0-9._-]+\.ya?ml$/u;
 const SEGMENT_RE = /^[\w.-]+$/u;
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
-const ACTIVE_STATUSES = new Set(["queued", "in_progress", "waiting", "pending", "requested"]);
 const SUPPORTED_EVENTS = new Set(["merge_group", "push", "workflow_run"]);
 
 export type QueueSnapshot =
@@ -43,8 +52,10 @@ export type MergeGroupRun = {
   readonly status: string;
   readonly headSha: string;
   readonly headBranch: string;
+  readonly path?: string;
   readonly createdAtMs: number;
   readonly runStartedAtMs?: number;
+  readonly runAttempt?: number;
 };
 
 export type CancelPlan = {
@@ -54,6 +65,7 @@ export type CancelPlan = {
 };
 
 export type CancelContext = {
+  readonly eventName: string;
   readonly owner: string;
   readonly repo: string;
   readonly baseBranch: string;
@@ -65,6 +77,7 @@ export type CancelContext = {
 export type CancelDeps = {
   readonly readFile: (path: string) => string;
   readonly nowMs: () => number;
+  readonly sleep?: (ms: number) => void;
   readonly ghGraphql: (query: string, vars: Readonly<Record<string, string>>) => unknown;
   readonly ghRest: (method: "GET" | "POST", path: string) => unknown;
   readonly log: (line: string) => void;
@@ -95,6 +108,9 @@ const emptyPlan = (reason: string, failedClosed = false): CancelPlan => ({
 const failedPlan = (reason: string): CancelPlan => emptyPlan(reason, true);
 const isValidBranch = (b: string | undefined): b is string =>
   b !== undefined && BRANCH_RE.test(b) && !b.includes("..");
+const defaultSleep = (ms: number): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
 
 export function parseGraceMs(env: Readonly<Record<string, string | undefined>>): number | string {
   const raw = env[GRACE_MS_ENV];
@@ -119,25 +135,43 @@ function validateLiveQueue(queue: QueueSnapshot): ReadonlySet<string> | string {
   return liveShas;
 }
 
-function shouldCancelRun(
-  run: MergeGroupRun,
-  liveShas: ReadonlySet<string>,
-  branchPrefix: string,
-  readStartedAtMs: number,
-  graceMs: number,
-): boolean {
+type RunCheckCtx = {
+  readonly liveShas: ReadonlySet<string>;
+  readonly prefix: string;
+  readonly workflowPaths: ReadonlySet<string> | undefined;
+  readonly ownRunId: number | undefined;
+  readonly ownHeadSha: string | undefined;
+  readonly eventName: string | undefined;
+  readonly readStartedAtMs: number;
+  readonly graceMs: number;
+};
+
+function isPastGrace(run: MergeGroupRun, readStartedAtMs: number, graceMs: number): boolean {
+  if (!Number.isFinite(run.createdAtMs) || run.createdAtMs <= 0) return false;
+  const isRerun = run.runAttempt !== undefined && run.runAttempt > 1;
+  const startedMs = run.runStartedAtMs;
+  if (isRerun && startedMs !== undefined && (!Number.isFinite(startedMs) || startedMs <= 0))
+    return false;
+  // Use createdAtMs by default; use runStartedAtMs only for re-runs (run_attempt > 1).
+  const refMs =
+    isRerun && startedMs !== undefined && startedMs > run.createdAtMs ? startedMs : run.createdAtMs;
+  return readStartedAtMs - refMs >= graceMs;
+}
+
+function shouldCancelRun(run: MergeGroupRun, ctx: RunCheckCtx): boolean {
   if (run.event !== "merge_group" || !ACTIVE_STATUSES.has(run.status)) return false;
   if (posInt(run.id) === undefined) return false;
+  if (ctx.ownRunId !== undefined && run.id === ctx.ownRunId) return false;
+  if (ctx.workflowPaths !== undefined) {
+    if (typeof run.path !== "string" || !ctx.workflowPaths.has(run.path)) return false;
+  }
   const headSha = sha40(run.headSha);
   // Load-bearing rule: never cancel a run whose head SHA is still live in the queue.
-  if (headSha === undefined || liveShas.has(headSha)) return false;
-  if (!run.headBranch.startsWith(branchPrefix)) return false;
-  if (!Number.isFinite(run.createdAtMs) || run.createdAtMs <= 0) return false;
-  const startedMs = run.runStartedAtMs;
-  if (startedMs !== undefined && (!Number.isFinite(startedMs) || startedMs <= 0)) return false;
-  const runRefMs =
-    startedMs !== undefined && startedMs > run.createdAtMs ? startedMs : run.createdAtMs;
-  return readStartedAtMs - runRefMs >= graceMs;
+  if (headSha === undefined || ctx.liveShas.has(headSha)) return false;
+  if (ctx.eventName === "push" && ctx.ownHeadSha !== undefined && headSha === ctx.ownHeadSha)
+    return false;
+  if (!run.headBranch.startsWith(ctx.prefix)) return false;
+  return isPastGrace(run, ctx.readStartedAtMs, ctx.graceMs);
 }
 
 export function planObsoleteMergeGroupCancellations(params: {
@@ -145,9 +179,19 @@ export function planObsoleteMergeGroupCancellations(params: {
   readonly runs: readonly MergeGroupRun[];
   readonly ownRunId?: number;
   readonly ownHeadSha?: string;
+  readonly eventName?: string;
+  readonly workflowFiles?: readonly string[];
   readonly graceMs?: number;
 }): CancelPlan {
-  const { queue, runs, ownRunId, ownHeadSha, graceMs = DEFAULT_GRACE_MS } = params;
+  const {
+    queue,
+    runs,
+    ownRunId,
+    ownHeadSha,
+    eventName,
+    workflowFiles,
+    graceMs = DEFAULT_GRACE_MS,
+  } = params;
   if (ownRunId !== undefined && posInt(ownRunId) === undefined)
     return emptyPlan("invalid own run id");
   if (ownHeadSha !== undefined && sha40(ownHeadSha) === undefined)
@@ -156,10 +200,22 @@ export function planObsoleteMergeGroupCancellations(params: {
   const liveShas = validateLiveQueue(queue);
   if (typeof liveShas === "string" || queue.status !== "ok")
     return failedPlan(typeof liveShas === "string" ? liveShas : "invalid queue");
-  const prefix = `gh-readonly-queue/${queue.baseBranch}/`;
+  const workflowPaths =
+    workflowFiles !== undefined
+      ? new Set(workflowFiles.map((file) => `.github/workflows/${file}`))
+      : undefined;
+  const checkCtx: RunCheckCtx = {
+    liveShas,
+    prefix: `gh-readonly-queue/${queue.baseBranch}/`,
+    workflowPaths,
+    ownRunId,
+    ownHeadSha,
+    eventName,
+    readStartedAtMs: queue.readStartedAtMs,
+    graceMs,
+  };
   const ids = new Set<number>();
-  for (const run of runs)
-    if (shouldCancelRun(run, liveShas, prefix, queue.readStartedAtMs, graceMs)) ids.add(run.id);
+  for (const run of runs) if (shouldCancelRun(run, checkCtx)) ids.add(run.id);
   const cancelIds = [...ids].sort((a, b) => a - b);
   return {
     cancelIds,
@@ -223,34 +279,47 @@ export function parseQueueResponse(
       };
 }
 
+function parseWorkflowRun(rawRun: unknown): MergeGroupRun | undefined {
+  const item = rec(rawRun);
+  if (item === undefined) return undefined;
+  const id = posInt(item.id);
+  const event = nonEmptyStr(item.event);
+  const status = nonEmptyStr(item.status);
+  const headSha = sha40(item.head_sha);
+  const headBranch = nonEmptyStr(item.head_branch);
+  const createdAtMs = parseIsoMs(item.created_at);
+  if (
+    id === undefined ||
+    event === undefined ||
+    status === undefined ||
+    headSha === undefined ||
+    headBranch === undefined ||
+    createdAtMs === undefined
+  )
+    return undefined;
+  const path = nonEmptyStr(item.path);
+  const runStartedAtMs = parseIsoMs(item.run_started_at);
+  const runAttempt = posInt(item.run_attempt);
+  return {
+    id,
+    event,
+    status,
+    headSha,
+    headBranch,
+    ...(path !== undefined ? { path } : {}),
+    createdAtMs,
+    ...(runStartedAtMs !== undefined ? { runStartedAtMs } : {}),
+    ...(runAttempt !== undefined ? { runAttempt } : {}),
+  };
+}
+
 export function parseWorkflowRunsResponse(raw: unknown): MergeGroupRun[] | undefined {
   const list = rec(raw)?.workflow_runs;
   if (!Array.isArray(list)) return undefined;
   const runs: MergeGroupRun[] = [];
   for (const rawRun of list) {
-    const item = rec(rawRun);
-    if (item === undefined) continue;
-    const id = posInt(item.id);
-    const event = nonEmptyStr(item.event);
-    const status = nonEmptyStr(item.status);
-    const headSha = sha40(item.head_sha);
-    const headBranch = nonEmptyStr(item.head_branch);
-    const createdAtMs = parseIsoMs(item.created_at);
-    if (
-      id === undefined ||
-      event === undefined ||
-      status === undefined ||
-      headSha === undefined ||
-      headBranch === undefined ||
-      createdAtMs === undefined
-    )
-      continue;
-    const runStartedAtMs = parseIsoMs(item.run_started_at);
-    runs.push(
-      runStartedAtMs === undefined
-        ? { id, event, status, headSha, headBranch, createdAtMs }
-        : { id, event, status, headSha, headBranch, createdAtMs, runStartedAtMs },
-    );
+    const parsed = parseWorkflowRun(rawRun);
+    if (parsed !== undefined) runs.push(parsed);
   }
   return runs;
 }
@@ -318,7 +387,15 @@ export function parseContext(
     env,
   );
   if (baseBranch === undefined) return `invalid base branch for ${eventName}`;
-  return { owner: repoPair[0], repo: repoPair[1], baseBranch, workflowFiles, ownRunId, ownHeadSha };
+  return {
+    eventName,
+    owner: repoPair[0],
+    repo: repoPair[1],
+    baseBranch,
+    workflowFiles,
+    ownRunId,
+    ownHeadSha,
+  };
 }
 
 const MERGE_QUEUE_QUERY = `query($owner: String!, $repo: String!, $branch: String!, $after: String) {
@@ -333,7 +410,7 @@ const MERGE_QUEUE_QUERY = `query($owner: String!, $repo: String!, $branch: Strin
   }
 }`;
 
-function fetchQueueSnapshot(
+function fetchQueueAttempt(
   ctx: CancelContext,
   readStartedAtMs: number,
   ghGraphql: CancelDeps["ghGraphql"],
@@ -354,7 +431,7 @@ function fetchQueueSnapshot(
     if (page.status !== "ok") return page;
     expectedTotal ??= page.totalCount;
     if (page.totalCount !== expectedTotal)
-      return { status: "error", reason: "queue totalCount changed during pagination" };
+      return { status: "error", reason: TOTAL_COUNT_CHANGED_REASON };
     nodeCount += page.nodeCount;
     headShas.push(...page.headShas);
     if (!page.hasNextPage)
@@ -374,9 +451,29 @@ function fetchQueueSnapshot(
   return { status: "error", reason: "incomplete queue page: hasNextPage true after max pages" };
 }
 
+function fetchQueueSnapshot(
+  ctx: CancelContext,
+  readStartedAtMs: number,
+  deps: CancelDeps,
+): QueueSnapshot {
+  const sleep = deps.sleep ?? defaultSleep;
+  for (let attempt = 0; attempt <= MAX_QUEUE_RETRIES; attempt++) {
+    const snapshot = fetchQueueAttempt(ctx, readStartedAtMs, deps.ghGraphql);
+    if (
+      snapshot.status === "error" &&
+      snapshot.reason === TOTAL_COUNT_CHANGED_REASON &&
+      attempt < MAX_QUEUE_RETRIES
+    ) {
+      sleep(QUEUE_RETRY_DELAY_MS);
+      continue;
+    }
+    return snapshot;
+  }
+  return { status: "error", reason: TOTAL_COUNT_CHANGED_REASON };
+}
+
 function fetchRunsForStatus(
   ctx: CancelContext,
-  wf: string,
   status: (typeof QUERIED_STATUSES)[number],
   ghRest: CancelDeps["ghRest"],
 ): MergeGroupRun[] | string {
@@ -385,7 +482,7 @@ function fetchRunsForStatus(
   for (let page = 1; page <= MAX_PAGES; page++) {
     const raw = ghRest(
       "GET",
-      `repos/${ctx.owner}/${ctx.repo}/actions/workflows/${wf}/runs?event=merge_group&status=${status}&per_page=100&page=${page}`,
+      `repos/${ctx.owner}/${ctx.repo}/actions/runs?event=merge_group&status=${status}&per_page=100&page=${page}`,
     );
     const list = rec(raw)?.workflow_runs;
     const parsed = parseWorkflowRunsResponse(raw);
@@ -396,10 +493,10 @@ function fetchRunsForStatus(
     if (totalCount !== undefined) {
       if (rawCount >= totalCount) return collected;
       if (list.length === 0)
-        return `incomplete workflow runs page for ${wf} (${status}): truncated at ${rawCount}/${totalCount}`;
+        return `incomplete workflow runs page (${status}): truncated at ${rawCount}/${totalCount}`;
     } else if (list.length < 100) return collected;
   }
-  return `incomplete workflow runs page for ${wf} (${status}): exceeded ${MAX_PAGES} pages`;
+  return `incomplete workflow runs page (${status}): exceeded ${MAX_PAGES} pages`;
 }
 
 export function runCancelObsoleteMergeGroups(
@@ -416,32 +513,34 @@ export function runCancelObsoleteMergeGroups(
     return emptyPlan("failed to parse event payload");
   }
   if (typeof ctx === "string") return emptyPlan(ctx);
+  // Capture readStartedAtMs once before the first GraphQL attempt so retries never weaken grace.
+  const readStartedAtMs = deps.nowMs();
   let queue: QueueSnapshot;
   try {
-    queue = fetchQueueSnapshot(ctx, deps.nowMs(), deps.ghGraphql);
+    queue = fetchQueueSnapshot(ctx, readStartedAtMs, deps);
   } catch {
     return failedPlan("queue read failed: gh graphql call failed");
   }
   if (queue.status !== "ok") return failedPlan(`queue read failed: ${queue.reason}`);
   if (!queue.complete) return failedPlan("queue snapshot incomplete");
   const runs: MergeGroupRun[] = [];
-  for (const wf of ctx.workflowFiles) {
-    for (const status of QUERIED_STATUSES) {
-      let result: MergeGroupRun[] | string;
-      try {
-        result = fetchRunsForStatus(ctx, wf, status, deps.ghRest);
-      } catch {
-        return failedPlan(`workflow runs read failed for ${wf} (${status})`);
-      }
-      if (typeof result === "string") return failedPlan(result);
-      runs.push(...result);
+  for (const status of QUERIED_STATUSES) {
+    let result: MergeGroupRun[] | string;
+    try {
+      result = fetchRunsForStatus(ctx, status, deps.ghRest);
+    } catch {
+      return failedPlan(`workflow runs read failed (${status})`);
     }
+    if (typeof result === "string") return failedPlan(result);
+    runs.push(...result);
   }
   const plan = planObsoleteMergeGroupCancellations({
     queue,
     runs,
     ownRunId: ctx.ownRunId,
     ownHeadSha: ctx.ownHeadSha,
+    eventName: ctx.eventName,
+    workflowFiles: ctx.workflowFiles,
     graceMs,
   });
   for (const id of plan.cancelIds) {

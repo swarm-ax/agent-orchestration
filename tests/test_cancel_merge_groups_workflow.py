@@ -31,6 +31,7 @@ class CancelObsoleteMergeGroupsWorkflowTests(unittest.TestCase):
         self.assertRegex(text, r"(?m)^  push:\s*\n    branches: \[main\]\s*$")
         self.assertIn("workflow_run:", text)
         self.assertIn("types: [completed]", text)
+        self.assertIn("branches: ['gh-readonly-queue/**']", text)
         for workflow_name in ("Native engine", "TypeScript", "validate"):
             self.assertIn(workflow_name, text)
 
@@ -41,11 +42,11 @@ class CancelObsoleteMergeGroupsWorkflowTests(unittest.TestCase):
         self.assertIn("group:", concurrency)
         self.assertIn("cancel-in-progress: false", concurrency)
 
-        # Minimal permissions: actions: write, contents: read (no pull-requests: read / issues: write)
+        # Minimal permissions: actions: write, contents: read, pull-requests: read (GraphQL mergeQueue)
         self.assertIn("actions: write", text)
         self.assertIn("contents: read", text)
+        self.assertIn("pull-requests: read", text)
         self.assertNotIn("pull-requests: write", text)
-        self.assertNotIn("pull-requests: read", text)
         self.assertNotIn("issues: write", text)
 
         # Actions pinned by 40-char SHA
