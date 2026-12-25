@@ -16,7 +16,18 @@ import { deferNow } from "./types.ts";
 const NUMBERED = pythonRegex(String.raw`(?:#|/(?:pull|issues)/)0*([1-9][0-9]*)/?\Z`);
 
 // `#5-#9` and a link's `/5-9`: Python reads every number of the range.
-const RANGE = pythonRegex(String.raw`(?:#|/(?:pull|issues)/)[0-9]+\)?\s*[-\u2013\u2014]\s*#?[0-9]`);
+const RANGE = pythonRegex(
+  String.raw`(?:#|/(?:pull|issues)/)([0-9]+)\)?\s*[-\u2013\u2014]\s*#?([0-9]+)`,
+);
+
+function ranged(text: string, number: number): boolean {
+  let rest = text;
+  for (let found = RANGE.exec(rest); found !== null; found = RANGE.exec(rest)) {
+    if (Number(found[1]) <= number && number <= Number(found[2])) return true;
+    rest = rest.slice(found.index + found[0].length);
+  }
+  return false;
+}
 
 function mayBeOpen(
   path: string,
@@ -48,7 +59,7 @@ export function requireNoOwnerDecision(
   const spelled = (text: string): boolean =>
     number === undefined
       ? text.toLowerCase().includes(wanted.toLowerCase())
-      : named.test(text) || RANGE.test(text);
+      : named.test(text) || ranged(text, Number(number));
   for (const { path, text } of planTexts(host.plansDir)) {
     if (!spelled(text)) continue;
     let open: boolean;

@@ -237,6 +237,10 @@ export const answered: readonly Case[] = [
     name: "a reviewer of the author's family",
     args: [...ROLE, "--ref", "#7", "--available", "claude:claude-opus-5-5"],
   },
+  {
+    name: "an owner question over ranges that leave the number out",
+    plan: planOf("yes: ship it?", "pending").replace("#7", "#2-#4, #8-9, 2026-12-01"),
+  },
   { name: "a plan row that needs no owner", plan: planOf("no", "pending") },
   {
     name: "a closed plan's open question",
@@ -302,7 +306,7 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
   },
   {
     name: "an owner question over a range",
-    plan: planOf("yes: ship it?", "pending").replace("#7", "#5-#9"),
+    plan: planOf("yes: ship it?", "pending").replace("#7", "#1-#2 and #5-#9"),
     reason: owner,
   },
   {
