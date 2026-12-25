@@ -22,8 +22,8 @@ export class MalformedRowError extends Error {}
 /** A ledger row with its position among all ledger lines. */
 export type Entry = readonly [pos: number, row: PyObject];
 export interface ReadOptions {
-  /** The `event` values kept; every other line is still counted. */
-  readonly events: readonly string[];
+  /** The `event` values kept; omit to keep every dict row. Every other line is still counted. */
+  readonly events?: readonly string[];
   /** `strict=True`: an unreadable ledger raises instead of ending the rows. */
   readonly strict: boolean;
   readonly validate?: boolean;
@@ -118,7 +118,8 @@ function unique(line: string): PyJson {
 
 /** `json.loads(line)` as `_decode_lines` takes it; a kept row that repeats a key defers. */
 function decoded(line: string, options: ReadOptions): PyObject | undefined | null {
-  const asked = (event: unknown) => typeof event === "string" && options.events.includes(event);
+  const asked = (event: unknown) =>
+    options.events === undefined || (typeof event === "string" && options.events.includes(event));
   const quick = parsed(line);
   if (quick !== undefined && !asked(Object.hasOwn(quick, "event") ? quick["event"] : undefined))
     return undefined;
@@ -153,7 +154,9 @@ function reject(segment: string, number: number): never {
 export function* reviewEntries(path: string, options: ReadOptions): Generator<Entry> {
   const fail = failure(options);
   const request: ReadRequest = {
-    ...(options.validate === true ? {} : { events: options.events }),
+    ...(options.validate === true || options.events === undefined
+      ? {}
+      : { events: options.events }),
     stable: true,
     fail,
     ...(options.afterRead === undefined ? {} : { afterRead: options.afterRead }),

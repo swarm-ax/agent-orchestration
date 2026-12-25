@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { preference } from "../core/assets.ts";
-import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
@@ -20,18 +20,25 @@ function among(map: YamlMap, key: string, choices: readonly string[]): boolean {
   return !map.has(key) || (typeof value === "string" && choices.includes(value));
 }
 
+const validEfforts = (value: YamlValue | undefined): boolean =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  new Set(value).size === value.length &&
+  value.every((effort) => typeof effort === "string" && EFFORTS.includes(effort));
+
 const efforts = (value: YamlValue | undefined): boolean =>
+  value === undefined || validEfforts(value);
+
+const modelEfforts = (value: YamlValue | undefined): boolean =>
   value === undefined ||
-  (Array.isArray(value) &&
-    value.length > 0 &&
-    new Set(value).size === value.length &&
-    value.every((effort) => typeof effort === "string" && EFFORTS.includes(effort)));
+  (value instanceof Map &&
+    [...value].every(([mid, list]) => strip(mid) !== "" && validEfforts(list)));
 
 /** A pool `_read_assets(validate=True)` has nothing to say about, and select nothing extra to read. */
 function requireQuietPool(pool: YamlValue): void {
   if (!(pool instanceof Map)) return deferNow("a provider is not a mapping");
   // A cap reads the ledger's reservations and a manual reset runs a second selection.
-  if (["max_concurrent", "manual_reset", "model_efforts", "tpm_limit"].some((key) => pool.has(key)))
+  if (["max_concurrent", "manual_reset", "tpm_limit"].some((key) => pool.has(key)))
     deferNow("a provider cap or manual reset needs Python");
   const probe = pool.get("probe");
   const groups = pool.get("groups") ?? [];
@@ -40,6 +47,7 @@ function requireQuietPool(pool: YamlValue): void {
     among(pool, "status", STATUSES) &&
     among(pool, "service_tier", ["default"]) &&
     efforts(pool.get("efforts")) &&
+    modelEfforts(pool.get("model_efforts")) &&
     !(probe instanceof Map && probe.has("home")) &&
     Array.isArray(groups) &&
     groups.every(

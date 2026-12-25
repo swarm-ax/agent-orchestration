@@ -82,8 +82,12 @@ export type Case = {
   dir?: string;
   /** Extra environment variables. */
   env?: Record<string, string>;
-  /** The work folder becomes a git checkout whose `origin` is this URL. */
+  /** The work folder becomes a git checkout whose `origin` is this URL (none when empty). */
   git?: string;
+  /** Runs from this folder inside the work folder, where `files` are then written. */
+  inside?: string;
+  /** The home's global git config; the TypeScript side then gets `HOME` too, as Python does. */
+  gitconfig?: string;
 };
 type Box = { dir: string; home: string; work: string };
 function build(c: Case): Box {
@@ -95,13 +99,16 @@ function build(c: Case): Box {
     mkdirSync(dirname(join(home, name)), { recursive: true });
     writeFileSync(join(home, name), body);
   }
-  for (const [name, body] of Object.entries(c.files ?? {})) writeFileSync(join(work, name), body);
-  if (c.link !== undefined) symlinkSync(c.link[1], join(work, c.link[0]));
-  if (c.dir !== undefined) mkdirSync(join(work, c.dir));
   if (c.git !== undefined) {
     execFileSync("git", ["init", "-q", work]);
-    execFileSync("git", ["-C", work, "remote", "add", "origin", c.git]);
+    if (c.git !== "") execFileSync("git", ["-C", work, "remote", "add", "origin", c.git]);
   }
+  const at = c.inside === undefined ? work : join(work, c.inside);
+  mkdirSync(at, { recursive: true });
+  for (const [name, body] of Object.entries(c.files ?? {})) writeFileSync(join(at, name), body);
+  if (c.gitconfig !== undefined) writeFileSync(join(home, ".gitconfig"), c.gitconfig);
+  if (c.link !== undefined) symlinkSync(c.link[1], join(work, c.link[0]));
+  if (c.dir !== undefined) mkdirSync(join(work, c.dir));
   return { dir, home, work };
 }
 function tree(dir: string): Record<string, string> {
@@ -114,22 +121,19 @@ function tree(dir: string): Record<string, string> {
   }
   return out;
 }
-const envOf = (
-  box: Box,
-  place?: "home",
-  noHome?: true,
-  extra?: Record<string, string>,
-): PlansEnv => ({
-  cwd: place === "home" ? box.home : box.work,
+const placeOf = (c: Case, box: Box): string =>
+  c.cwd === "home" ? box.home : c.inside === undefined ? box.work : join(box.work, c.inside);
+const envOf = (box: Box, c: Case): PlansEnv => ({
+  cwd: placeOf(c, box),
   assetsPath: join(box.home, "assets.yaml"),
-  home: noHome === true ? "" : box.home,
+  home: c.noHome === true ? "" : box.home,
   repoRoot: box.work,
-  env: { PATH, ...extra },
+  env: { PATH, ...(c.gitconfig !== undefined && { HOME: box.home }), ...c.env },
 });
 
 const oracleRun = (c: Case, refBox: Box) =>
   spawnSync(orch.file, [...orch.lead, "item", ...c.args], {
-    cwd: c.cwd === "home" ? refBox.home : refBox.work,
+    cwd: placeOf(c, refBox),
     encoding: "utf8",
     env: {
       HOME: refBox.home,
@@ -147,9 +151,7 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
       try {
         if (c.defers === true) {
           const before = [tree(box.home), tree(box.work)];
-          const res = guardDefer(["item", ...c.args], () =>
-            runPlansItem(c.args, envOf(box, c.cwd, c.noHome, c.env)),
-          );
+          const res = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
           assert.equal(res.status, "defer", JSON.stringify(res));
           if (c.reason !== undefined)
             assert.ok(JSON.stringify(res).includes(c.reason), JSON.stringify(res));
@@ -164,9 +166,7 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
           return;
         }
         const py = oracleRun(c, refBox);
-        const ts = guardDefer(["item", ...c.args], () =>
-          runPlansItem(c.args, envOf(box, c.cwd, c.noHome, c.env)),
-        );
+        const ts = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
         assert.equal(ts.status, "handled", JSON.stringify(ts));
         // The JSON page names the plan's real path, which differs between the two sandboxes.
         const same = (text: string, b: Box): string => text.replaceAll(b.work, "<work>");
