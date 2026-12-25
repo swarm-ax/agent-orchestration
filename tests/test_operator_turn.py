@@ -1,5 +1,6 @@
 """Operator turn: one holder per resource, tokenized TTL, audited break, no OS lock held between calls."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -184,6 +185,27 @@ class OperatorTurn(_OrchCliFixture):
         self.assertIn("pass either --token or --token-file, not both", out)
         self.turn("verify", f"--token={token}", "--token-file", str(self.tokens), want=1)
         self.assertIn("verified: True", self.turn("verify", f"--token={token}"))
+
+    def test_dash_leading_token_is_accepted_via_equals_and_token_file(self):
+        token = "-dash-leading-token-0123456789ab"
+        turns = self.root / "operator-turns"
+        turns.mkdir(exist_ok=True)
+        stem = hashlib.sha256(RES[1].encode("utf-8")).hexdigest()[:32]
+        lease = {
+            "owner": "thread-1",
+            "operation": "restart pool",
+            "fingerprint": None,
+            "token_sha256": hashlib.sha256(token.encode("utf-8")).hexdigest(),
+            "acquired_at": T0,
+            "expires_at": "2026-12-01T10:15:00+00:00",
+        }
+        (turns / f"{stem}.json").write_text(json.dumps(lease, sort_keys=True) + "\n", encoding="utf-8")
+        self.tokens.write_text(token, encoding="utf-8")
+        out = self.turn("verify", f"--token={token}", "--token-file", str(self.tokens), want=1)
+        self.assertIn("pass either --token or --token-file, not both", out)
+        self.assertIn("verified: True", self.turn("verify", f"--token={token}"))
+        self.assertIn("verified: True", self.turn("verify", *self.holder()))
+        self.assertIn("state: free", self.turn("release", f"--token={token}"))
 
     def test_corrupt_lease_fields_fail_closed(self):
         self.acquire()
