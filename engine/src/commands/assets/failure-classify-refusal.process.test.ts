@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { deferralReason } from "../shared/result.ts";
 import {
   capabilityFailure,
@@ -35,7 +36,6 @@ import {
   handleRefusalFailure,
   REFUSAL_COMMAND_CHARS,
 } from "./entry-failure.ts";
-import { type FailureEnv } from "./failure-args.ts";
 import { scanRefusals } from "./failure-ledger.ts";
 
 const scripts = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
@@ -57,7 +57,11 @@ function sandbox(t: TestContext): {
   home: string;
   ledger: string;
   assetsPath: string;
-  env: FailureEnv;
+  env: Parameters<typeof handleRefusalFailure>[0]["env"] & {
+    cwd: string;
+    assetsPath: string;
+    env: Readonly<Record<string, string | undefined>>;
+  };
 } {
   const dir = mkdtempSync(join(tmpdir(), "ao-ac16b-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -67,7 +71,13 @@ function sandbox(t: TestContext): {
   writeFileSync(join(state, "host-id"), HOST, { mode: 0o600 });
   const assetsPath = join(home, "assets.yaml");
   writeFileSync(assetsPath, BASE_ASSETS);
-  const env: FailureEnv = {
+  const env: {
+    cwd: string;
+    assetsPath: string;
+    env: Readonly<Record<string, string | undefined>>;
+    skillVersion: string;
+    durable: boolean;
+  } = {
     cwd: dir,
     assetsPath,
     env: {
@@ -108,13 +118,13 @@ await test("constants and parseKnown match Python orch_failure.py", () => {
   const parsed = parseKnown(["foo\\s+bar=>rerun", "baz=>do  something   else"]);
   assert.equal(parsed.length, 2);
   assert.equal(parsed[0]?.regexText, "foo\\s+bar");
-  assert.equal(parsed[0]?.action, RERUN_ACTION_TEXT);
+  assert.equal(parsed[0].action, RERUN_ACTION_TEXT);
   assert.equal(parsed[1]?.action, "do something else");
 
-  assert.throws(() => parseKnown(["missing-sep"]), /--known needs REGEX=>ACTION/);
-  assert.throws(() => parseKnown(["=>action"]), /--known needs REGEX=>ACTION/);
-  assert.throws(() => parseKnown(["pat=>   "]), /--known needs REGEX=>ACTION/);
-  assert.throws(() => parseKnown(["[unclosed=>act"]), /--known regex/);
+  assert.throws(() => parseKnown(["missing-sep"]), pythonRegex("--known needs REGEX=>ACTION"));
+  assert.throws(() => parseKnown(["=>action"]), pythonRegex("--known needs REGEX=>ACTION"));
+  assert.throws(() => parseKnown(["pat=>   "]), pythonRegex("--known needs REGEX=>ACTION"));
+  assert.throws(() => parseKnown(["[unclosed=>act"]), pythonRegex("--known regex"));
 });
 
 await test("classifyFailure and capabilityFailure match Python differentially", () => {
@@ -175,14 +185,18 @@ print(json.dumps(out))`,
   ) as Array<{ cls: string; hit: string | null; hasReset: boolean; cap: string | null }>;
 
   for (let i = 0; i < cases.length; i += 1) {
-    const c = cases[i]!;
-    const expected = py[i]!;
+    const c = cases[i];
+    const expected = py[i];
+    assert.ok(c !== undefined && expected !== undefined);
     const actual = classifyFailure(c.msg, NOW_MS, {
       known: parseKnown(c.known),
-      refusals: c.refusal.map((p) => new RegExp(p)),
-      refusalText: c.text.map((p) => new RegExp(p, "i")),
+      refusals: c.refusal.map((p) => pythonRegex(p)),
+      refusalText: c.text.map((p) => pythonRegex(p, "i")),
     });
-    const text = c.msg.split(/\s+/).filter(Boolean).join(" ");
+    const text = c.msg
+      .split(pythonRegex(String.raw`\s+`, "g"))
+      .filter(Boolean)
+      .join(" ");
     assert.equal(actual.cls, expected.cls, `case ${i} (${c.msg})`);
     assert.equal(actual.knownHit?.regexText ?? null, expected.hit, `case ${i} hit`);
     assert.equal(actual.resetMs !== null, expected.hasReset, `case ${i} reset`);
@@ -207,22 +221,21 @@ await test("refusalSelectors and compileRefusalPatterns match selector precedenc
     modelFamily: undefined,
   });
 
-  const catalog = new Map<string, unknown>([
+  type CatMap = NonNullable<Parameters<typeof compileRefusalPatterns>[0]>;
+  const catalog: CatMap = new Map([
     [
       "refusal_patterns",
-      new Map<string, unknown>([
+      new Map([
         ["*", ["global_pat"]],
         ["openai", ["openai_pat", "[bad-regex"]],
         ["codex-work", ["provider_pat", 123]],
       ]),
     ],
   ]);
-  const assets = new Map<string, unknown>([
+  const assets: CatMap = new Map([
     [
       "preferences",
-      new Map<string, unknown>([
-        ["refusal", new Map<string, unknown>([["patterns", new Map([["*", ["local_pat"]]])]])],
-      ]),
+      new Map([["refusal", new Map([["patterns", new Map([["*", ["local_pat"]]])]])]]),
     ],
   ]);
   const compiled = compileRefusalPatterns(
@@ -351,10 +364,8 @@ await test("refusalStep and handleRefusalFailure match Python differentially (re
   // Invalid provider/runId returns exit 1 with no lockfile
   const badRes = handleRefusalFailure({ ...baseInput, provider: "bad provider!" });
   assert.equal(badRes.status, "handled");
-  if (badRes.status === "handled") {
-    assert.equal(badRes.exitCode, 1);
-    assert.match(badRes.stdout, /action: rerun failure with the target --repo/);
-  }
+  assert.equal(badRes.exitCode, 1);
+  assert.match(badRes.stdout, pythonRegex("action: rerun failure with the target --repo"));
   assert.equal(existsSync(refusalsLockPath(box.ledger)), false);
 
   // Differential comparison against Python _refusal_failure for first record, replay, and provider mismatch
@@ -362,7 +373,11 @@ await test("refusalStep and handleRefusalFailure match Python differentially (re
   const pyLedger = join(box.home, "py.jsonl");
   const firstTs = handleRefusalFailure({ ...baseInput, ledgerReal: tsLedger });
   const replayTs = handleRefusalFailure({ ...baseInput, ledgerReal: tsLedger });
-  const mismatchTs = handleRefusalFailure({ ...baseInput, ledgerReal: tsLedger, provider: "codex" });
+  const mismatchTs = handleRefusalFailure({
+    ...baseInput,
+    ledgerReal: tsLedger,
+    provider: "codex",
+  });
   const secondTs = handleRefusalFailure({
     ...baseInput,
     ledgerReal: tsLedger,
@@ -400,17 +415,16 @@ print(json.dumps({
   ) as Record<string, { rc: number; stdout: string }>;
 
   for (const [label, tsRes, pyRes] of [
-    ["first", firstTs, pyOut.first!],
-    ["replay", replayTs, pyOut.replay!],
-    ["mismatch", mismatchTs, pyOut.mismatch!],
-    ["second", secondTs, pyOut.second!],
-    ["third", thirdTs, pyOut.third!],
+    ["first", firstTs, pyOut.first],
+    ["replay", replayTs, pyOut.replay],
+    ["mismatch", mismatchTs, pyOut.mismatch],
+    ["second", secondTs, pyOut.second],
+    ["third", thirdTs, pyOut.third],
   ] as const) {
+    assert.ok(pyRes !== undefined, label);
     assert.equal(tsRes.status, "handled", label);
-    if (tsRes.status === "handled") {
-      assert.equal(tsRes.exitCode, pyRes.rc, `${label} rc`);
-      assert.equal(tsRes.stdout, pyRes.stdout, `${label} stdout`);
-    }
+    assert.equal(tsRes.exitCode, pyRes.rc, `${label} rc`);
+    assert.equal(tsRes.stdout, pyRes.stdout, `${label} stdout`);
   }
 
   // Dedup check: replay did NOT add a duplicate row (3 distinct runs recorded)
@@ -424,7 +438,7 @@ print(json.dumps({
     ["run-1", "run-2", "run-3"],
   );
   assert.equal(rows[0]?.provider_given, true);
-  assert.equal(rows[0]?.family, "anthropic");
+  assert.equal(rows[0].family, "anthropic");
 
   // Dry-run does not write or create lockfile
   const dryLedger = join(box.home, "dry-refusal.jsonl");
