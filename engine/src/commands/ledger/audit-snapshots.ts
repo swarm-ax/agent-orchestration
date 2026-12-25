@@ -50,9 +50,8 @@ function parseSnapshot(value: unknown): { repo: string; threads: SnapThread[] } 
   if (!str(repo) || repo === "" || repo === "unknown") return undefined;
   if (pyStrip(repo) !== repo) deferNow("snapshot repo needs Python");
   if (SUSPICIOUS.test(repo) || !Array.isArray(rawThreads)) return undefined;
-  const list = rawThreads.map(parseThread);
-  if (list.includes(undefined)) return undefined;
-  const threads = list as SnapThread[];
+  const threads: SnapThread[] = rawThreads.flatMap((r) => parseThread(r) ?? []);
+  if (threads.length !== rawThreads.length) return undefined;
   const ids = new Set(threads.map((t) => t.id));
   if (ids.size !== threads.length) return undefined;
   const hasOwner = Object.hasOwn(value, "owner_thread");
