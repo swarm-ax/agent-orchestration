@@ -292,49 +292,54 @@ await test("underscore args stay unquoted and all 128 ASCII chars match shlex.qu
       [actual.exitCode, actual.stdout, actual.stderr],
       [expected.status, expected.stdout, expected.stderr],
     );
-    const missing = ["--ref", "task_1", "--report", "missing_report.md", "--run-id", "a_b%"];
-    const missActual = runLedgerCommand("handback", missing, box.paths);
-    const missExpected = spawnSync("python3", ["-I", orch, "handback", ...missing], {
-      cwd: box.work,
-      env: box.env,
-      encoding: "utf8",
-    });
-    assert.equal(missActual.status, "handled");
-    assert.equal(missActual.stdout, missExpected.stdout);
-    assert.ok(
-      missActual.stdout.includes("--report missing_report.md --ref task_1 --run-id a_b%"),
-      missActual.stdout,
-    );
-    const quoted = JSON.parse(
-      spawnSync(
-        "python3",
-        [
-          "-c",
-          "import json, shlex; print(json.dumps([shlex.quote('a' + chr(i) + 'b') for i in range(128)]))",
-        ],
-        { encoding: "utf8" },
-      ).stdout,
-    ) as string[];
-    for (let code = 0; code < 128; code++) {
-      const value = `a${String.fromCharCode(code)}b`;
-      const call = ["--ref", "task-1", "--report", "no-such.md", "--run-id", value];
-      const res = runLedgerCommand("handback", call, box.paths);
-      if (code < 32 || code === 127) {
-        assert.equal(res.status, "defer", `control char ${code}`);
-        continue;
+    const emptyBox = sandbox("STATUS: DONE\n");
+    try {
+      const missing = ["--ref", "task_1", "--report", "missing_report.md", "--run-id", "a_b%"];
+      const missActual = runLedgerCommand("handback", missing, emptyBox.paths);
+      const missExpected = spawnSync("python3", ["-I", orch, "handback", ...missing], {
+        cwd: emptyBox.work,
+        env: emptyBox.env,
+        encoding: "utf8",
+      });
+      assert.equal(missActual.status, "handled");
+      assert.equal(missActual.stdout, missExpected.stdout);
+      assert.ok(
+        missActual.stdout.includes("--report missing_report.md --ref task_1 --run-id a_b%"),
+        missActual.stdout,
+      );
+      const quoted = JSON.parse(
+        spawnSync(
+          "python3",
+          [
+            "-c",
+            "import json, shlex; print(json.dumps([shlex.quote('a' + chr(i) + 'b') for i in range(128)]))",
+          ],
+          { encoding: "utf8" },
+        ).stdout,
+      ) as string[];
+      for (let code = 0; code < 128; code++) {
+        const value = `a${String.fromCharCode(code)}b`;
+        const call = ["--ref", "task-1", "--report", "no-such.md", "--run-id", value];
+        const res = runLedgerCommand("handback", call, emptyBox.paths);
+        if (code < 32 || code === 127) {
+          assert.equal(res.status, "defer", `control char ${code}`);
+          continue;
+        }
+        assert.equal(res.status, "handled", `ascii char ${code}`);
+        const marker = "--run-id ";
+        const at = res.stdout.indexOf(marker);
+        assert.ok(at >= 0, res.stdout);
+        assert.equal(res.stdout.slice(at + marker.length).trimEnd(), quoted[code], `char ${code}`);
       }
-      assert.equal(res.status, "handled", `ascii char ${code}`);
-      const marker = "--run-id ";
-      const at = res.stdout.indexOf(marker);
-      assert.ok(at >= 0, res.stdout);
-      assert.equal(res.stdout.slice(at + marker.length).trimEnd(), quoted[code], `char ${code}`);
+      const nonAscii = runLedgerCommand(
+        "handback",
+        ["--ref", "task-1", "--report", "no-such.md", "--run-id", "aéb"],
+        emptyBox.paths,
+      );
+      assert.equal(nonAscii.status, "defer");
+    } finally {
+      rmSync(emptyBox.dir, { recursive: true, force: true });
     }
-    const nonAscii = runLedgerCommand(
-      "handback",
-      ["--ref", "task-1", "--report", "no-such.md", "--run-id", "aéb"],
-      box.paths,
-    );
-    assert.equal(nonAscii.status, "defer");
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }

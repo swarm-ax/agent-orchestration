@@ -26,6 +26,9 @@ const delivery = pythonRegex(
 );
 const finalLine = pythonRegex(String.raw`^PR ${PR}, head ${SHA}(?:,.*)?\Z`, "i");
 const ascii = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+const JSON_SCALAR = pythonRegex(
+  String.raw`^(?:true|false|null|-?Infinity|NaN|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\Z`,
+);
 const RUN_ID_EXPECTED =
   "a turn ID of 1\u2013200 characters matching [A-Za-z0-9._:/-]+ after up to four percent decodes (%XX)";
 
@@ -47,7 +50,17 @@ function readReport(env: LedgerEnv, path: string): string {
   const text = textOf(readBounded(resolve(env.cwd, path), REPORT_BYTES), REPORT_BYTES);
   if (text === undefined) return deferNow("report present but not a small UTF-8 file");
   const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
-  return body.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  if (body.startsWith("\uFEFF")) deferNow("double BOM needs Python");
+  const normalized = body.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  const trimmed = normalized.trim();
+  if (
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[") ||
+    trimmed.startsWith('"') ||
+    JSON_SCALAR.test(trimmed)
+  )
+    deferNow("JSON report needs Python");
+  return normalized;
 }
 
 type Match = { url: string | undefined; repo: string; sha: string | undefined };

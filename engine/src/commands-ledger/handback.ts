@@ -31,11 +31,14 @@ const HANDBACK: Spec = {
 };
 
 /** What `shlex.join` leaves unquoted, so a corrective command shows the value as typed. */
-const unquoted = pythonRegex(String.raw`^[A-Za-z0-9@%+=:,./-]+\Z`);
+const unquoted = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
+const ascii = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 
-/** Python's `shlex.quote` for printable ASCII command arguments. */
-const shlexQuote = (part: string): string =>
-  part === "" ? "''" : unquoted.test(part) ? part : `'${part.replaceAll("'", "'\"'\"'")}'`;
+/** Python's `shlex.quote` for ASCII command arguments; non-ASCII defers. */
+function shlexQuote(part: string): string {
+  if (!ascii.test(part)) deferNow("the corrective command needs shell quoting");
+  return part === "" ? "''" : unquoted.test(part) ? part : `'${part.replaceAll("'", "'\"'\"'")}'`;
+}
 
 /** The corrective command the unreadable-report refusal prints (`orch.py handback ...`). */
 function rerun(flags: Flags, designBlock = true): string {
