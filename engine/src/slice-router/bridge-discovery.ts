@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import process from "node:process";
 
+import { shellQuote } from "../commands-dispatch/pycompat.ts";
+import { isGuardedCommandValid } from "../commands/shared/namespace.ts";
 import type { ReadBytes, YamlMap, YamlValue } from "../core/entry.ts";
 import { lossy, lossyEnvironment } from "../dispatcher.ts";
 import { admitDiscovery, tryLoadAssetsMap, type DiscoveryEnv } from "../host/discovery-guard.ts";
@@ -130,6 +132,68 @@ const emit = (fn: ((t: string) => void) | undefined, fd: 1 | 2, s: string): void
   else if (s !== "") fs.writeSync(fd, s);
 };
 
+function withAssetsFlag(stdout: string, assetsArg: string | undefined): string {
+  if (assetsArg === undefined) return stdout;
+  const opt = ` --assets ${shellQuote(assetsArg)}`;
+  const marker = "scripts/orch discover ";
+  return stdout
+    .split("\n")
+    .map((line) => {
+      if (!line.startsWith("action: ")) return line;
+      const at = line.indexOf(marker);
+      if (at < 0) return line;
+      const end = line.indexOf(")", at);
+      if (end >= 0) return `${line.slice(0, end)}${opt}${line.slice(end)}`;
+      const rep = line.indexOf("--replace", at);
+      if (rep < 0) return line;
+      const after = rep + "--replace".length;
+      return `${line.slice(0, after)}${opt}${line.slice(after)}`;
+    })
+    .join("\n");
+}
+
+function applyAdmitted(
+  argv: readonly string[],
+  command: string,
+  globalHarness: string | undefined,
+  assetsArg: string | undefined,
+  admitted: ReturnType<typeof admitDiscovery>,
+  opts: BridgeOptions & { env: DiscoveryEnv; cwd: string },
+): BridgeArgvResult {
+  const parseEnv = { cwd: opts.cwd, home: opts.env.HOME };
+  if (admitted.kind === "held") {
+    if (!isGuardedCommandValid(command, argv, parseEnv, false))
+      return { status: "run", argv: [...argv] };
+    emit(opts.stdout, 1, withAssetsFlag(admitted.stdout, assetsArg));
+    emit(opts.stderr, 2, admitted.stderr);
+    return { status: "exit", code: admitted.exitCode };
+  }
+  if (admitted.kind !== "admitted") return { status: "run", argv: [...argv] };
+  const injects = admitted.event === "admit_cache" && admitted.cachePath !== undefined;
+  if (
+    (injects || admitted.offlineNote !== undefined) &&
+    !isGuardedCommandValid(command, argv, parseEnv, true)
+  )
+    return { status: "run", argv: [...argv] };
+  if (admitted.offlineNote !== undefined) emit(opts.stderr, 2, admitted.offlineNote);
+  if (!injects) return { status: "run", argv: [...argv] };
+  const needPrefix =
+    admitted.harness !== undefined &&
+    admitted.harness !== "t3" &&
+    globalHarness === undefined &&
+    (opts.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "";
+  const sep = argv.indexOf("--");
+  const next =
+    sep < 0
+      ? [...argv, "--available", `@${admitted.cachePath}`]
+      : [...argv.slice(0, sep), "--available", `@${admitted.cachePath}`, ...argv.slice(sep)];
+  return {
+    status: "run",
+    argv: next,
+    ...(needPrefix ? { pythonPrefix: ["--harness", admitted.harness as string] } : {}),
+  };
+}
+
 function runBridge(
   argv: readonly string[],
   opts: BridgeOptions & { env: DiscoveryEnv; cwd: string },
@@ -139,11 +203,12 @@ function runBridge(
   const gate = bridgeGate(argv, command, opts.env, opts.cwd, read);
   if (gate.skip || command === undefined) return { status: "run", argv: [...argv] };
   const flag = scanAssetsFlag(subArgv);
+  const assetsArg = flag.present ? flag.path : undefined;
   const assets = !flag.present
     ? gate.assets
-    : flag.path === undefined
+    : assetsArg === undefined
       ? undefined
-      : tryLoadAssetsMap(opts.env, opts.cwd, flag.path, read);
+      : tryLoadAssetsMap(opts.env, opts.cwd, assetsArg, read);
   if (assets === undefined) return { status: "run", argv: [...argv] };
   const admitted = admitDiscovery({
     command,
@@ -154,35 +219,7 @@ function runBridge(
     assets,
     read,
   });
-  if (admitted.kind === "held") {
-    emit(opts.stdout, 1, admitted.stdout);
-    emit(opts.stderr, 2, admitted.stderr);
-    return { status: "exit", code: admitted.exitCode };
-  }
-  if (admitted.kind === "admitted" && admitted.offlineNote !== undefined)
-    emit(opts.stderr, 2, admitted.offlineNote);
-  if (
-    admitted.kind === "admitted" &&
-    admitted.event === "admit_cache" &&
-    admitted.cachePath !== undefined
-  ) {
-    const needPrefix =
-      admitted.harness !== undefined &&
-      admitted.harness !== "t3" &&
-      globalHarness === undefined &&
-      (opts.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "";
-    const sep = argv.indexOf("--");
-    const next =
-      sep < 0
-        ? [...argv, "--available", `@${admitted.cachePath}`]
-        : [...argv.slice(0, sep), "--available", `@${admitted.cachePath}`, ...argv.slice(sep)];
-    return {
-      status: "run",
-      argv: next,
-      ...(needPrefix ? { pythonPrefix: ["--harness", admitted.harness as string] } : {}),
-    };
-  }
-  return { status: "run", argv: [...argv] };
+  return applyAdmitted(argv, command, globalHarness, assetsArg, admitted, opts);
 }
 
 export function applyDiscoveryBridge(

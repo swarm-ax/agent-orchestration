@@ -270,6 +270,7 @@ void test("F1 land-check, escalate, launch: invalid args defer to Python instead
       ["launch invalid choice", ["launch", "--phase", "nope", ...AV, fx.spec]],
       ["launch mutex clash", ["launch", "--print-brief", "--check-brief", fx.spec, ...AV]],
       ["launch extra positional", ["launch", ...AV, fx.spec, "extra.yaml"]],
+      ["launch missing spec", ["launch", ...AV]],
       ["launch after -- two tokens", ["launch", ...AV, "--", "--assets", fx.custom]],
       ["launch after -- single token", ["launch", ...AV, "--", "--bogus"]],
     ];
@@ -339,15 +340,10 @@ void test("F2: hold action with --assets X carries shell-quoted --assets X and r
           AO_BIN_PATH: wrapper,
           XDG_STATE_HOME: stateDir,
         });
-        const selectArgs = [
-          "select",
-          "--assets",
-          fx.custom,
-          "--complexity",
-          "standard",
-          "--risk",
-          "low",
-        ];
+        const selectArgs =
+          eLabel === "native.ts"
+            ? ["select", `--assets=${fx.custom}`, "--complexity", "standard", "--risk", "low"]
+            : ["select", "--assets", fx.custom, "--complexity", "standard", "--risk", "low"];
 
         const held = runEntry(entry, selectArgs, fx.dir, env);
         assert.equal(held.status, 1, `${engine} ${eLabel}: ${held.stdout} ${held.stderr}`);

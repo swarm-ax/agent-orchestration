@@ -260,34 +260,63 @@ void test("row 3 (F5): --assets=X form behaves identically to --assets X in both
 
 void test("row 4 (F5): --assets X and --assets=X after -- are ignored", () => {
   withFixtures((fx) => {
+    const cache = discoveryCachePath({
+      harness: "t3",
+      env: { XDG_STATE_HOME: join(fx.dir, "state") },
+    });
+    writeDiscoveryCache(
+      cache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        assets: parseYaml(NO_SIBLING_ASSETS) as YamlMap,
+        providers: [
+          { id: "claude", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
+    );
     for (const engine of ENGINES) {
-      const defSib = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine });
-      const defNoSib = isoEnv(fx.dir, fx.noSib, { AO_ENGINE: engine });
-      for (const tail of [
-        ["--", "--assets", fx.noSib],
-        ["--", `--assets=${fx.noSib}`],
-      ])
-        assertSiblingHeld(
-          CLI,
-          ["launch", "--available", "claude:claude-opus-5-5", ...tail],
-          fx,
-          defSib,
-          `row4 hold ${engine}`,
-        );
-      for (const tail of [
-        ["--", "--assets", fx.sib],
-        ["--", `--assets=${fx.sib}`],
-      ]) {
+      const defNoSib = isoEnv(fx.dir, fx.noSib, {
+        AO_ENGINE: engine,
+        PATH: `${fx.binDir}:${process.env.PATH ?? ""}`,
+      });
+      // Valid 1-positional launch after --: --assets=badList / --assets=sib is ignored, so default cache injects before --
+      for (const badAfter of [`--assets=${fx.badList}`, `--assets=${fx.sib}`]) {
         rmSync(fx.logFile, { force: true });
-        const r = runEntry(
-          CLI,
-          ["launch", "--available", "claude:claude-opus-5-5", ...tail],
-          fx.dir,
-          { ...defNoSib, PATH: `${fx.binDir}:${process.env.PATH ?? ""}` },
-        );
-        assert.equal(r.status, 0, `row4 pass ${engine}: ${r.stdout} ${r.stderr}`);
-        assert.equal(existsSync(fx.logFile), true, "after -- must not trigger sibling hold");
+        const r = runEntry(CLI, ["launch", "--no-probe", "--", badAfter], fx.dir, defNoSib);
+        assert.equal(r.status, 0, `row4 after -- ${engine}: ${r.stdout} ${r.stderr}`);
+        assert.deepEqual(JSON.parse(readFileSync(fx.logFile, "utf8")), [
+          "launch",
+          "--no-probe",
+          "--available",
+          `@${cache}`,
+          "--",
+          badAfter,
+        ]);
       }
+      // Contrast: invalid --assets=badList BEFORE -- skips injection
+      rmSync(fx.logFile, { force: true });
+      const rBefore = runEntry(
+        CLI,
+        ["launch", `--assets=${fx.badList}`, "--no-probe"],
+        fx.dir,
+        defNoSib,
+      );
+      assert.equal(rBefore.status, 0, rBefore.stderr);
+      assert.deepEqual(JSON.parse(readFileSync(fx.logFile, "utf8")), [
+        "launch",
+        `--assets=${fx.badList}`,
+        "--no-probe",
+      ]);
+      // Two tokens after -- (`-- --assets X`) is invalid argparse: never holds, Python answers
+      assertMatchesPython(
+        CLI,
+        ["launch", "--available", "claude:claude-opus-5-5", "--", "--assets", fx.noSib],
+        fx.dir,
+        isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine }),
+        `row4 invalid after -- ${engine}`,
+      );
     }
   });
 });

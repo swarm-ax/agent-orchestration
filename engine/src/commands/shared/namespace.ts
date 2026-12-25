@@ -4,9 +4,12 @@ import { isAbsolute, resolve } from "node:path";
 import { pythonRegex } from "../../parity/regex.ts";
 import { usageError } from "./argv.ts";
 import {
+  ESCALATE_SPEC,
   LAND_CHECK_SPEC,
+  LAUNCH_SPEC,
   REVIEW_ROUND_SPEC,
   SCOPE_SPEC,
+  SELECT_SPEC,
   type Action,
   type CommandSpec,
 } from "./namespace-specs.ts";
@@ -25,6 +28,15 @@ const flagIndex = (spec: CommandSpec): Map<string, Action> =>
 const SCOPE_FLAGS = flagIndex(SCOPE_SPEC);
 const REVIEW_FLAGS = flagIndex(REVIEW_ROUND_SPEC);
 const LAND_FLAGS = flagIndex(LAND_CHECK_SPEC);
+const SELECT_FLAGS = flagIndex(SELECT_SPEC);
+const ESCALATE_FLAGS = flagIndex(ESCALATE_SPEC);
+const LAUNCH_FLAGS = flagIndex(LAUNCH_SPEC);
+const GUARDED_SPECS = new Map<string, { spec: CommandSpec; flags: Map<string, Action> }>([
+  ["select", { spec: SELECT_SPEC, flags: SELECT_FLAGS }],
+  ["escalate", { spec: ESCALATE_SPEC, flags: ESCALATE_FLAGS }],
+  ["launch", { spec: LAUNCH_SPEC, flags: LAUNCH_FLAGS }],
+  ["land-check", { spec: LAND_CHECK_SPEC, flags: LAND_FLAGS }],
+]);
 
 function initNamespace(spec: CommandSpec, harness: string | null): Namespace {
   const ns: Namespace = { current_harness: harness, cmd: spec.command };
@@ -62,9 +74,11 @@ function coerceValue(action: Action, value: string): string | number {
   if (action.dest === "ref" && value.includes("://")) deferNow("--ref URL needs argparse");
   if (action.path === true && BLANK_RE.test(value)) deferNow("blank path option");
   if (action.int === true) {
-    if (!INT_RE.test(value)) deferNow("int needs argparse");
+    if (!INT_RE.test(value) || value.length > 4300) deferNow("int needs argparse");
     const parsed = Number(value);
     if (!Number.isSafeInteger(parsed)) deferNow("int needs argparse");
+    if (action.choices !== undefined && !action.choices.includes(String(parsed)))
+      deferNow("invalid choice");
     return parsed;
   }
   if (action.choices !== undefined && !action.choices.includes(value)) deferNow("invalid choice");
@@ -204,15 +218,23 @@ function parseWith(
   flags: Map<string, Action>,
   argv: readonly string[],
   env: NamespaceEnv,
+  ignoreRequired?: string,
 ): ParsedNamespace {
   let ok: Namespace | undefined;
   const outcome = guarded(() => {
     const { harness, start } = readGlobalHarness(argv, spec.command);
     const ns = initNamespace(spec, harness);
     const seen = new Set<string>();
+    let seenPositional = false;
     for (let at = start; at < argv.length; at++) {
       const token = argv[at] ?? "";
       if (token === "--" || token === "-h" || token === "--help") deferNow("flag needs argparse");
+      if (spec.optionalPositional === true && !token.startsWith("-")) {
+        if (seenPositional) deferNow("extra positional");
+        seenPositional = true;
+        ns.spec = token;
+        continue;
+      }
       const cut = token.indexOf("=");
       const name = cut < 0 ? token : token.slice(0, cut);
       const inline = cut < 0 ? undefined : token.slice(cut + 1);
@@ -224,7 +246,10 @@ function parseWith(
       if (group.filter((dest) => seen.has(dest)).length > 1) deferNow("exclusive flags clash");
     }
     const missing = spec.actions
-      .filter((action) => action.required === true && !seen.has(action.dest))
+      .filter(
+        (action) =>
+          action.required === true && action.dest !== ignoreRequired && !seen.has(action.dest),
+      )
       .map((action) => action.flags[0] ?? action.dest);
     if (missing.length > 0) {
       finish({
@@ -255,4 +280,33 @@ export function parseReviewRound(argv: readonly string[], env: NamespaceEnv = {}
 
 export function parseLandCheck(argv: readonly string[], env: NamespaceEnv = {}): ParsedNamespace {
   return parseWith(LAND_CHECK_SPEC, LAND_FLAGS, argv, env);
+}
+
+/** True when a guarded command's argv is valid for argparse; `forCacheInject` allows `--available`
+ * to be supplied by the bridge and allows `launch ... -- <spec>`. */
+export function isGuardedCommandValid(
+  command: string,
+  argv: readonly string[],
+  env: NamespaceEnv = {},
+  forCacheInject = false,
+): boolean {
+  const entry = GUARDED_SPECS.get(command);
+  if (entry === undefined) return true;
+  let checked = argv;
+  if (forCacheInject && command === "launch") {
+    const sep = argv.indexOf("--");
+    if (sep >= 0) {
+      const after = argv.slice(sep + 1);
+      if (after.length > 1) return false;
+      checked = argv.slice(0, sep);
+      const parsed = parseWith(entry.spec, entry.flags, checked, env);
+      return parsed.status === "ok" && (after.length === 0 || parsed.namespace.spec === undefined);
+    }
+  }
+  const ignoreReq = forCacheInject && command === "escalate" ? "available" : undefined;
+  const parsed = parseWith(entry.spec, entry.flags, checked, env, ignoreReq);
+  if (parsed.status !== "ok") return false;
+  if (!forCacheInject && command === "launch")
+    return parsed.namespace.spec !== undefined && parsed.namespace.check_brief === null;
+  return true;
 }

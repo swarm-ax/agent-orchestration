@@ -136,6 +136,14 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
       assert.equal(existsSync(logFile), false, `${label}: Python must not be called`);
     };
 
+    const escArgs =
+      "escalate --role implementer --ref item-1 --current claude:claude-opus-5-5@low --cause status".split(
+        " ",
+      );
+    const selArgs = "select --complexity standard --risk low --available".split(" ");
+    const lcArgs = "land-check --ref item-1 --risk low --available claude:claude-opus-5-5".split(
+      " ",
+    );
     // (a) invalid harness/env + inline, @txt, or partial spec on select, launch, escalate, land-check
     for (const [eLabel, entry] of [
       ["cli.ts", CLI],
@@ -148,31 +156,17 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
       ] as const) {
         assertHeld(
           entry,
-          [
-            ...prefix,
-            "select",
-            "--complexity",
-            "low",
-            "--risk",
-            "low",
-            "--available",
-            "claude:claude-opus-5-5",
-          ],
+          [...prefix, ...selArgs, "claude:claude-opus-5-5"],
           extra,
           `${eLabel} ${vLabel} select inline`,
         );
         assertHeld(
           entry,
-          [...prefix, "escalate", "--ref", "item-1", "--available", `@${partialTxt}`],
+          [...prefix, ...escArgs, "--available", `@${partialTxt}`],
           extra,
           `${eLabel} ${vLabel} escalate @txt`,
         );
-        assertHeld(
-          entry,
-          [...prefix, "land-check", "--ref", "item-1", "--available", "claude:claude-opus-5-5"],
-          extra,
-          `${eLabel} ${vLabel} land-check inline`,
-        );
+        assertHeld(entry, [...prefix, ...lcArgs], extra, `${eLabel} ${vLabel} land-check inline`);
         assertHeld(
           entry,
           [...prefix, "launch", partialSpec],
@@ -198,13 +192,13 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
       // (c) invalid env + partial @caps.json -> HOLD through offeredPairs check
       assertHeld(
         entry,
-        ["select", "--complexity", "low", "--risk", "low", "--available", `@${partialCaps}`],
+        [...selArgs, `@${partialCaps}`],
         { T3CODE_THREAD_ID: "t-c", T3_ENVIRONMENT_ID: "env:1" },
         `${eLabel} colon envId + partial @caps.json`,
       );
       assertHeld(
         entry,
-        ["escalate", "--ref", "item-1", "--available", `@${partialCaps}`],
+        [...escArgs, "--available", `@${partialCaps}`],
         { AGENT_ORCHESTRATION_HARNESS: "my harness" },
         `${eLabel} space harness + partial @caps.json`,
       );
@@ -271,16 +265,22 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
 
     // Rerun without --available (land-check / escalate with fresh cache) injects --available @<cache>
     rmSync(logFile, { force: true });
-    const rLc = spawnSync(process.execPath, [CLI, "land-check", "--ref", "item-1"], {
-      cwd: dir,
-      encoding: "utf8",
-      env: isoEnv(dir, overrideAssets, binDir, { T3CODE_THREAD_ID: "t-lc", AO_ENGINE: "hybrid" }),
-    });
+    const rLc = spawnSync(
+      process.execPath,
+      [CLI, "land-check", "--ref", "item-1", "--risk", "low"],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        env: isoEnv(dir, overrideAssets, binDir, { T3CODE_THREAD_ID: "t-lc", AO_ENGINE: "hybrid" }),
+      },
+    );
     assert.equal(rLc.status, 0, `land-check: ${rLc.stderr}`);
     assert.deepEqual(JSON.parse(readFileSync(logFile, "utf8")), [
       "land-check",
       "--ref",
       "item-1",
+      "--risk",
+      "low",
       "--available",
       `@${relCache}`,
     ]);
@@ -445,7 +445,7 @@ void test("X1 & X2 through cli.ts and native.ts: invalid cache segment passes th
           ...prefix,
           "select",
           "--complexity",
-          "low",
+          "standard",
           "--risk",
           "low",
           "--available",
@@ -479,12 +479,16 @@ void test("X1 & X2 through cli.ts and native.ts: invalid cache segment passes th
         ],
       }),
     );
+    const x2Esc =
+      "escalate --role implementer --ref item-1 --current claude:claude-opus-5-5@low --cause status".split(
+        " ",
+      );
     for (const [label, entry] of [
       ["cli.ts", CLI],
       ["native.ts", NATIVE],
     ] as const) {
       rmSync(logFile, { force: true });
-      const rInj = spawnSync(process.execPath, [entry, "escalate", "--ref", "item-1"], {
+      const rInj = spawnSync(process.execPath, [entry, ...x2Esc], {
         cwd: dir,
         encoding: "utf8",
         env: t3Env,
@@ -492,14 +496,14 @@ void test("X1 & X2 through cli.ts and native.ts: invalid cache segment passes th
       assert.equal(rInj.status, 0, `${label} inject: ${rInj.stderr}`);
       assert.deepEqual(
         JSON.parse(readFileSync(logFile, "utf8")),
-        ["escalate", "--ref", "item-1", "--available", `@${cache}`],
+        [...x2Esc, "--available", `@${cache}`],
         `${label} inject argv`,
       );
 
       rmSync(logFile, { force: true });
       const rHold = spawnSync(
         process.execPath,
-        [entry, "escalate", "--ref", "item-1", "--available", "claude:claude-opus-5-5"],
+        [entry, ...x2Esc, "--available", "claude:claude-opus-5-5"],
         { cwd: dir, encoding: "utf8", env: { ...t3Env, AO_ENGINE: "ts" } },
       );
       assert.equal(rHold.status, 1, `${label} hold: stdout=${rHold.stdout} stderr=${rHold.stderr}`);

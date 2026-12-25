@@ -142,19 +142,30 @@ void test("bridge injects --available @cache for hybrid/ts and stays inert under
       }),
     );
 
-    const pyDefault = prepareBridgeArgv(["escalate", "--ref", "item-1"], {
+    const esc = [
+      "escalate",
+      "--role",
+      "implementer",
+      "--ref",
+      "item-1",
+      "--current",
+      "codex:gpt-6-2-sol@low",
+      "--cause",
+      "status",
+    ];
+    const pyDefault = prepareBridgeArgv(esc, {
       env: baseEnv,
       cwd: dir,
     });
-    assert.deepEqual(pyDefault, { status: "run", argv: ["escalate", "--ref", "item-1"] });
+    assert.deepEqual(pyDefault, { status: "run", argv: esc });
 
-    const hybrid = prepareBridgeArgv(["escalate", "--ref", "item-1"], {
+    const hybrid = prepareBridgeArgv(esc, {
       env: { ...baseEnv, AO_ENGINE: "hybrid" },
       cwd: dir,
     });
     assert.deepEqual(hybrid, {
       status: "run",
-      argv: ["escalate", "--ref", "item-1", "--available", `@${cachePath}`],
+      argv: [...esc, "--available", `@${cachePath}`],
     });
   });
 });
@@ -326,38 +337,30 @@ void test("B2 F1-F3 & design 5.4: exhaust, launch spec, abbreviated flags, globa
       }),
     );
 
-    assert.deepEqual(
-      prepareBridgeArgv(["escalate", "--ref", "item-1"], { env: codexEnv, cwd: dir }),
-      {
-        status: "run",
-        argv: [
-          "--harness",
-          "codex",
-          "escalate",
-          "--ref",
-          "item-1",
-          "--available",
-          `@${codexCache}`,
-        ],
-      },
-    );
+    const esc = [
+      "escalate",
+      "--role",
+      "implementer",
+      "--ref",
+      "item-1",
+      "--current",
+      "codex:gpt-6-2-sol@low",
+      "--cause",
+      "status",
+    ];
+    assert.deepEqual(prepareBridgeArgv(esc, { env: codexEnv, cwd: dir }), {
+      status: "run",
+      argv: ["--harness", "codex", ...esc, "--available", `@${codexCache}`],
+    });
 
     assert.deepEqual(
-      prepareBridgeArgv(["--harness", "codex", "escalate", "--ref", "item-1"], {
+      prepareBridgeArgv(["--harness", "codex", ...esc], {
         env: t3Env,
         cwd: dir,
       }),
       {
         status: "run",
-        argv: [
-          "--harness",
-          "codex",
-          "escalate",
-          "--ref",
-          "item-1",
-          "--available",
-          `@${codexCache}`,
-        ],
+        argv: ["--harness", "codex", ...esc, "--available", `@${codexCache}`],
       },
     );
   });
