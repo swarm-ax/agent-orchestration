@@ -44,8 +44,8 @@ export function transitionAdmission(
   | { ok: false; error: "illegal-transition"; state: AdmissionState; event: AdmissionEvent } {
   const next: AdmissionState | null = DISCOVERY_ADMISSION_TRANSITIONS[s][e];
   return next === null
-    ? ({ ok: false, error: "illegal-transition", state: s, event: e } as const)
-    : ({ ok: true, state: next } as const);
+    ? { ok: false, error: "illegal-transition", state: s, event: e }
+    : { ok: true, state: next };
 }
 export type DiscoveryEnv = Readonly<Record<string, string | undefined>>;
 export type DiscoveryAdmission =
@@ -61,7 +61,6 @@ export type DiscoveryAdmission =
   | { kind: "held"; state: "held"; event: HeldEvent; exitCode: 1; stdout: string; stderr: string }
   | { kind: "passthrough" };
 const MAX_BYTES = 1024 * 1024;
-const { O_NONBLOCK, O_RDONLY } = fs.constants;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const BRIDGE = new Set(
   "select launch escalate defer exhaust rebalance land-check followups probe pause board report review-round".split(
@@ -71,9 +70,10 @@ const BRIDGE = new Set(
 const GUARDED = new Set("select launch escalate land-check".split(" "));
 const AUTOSAVE = new Set(["check", "probe"]);
 const EXCLUDE_OK = new Set(["select", "launch"]);
+const LAUNCH_BOOLS =
+  "--print-brief --no-probe --doc-review --no-doc-review --full --dry-run --json".split(" ");
 const flagMatch = (t: string, n: string): boolean =>
   t === n || (n.startsWith("--") && t.startsWith("--") && t.length >= 4 && n.startsWith(t));
-
 const scanFlag = (argv: readonly string[], name: string): { seen: boolean; values: string[] } => {
   let seen = false;
   const values: string[] = [];
@@ -95,26 +95,46 @@ export const extractFlag = (argv: readonly string[], name: string): string | und
   scanFlag(argv, name).values.at(-1);
 export const missingCacheAction = (h: string | undefined): string =>
   `action: refresh ${h ?? "harness"} discovery once (save discovery output and run scripts/orch discover --harness ${h ?? "harness"} --from <file>), then rerun`;
+function issueAction(
+  i: DiscoveryIntegrityIssue,
+  cmd?: string,
+  crossPath?: string,
+  fromSpec?: boolean,
+): string {
+  const om = i.omitted.join(", ");
+  if (cmd !== undefined && cmd !== "discover" && i.action.includes("--replace"))
+    return i.action.replace(
+      "pass --replace to overwrite",
+      "run scripts/orch discover --from <file> --replace",
+    );
+  if (i.code === "subset_omission") {
+    if (fromSpec === true)
+      return crossPath !== undefined
+        ? `update available: in the launch spec to include omitted (${om}) or @${crossPath}, or pass --exclude-provider <id> to narrow`
+        : `remove or complete available: in the launch spec (omitted: ${om}), or pass --exclude-provider <id> to narrow`;
+    if (crossPath !== undefined)
+      return `pass --available @${crossPath} (or include omitted: ${om}), or pass --exclude-provider <id> to narrow`;
+    if (cmd !== undefined && !EXCLUDE_OK.has(cmd))
+      return `rerun ${cmd} without --available to use full discovery (omitted: ${om})`;
+  } else if (i.code === "sibling_omission") {
+    if (fromSpec === true)
+      return `include sibling account(s) (${om}) in the launch spec available:, remove available:, or pass --exclude-provider <id>`;
+    if (cmd !== undefined && !EXCLUDE_OK.has(cmd))
+      return `include sibling account(s) (${om}) or refresh discovery and rerun ${cmd}`;
+  }
+  return i.action;
+}
 export const formatIntegrityIssues = (
   issues: readonly DiscoveryIntegrityIssue[],
   cmd?: string,
   crossPath?: string,
+  fromSpec?: boolean,
 ): string =>
   issues
-    .flatMap((i) => {
-      const act =
-        crossPath !== undefined && i.code === "subset_omission"
-          ? `pass --available @${crossPath} (or include omitted: ${i.omitted.join(", ")}), or pass --exclude-provider <id> to narrow`
-          : cmd === undefined ||
-              EXCLUDE_OK.has(cmd) ||
-              (i.code !== "subset_omission" && i.code !== "sibling_omission")
-            ? i.action
-            : i.code === "subset_omission"
-              ? `rerun ${cmd} without --available to use full discovery (omitted: ${i.omitted.join(", ")})`
-              : `include sibling account(s) (${i.omitted.join(", ")}) or refresh discovery and rerun ${cmd}`;
-      return [`error: ${i.message}`, `action: ${act}`];
-    })
+    .flatMap((i) => [`error: ${i.message}`, `action: ${issueAction(i, cmd, crossPath, fromSpec)}`])
     .join("\n") + "\n";
+const nonEmpty = (v: unknown): string | undefined =>
+  typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
 export function canonicalProviderResolver(
   assets: YamlMap | undefined,
   h: string | undefined,
@@ -152,13 +172,12 @@ function filterAllowlist(
     (p) => p.indexOf(":") > 0 && ok.has(casefold(canon(p.slice(0, p.indexOf(":"))))),
   );
 }
-
 function readRegular(full: string): Buffer | undefined {
   let fd: number | undefined;
   try {
     const s = fs.statSync(full);
     if (!s.isFile() || s.size > MAX_BYTES) return undefined;
-    fd = fs.openSync(full, O_RDONLY | O_NONBLOCK);
+    fd = fs.openSync(full, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
     const f = fs.fstatSync(fd);
     return f.isFile() && f.size <= MAX_BYTES ? fs.readFileSync(fd) : undefined;
   } catch {
@@ -167,14 +186,14 @@ function readRegular(full: string): Buffer | undefined {
     if (fd !== undefined) fs.closeSync(fd);
   }
 }
-export const readBoundedUtf8File = (filePath: string, cwd: string): string | undefined => {
+export function readBoundedUtf8File(filePath: string, cwd: string): string | undefined {
   try {
     const b = readRegular(resolve(cwd, filePath));
     return b !== undefined ? utf8.decode(b) : undefined;
   } catch {
     return undefined;
   }
-};
+}
 export function tryLoadAssetsMap(
   env: DiscoveryEnv,
   cwd: string,
@@ -182,9 +201,10 @@ export function tryLoadAssetsMap(
   read?: ReadBytes,
 ): YamlMap | undefined {
   try {
+    const exp = nonEmpty(explicitPath);
     const t =
-      nonEmpty(explicitPath) !== undefined
-        ? resolve(cwd, explicitPath as string)
+      exp !== undefined
+        ? resolve(cwd, exp)
         : (env.HOME ?? "") !== "" || nonEmpty(env[ASSETS_ENV]) !== undefined
           ? assetsPath(env, env.HOME ?? "")
           : undefined;
@@ -194,15 +214,12 @@ export function tryLoadAssetsMap(
     return undefined;
   }
 }
-
 const PASS: DiscoveryAdmission = { kind: "passthrough" };
 const csv = (s: string): string[] =>
   s
     .split(",")
     .map((p) => p.trim())
     .filter(Boolean);
-const nonEmpty = (v: unknown): string | undefined =>
-  typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
 const admitWith = (
   event: "admit_inline" | "admit_file" | "admit_cache",
   extra?: Partial<Extract<DiscoveryAdmission, { kind: "admitted" }>>,
@@ -215,19 +232,21 @@ const holdWith = (event: HeldEvent, stdout: string): DiscoveryAdmission => (
   { kind: "held", state: "held", event, exitCode: 1, stdout, stderr: "" }
 );
 type Ctx = ReturnType<typeof makeCtx>;
-function launchSpecMeta(
-  argv: readonly string[],
-  cwd: string,
-): { avail?: string | string[]; harness?: string } {
-  let spec: string | undefined;
-  for (let i = 0; i < argv.length && spec === undefined; i++) {
+function launchSpecPath(argv: readonly string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
     const t = argv[i] ?? "";
-    if (t === "--") spec = argv[i + 1];
-    else if (t.startsWith("-"))
-      i += !t.includes("=") && !flagMatch(t, "--dry-run") && !flagMatch(t, "--json") ? 1 : 0;
-    else spec = t;
+    if (t === "--") return argv[i + 1];
+    if (flagMatch(t, "--paths") && !t.includes("=")) {
+      while (i + 1 < argv.length && !(argv[i + 1] ?? "").startsWith("-")) i++;
+    } else if (t.startsWith("-")) {
+      if (!t.includes("=") && !LAUNCH_BOOLS.some((b) => flagMatch(t, b))) i++;
+    } else return t;
   }
+  return undefined;
+}
+function launchSpecMeta(argv: readonly string[], cwd: string) {
   try {
+    const spec = launchSpecPath(argv);
     const text = spec === undefined ? undefined : readBoundedUtf8File(spec, cwd);
     const doc = text === undefined ? undefined : parseYaml(text);
     if (!(doc instanceof Map)) return {};
@@ -235,24 +254,18 @@ function launchSpecMeta(
     const list = Array.isArray(av)
       ? av.map(nonEmpty).filter((x): x is string => x !== undefined)
       : [];
-    const avail = nonEmpty(av) ?? (list.length > 0 ? list : undefined);
-    const harness = nonEmpty(doc.get("harness"));
     return {
-      ...(avail !== undefined ? { avail } : {}),
-      ...(harness !== undefined ? { harness } : {}),
+      avail: nonEmpty(av) ?? (list.length > 0 ? list : undefined),
+      harness: nonEmpty(doc.get("harness")),
     };
   } catch {
     return {};
   }
 }
-
 function runIntegrity(
   cmd: string,
   ctx: Ctx,
-  harness: string | undefined,
-  offeredPairs?: readonly string[],
-  candidate?: disc.DiscoveryCache,
-  forCacheWrite?: boolean,
+  opts: Parameters<typeof checkDiscoveryIntegrity>[0] & { fromSpec?: boolean | undefined },
 ): DiscoveryAdmission | undefined {
   const res = checkDiscoveryIntegrity({
     assets: ctx.assets,
@@ -260,9 +273,7 @@ function runIntegrity(
     now: ctx.now,
     excludeProviders: ctx.excl,
     canonicalProvider: ctx.canon,
-    harness,
-    ...(offeredPairs !== undefined ? { offeredPairs } : {}),
-    ...(candidate !== undefined ? { candidate, forCacheWrite } : {}),
+    ...opts,
   });
   if (res.ok) return undefined;
   const c = res.issues[0]?.code;
@@ -272,16 +283,19 @@ function runIntegrity(
       : c === "sibling_omission"
         ? "hold_sibling_omission"
         : "hold_cache_regression";
-  return holdWith(ev, formatIntegrityIssues(res.issues, cmd, ctx.cross ? ctx.path : undefined));
+  return holdWith(
+    ev,
+    formatIntegrityIssues(res.issues, cmd, ctx.cross ? ctx.path : undefined, opts.fromSpec),
+  );
 }
+const EXHAUST_SEL = "--self --complexity --risk --coordination".split(" ");
 function skipOmitted(cmd: string, argv: readonly string[], ctx: Ctx): boolean {
   if (cmd === "defer") return hasFlag(argv, "--user-hold");
   if (cmd === "launch") return hasFlag(argv, "--check-brief") || ctx.cross;
   if (cmd === "probe") return hasFlag(argv, "--init");
   if (cmd === "exhaust")
     return (
-      !["--self", "--complexity", "--risk", "--coordination"].some((f) => hasFlag(argv, f)) &&
-      extractFlag(argv, "--role") !== "orchestrator"
+      !EXHAUST_SEL.some((f) => hasFlag(argv, f)) && extractFlag(argv, "--role") !== "orchestrator"
     );
   return (
     cmd === "select" &&
@@ -301,24 +315,23 @@ function cacheHit(ctx: Ctx): DiscoveryAdmission | undefined {
   const pairs = fresh || offline ? filterAllowlist(ex.pairs, ctx.assets, ctx.h, ctx.canon) : [];
   if (pairs.length === 0) return undefined;
   const harness = ctx.h ?? ex.harness;
-  return admitWith("admit_cache", {
-    cachePath: path,
-    harness,
-    pairs,
-    ...(offline
-      ? { offlineNote: `note: using expired ${harness} discovery cache under AO_OFFLINE=1\n` }
-      : {}),
-  });
+  const offlineNote = offline
+    ? `note: using expired ${harness} discovery cache under AO_OFFLINE=1\n`
+    : undefined;
+  return admitWith("admit_cache", { cachePath: path, harness, pairs, offlineNote });
 }
 function admitOmitted(cmd: string, argv: readonly string[], ctx: Ctx): DiscoveryAdmission {
-  if (skipOmitted(cmd, argv, ctx)) return PASS;
-  if (cmd === "launch" && ctx.specAvail !== undefined) {
+  if (cmd === "launch" && !hasFlag(argv, "--check-brief") && ctx.specAvail !== undefined) {
     const sa = ctx.specAvail;
-    return typeof sa === "string" && sa.startsWith("@")
-      ? admitFile(cmd, sa.slice(1).trimStart(), false, ctx)
-      : (runIntegrity(cmd, ctx, ctx.h, typeof sa === "string" ? csv(sa) : sa) ??
-          admitWith("admit_inline"));
+    if (typeof sa === "string" && sa.startsWith("@"))
+      return admitFile(cmd, sa.slice(1).trimStart(), false, ctx, true);
+    const offeredPairs = typeof sa === "string" ? csv(sa) : sa;
+    return (
+      runIntegrity(cmd, ctx, { harness: ctx.h, offeredPairs, fromSpec: true }) ??
+      admitWith("admit_inline")
+    );
   }
+  if (skipOmitted(cmd, argv, ctx)) return PASS;
   return (
     cacheHit(ctx) ??
     (cmd === "select" && !hasFlag(argv, "--override") && ctx.path !== undefined
@@ -326,7 +339,13 @@ function admitOmitted(cmd: string, argv: readonly string[], ctx: Ctx): Discovery
       : PASS)
   );
 }
-function admitFile(cmd: string, rawFile: string, autoSave: boolean, ctx: Ctx): DiscoveryAdmission {
+function admitFile(
+  cmd: string,
+  rawFile: string,
+  autoSave: boolean,
+  ctx: Ctx,
+  fromSpec?: boolean,
+): DiscoveryAdmission {
   const text = readBoundedUtf8File(rawFile, ctx.cwd);
   const parsed = text === undefined ? undefined : disc.parseAvailableFileContent(rawFile, text);
   if (parsed === undefined || !parsed.ok) return PASS;
@@ -342,23 +361,22 @@ function admitFile(cmd: string, rawFile: string, autoSave: boolean, ctx: Ctx): D
           now: ctx.now,
         })
       : undefined;
-  const held =
-    cand !== undefined
-      ? runIntegrity(cmd, ctx, h, undefined, cand, autoSave)
-      : runIntegrity(cmd, ctx, h, parsed.pairs);
+  const held = runIntegrity(cmd, ctx, {
+    harness: h,
+    fromSpec,
+    ...(cand !== undefined
+      ? { candidate: cand, forCacheWrite: autoSave }
+      : { offeredPairs: parsed.pairs }),
+  });
   if (held !== undefined) return held;
   let offlineNote: string | undefined;
-  if (cand !== undefined && autoSave && ctx.path !== undefined) {
+  if (cand !== undefined && autoSave && ctx.path !== undefined)
     try {
       disc.writeDiscoveryCache(ctx.path, cand);
     } catch (err) {
       offlineNote = `note: could not save discovery cache to ${ctx.path} (${err instanceof Error ? err.message : String(err)}); continuing\n`;
     }
-  }
-  return admitWith("admit_file", {
-    pairs: parsed.pairs,
-    ...(offlineNote !== undefined ? { offlineNote } : {}),
-  });
+  return admitWith("admit_file", { pairs: parsed.pairs, offlineNote });
 }
 function makeCtx(opts: {
   command: string;
@@ -371,60 +389,44 @@ function makeCtx(opts: {
   read?: ReadBytes | undefined;
   now?: Date | undefined;
 }) {
-  const { command, argv, env, cwd } = opts;
+  const { command: cmd, argv, env, cwd } = opts;
   const sessionH = disc.detectDiscoveryHarness(env, opts.globalHarness);
-  const spec = command === "launch" ? launchSpecMeta(argv, cwd) : {};
-  const childH =
-    command === "launch" ? (extractFlag(argv, "--harness") ?? spec.harness) : undefined;
-  const cross =
-    childH !== undefined &&
-    (sessionH === undefined ? casefold(childH) !== "t3" : casefold(childH) !== casefold(sessionH));
+  const spec = cmd === "launch" ? launchSpecMeta(argv, cwd) : {};
+  const childH = cmd === "launch" ? (extractFlag(argv, "--harness") ?? spec.harness) : undefined;
+  const cross = childH !== undefined && casefold(childH) !== casefold(sessionH ?? "t3");
   const h = cross ? childH : sessionH;
   const envId = extractFlag(argv, "--environment-id") ?? env.T3_ENVIRONMENT_ID;
   const assets =
     opts.assets ??
     tryLoadAssetsMap(env, cwd, opts.assetsFile ?? extractFlag(argv, "--assets"), opts.read);
   const path =
-    h !== undefined || (!cross && (env.AO_DISCOVERY_FILE ?? "").trim() !== "")
+    h !== undefined || (!cross && nonEmpty(env.AO_DISCOVERY_FILE) !== undefined)
       ? disc.discoveryCachePath({ harness: h ?? "harness", environmentId: envId, env, cwd })
       : undefined;
-  return {
-    h,
-    envId,
-    path,
-    ex: path !== undefined ? disc.readDiscoveryCache(path) : undefined,
-    assets,
-    canon: canonicalProviderResolver(assets, h),
-    excl: scanFlag(argv, "--exclude-provider").values,
-    env,
-    cwd,
-    now: opts.now ?? new Date(),
-    cross,
-    specAvail: spec.avail,
-  };
+  const ex = path !== undefined ? disc.readDiscoveryCache(path) : undefined;
+  const canon = canonicalProviderResolver(assets, h);
+  const excl = scanFlag(argv, "--exclude-provider").values;
+  const now = opts.now ?? new Date();
+  return { h, envId, path, ex, assets, canon, excl, env, cwd, now, cross, specAvail: spec.avail };
 }
 export function admitDiscovery(opts: Parameters<typeof makeCtx>[0]): DiscoveryAdmission {
-  const { command, argv } = opts;
-  const [inBridge, guarded, autoSave] = [
-    BRIDGE.has(command),
-    GUARDED.has(command),
-    AUTOSAVE.has(command),
-  ];
-  if (hasHelpFlag(argv) || (!inBridge && !guarded && !autoSave)) return PASS;
+  const { command: cmd, argv } = opts;
+  if (hasHelpFlag(argv) || (!BRIDGE.has(cmd) && cmd !== "check")) return PASS;
   const av = extractFlag(argv, "--available");
   if (
-    (av === undefined && !inBridge) ||
-    (av !== undefined && command === "select" && hasFlag(argv, "--override"))
+    (av === undefined && !BRIDGE.has(cmd)) ||
+    (av !== undefined && cmd === "select" && hasFlag(argv, "--override"))
   )
     return PASS;
   const ctx = makeCtx(opts);
-  if (av === undefined) return admitOmitted(command, argv, ctx);
+  if (av === undefined) return admitOmitted(cmd, argv, ctx);
   const f = av.slice(1).trimStart();
-  return av.startsWith("@")
-    ? (!guarded && !autoSave) || f === ""
+  if (av.startsWith("@"))
+    return (!GUARDED.has(cmd) && !AUTOSAVE.has(cmd)) || f === ""
       ? PASS
-      : admitFile(command, f, autoSave, ctx)
-    : guarded
-      ? (runIntegrity(command, ctx, ctx.h, csv(av)) ?? admitWith("admit_inline"))
-      : PASS;
+      : admitFile(cmd, f, AUTOSAVE.has(cmd), ctx);
+  return GUARDED.has(cmd)
+    ? (runIntegrity(cmd, ctx, { harness: ctx.h, offeredPairs: csv(av) }) ??
+        admitWith("admit_inline"))
+    : PASS;
 }
