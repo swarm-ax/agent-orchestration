@@ -445,3 +445,27 @@ void test("R4 F1 & F2 end-to-end (runP9b1Local): all 6 cases hold in Python and 
     rmSync(fx.dir, { recursive: true, force: true });
   }
 });
+
+void test("R5 F1-F3 end-to-end (runP9b1Local): pull/issues non-digit refs, PR--7, and 64-char ref hold in Python and Defer pre-lock in TS", async (t) => {
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+  const cases: Array<[string, string, string | null]> = [
+    ["r5-f1-pull-word", "fix-pull-latency", null],
+    ["r5-f2-issues-item", "item-1", "org/demo/issues/item-1"],
+    ["r5-f3-pr-double-dash", "PR-7", "PR--7"],
+    ["r5-f3-len-64", "a".repeat(64), null],
+  ];
+  try {
+    for (const [label, cliRef, rowRef] of cases) {
+      await t.test(label, () => {
+        assertDeferVsPyHold(
+          fx,
+          label,
+          cliRef,
+          rowRef === null ? undefined : { ref: rowRef, cls: "follow-up=1" },
+        );
+      });
+    }
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true });
+  }
+});
