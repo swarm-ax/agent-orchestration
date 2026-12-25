@@ -49,6 +49,10 @@ void test("STATUS_RANK, quotaStatus, parseMs, and basic classifiers", () => {
   assert.throws(() => parseMs(12345, NOW));
   assert.throws(() => parseMs("2026-12-25T10:00:00.123456Z", NOW));
   assert.throws(() => parseMs("2026/12/25", NOW));
+  assert.equal(restrictivePolicy(["ending"]), "ending");
+  assert.equal(restrictivePolicy(["spend-first"]), "spend-first");
+  assert.equal(restrictivePolicy(["normal"]), "normal");
+  assert.equal(restrictivePolicy(["ending", "spend-first"]), "spend-first");
   assert.equal(restrictivePolicy(["ending", "preserve", "spend-first"]), "preserve");
   assert.equal(restrictivePolicy(["normal", 42]), "avoid");
   assert.equal(policyOnlyGroup({ name: "g", policy: "preserve" }), true);

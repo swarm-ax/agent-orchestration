@@ -9,6 +9,7 @@ import {
   noticePolicyChange,
   probeWindowStatuses,
   quotaSamples,
+  restrictivePolicy,
   scopeRecoveredInProbe,
   summarizeGroups,
   type ProbeEmit,
@@ -57,6 +58,8 @@ elif op == "keep_unprobed":
     persisted = copy.deepcopy(payload["persisted"])
     orch_probe._keep_unprobed_policies(orch, copy.deepcopy(payload["existing"]), persisted, notice)
     out = {"persisted": persisted, "emits": emits}
+elif op == "restrictive_policy":
+    out = orch._harness_config().restrictive_policy(payload["policies"])
 else:
     raise ValueError(op)
 
@@ -165,4 +168,26 @@ void test("differential: keepUnprobedPolicies and noticePolicyChange match orch_
     emits.map((e) => e.text),
     expUnp.emits.map((e) => e.text),
   );
+});
+
+void test("differential: restrictivePolicy and identical spend-first unprobed merge", () => {
+  for (const policies of [["ending"], ["spend-first"], ["normal"], ["ending", "spend-first"]]) {
+    assert.equal(restrictivePolicy(policies), pyCall({ op: "restrictive_policy", policies }));
+  }
+  const existing: ProbeGroup[] = [
+    { name: "Spend A", models: ["m2"], policy: "spend-first" },
+    { name: "Spend B", models: ["m2"], policy: "spend-first" },
+  ];
+  const persisted: ProbeGroup[] = [{ name: "Main", models: ["m1"], status: "ok" }];
+  const emits: ProbeEmit[] = [];
+  const got = keepUnprobedPolicies(existing, persisted, (n, o, nw, s) =>
+    noticePolicyChange("/tmp/assets.yaml", "ag", (e) => emits.push(e), n, o, nw, s),
+  );
+  const exp = pyCall({ op: "keep_unprobed", existing, persisted }) as {
+    persisted: unknown;
+    emits: ProbeEmit[];
+  };
+  assert.deepEqual(got, exp.persisted);
+  assert.deepEqual(emits, []);
+  assert.deepEqual(exp.emits, []);
 });

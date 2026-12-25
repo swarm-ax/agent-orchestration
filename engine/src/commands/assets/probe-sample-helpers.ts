@@ -94,14 +94,15 @@ export function parseMs(v: unknown, now: ProbeNow): number | undefined {
 
 export function restrictivePolicy(ps: readonly unknown[]): string {
   if (!ps.length) deferNow("policies");
-  const rk = (p: string) => {
-    const i = P_ORDER.indexOf(p);
-    return i < 0 ? 2 : i;
-  };
-  return ps.reduce<string>((b, x) => {
+  let best = "avoid";
+  let rank = -1;
+  for (const x of ps) {
     const p = typeof x === "string" ? x : "avoid";
-    return rk(p) > rk(b) ? p : b;
-  }, "");
+    const i = P_ORDER.indexOf(p);
+    const r = i < 0 ? 2 : i;
+    if (r > rank) [best, rank] = [p, r];
+  }
+  return best;
 }
 
 export function modelLockedUntil(g: ProbeRecord, mid: string, now: ProbeNow): number | undefined {
@@ -122,16 +123,19 @@ export function probeWindowStatuses(
   man: boolean,
 ): WindowStatuses {
   const raw = sampledWindows(s);
-  const ws: ProbeRecord[] = raw.map((w) => ({
-    ...w,
-    status: pyT(w.informational)
+  const ws: ProbeRecord[] = raw.map((w): ProbeRecord => {
+    const status: string = pyT(w.informational)
       ? "ok"
       : w.status === "exhausted"
         ? "exhausted"
         : isNum(w.used_percent)
           ? quotaStatus(w.used_percent, lo, ex)
-          : deferNow("used_percent"),
-  }));
+          : deferNow("used_percent");
+    const copy: Rec = {};
+    for (const [k, v] of Object.entries(w)) copy[k] = v;
+    copy.status = status;
+    return copy;
+  });
   const blk = ws.filter((w) => w.status === "exhausted");
   const rk = (w: ProbeRecord): [number, string] => [pyT(w.resets_at) ? 0 : 1, strOf(w.resets_at)];
   const summary = blk.reduce((b, c) => {
@@ -175,8 +179,13 @@ export function scopeRecoveredInProbe(
 ): boolean {
   parseMs(prev.resets_at, now);
   parseMs(reset, now);
+  const prevScope: Scope = {
+    ...(isNum(prev.used_percent) ? { used_percent: prev.used_percent } : {}),
+    ...(typeof prev.window === "string" ? { window: prev.window } : {}),
+    resets_at: prev.resets_at ?? null,
+  };
   return recoveredInProbe(
-    prev as Scope,
+    prevScope,
     { status, percent, ...(!nil(win) ? { window: win } : {}), resetsAt: reset ?? null },
     now.offsetMinutes,
   );
