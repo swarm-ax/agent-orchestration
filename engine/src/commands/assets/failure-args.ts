@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { parseYaml } from "../../core/entry.ts";
-import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
+import { toplevel } from "../ledger/log-repo.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { handoffText } from "../plans/handoff-text.ts";
 import { deferNow } from "../shared/result.ts";
@@ -61,7 +61,11 @@ const PATHISH = pythonRegex(
   "g",
 );
 const REL_PATH = pythonRegex(String.raw`(?<![\w.-])[\w.-]+(?:/[\w.-]+)+`, "g");
-const LINE_SPLIT = pythonRegex(String.raw`\r?\n`, "g");
+const LINE_SPLIT = pythonRegex(String.raw`\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]`, "g");
+const EDGE_SPACE = pythonRegex(String.raw`^\s+|\s+\Z`, "g");
+const INVISIBLE = pythonRegex(
+  String.raw`[\x00-\x1f\x7f-\x9f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufffd]`,
+);
 
 function guardSpecial(tok: string): void {
   if (tok === "--select" || tok.startsWith("--select=")) deferNow("--select needs Python");
@@ -87,6 +91,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
   const [known, flags, pos]: [string[], Set<string>, string[]] = [[], new Set(), []];
   for (let i = 0; i < argv.length; i += 1) {
     const tok = argv[i] ?? "";
+    if (tok.includes("\ufffd")) deferNow("non-UTF-8 argument needs Python");
     guardSpecial(tok);
     if (BFLAGS.has(tok)) {
       flags.add(tok);
@@ -102,6 +107,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
     pos.push(tok);
   }
   if (pos.length !== 1) deferNow("failure positional args need Python");
+  if (!vals.has("--ref")) deferNow("missing --ref needs Python");
   const role = vals.get("--role");
   if (role !== undefined && !ROLES.has(role)) deferNow(`invalid --role ${role}`);
   return {
@@ -138,18 +144,33 @@ export function nowOf(
 }
 
 export function checkLocalCat(assetsPath: string): void {
-  const raw = textOf(
-    readBounded(join(dirname(assetsPath), "catalog.local.yaml"), 1024 * 1024),
-    1024 * 1024,
-  );
-  const parsed = raw === undefined ? undefined : parseYaml(raw);
-  if (parsed instanceof Map && parsed.has("refusal_text_patterns"))
-    deferNow("catalog.local.yaml refusal_text_patterns needs Python");
+  const path = join(dirname(assetsPath), "catalog.local.yaml");
+  if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return;
+  const raw = textOf(readBounded(path, 1024 * 1024), 1024 * 1024);
+  if (raw === undefined) deferNow("catalog.local.yaml needs Python");
+  const parsed = parseYaml(raw);
+  if (
+    parsed instanceof Map &&
+    (parsed.has("refusal_text_patterns") || parsed.has("refusal_patterns"))
+  )
+    deferNow("catalog.local.yaml refusal patterns need Python");
 }
 
-export function resolveRepoDir(cwd: string, repo: string | undefined): string {
-  const dir = repo === undefined ? cwd : resolve(cwd, repo);
-  if (repo !== undefined && !existsSync(dir)) deferNow("missing --repo directory needs Python");
+export function resolveRepoDir(
+  cwd: string,
+  repo: string | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  if (repo === undefined) return toplevel({ cwd, env }) ?? cwd;
+  if (repo.startsWith("~")) deferNow("~ in --repo needs Python");
+  const dir = resolve(cwd, repo);
+  let isDir = false;
+  try {
+    isDir = statSync(dir).isDirectory();
+  } catch {
+    isDir = false;
+  }
+  if (!isDir) deferNow("missing --repo directory needs Python");
   return dir;
 }
 
@@ -164,12 +185,15 @@ export function failureEvidence(
   const line =
     msg
       .split(LINE_SPLIT)
-      .map((l) => strip(l))
+      .map((l) => l.replace(EDGE_SPACE, ""))
       .find(Boolean) ?? "";
+  if (INVISIBLE.test(line) || INVISIBLE.test(text) || !line.isWellFormed() || !text.isWellFormed())
+    deferNow("non-printable or non-UTF-8 evidence needs Python");
   const cleaned = handoffText(line.replace(PROMPTISH, "<prompt redacted>"), Number.MAX_SAFE_INTEGER)
     .replace(PATHISH, "<path>")
     .replace(REL_PATH, "<path>");
-  const excerpt = cleaned.length <= 160 ? cleaned : `${cleaned.slice(0, 159)}\u2026`;
+  const cps = Array.from(cleaned);
+  const excerpt = cps.length <= 160 ? cleaned : `${cps.slice(0, 159).join("")}\u2026`;
   return {
     error_excerpt: excerpt,
     error_hash: createHash("sha256").update(text, "utf8").digest("hex"),

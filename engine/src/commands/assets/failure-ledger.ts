@@ -1,13 +1,12 @@
-import { dirname, join, resolve } from "node:path";
-
-import type { YamlMap } from "../../core/entry.ts";
-import { entriesOf } from "../../host/ledger.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { sealed, type LedgerMutationEnv } from "../ledger/common.ts";
-import { namedLedger, rotateAt } from "../ledger/log-assets.ts";
+import { ledgerAt, ledgerBeside, sealed, type LedgerMutationEnv } from "../ledger/common.ts";
+import { logAssets, namedLedger } from "../ledger/log-assets.ts";
 import { rowLine } from "../ledger/note.ts";
-import { appendLine, hostId, ledgerPath } from "../ledger/store.ts";
-import { decodedRun, runKey } from "../shared/run-id.ts";
+import { ledgerLines } from "../ledger/reader.ts";
+import { appendLine, hostId } from "../ledger/store.ts";
+import { parseJson } from "../selection/io.ts";
+import { deferNow } from "../shared/result.ts";
+import { runKey } from "../shared/run-id.ts";
 
 const ROLES = new Set(["implementer", "reviewer", "orchestrator"]);
 class DuplicateRow extends Error {}
@@ -20,8 +19,7 @@ export const ledgerRefKey = (ref: unknown): string | undefined =>
   typeof ref === "string" && ref.trim() !== "" ? (cleanRef(ref) ?? undefined) : undefined;
 const sameRun = (a: unknown, b: unknown): boolean => {
   const ka = typeof a === "string" ? runKey(a) : undefined;
-  const kb = typeof b === "string" ? runKey(b) : undefined;
-  return ka !== undefined && kb !== undefined && decodedRun(ka) === decodedRun(kb);
+  return ka !== undefined && ka === (typeof b === "string" ? runKey(b) : undefined);
 };
 const rowProvider = (row: Record<string, unknown>): string | undefined => {
   if (typeof row.provider !== "string" || row.provider === "") return undefined;
@@ -31,6 +29,16 @@ const rowProvider = (row: Record<string, unknown>): string | undefined => {
     : undefined;
 };
 
+function* rowsOfFile(real: string, strict: boolean): Generator<Record<string, unknown>> {
+  for (const { text } of ledgerLines(real)) {
+    if (text.trim() === "") continue;
+    const value = parseJson(text);
+    if (value !== null && typeof value === "object" && !Array.isArray(value))
+      yield value as Record<string, unknown>;
+    else if (strict) deferNow("ledger row needs Python");
+  }
+}
+
 export function refusalRecorded(
   real: string,
   repo: string,
@@ -39,20 +47,16 @@ export function refusalRecorded(
   run: string | undefined,
 ): boolean {
   if (run === undefined || run === "" || repo === "") return false;
-  try {
-    for (const [, row] of entriesOf(dirname(real), undefined, false)) {
-      if (
-        row.event === "friction" &&
-        row.category === "refusal" &&
-        row.repo === repo &&
-        ledgerRefKey(row.ref) === ref &&
-        entryRole(row) === role &&
-        sameRun(row.run_id, run)
-      )
-        return true;
-    }
-  } catch {
-    return false;
+  for (const row of rowsOfFile(real, false)) {
+    if (
+      row.event === "friction" &&
+      row.category === "refusal" &&
+      row.repo === repo &&
+      ledgerRefKey(row.ref) === ref &&
+      entryRole(row) === role &&
+      sameRun(row.run_id, run)
+    )
+      return true;
   }
   return false;
 }
@@ -83,7 +87,7 @@ export function scanRefusals(
   const attemptsBy = new Map<string | undefined, number>();
   let [refused, families, unattributed] = [new Set<string>(), new Set<string>(), 0];
   let replay: RefusalScan["replay"];
-  for (const [, row] of entriesOf(dirname(real), undefined, true)) {
+  for (const row of rowsOfFile(real, true)) {
     if (row.repo !== repo || ledgerRefKey(row.ref) !== ref || entryRole(row) !== role) continue;
     if (row.event === "friction" && row.category === "refusal") {
       const other = rowProvider(row);
@@ -121,7 +125,7 @@ export function priorFailures(
   capped: boolean,
 ): string[] {
   const seen: string[] = [];
-  for (const [, row] of entriesOf(dirname(real), undefined, false)) {
+  for (const row of rowsOfFile(real, false)) {
     if (ledgerRefKey(row.ref) !== ref || row.event === "friction") continue;
     if (capped && (row.repo !== repo || entryRole(row) !== role)) continue;
     if (
@@ -141,7 +145,7 @@ export function priorFailures(
 
 export function priorRateLimits(real: string, repo: string, ref: string, role: string): number {
   let n = 0;
-  for (const [, row] of entriesOf(dirname(real), undefined, false)) {
+  for (const row of rowsOfFile(real, false)) {
     if (
       row.event !== "complete" ||
       row.repo !== repo ||
@@ -156,7 +160,7 @@ export function priorRateLimits(real: string, repo: string, ref: string, role: s
 }
 
 const hasDup = (real: string, repo: string, ref: string, hash: string): boolean => {
-  for (const [, row] of entriesOf(dirname(real), undefined, false))
+  for (const row of rowsOfFile(real, false))
     if (row.event === "friction" && row.repo === repo && row.ref === ref && row.error_hash === hash)
       return true;
   return false;
@@ -166,16 +170,14 @@ export function openTarget(
   cwd: string,
   ledger: string | undefined,
   assetsPath: string,
-  assets: YamlMap,
   env: Readonly<Record<string, string | undefined>>,
   writeFriction: boolean,
 ): { real: string; limit: number } {
-  const real = ledgerPath(
-    namedLedger(ledger ?? "", cwd) ?? join(dirname(resolve(cwd, assetsPath)), "ledger.jsonl"),
-    true,
-  );
+  const assets = logAssets(cwd, assetsPath, env, false);
+  const named = namedLedger(ledger ?? "", cwd);
+  const target = named === undefined ? ledgerBeside(assets, true) : ledgerAt(assets, named);
   if (writeFriction) hostId(env);
-  return { real, limit: rotateAt(assets) };
+  return { real: target.real, limit: target.rotateAt };
 }
 
 export function appendRow(
