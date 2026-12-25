@@ -1,0 +1,453 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { runLedgerCommand } from "./entry.ts";
+
+// Differential parity for `history --context` and `--quality-events`: orch.py and the port read
+// the same synthetic temp HOME and config. Handled cases match stdout, stderr, exit code and leave
+// the tree untouched; deferred cases hand over to Python and touch nothing.
+const root = new URL("../../../", import.meta.url).pathname;
+const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
+
+type Setup = {
+  files?: Record<string, string | Buffer>;
+  links?: Record<string, string>;
+  fifos?: string[];
+};
+
+const row = (fields: Record<string, unknown>): string => JSON.stringify(fields) + "\n";
+
+function usageRow(overrides: Record<string, unknown> = {}): string {
+  return row({
+    ts: "2026-12-01T10:00:00+00:00",
+    event: "usage",
+    role: "orchestrator",
+    source: "claude",
+    run_key: "rk-1",
+    observed_at: "2026-12-01T10:00:00+00:00",
+    thread_key: "t-1",
+    repo: "orchard",
+    ref: "item-1",
+    usage: {
+      context_input_tokens: { value: 25_000, provenance: "observed" },
+      context_window: { value: 100_000, provenance: "observed" },
+    },
+    ...overrides,
+  });
+}
+
+function tree(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const visit = (path: string, name: string): void => {
+    const info = lstatSync(path);
+    if (info.isDirectory()) {
+      out[name] = "dir";
+      for (const child of readdirSync(path).sort()) visit(join(path, child), join(name, child));
+    } else if (info.isSymbolicLink()) out[name] = `link ${readlinkSync(path)}`;
+    else if (info.isFIFO()) out[name] = "fifo";
+    else out[name] = `file ${readFileSync(path, "latin1")}`;
+  };
+  visit(dir, ".");
+  return out;
+}
+
+function withBox<T>(
+  setup: Setup,
+  run: (box: { home: string; env: Record<string, string>; assets: string }) => T,
+): T {
+  const home = mkdtempSync(join(tmpdir(), "history-context-"));
+  const state = join(home, ".config/agent-orchestration");
+  mkdirSync(state, { recursive: true });
+  try {
+    for (const [rel, content] of Object.entries(setup.files ?? {})) {
+      const target = join(state, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    }
+    for (const rel of setup.fifos ?? []) {
+      const target = join(state, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      execFileSync("mkfifo", [target]);
+    }
+    for (const [rel, dest] of Object.entries(setup.links ?? {})) {
+      const target = join(state, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      symlinkSync(dest, target);
+    }
+    const assets = join(state, "assets.yaml");
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: home,
+      LANG: "C.UTF-8",
+    };
+    return run({ home, env, assets });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+function checkParity(
+  setup: Setup,
+  argv: string[],
+  expect: "handled" | "defer",
+): { status: string; exitCode?: number; stdout?: string; reason?: string } {
+  return withBox(setup, ({ home, env, assets }) => {
+    const before = tree(home);
+    const result = runLedgerCommand("history", argv, { cwd: home, assetsPath: assets, env });
+    assert.deepEqual(tree(home), before, "engine must not write");
+    assert.equal(result.status, expect, `expected ${expect}, got ${JSON.stringify(result)}`);
+    if (result.status !== "handled") return result;
+    const py = spawnSync("python3", [orch, "history", ...argv], {
+      cwd: home,
+      env,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.equal(py.error, undefined);
+    assert.deepEqual(tree(home), before, "oracle must not write");
+    assert.equal(
+      result.exitCode,
+      py.status,
+      `exit code mismatch:\nTS: ${result.stdout}\nPY: ${py.stdout}\nPY err: ${py.stderr}`,
+    );
+    assert.equal(result.stdout, py.stdout, "stdout mismatch");
+    assert.equal(result.stderr, py.stderr, "stderr mismatch");
+    return result;
+  });
+}
+
+void test("red-1: local catalog FIFO and symlink to FIFO defer without opening or blocking", () => {
+  const ledger = usageRow({
+    model: "fixture-quartz",
+    usage: { context_input_tokens: { value: 25_000, provenance: "observed" } },
+  });
+  const baseArgs = ["--role", "orchestrator", "--context", "--now", "2026-12-01T12:00:00+00:00"];
+  // Direct FIFO
+  withBox(
+    { files: { "ledger.jsonl": ledger }, fifos: ["catalog.local.yaml"] },
+    ({ home, env, assets }) => {
+      const started = Date.now();
+      const res = runLedgerCommand("history", baseArgs, { cwd: home, assetsPath: assets, env });
+      assert.equal(res.status, "defer");
+      assert.equal(res.reason, "local catalog is not a plain file");
+      assert.ok(Date.now() - started < 2000, "must not block on FIFO");
+    },
+  );
+  // Symlink to FIFO
+  withBox(
+    {
+      files: { "ledger.jsonl": ledger },
+      fifos: ["pipe.yaml"],
+      links: { "catalog.local.yaml": "pipe.yaml" },
+    },
+    ({ home, env, assets }) => {
+      const started = Date.now();
+      const res = runLedgerCommand("history", baseArgs, { cwd: home, assetsPath: assets, env });
+      assert.equal(res.status, "defer");
+      assert.equal(res.reason, "local catalog is not a plain file");
+      assert.ok(Date.now() - started < 2000, "must not block on symlink to FIFO");
+    },
+  );
+});
+
+void test("red-2: unmodelled local catalog (index_versions: 1) defers instead of false-passing", () => {
+  const ledger = usageRow({
+    model: "fixture-quartz",
+    usage: { context_input_tokens: { value: 25_000, provenance: "observed" } },
+  });
+  const res = checkParity(
+    {
+      files: {
+        "ledger.jsonl": ledger,
+        "catalog.local.yaml":
+          "index_versions: 1\nmodels:\n  - id: fixture-quartz\n    context_window: 100000\n",
+      },
+    },
+    ["--role", "orchestrator", "--context", "--now", "2026-12-01T12:00:00+00:00"],
+    "defer",
+  );
+  assert.ok((res.reason ?? "").includes("catalog section is not a mapping"));
+});
+
+void test("red-3: 50k usage+complete pairs join non-quadratically and match Python", () => {
+  const n = 50_000;
+  const lines: string[] = [];
+  const baseMs = Date.parse("2026-12-01T00:00:00Z");
+  for (let i = 0; i < n; i++) {
+    const ts = new Date(baseMs + i * 1000).toISOString().replace("Z", "+00:00");
+    lines.push(
+      `{"ts":"${ts}","event":"usage","role":"orchestrator","source":"claude","run_key":"r-${i}","observed_at":"${ts}","thread_key":"t-1","repo":"orchard","ref":"item-1","usage":{"context_input_tokens":{"value":${(i % 4) * 25_000 + 10_000},"provenance":"observed"},"context_window":{"value":100000,"provenance":"observed"}}}\n`,
+    );
+    lines.push(
+      `{"ts":"${ts}","event":"complete","repo":"orchard","ref":"item-1","thread_key":"t-1","outcome":"${i % 10 === 0 ? "rework" : "ok"}"}\n`,
+    );
+  }
+  const ledger = lines.join("");
+  const argv = ["--role", "orchestrator", "--context", "--now", "2026-12-02T00:00:00+00:00"];
+  withBox({ files: { "ledger.jsonl": ledger } }, ({ home, env, assets }) => {
+    const t0 = performance.now();
+    const res = runLedgerCommand("history", argv, { cwd: home, assetsPath: assets, env });
+    const elapsed = performance.now() - t0;
+    assert.equal(res.status, "handled", JSON.stringify(res));
+    assert.ok(elapsed < 5000, `expected <5000ms for 50k pairs, took ${elapsed.toFixed(0)}ms`);
+    const py = spawnSync("python3", [orch, "history", ...argv], {
+      cwd: home,
+      env,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.equal(res.exitCode, py.status);
+    assert.equal(res.stdout, py.stdout);
+    assert.equal(res.stderr, py.stderr);
+  });
+});
+
+void test("parity: empty ledger, refusals, archives, buckets, repo aliases, local catalog, and --quality-events", () => {
+  const now = "2026-12-01T14:00:00+00:00";
+  // Empty ledger
+  checkParity({}, ["--role", "orchestrator", "--context", "--now", now], "handled");
+  // Refusals
+  checkParity({}, ["--context"], "handled");
+  checkParity({}, ["--role", "implementer", "--context"], "handled");
+  checkParity({}, ["--role", "orchestrator", "--context", "--last", "0"], "handled");
+  checkParity({}, ["--role", "orchestrator", "--context", "--since", now], "handled");
+  checkParity({}, ["--role", "orchestrator", "--context", "--repo", "orchard"], "handled");
+
+  // Rich synthetic ledger with archive + active file, all 7 bucket types, repo alias, local catalog
+  const archive = [
+    usageRow({
+      run_key: "a-1",
+      observed_at: "2026-12-01T08:00:00+00:00",
+      thread_key: "t-a",
+      repo: "orchard-old",
+      ref: "item-1",
+      model: "fixture-quartz",
+      usage: { context_input_tokens: { value: 10_000, provenance: "estimated" } },
+      quality: { rework: 1, stall: 0 },
+    }),
+    row({
+      ts: "2026-12-01T08:10:00+00:00",
+      event: "complete",
+      repo: "orchard-old",
+      ref: "item-1",
+      thread_key: "t-a",
+      outcome: "rework",
+    }),
+    row({
+      ts: "2026-12-01T08:15:00+00:00",
+      event: "friction",
+      repo: "orchard",
+      ref: "item-1",
+      thread_key: "t-a",
+      failure_class: "context-cap",
+    }),
+  ].join("");
+
+  const active = [
+    // 25-<50%
+    usageRow({
+      run_key: "b-1",
+      observed_at: "2026-12-01T09:00:00+00:00",
+      thread_key: "t-a",
+      repo: null,
+      ref: "item-1",
+      usage: {
+        context_input_tokens: { value: 30_000, provenance: "observed" },
+        context_window: { value: 100_000, provenance: "observed" },
+      },
+    }),
+    // 50-<75%
+    usageRow({
+      run_key: "b-2",
+      observed_at: "2026-12-01T09:30:00+00:00",
+      thread_key: "t-b",
+      repo: "orchard",
+      ref: "item-2",
+      usage: {
+        context_input_tokens: { value: 60_000, provenance: "observed" },
+        context_window: { value: 100_000, provenance: "observed" },
+      },
+    }),
+    // 75-<100%
+    usageRow({
+      run_key: "b-3",
+      observed_at: "2026-12-01T10:00:00+00:00",
+      thread_key: "t-b",
+      repo: "orchard",
+      ref: "item-2",
+      usage: {
+        context_input_tokens: { value: 90_000, provenance: "observed" },
+        context_window: { value: 100_000, provenance: "observed" },
+      },
+    }),
+    // >=100%
+    usageRow({
+      run_key: "b-4",
+      observed_at: "2026-12-01T10:30:00+00:00",
+      thread_key: "t-b",
+      repo: "orchard",
+      ref: "item-2",
+      usage: {
+        context_input_tokens: { value: 120_000, provenance: "observed" },
+        context_window: { value: 100_000, provenance: "observed" },
+      },
+    }),
+    // unknown window (no model, no window)
+    usageRow({
+      run_key: "b-5",
+      observed_at: "2026-12-01T11:00:00+00:00",
+      thread_key: "t-b",
+      repo: "orchard",
+      ref: "item-2",
+      usage: { context_input_tokens: { value: 50_000, provenance: "observed" } },
+    }),
+    // unknown context
+    usageRow({
+      run_key: "b-6",
+      observed_at: "2026-12-01T11:30:00+00:00",
+      thread_key: "t-b",
+      repo: "orchard",
+      ref: "item-2",
+      usage: { context_window: { value: 100_000, provenance: "observed" } },
+    }),
+    row({
+      ts: "2026-12-01T09:10:00+00:00",
+      event: "board-nudge",
+      repo: "orchard",
+      ref: "item-1",
+      thread_key: "t-a",
+      reason: "lag",
+    }),
+    row({
+      ts: "2026-12-01T10:05:00+00:00",
+      event: "review-round",
+      repo: "orchard",
+      ref: "item-2",
+      thread_key: "t-b",
+      result: "findings",
+    }),
+    row({
+      ts: "2026-12-01T10:15:00+00:00",
+      event: "stalled-tick",
+      repo: "orchard",
+      ref: "item-2",
+      thread_key: "t-b",
+      classification: "stalled",
+    }),
+  ].join("");
+
+  const setup: Setup = {
+    files: {
+      "assets.yaml":
+        "version: 1\npreferences:\n  ledger:\n    repo_aliases: {orchard-old: orchard}\n",
+      "catalog.local.yaml": "models:\n  - id: fixture-quartz\n    context_window: 100000\n",
+      "ledger.jsonl.archive-0000000000000001": archive,
+      "ledger.jsonl": active,
+    },
+  };
+
+  for (const extra of [
+    [],
+    ["--no-quality-events"],
+    ["--hide-amounts"],
+    ["--last", "3"],
+    ["--ref", "item-1"],
+    ["--full"],
+  ]) {
+    checkParity(setup, ["--role", "orchestrator", "--context", "--now", now, ...extra], "handled");
+  }
+  checkParity(
+    setup,
+    ["--role", "orchestrator", "--context", "--quality-events", "--now", now],
+    "defer",
+  );
+});
+
+void test("parity: corrupt lines, odd values, and deferrals", () => {
+  const now = "2026-12-01T14:00:00+00:00";
+  const base = ["--role", "orchestrator", "--context", "--now", now];
+
+  // Corrupt JSON line defers
+  checkParity({ files: { "ledger.jsonl": usageRow() + "{bad json\n" } }, base, "defer");
+  // Non-object JSON line defers (strict=True)
+  checkParity({ files: { "ledger.jsonl": usageRow() + "[1, 2]\n" } }, base, "defer");
+  // Runtime evidence defers
+  checkParity(
+    { files: { "ledger.jsonl": usageRow() + row({ ts: now, event: "runtime-evidence" }) } },
+    base,
+    "defer",
+  );
+  // Refresh row defers
+  checkParity({ files: { "ledger.jsonl": usageRow({ refresh: true }) } }, base, "defer");
+  // Fast service tier defers
+  checkParity(
+    {
+      files: {
+        "ledger.jsonl": usageRow({ service_tier: "fast", tier_thread: "t-1" }),
+      },
+    },
+    base,
+    "defer",
+  );
+  // Configured quality preference defers
+  checkParity(
+    {
+      files: {
+        "assets.yaml": "version: 1\npreferences:\n  history:\n    quality_min_turns: 3\n",
+        "ledger.jsonl": usageRow(),
+      },
+    },
+    base,
+    "defer",
+  );
+  // Thread-less repo event beside plans/ defers
+  checkParity(
+    {
+      files: {
+        "plans/demo.md": "# Demo\n",
+        "ledger.jsonl":
+          usageRow() +
+          row({
+            ts: "2026-12-01T10:10:00+00:00",
+            event: "complete",
+            repo: "orchard",
+            ref: "item-1",
+            outcome: "rework",
+          }),
+      },
+    },
+    base,
+    "defer",
+  );
+  // Float context_window in local catalog defers
+  checkParity(
+    {
+      files: {
+        "catalog.local.yaml": "models:\n  - id: fixture-quartz\n    context_window: 100000.0\n",
+        "ledger.jsonl": usageRow({
+          model: "fixture-quartz",
+          usage: { context_input_tokens: { value: 25_000, provenance: "observed" } },
+        }),
+      },
+    },
+    base,
+    "defer",
+  );
+  // Conflicting flags defer
+  checkParity({}, [...base, "--gates"], "defer");
+  checkParity({}, [...base, "--quality-events", "--no-quality-events"], "defer");
+});

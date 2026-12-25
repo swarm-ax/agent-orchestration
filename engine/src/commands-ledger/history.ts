@@ -1,13 +1,13 @@
 import { dirname, join, resolve } from "node:path";
 
 import { flagStamp } from "../commands/ledger/clock.ts";
-import { historyAssets, repoKey, type HistoryAssets } from "../commands/ledger/history-assets.ts";
+import { historyAssets, repoKey } from "../commands/ledger/history-assets.ts";
 import { listHistory } from "../commands/ledger/history-views.ts";
-import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { contextView } from "./history-context.ts";
 import { gateView } from "./history-gates.ts";
-import { climbs, requireEmptySandbox } from "./sandbox.ts";
+import { climbs, isAbsent, requireEmptySandbox } from "./sandbox.ts";
 import {
   deferNow,
   guarded,
@@ -30,7 +30,7 @@ const HISTORY: Spec = {
     "--now": null,
   },
   switches: (
-    "--all --check --full --gates --hide-amounts --json --models " +
+    "--all --check --context --full --gates --hide-amounts --json --models " +
     "--quality-events --no-quality-events"
   ).split(" "),
   required: [],
@@ -42,9 +42,8 @@ export const plainRef = pythonRegex(
 );
 const digits = pythonRegex(String.raw`^[0-9]+\Z`);
 /** Flags that change the models view or, like `--gates`, are an argparse error beside it. */
-const BESIDE_MODELS = "--all --check --gates --since --quality-events --no-quality-events".split(
-  " ",
-);
+const BESIDE_MODELS =
+  "--all --check --context --gates --since --quality-events --no-quality-events".split(" ");
 
 /**
  * `history --models` only where there is no evidence at all: with a ledger Python fits the models
@@ -74,23 +73,38 @@ function modelView(flags: Flags, env: LedgerEnv): LedgerCommandResult {
 }
 
 /** Without the caller's environment only a sandbox with nothing to read is decided. */
-function sourceOf(env: LedgerEnv): HistoryAssets {
+function sourceOf(env: LedgerEnv): ReturnType<typeof historyAssets> {
   if (env.env !== undefined)
     return historyAssets(env.cwd, env.assetsPath, env.env, undefined, true);
   requireEmptySandbox(env);
   const folder = dirname(resolve(env.cwd, env.assetsPath));
   return {
     folder,
+    assets: new Map(),
+    rotateAt: 0,
     followups: [],
     repoKey,
-    checkTiers: () => deferNow("tiers need the environment"),
+    checkTiers: (): void => deferNow("tiers need the environment"),
   };
 }
 
+function checkCombination(flags: Flags): void {
+  if (flags.has("--all")) refuse("pass --models with --all or --json");
+  if (flags.has("--check")) refuse("pass --calibration with --check");
+  if (flags.has("--context") && flags.has("--gates")) deferNow("exclusive view flags");
+  if (
+    !flags.has("--context") &&
+    (flags.has("--quality-events") || flags.has("--no-quality-events"))
+  )
+    refuse("use --quality-events or --no-quality-events with history --context");
+  if (flags.has("--complexity") || flags.has("--risk"))
+    refuse("use --complexity and --risk with history --compare");
+}
+
 /**
- * `orch.py history`: the default listing and `--gates` over a single-file ledger, the
- * flag-combination refusals and `--models` without evidence. Views that need more (usage, context,
- * compare, ...) defer. It never writes.
+ * `orch.py history`: the default listing, `--gates` and `--context` over a single-file ledger, the
+ * flag-combination refusals and `--models` without evidence. Views that need more (usage, compare,
+ * ...) defer. It never writes.
  */
 export function runHistory(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
@@ -105,15 +119,11 @@ export function runHistory(argv: readonly string[], env: LedgerEnv): LedgerComma
     // Python wraps every `--json` answer of this view in an envelope.
     if (flags.has("--json")) deferNow("JSON envelope");
     const source = sourceOf(env);
-    if (flags.has("--all")) refuse("pass --models with --all or --json");
-    if (flags.has("--check")) refuse("pass --calibration with --check");
-    if (flags.has("--quality-events") || flags.has("--no-quality-events"))
-      refuse("use --quality-events or --no-quality-events with history --context");
-    if (flags.has("--complexity") || flags.has("--risk"))
-      refuse("use --complexity and --risk with history --compare");
+    checkCombination(flags);
     if (flags.has("--gates")) return gateView(flags, source);
     if (flags.has("--since") || flags.has("--repo"))
       refuse("use --since with history --gates or --compare, and --repo with --gates");
+    if (flags.has("--context")) return contextView(flags, source, env);
     if (flags.has("--hide-amounts")) refuse("use --hide-amounts with history --usage or --context");
     const { code, lines } = listHistory(source, {
       want: ref,

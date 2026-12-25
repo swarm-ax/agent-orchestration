@@ -705,7 +705,7 @@
   },
   {
     "args": ["history", "--role", "orchestrator", "--context"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -725,7 +725,7 @@
   },
   {
     "args": ["history", "--role", "orchestrator", "--context", "--quality-events"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: quality-event shares need Python",
     "stage": 2
   },
   {
