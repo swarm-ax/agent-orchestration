@@ -122,6 +122,7 @@ export type Gate = {
   repo: () => string;
   now: () => { stamp: string; micros: number };
   inputs: () => PyJson;
+  inputDigest?: string;
   retryAfter: string | null;
   grants: PyObject;
   manual?: string; // `passed(manual=...)`
@@ -155,8 +156,12 @@ export function recordGate(ports: GatePorts, gate: Gate, hold: Hold | null): voi
       const previous = state.get(key) as PyObject | undefined;
       if (hold === null && previous === undefined) return;
       const now = gate.now();
-      const inputs = gate.inputs();
-      const digest = inputs === null ? null : gateDigest(inputs);
+      const digest =
+        gate.inputDigest ??
+        (() => {
+          const inputs = gate.inputs();
+          return inputs === null ? null : gateDigest(inputs);
+        })();
       if (hold !== null) {
         state.set(
           key,

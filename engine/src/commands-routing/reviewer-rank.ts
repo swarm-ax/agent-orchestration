@@ -47,6 +47,7 @@ export type Pick = {
   effort: string;
   rung: string;
   serviceTier: "default";
+  stage: 1 | 2 | 3;
   candidates: string[];
   scoreBreakdown: ReturnType<typeof scores>;
   provisional: boolean;
@@ -303,6 +304,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
       effort: row.effort,
       rung: rungOf(row),
       serviceTier: "default",
+      stage,
       candidates: [...scoreBreakdown.keys()],
       scoreBreakdown,
       provisional: false,

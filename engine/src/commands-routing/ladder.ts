@@ -19,12 +19,12 @@ export type Ladder = {
   pairs: readonly string[];
 };
 
-type Rung = { row: Row; effort: string; score: number };
+export type Rung = { row: Row; effort: string; score: number };
 
 const rungs = (row: Row): Rung[] => row.rated.map(([effort, score]) => ({ row, effort, score }));
 
 /** The start offer, then each rung of its provider that scores higher than the one before. */
-function sameProvider(cands: readonly Row[], start: Row): Rung[] {
+export function sameProvider(cands: readonly Row[], start: Row): Rung[] {
   const all = rungs(start);
   const from = all.findIndex((rung) => rung.effort === start.effort);
   const ladder = all.slice(from, from + 1);
@@ -42,7 +42,10 @@ const shown = (score: number): string =>
   decimalText.test(String(score)) && score >= 1e-4 ? String(score) : deferNow("score text");
 
 /** The other provider's rung: the first that escalates, else the best one with a note. */
-function providerSwitch(others: readonly Row[], top: number): { rung?: Rung; note?: string } {
+export function providerSwitch(
+  others: readonly Row[],
+  top: number,
+): { rung?: Rung; note?: string } {
   for (const row of others) {
     const higher = rungs(row).find((rung) => rung.score > top);
     if (higher) return { rung: higher };
@@ -55,7 +58,7 @@ function providerSwitch(others: readonly Row[], top: number): { rung?: Rung; not
 }
 
 /** A plan can name a coordinator to ask before the switch; only an empty plans directory cannot. */
-function requireNoPlans(env: RoutingEnv): void {
+export function requireNoPlans(env: RoutingEnv): void {
   const plans = join(dirname(resolve(env.cwd, env.assetsPath)), "plans");
   try {
     if (readdirSync(plans).length === 0) return;

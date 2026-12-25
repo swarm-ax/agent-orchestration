@@ -1,10 +1,10 @@
 import { pyRepr } from "../core/entry.ts";
-import type { AssetsView } from "../host/types.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { norm } from "../reviewer-selection/entry.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent } from "./assets-shape.ts";
-import { badPairs, offeredPairs } from "./inputs.ts";
+import { runDeferVerdict } from "./defer-gate.ts";
+import { badPairs, badPairsNote, offeredPairs } from "./inputs.ts";
 import { requireQuietState } from "./quiet-state.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import {
@@ -31,6 +31,10 @@ const DEFER: Spec = {
     "--after": null,
     "--pool-busy": null,
     "--pool-cap": "digits",
+    "--assets": null,
+    "--ledger": null,
+    "--repo": null,
+    "--now": null,
   },
   switches: ["--on-recovery"],
   required: ["--ref"],
@@ -38,6 +42,13 @@ const DEFER: Spec = {
 
 const refuse = (problem: string, next: string): RoutingResult =>
   handled(1, ["error: " + problem, action(next)]);
+const badAvail = (bad: readonly string[]): RoutingResult =>
+  handled(1, [
+    `note: --available entries are not provider:model: ${badPairsNote(bad)}`,
+    action(
+      "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
+    ),
+  ]);
 
 type Given = {
   role: string;
@@ -123,7 +134,7 @@ function busyEntries(raw: string): Busy[] | RoutingResult {
 function poolRefusal(
   flags: Flags,
   pairs: readonly string[],
-  host: AssetsView | undefined,
+  host: ReturnType<typeof requireRefusalHost> | undefined,
 ): RoutingResult | null {
   if (flags.get("--pool-busy") === "") deferNow("an empty pool flag");
   const cap = flags.get("--pool-cap");
@@ -136,34 +147,74 @@ function poolRefusal(
   if (typeof raw !== "string") return null;
   const busy = busyEntries(raw);
   if (!Array.isArray(busy)) return busy;
-  // A malformed offer is refused through `select`'s own path first.
-  if (host === undefined || badPairs(pairs).length > 0) return null;
-  const pool = (id: string): string => norm(host.canonicalProvider(id));
-  const offered = new Set(pairs.map((pair) => pool(pair.slice(0, pair.indexOf(":")))));
-  for (const { key, group } of busy) {
-    if (!offered.has(pool(key)))
-      return refuse(
-        `--pool-busy provider ${pyRepr(key)} has no entry in --available`,
-        "rerun defer with valid --pool-busy <provider>=<N>[,<provider>/<group>=<N>] matching --available and assets.yaml",
-      );
-    if (group) deferNow("a quota group needs the catalog match");
+  if (host !== undefined && badPairs(pairs).length === 0) {
+    const pool = (id: string): string => norm(host.canonicalProvider(id));
+    const offered = new Set(pairs.map((pair) => pool(pair.slice(0, pair.indexOf(":")))));
+    for (const { key, group } of busy) {
+      if (!offered.has(pool(key)))
+        return refuse(
+          `--pool-busy provider ${pyRepr(key)} has no entry in --available`,
+          "rerun defer with valid --pool-busy <provider>=<N>[,<provider>/<group>=<N>] matching --available and assets.yaml",
+        );
+      if (group) deferNow("a quota group needs the catalog match");
+    }
   }
-  return null;
+  return deferNow("pool caps need Python");
+}
+
+function pathFlag(flags: Flags, name: string, checkAssets: boolean): string | undefined {
+  const value = flags.get(name);
+  if (typeof value !== "string") return undefined;
+  const bad =
+    value === "" ||
+    value.startsWith("~") ||
+    (checkAssets && (value.endsWith("/") || value.split("/").includes("..")));
+  return bad ? deferNow(`${name.slice(2)} path form`) : value;
+}
+
+function callFrom(
+  flags: Flags,
+  given: Given,
+  effective: string,
+  pairs: readonly string[],
+  present: boolean,
+  ledger: string | undefined,
+): Parameters<typeof runDeferVerdict>[0] {
+  const rawCap = flags.get("--pool-cap");
+  if (typeof rawCap === "string" && !Number.isSafeInteger(Number(rawCap)))
+    deferNow("pool cap past 2**53");
+  return {
+    ref: text(flags, "--ref"),
+    role: given.role,
+    effective,
+    complexity: given.complexity,
+    risk: given.risk,
+    coordination: given.coordination,
+    implementer: given.implementer,
+    ledger,
+    nowFlag: flags.has("--now") ? text(flags, "--now") : undefined,
+    poolCap: typeof rawCap === "string" ? Number(rawCap) : 2,
+    pairs,
+    present,
+  };
 }
 
 /**
- * `orch.py defer`: the argument-validation refusals that precede any catalog, quota or ledger
- * access. A gate verdict (dispatch refusal, staged or recorded deferral) defers to Python.
+ * `orch.py defer`: argument-validation refusals and plain gate verdicts. `--user-hold` (slice B),
+ * `--plan` and unmodelled options/states defer to Python before any write.
  */
 export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
     const flags = parseFlags(DEFER, argv);
-    const present = assetsPresent(env);
-    if (!present) requireQuietState(env);
-    const pairs = offeredPairs(text(flags, "--available"), env, "defer");
+    const assetsFlag = pathFlag(flags, "--assets", true);
+    const ledgerFlag = pathFlag(flags, "--ledger", false);
+    const runEnv = assetsFlag === undefined ? env : { ...env, assetsPath: assetsFlag };
+    const present = assetsPresent(runEnv);
+    if (!present) requireQuietState(runEnv);
+    const pairs = offeredPairs(text(flags, "--available"), runEnv, "defer");
     // The pause scan, the alias view and the assets checks all come before any refusal.
     const host = present
-      ? requireRefusalHost(env, pairs, { pausedRef: text(flags, "--ref") })
+      ? requireRefusalHost(runEnv, pairs, { pausedRef: text(flags, "--ref") })
       : undefined;
     const available = pairs.join(",");
     if (text(flags, "--ref") === "")
@@ -191,6 +242,8 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     if (refusal !== null) return refusal;
     const pooled = poolRefusal(flags, pairs, host);
     if (pooled !== null) return pooled;
-    return deferNow("the gate verdict needs the catalog, quota state and ledger");
+    const bad = badPairs(pairs);
+    if (bad.length > 0) return badAvail(bad);
+    return runDeferVerdict(callFrom(flags, given, effective, pairs, present, ledgerFlag), runEnv);
   });
 }
