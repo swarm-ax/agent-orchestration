@@ -215,16 +215,22 @@ void test("a ledger row that --now alone would skip is written on both copies an
       "implementer",
     ];
     writeFileSync(join(options.real.config, "ledger.jsonl"), "");
-    // The engine hands the first row over, so Python writes it on both copies, and answers the
-    // second, which repeats the first but for its random key: a 32-digit value is no id.
+    // The engine writes both rows itself, as it makes a fresh host's id (#1998). Each row repeats
+    // Python's but for its random key, a 32-digit value that is no id, and the first call also
+    // gives each side its own host id.
     const call = { argv: [...argv, "--outcome", "ok"], cwd: work };
     const rows = replay([call, call], options);
     assert.deepEqual(
       rows.map((row) => [row.command, row.verdict, row.pinned, row.wrote > 0]),
       [
-        ["log", "deferred without writing", true, true],
+        ["log", "diverged", true, true],
         ["log", "diverged", true, true],
       ],
+    );
+    const row = (path: string, line: number) => ({ where: "tree", path, what: "content", line });
+    assert.deepEqual(
+      rows.map(({ differences }) => differences),
+      [[row("config/ledger.jsonl", 1), row("state/host-id", 1)], [row("config/ledger.jsonl", 2)]],
     );
   }));
 
