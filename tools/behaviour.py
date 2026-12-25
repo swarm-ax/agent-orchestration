@@ -127,6 +127,7 @@ def fixture_env(cwd):
     return {
         "HOME": str(home), "XDG_CONFIG_HOME": str(home), "PATH": os.environ.get("PATH", ""),
         "AGENT_ORCHESTRATION_ASSETS": str(cwd / "pools.yaml"), "NO_COLOR": "1", "GIT_CONFIG_NOSYSTEM": "1",
+        "_AO_HANDED_OFF": "1",
         "GIT_AUTHOR_NAME": "Example", "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_AUTHOR_DATE": CLOCK,
         "GIT_COMMITTER_NAME": "Example", "GIT_COMMITTER_EMAIL": "test@example.invalid", "GIT_COMMITTER_DATE": CLOCK,
     }

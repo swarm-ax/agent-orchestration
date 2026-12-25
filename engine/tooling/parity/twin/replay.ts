@@ -157,7 +157,10 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       const run = (copy: Copy, line: readonly string[], env = options.env) =>
         inBox(copy, real, { cwd, env: { ...env, AO_NO_DAEMON: "1" }, command: line, words }, limit);
       const onPython = (argv: readonly string[]) =>
-        run(work.python, ["python3", "-I", options.orch, ...argv]);
+        run(work.python, ["python3", "-I", options.orch, ...argv], {
+          ...options.env,
+          _AO_HANDED_OFF: "1",
+        });
       // argparse refuses the probe before the command runs, so it writes nothing.
       let pinned = takes.get(command);
       if (pinned === undefined) {
