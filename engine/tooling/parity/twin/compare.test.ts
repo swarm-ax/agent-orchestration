@@ -425,8 +425,14 @@ void test("with Python's second run, a JSON line the normalizer rewrites is comp
   assert.deepEqual(compare(first, broken, WINDOW, new Set(), steady), content, "broken");
   assert.deepEqual(compare(first, summary("5"), WINDOW, new Set(), steady), content, "a time out");
   assert.deepEqual(compare(first, seconds("5"), WINDOW, new Set(), steady), [], "its own time");
-  for (const text of [`"${NOW}"`, `"${START / 1000}.34567"`, '"broken"', '{"shown":"x"}'])
+  const others = [`"${NOW}"`, `"${START / 1000}.34567"`, '"broken"', '{"shown":"x"}'];
+  for (const text of [...others, String(START + 500), `-${START / 1000}.5`])
     assert.deepEqual(compare(first, summary(text), WINDOW, new Set(), steady), content, text);
+  const [early, later] = [summary(`${START + 100}.5`), summary(`${START + 300}.25`)];
+  assert.deepEqual(compare(early, seconds("5"), WINDOW, new Set(), later), content, "seconds");
+  assert.deepEqual(compare(early, summary("5"), WINDOW, new Set(), later), content, "out of it");
+  const millis = summary(`${START + 500}.75`);
+  assert.deepEqual(compare(early, millis, WINDOW, new Set(), later), [], "its own milliseconds");
   const lease = (pid: number, state: string, token: string) => ({
     stdout: `{"pid":${pid},"state":"${state}","token":"${token}"}\n`,
   });
@@ -480,6 +486,19 @@ void test("with Python's second run, a JSON line the normalizer rewrites is comp
     [],
     "keys the call made",
   );
+});
+
+void test("with Python's second run, a line both of Python's runs hold must stay", () => {
+  const out = (stdout: string) => ({ stdout });
+  const lines = (one: string, two: string, three: string) =>
+    compare(out(one), out(two), null, new Set(), out(three));
+  assert.deepEqual(lines("held\ntok-aa", "held", "held\ntok-bb"), [{ where: "stdout", line: 2 }]);
+  assert.deepEqual(
+    lines("held\ntok-aa\n", "held\n", "held\ntok-bb\n"),
+    [{ where: "stdout", line: 3 }],
+    "with a final newline",
+  );
+  assert.deepEqual(lines("held\ntok-aa", "held", "held"), [], "a line one of Python's runs lacks");
 });
 
 void test("with Python's second run, the engine's file of another kind of bytes differs", () => {
