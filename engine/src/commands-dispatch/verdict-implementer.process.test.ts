@@ -258,10 +258,9 @@ const cases: Case[] = [
     env: handedOff,
   },
   {
-    name: "implementer with bound receipt defers",
+    name: "implementer with bound receipt",
     ledger: lines(imp()),
     before: flags(),
-    defers: true,
     env: handedOff,
   },
   {

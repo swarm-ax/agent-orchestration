@@ -20,15 +20,34 @@ const WHEN_CHOICES: Record<string, readonly string[]> = {
   role: ["implementer", "reviewer", "orchestrator"],
 };
 
+const DISPATCH_FIELDS = ["provider", "model", "effort", "service_tier"] as const;
+type DispatchField = (typeof DISPATCH_FIELDS)[number];
+const SECRET_REMINDER = pythonRegex(
+  String.raw`\b(?:(?:token|secret|password)\s*[=:]|(?:gh[pousr]_|github_pat_|sk-|AKIA)\w{8,})`,
+  "i",
+);
+const PATH_REMINDER = pythonRegex(String.raw`(?:^|[\s='"(])(?:/|~/|[A-Za-z]:\\)`);
+
 export type Observed = Record<
   "provider" | "model" | "effort" | "tier" | "executed",
   string | undefined
 >;
 
-function value(raw: string | undefined): string {
-  const text = raw === undefined ? "" : pyStrip(raw);
-  const unknown = ["", "unknown", "unverified"].includes(text.toLowerCase());
-  return !unknown && isAscii(text) && isPrintable(raw ?? "") ? text : deferNow("observed value");
+export type VerifiedSettings = {
+  provider: string;
+  model: string;
+  effort: string;
+  executed: string | null;
+  requested: { provider: string; model: string; effort: string };
+  reported: Record<DispatchField, string | null>;
+  missing: DispatchField[];
+};
+
+function optionalValue(raw: string | undefined): string | null {
+  if (raw === undefined) return null;
+  const text = pyStrip(raw);
+  if (["", "unknown", "unverified"].includes(text.toLowerCase())) return null;
+  return isAscii(text) && isPrintable(raw) ? text : deferNow("observed value");
 }
 
 function pool(assets: YamlMap, id: string): YamlMap | undefined {
@@ -127,28 +146,31 @@ function granted(
 /** The catalog ID both spellings name, when nothing asks for an approval or avoids the model. */
 function approvedModel(
   [provider, chosen, mid, effort]: readonly [string, YamlMap | undefined, string, string],
-  observed: { model: string; executed: string | null; requested: string | undefined },
+  observed: { model: string | null; executed: string | null; requested: string | null },
   assets: YamlMap,
   assetsPath: string,
   context: Readonly<Record<string, unknown>>,
-): string {
+): { canonical: string; reportedModel: string | null } {
   const catalog = loadCatalog(fileURLToPath(CATALOG), assetsPath);
   const resolve = resolver(catalog);
-  const found = (name: string) => {
-    const prefixes = observed.executed !== null;
-    const [model, ambiguous] = resolve(name, prefixes, true);
+  const resolveSnapshot: typeof resolve = (name, allowPrefixes, allowFuzzy) => {
+    const [model, ambiguous] = resolve(name, allowPrefixes, allowFuzzy);
+    if (model !== undefined || ambiguous) return [model, ambiguous];
     const base = modelSnapshotBase(name);
-    return model !== undefined || ambiguous || base === name
-      ? model
-      : resolve(base, prefixes, true)[0];
+    return base === name ? [undefined, false] : resolve(base, allowPrefixes, allowFuzzy);
   };
-  const [want, got] = [found(mid), found(observed.model)];
+  const prefixes = observed.model === null || observed.executed !== null;
+  const want = resolveSnapshot(mid, prefixes, true)[0];
+  const got =
+    observed.model === null ? undefined : resolveSnapshot(observed.model, prefixes, true)[0];
   const canonical = want?.get("id");
-  if (typeof canonical !== "string" || got?.get("id") !== canonical)
+  if (typeof canonical !== "string") return deferNow("model differs or is not in the catalog");
+  if (observed.model !== null && got?.get("id") !== canonical)
     return deferNow("model differs or is not in the catalog");
-  const avoid = avoidMatch(assets, resolve);
-  const asked = observed.executed === null ? canonical : (observed.requested ?? "");
-  const names = [mid, canonical, observed.model, asked];
+  const avoid = avoidMatch(assets, resolveSnapshot);
+  const names = [mid, canonical, observed.model, observed.requested].filter(
+    (name): name is string => name !== null,
+  );
   if (names.some(avoid) || modelPolicy(chosen, mid, want, undefined, () => false) === "avoid")
     deferNow("avoided model");
   const rawGated = catalog.get("emergency_efforts");
@@ -165,30 +187,72 @@ function approvedModel(
     ![undefined, null, false].includes(chosen.get("pay_per_use") as boolean | null | undefined)
   )
     deferNow("metered pool");
-  return canonical;
+  return { canonical, reportedModel: observed.model === null ? null : canonical };
 }
 
-/** The settings Python records when the observation matches the receipt's rung and tier. */
+/** `_dispatch_observation_advisory` filtered through `_valid_reminder`. */
+export function observationAdvisory(settings: VerifiedSettings, run: string): string {
+  const entries: [string, string][] = DISPATCH_FIELDS.map((field) => [
+    field,
+    settings.reported[field] ?? `<observed ${field}>`,
+  ]);
+  if (run !== "") entries.push(["childRunId", run]);
+  if (settings.executed !== null) entries.push(["executed_model", settings.executed]);
+  const placeholders = settings.missing.map((field) => `<observed ${field}>`);
+  const payload = `{${entries.map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(", ")}}`;
+  const line =
+    `replace ${placeholders.join(", ")} with the actual ` +
+    `value${placeholders.length > 1 ? "s" : ""} and rerun with --observed - using this JSON: ${payload}`;
+  const valid =
+    isPrintable(line) &&
+    !line.includes("action:") &&
+    !line.includes("Traceback (most recent call last)") &&
+    !SECRET_REMINDER.test(line) &&
+    !PATH_REMINDER.test(line);
+  return `advisory: ${valid ? line : "reminder unavailable; retry on the next run"}`;
+}
+
+/** The settings Python records when supplied observations match the receipt's rung and tier. */
 export function verified(
   receipt: Readonly<Record<string, unknown>>,
   observed: Observed,
   assets: YamlMap,
   assetsPath: string,
-): { provider: string; model: string; effort: string; executed: string | null } {
+): VerifiedSettings {
   requirePlainChecks(assets);
-  const tier = receipt.service_tier;
   const rung = RUNG.exec(String(receipt.rung)) ?? deferNow("rung");
   const [, rawProvider = "", mid = "", effort = ""] = rung;
   const [provider, chosen] = canonicalPool(assets, rawProvider);
-  const executed = observed.executed === undefined ? null : value(observed.executed);
-  if (tier !== "default" || value(observed.tier).toLowerCase() !== "default")
+  const executed = observed.executed === undefined ? null : optionalValue(observed.executed);
+  const rawTier = optionalValue(observed.tier);
+  const obsTier = rawTier === null ? null : rawTier.toLowerCase();
+  if (receipt.service_tier !== "default" || (obsTier !== null && obsTier !== "default"))
     deferNow("a service tier other than default");
-  const heard = value(observed.effort).toLowerCase();
-  const [observedProvider] = canonicalPool(assets, value(observed.provider));
-  if (observedProvider !== provider || heard !== effort)
+  const rawEffort = optionalValue(observed.effort);
+  const obsEffort = rawEffort === null ? null : rawEffort.toLowerCase();
+  const rawObsProvider = optionalValue(observed.provider);
+  const obsProvider = rawObsProvider === null ? null : canonicalPool(assets, rawObsProvider)[0];
+  if (
+    (obsProvider !== null && obsProvider !== provider) ||
+    (obsEffort !== null && obsEffort !== effort)
+  )
     deferNow("provider or effort differs or needs approval");
-  const reported = executed ?? value(observed.model);
-  const spoken = { model: reported, executed, requested: observed.model };
-  const model = approvedModel([provider, chosen, mid, effort], spoken, assets, assetsPath, receipt);
-  return { provider, model, effort, executed };
+  const rawModel = optionalValue(observed.model);
+  const spoken = { model: executed ?? rawModel, executed, requested: rawModel };
+  const { canonical, reportedModel } = approvedModel(
+    [provider, chosen, mid, effort],
+    spoken,
+    assets,
+    assetsPath,
+    receipt,
+  );
+  const reported: Record<DispatchField, string | null> = {
+    provider: obsProvider,
+    model: reportedModel,
+    effort: obsEffort,
+    service_tier: obsTier,
+  };
+  const missing = DISPATCH_FIELDS.filter((field) => reported[field] === null);
+  const requested = { provider: rawProvider, model: mid, effort };
+  return { provider, model: canonical, effort, executed, requested, reported, missing };
 }

@@ -12,7 +12,7 @@ import {
 import { finalSlot, shadowOf } from "./verdict-final.ts";
 import { budgetOptions, requireNoHold } from "./verdict-holds.ts";
 import type { Plan } from "./verdict-rows.ts";
-import { verified } from "./verdict-settings.ts";
+import { observationAdvisory, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import { checkRetro, requireWorker } from "./verdict-state.ts";
 import { record } from "./verdict-write.ts";
@@ -38,10 +38,24 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   requireNoHold(ledger, checked.subject);
   const { now, harness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const shadowed = shadowOf(ledger, row.run_id, checked.subject, budget, slot, now);
+  const shadowed = shadowOf(ledger, row.run_id, checked.subject, budget, slot, now, checked.bound);
+  if (checked.bound !== undefined && shadowed) deferNow("receipt shadow needs Python");
   if (checked.role === "implementer")
     checkRetro(ledger, checked.subject.repo, checked.subject.ref, assets);
-  return { ...checked, now, settings, harness, budget, shadowed, slot };
+  const advisory =
+    harness === "t3" && settings.missing.length > 0
+      ? observationAdvisory(settings, checked.run)
+      : undefined;
+  return {
+    ...checked,
+    now,
+    settings,
+    harness,
+    budget,
+    shadowed,
+    slot,
+    ...(advisory === undefined ? {} : { advisory }),
+  };
 }
 
 export function runVerdict(args: Args, accepted: Accepted, env: DispatchEnv): DispatchResult {

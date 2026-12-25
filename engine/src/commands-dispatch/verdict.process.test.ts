@@ -97,7 +97,7 @@ const cases: Case[] = [
   { name: "a ref outside github.com", args: flags({ "--ref": "o/r#12" }), defers: true },
   { name: "another repository", ledger: lines(receipt({ repo: "s" })), defers: true },
   { name: "unreadable rung tier", ledger: lines(receipt({ service_tier: "fast" })), defers: true },
-  { name: "bound receipt", before: flags(), defers: true },
+  { name: "bound receipt", before: flags() },
   { name: "implementer", ledger: lines(receipt({ role: "implementer" })) },
   { name: "range receipt", ledger: lines(receipt({ base: "a", head: "b" })), defers: true },
   { name: "shorthand receipt", ledger: lines(receipt({ exact_shorthand: true })), defers: true },
@@ -111,19 +111,47 @@ const cases: Case[] = [
   },
   { name: "other remote", remote: "https://github.com/o/other.git", defers: true },
   { name: "no worker run", args: flags({ "--worker-run": null }), defers: true },
-  { name: "no provider", args: flags({ "--provider": null }), defers: true },
+  { name: "no provider", args: flags({ "--provider": null }) },
   { name: "other provider", args: flags({ "--provider": "codex" }), defers: true },
   { name: "other model", args: flags({ "--model": "claude-sonnet-5-5" }), defers: true },
   { name: "other executed", args: flags({ "--executed-model": "nothing" }), defers: true },
   { name: "other effort", args: flags({ "--effort": "low" }), defers: true },
   { name: "fast tier", args: flags({ "--service-tier": "fast" }), defers: true },
-  { name: "unknown model", args: flags({ "--model": "unknown" }), defers: true },
+  { name: "unknown model", args: flags({ "--model": "unknown" }) },
   {
     name: "avoided model",
     files: {
       "assets.yaml": assets.replace("never", "never\n  models:\n    avoid: [claude-opus-5-5]"),
     },
     defers: true,
+  },
+  {
+    name: "avoided dated snapshot model",
+    files: {
+      "assets.yaml": assets.replace(
+        "never",
+        "never\n  models:\n    avoid: [claude-opus-5-5-20260101]",
+      ),
+    },
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "avoided dated snapshot model without observed values",
+    args: flags({
+      "--provider": null,
+      "--model": null,
+      "--effort": null,
+      "--service-tier": null,
+    }),
+    files: {
+      "assets.yaml": assets.replace(
+        "never",
+        "never\n  models:\n    avoid: [claude-opus-5-5-20260101]",
+      ),
+    },
+    defers: true,
+    refused: true,
   },
   {
     name: "verification off",

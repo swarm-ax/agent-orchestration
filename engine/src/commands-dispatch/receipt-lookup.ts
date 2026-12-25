@@ -173,6 +173,9 @@ function ttlHours(assets: YamlMap, path: string): number {
   return hours;
 }
 
+/** A bound `select` row matching the receipt's `run_id`. */
+export type BoundSelect = { row: Fields; line: string };
+
 /** A receipt Python accepts, with its ledger line. */
 export type Accepted = {
   row: Fields;
@@ -180,6 +183,10 @@ export type Accepted = {
   assets: YamlMap;
   assetsPath: string;
   ledger: string;
+  /** The existing `select` row carrying `worker_run`, when unique. */
+  bound?: BoundSelect;
+  /** Total `select` rows sharing `run_id` with this receipt. */
+  selectCount: number;
 };
 
 function lookup(
@@ -187,7 +194,7 @@ function lookup(
   selection: string,
   ttl: () => number,
   now: number,
-): string | Pick<Accepted, "row" | "line"> {
+): string | Pick<Accepted, "row" | "line" | "bound" | "selectCount"> {
   if (!isRunId(selection)) return badSelection;
   const entries = ledger.filter((entry) => get(entry.row, "run_id") === selection);
   const receipts = entries.filter((entry) => get(entry.row, "event") === "select-receipt");
@@ -197,14 +204,19 @@ function lookup(
   if (!isObject(receipt)) return deferNow("receipt row needs Python");
   const stamp = stampTime(get(receipt, "ts"), false);
   if (!validReceipt(receipt)) return badReceipt;
-  const bound = entries.some(
-    (entry) => get(entry.row, "event") === "select" && Object.hasOwn(entry.row, "worker_run"),
-  );
-  if (!bound) {
+  const selects = entries.filter((entry) => get(entry.row, "event") === "select");
+  const boundRows = selects.filter((entry) => Object.hasOwn(entry.row, "worker_run"));
+  if (boundRows.length === 0) {
     const hours = ttl();
     if (now < stamp || now - stamp >= hours * 3_600_000) return staleReceipt;
   }
-  return { row: receipt, line: only.line };
+  const bound = boundRows.length === 1 ? boundRows[0] : undefined;
+  return {
+    row: receipt,
+    line: only.line,
+    selectCount: selects.length,
+    ...(bound === undefined ? {} : { bound }),
+  };
 }
 
 export type Selection = {

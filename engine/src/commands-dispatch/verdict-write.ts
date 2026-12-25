@@ -32,14 +32,16 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
   try {
     const real = realpathSync.native(ledger);
     underReviewsLock(real, undefined, () => {
-      const { slot, subject, budget, now, role } = plan;
+      const { slot, subject, budget, now, role, bound: prior } = plan;
       if (role === "implementer") {
-        requireFreshPull(ledger, row.run_id, subject, budget);
+        requireFreshPull(ledger, row.run_id, subject, budget, {}, prior);
         underRetroLock(real, () => {
           checkRetro(ledger, subject.repo, subject.ref, assets);
-          write(bound, admit, undefined, undefined);
+          if (prior === undefined) write(bound, admit, undefined, undefined);
           return true;
         });
+      } else if (prior !== undefined) {
+        requireFreshPull(ledger, row.run_id, subject, budget, {}, prior);
       } else {
         let claim;
         if (slot === undefined) requireFreshPull(ledger, row.run_id, subject, budget);
@@ -52,11 +54,23 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
     if (!(error instanceof AppendFailed)) throw error;
     return handled(1, [action("restore ledger access and rerun dispatch-check")]);
   }
+  const { missing } = plan.settings;
+  const isOk = missing.length === 0;
+  const status = isOk ? "dispatch-check: ok" : `dispatch-check: unverified (${missing.join(", ")})`;
   try {
     write(checked, () => undefined);
   } catch {
     const retry = action("restore ledger access and rerun the same check");
-    return handled(1, [...advice, "dispatch-check: ok", retry]);
+    return handled(1, [...advice, status, retry]);
   }
-  return handled(0, [...advice, "dispatch-check: ok", action("none; dispatch verified")]);
+  if (!isOk) {
+    const extra = plan.advisory === undefined ? [] : [plan.advisory];
+    return handled(0, [
+      ...advice,
+      status,
+      ...extra,
+      action("record the unverified settings in the report"),
+    ]);
+  }
+  return handled(0, [...advice, status, action("none; dispatch verified")]);
 }
