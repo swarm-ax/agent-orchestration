@@ -12,7 +12,6 @@ import { defaultLedger } from "./markers.ts";
 import type { OneCallInput, OneCallPorts } from "./once-ports.ts";
 import type { PyJson } from "./py-json.ts";
 import { pyTruthy } from "./py-value.ts";
-import { deferRevalidation } from "./recheck.ts";
 
 export interface OneCallPlan {
   readonly target: string;
@@ -48,7 +47,6 @@ function rangeText(input: OneCallInput): [string, string, string, string] {
 
 /** The values the call reads, or the Defer for one it cannot read as Python does. */
 export function oneCallPlan(ports: OneCallPorts, a: LandArgs, input: OneCallInput): OneCallPlan {
-  deferRevalidation(a);
   const [target, head, baseRef, base] = rangeText(input);
   // GitHub compares and copies `a._linked_issues` as a list.
   if (a["adapter"] === "github" && !Array.isArray(a["_linked_issues"]))
