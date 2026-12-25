@@ -3,6 +3,8 @@ name: Main cache warm
 # without re-running the TypeScript or native-engine test suites on push to main.
 # GitHub scopes caches by ref, so writes from gh-readonly-queue/* cannot feed PRs
 # or later merge groups; only this job writes these keys on main when they miss.
+# Scope: only pnpm-with-metadata-* and native-apt-ubuntu-22.04-* (proven restored
+# from refs/heads/main). native-toolchain-* and native-compiler-* are a separate follow-up.
 on:
   push:
     branches: [main]
@@ -30,12 +32,8 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: engine/package.json
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        id: python
-        with:
-          python-version: "3.12"
-      - name: Locate build caches
-        id: cache-paths
+      - name: Locate pnpm store and metadata cache
+        id: pnpm-paths
         working-directory: engine
         run: |
           store=$(pnpm store path)
@@ -59,18 +57,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            ${{ steps.cache-paths.outputs.store }}
-            ${{ steps.cache-paths.outputs.metadata }}
+            ${{ steps.pnpm-paths.outputs.store }}
+            ${{ steps.pnpm-paths.outputs.metadata }}
           key: pnpm-with-metadata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
-          lookup-only: true
-      - name: Check Linux toolchain cache
-        id: toolchain-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: &toolchain-paths |
-            ${{ runner.temp }}/native-venv
-            ${{ steps.cache-paths.outputs.store }}
-          key: native-toolchain-ubuntu-22.04-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
           lookup-only: true
       - name: Check sandbox tool packages cache
         id: apt-cache
@@ -79,40 +68,17 @@ jobs:
           path: ${{ runner.temp }}/native-apt
           key: native-apt-ubuntu-22.04-${{ runner.arch }}-${{ steps.apt-packages.outputs.digest }}
           lookup-only: true
-      - name: Restore pnpm cache for toolchain rebuild
-        if: steps.pnpm-cache.outputs.cache-hit == 'true' && steps.toolchain-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ${{ steps.cache-paths.outputs.store }}
-            ${{ steps.cache-paths.outputs.metadata }}
-          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
       - name: Populate pnpm store
-        if: steps.pnpm-cache.outputs.cache-hit != 'true' || steps.toolchain-cache.outputs.cache-hit != 'true'
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
         run: bash scripts/worktree-setup.sh
       - name: Save pnpm cache
         if: steps.pnpm-cache.outputs.cache-hit != 'true' && steps.pnpm-cache.outputs.cache-primary-key != ''
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            ${{ steps.cache-paths.outputs.store }}
-            ${{ steps.cache-paths.outputs.metadata }}
-          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
-      - name: Install Zig
-        if: steps.toolchain-cache.outputs.cache-hit != 'true'
-        run: |
-          venv="$RUNNER_TEMP/native-venv"
-          rm -rf -- "$venv"
-          python3 -m venv "$venv"
-          "$venv/bin/python" -m pip install ziglang==0.16.0
-          zig_path=$(cd "$venv" && find lib -path '*/ziglang/zig' -type f)
-          ln -sfn "../$zig_path" "$venv/bin/zig"
-      - name: Save Linux toolchain cache
-        if: steps.toolchain-cache.outputs.cache-hit != 'true' && steps.toolchain-cache.outputs.cache-primary-key != ''
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: *toolchain-paths
-          key: ${{ steps.toolchain-cache.outputs.cache-primary-key }}
+            ${{ steps.pnpm-paths.outputs.store }}
+            ${{ steps.pnpm-paths.outputs.metadata }}
+          key: pnpm-with-metadata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
       - name: Download sandbox tool packages
         if: steps.apt-cache.outputs.cache-hit != 'true'
         run: |
@@ -130,4 +96,4 @@ jobs:
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ${{ runner.temp }}/native-apt
-          key: ${{ steps.apt-cache.outputs.cache-primary-key }}
+          key: native-apt-ubuntu-22.04-${{ runner.arch }}-${{ steps.apt-packages.outputs.digest }}
