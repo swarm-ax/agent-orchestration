@@ -344,21 +344,37 @@ export function appendLine(
 }
 
 /**
- * Best-effort batch append under the writers' lock (used for quality telemetry after claim state is
- * already written). Returns false on any pre-byte failure instead of deferring; throws
- * `AppendFailed` after the first byte was attempted so the write guard stops loud.
+ * Best-effort batch append under the writers' lock matching `_write_rows(..., paired=False)` and
+ * `_append_quality_claims`: re-checks rotation between rows when `rotateAt > 0` and returns false
+ * on any failure (including partial writes / `EFBIG` / `ENOSPC` / `EDQUOT`) so the caller prints
+ * its warning note, keeps its recovery output, and exits 0 without deferring.
  */
-export function appendBestEffort(real: string, lineOf: () => string, rotateAt: number): boolean {
+export function appendBestEffort(real: string, linesOf: () => string[], rotateAt: number): boolean {
   let held: ReturnType<typeof holdLockDb> | undefined;
   let fd: number | undefined;
   try {
     held = holdLockDb(real + LEDGER_LOCK);
-    fd = openLedger(real, false, rotateAt);
-    const line = lineOf();
-    writeRow(fd, line, real);
+    const lines = linesOf();
+    if (lines.length === 0) return true;
+    if (rotateAt <= 0) {
+      fd = openLedger(real, false, 0);
+      writeRow(fd, lines.join(""), real);
+      return true;
+    }
+    for (let at = 0; at < lines.length; at++) {
+      fd = openLedger(real, false, rotateAt);
+      writeRow(fd, lines[at] ?? "", real);
+      let size = fstatSync(fd).size;
+      while (size < rotateAt && at + 1 < lines.length) {
+        const next = lines[++at] ?? "";
+        writeRow(fd, next, real);
+        size += Buffer.byteLength(next, "utf8");
+      }
+      release(fd);
+      fd = undefined;
+    }
     return true;
-  } catch (error) {
-    if (error instanceof AppendFailed) throw error;
+  } catch {
     return false;
   } finally {
     if (fd !== undefined) release(fd);

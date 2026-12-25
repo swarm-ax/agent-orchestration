@@ -1,11 +1,10 @@
 // Stalled-claim quality-ledger persistence for `tick`: everything that may defer runs before
-// `.conversations.tick.json` is locked or written; once claim state is written, a pre-byte ledger
-// failure prints the oracle's warning note instead of deferring, and a post-byte failure throws
-// `AppendFailed` for the write guard.
-import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+// `.conversations.tick.json` is locked or written; once claim state is written, any ledger failure
+// (including EFBIG/ENOSPC/partial writes) prints the oracle's warning note and exits 0.
+import { accessSync, constants, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
-import { checkOverlays, checkStorage, rotateAt } from "../ledger/log-assets.ts";
+import { checkOverlays, checkStorage, oddStorageText, rotateAt } from "../ledger/log-assets.ts";
 import {
   appendBestEffort,
   hasOddArchive,
@@ -86,6 +85,12 @@ export function prepareQualityClaims(
   const namespace = stateNamespace(statePath);
   const assets = host.assets;
   if (assets === undefined) return { kind: "unwritable", namespace };
+  try {
+    if (oddStorageText(readFileSync(resolve(env.cwd, env.assetsPath), "utf8")))
+      deferNow("assets need Python to read");
+  } catch (error) {
+    if (errCode(error) !== "ENOENT") throw error;
+  }
   checkStorage(assets.raw);
   checkOverlays(assets.raw);
   const limit = rotateAt(assets.raw);

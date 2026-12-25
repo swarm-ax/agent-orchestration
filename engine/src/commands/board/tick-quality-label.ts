@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { forgeMatches } from "../../plan-catalog/pauses.ts";
+import { trimNoBom } from "../../plan-catalog/queries.ts";
 import type { SelectedBlock } from "../../supervision/entry.ts";
 import { pyDumps } from "../../supervision/text.ts";
 import type { Time } from "./state.ts";
@@ -18,7 +19,7 @@ const sha256 = (text: string): string => createHash("sha256").update(text, "utf8
 
 /** `_clean_ref`: the ledger's historical key for an item label. */
 function cleanRef(ref: string): string {
-  let label = ref.trim();
+  let label = trimNoBom(ref);
   if (FS_PATH.test(label)) {
     let end = label.length;
     while (end > 0 && "/\\".includes(label.charAt(end - 1))) end--;
@@ -45,7 +46,7 @@ function cleanRef(ref: string): string {
 /** `_clean_ref(_usage_item_label(row))`. */
 export function itemLabel(id: string, ref: string): string {
   const { hits } = forgeMatches(ref);
-  const label = ref.trim();
+  const label = trimNoBom(ref);
   if (hits.length === 1 && hits[0]?.m[4] === undefined) {
     return cleanRef("#" + (hits[0]?.m[3] ?? ""));
   }
@@ -57,7 +58,7 @@ export function itemLabel(id: string, ref: string): string {
 
 /** `orch_usage.thread_key` for ASCII printable IDs. */
 function threadKey(thread: string | null): string | undefined {
-  if (typeof thread !== "string" || thread.trim() === "" || !PRINTABLE.test(thread)) {
+  if (typeof thread !== "string" || trimNoBom(thread) === "" || !PRINTABLE.test(thread)) {
     return undefined;
   }
   return sha256(thread);
@@ -96,16 +97,14 @@ export function formatQualityLines(
   rows: readonly Record<string, string>[],
   host: string,
   version: string,
-): string {
-  return rows
-    .map(
-      (row) =>
-        JSON.stringify({
-          ...row,
-          host_id: host,
-          idempotency_key: randomUUID().replaceAll("-", ""),
-          skill_version: version,
-        }) + "\n",
-    )
-    .join("");
+): string[] {
+  return rows.map(
+    (row) =>
+      JSON.stringify({
+        ...row,
+        host_id: host,
+        idempotency_key: randomUUID().replaceAll("-", ""),
+        skill_version: version,
+      }) + "\n",
+  );
 }
