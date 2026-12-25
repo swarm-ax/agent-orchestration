@@ -29,7 +29,13 @@ function runWithLauncher(body: string, extraEnv: NodeJS.ProcessEnv = {}) {
       {
         cwd: repoRoot,
         encoding: "utf8",
-        env: { ...process.env, HOME: home, TMPDIR: tmp, AO_SMOKE_SHARED_ROOTS: shared, ...extraEnv },
+        env: {
+          ...process.env,
+          HOME: home,
+          TMPDIR: tmp,
+          AO_SMOKE_SHARED_ROOTS: shared,
+          ...extraEnv,
+        },
       },
     );
     return result;
