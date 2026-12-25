@@ -13,7 +13,10 @@ import {
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { guardDefer, isWriteGuardOutput } from "../../../tooling/parity/write-guard.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+
+export { guardDefer };
 
 export type Tree = Record<string, string>;
 export type Outcome = { code: number | null; stdout: string; stderr: string };
@@ -115,6 +118,7 @@ const REFUSAL_LINES = ["error:", "action:", "note:", "usage:"];
  */
 export function refusal({ code, stdout, stderr }: Outcome): boolean {
   if (code !== 1 && code !== 2) return false;
+  if (isWriteGuardOutput(stderr)) return false;
   return `${stdout}${stderr}`
     .split("\n")
     .every(

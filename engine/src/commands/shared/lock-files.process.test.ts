@@ -1,6 +1,9 @@
 import { writeFileSync } from "node:fs";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { holdLockDb } from "./lock-db.ts";
+
+export { guardDefer };
 
 /** Writes a fixture file; a lock database gets the content a first lock leaves in it. */
 export function putFile(path: string, body: string | Uint8Array): void {

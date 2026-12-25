@@ -72,6 +72,21 @@ void test("a refusal row that prints more than refusal lines is a binary error",
   assert.match(report, /\n {2}stderr: TypeError: x ~ {5}at run\n/u);
 });
 
+void test("a refusal or handled row that trips the write guard fails", () => {
+  const guarded = binary(
+    "guarded",
+    [
+      `policy) printf 'error: engine failed after writing /tmp/p.md; skipped Python fallback\\naction: run cat /tmp/p.md\\n' >&2; exit 1 ;;`,
+      `report) printf 'error: engine failed after writing /tmp/l.jsonl; skipped Python fallback\\naction: run tail -n 5 /tmp/l.jsonl\\n' >&2; exit 1 ;;`,
+      `*) ${fallsBack} ;;`,
+    ].join("\n"),
+  );
+  const [policy = "", report = "", ...rest] = check(guarded, rows, []);
+  assert.deepEqual(rest, []);
+  assert.match(policy, /^policy .*: write guard tripped \(deferred after write\)\n/u);
+  assert.match(report, /^report .*: write guard tripped \(deferred after write\)\n/u);
+});
+
 void test("argparse's refusal of words no subcommand takes is a refusal", () => {
   const usage = "usage: orch.py [-h] <command> ...";
   const words = binary(

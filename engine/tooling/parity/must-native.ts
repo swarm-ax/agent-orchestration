@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 
 import { buildHost, refusal, type Outcome } from "../../src/slice-router/host-shape/tree.ts";
 import { scratchRoot } from "../scratch-root.ts";
+import { isWriteGuardOutput } from "./write-guard.ts";
 
 export type Row = { args: string[]; expect: string; stage?: number };
 export type Gap = { args: string[]; reason: string; owner: string };
@@ -75,6 +76,7 @@ function failure(
   if (done.error !== undefined) return `binary error: ${done.error.message}`;
   if (done.status === null) return `binary error: killed by ${done.signal ?? "a signal"}`;
   if (done.status === 97) return "fell to Python (exit 97)";
+  if (isWriteGuardOutput(outcome.stderr)) return "write guard tripped (deferred after write)";
   const allowed = row.expect === "handled: refusal" ? [1, 2] : [0];
   if (!allowed.includes(done.status))
     return `binary error: exit ${done.status}, not ${allowed.join(" or ")}`;

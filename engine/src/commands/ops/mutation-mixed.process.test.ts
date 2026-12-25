@@ -16,7 +16,7 @@ import { join } from "node:path";
 import test, { mock } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { comparable, holdFile, putFile } from "../shared/lock-files.process.test.ts";
+import { comparable, guardDefer, holdFile, putFile } from "../shared/lock-files.process.test.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -130,7 +130,9 @@ function python(home: string, args: string[]): Done {
 function port(home: string, args: string[], token?: string): OpsCommandResult {
   const env = { HOME: home, PATH: process.env.PATH ?? "", ...zone() };
   const hook = token === undefined ? {} : { token: () => token };
-  return runOpsCommand("operator-turn", args, { cwd: home, env, ...hook });
+  return guardDefer(["operator-turn", ...args], () =>
+    runOpsCommand("operator-turn", args, { cwd: home, env, ...hook }),
+  );
 }
 
 const turns = (home: string): string => join(home, TURNS);

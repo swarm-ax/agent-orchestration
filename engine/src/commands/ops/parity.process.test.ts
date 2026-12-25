@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -457,7 +458,9 @@ function runBoth(spec: Case, dir: string): { port: OpsCommandResult; python?: Op
   };
   for (const name of spec.unset ?? []) delete env[name];
   const cwd = join(dir, "work");
-  const port = runOpsCommand(spec.command, args, { cwd, env });
+  const port = guardDefer([spec.command, ...args], () =>
+    runOpsCommand(spec.command, args, { cwd, env }),
+  );
   if (spec.defers === true) return { port };
   const run = spawnSync(orch.file, [...orch.lead, spec.command, ...args], {
     cwd,

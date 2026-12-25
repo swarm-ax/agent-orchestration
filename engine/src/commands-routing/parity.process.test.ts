@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { runDefer, runEscalate, runSelect, type RoutingEnv, type RoutingResult } from "./entry.ts";
 
 // Differential parity: every case runs the real orch.py in a throwaway HOME and the TS port on the
@@ -367,7 +368,9 @@ for (const spec of cases) {
       const env = { cwd: work, assetsPath, repoRoot: work, env: {} };
       const before = [listing(home), listing(work)];
       // The port is pure, so it runs first: the oracle may write files in a deferred case.
-      const actual = runners[spec.kind](spec.args, env);
+      const actual = guardDefer([spec.kind, ...spec.args], () =>
+        runners[spec.kind](spec.args, env),
+      );
       const expected = spawnSync(orch.file, [...orch.lead, spec.kind, ...spec.args], {
         cwd: work,
         encoding: "utf8",

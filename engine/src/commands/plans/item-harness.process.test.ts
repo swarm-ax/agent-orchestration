@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { comparable } from "../shared/lock-files.process.test.ts";
 import { runPlansItem, type PlansEnv } from "./entry.ts";
 
@@ -146,7 +147,9 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
       try {
         if (c.defers === true) {
           const before = [tree(box.home), tree(box.work)];
-          const res = runPlansItem(c.args, envOf(box, c.cwd, c.noHome, c.env));
+          const res = guardDefer(["item", ...c.args], () =>
+            runPlansItem(c.args, envOf(box, c.cwd, c.noHome, c.env)),
+          );
           assert.equal(res.status, "defer", JSON.stringify(res));
           if (c.reason !== undefined)
             assert.ok(JSON.stringify(res).includes(c.reason), JSON.stringify(res));
@@ -161,7 +164,9 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
           return;
         }
         const py = oracleRun(c, refBox);
-        const ts = runPlansItem(c.args, envOf(box, c.cwd, c.noHome, c.env));
+        const ts = guardDefer(["item", ...c.args], () =>
+          runPlansItem(c.args, envOf(box, c.cwd, c.noHome, c.env)),
+        );
         assert.equal(ts.status, "handled", JSON.stringify(ts));
         // The JSON page names the plan's real path, which differs between the two sandboxes.
         const same = (text: string, b: Box): string => text.replaceAll(b.work, "<work>");

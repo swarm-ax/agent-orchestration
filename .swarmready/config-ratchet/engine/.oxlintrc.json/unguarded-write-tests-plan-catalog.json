@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "parity/no-unguarded-write",
+    "off",
+    [
+      "src/plan-catalog/**/*.test.ts"
+    ],
+    []
+  ],
+  "reason": "Tests write their own fixtures; the guard protects production calls only."
+}

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { type DispatchEnv, type DispatchResult, runDispatchCheck, runLaunch } from "./entry.ts";
 
 // Differential parity: every case runs the real orch.py in a throwaway HOME and the TS port on the
@@ -296,7 +297,9 @@ for (const spec of cases) {
       lay(work, spec.files ?? {});
       const before = [listing(home), listing(work)];
       // The port is pure, so it runs first: the oracle may record state.
-      const actual = runPort(spec, { cwd: work, assetsPath: assets, repoRoot: work });
+      const actual = guardDefer([spec.command, ...spec.args], () =>
+        runPort(spec, { cwd: work, assetsPath: assets, repoRoot: work }),
+      );
       const expected = spawnSync(orch.file, [...orch.lead, spec.command, ...spec.args], {
         cwd: work,
         encoding: "utf8",

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 // The port must read the environment the way Python does, and decide that before it creates
@@ -55,7 +56,9 @@ function inHome<T>(work: (home: string) => T): T {
 }
 
 const run = (home: string, args: string[], env: Record<string, string | undefined>) =>
-  runOpsCommand("operator-turn", args, { cwd: home, env: { HOME: home, ...env } });
+  guardDefer(["operator-turn", ...args], () =>
+    runOpsCommand("operator-turn", args, { cwd: home, env: { HOME: home, ...env } }),
+  );
 const isDefer = (got: OpsCommandResult): boolean => got.status === "defer";
 
 for (const [mine, theirs] of [

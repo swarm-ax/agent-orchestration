@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   SLICE_C_COMMANDS,
@@ -608,7 +609,9 @@ function runOracle(command: string, argv: string[], cwd: string, env: Box["env"]
 
 function runPort(spec: Spec, command: SliceCCommand, argv: string[], box: Box): Outcome {
   const cwd = join(box.work, spec.cwd ?? ".");
-  const done: SliceCResult = dispatchSliceC(command, argv, { cwd, route: route(spec, box.env) });
+  const done: SliceCResult = guardDefer([command, ...argv], () =>
+    dispatchSliceC(command, argv, { cwd, route: route(spec, box.env) }),
+  );
   return done.status === "handled"
     ? { code: done.exitCode, stdout: done.stdout, stderr: done.stderr }
     : { code: null, stdout: "defer", stderr: done.reason };

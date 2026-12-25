@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { comparable, putFile } from "../shared/lock-files.process.test.ts";
 import { runPlansPause, runPlansReopen, runPlansResume, type PlansEnv } from "./entry.ts";
 
@@ -516,7 +517,10 @@ for (const spec of cases) {
       };
       const before = [tree(mine.home), tree(mine.work)];
       const fds = openFds();
-      const actual = runners[spec.command](args(mine), env);
+      const portArgs = args(mine);
+      const actual = guardDefer([spec.command, ...portArgs], () =>
+        runners[spec.command](portArgs, env),
+      );
       assert.equal(openFds(), fds, "must not leak a descriptor");
       if (spec.defers === true) {
         assert.equal(actual.status, "defer", JSON.stringify(actual));

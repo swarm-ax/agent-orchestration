@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { comparable, putFile } from "../shared/lock-files.process.test.ts";
 import { runLedgerMutation, type LedgerMutationEnv } from "./entry.ts";
@@ -258,7 +259,7 @@ export function play(
     const assetsPath = env[ASSETS] ?? box.assets;
     const input: LedgerMutationEnv = { cwd: box.work, assetsPath, env, skillVersion };
     const before = descriptors();
-    const result = runLedgerMutation(command, argv, input);
+    const result = guardDefer(run, () => runLedgerMutation(command, argv, input));
     assert.equal(descriptors(), before, "no descriptor may leak");
     results.push(
       result.status === "handled"

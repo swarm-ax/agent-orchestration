@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { comparable } from "../shared/lock-files.process.test.ts";
 import type { CommandResult } from "../shared/result.ts";
 import {
@@ -317,7 +318,7 @@ for (const spec of cases) {
       const before = tree(mine);
       const run = runners[spec.command];
       assert.ok(run !== undefined);
-      const actual = run(spec.args, env);
+      const actual = guardDefer([spec.command, ...spec.args], () => run(spec.args, env));
       if (spec.defers !== undefined) {
         assert.equal(actual.status, "defer", JSON.stringify(actual));
         assert.ok(JSON.stringify(actual).includes(spec.defers), JSON.stringify(actual));

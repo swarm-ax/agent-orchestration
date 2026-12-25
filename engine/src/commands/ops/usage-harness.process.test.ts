@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { comparable } from "../shared/lock-files.process.test.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
@@ -95,7 +96,9 @@ export const python = (dir: string, spec: Scenario, args: string[]): OpsCommandR
   return { status: "handled", exitCode: out.status ?? -1, stdout: out.stdout, stderr: out.stderr };
 };
 export const port = (dir: string, spec: Scenario, args: string[]): OpsCommandResult =>
-  runOpsCommand("usage", args, { cwd: join(dir, "work"), env: envFor(dir, spec) });
+  guardDefer(["usage", ...args], () =>
+    runOpsCommand("usage", args, { cwd: join(dir, "work"), env: envFor(dir, spec) }),
+  );
 
 export async function compare(specs: Scenario[]): Promise<void> {
   for (const spec of specs)

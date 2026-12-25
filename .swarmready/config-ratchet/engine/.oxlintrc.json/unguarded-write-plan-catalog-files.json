@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "parity/no-unguarded-write",
+    "off",
+    [
+      "src/plan-catalog/files.ts"
+    ],
+    []
+  ],
+  "reason": "replaceChecked is the shared plan-file write helper: it calls markWrite before replacing the plan file."
+}

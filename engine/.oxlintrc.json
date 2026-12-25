@@ -123,7 +123,7 @@
       }
     },
     {
-      "files": ["src/commands/**/*.ts", "src/commands-*/**/*.ts"],
+      "files": ["src/commands/**/*.ts", "src/commands-*/**/*.ts", "src/plan-catalog/**/*.ts"],
       "rules": {
         "parity/no-unguarded-write": "error"
       }
@@ -132,12 +132,14 @@
       "files": [
         "src/commands/**/*.test.ts",
         "src/commands-*/**/*.test.ts",
+        "src/plan-catalog/**/*.test.ts",
         "src/commands/board/snapshot.ts",
         "src/commands/landing/forge/merged-result-node.ts",
         "src/commands/landing/forge/state-files.ts",
         "src/commands/ledger/store.ts",
         "src/commands/ops/turn-files.ts",
-        "src/commands/ops/usage-store.ts"
+        "src/commands/ops/usage-store.ts",
+        "src/plan-catalog/files.ts"
       ],
       "rules": {
         "parity/no-unguarded-write": "off"

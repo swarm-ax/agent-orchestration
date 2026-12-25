@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { comparable } from "../shared/lock-files.process.test.ts";
 import {
   runPlansDecide,
@@ -195,7 +196,7 @@ for (const c of cases) {
       const run = RUN[c.command];
       assert.ok(run !== undefined);
       const before = [tree(mine.home), tree(mine.work)];
-      const actual = run(c.args, envOf(mine, c.env));
+      const actual = guardDefer([c.command, ...c.args], () => run(c.args, envOf(mine, c.env)));
       if (c.defers === true) {
         assert.equal(actual.status, "defer", JSON.stringify(actual));
         assert.deepEqual([tree(mine.home), tree(mine.work)], before);
