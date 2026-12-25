@@ -167,8 +167,9 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       }
       const run = (copy: Copy, line: readonly string[], env = options.env) =>
         inBox(copy, real, { cwd, env: { ...env, AO_NO_DAEMON: "1" }, command: line, words }, limit);
-      const onPython = (argv: readonly string[]) =>
-        run(work.python, ["python3", "-I", options.orch, ...argv], {
+      // Every Python run is told it was handed off, so orch.py never hands a call to the engine.
+      const onPython = (argv: readonly string[], copy = work.python) =>
+        run(copy, ["python3", "-I", options.orch, ...argv], {
           ...options.env,
           _AO_HANDED_OFF: "1",
         });
@@ -213,7 +214,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       let again: string[] = [];
       // A first run cut tells nothing about what Python repeats, so its divergence stands.
       if (result.verdict === "diverged" && output?.deferred === false && ran.started) {
-        const rerun = run(work.again, ["python3", "-I", options.orch, ...argv]);
+        const rerun = onPython(argv, work.again);
         const after = snapshot(work.again.root);
         again = touched(python, after);
         const steady = { root: work.again.root, before: python, after, ...rerun };
