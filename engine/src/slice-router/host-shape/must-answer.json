@@ -382,7 +382,7 @@
       "--observed",
       "observed.json"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: observed or resumed",
     "stage": 3
   },
   {
@@ -397,7 +397,7 @@
       "--observed",
       "observed.json"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: observed or resumed",
     "stage": 3
   },
   {
@@ -444,7 +444,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: a plan may pause this ref",
     "stage": 3
   },
   {
@@ -472,7 +472,7 @@
       "--service-tier",
       "default"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: a plan may pause this ref",
     "stage": 3
   },
   {
@@ -494,7 +494,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: observed or resumed",
     "stage": 3
   },
   {
@@ -515,7 +515,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: a plan may pause this ref",
     "stage": 3
   },
   {
@@ -540,7 +540,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: a plan may pause this ref",
     "stage": 3
   },
   {
@@ -565,7 +565,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: a plan may pause this ref",
     "stage": 3
   },
   {
@@ -586,7 +586,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: a plan may pause this ref",
     "stage": 3
   },
   {
@@ -607,7 +607,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: a plan may pause this ref",
     "stage": 3
   },
   {
@@ -630,7 +630,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: a plan may pause this ref",
     "stage": 3
   },
   {
@@ -660,7 +660,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: a plan may pause this ref",
     "stage": 3
   },
   {
@@ -706,7 +706,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: receipt state needs Python",
+    "expect": "deferred: a plan may pause this ref",
     "stage": 3
   },
   {

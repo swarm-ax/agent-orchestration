@@ -200,7 +200,7 @@ const pinned: [Case, string][] = [
       name: "harness overlay",
       files: { "assets.yaml": assets + "harnesses:\n  t3: {}\n" },
     },
-    "receipt state needs Python",
+    "harness overlays",
   ],
 ];
 

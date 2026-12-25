@@ -249,8 +249,11 @@ export function readReceipt(
   requireQuietPolicy(env.repoRoot);
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
+  if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
+  if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
+    deferNow("dispatch verification is not check");
   requireNoPause(`${home}/plans`, input.ref);
-  const entries = receiptEntries(ledger);
+  const entries = receiptEntries(ledger, input.selection);
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
   const found = lookup(entries, input.selection, () => ttlHours(assets, assetsPath), now);
   return typeof found === "string" ? found : { ...found, assets, assetsPath, ledger };

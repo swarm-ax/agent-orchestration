@@ -193,7 +193,8 @@ const cases: Case[] = [
     ...only({ ...stale, escalation: true, score_breakdown: { [rung]: { capability: null } } }),
   },
   {
-    name: "observation flags are not read",
+    name: "observation flags defer before ledger read",
+    defers: true,
     extra: [
       "--worker-run=run-1",
       "--observed=missing.json",

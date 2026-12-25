@@ -12,6 +12,7 @@ import {
   flagValue,
   guarded,
   handled,
+  isDeferral,
   readArgs,
 } from "./result.ts";
 import { shorthandScope } from "./shorthand-scope.ts";
@@ -68,6 +69,21 @@ const observation = [
 ];
 const roles = ["implementer", "reviewer", "orchestrator"];
 
+function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
+  if (args.flags.has("--observed") || args.flags.has("--resumed")) deferNow("observed or resumed");
+  if (pyStrip(ref) === "" || !isPrintable(ref)) return;
+  for (const name of observation) {
+    const raw = flagValue(args, name);
+    if (raw !== undefined && (!isAscii(raw) || !isPrintable(raw))) deferNow("observed value");
+  }
+  const tier = flagValue(args, "--service-tier");
+  if (
+    tier !== undefined &&
+    !["", "default", "unknown", "unverified"].includes(pyStrip(tier).toLowerCase())
+  )
+    deferNow("a service tier other than default");
+}
+
 function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): DispatchResult {
   const ref = flagValue(args, "--ref");
   const selection = flagValue(args, "--selection");
@@ -77,6 +93,7 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   if (observation.some((name) => flagValue(args, name) === "")) deferNow("empty value");
   const role = flagValue(args, "--role");
   if (role !== undefined && !roles.includes(role)) deferNow("argparse choice");
+  earlyArgDefers(args, ref);
   const input = {
     ref,
     selection,
@@ -88,7 +105,8 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   let found: ReturnType<typeof readReceipt>;
   try {
     found = readReceipt(input, checkout, prepared);
-  } catch {
+  } catch (error) {
+    if (isDeferral(error)) throw error;
     return deferNow("receipt state needs Python");
   }
   if (typeof found === "string") return handled(1, [action(found)]);
