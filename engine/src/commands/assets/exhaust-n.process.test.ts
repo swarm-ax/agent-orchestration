@@ -19,7 +19,8 @@ const SKILL_VERSION =
     .split("\n")
     .find((line) => line.startsWith('  version: "'))
     ?.slice('  version: "'.length)
-    .replace('"', "") ?? "unknown";
+    .replace('"', "") ?? "";
+if (SKILL_VERSION === "") throw new Error("metadata.version not found in SKILL.md");
 const NOW = "2026-12-25T10:00:00+00:00";
 const HOST_ID = "0123456789abcdef0123456789abcdef";
 const BASE = `version: 1

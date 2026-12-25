@@ -32,7 +32,8 @@ const SKILL_VERSION =
     .split("\n")
     .find((line) => line.startsWith('  version: "'))
     ?.slice('  version: "'.length)
-    .replace('"', "") ?? "unknown";
+    .replace('"', "") ?? "";
+if (SKILL_VERSION === "") throw new Error("metadata.version not found in SKILL.md");
 
 function runInWriteScope<T>(fn: () => T): { result: T; guard: string | undefined } {
   resetWrite();
