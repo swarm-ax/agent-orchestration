@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { daemonReply, isRpcResponse } from "./contracts.ts";
 import { exitStatus } from "./exit-status.ts";
+import { skillFile } from "./skill-dir.ts";
 
 export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
 
@@ -177,11 +178,17 @@ function launch(
   return undefined;
 }
 
+function noPythonAction(): string {
+  return `action: Python is unavailable for this command. Install python3, or follow ${skillFile("references/no-python.md")}`;
+}
+
 function spawnFailure(rpc: boolean, cause: unknown): void {
   console.error("Cannot run Python dispatcher:", cause instanceof Error ? cause.message : cause);
   if (rpc) {
     const error = { code: -32603, message: "Cannot start Python dispatcher" };
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error }) + "\n");
+  } else if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
+    console.error(noPythonAction());
   }
   process.exitCode = 1;
 }
