@@ -165,7 +165,8 @@ class EngineUnitInputs(unittest.TestCase):
         self.assertFalse(
             unclassified,
             "Unclassified engine paths fall through to every Python unit shard. "
-            "Add each to ENGINE_INPUTS, ENGINE_STANDALONE, or SHARED in tools/unit_shards.py: "
+            "Add each to ENGINE_INPUTS, ENGINE_STANDALONE, or SHARED in tools/unit_shards.py, "
+            "keyed without the engine prefix (a new src directory is \"src/<name>/\"): "
             + ", ".join(unclassified),
         )
 
