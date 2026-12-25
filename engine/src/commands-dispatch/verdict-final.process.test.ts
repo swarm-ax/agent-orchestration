@@ -1,9 +1,12 @@
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
 import { cleanRef } from "../projection/clean-ref.ts";
+import { guardDefer } from "../../tooling/parity/write-guard.ts";
+import { runDispatchCheck } from "./entry.ts";
 import {
   flags,
   identity,
@@ -14,6 +17,7 @@ import {
   round,
   rounds,
   runCases,
+  sandbox,
   type Case,
   type Checkout,
   type Fields,
@@ -171,3 +175,55 @@ providers:
 }
 
 void test("dispatch-check final review against orch.py", () => runCases(cases));
+
+void test("a foreign default symref defers to the remote policy", () => {
+  const dir = mkdtempSync("/tmp/dispatch-remote-");
+  try {
+    const redirect = "## Orchestration\n\n- Repo-name: r\n";
+    const pinned = shasOf(redirect);
+    const remote = join(dir, "remote.git");
+    const transport = join(dir, "ssh.sh");
+    writeFileSync(transport, `#!/bin/sh\nexec git-upload-pack '${remote}'\n`);
+    const spec: Case = {
+      name: "foreign symref",
+      ledger: ledger(cap(pinned), pinned),
+      remote: "git@github.com:o/r.git",
+      env: { GIT_SSH_COMMAND: `sh ${transport}`, GIT_SSH_VARIANT: "ssh" },
+      prepare: (repo) => {
+        pull(repo, redirect);
+        const writer = join(dir, "writer");
+        repo.git("init", "--bare", remote);
+        repo.git("clone", repo.work, writer);
+        repo.git("-C", writer, "reset", "--hard", pinned.base);
+        writeFileSync(join(writer, "AGENTS.md"), redirect + ONCE);
+        repo.git("-C", writer, "add", "AGENTS.md");
+        repo.git("-C", writer, "commit", "-qm", "remote policy");
+        repo.git("-C", writer, "push", remote, "HEAD:refs/heads/master");
+        repo.git("-C", remote, "symbolic-ref", "HEAD", "refs/heads/master");
+        repo.git("fetch", remote, "HEAD");
+        repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/master");
+      },
+    };
+    mkdirSync(join(dir, "box"));
+    const box = sandbox(spec, join(dir, "box"));
+    const args = final({ "--base": pinned.base, "--head": pinned.head });
+    const before = readFileSync(join(box.home, "ledger.jsonl"));
+    const expected = box.python(args);
+    assert.equal(expected.status, 3, expected.stdout + expected.stderr);
+    assert.ok(Buffer.byteLength(expected.stdout) > 0);
+    assert.equal(expected.stderr, "");
+    assert.deepEqual(readFileSync(join(box.home, "ledger.jsonl")), before);
+    const result = guardDefer(["dispatch-check", ...args], () =>
+      runDispatchCheck(args, {
+        cwd: box.cwd,
+        repoRoot: box.work,
+        assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS,
+        env: box.env,
+      }),
+    );
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.deepEqual(readFileSync(join(box.home, "ledger.jsonl")), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
