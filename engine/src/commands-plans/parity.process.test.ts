@@ -535,6 +535,7 @@ for (const spec of cases) {
           AGENT_ORCHESTRATION_ASSETS: assetsPath,
           LANG: "C.UTF-8",
           PYTHONDONTWRITEBYTECODE: "1",
+          _AO_HANDED_OFF: "1",
         },
       });
       if (spec.defers === true) {

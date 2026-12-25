@@ -179,6 +179,7 @@ const oracleEnv = (box: Box, extra?: Record<string, string>) => ({
   HOME: box.home,
   PATH,
   AGENT_ORCHESTRATION_ASSETS: join(box.home, "assets.yaml"),
+  _AO_HANDED_OFF: "1",
   ...extra,
 });
 const envOf = (box: Box, extra?: Record<string, string>): PlansEnv => ({

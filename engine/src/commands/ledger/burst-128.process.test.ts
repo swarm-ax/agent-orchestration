@@ -213,6 +213,7 @@ if (process.argv[2] === "writer") {
           PYTHONDONTWRITEBYTECODE: "1",
           AGENT_ORCHESTRATION_ASSETS: join(dir, "assets.yaml"),
           AO_HOST_ID: "burst-host",
+          _AO_HANDED_OFF: "1",
         },
       });
       let said = "";
