@@ -7,6 +7,8 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { snapshotAll } from "./no-python-bundle-smoke-cases.ts";
+
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
 const script = join(repoRoot, "engine/tooling/no-python-bundle-smoke.ts");
 const bundle = join(repoRoot, "skills/agent-orchestration/scripts/engine.mjs");
@@ -263,5 +265,113 @@ await test("F3: rejects dispatcher fallback on pass row", () => {
 await test("F3: rejects wrong expected exit on pass row", () => {
   const res = runWithLauncher('printf "usage: orch.py item\\n"\nexit 7');
   assert.notEqual(res.status, 0);
-  assert.match(`${res.stdout}${res.stderr}`, /exit 7/u);
+  assert.match(`${res.stdout}${res.stderr}`, /FAIL item: exit 7/u);
+});
+
+await test("F-A: snapshot cap fails closed even in the last root (real HOME)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-n5-cap-"));
+  try {
+    const big = join(dir, "big");
+    const zdir = join(dir, "zdir");
+    mkdirSync(big, { recursive: true });
+    mkdirSync(zdir, { recursive: true });
+    for (let i = 0; i < 100_050; i += 1) writeFileSync(join(big, `f${i}`), "");
+    const snap = snapshotAll([], dir, new Set());
+    assert.match(snap.error ?? "", /snapshot cap exceeded/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("F-B: rejects write to $HOME/.. in hybrid probe", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-n5-fb-"));
+  try {
+    const shared = join(dir, "shared");
+    const home = join(dir, "home");
+    const tmp = join(dir, "tmp");
+    for (const d of [shared, home, tmp]) mkdirSync(d, { recursive: true });
+    const fakeBundle = join(dir, "engine.mjs");
+    writeFileSync(
+      fakeBundle,
+      'import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";\n' +
+        'import { join } from "node:path";\n' +
+        'if (process.env.AO_ENGINE === "hybrid") {\n' +
+        '  writeFileSync(join(process.env.HOME ?? "", "..", "stray"), "leak");\n' +
+        '  const d = join(process.env.HOME ?? "", ".local/state/agent-orchestration");\n' +
+        "  mkdirSync(d, { recursive: true });\n" +
+        '  const cmd = process.argv[2] ?? "";\n' +
+        '  const stage = cmd === "dispatch-check" ? null : 1;\n' +
+        '  const defer = cmd === "dispatch-check" ? "stage not approved" : "other";\n' +
+        '  appendFileSync(join(d, "slice.jsonl"), JSON.stringify({ command: cmd, stage, defer }) + "\\n");\n' +
+        '}\nconsole.error("Cannot run Python dispatcher: spawn python3 ENOENT");\nprocess.exitCode = 1;\n',
+    );
+    const res = spawnSync(process.execPath, [script, "--bundle", fakeBundle], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: { ...process.env, HOME: home, TMPDIR: tmp, AO_SMOKE_SHARED_ROOTS: shared },
+    });
+    assert.notEqual(res.status, 0);
+    assert.match(`${res.stdout}${res.stderr}`, /stray|wrote outside/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("F-C: kills TERM-ignoring hung launcher promptly with SIGKILL", () => {
+  const start = Date.now();
+  const res = runWithLauncher(
+    'if [ "$1" = log ]; then trap "" TERM; sleep 24; fi\nprintf "usage: orch.py item\\n"',
+  );
+  const elapsed = Date.now() - start;
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /signal or timeout/u);
+  assert.ok(elapsed < 22_000, `expected SIGKILL timeout <22s, took ${elapsed}ms`);
+});
+
+await test("F-D: rejects same-size overwrite with restored mtime in real HOME", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-n5-fd-"));
+  try {
+    const target = join(dir, "keep.txt");
+    const ref = join(dir, "ref.txt");
+    writeFileSync(target, "aaaa");
+    writeFileSync(ref, "r");
+    const res = runWithLauncher(
+      `touch -r "${target}" "${ref}"; printf "bbbb" >"${target}"; touch -r "${ref}" "${target}"\nprintf "usage: orch.py item\\n"`,
+      { HOME: dir },
+    );
+    assert.notEqual(res.status, 0);
+    assert.match(`${res.stdout}${res.stderr}`, /keep\.txt/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("F3: rejects deep leak in non-HOME shared root", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-n5-deep-"));
+  try {
+    const nested = join(dir, "a/b/c");
+    mkdirSync(nested, { recursive: true });
+    const res = runWithLauncher(
+      `echo leak >"${join(nested, "deep-shared.txt")}"\nprintf "usage: orch.py item\\n"`,
+      { AO_SMOKE_SHARED_ROOTS: dir },
+    );
+    assert.notEqual(res.status, 0);
+    assert.match(`${res.stdout}${res.stderr}`, /deep-shared\.txt/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("F3: rejects xfail with wrong stdout", () => {
+  const res = runWithLauncher(
+    'printf "unexpected\\n"\nprintf "Cannot run Python dispatcher: spawn python3 ENOENT\\n" >&2\nexit 1',
+  );
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /xfail signature mismatch/u);
+});
+
+await test("F3: rejects JS stack trace in output", () => {
+  const res = runWithLauncher('printf "Boom\\n    at bad (file.js:1:1)\\n" >&2\nexit 1');
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /printed JS stack trace/u);
 });
