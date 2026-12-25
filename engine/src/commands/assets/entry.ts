@@ -12,3 +12,5 @@ export {
   yamlScalar,
 } from "./provider-edit.ts";
 export type { ProviderFields, YamlFieldValue, YamlScalarInput } from "./provider-edit.ts";
+export { runExhaust } from "./exhaust.ts";
+export type { ExhaustEnv, ExhaustOptions } from "./exhaust.ts";

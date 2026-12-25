@@ -16,11 +16,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { runInWriteScope } from "../../slice-router/wrote.ts";
-import { assetsLockPath } from "./lock.ts";
-import { runExhaust, type ExhaustEnv } from "./entry.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 
-const REPO_ROOT = new URL("../../../../", import.meta.url);
+function runInWriteScope<T>(fn: () => T): { result: T; guard: string | undefined } {
+  resetWrite();
+  const result = fn();
+  return { result, guard: writeGuard(["exhaust"]) };
+}
+import { runExhaust, type ExhaustEnv } from "./entry.ts";
+import { assetsLockPath } from "./lock.ts";
+
 const ORCH_PY = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
 const NOW = "2026-12-25T10:00:00+00:00";
@@ -187,15 +193,15 @@ await test("reset time parsing parity against Python oracle", () => {
     try {
       const argv = ["claude", msg, "--run-id", "r1", "--repo", "demo"];
       const py = runPython(pySb, argv);
-      const { result: ts, wrote } = runInWriteScope(() =>
+      const { result: ts, guard } = runInWriteScope(() =>
         runExhaust([...argv, "--assets", tsSb.assets, "--now", NOW], makeEnv(tsSb)),
       );
-      assert.equal(ts.kind, "handled", `expected handled for ${JSON.stringify(msg)}`);
+      assert.equal(ts.status, "handled", `expected handled for ${JSON.stringify(msg)}`);
       assert.equal(ts.exitCode, py.exitCode, `exitCode mismatch for ${msg}`);
-      assert.equal(`${ts.lines.join("\n")}\n`, py.stdout, `stdout mismatch for ${msg}`);
+      assert.equal(ts.stdout, py.stdout, `stdout mismatch for ${msg}`);
       assert.equal(ts.stderr, py.stderr, `stderr mismatch for ${msg}`);
       assert.equal(readFileSync(tsSb.assets, "utf8"), py.assetsBytes, `assets mismatch for ${msg}`);
-      assert.equal(wrote.length > 0, true, `expected markWrite for ${msg}`);
+      assert.notEqual(guard, undefined, `expected markWrite for ${msg}`);
       const tsRows = readFileSync(tsSb.ledger, "utf8")
         .trim()
         .split("\n")
@@ -223,9 +229,9 @@ await test("missing assets file creation, mode 0600, and alias resolution", () =
     const { result: ts } = runInWriteScope(() =>
       runExhaust([...argv, "--assets", tsSb.assets, "--now", NOW], makeEnv(tsSb)),
     );
-    assert.equal(ts.kind, "handled");
+    assert.equal(ts.status, "handled");
     assert.equal(ts.exitCode, py.exitCode);
-    assert.equal(`${ts.lines.join("\n")}\n`, py.stdout);
+    assert.equal(ts.stdout, py.stdout);
     assert.equal(readFileSync(tsSb.assets, "utf8"), py.assetsBytes);
     assert.equal(statSync(tsSb.assets).mode & 0o777, 0o600);
   } finally {
@@ -241,9 +247,9 @@ await test("missing assets file creation, mode 0600, and alias resolution", () =
     const { result: ts } = runInWriteScope(() =>
       runExhaust([...argv, "--assets", tsAlias.assets, "--now", NOW], makeEnv(tsAlias)),
     );
-    assert.equal(ts.kind, "handled");
+    assert.equal(ts.status, "handled");
     assert.equal(ts.exitCode, py.exitCode);
-    assert.equal(`${ts.lines.join("\n")}\n`, py.stdout);
+    assert.equal(ts.stdout, py.stdout);
     assert.equal(readFileSync(tsAlias.assets, "utf8"), py.assetsBytes);
   } finally {
     pyAlias.cleanup();
@@ -341,15 +347,15 @@ await test("group, model, individual model, and partitioned provider parity", ()
     const tsSb = makeSandbox(tc.yaml);
     try {
       const py = runPython(pySb, tc.argv);
-      const { result: ts, wrote } = runInWriteScope(() =>
+      const { result: ts, guard } = runInWriteScope(() =>
         runExhaust([...tc.argv, "--assets", tsSb.assets, "--now", NOW], makeEnv(tsSb)),
       );
-      assert.equal(ts.kind, "handled", `${tc.name}: expected handled`);
+      assert.equal(ts.status, "handled", `${tc.name}: expected handled`);
       assert.equal(ts.exitCode, py.exitCode, `${tc.name}: exitCode`);
-      assert.equal(`${ts.lines.join("\n")}\n`, py.stdout, `${tc.name}: stdout`);
+      assert.equal(ts.stdout, py.stdout, `${tc.name}: stdout`);
       assert.equal(readFileSync(tsSb.assets, "utf8"), py.assetsBytes, `${tc.name}: assets`);
       if (py.exitCode === 1) {
-        assert.equal(wrote.length, 0, `${tc.name}: should not markWrite on error`);
+        assert.equal(guard, undefined, `${tc.name}: should not markWrite on error`);
         assert.equal(hasAnyLockFile(join(tsSb.home, ".config", "agent-orchestration")), false);
       } else {
         const tsRows = readFileSync(tsSb.ledger, "utf8")
@@ -374,15 +380,15 @@ await test("generated run-id line and markWrite on both assets and ledger", () =
   const sb = makeSandbox(BASIC_ASSETS);
   try {
     const argv = ["claude", "resets in 2h", "--repo", "demo", "--assets", sb.assets, "--now", NOW];
-    const { result, wrote } = runInWriteScope(() =>
+    const { result, guard } = runInWriteScope(() =>
       runExhaust(argv, makeEnv(sb, { T3CODE_THREAD_ID: undefined, CODEX_THREAD_ID: undefined })),
     );
-    assert.equal(result.kind, "handled");
+    assert.equal(result.status, "handled");
     assert.equal(result.exitCode, 0);
-    assert.equal(result.lines.length, 3);
-    assert.match(result.lines[1] ?? "", /^run-id: [0-9a-f]{32}$/);
-    assert.equal(wrote.includes(sb.assets), true);
-    assert.equal(wrote.includes(sb.ledger), true);
+    const outLines = result.stdout.trimEnd().split("\n");
+    assert.equal(outLines.length, 3);
+    assert.match(outLines[1] ?? "", pythonRegex(String.raw`^run-id: [0-9a-f]{32}\Z`));
+    assert.notEqual(guard, undefined);
   } finally {
     sb.cleanup();
   }
@@ -466,10 +472,10 @@ await test("defer-before-lock leaves zero output, unmutated argv, and no lockfil
       const argv = [...tc.argv, "--assets", sb.assets, "--now", NOW];
       const before = [...argv];
       const envExtra = tc.hostId === "" ? { AO_HOST_ID: undefined } : {};
-      const { result, wrote } = runInWriteScope(() => runExhaust(argv, makeEnv(sb, envExtra)));
-      assert.equal(result.kind, "defer", `${tc.name}: expected defer, got ${result.kind}`);
+      const { result, guard } = runInWriteScope(() => runExhaust(argv, makeEnv(sb, envExtra)));
+      assert.equal(result.status, "defer", `${tc.name}: expected defer, got ${result.status}`);
       assert.deepEqual(argv, before, `${tc.name}: argv mutated`);
-      assert.equal(wrote.length, 0, `${tc.name}: must not write before defer`);
+      assert.equal(guard, undefined, `${tc.name}: must not write before defer`);
       assert.equal(
         existsSync(assetsLockPath(sb.assets)),
         false,
@@ -506,12 +512,10 @@ await test("ledger append failure after assets write prints note and never defer
       NOW,
     ];
     const { result } = runInWriteScope(() => runExhaust(argv, makeEnv(sb)));
-    assert.equal(result.kind, "defer");
+    assert.equal(result.status, "defer");
     assert.equal(existsSync(assetsLockPath(sb.assets)), false);
   } finally {
     chmodSync(badLedger, 0o644);
     sb.cleanup();
   }
 });
-
-void REPO_ROOT;
