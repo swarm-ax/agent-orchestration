@@ -6,7 +6,10 @@ import { resolve } from "node:path";
 
 import { landingRemoteRepo } from "../commands/landing/forge/remotes.ts";
 import { readBounded, textOf } from "../commands/ops/files.ts";
+import { runKey } from "../commands/shared/run-id.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
+import { pyRepr } from "../core/entry.ts";
+export { pyRepr };
 import { splitLines, strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { checkoutRoot, gitAnswer } from "./checkout.ts";
@@ -24,7 +27,11 @@ const delivery = pythonRegex(
 );
 const finalLine = pythonRegex(String.raw`^PR ${PR}, head ${SHA}(?:,.*)?\Z`, "i");
 const ascii = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
-const runId = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,64}\Z`);
+const JSON_SCALAR = pythonRegex(
+  String.raw`^(?:true|false|null|-?Infinity|NaN|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\Z`,
+);
+const RUN_ID_EXPECTED =
+  "a turn ID of 1\u2013200 characters matching [A-Za-z0-9._:/-]+ after up to four percent decodes (%XX)";
 
 export type ReportRequest = {
   ref: string;
@@ -35,6 +42,8 @@ export type ReportRequest = {
   receipt: string;
   /** `orch.py handback ...` as the corrective command spells it, without `--design-block`. */
   rerun: () => string;
+  /** Checkout `Repo-name` / `origin` fallback when remotes do not match. */
+  fallbackRepo: (root: string) => string;
 };
 
 function readReport(env: LedgerEnv, path: string): string {
@@ -42,7 +51,17 @@ function readReport(env: LedgerEnv, path: string): string {
   const text = textOf(readBounded(resolve(env.cwd, path), REPORT_BYTES), REPORT_BYTES);
   if (text === undefined) return deferNow("report present but not a small UTF-8 file");
   const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
-  return body.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  if (body.startsWith("\uFEFF")) deferNow("double BOM needs Python");
+  const normalized = body.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  const trimmed = normalized.trim();
+  if (
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[") ||
+    trimmed.startsWith('"') ||
+    JSON_SCALAR.test(trimmed)
+  )
+    deferNow("JSON report needs Python");
+  return normalized;
 }
 
 type Match = { url: string | undefined; repo: string; sha: string | undefined };
@@ -63,7 +82,7 @@ function scan(text: string): Delivery {
   return found;
 }
 
-/** `_expected_repo` for a report that names pull requests: the checkout's own remote, else none. */
+/** `_expected_repo` for a report that names pull requests: the checkout's own remote, else policy/repo. */
 function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
   if (request.ref.includes("#") || request.ref.includes(":")) deferNow("ref may name a forge item");
   const root = checkoutRoot(env) ?? env.cwd;
@@ -72,15 +91,16 @@ function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
     const identity = url === undefined ? null : landingRemoteRepo(url);
     if (identity !== null) return identity.toLowerCase();
   }
-  // Python would now derive the repository name from the checkout to filter the URLs.
-  if (request.expectPr) deferNow("pull request filtering needs the checkout name");
+  if (request.expectPr) return request.fallbackRepo(root);
   return "";
 }
 
 function matches(urlRepo: string, expected: string): boolean {
   const name = urlRepo.toLowerCase();
   if (!ascii.test(urlRepo)) deferNow("non-ASCII repository URL");
-  return expected === "" || name === expected || name.slice(name.indexOf("/") + 1) === expected;
+  if (expected === "") return true;
+  if (!expected.includes("/")) return name.slice(name.lastIndexOf("/") + 1) === expected;
+  return name === expected || name.slice(name.indexOf("/") + 1) === expected;
 }
 
 const list = (values: readonly string[]): string =>
@@ -111,37 +131,69 @@ function delivered(env: LedgerEnv, request: ReportRequest, text: string): Delive
   return { urls, shas, final };
 }
 
-/** `_delivery_action` for the two statuses decided here, plus the refused `--design-block`. */
-function nextAction(request: ReportRequest, status: string, detected: boolean, line: number) {
+/** `_delivery_action` for non-logging statuses, plus the refused `--design-block`. */
+function nextAction(
+  request: ReportRequest,
+  status: string,
+  declared: string,
+  prCount: number,
+  detected: boolean,
+  line: number,
+): string {
   const { ref, report } = request;
   if (request.designBlock)
     return `remove --design-block for the ${status} report and run ${request.rerun()}`;
-  if (status === "incomplete") return `ask the child for its delivery for ${ref}`;
-  if (status === "unknown")
-    return `use the implementer's escalation assessment at '${report}':${line} (references/escalation.md)`;
+  if (status === "delivery detected") {
+    const evidence = prCount
+      ? `the ${prCount} detected pull request${prCount === 1 ? "" : "s"}`
+      : "the detected head evidence";
+    return `verify delivery for ${ref} using ${evidence}`;
+  }
+  if (declared === "done" && status === "incomplete")
+    return `ask the child for its delivery for ${ref}`;
+  if (status === "unknown") {
+    if (declared === "escalate")
+      return `use the implementer's escalation assessment at ${pyRepr(report)}:${line} (references/escalation.md)`;
+    return `ask the implementer for a leading DONE, BLOCKED or INCOMPLETE status for ${ref}, then rerun ${request.rerun()}`;
+  }
   return `review the ${detected ? "delivery evidence" : "result"} for ${ref}`;
+}
+
+function classifyStatus(declared: string, detected: boolean, expectPr: boolean): string {
+  if (declared === "blocked" || declared === "incomplete")
+    deferNow("report present without a DONE or ESCALATE status line");
+  if (declared === "escalate") return "unknown";
+  if (declared === "done") return expectPr && !detected ? "incomplete" : "done";
+  if (detected) return "delivery detected";
+  return expectPr ? deferNow("report present without a DONE or ESCALATE status line") : "unknown";
 }
 
 export function handbackReport(env: LedgerEnv, request: ReportRequest): LedgerCommandResult {
   const text = readReport(env, request.report);
-  if (request.runId !== "" && !runId.test(request.runId)) deferNow("run id needs Python");
   if (request.receipt !== "") return refuseSidecar(env, request.receipt);
   if (text.includes("orch-receipt")) deferNow("receipt intake records a ledger row");
   const lines = splitLines(text).map(strip);
   const first = lines.findIndex((line) => line !== "");
   const declared = STATUS.exec(lines[first] ?? "")?.[1]?.toLowerCase() ?? "";
-  if (declared !== "done" && declared !== "escalate")
+  if (declared === "blocked" || declared === "incomplete")
     deferNow("report present without a DONE or ESCALATE status line");
   const { urls, shas, final } = delivered(env, request, text);
   const detected = urls.length > 0 || shas.length > 0;
-  let status = declared;
-  if (declared === "escalate") status = "unknown";
-  else if (request.expectPr && !detected) status = "incomplete";
-  return handled(request.designBlock ? 1 : 0, [
+  const status = classifyStatus(declared, detected, request.expectPr);
+  const header = [
     "receipt action: ask the child for its orch-receipt block and rerun handback with the report",
-    `handback: ${status} | declared status: ${declared} | pull requests: ${list(urls)} | ` +
+    `handback: ${status} | declared status: ${declared || "missing"} | pull requests: ${list(urls)} | ` +
       `head SHAs: ${list(shas)} | final PR line: ${final === undefined ? "null" : JSON.stringify(final)} | ` +
       "delivery verified: no",
-    `action: ${nextAction(request, status, detected, first + 1)}`,
-  ]);
+  ];
+  const invalidRunId =
+    !request.designBlock && request.runId !== "" && runKey(request.runId) === undefined;
+  if (invalidRunId)
+    return handled(1, [
+      ...header,
+      `error: invalid --run-id ${pyRepr(request.runId)}; expected ${RUN_ID_EXPECTED}`,
+      `action: replace the invalid values and rerun ${request.rerun()}`,
+    ]);
+  const action = nextAction(request, status, declared, new Set(urls).size, detected, first + 1);
+  return handled(request.designBlock ? 1 : 0, [...header, `action: ${action}`]);
 }

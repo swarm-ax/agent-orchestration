@@ -1031,7 +1031,7 @@
   },
   {
     "args": ["handback", "--ref", "item-7", "--report", "handback.txt"],
-    "expect": "deferred: assets present or unreadable",
+    "expect": "deferred: receipt intake records a ledger row",
     "stage": 3
   },
   {
