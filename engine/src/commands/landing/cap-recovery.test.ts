@@ -134,3 +134,31 @@ void test("evaluateCapRecovery defers silently on unsupported shapes before touc
   assert.throws(() => evaluateCapRecovery(git, { ...baseInput, ref: "PR-\u00e9" }), Defer);
   assert.equal(called, 0);
 });
+
+void test("F1 & F7: CRLF conflict markers preserve exact EOLs and unavail shell-quotes root", () => {
+  const crlfMerged = `l1\r\n<<<<<<< ${B1}\r\nmain\r\n=======\r\npr\r\n>>>>>>> ${H0}\r\nl3\r\n`;
+  assert.equal(confinedToConflicts(crlfMerged, "l1\r\nboth\r\nl3\r\n", B1, H0), true);
+  assert.equal(confinedToConflicts(crlfMerged, "l1\nboth\nl3\n", B1, H0), false);
+  const lfMerged = `l1\n<<<<<<< ${B1}\nmain\n=======\npr\n>>>>>>> ${H0}\nk\n`;
+  assert.equal(confinedToConflicts(lfMerged, "l1\nboth\nk\r\n", B1, H0), false);
+  assert.equal(confinedToConflicts(lfMerged, "l1\nboth\nk\r", B1, H0), false);
+
+  const missingGit = () => ({
+    code: 128,
+    stdoutBytes: new Uint8Array(),
+    stdout: "",
+    stderr: "bad object",
+    text: "bad object",
+  });
+  const res = evaluateCapRecovery(missingGit, {
+    a: {},
+    root: "/tmp/my repo with spaces",
+    repo: "org/repo",
+    ref: "PR-7",
+    final: { base: B0, head: H0, cap_decision: "land" },
+    base: B1,
+    head: H1,
+  });
+  assert.equal(res.kind, "hold");
+  assert.ok((res.action ?? "").includes("git -C '/tmp/my repo with spaces' fetch --all"));
+});

@@ -1,5 +1,6 @@
 // B7a P7b (#617): cap-update conflict-confined recovery (cases a-f) over a read-only Git port.
 // Silent Defer on unsupported shapes runs before any git command, write, lockfile, or output.
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { strip } from "../../core/yaml.ts";
 import type { Row } from "../review/projection.ts";
 import { isCommitSha, reviewCommit, uniqueMergeBase, type Git } from "../review/refs.ts";
@@ -12,6 +13,7 @@ type Strs = readonly string[];
 type Pair = readonly [string, string];
 export type CapRange = { base: string; head: string };
 export type CapTarget = { a: LandArgs; root: string; repo: string; ref: string };
+type Ct = CapTarget;
 export type CapRecoveryInput = CapTarget & CapRange & { final: Row };
 type CapPaths = { conflictedPaths?: Strs; outsidePaths?: Strs; unexecuted?: Strs };
 type CapMeta = { decision?: string; requiredReview?: string; reason?: string; action?: string };
@@ -21,7 +23,13 @@ type In = CapRecoveryInput;
 type Res = CapRecoveryResult;
 
 export const has = <T>(v: T | undefined): v is T => v !== undefined;
-const eol = (l: string) => (l.endsWith("\n") ? l.slice(0, -1) : l);
+function rawStr(b: Uint8Array): string {
+  let s = "";
+  for (const x of b) s += String.fromCharCode(x);
+  return s;
+}
+const cut = (s: string, c: string) => (s.endsWith(c) ? s.slice(0, -1) : s);
+const eol = (l: string) => cut(cut(l, "\n"), "\r");
 const asLine = (l: string, i: number, xs: Strs) =>
   i + 1 < xs.length ? [l + "\n"] : l !== "" ? [l] : [];
 const linesOf = (t: string): string[] => (t === "" ? [] : t.split("\n").flatMap(asLine));
@@ -79,28 +87,18 @@ export const readUnexecuted = (r: Row): Strs => {
   if (validUnexecuted(v) !== true) throw new Defer("unsupported unexecuted shape");
   return v as string[];
 };
-export function capOrch(
-  c: CapTarget,
-  sub: string,
-  lead: string,
-  f = "--repo-name",
-  ex: Strs = [],
-): string {
-  const r = [
-    ...(c.repo !== "" ? [f, c.repo] : []),
-    ...(c.root !== "" ? ["--repo-dir", c.root] : []),
-  ];
-  return orchCommand(c.a, sub, [...lead.split(" "), "--ref", c.ref, ...r, ...ex], CAP_FILES);
+export function capOrch(c: Ct, s: string, l: string, f = "--repo-name", x: Strs = []): string {
+  const r = c.repo !== "" ? [f, c.repo] : [];
+  const d = c.root !== "" ? ["--repo-dir", c.root] : [];
+  return orchCommand(c.a, s, [...l.split(" "), "--ref", c.ref, ...r, ...d, ...x], CAP_FILES);
 }
 function closeRes(i: In, kind: "c" | "d", conflictedPaths: Strs, outsidePaths: Strs): Res {
   const c = capOrch(i, "review-round", "--cap --close-and-redesign");
   const w = kind === "c" ? "outside conflicted regions" : "after the cap";
-  const a =
-    outsidePaths.length > 0
-      ? `patch changed ${w} (${outsidePaths.join(", ")}); run ${c}`
-      : `run ${c}`;
+  const p = outsidePaths.join(", ");
+  const action = p !== "" ? `patch changed ${w} (${p}); run ${c}` : `run ${c}`;
   const h = { kind, decision: "close-and-redesign", reason: "post-cap-patch-changed" } as const;
-  return { ...h, conflictedPaths, outsidePaths, action: a };
+  return { ...h, conflictedPaths, outsidePaths, action };
 }
 function acceptOrF(i: In, k: "a" | "b" | "e", [b, h]: Pair, unex: Strs, conf: Strs): Res {
   const p = { conflictedPaths: conf, outsidePaths: [] as Strs };
@@ -120,15 +118,14 @@ function acceptOrF(i: In, k: "a" | "b" | "e", [b, h]: Pair, unex: Strs, conf: St
 }
 function unavail(i: In, why: string): Res {
   const cap = capOrch(i, "review-round", `--cap --base ${i.base} --head ${i.head}`);
-  const action = `${why}; run git -C ${i.root} fetch --all and retry ${cap}`;
+  const action = `${why}; run git -C ${shellQuote(i.root)} fetch --all and retry ${cap}`;
   return { kind: "hold", reason: "post-cap-range-unavailable", action };
 }
 
 function diffRaw(git: Git, left: string, right: string): Map<string, Strs> {
   const res = git(["diff-tree", "-r", "-z", "--no-renames", "--raw", left, right]);
   const map = new Map<string, Strs>();
-  if (res.code !== 0) return map;
-  const parts = res.stdout.split("\0");
+  const parts = res.code === 0 ? rawStr(res.stdoutBytes).split("\0") : [];
   for (let k = 0; k + 1 < parts.length; k += 2) {
     const raw = parts[k] ?? "";
     const m = (raw.startsWith(":") ? raw.slice(1) : raw).split(" ");
@@ -143,7 +140,8 @@ function findOutside(git: Git, [mT, nT]: Pair, conf: ReadonlySet<string>, nB: st
     const [a, b] = [git(["cat-file", "blob", m[2] ?? ""]), git(["cat-file", "blob", m[3] ?? ""])];
     const bin = a.stdoutBytes.includes(0) || b.stdoutBytes.includes(0);
     const ok = conf.has(p) && m[4] === "M" && m[0] === m[1] && a.code === 0 && b.code === 0 && !bin;
-    if (!ok || !confinedToConflicts(a.stdout, b.stdout, nB, oH)) out.add(p);
+    if (!ok || !confinedToConflicts(rawStr(a.stdoutBytes), rawStr(b.stdoutBytes), nB, oH))
+      out.add(p);
   }
   for (const p of conf) if (!changed.has(p)) out.add(p);
   return [...out].sort();
@@ -154,8 +152,9 @@ function replayMoved(git: Git, i: In, [oB, oH]: Pair, nR: Pair, unex: Strs): Res
   const mt = "-c merge.conflictStyle=merge merge-tree --write-tree -z".split(" ");
   const replay = git([...mt, `--merge-base=${oB}`, nR[0], oH]);
   if (replay.code === 129) throw new Defer("merge-tree --merge-base unsupported");
-  const parts = replay.stdout.split("\0");
-  const [mT, nT] = [parts[0] ?? "", strip(git(["rev-parse", `${nR[1]}^{tree}`]).stdout)];
+  const parts = rawStr(replay.stdoutBytes).split("\0");
+  const mT = parts[0] ?? "";
+  const nT = strip(rawStr(git(["rev-parse", `${nR[1]}^{tree}`]).stdoutBytes));
   if ((replay.code !== 0 && replay.code !== 1) || !isCommitSha(mT) || !isCommitSha(nT))
     return unavail(i, "missing replay tree");
   if (replay.code === 0) {
@@ -172,10 +171,9 @@ function replayMoved(git: Git, i: In, [oB, oH]: Pair, nR: Pair, unex: Strs): Res
 }
 
 function checkInput(i: In): Strs {
-  if (![i.root, i.repo, i.ref].every(isAscii)) throw new Defer("non-ASCII cap-recovery input");
   const im = i.final.implementer;
-  if (im !== undefined && im !== null && (typeof im !== "string" || !isAscii(im)))
-    throw new Defer("bad implementer");
+  const badIm = im !== undefined && im !== null && (typeof im !== "string" || !isAscii(im));
+  if (![i.root, i.repo, i.ref].every(isAscii) || badIm) throw new Defer("non-ASCII cap input");
   return readUnexecuted(i.final);
 }
 
@@ -197,10 +195,8 @@ export function evaluateCapRecovery(git: Git, i: In): Res {
   return replayMoved(git, i, [oB, oH], [nB, nH], unex);
 }
 
-type UnexExp = CapRange & {
-  implementerFamily?: string | undefined;
-  reviewerFamily?: string | undefined;
-};
+type FamOpt = string | undefined;
+type UnexExp = CapRange & { implementerFamily?: FamOpt; reviewerFamily?: FamOpt };
 /** Case f: true iff `r` is a clean full cross-family review on exact `(base, head)` with no UNEXECUTED. */
 export function clearsCapUnexecuted(r: Row, e: UnexExp): boolean {
   const [im, rv] = [e.implementerFamily ?? "", e.reviewerFamily ?? ""];

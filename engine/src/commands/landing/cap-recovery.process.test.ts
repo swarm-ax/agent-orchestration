@@ -360,3 +360,89 @@ void test("case c extra guards: adjacent edit, pure insertion outside conflict, 
     rmSync(join(repo.dir, ".."), { recursive: true, force: true });
   }
 });
+
+void test("F1 real git: non-UTF-8 byte diff, trailing CR edit, and LF->CRLF conversion outside conflict MUST be case c; valid CRLF stays case b", () => {
+  const repo = makeRepo();
+  const commitBytes = (rel: string, buf: Buffer, msg: string) => {
+    writeFileSync(join(repo.dir, rel), buf);
+    repo.run("add", rel);
+    repo.run("commit", "-qm", msg);
+    return repo.run("rev-parse", "HEAD");
+  };
+  try {
+    // 1) Non-UTF-8 byte on line 8 (0xE9 -> 0xF1) alongside real conflict on line 2 -> case c
+    const baseBytes = Buffer.concat([
+      Buffer.from("l1\nl2\nl3\nl4\nl5\nl6\nl7\n", "latin1"),
+      Buffer.from([0xe9, 0x0a]),
+    ]);
+    const b0 = commitBytes("data.txt", baseBytes, "base-bin");
+    repo.run("checkout", "-qb", "pr-bin");
+    const h0 = commitBytes(
+      "data.txt",
+      Buffer.concat([Buffer.from("l1\nl2-pr\nl3\nl4\nl5\nl6\nl7\n"), Buffer.from([0xe9, 0x0a])]),
+      "pr-bin",
+    );
+    repo.run("checkout", "-q", "main");
+    const b1 = commitBytes(
+      "data.txt",
+      Buffer.concat([Buffer.from("l1\nl2-main\nl3\nl4\nl5\nl6\nl7\n"), Buffer.from([0xe9, 0x0a])]),
+      "main-bin",
+    );
+    repo.run("checkout", "-qb", "reb-byte", b1);
+    const hByte = commitBytes(
+      "data.txt",
+      Buffer.concat([Buffer.from("l1\nl2-both\nl3\nl4\nl5\nl6\nl7\n"), Buffer.from([0xf1, 0x0a])]),
+      "reb-byte",
+    );
+    // 2) Trailing \r added on line 8 (k -> k\r) + 3) full-file LF->CRLF conversion -> case c
+    repo.run("checkout", "-qb", "reb-cr", b1);
+    const hCr = commitBytes(
+      "data.txt",
+      Buffer.concat([
+        Buffer.from("l1\nl2-both\nl3\nl4\nl5\nl6\nl7\n"),
+        Buffer.from([0xe9, 0x0d, 0x0a]),
+      ]),
+      "reb-cr",
+    );
+    repo.run("checkout", "-qb", "reb-crlf", b1);
+    const hCrlf = commitBytes(
+      "data.txt",
+      Buffer.concat([
+        Buffer.from("l1\r\nl2-both\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\r\n"),
+        Buffer.from([0xe9, 0x0d, 0x0a]),
+      ]),
+      "reb-crlf",
+    );
+    const git = reviewGit(spawnExec, { cwd: repo.dir, env: repo.env });
+    for (const h of [hByte, hCr, hCrlf]) {
+      const r = evaluateCapRecovery(
+        git,
+        makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land" }, b1, h),
+      );
+      assert.equal(r.kind, "c");
+      assert.deepEqual(r.outsidePaths, ["data.txt"]);
+    }
+
+    // 4) Native CRLF file with conflict on line 2 resolved cleanly without touching other lines -> case b
+    repo.run("checkout", "-q", "main");
+    const cBase = commitBytes("crlf.txt", Buffer.from("l1\r\nl2\r\nl3\r\nl4\r\n"), "crlf-base");
+    repo.run("checkout", "-qb", "pr-crlf");
+    const cPr = commitBytes("crlf.txt", Buffer.from("l1\r\nl2-pr\r\nl3\r\nl4\r\n"), "crlf-pr");
+    repo.run("checkout", "-q", "main");
+    const cMain = commitBytes(
+      "crlf.txt",
+      Buffer.from("l1\r\nl2-main\r\nl3\r\nl4\r\n"),
+      "crlf-main",
+    );
+    repo.run("checkout", "-qb", "reb-crlf-ok", cMain);
+    const cOk = commitBytes("crlf.txt", Buffer.from("l1\r\nl2-both\r\nl3\r\nl4\r\n"), "crlf-ok");
+    const okRes = evaluateCapRecovery(
+      git,
+      makeInput(repo.dir, { base: cBase, head: cPr, cap_decision: "land" }, cMain, cOk),
+    );
+    assert.equal(okRes.kind, "b");
+    assert.deepEqual(okRes.conflictedPaths, ["crlf.txt"]);
+  } finally {
+    rmSync(join(repo.dir, ".."), { recursive: true, force: true });
+  }
+});

@@ -321,7 +321,7 @@ void test("Case 8, 9, 10, 11, 13: range moved, land-check direct command, concur
   assert.equal(r13.code, "rollout-disabled");
 
   const states = Object.keys(SLOT_TRANSITIONS) as (keyof typeof SLOT_TRANSITIONS)[];
-  assert.equal(states.length, 8);
+  assert.equal(states.length, 9);
   for (const s of states) assert.equal(Object.keys(SLOT_TRANSITIONS[s]).length, 7);
   const nonFresh = planReplacementDispatch(
     pOpen,
@@ -355,4 +355,151 @@ void test("silent Defer on unsupported shapes before any lock or write", () => {
     Defer,
   );
   assert.equal(locked, false);
+});
+
+void test("F2: unclassified findings rejected with --finding-class; unknown result/finding_classes Defer", () => {
+  const caps = [
+    capRow(),
+    capRow("run-cross-1", { selection: "sel-cross-1", replaces_worker_run: "run-same-1" }),
+  ];
+  const p1 = proj(caps, [roundRow()]);
+  const cross = {
+    run_id: "run-cross-1",
+    model: "gemini-2.5-pro",
+    provider: "google",
+    cap_decision: undefined,
+  };
+  const unclass = planReplacementRound(p1, roundRow({ ...cross, result: "findings" }), ctx());
+  assert.equal(unclass.kind, "rejected");
+  assert.equal(unclass.code, "unclassified-findings");
+  assert.ok(unclass.action.includes("classify the final review findings using --finding-class"));
+  assert.ok(hasAll(unclass.nextCommand, "review-round", "--run-id", "run-cross-1"));
+
+  const nonBlock = planReplacementRound(
+    p1,
+    roundRow({ ...cross, result: "findings", finding_classes: { "follow-up": 1 } }),
+    ctx(),
+  );
+  assert.equal(nonBlock.kind, "recorded");
+  assert.equal(nonBlock.capDecision, "land");
+
+  for (const bad of [
+    { result: undefined },
+    { result: "mystery" },
+    { result: "findings", finding_classes: "security" },
+    { result: "findings", finding_classes: { bogus: 1 } },
+    { result: "findings", finding_classes: { security: 0 } },
+  ]) {
+    assert.throws(() => planReplacementRound(p1, roundRow({ ...cross, ...bad }), ctx()), Defer);
+  }
+});
+
+void test("F3: replacement-bound-ended accepts bound worker rc/rb/ru, same-pair replay, and fresh rebind", () => {
+  const caps = [
+    capRow(),
+    capRow("run-cross-1", { selection: "sel-cross-1", replaces_worker_run: "run-same-1" }),
+  ];
+  const pEnded = proj(caps, [roundRow()], { workerStatus: () => "ended" });
+  assert.equal(pEnded.state, "replacement-bound-ended");
+  const cross = {
+    run_id: "run-cross-1",
+    model: "gemini-2.5-pro",
+    provider: "google",
+    cap_decision: undefined,
+  };
+
+  const land = planReplacementRound(pEnded, roundRow(cross), ctx());
+  assert.equal(land.kind, "recorded");
+  assert.equal(land.capDecision, "land");
+
+  const close = planReplacementRound(pEnded, roundRow({ ...cross, result: "regression" }), ctx());
+  assert.equal(close.kind, "recorded");
+  assert.equal(close.capDecision, "close-and-redesign");
+
+  const held = planReplacementRound(pEnded, roundRow({ ...cross, unexecuted: ["e2e"] }), ctx());
+  assert.equal(held.kind, "held-unexecuted");
+
+  const replay = planReplacementDispatch(pEnded, claim("sel-cross-1", "run-cross-1"), ctx());
+  assert.equal(replay.kind, "bound");
+  assert.equal(replay.mode, "replay");
+});
+
+void test("F4 & F5: pending initial review, empty/malformed cap history, and incomplete rounds never false-allow or false-close", () => {
+  assert.throws(() => proj([], []), Defer);
+  const pInit = proj([capRow()], []);
+  assert.equal(pInit.state, "initial-pending");
+  const landInit = evaluateReplacementLanding(pInit, ctx());
+  assert.equal(landInit.kind, "hold");
+  assert.equal(landInit.code, "final-review-pending");
+  assert.ok(hasAll(landInit.nextCommand, "review-round", "run-same-1"));
+
+  for (const badRound of [
+    { result: "regression", cap_decision: undefined },
+    { result: "findings", finding_classes: { security: 1 }, cap_decision: undefined },
+    { dirty: true, cap_decision: "land" },
+    { delta_from: H2, cap_decision: "land" },
+    { scope: "range-diff", cap_decision: "land" },
+    { result: "clean", cap_decision: undefined },
+  ]) {
+    assert.throws(() => proj([capRow()], [roundRow(badRound)]), Defer);
+  }
+  // Malformed trailing review-cap row must Defer instead of falling back to caps[-2]
+  assert.throws(
+    () =>
+      proj([capRow(), { event: "review-cap", decision: "final-review", base: B }], [roundRow()]),
+    Defer,
+  );
+  assert.throws(
+    () => proj([capRow(), { event: "review-cap", decision: "ask" }], [roundRow()]),
+    Defer,
+  );
+});
+
+void test("F6 & F7: locked claim rejects previously used fallback/failed runs and active-binding names full dispatch-check flags", () => {
+  const caps = [
+    capRow("run-same-1"),
+    capRow("run-cross-1", { selection: "sel-cross-1", replaces_worker_run: "run-same-1" }),
+    capRow("run-cross-2", { selection: "sel-cross-2", replaces_worker_run: "run-cross-1" }),
+  ];
+  const rounds = [roundRow({ run_id: "run-same-1" })];
+  const ports = {
+    lock: <T>(w: () => T) => w(),
+    readHistory: () => ({ caps, rounds }),
+    append: () => {
+      throw new Error("must not append");
+    },
+    workerStatus: () => "ended" as WorkerState,
+  };
+  for (const oldRun of ["run-same-1", "run-cross-1"]) {
+    const res = claimReplacementLocked(
+      { base: B, head: H1, obligationOpen: true, claim: claim("sel-re", oldRun), ctx: ctx() },
+      ports,
+    );
+    assert.equal(res.kind, "rejected");
+    assert.equal(res.code, "non-fresh-worker");
+  }
+
+  const withLedger: ReplacementContext = {
+    ...ctx(),
+    a: { risk: "high", ledger: "/tmp/ledger.jsonl" },
+  };
+  const pLive = proj(caps.slice(0, 2), rounds, { workerStatus: () => "live" });
+  const active = planReplacementDispatch(pLive, claim("sel-3", "run-3", "claude-opus"), withLedger);
+  assert.equal(active.kind, "rejected");
+  assert.equal(active.code, "active-binding");
+  assert.ok(
+    hasAll(
+      active.nextCommand,
+      "dispatch-check",
+      "--final-review",
+      "--ref",
+      "PR-42",
+      "--repo",
+      "org/example",
+      "--ledger",
+      "/tmp/ledger.jsonl",
+      "--selection=sel-cross-1",
+      "--worker-run=run-cross-1",
+    ),
+  );
 });

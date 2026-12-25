@@ -4,7 +4,11 @@
 import { isMap, type Row } from "../review/projection.ts";
 import { isCommitSha } from "../review/refs.ts";
 import { Defer, isAscii } from "../review/report-text.ts";
-import { REVIEW_CAP_BLOCKING_CLASSES } from "../review/report.ts";
+import {
+  REVIEW_CAP_BLOCKING_CLASSES as BLOCK_C,
+  REVIEW_FINDING_CLASSES as FIND_C,
+  REVIEW_RESULTS as RES_C,
+} from "../review/report.ts";
 import { runKey } from "../shared/run-id.ts";
 import { capOrch, has, readUnexecuted, type CapRange, type CapTarget } from "./cap-recovery.ts";
 import { landCheckCommand, orchCommand } from "./command.ts";
@@ -12,7 +16,7 @@ import { landCheckCommand, orchCommand } from "./command.ts";
 /** Case 13 rollout gate: off until TypeScript owns land-check (P10 / cutover). */
 export const DEFAULT_EMIT_REPLACEMENT = false;
 export type WorkerState = "live" | "ended" | "failed" | "unknown";
-type TermS = "closed" | "range-moved" | "satisfied" | "family-unknown";
+type TermS = "closed" | "range-moved" | "satisfied" | "family-unknown" | "initial-pending";
 type LiveS = "fallback-open" | "replacement-bound-live" | "replacement-bound-ended";
 type S = TermS | LiveS | "replacement-unexecuted";
 type E = "dc" | "dr" | "dx" | "rc" | "rb" | "ru" | "rx";
@@ -26,67 +30,71 @@ export const SLOT_TRANSITIONS = {
   "range-moved": { ...REJ },
   satisfied: { ...REJ },
   "family-unknown": { ...REJ },
+  "initial-pending": { ...REJ },
   "fallback-open": { ...REJ, dc: "bind" },
   "replacement-bound-live": { ...ROK, dr: "replay" },
-  "replacement-bound-ended": { ...REJ, dc: "rebind" },
+  "replacement-bound-ended": { ...ROK, dc: "rebind", dr: "replay" },
   "replacement-unexecuted": { ...ROK },
 } as const satisfies Record<S, Record<E, O>>;
 
 type Fam = (m: unknown) => string | undefined;
 type Stat = (w: string) => WorkerState;
 type Strs = readonly string[];
-type BindOpt = { selection?: string | undefined; replacesWorkerRun?: string | undefined };
+type OptS = string | undefined;
+type Mode = "bind" | "rebind" | "replay";
+type BindOpt = { selection?: OptS; replacesWorkerRun?: OptS };
 type Bind = CapRange & BindOpt & { cycle: string; workerRun: string };
 type CtxOpt = { resolveFamily: Fam; emitReplacement?: boolean | undefined };
 export type ReplacementContext = CapTarget & CtxOpt;
 type Ctx = ReplacementContext;
 type RSet = ReadonlySet<string> | undefined;
-type ClaimBase = { selection: string; workerRun: string; now: string };
-type ClaimMod = { reviewerModel: unknown; implementerModel: unknown };
-type Claim = ClaimBase & ClaimMod & { authorRuns?: RSet; recordedRuns?: RSet };
+type ClaimA = { selection: string; workerRun: string; now: string; authorRuns?: RSet };
+type Claim = ClaimA & { reviewerModel: unknown; implementerModel: unknown; recordedRuns?: RSet };
 type Hist = { caps: readonly Row[]; rounds: readonly Row[] };
 type Next = { code: string; action: string; nextCommand: string };
 type Rej = { kind: "rejected" } & Next;
-type SlotOpt = { cycle: string | undefined; active: Bind | undefined; finalRound: Row | undefined };
+type SlotOpt = { cycle: OptS; active: Bind | undefined; finalRound: Row | undefined };
 type SlotCore = { state: S; unexecuted: Strs; obligationOpen: boolean };
 export type SlotProjection = CapRange & SlotOpt & SlotCore;
 type P = SlotProjection;
-type RRow = { row: Row; nextState: S; action: string | undefined };
-type Rec = RRow & { kind: "recorded"; capDecision: "land" | "close-and-redesign" };
+type RecB = { kind: "recorded"; capDecision: "land" | "close-and-redesign" };
+type Rec = RecB & { row: Row; nextState: S; action: OptS };
 type HeldB = { kind: "held-unexecuted"; unexecuted: Strs; row: Row };
 type HeldU = Next & HeldB & { nextState: "replacement-unexecuted" };
-type Bound = {
-  kind: "bound";
-  mode: "bind" | "rebind" | "replay";
-  row: Row | undefined;
-  nextState: S;
-};
+type Bound = { kind: "bound"; mode: Mode; row: Row | undefined; nextState: S };
 export type DispatchDecision = Bound | Rej;
 export type RoundDecision = Rec | HeldU | Rej;
-type LandHold = { kind: "route-cap-update" | "hold" } & Next;
-export type LandingDecision = { kind: "allow"; clearsPendingVerification: true } | LandHold;
+type LHold = { kind: "route-cap-update" | "hold" } & Next;
+export type LandingDecision = { kind: "allow"; clearsPendingVerification: true } | LHold;
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
+const inList = (xs: Strs, v: unknown): v is string => typeof v === "string" && xs.includes(v);
 const sameId = (a: unknown, b: unknown) => has(runKey(a)) && runKey(a) === runKey(b);
+const isFull = (r: Row) =>
+  r.dirty === false && (r.delta_from ?? "") === "" && (r.scope ?? "") === "";
 const ascii = (v: unknown, k: string) => {
   if (typeof v !== "string" || !isAscii(v)) throw new Defer(`bad ${k}`);
   return v;
 };
-const isBlock = (r: Row) => {
-  const c = r.finding_classes;
-  const hit = isMap(c) && REVIEW_CAP_BLOCKING_CLASSES.some((k) => Object.hasOwn(c, k));
-  return r.result === "regression" || r.result === "design-gap" || hit;
-};
+const badFc = ([k, v]: [string, unknown]) =>
+  !inList(FIND_C, k) || typeof v !== "number" || !Number.isInteger(v) || v < 1;
+function checkVerdict(r: Row): [boolean, boolean] {
+  const rs = r.result;
+  if (!inList(RES_C, rs)) throw new Defer("unsupported round result");
+  const fc = r.finding_classes;
+  if (fc !== undefined && fc !== null && (!isMap(fc) || Object.entries(fc).some(badFc)))
+    throw new Defer("unsupported finding_classes");
+  const ks = isMap(fc) ? Object.keys(fc) : [];
+  const blk = rs === "regression" || rs === "design-gap" || ks.some((k) => inList(BLOCK_C, k));
+  return [blk, rs !== "clean" && !blk && ks.length === 0];
+}
 function parseBind(r: Row): Bind | undefined {
   const [cycle, base, head] = [str(r.cycle) ?? str(r.ts), str(r.base), str(r.head)];
-  const [workerRun, selection, replacesWorkerRun] = [
-    runKey(r.worker_run),
-    str(r.selection),
-    runKey(r.replaces_worker_run),
-  ];
-  return has(cycle) && has(base) && has(head) && has(workerRun)
-    ? { cycle, base, head, workerRun, selection, replacesWorkerRun }
-    : undefined;
+  const workerRun = runKey(r.worker_run);
+  if (!has(cycle) || !has(base) || !has(head) || !has(workerRun)) return undefined;
+  if (!isCommitSha(base) || !isCommitSha(head)) return undefined;
+  const [selection, replacesWorkerRun] = [str(r.selection), runKey(r.replaces_worker_run)];
+  return { cycle, base, head, workerRun, selection, replacesWorkerRun };
 }
 const sel = (c: Ctx, b: string, h: string) =>
   `${capOrch(c, "select", `--role reviewer --final-review --base ${b} --head ${h}`, "--repo")} --available "$CROSS_FAMILY_OFFERS" --risk "$REVIEW_RISK"`;
@@ -98,15 +106,17 @@ function mk(code: string, m: string, nextCommand: string): Next {
   return { code, action: `${m} ${nextCommand}`, nextCommand };
 }
 const rej = (code: string, m: string, c: string): Rej => ({ kind: "rejected", ...mk(code, m, c) });
-function bnd(mode: "bind" | "rebind" | "replay", row?: Row): DispatchDecision {
-  return { kind: "bound", mode, row, nextState: "replacement-bound-live" };
-}
 function rec(d: "land" | "close-and-redesign", row: Row, nextState: S, action?: string): Rec {
   return { kind: "recorded", capDecision: d, row, nextState, action };
 }
 
 function finState(fin: Row, hasRep: boolean, open: boolean, rf: Fam): [S, Strs] {
+  if (!isFull(fin)) throw new Defer("malformed final round shape");
+  const [block, unclass] = checkVerdict(fin);
+  if (block || unclass) throw new Defer("incomplete final round verdict");
   const [unex, im, rv] = [readUnexecuted(fin), rf(fin.implementer) ?? "", rf(fin.model) ?? ""];
+  const d = fin.cap_decision;
+  if (d !== "land" && (unex.length === 0 || d !== undefined)) throw new Defer("bad cap_decision");
   if (im === "" || rv === "") return ["family-unknown", unex];
   if (unex.length > 0 && hasRep) return ["replacement-unexecuted", unex];
   return [unex.length === 0 && (im !== rv || !open) ? "satisfied" : "fallback-open", unex];
@@ -118,34 +128,31 @@ type SlotIn = Hist &
 export function projectCapSlot(i: SlotIn): P {
   const { caps, rounds, base, head, obligationOpen: open, resolveFamily: rf, workerStatus: ws } = i;
   if (!isCommitSha(base) || !isCommitSha(head)) throw new Defer("cap replacement needs full SHAs");
-  const raw = caps.filter((r) => r.decision === "final-review");
-  const binds = raw.map(parseBind).filter(has);
-  const last = binds.at(-1);
-  const act = binds.filter((b) => b.base === base && b.head === head).at(-1);
-  const onR = (r: Row) => r.base === base && r.head === head && sameId(r.run_id, act?.workerRun);
-  const fin = has(act) ? rounds.filter(onR).at(-1) : undefined;
-  const fixed = { base, head, finalRound: fin, obligationOpen: open };
-  const out = (state: S, unexecuted: Strs = [], active = act): P => ({
-    ...fixed,
-    state,
-    cycle: active?.cycle ?? last?.cycle,
-    active,
-    unexecuted,
-  });
-  if (caps.some((r) => r.decision === "close-and-redesign")) return out("closed", [], undefined);
-  if (has(last) && (last.base !== base || last.head !== head)) return out("range-moved", [], last);
-  if (has(act) && !has(fin) && has(act.replacesWorkerRun)) {
-    const st = ws?.(act.workerRun) ?? "unknown";
-    const s: S =
-      st === "ended" || st === "failed" ? "replacement-bound-ended" : "replacement-bound-live";
-    return out(s);
+  const mkP = (state: S, active?: Bind, finalRound?: Row, unexecuted: Strs = []): P => {
+    const h = { state, cycle: active?.cycle, base, head, active };
+    return { ...h, finalRound, unexecuted, obligationOpen: open };
+  };
+  if (caps.some((r) => r.decision === "close-and-redesign")) return mkP("closed");
+  const tail = caps.at(-1);
+  if (!has(tail) || tail.decision !== "final-review") throw new Defer("unsupported cap history");
+  const last = parseBind(tail);
+  if (!has(last)) throw new Defer("malformed trailing review-cap row");
+  if (last.base !== base || last.head !== head) return mkP("range-moved", last);
+  const onR = (r: Row) => r.base === base && r.head === head && sameId(r.run_id, last.workerRun);
+  const fin = rounds.filter(onR).at(-1);
+  if (!has(fin)) {
+    if (!has(last.replacesWorkerRun)) return mkP("initial-pending", last);
+    const ended = ws?.(last.workerRun) === "ended" || ws?.(last.workerRun) === "failed";
+    return mkP(ended ? "replacement-bound-ended" : "replacement-bound-live", last);
   }
-  if (!has(fin) || fin.cap_decision === "close-and-redesign") return out("closed");
-  return out(...finState(fin, has(act?.replacesWorkerRun), open, rf));
+  if (fin.cap_decision === "close-and-redesign") return mkP("closed", last, fin);
+  const [s, unex] = finState(fin, has(last.replacesWorkerRun), open, rf);
+  return mkP(s, last, fin, unex);
 }
 
 function stateNext(p: P, c: Ctx, land: boolean): Next {
   const { state: s, base: b, head: h, active: a, unexecuted: u } = p;
+  const r0 = has(a) ? rnd(c, b, h, a.workerRun) : "";
   if (s === "closed") return mk("close-and-redesign", "terminal; run", cls(c));
   if (s === "satisfied") return mk("already-satisfied", "satisfied; run", landCheckCommand(c.a));
   if (s === "range-moved") {
@@ -153,14 +160,16 @@ function stateNext(p: P, c: Ctx, land: boolean): Next {
     return mk("range-moved", "moved; run", cap);
   }
   if (s === "family-unknown") return mk("unknown-family", "fix catalog.local.yaml; run", chk(c));
-  if (s === "replacement-unexecuted" && has(a)) {
-    const c0 = rnd(c, b, h, a.workerRun);
-    return mk("replacement-verification-pending", `UNEXECUTED (${u.join(", ")}); run`, c0);
-  }
+  if (s === "initial-pending" && has(a)) return mk("final-review-pending", "record final:", r0);
+  if (s === "replacement-unexecuted" && has(a))
+    return mk("replacement-verification-pending", `UNEXECUTED (${u.join(", ")}); run`, r0);
   if (s === "replacement-bound-live" && has(a)) {
-    if (land) return mk("replacement-review-pending", "record review:", rnd(c, b, h, a.workerRun));
-    const pk = has(a.selection) ? `--selection=${a.selection}` : "omit --selection";
-    const dc = `orch.py dispatch-check --final-review ${pk} --worker-run=${a.workerRun}`;
+    if (land) return mk("replacement-review-pending", "record review:", r0);
+    const s0 = has(a.selection) ? [`--selection=${a.selection}`] : [];
+    const dc = capOrch(c, "dispatch-check", "--final-review", "--repo", [
+      ...s0,
+      `--worker-run=${a.workerRun}`,
+    ]);
     return mk("active-binding", "active binding; rerun", dc);
   }
   return mk("cross-family-replacement-needed", "cross-family required; run", sel(c, b, h));
@@ -169,8 +178,8 @@ function stateNext(p: P, c: Ctx, land: boolean): Next {
 function dispEv(p: P, cl: Claim, rf: Fam, selId: string, wr: string): [E, string, string] {
   const [im, rv] = [rf(cl.implementerModel) ?? "", rf(cl.reviewerModel) ?? ""];
   const sameW = has(p.active) && sameId(wr, p.active.workerRun) && p.active.selection === selId;
-  const bad = im === "" || rv === "" || rv === im;
-  return [p.state === "replacement-bound-live" && sameW ? "dr" : bad ? "dx" : "dc", im, rv];
+  const bound = p.state === "replacement-bound-live" || p.state === "replacement-bound-ended";
+  return [bound && sameW ? "dr" : im === "" || rv === "" || rv === im ? "dx" : "dc", im, rv];
 }
 
 /** Plans a `dispatch-check --final-review` replacement claim on the projected slot. */
@@ -180,7 +189,8 @@ export function planReplacementDispatch(p: P, cl: Claim, c: Ctx): DispatchDecisi
   if (!has(wr)) throw new Defer("invalid worker_run key");
   const [ev, im, rv] = dispEv(p, cl, c.resolveFamily, selection, wr);
   const out = SLOT_TRANSITIONS[p.state][ev];
-  if (out === "replay") return bnd("replay");
+  if (out === "replay")
+    return { kind: "bound", mode: "replay", row: undefined, nextState: p.state };
   if (out === "reject") {
     if (im === "" || rv === "") return rej("unknown-family", "catalog.local.yaml; run", chk(c));
     const n = stateNext(p, c, false);
@@ -195,49 +205,56 @@ export function planReplacementDispatch(p: P, cl: Claim, c: Ctx): DispatchDecisi
   const r1 = { event: "review-cap", repo: c.repo, ref: c.ref, decision: "final-review" };
   const r2 = { cycle: a.cycle, base: b, head: h, selection, worker_run: wr };
   const row: Row = { ...r1, ...r2, replaces_worker_run: a.workerRun, exact_run: true, ts: cl.now };
-  return bnd(out === "rebind" ? "rebind" : "bind", row);
+  const mode = out === "rebind" ? "rebind" : "bind";
+  return { kind: "bound", mode, row, nextState: "replacement-bound-live" };
 }
 
 type LockIn = CapRange & { obligationOpen: boolean; claim: Claim; ctx: Ctx };
-type LockPorts = {
-  lock: <T>(w: () => T) => T;
-  readHistory: () => Hist;
-  append: (r: Row) => void;
-  workerStatus?: Stat | undefined;
-};
+type LP0 = { lock: <T>(w: () => T) => T; readHistory: () => Hist };
+type LockPorts = LP0 & { append: (r: Row) => void; workerStatus?: Stat | undefined };
 /** Case 10: serializes concurrent replacement claims under the review lock. */
 export function claimReplacementLocked(i: LockIn, ports: LockPorts): DispatchDecision {
   for (const v of [i.ctx.ref, i.ctx.repo, i.ctx.root, i.claim.selection, i.claim.workerRun])
     ascii(v, "claim");
   return ports.lock(() => {
-    const s0 = { ...ports.readHistory(), ...i, resolveFamily: i.ctx.resolveFamily };
+    const hist = ports.readHistory();
+    const raw = [...hist.caps.map((r) => r.worker_run), ...hist.rounds.map((r) => r.run_id)];
+    const seen = new Set(i.claim.recordedRuns);
+    for (const k of raw.map(runKey).filter(has)) seen.add(k);
+    const s0 = { ...hist, ...i, resolveFamily: i.ctx.resolveFamily };
     const p = projectCapSlot({ ...s0, workerStatus: ports.workerStatus });
-    const d = planReplacementDispatch(p, i.claim, i.ctx);
+    const d = planReplacementDispatch(p, { ...i.claim, recordedRuns: seen }, i.ctx);
     if (d.kind === "bound" && has(d.row)) ports.append(d.row);
     return d;
   });
 }
 
-function rndEv(p: P, row: Row, rf: Fam, unex: Strs): [E, boolean, boolean] {
-  const full = (row.delta_from ?? "") === "" && (row.scope ?? "") === "";
-  const bad = row.dirty !== false || !full || row.base !== p.base || row.head !== p.head;
+function rndEv(p: P, row: Row, rf: Fam, unex: Strs): [E, string, boolean] {
+  const [block, unclass] = checkVerdict(row);
+  const bad = !isFull(row) || row.base !== p.base || row.head !== p.head;
   const [im, rv] = [rf(row.implementer) ?? "", rf(row.model) ?? ""];
   const okW = has(p.active) && sameId(row.run_id, p.active.workerRun);
   const unk = im === "" || rv === "";
-  const ev: E =
-    !okW || bad || unk || rv === im ? "rx" : isBlock(row) ? "rb" : unex.length > 0 ? "ru" : "rc";
-  return [ev, okW && bad, unk];
+  if (!okW || bad || unk || rv === im || unclass)
+    return ["rx", okW && bad ? "shape" : okW && unclass ? "unclass" : "", unk];
+  return [block ? "rb" : unex.length > 0 ? "ru" : "rc", "", false];
 }
 
+const UNCLASS_MSG =
+  "classify the final review findings using --finding-class and rerun with the same --run-id:";
 /** Plans recording a cross-family replacement `review-round` on the projected slot. */
 export function planReplacementRound(p: P, row: Row, c: Ctx): RoundDecision {
   for (const v of [c.ref, c.repo, c.root]) ascii(v, "ctx");
   const unex = readUnexecuted(row);
-  const [ev, badShape, unk] = rndEv(p, row, c.resolveFamily, unex);
+  const [ev, why, unk] = rndEv(p, row, c.resolveFamily, unex);
   const out = SLOT_TRANSITIONS[p.state][ev];
   const { active: a, base: b, head: h } = p;
   if (out === "reject") {
-    if (badShape && has(a)) return rej("round-invalid-shape", "clean:", rnd(c, b, h, a.workerRun));
+    if (why !== "" && has(a)) {
+      const [u, c0] = [why === "unclass", rnd(c, b, h, a.workerRun)];
+      const cd = u ? "unclassified-findings" : "round-invalid-shape";
+      return rej(cd, u ? UNCLASS_MSG : "clean:", c0);
+    }
     const n = stateNext(p, c, false);
     return { kind: "rejected", ...n, code: unk ? "unknown-family" : n.code };
   }
@@ -247,12 +264,8 @@ export function planReplacementRound(p: P, row: Row, c: Ctx): RoundDecision {
     return rec("close-and-redesign", cr, "closed", `run ${cls(c)}`);
   }
   if (out === "hold-unexecuted" && has(a)) {
-    const c0 = rnd(c, b, h, a.workerRun);
-    const n = mk(
-      "replacement-verification-pending",
-      `hold UNEXECUTED (${unex.join(", ")}); run`,
-      c0,
-    );
+    const [c0, m] = [rnd(c, b, h, a.workerRun), `hold UNEXECUTED (${unex.join(", ")}); run`];
+    const n = mk("replacement-verification-pending", m, c0);
     const h0 = { kind: "held-unexecuted" as const, unexecuted: unex, row: bRow };
     return { ...h0, nextState: "replacement-unexecuted", ...n };
   }
