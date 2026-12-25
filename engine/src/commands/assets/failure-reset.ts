@@ -10,7 +10,7 @@ const ZONE_PAREN = String.raw`\((UTC|GMT|[A-Za-z_][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_
 const ZONE_PAREN_RE = pythonRegex(ZONE_PAREN);
 const ZONE_PARENS_RE = pythonRegex(ZONE_PAREN, "g");
 const ISO_OFF_RE = pythonRegex(
-  String.raw`\d{4}-\d{2}-\d{2}[T\s]\d{1,2}:\d{2}(?::\d{2})?(Z|[+-]\d{2}:?\d{2})`,
+  String.raw`\d{4}-\d{2}-\d{2}(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?(Z|[+-]\d{2}:?\d{2})?)?`,
 );
 const TIME_EXP_RE = pythonRegex(
   String.raw`\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)?\s*\(`,

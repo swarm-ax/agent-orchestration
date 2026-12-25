@@ -593,6 +593,7 @@ await test("reset zones and years follow Python: no-zone parentheses, inferred y
     ["Nov 1 at 1:30 (America/New_York)", "2026-12-31T23:30:00-08:00"],
     ["Nov 1 at 1:30 (America/New_York)", "2026-11-01T01:10:00-05:00"],
     ["Nov 1 at 1:30 (America/New_York)", NOW],
+    ["2026-12-01 08:30 (America/New_York); request_time=2026-06-15T12:00:00Z", NOW],
   ] as const)
     assertMatchesPy(t, resetArgv(`quota exceeded; resets ${when}`, now));
 });
