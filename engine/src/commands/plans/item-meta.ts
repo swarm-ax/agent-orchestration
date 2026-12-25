@@ -62,14 +62,14 @@ function localIso(at: Date): string {
   return `${wall}000${offset < 0 ? "-" : "+"}${zone}`;
 }
 
+/** The instant of an `item` call: UTC `stamp` and `micro`, and `local` in the caller's offset. */
+export type Now = { stamp: string; micro: string; local: string };
+
 /**
  * Parses `--now` (UTC year `1000..9999`), or enforces exact `TZ` parity when omitted. `local` is
  * the time in its own offset, as `now.isoformat(timespec="microseconds")` writes it.
  */
-export function parseNow(
-  text: string | true | undefined,
-  env: PlansEnv,
-): { stamp: string; micro: string; local: string } {
+export function parseNow(text: string | true | undefined, env: PlansEnv): Now {
   if (text === undefined) {
     if (env.env.TZ !== process.env.TZ) deferNow("caller TZ differs from process TZ");
     const at = new Date();

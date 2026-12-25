@@ -5,7 +5,7 @@ import type { Flags } from "../shared/argv.ts";
 import { deferNow } from "../shared/result.ts";
 import { cellOf, pyPrintable } from "./item-meta.ts";
 import { badThreads, threadsCell, type ThreadFlags } from "./item-threads.ts";
-import type { Row } from "./table.ts";
+import { OWNER, type Row } from "./table.ts";
 
 const ASKED = "yes: ";
 
@@ -52,15 +52,23 @@ export function stripValues(changes: Map<string, string>): void {
 export const asksOwner = (changes: ReadonlyMap<string, string>): boolean =>
   changes.get("owner")?.startsWith(ASKED) === true;
 
-/** `_record_question_revision` for `--needs-owner`: a row that already asks this question and
- * holds an `Asked at` stamp keeps both cells. */
+/**
+ * `_record_question_revision`. A row that already asks the `--needs-owner` question and holds an
+ * `Asked at` stamp keeps both cells. A state change that `reopens` the row (takes it out of done)
+ * then stamps `Asked at` with `local` when the row is left asking a question.
+ */
 export function reviseQuestion(
   row: Row,
   extra: ReadonlyMap<string, number>,
   changes: Map<string, string>,
+  reopens: boolean,
+  local: string,
 ): void {
-  if (!asksOwner(changes) || row.owner !== changes.get("owner")) return;
-  if (cellOf(row, extra, "asked_at") === "") return;
-  changes.delete("asked_at");
-  changes.delete("rejected_decisions");
+  const asked = cellOf(row, extra, "asked_at") !== "";
+  if (asksOwner(changes) && row.owner === changes.get("owner") && asked) {
+    changes.delete("asked_at");
+    changes.delete("rejected_decisions");
+  }
+  if (reopens && OWNER.exec(changes.get("owner") ?? row.owner)?.[2] !== undefined)
+    changes.set("asked_at", local);
 }
