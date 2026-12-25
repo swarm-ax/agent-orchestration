@@ -28,6 +28,7 @@
           "import/no-duplicates",
           "import/no-mutable-exports",
           "parity/no-raw-regex",
+          "parity/no-unguarded-write",
           "swarmready/descriptor-lock-identity",
           "swarmready/no-direct-process-group-signals",
           "swarmready/no-internal-barrels",
@@ -119,6 +120,27 @@
       "files": ["src/parity/regex.ts"],
       "rules": {
         "parity/no-raw-regex": "off"
+      }
+    },
+    {
+      "files": ["src/commands/**/*.ts", "src/commands-*/**/*.ts"],
+      "rules": {
+        "parity/no-unguarded-write": "error"
+      }
+    },
+    {
+      "files": [
+        "src/commands/**/*.test.ts",
+        "src/commands-*/**/*.test.ts",
+        "src/commands/board/snapshot.ts",
+        "src/commands/landing/forge/merged-result-node.ts",
+        "src/commands/landing/forge/state-files.ts",
+        "src/commands/ledger/store.ts",
+        "src/commands/ops/turn-files.ts",
+        "src/commands/ops/usage-store.ts"
+      ],
+      "rules": {
+        "parity/no-unguarded-write": "off"
       }
     },
     {

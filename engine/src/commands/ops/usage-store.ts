@@ -2,13 +2,15 @@ import * as fs from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { markWrite } from "../../slice-router/wrote.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { hostId, LEDGER_LOCK, withLedgerLock } from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { skillFile, textOf } from "./files.ts";
 import type { OpsContext } from "./result.ts";
-import type { Env } from "./turn-files.ts";
+
+type Env = Readonly<Record<string, string | undefined>>;
 
 const { O_APPEND, O_CREAT, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
 const MAX_BYTES = 1 << 20;
@@ -181,6 +183,7 @@ function appendRow(path: string, line: string, fresh: boolean): void {
   const fd =
     openPlain(path, O_WRONLY | O_APPEND | O_CREAT, 0o666) ?? deferNow("directory vanished");
   try {
+    markWrite(path);
     writeAll(fd, line);
     fs.fsyncSync(fd);
     if (fresh) {

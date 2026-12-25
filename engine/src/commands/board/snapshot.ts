@@ -3,6 +3,7 @@ import { closeSync, constants, openSync, renameSync, unlinkSync, writeSync } fro
 import { dirname, join, resolve } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { markWrite } from "../../slice-router/wrote.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathArg, pathFlag } from "./args.ts";
 import {
@@ -36,6 +37,7 @@ export function writeAtomic(path: string, text: string): boolean {
     for (let done = 0; done < bytes.length;) done += writeSync(fd, bytes, done);
     closeSync(fd);
     fd = undefined;
+    markWrite(path);
     renameSync(temp, path);
     return true;
   } catch {

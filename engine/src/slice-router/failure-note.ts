@@ -1,0 +1,65 @@
+/**
+ * Once-a-day stderr note when the TypeScript engine falls back to Python due to `handler failed`
+ * (never on an expected defer). Atomic across parallel calls via `O_CREAT | O_EXCL` in the
+ * router's private state folder.
+ */
+import { closeSync, constants, openSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+
+import { ownDir, recordDir } from "./record.ts";
+import type { Env } from "./router.ts";
+
+const MARKER_FLAGS =
+  constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
+const PREFIX = "engine-failed-";
+const KEEP_DAYS = 30;
+
+function safeCommand(name: string): boolean {
+  if (name === "" || name.length > 64) return false;
+  for (let at = 0; at < name.length; at++) {
+    const code = name.charCodeAt(at);
+    const ok = (code >= 0x61 && code <= 0x7a) || (code >= 0x30 && code <= 0x39) || code === 0x2d;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function pruneOld(dir: string, today: string): void {
+  try {
+    const oldest = new Date(Date.parse(today) - KEEP_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const cutoff = `${PREFIX}${oldest}-`;
+    for (const name of readdirSync(dir)) {
+      if (
+        name.startsWith(PREFIX) &&
+        name.length > cutoff.length &&
+        name.slice(0, cutoff.length) < cutoff
+      ) {
+        rmSync(join(dir, name), { force: true });
+      }
+    }
+  } catch {
+    // Fail open: pruning never blocks the note or fallback.
+  }
+}
+
+/**
+ * Returns the `note:` line once per UTC day per command when a handler fails before writing, or
+ * `undefined` if already noted today or if the state directory is unavailable.
+ */
+export function failureNote(env: Env, command: string): string | undefined {
+  if (!safeCommand(command)) return undefined;
+  try {
+    const dir = recordDir(env);
+    if (dir === undefined || !ownDir(dir)) return undefined;
+    const day = new Date().toISOString().slice(0, 10);
+    const fd = openSync(join(dir, `${PREFIX}${day}-${command}`), MARKER_FLAGS, 0o600);
+    closeSync(fd);
+    pruneOld(dir, day);
+    return (
+      `note: the TypeScript engine failed on ${command} and fell back to Python; ` +
+      `to pin it to Python, set preferences.runtime.slice_overrides.${command}: python (or AO_ENGINE=python)\n`
+    );
+  } catch {
+    return undefined;
+  }
+}

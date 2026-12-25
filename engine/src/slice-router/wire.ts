@@ -19,6 +19,7 @@ import {
   type YamlValue,
 } from "../core/entry.ts";
 import { captureDispatch, lossy, lossyEnvironment, type Captured } from "../dispatcher.ts";
+import { failureNote } from "./failure-note.ts";
 import { recordCall, type Outcome } from "./record.ts";
 import {
   PORTED_COMMANDS,
@@ -29,6 +30,7 @@ import {
 } from "./router.ts";
 import { compare, countRun, due, type Comparison } from "./shadow.ts";
 import { approved, PROVEN } from "./stages.ts";
+import { resetWrite, writeGuard } from "./wrote.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
 interface Hosting {
@@ -225,6 +227,21 @@ function shadowCall(
   });
 }
 
+function stopAfterWrite(
+  options: WireOptions,
+  record: (outcome: Outcome) => void,
+  message: string,
+): number {
+  write(options.stderr, process.stderr, message);
+  record({ exit: 1 });
+  return 1;
+}
+
+function noteFailure(options: WireOptions, env: Env, command: string): void {
+  const message = failureNote(env, command);
+  if (message !== undefined) write(options.stderr, process.stderr, message);
+}
+
 /** Runs a ported command and prints the engine's answer, or Python's when it is compared. */
 async function answer(
   argv: readonly string[],
@@ -232,32 +249,51 @@ async function answer(
   call: Call,
 ): Promise<number | undefined> {
   const { env, cwd, answers, held, record } = call;
-  const run = await timed(options, argv, call);
-  if (run === undefined) {
-    record({ defer: "handler failed:" });
-    return undefined;
-  }
-  const { result, ms } = run;
-  if (result.status === "defer") {
-    if (call.shadow) countRun(env, argv[0] ?? "", ms, 0);
-    record({ defer: result.reason });
-    return undefined;
-  }
-  if (call.shadow) {
-    const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } });
-    if (done !== undefined) {
-      record({ exit: done.exit, ms, shadow: done.verdict });
-      return done.exit;
+  const command = argv[0] ?? "";
+  resetWrite();
+  try {
+    let run: { result: Dispatched; ms: number } | undefined;
+    try {
+      run = await timed(options, argv, call);
+    } catch (error) {
+      const blocked = writeGuard(argv);
+      if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
+      throw error;
     }
-    if (!answers) {
-      record({ defer: held });
+    const blocked = writeGuard(argv);
+    if (run === undefined) {
+      if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
+      noteFailure(options, env, command);
+      record({ defer: "handler failed:" });
       return undefined;
     }
+    const { result, ms } = run;
+    if (result.status === "defer") {
+      if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
+      if (result.reason.startsWith("handler failed:")) noteFailure(options, env, command);
+      if (call.shadow) countRun(env, command, ms, 0);
+      record({ defer: result.reason });
+      return undefined;
+    }
+    if (call.shadow) {
+      if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
+      const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } });
+      if (done !== undefined) {
+        record({ exit: done.exit, ms, shadow: done.verdict });
+        return done.exit;
+      }
+      if (!answers) {
+        record({ defer: held });
+        return undefined;
+      }
+    }
+    write(options.stdout, process.stdout, result.stdout);
+    write(options.stderr, process.stderr, result.stderr);
+    record({ exit: result.exitCode });
+    return result.exitCode;
+  } finally {
+    resetWrite();
   }
-  write(options.stdout, process.stdout, result.stdout);
-  write(options.stderr, process.stderr, result.stderr);
-  record({ exit: result.exitCode });
-  return result.exitCode;
 }
 
 /**

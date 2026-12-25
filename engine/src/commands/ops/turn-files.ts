@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { dirname, join } from "node:path";
 
+import { markWrite } from "../../slice-router/wrote.ts";
 import { action, deferNow } from "../selection/types.ts";
 import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
 import { textOf } from "./files.ts";
@@ -10,7 +11,6 @@ import { finish } from "./result.ts";
 const { O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
 const { O_RDONLY, O_WRONLY } = fs.constants;
 
-export type Env = Readonly<Record<string, string | undefined>>;
 /** What one mutation changes: the new lease text, the audit rows, and whether the lease goes away. */
 type Change = { rows: string[]; replace?: string; remove?: boolean };
 export type Turn = { commit: (change: Change) => void };
@@ -125,6 +125,7 @@ function replaceFile(dirFd: number, path: string, text: string): void {
     } finally {
       fs.closeSync(fd);
     }
+    markWrite(path);
     fs.renameSync(temp, path);
   } catch (error) {
     try {
@@ -161,9 +162,11 @@ export function withTurn<T>(
     const fd = openPlain(audit, O_WRONLY | O_APPEND | O_CREAT, 0o600) ?? deferNow("audit vanished");
     try {
       if (change.replace !== undefined) replaceFile(dirFd, state, change.replace);
+      if (change.rows.length > 0) markWrite(audit);
       for (const row of change.rows) writeAll(fd, row + "\n");
       fs.fsyncSync(fd);
       if (change.remove === true) {
+        markWrite(state);
         fs.unlinkSync(state);
         fs.fsyncSync(dirFd);
       }

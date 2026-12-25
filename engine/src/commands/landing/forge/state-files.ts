@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 
 import { pyRepr } from "../../../core/policy-text.ts";
+import { markWrite } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { PyOSError } from "./errors.ts";
 import { decode } from "./gh.ts";
@@ -221,12 +222,16 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
           fs.closeSync(fd);
         }
         fsCall(() => fs.chmodSync(temp, 0o600), temp);
+        markWrite(at(path));
         fsCall(() => fs.renameSync(temp, at(path)), temp, path);
       } finally {
         fs.rmSync(temp, { force: true });
       }
     },
-    unlink: (path) => fsCall(() => fs.unlinkSync(at(path)), path),
+    unlink: (path) => {
+      markWrite(at(path));
+      return fsCall(() => fs.unlinkSync(at(path)), path);
+    },
     exists: (path) => fs.existsSync(at(path)),
     realpath,
     abspath,
