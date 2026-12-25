@@ -85,7 +85,7 @@ function unquoted(text: string): number[] {
   return indexes;
 }
 
-function stripComment(line: string): string {
+export function stripComment(line: string): string {
   const hash = unquoted(line).find((i) => line[i] === "#" && (i === 0 || isSpace(line[i - 1])));
   return stripSides(hash === undefined ? line : line.slice(0, hash), false, true);
 }
@@ -117,7 +117,7 @@ function scalar(raw: string, options: YamlOptions): YamlValue {
   return text;
 }
 
-function splitFlow(text: string): string[] {
+export function splitFlow(text: string): string[] {
   const parts: string[] = [];
   let depth = 0;
   let start = 0;
@@ -134,12 +134,12 @@ function splitFlow(text: string): string[] {
   return parts;
 }
 
-function splitKey(text: string): [string, string] {
+export function splitKey(text: string): [string, string] {
   const colon = unquoted(text).find((i) => text[i] === ":");
   return colon === undefined ? [text, ""] : [text.slice(0, colon), text.slice(colon + 1)];
 }
 
-function unquoteKey(raw: string, options: YamlOptions): string {
+export function unquoteKey(raw: string, options: YamlOptions = {}): string {
   const key = strip(raw);
   const first = key[0] ?? "";
   if (key.length > 1 && `"'`.includes(first) && key.endsWith(first)) return key.slice(1, -1);
