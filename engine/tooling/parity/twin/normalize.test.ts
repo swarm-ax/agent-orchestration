@@ -85,7 +85,7 @@ void test("a UUID the call found keeps its value, in its own case", () => {
   assert.equal(text(`a=${u} b=${v} c=${u.toUpperCase()}`), `a=${u} b=<id#1> c=${u.toUpperCase()}`);
 });
 
-void test("only a JSON pid number becomes <pid>", () => {
+void test("only a JSON pid integer becomes <pid>", () => {
   const text = new Normalizer(null, NONE).text;
   assert.equal(text(`{"pid": 4242, "n": 1}`), `{"pid": <pid>, "n": 1}`);
   assert.equal(text(`{"pid":7}`), `{"pid":<pid>}`);
@@ -93,4 +93,9 @@ void test("only a JSON pid number becomes <pid>", () => {
   assert.equal(text(`{"pids": [1], "spid": 2, "ppid": 3}`), `{"pids": [1], "spid": 2, "ppid": 3}`);
   assert.equal(text(`{"pid": "4242"}`), `{"pid": "4242"}`);
   assert.equal(text("pid 4242"), "pid 4242");
+  assert.equal(text(`{"pid": 0}`), `{"pid": <pid>}`);
+  for (const other of ["007", "-1", "1.5", "12.5", "1e3", "1E3"])
+    assert.equal(text(`{"pid": ${other}}`), `{"pid": ${other}}`, "no JSON integer");
+  const timed = new Normalizer(WINDOW, NONE).text;
+  assert.equal(timed(`{"pid": ${START + 500}}`), `{"pid": <now:ms0>}`, "a time is read first");
 });

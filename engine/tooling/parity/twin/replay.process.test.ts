@@ -1,13 +1,18 @@
-// #617 twin replay T2: calls replayed on both engines over a fake home. Python's writes reach only its
-// copy, no real path changes (the whole home is hashed before and after), an answer the engine gives
-// is compared, a deferred call must leave the engine's copy as it was, a resync carries Python's
-// writes over to the engine's copy and undoes the engine's, an id the calls found keeps its value,
-// a time is pinned where the form takes `--now` and hidden elsewhere, and the work folder is gone
-// afterwards. Neither side reaches a daemon socket, and a home under /tmp and real folders behind
-// links replay alike. A call whose folder the boxes cannot reach is not compared. A native binary's
-// call that it hands to Python, printing nothing, counts as deferred, its answer is compared like
-// Node's, and a run cut at its time limit is no answer. Without a working bwrap the replay refuses before it copies
-// anything.
+// #617 twin replay T2: calls replayed on both engines over a fake home. Python's writes reach only
+// its copy, no real path changes (the whole home is hashed before and after), an answer the engine
+// gives is compared, a deferred call must leave the engine's copy as it was, a resync carries
+// Python's writes over to the engine's copy and undoes the engine's, an id the calls found keeps
+// its value, a time is pinned where the form takes `--now` and hidden elsewhere, and the work
+// folder is gone afterwards. Neither side reaches a daemon socket, and a home under /tmp and real
+// folders behind links replay alike. A call whose folder the boxes cannot reach is not compared. A
+// native binary's call that it hands to Python, printing nothing, counts as deferred, its answer is
+// compared like Node's, and a run cut at its time limit is no answer. A call the engine answers
+// otherwise runs on Python again from the same start: only a time Python's two runs show at two
+// precisions, and the engine at the second's, is excused, so such a time makes a call not
+// reproducible, while a random value still diverges, and the third copy keeps Python's state for
+// the next call. A first or second Python run cut at its time limit tells nothing, and the second
+// run's later window hides no time of the first runs. Without a working bwrap the replay refuses
+// before it copies anything.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -20,34 +25,25 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
 import { bwrapWorks, REFUSAL } from "./box.ts";
-import { replay, type Call, type ReplayOptions } from "./replay.ts";
+import {
+  inFakeHome,
+  ORCH,
+  STAMPS,
+  STAMPS_ENGINE,
+  type Fixture,
+} from "./replay-fixtures.process.test.ts";
+import { replay, type Call, type Row } from "./replay.ts";
 import { same, snapshot, touched } from "./tree.ts";
 
-const ORCH = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
-const ASSETS = "version: 1\nupdated: 2026-11-20T09:00:00+00:00\npreferences: {}\nproviders: []\n";
-const PLAN = `# Fixture plan
-
-## Current state
-
-- Owner thread: t-1
-
-### Items
-
-| ID | Item | State | PR / issue | Needs owner | Note | After | Updated | Asked at | Rejected decisions |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| item-1 | Seed item | pending | | no | | | | | |
-`;
 const CLASSIFY =
   "classify --size 1 --uncertainty 1 --deps 1 --consequences 1 --verification 1 --coordination 1".split(
     " ",
   );
-const SEED = "8f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
 const THREAD = "3c9d8e7f-6a5b-4c4d-8e3f-2a1b0c9d8e7f";
 const GIVEN = "0b7e6f5d-1c2a-4b3e-9f8d-7a6b5c4d3e2f";
 // An engine that writes into its copy on `item` and still says it deferred, and answers anything
@@ -77,103 +73,6 @@ case "$1" in
 esac
 exec python3 -I "$AO_PYTHON_CLI" "$@"
 `;
-// A Python side that prints its time with or without `--now`, a given id, an id in a file, an id
-// from its environment, or a fresh id, fails with exit 3, writes a fresh id into its copy, and
-// dials the daemon unless told not to. Its engine prints the time or a fresh id, fails alike, defers
-// the write, and dials alike.
-const STAMPS = `import datetime, os, socket, sys, uuid
-command, *rest = sys.argv[1:]
-if rest == ["--now"]:
-    pinned = "argument --now: expected one argument"
-    sys.exit(f"orch.py {command}: error: " + (pinned if command == "pinned" else "unrecognized arguments: --now"))
-config = os.path.expanduser("~/.config/agent-orchestration")
-now = datetime.datetime.now(datetime.timezone.utc)
-if command == "stamp":
-    print(now.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
-elif command == "pinned":
-    print(rest[rest.index("--now") + 1] if "--now" in rest else now.isoformat())
-elif command == "fail":
-    sys.exit(3)
-elif command == "echo":
-    print(rest[0])
-elif command == "file":
-    print(open(rest[0]).read(), end="")
-elif command == "fresh":
-    print(uuid.uuid4())
-elif command == "env":
-    print(os.environ["CODEX_THREAD_ID"])
-elif command == "daemon":
-    if os.environ.get("AO_NO_DAEMON") != "1":
-        socket.socket(socket.AF_UNIX).connect(os.environ["XDG_RUNTIME_DIR"] + "/ao/d.sock")
-elif command == "mint":
-    with open(os.path.join(config, "minted"), "w") as out:
-        out.write(str(uuid.uuid4()))
-else:
-    with open(os.path.join(config, rest[0])) as given:
-        print(given.read())
-`;
-const STAMPS_ENGINE = `import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { connect } from "node:net";
-const argv = JSON.parse(process.argv[2]);
-const [command] = argv;
-const at = argv.indexOf("--now");
-const answers = {
-  stamp: [0, new Date().toISOString() + "\\n"],
-  pinned: [0, (at < 0 ? new Date().toISOString() : argv[at + 1]) + "\\n"],
-  fail: [3, ""],
-  daemon: [0, ""],
-};
-if (command === "file") answers.file = [0, readFileSync(argv[1], "utf8")];
-const [exit, stdout] = answers[command] ?? [0, randomUUID() + "\\n"];
-const answer = { deferred: false, exit, stdout, stderr: "" };
-const deferred = { deferred: true, exit: null, stdout: "", stderr: "" };
-const reply = () => process.stdout.write(JSON.stringify(command === "mint" ? deferred : answer));
-if (command !== "daemon" || process.env.AO_NO_DAEMON === "1") reply();
-else {
-  const socket = connect(process.env.XDG_RUNTIME_DIR + "/ao/d.sock");
-  socket.on("connect", () => (socket.destroy(), reply())).on("error", reply);
-}
-`;
-
-interface Fixture {
-  readonly top: string;
-  readonly home: string;
-  readonly work: string;
-  readonly scratch: string;
-  readonly options: ReplayOptions;
-}
-
-/** `check` over a fake home with a plan, assets and a work folder under `parent`, removed afterwards. */
-async function inFakeHome(
-  check: (fixture: Fixture) => void | Promise<void>,
-  parent = tmpdir(),
-): Promise<void> {
-  const top = mkdtempSync(join(parent, "ao-twin-replay-"));
-  try {
-    const home = join(top, "home");
-    const real = {
-      config: join(home, ".config", "agent-orchestration"),
-      state: join(home, ".local", "state", "agent-orchestration"),
-    };
-    mkdirSync(join(real.config, "plans"), { recursive: true });
-    mkdirSync(real.state, { recursive: true });
-    writeFileSync(join(real.config, "assets.yaml"), ASSETS);
-    writeFileSync(join(real.config, "plans", "p.md"), PLAN);
-    writeFileSync(join(real.config, "seed"), SEED);
-    const work = join(home, "work");
-    mkdirSync(work);
-    writeFileSync(join(work, "notes.txt"), "kept\n");
-    const scratch = join(top, "scratch");
-    mkdirSync(scratch);
-    const env = { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" };
-    const now = "2026-12-24T12:00:00+00:00";
-    await check({ top, home, work, scratch, options: { real, env, now, scratch, orch: ORCH } });
-  } finally {
-    rmSync(top, { recursive: true, force: true });
-  }
-}
-
 /** The replay's rows over `fixture`, checking that no real path changed and no work folder is left;
  *  without a working bwrap, its refusal instead. */
 function replayed(fixture: Fixture, calls: readonly Call[], options = fixture.options) {
@@ -201,12 +100,12 @@ void test("a replay writes only into its copies and compares each call", () =>
     // The third call rewrites the plan on both sides: it is equal only if the resync carried
     // Python's owner thread over, and its Updated column only if both had the same --now.
     assert.deepEqual(
-      rows.map((row) => [row.command, row.verdict, row.pinned, row.wrote > 0]),
+      rows.map((row) => [row.command, row.verdict, row.pinned, row.wrote > 0, row.reran]),
       [
-        ["classify", "answered equal", false, false],
-        ["item", "deferred without writing", true, true],
-        ["item", "answered equal", true, true],
-        ["board", "no working folder", false, false],
+        ["classify", "answered equal", false, false, false],
+        ["item", "deferred without writing", true, true, false],
+        ["item", "answered equal", true, true, false],
+        ["board", "no working folder", false, false, false],
       ],
     );
   }));
@@ -362,6 +261,92 @@ void test("an id the calls found keeps its value, and a time is pinned or hidden
         ["env", "diverged", false],
       ],
     );
+  }));
+
+void test("a time Python does not repeat is not reproducible; a random value still diverges", () =>
+  inFakeHome((fixture) => {
+    const [orch, engine] = [join(fixture.top, "stamps.py"), join(fixture.top, "stamps.mjs")];
+    writeFileSync(orch, STAMPS);
+    writeFileSync(engine, STAMPS_ENGINE);
+    mkdirSync(join(fixture.options.real.config, "drops"));
+    writeFileSync(join(fixture.options.real.config, "drops", "seed"), "");
+    const calls = [
+      ["token"],
+      ["badtoken"],
+      ["keep"],
+      ["read", "kept"],
+      ["emptied"],
+      ["drop"],
+      ["list"],
+      ["late"],
+      ["bump"],
+      ["ahead"],
+      ["summary"],
+      ["handed"],
+      ["marked"],
+      ["stash"],
+      ["peek"],
+    ].map((argv) => ({ argv, cwd: fixture.work }));
+    const options = { ...fixture.options, orch, engine: [process.execPath, engine] };
+    const rows = replayed(fixture, calls, options);
+    if (rows === undefined) return;
+    // `read` reads Python's token, not the one Python's second run kept, and `list` lists the file
+    // Python dropped, not the one its second run dropped. The dropped file's name is random. The
+    // second run of `late` prints its time after the first window, still hidden, and the second run
+    // of `bump` starts from the count the first one did. The engine's time three seconds ahead is
+    // outside the first window, so the later window of Python's second run does not hide it. The
+    // engine's time in milliseconds is not one of Python's times in seconds. A random token Python
+    // prints or keeps is no mark, so it diverges, as an emptied file does. Both of Python's runs are
+    // told they were handed off, so neither prints the engine's precision; `marked` is not
+    // reproducible because Python's two runs print its time at two precisions, the engine at the
+    // second's, after the first window, where only the second run's own window reads it as a time.
+    // `peek`'s second run finds only the file the first run of `stash` left, as the third copy was
+    // made Python's again.
+    const where = (differences: Row["differences"]) =>
+      differences.map((at) => ("line" in at ? `${at.where} ${at.line}` : `${at.where}`));
+    assert.deepEqual(
+      rows.map((row) => [row.command, row.verdict, where(row.differences)]),
+      [
+        ["token", "diverged", ["stdout 2"]],
+        ["badtoken", "diverged", ["stdout 2"]],
+        ["keep", "diverged", ["tree 1"]],
+        ["read", "diverged", ["stdout 1"]],
+        ["emptied", "diverged", ["tree 1"]],
+        ["drop", "diverged", ["stdout 1", "tree"]],
+        ["list", "diverged", ["stdout 3"]],
+        ["late", "diverged", ["stdout 1"]],
+        ["bump", "diverged", ["tree"]],
+        ["ahead", "diverged", ["stdout 1"]],
+        ["summary", "diverged", ["tree 1"]],
+        ["handed", "diverged", ["stdout 1"]],
+        ["marked", "not reproducible", ["stdout 1"]],
+        ["stash", "diverged", ["tree"]],
+        ["peek", "not reproducible", ["stdout 1"]],
+      ],
+    );
+  }));
+
+void test("a Python run cut at its time limit leaves the call diverged; a cut first one runs once", () =>
+  inFakeHome((fixture) => {
+    const [orch, engine] = [join(fixture.top, "stamps.py"), join(fixture.top, "stamps.mjs")];
+    writeFileSync(orch, STAMPS);
+    writeFileSync(engine, STAMPS_ENGINE);
+    const options = {
+      ...fixture.options,
+      orch,
+      engine: [process.execPath, engine],
+      timeoutMs: 5000,
+    };
+    const calls = [["slow"], ["cutfirst"]].map((argv) => ({ argv, cwd: fixture.work }));
+    const rows = replayed(fixture, calls, options);
+    if (rows !== undefined)
+      assert.deepEqual(
+        rows.map((row) => [row.verdict, row.reran, row.differences]),
+        [
+          ["diverged", true, [{ where: "stdout", line: 1 }]],
+          ["diverged", false, [{ where: "exit" }, { where: "stdout", line: 1 }]],
+        ],
+      );
   }));
 
 void test("both sides see a path under /tmp that the call names", () =>

@@ -1,12 +1,15 @@
 // #617 twin replay T3a: the report by form, the command and the subcommand the call records name.
 // Real and generated calls are counted apart and judged apart, never added for a threshold. A
-// form's source passes with at least `min` distinct compared calls (a call whose folder is gone is
-// not compared), none diverged and none deferred but wrote. Skipped calls are counted by form and
-// reason. Lines hold counts and fixed words only: a command `orch.py` does not name is `other`.
-// The report names the engine that ran, so no count taken on Node reads as the native binary's,
-// and what the boxes leave out: the daemon, live lock holders, unnamed /tmp paths, runtime folder.
+// form's source passes with at least `min` distinct calls answered equal (a call deferred without
+// writing, not reproducible or whose folder is gone never counts), none diverged and none deferred
+// but wrote. A form with calls that are not reproducible lists where they differ. Skipped calls
+// are counted by form and reason, and the `--self-check` probes left out by their number. Lines
+// hold counts and fixed words only: a command `orch.py` does not name is `other`. The report names
+// the engine that ran, so no count taken on Node reads as the native binary's, and what the boxes
+// leave out: the daemon, live lock holders, unnamed /tmp paths, runtime folder.
 import { subcommandOf } from "../../../src/slice-router/record.ts";
 import type { Reason } from "./calls.ts";
+import type { Difference } from "./compare.ts";
 import type { Row, Verdict } from "./replay.ts";
 
 const VERDICTS = [
@@ -15,6 +18,7 @@ const VERDICTS = [
   "deferred but wrote",
   "diverged",
   "no working folder",
+  "not reproducible",
 ] as const satisfies readonly Verdict[];
 const REASONS = ["variable", "pattern", "unparsed"] as const satisfies readonly Reason[];
 
@@ -29,6 +33,8 @@ interface Counts {
   distinct: number;
   total: number;
   verdicts: Record<Verdict, number>;
+  /** Where the calls that are not reproducible differ. */
+  unsteady: Set<Difference["where"]>;
 }
 
 export interface Form {
@@ -51,6 +57,7 @@ const counts = (): Counts => ({
   distinct: 0,
   total: 0,
   verdicts: Object.fromEntries(VERDICTS.map((name) => [name, 0])) as Record<Verdict, number>,
+  unsteady: new Set(),
 });
 
 /** The forms of the calls, by name. */
@@ -76,17 +83,19 @@ export function tally(
       side.distinct++;
       side.total += count;
       side.verdicts[row.verdict]++;
+      if (row.verdict === "not reproducible")
+        for (const { where } of row.differences) side.unsteady.add(where);
     }
   for (const { argv, count, skip } of calls.skipped)
     if (skip !== undefined) formAt(argv).skipped[skip] += count;
   return new Map([...forms].sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
-/** One source of a form: it fails on any difference, and passes only with `min` compared calls. */
+/** One source of a form: it fails on any difference, and passes only with `min` calls answered
+ *  equal. */
 function judged({ verdicts }: Counts, min: number): "pass" | "fail" | "too few calls" {
   if (verdicts.diverged > 0 || verdicts["deferred but wrote"] > 0) return "fail";
-  const compared = VERDICTS.slice(0, 4).reduce((sum, name) => sum + verdicts[name], 0);
-  return compared < min ? "too few calls" : "pass";
+  return verdicts["answered equal"] < min ? "too few calls" : "pass";
 }
 
 /** 1 when a form fails on its real calls or none but `other`, whose commands orch.py does not take,
@@ -97,13 +106,28 @@ export function exitCode(forms: ReadonlyMap<string, Form>, min: number): 0 | 1 {
   return real.some(([, verdict]) => verdict === "fail") || !passes ? 1 : 0;
 }
 
-/** The report's lines: the rule, the engine, the transcripts it could not read, one line per form,
- *  and the totals of each source. */
+/** Where each form's calls that are not reproducible differ, one line per form and source. */
+const unsteady = (forms: ReadonlyMap<string, Form>): string[] =>
+  [...forms].flatMap(([name, form]) =>
+    (["real", "generated"] as const).flatMap((source) => {
+      const { verdicts, unsteady: where } = form[source];
+      const count = verdicts["not reproducible"];
+      return count === 0
+        ? []
+        : [
+            `${name}: ${count} ${source} not reproducible, where Python's two runs differ: ${[...where].sort().join(", ")}`,
+          ];
+    }),
+  );
+
+/** The report's lines: the rule, the engine, the transcripts it could not read, the probes left
+ *  out, one line per form, where the calls that are not reproducible differ, and the totals of each
+ *  source. */
 export function report(
   forms: ReadonlyMap<string, Form>,
   min: number,
   engine: "node" | "native",
-  unreadable: number,
+  { unreadable, probes }: { readonly unreadable: number; readonly probes: number },
 ): string[] {
   const totals = { real: new Map<string, number>(), generated: new Map<string, number>() };
   const lines = [...forms].map(([name, { real, generated, skipped }]) => {
@@ -120,11 +144,13 @@ export function report(
   const sum = (by: Map<string, number>) =>
     ["pass", "fail", "too few calls"].map((verdict) => `${by.get(verdict) ?? 0} ${verdict}`);
   return [
-    `twin replay: a form passes with at least ${min} distinct compared calls, 0 diverged and 0 deferred but wrote; real and generated calls are judged apart`,
+    `twin replay: a form passes with at least ${min} distinct calls answered equal, 0 diverged and 0 deferred but wrote; calls deferred without writing, not reproducible or without a working folder never count toward it; real and generated calls are judged apart`,
     `engine: ${engine}`,
     `unreadable transcripts: ${unreadable}`,
+    `excluded calls: ${probes} of --self-check, the native binary's probe, not an orch.py call`,
     "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace, with only the paths the call names under /tmp and an empty runtime folder, so what needs the daemon or a live lock holder is not compared",
     ...lines,
+    ...unsteady(forms),
     `real: ${sum(totals.real).join(", ")}; generated: ${sum(totals.generated).join(", ")}`,
   ];
 }

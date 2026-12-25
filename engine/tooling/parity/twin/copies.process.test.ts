@@ -1,8 +1,8 @@
 // #617 twin replay T2: the private work folder with one copy of the config and state folders per
-// engine. Both copies start byte for byte as the real folders, the real folders stay as they were,
-// a resync makes the engine's copy match Python's on the paths a call touched without reaching
-// through a link, and a signal that stops the process takes the work folder with it. The watcher
-// ends with its folder.
+// engine, and a third for Python's second run. All copies start byte for byte as the real folders,
+// the real folders stay as they were, a resync makes the engine's copy match Python's on the paths
+// a call touched without reaching through a link, and a signal that stops the process takes the
+// work folder with it. The watcher ends with its folder.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
@@ -86,17 +86,17 @@ const both = (config: string, state: string) =>
     ...[...snapshot(state)].map(([path, entry]) => [`state/${path}`, entry] as const),
   ]);
 
-void test("each engine's copy starts as the real folders, in a private folder", () =>
+void test("each copy starts as the real folders, in a private folder", () =>
   folders(async (real, scratch) => {
     const before = both(real.config, real.state);
     const work = workdir(real, scratch);
     assert.equal(statSync(work.root).mode & 0o777, 0o700);
-    for (const copy of [work.python, work.engine]) {
+    for (const copy of [work.python, work.engine, work.again]) {
       const tree = both(join(copy.root, "config"), join(copy.root, "state"));
       assert.equal(same(before, tree), true, copy.root);
       assert.equal(existsSync(copy.tmp), true);
     }
-    assert.notEqual(work.python.root, work.engine.root);
+    assert.equal(new Set([work.python, work.engine, work.again].map(({ root }) => root)).size, 3);
     assert.equal(naming(work.root).length, 1, "one watcher");
     removeWorkdir(work);
     assert.equal(existsSync(work.root), false);
