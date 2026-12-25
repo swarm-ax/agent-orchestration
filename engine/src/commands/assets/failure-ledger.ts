@@ -1,9 +1,9 @@
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { ledgerAt, ledgerBeside, sealed, type LedgerMutationEnv } from "../ledger/common.ts";
+import { ledgerAt, ledgerBeside, sealParts, type LedgerMutationEnv } from "../ledger/common.ts";
 import { logAssets, namedLedger } from "../ledger/log-assets.ts";
 import { rowLine } from "../ledger/note.ts";
 import { ledgerLines } from "../ledger/reader.ts";
-import { appendLine, hostId } from "../ledger/store.ts";
+import { appendLine, hostLine, prepareHostId } from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
@@ -177,11 +177,11 @@ export function openTarget(
   const assets = logAssets(cwd, assetsPath, env, false);
   const named = namedLedger(ledger ?? "", cwd);
   const target = named === undefined ? ledgerBeside(assets, true) : ledgerAt(assets, named);
-  if (writeFriction) hostId(env);
+  if (writeFriction) prepareHostId(env);
   return { real: target.real, limit: target.rotateAt };
 }
 
-export const preflightSeal = (env: LedgerMutationEnv): void => void sealed(env);
+export const preflightSeal = (env: LedgerMutationEnv): void => void sealParts(env);
 
 export function appendRow(
   real: string,
@@ -190,13 +190,19 @@ export function appendRow(
   limit: number,
   dedup: boolean,
 ): void {
-  const line = rowLine({ ...row, ...sealed(env) });
+  const seal = sealParts(env);
+  const line = hostLine(env.env, (host) =>
+    rowLine({ ...row, host_id: host, idempotency_key: seal.key, skill_version: seal.version }),
+  );
   if (!dedup) {
     appendLine(real, line, env.durable !== false, undefined, undefined, limit);
     return;
   }
   const [repo, ref, hash] = [String(row.repo), String(row.ref), String(row.error_hash)];
-  if (hasDup(real, repo, ref, hash)) return;
+  if (hasDup(real, repo, ref, hash)) {
+    prepareHostId(env.env).ensure();
+    return;
+  }
   try {
     appendLine(
       real,
@@ -210,5 +216,6 @@ export function appendRow(
     );
   } catch (err) {
     if (!(err instanceof DuplicateRow)) throw err;
+    prepareHostId(env.env).ensure();
   }
 }

@@ -21,6 +21,32 @@ def _step(root, run, argv):
 
 DEFAULT_WEIGHT_THRESHOLD_SECONDS = 0.5
 WEIGHTS_RUN_TRAILER = "Weights-Run"
+NIGHTLY_WORKFLOW = "nightly-unit-suite.yml"
+
+
+def _incomplete_ci_timings(exc):
+    detail = str(exc)
+    return (
+        "CI timings do not match discovery" in detail
+        or "CI timings and local discovery must both contain tests" in detail
+    )
+
+
+def _select_nightly_run(checkout, run, state):
+    argv = ["gh", "run", "list", "--repo", state["repo"],
+            "--workflow", NIGHTLY_WORKFLOW, "--status", "success", "--limit", "1",
+            "--json", "databaseId,headSha"]
+    if state.get("branch"):
+        argv.extend(["--branch", state["branch"]])
+    runs = json.loads(_step(checkout, run, argv))
+    if not isinstance(runs, list):
+        raise ValueError("invalid nightly workflow run list")
+    selected = next((candidate["databaseId"] for candidate in runs
+                     if isinstance(candidate, dict) and type(candidate.get("databaseId")) is int
+                     and candidate["databaseId"] >= 1), None)
+    if selected is None:
+        raise ValueError("no green nightly full run found")
+    return selected
 
 
 def release_shards(policy, weights, test_ids=None):
@@ -71,7 +97,16 @@ def refresh_release_weights(checkout, run, state):
         selected = next((candidate["databaseId"] for candidate in runs if candidate.get("headSha") == state["head"]), None)
         if type(selected) is not int or selected < 1:
             raise ValueError("no green merge-group run found for the release base")
-        _step(checkout, run, [sys.executable, "-I", "tools/performance.py", "--record-weights-from-ci", str(selected)])
+        record = [sys.executable, "-I", "tools/performance.py", "--record-weights-from-ci"]
+        try:
+            _step(checkout, run, [*record, str(selected)])
+        except ValueError as exc:
+            if not _incomplete_ci_timings(exc):
+                raise
+            if not path.is_file() or path.read_bytes() != original:
+                path.write_bytes(original)
+            selected = _select_nightly_run(checkout, run, state)
+            _step(checkout, run, [*record, str(selected)])
         new_weights = json.loads(path.read_bytes())
         shards = release_shards(policy, old_weights, new_weights)
         new_shards = release_shards(policy, new_weights)

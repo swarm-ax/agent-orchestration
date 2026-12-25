@@ -2,17 +2,24 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 
-import { ledgerAt, ledgerBeside, sealed, type LedgerMutationEnv } from "../ledger/common.ts";
+import { ledgerAt, ledgerBeside, sealParts, type LedgerMutationEnv } from "../ledger/common.ts";
 import { logAssets, namedLedger } from "../ledger/log-assets.ts";
 import { repoOf } from "../ledger/log-repo.ts";
 import { rowLine } from "../ledger/note.ts";
-import { appendLine } from "../ledger/store.ts";
+import { appendLine, hostLine } from "../ledger/store.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { ledgerRefKey } from "./failure-ledger.ts";
 
 export type LedgerEnvIn = LedgerMutationEnv;
-export type LP = { real: string; at: number; dur: boolean; base: Record<string, string> };
+export type LP = {
+  real: string;
+  at: number;
+  dur: boolean;
+  env: Readonly<Record<string, string | undefined>>;
+  seal: { key: string; version: string };
+  base: Record<string, string>;
+};
 export const freshRunId = (): string => randomUUID().replaceAll("-", "");
 export const readPre = (ap: string): string | undefined =>
   existsSync(ap)
@@ -40,21 +47,30 @@ export function prepareLedger(
     severity: "P3",
     component: "skill:agent-orchestration",
     run_id: runId,
-    ...sealed(e),
   };
-  return { real: t.real, at: t.rotateAt, dur: e.durable !== false, base };
+  return {
+    real: t.real,
+    at: t.rotateAt,
+    dur: e.durable !== false,
+    env: e.env,
+    seal: sealParts(e),
+    base,
+  };
 }
 
 export function writeLedgerNote(p: LP, sig: string, out: string[]): void {
   try {
-    appendLine(
-      p.real,
-      rowLine({ ...p.base, signature: sig, note: sig }),
-      p.dur,
-      undefined,
-      undefined,
-      p.at,
+    const line = hostLine(p.env, (host) =>
+      rowLine({
+        ...p.base,
+        host_id: host,
+        idempotency_key: p.seal.key,
+        skill_version: p.seal.version,
+        signature: sig,
+        note: sig,
+      }),
     );
+    appendLine(p.real, line, p.dur, undefined, undefined, p.at);
   } catch {
     out.push(`note: could not record friction signal; restore write access to '${p.real}'`);
   }

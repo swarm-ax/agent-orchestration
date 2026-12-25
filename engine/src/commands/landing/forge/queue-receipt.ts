@@ -6,6 +6,7 @@ import type { LandArgs } from "../command.ts";
 import { parseForgeItem } from "../forge-item.ts";
 import {
   LandingRetry,
+  PyOSError,
   PyValueError,
   QueueOutcomeUnknown,
   UnknownRequiredChecks,
@@ -147,6 +148,19 @@ function baseCheck(
   };
 }
 
+const postQueueFiles = (ports: QueuePorts): QueuePorts["files"] => ({
+  ...ports.files,
+  atomicText: (p, b) => {
+    try {
+      ports.files.atomicText(p, b);
+    } catch (e) {
+      if (!(e instanceof Defer)) throw e;
+      ports.declared?.(e.message);
+      throw new PyOSError(e.message);
+    }
+  },
+});
+
 /** `queue_with_github`: "queued" or "merged". A pending marker beside the ledger spans the
  * enqueue mutation, so a lost response is recovered on the next run. */
 export function queueWithGithub(
@@ -160,9 +174,9 @@ export function queueWithGithub(
   options: QueueOptions = {},
 ): string {
   const { files, context, out } = ports;
-  const save: Save = (enqueuedAt, mergeCommit) =>
+  const save = (enqueuedAt?: PyJson, mergeCommit?: PyJson, safe = false): boolean =>
     saveQueuedReceipt(
-      files,
+      safe ? postQueueFiles(ports) : files,
       out,
       text(a["receipt"], "receipt"),
       decision,
@@ -211,7 +225,7 @@ export function queueWithGithub(
     else if (error instanceof PyValueError && mark.written) clearAttemptMarker(files, marker);
     throw error;
   }
-  if (save(enqueuedAt)) clearAttemptMarker(files, marker);
+  if (save(enqueuedAt, undefined, true)) clearAttemptMarker(files, marker);
   return "queued";
 }
 
@@ -285,8 +299,16 @@ export function queueWithExecutable(
   const command = statusCommand(a);
   const confirmation = typeof a["queue_confirmation"] === "string" ? a["queue_confirmation"] : "";
   const item = parseForgeItem(text(at(current, "target"), "target"));
-  const save = () =>
-    saveQueuedReceipt(files, out, receipt, decision, undefined, undefined, context.env);
+  const save = (safe = false) =>
+    saveQueuedReceipt(
+      safe ? postQueueFiles(ports) : files,
+      out,
+      receipt,
+      decision,
+      undefined,
+      undefined,
+      context.env,
+    );
   return ports.locks.lock(queueLockPath(attempt), () => {
     const latest = readReceipt(files, real);
     // Python reads `current["base"]` for the observer's view of a receipt that is a dict.
@@ -320,7 +342,7 @@ export function queueWithExecutable(
       if (error instanceof LandingRetry) files.unlink(attempt);
       throw error;
     }
-    if (save()) files.unlink(attempt);
+    if (save(true)) files.unlink(attempt);
     return `queued; ${followup}`;
   });
 }

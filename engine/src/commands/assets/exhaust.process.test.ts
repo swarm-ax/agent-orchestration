@@ -23,9 +23,17 @@ import { nodeAssetsFileOps } from "./transaction.ts";
 
 const ORCH_PY = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
+const SKILL_MD = new URL("../../../../skills/agent-orchestration/SKILL.md", import.meta.url)
+  .pathname;
 const NOW = "2026-12-25T10:00:00+00:00";
 const HOST_ID = "0123456789abcdef0123456789abcdef";
-const SKILL_VERSION = "0.144.7";
+const SKILL_VERSION =
+  readFileSync(SKILL_MD, "utf8")
+    .split("\n")
+    .find((line) => line.startsWith('  version: "'))
+    ?.slice('  version: "'.length)
+    .replace('"', "") ?? "";
+if (SKILL_VERSION === "") throw new Error("metadata.version not found in SKILL.md");
 
 function runInWriteScope<T>(fn: () => T): { result: T; guard: string | undefined } {
   resetWrite();
@@ -518,10 +526,10 @@ await test("defer-before-lock (F3, F4, F6, F8, layout, selection, host-id)", () 
       argv: ["claude", "resets at 3am (America/New_York)", "--repo", "demo"],
     },
     {
-      name: "missing host-id",
+      name: "invalid host-id",
       yaml: BASIC,
       argv: ["claude", "resets in 1h", "--repo", "demo"],
-      hostId: "",
+      hostId: "bad host id",
     },
   ];
   for (const tc of cases) {
@@ -529,7 +537,7 @@ await test("defer-before-lock (F3, F4, F6, F8, layout, selection, host-id)", () 
     try {
       const argv = [...tc.argv, "--assets", sb.assets, "--now", NOW];
       const before = [...argv];
-      const extra = tc.hostId === "" ? { AO_HOST_ID: undefined } : {};
+      const extra = tc.hostId === "bad host id" ? { AO_HOST_ID: undefined } : {};
       const { result, guard } = runInWriteScope(() => runExhaust(argv, makeEnv(sb, extra)));
       assert.equal(result.status, "defer", `${tc.name}: got ${result.status}`);
       assert.deepEqual(argv, before, tc.name);

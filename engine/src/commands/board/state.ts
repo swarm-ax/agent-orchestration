@@ -1,3 +1,4 @@
+import type { PendingReducedWrite } from "../../host/ledger-cache.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import type { Observation } from "../../supervision/entry.ts";
@@ -36,6 +37,7 @@ export type TickHost = {
   quality: boolean;
   /** `_flag_unapproved_fast` (default true). */
   flagFast: boolean;
+  pendingCache?: PendingReducedWrite[];
 };
 
 export type Time = { stamp: string; day: string; claim?: Claim };

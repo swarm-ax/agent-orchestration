@@ -1,72 +1,25 @@
 // `_tier_run_actions` for the threads at work, in one pass over the usage rows of the ledger and its
 // archives. A usage row of a thread at work that names a tier other than a standard one may print
 // an action and append friction to the ledger, so it defers before the lock.
+import { closeSync } from "node:fs";
+
 import type { YamlMap } from "../../core/yaml.ts";
+import type { PendingReducedWrite } from "../../host/ledger-cache.ts";
 import type { AssetsView } from "../../host/types.ts";
-import { pythonRegex } from "../../parity/regex.ts";
-import { JsonDecodeError } from "../landing/forge/errors.ts";
-import { isDict, pyJsonLoads } from "../landing/forge/py-json.ts";
 import { checkStorage } from "../ledger/log-assets.ts";
-import { BRACKETS, ledgerLines } from "../ledger/reader.ts";
-import { Defer } from "../review/report-text.ts";
+import { archivesOf, located, named, openSegment } from "../ledger/reader.ts";
 import { deferNow } from "../selection/types.ts";
 import { requireStandardRun } from "./tick-quirks.ts";
+import { loadTierArchive, scanTierFd, type TierSummary } from "./tick-runs-scan.ts";
 
-// A line that holds none of these cannot be a usage row with a tier.
-const MAYBE = pythonRegex(String.raw`service_tier|\\`);
+export type FastRunsOptions = {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly pending?: PendingReducedWrite[];
+  readonly afterRead?: () => void;
+  readonly nowNs?: () => bigint;
+};
 
-type Row = Record<string, unknown>;
-
-/** Whether a line holds `BRACKETS` opening brackets, which the reader yields whatever its event. */
-function deep(text: string): boolean {
-  let count = 0;
-  for (const bracket of ["{", "["])
-    for (
-      let at = text.indexOf(bracket);
-      at >= 0 && count < BRACKETS;
-      at = text.indexOf(bracket, at + 1)
-    )
-      count++;
-  return count >= BRACKETS;
-}
-
-/**
- * What `json.loads` gives for a line, or undefined where Python skips it. `JSON.parse` reads the
- * same strings from a line it accepts that is not deep; any other line takes the Python-shaped
- * decoder, which defers where Python may raise RecursionError (the native reader stops sooner).
- */
-function rowOf(text: string, nested: boolean): Row | null | undefined {
-  if (!nested)
-    try {
-      return JSON.parse(text) as Row | null;
-    } catch {
-      // `NaN` or `Infinity` Python reads, or a line Python skips too.
-    }
-  try {
-    const value = pyJsonLoads(text);
-    return isDict(value) ? Object.fromEntries(value) : undefined;
-  } catch (error) {
-    if (error instanceof JsonDecodeError) return undefined;
-    if (error instanceof Defer) return deferNow(error.message);
-    throw error;
-  }
-}
-
-/** The usage row a line holds, or undefined where Python reads none from it. */
-function usageRow(text: string): Row | undefined {
-  const nested = deep(text);
-  if (!nested && !MAYBE.test(text)) return undefined;
-  const row = rowOf(text, nested);
-  return row?.event === "usage" ? row : undefined;
-}
-
-export function requireNoFastRuns(
-  view: AssetsView | undefined,
-  catalog: YamlMap,
-  ledger: string,
-  active: ReadonlySet<string>,
-): void {
-  if (active.size === 0) return;
+function checkCatalog(view: AssetsView | undefined, catalog: YamlMap): void {
   if (view !== undefined) checkStorage(view.raw);
   // `_tier_context` weighs a T3 run under its model's family, a dict key `_provider_quirk` looks up.
   const models = catalog.get("models");
@@ -74,11 +27,68 @@ export function requireNoFastRuns(
     const family = model instanceof Map ? model.get("family") : undefined;
     if (Array.isArray(family) || family instanceof Map) deferNow("catalog family needs Python");
   }
-  for (const { text } of ledgerLines(ledger, { events: ["usage"] })) {
-    const row = usageRow(text);
-    if (row === undefined) continue;
-    const { tier_thread: thread, service_tier: tier } = row;
-    if (typeof thread !== "string" || !active.has(thread) || typeof tier !== "string") continue;
-    if (tier !== "") requireStandardRun(catalog, view, row, tier);
+}
+
+function applySummary(
+  view: AssetsView | undefined,
+  catalog: YamlMap,
+  active: ReadonlySet<string>,
+  summary: TierSummary,
+): void {
+  for (const entry of summary.fastRows)
+    if (active.has(entry.tier_thread)) requireStandardRun(catalog, view, entry, entry.service_tier);
+  for (const [thread, provider] of summary.stdPairs)
+    if (active.has(thread)) view?.canonicalProvider(provider);
+}
+
+function checkArchives(
+  view: AssetsView | undefined,
+  catalog: YamlMap,
+  active: ReadonlySet<string>,
+  listed: readonly string[],
+  options: FastRunsOptions,
+): PendingReducedWrite[] {
+  const staged: PendingReducedWrite[] = [];
+  for (const archive of listed) {
+    const loaded = loadTierArchive(archive, options.env, options.nowNs);
+    applySummary(view, catalog, active, loaded.value);
+    if (loaded.pending !== undefined) staged.push(loaded.pending);
   }
+  return staged;
+}
+
+export function requireNoFastRuns(
+  view: AssetsView | undefined,
+  catalog: YamlMap,
+  ledger: string,
+  active: ReadonlySet<string>,
+  options: FastRunsOptions = {},
+): void {
+  if (active.size === 0) return;
+  checkCatalog(view, catalog);
+  const fail = (_kind: string, reason: string): never => deferNow(reason);
+  const real = located(ledger, fail);
+  if (real === undefined) return;
+  const activeSeg = openSegment(real, fail);
+  let staged: PendingReducedWrite[];
+  try {
+    const listed = archivesOf(real, fail);
+    const current = (): boolean => {
+      const now = named(real, fail);
+      return now?.ino === activeSeg?.stat.ino && now?.dev === activeSeg?.stat.dev;
+    };
+    if (!current()) deferNow("ledger rotated while reading");
+    staged = checkArchives(view, catalog, active, listed, options);
+    if (activeSeg !== undefined)
+      scanTierFd(activeSeg.fd, (row, thread, tier) => {
+        if (active.has(thread)) requireStandardRun(catalog, view, row, tier);
+      });
+    options.afterRead?.();
+    const after = archivesOf(real, fail);
+    if (!current() || after.join("\n") !== listed.join("\n"))
+      deferNow("ledger rotated while reading");
+  } finally {
+    if (activeSeg !== undefined) closeSync(activeSeg.fd);
+  }
+  if (options.pending !== undefined) for (const item of staged) options.pending.push(item);
 }
