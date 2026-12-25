@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { join } from "node:path";
+import { resolve } from "node:path";
 
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -57,10 +57,9 @@ function bucketSample(
     if (!sampler.isRecord(b) || sampler.truthy(b.disabled)) continue;
     const remaining = b.remaining_fraction;
     if (typeof remaining !== "number") continue;
-    const reset = sampler.sampleTime(
-      sampler.truthy(b.reset_time) ? b.reset_time : b.resets_at,
-      now,
-    );
+    const resetValue = sampler.truthy(b.reset_time) ? b.reset_time : b.resets_at;
+    const reset = sampler.sampleTime(resetValue, now);
+    if (Number.isNaN(reset)) continue;
     if (reset !== undefined && reset <= now.ms) {
       expired = true;
       continue;
@@ -135,17 +134,17 @@ function runAgy(command: string, args: string[], opts: RunOptions): AgyRun {
   });
 }
 
-function hasAgy(env: sampler.Env): boolean {
-  for (const dir of (env.PATH ?? "/bin:/usr/bin").split(":")) {
+function findAgy(env: sampler.Env): string | undefined {
+  for (const dir of (env.PATH ?? "/bin:/usr/bin").split(":").filter(Boolean)) {
     try {
-      const path = join(dir, "agy");
+      const path = resolve(dir, "agy");
       accessSync(path, constants.X_OK);
-      if (!statSync(path).isDirectory()) return true;
+      if (!statSync(path).isDirectory()) return path;
     } catch {
       // Unusable PATH entry.
     }
   }
-  return false;
+  return undefined;
 }
 
 function agyFailure(error: unknown): sampler.ProbeSampleOutcome {
@@ -161,7 +160,8 @@ export function probeAntigravity(
   options: AntigravityOptions = {},
 ): sampler.ProbeSampleOutcome {
   const env = options.env ?? process.env;
-  if (!hasAgy(env)) return sampler.unverified("agy CLI not installed");
+  const command = findAgy(env);
+  if (command === undefined) return sampler.unverified("agy CLI not installed");
   const home = cfg.home;
   if (typeof home !== "string" && sampler.truthy(home))
     return sampler.unverified("agy invocation failed");
@@ -171,7 +171,7 @@ export function probeAntigravity(
     for (const [key, value] of Object.entries(env)) childEnv[key] = value;
     if (typeof home === "string" && home) childEnv.HOME = sampler.expandHome(home, env);
     const args = ["-p", "/usage", "--output-format", "json"];
-    res = (options.run ?? runAgy)("agy", args, { env: childEnv, timeout: 20_000 });
+    res = (options.run ?? runAgy)(command, args, { env: childEnv, timeout: 20_000 });
   } catch {
     return sampler.unverified("agy invocation failed");
   }

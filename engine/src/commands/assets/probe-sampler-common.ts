@@ -18,10 +18,9 @@ export const isList = (v: unknown): v is readonly unknown[] => Array.isArray(v);
 export const truthy = (v: unknown): boolean =>
   isRecord(v) || Array.isArray(v) ? Object.keys(v).length > 0 : Boolean(v);
 
-export const unverified = (reason: string): ProbeSampleOutcome => ({
-  ok: false,
-  error: `unverified (${reason})`,
-});
+export function unverified(reason: string): ProbeSampleOutcome {
+  return { ok: false, error: `unverified (${reason})` };
+}
 
 export function resetSample(): ProbeRecord {
   return { used_percent: 0, window: "reset", resets_at: null };
@@ -50,6 +49,10 @@ function offsetSeconds(zone: string | undefined, now: ProbeNow): number {
   return (m[1] === "-" ? -1 : 1) * (base + Number(`0.${m[6]?.slice(0, 6) ?? "0"}`));
 }
 
+// NaN distinguishes a valid datetime that overflows in UTC from an unparseable value.
+export const utcEpoch = (ms: number): number =>
+  ms >= -62_135_596_800_000 && ms < 253_402_300_800_000 ? ms : NaN;
+
 export function sampleTime(value: unknown, now: ProbeNow): number | undefined {
   if (typeof value !== "string" && typeof value !== "number") return undefined;
   const date = DATE.exec(strip(String(value)));
@@ -66,7 +69,7 @@ export function sampleTime(value: unknown, now: ProbeNow): number | undefined {
   at.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
   if (at.getUTCMonth() !== Number(month) - 1 || at.getUTCDate() !== Number(day)) return undefined;
   at.setUTCHours(h, minute, s);
-  return at.getTime() + Number(`0.${clock[5]?.slice(0, 6) ?? "0"}`) * 1000 - off * 1000;
+  return utcEpoch(at.getTime() + Number(`0.${clock[5]?.slice(0, 6) ?? "0"}`) * 1000 - off * 1000);
 }
 
 function roundPercent(p: number): number {
@@ -82,15 +85,15 @@ export function usageSample(active: UsageWindow[], at: number): ProbeRecord {
   let summary: UsageWindow | undefined;
   for (const w of active) {
     const used_percent = roundPercent(w.used_percent);
-    windows.push({ window: w.window, resets_at: w.resets_at, used_percent, observed_at });
+    windows.push({ used_percent, window: w.window, resets_at: w.resets_at, observed_at });
     if (
       summary === undefined ||
       used_percent > summary.used_percent ||
       (used_percent === summary.used_percent && (w.resets_at ?? "") > (summary.resets_at ?? ""))
     )
-      summary = { window: w.window, resets_at: w.resets_at, used_percent };
+      summary = { used_percent, window: w.window, resets_at: w.resets_at };
   }
-  return Object.assign({ observed_at, windows }, summary ?? {});
+  return Object.assign({}, summary ?? {}, { observed_at, windows });
 }
 
 export function expandHome(path: string, env: Env): string {

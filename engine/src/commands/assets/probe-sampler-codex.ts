@@ -61,7 +61,8 @@ function rateEvent(line: string, now: sampler.ProbeNow) {
   if (!sampler.isRecord(payload) || payload.type !== "token_count") return undefined;
   const limits = payload.rate_limits;
   const at = sampler.sampleTime(value.timestamp, now);
-  return sampler.isRecord(limits) && at !== undefined ? { limits, at } : undefined;
+  if (!sampler.isRecord(limits) || at === undefined || Number.isNaN(at)) return undefined;
+  return { limits, at };
 }
 
 function readWindow(
@@ -71,19 +72,17 @@ function readWindow(
   if (!sampler.isRecord(w) || w.used_percent === undefined || w.used_percent === null)
     return undefined;
   const r = w.resets_at;
-  const epoch = typeof r === "number" || typeof r === "boolean";
-  const reset = epoch ? Number(r) * 1000 : sampler.sampleTime(r, now);
-  if (epoch && !(Number(reset) >= -62_135_596_800_000 && Number(reset) < 253_402_300_800_000))
-    return undefined;
+  const reset =
+    typeof r === "number" || typeof r === "boolean"
+      ? sampler.utcEpoch(Number(r) * 1000)
+      : sampler.sampleTime(r, now);
+  if (Number.isNaN(reset)) return undefined;
   if (reset !== undefined && reset <= now.ms) return "expired";
   const pct = decimal(w.used_percent);
   const window = windowName(w.window_minutes);
   if (!Number.isFinite(pct) || window === undefined) return undefined;
-  return {
-    used_percent: pct,
-    window,
-    resets_at: reset === undefined ? null : sampler.utcSeconds(reset),
-  };
+  const resets_at = reset === undefined ? null : sampler.utcSeconds(reset);
+  return { used_percent: pct, window, resets_at };
 }
 
 type Latest = { at: number; active: sampler.UsageWindow[] };

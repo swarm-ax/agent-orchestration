@@ -198,3 +198,53 @@ printf '%s' '${JSON.stringify({ groups: [{ name: "Plan", models: ["First"], buck
     oracle(env, "timeout", cfg),
   );
 });
+
+void test("probe samples preserve Python's serialized field order", async (t) => {
+  const env = sandbox(t);
+  const { probeCodex } = await import("./probe-sampler-codex.ts");
+  rollout(env.CODEX_HOME, 24, "ordered", record(ISO, { primary: window(77, 300, FUTURE) }));
+  const got = probeCodex({}, NOW, CONTEXT, env);
+  assert(got.ok);
+  const keys = ["used_percent", "window", "resets_at", "observed_at"];
+  assert.deepEqual(Object.keys(got.result.windows?.[0] ?? {}), keys);
+  assert.deepEqual(Object.keys(got.result), [...keys, "windows"]);
+});
+
+void test("Antigravity ignores empty PATH entries even with an executable in CWD", (t) => {
+  const env = sandbox(t);
+  const cwd = join(env.HOME, "cwd");
+  mkdirSync(cwd);
+  agy({ ...env, PATH: cwd }, "exit 17");
+  agy(env, "exit 23");
+  const source = `
+    import { probeAntigravity } from ${JSON.stringify(new URL("./probe-sampler-antigravity.ts", import.meta.url).href)};
+    const now = ${JSON.stringify(NOW)};
+    const context = ${JSON.stringify(CONTEXT)};
+    for (const PATH of ["", ${JSON.stringify(`:${env.PATH}:`)}]) {
+      console.log(JSON.stringify(probeAntigravity({}, now, context, { env: { PATH } })));
+    }
+  `;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+    cwd,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const errors = result.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as unknown);
+  assert.deepEqual(errors, [
+    { ok: false, error: "unverified (agy CLI not installed)" },
+    { ok: false, error: "unverified (agy exited 23)" },
+  ]);
+});
+
+void test("Codex rejects timestamps and resets outside Python's UTC range", async (t) => {
+  const env = sandbox(t);
+  const { probeCodex } = await import("./probe-sampler-codex.ts");
+  for (const ts of ["9999-12-31T23:59:59-02:00", "0001-01-01T00:00:00+02:00"]) {
+    rollout(env.CODEX_HOME, 24, "event-overflow", record(ts, { primary: window(77, 300) }));
+    rollout(env.CODEX_HOME, 24, "reset-overflow", record(ISO, { primary: window(77, 300, ts) }));
+    assert.deepEqual(probeCodex({}, NOW, CONTEXT, env), oracle(env, "codex"));
+  }
+});
