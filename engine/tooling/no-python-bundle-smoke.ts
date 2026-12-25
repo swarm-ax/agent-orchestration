@@ -98,13 +98,16 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
     const src = join(dirname(srcScripts), f);
     if (fs.existsSync(src)) fs.symlinkSync(src, join(skillDir, f));
   }
-  const skip = new Set([scratch, homeDir, marker]);
+  const skip = new Set([homeDir, marker]);
   if (
     process.env.GITHUB_ACTIONS === "true" &&
     process.env.HOME !== undefined &&
     process.env.HOME !== ""
   )
     skip.add(join(process.env.HOME, "actions-runner/extracted/_diag"));
+  const shared = process.env.AO_SMOKE_SHARED_ROOTS?.split(":").filter(Boolean);
+  const sharedRoots =
+    shared !== undefined && shared.length > 0 ? shared : [tmpdir(), "/dev/shm", "/var/tmp"];
   return {
     scratch,
     binDir,
@@ -117,7 +120,7 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
     staged,
     stagedBundle: join(scriptsDir, "engine.mjs"),
     baseEnv: { PATH: binDir, HOME: homeDir, TMPDIR: tmpDir, AO_OFFLINE: "1", LC_ALL: "C" },
-    roots: [...new Set([repoRoot, workDir, tmpDir, tmpdir(), "/dev/shm", "/var/tmp"])],
+    roots: [...new Set([repoRoot, scratch, workDir, tmpDir, ...sharedRoots])],
     realHome: process.env.HOME,
     skip,
   };
@@ -192,7 +195,7 @@ function checkFatal(
       : undefined,
     combined.includes("\n    at ") ? "printed JS stack trace" : undefined,
     markerIssue(marker),
-    leaks.length > 0 ? `wrote outside HOME: ${leaks.slice(0, 5).join(", ")}` : undefined,
+    leaks.length > 0 ? `wrote outside HOME: ${leaks.slice(0, 20).join(", ")}` : undefined,
   ].filter((x): x is string => x !== undefined);
 }
 
