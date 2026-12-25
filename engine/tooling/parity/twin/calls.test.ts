@@ -121,6 +121,14 @@ void test("the body of a here-document is the command's input, not a call", () =
     [{ words: ["policy"] }],
     "only tabs may come before a <<- closer, and nothing else around a closer",
   );
+  assert.deepEqual(orchCalls("cat <<-END\n\t\tEND\nscripts/orch policy", HOME), [
+    { words: ["policy"] },
+  ]);
+  assert.deepEqual(
+    orchCalls(`echo "a<<'b"\nscripts/orch policy`, HOME),
+    [{ words: ["policy"] }],
+    "a quote that does not close after the word opens no here-document",
+  );
 });
 
 void test("transcripts inside the window give their calls once per form and folder", () => {
@@ -213,6 +221,13 @@ void test("transcripts inside the window give their calls once per form and fold
           'tools.exec_command({cmd:"rg foo scripts/orch_review.py"})',
           "*** Begin Patch\n*** Update File: scripts/orch_review.py\n@@\n-a\n+b\n*** End Patch",
           'tools.exec_command({cmd:"python3 scripts/orch.py"})',
+          'tools.exec_command({cmd:"sed -n 1,20p scripts/orch.py | head"})',
+          'tools.exec_command({cmd:"x scripts/orch.py ; y"})',
+          'tools.exec_command({cmd:"cat <<EOF\\nscripts/orch item\\nEOF"})',
+          'tools.exec_command({ cmd: "sed -n 1p scripts/orch.py" })',
+          "*** Begin Patch\n*** Update File: a.md\n@@\n-run scripts/orch item\n+run scripts/orch tick\n*** End Patch",
+          "tools.exec_command({cmd:`scripts/orch policy \\x61`})",
+          'tools.exec_command({cmd:"scripts/orch hold"}); const later = "scripts/orch y z";',
         ].map((input) => call({ type: "custom_tool_call", input }, 2)),
       ].join("\n"),
     );
@@ -243,6 +258,9 @@ void test("transcripts inside the window give their calls once per form and fold
         ["severity", "/t", 1],
         ["scope", "/t", 1],
         ["policy $x", "/t", 1],
+        ["tick --x", "/t", 1],
+        ["policy a", "/t", 1],
+        ["hold", "/t", 1],
       ],
     );
     assert.deepEqual(
@@ -251,10 +269,94 @@ void test("transcripts inside the window give their calls once per form and fold
         ["board --mine", "/w", 1, "variable"],
         ["tick", "/t", 1, "variable"],
         ["land-check ${pr}", "/t", 1, "variable"],
-        ["", "/t", 2, "unparsed"],
+        ["", "/t", 1, "unparsed"],
       ],
     );
     assert.equal(found.unreadable, 4, "a locked file, two links and a folder are not read");
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+void test("a Codex cell's call runs in the workdir of its own object", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-calls-"));
+  try {
+    const since = Date.parse("2026-12-24T00:00:00Z");
+    const at = new Date(since + 3_600_000).toISOString();
+    const cell = (input: string) =>
+      JSON.stringify({
+        timestamp: at,
+        type: "response_item",
+        payload: { type: "custom_tool_call", input },
+      });
+    writeFileSync(
+      join(top, "c.jsonl"),
+      [
+        JSON.stringify({ timestamp: at, type: "turn_context", payload: { cwd: "/t" } }),
+        cell('tools.exec_command({workdir:"/a", cmd:"scripts/orch a"})'),
+        cell('[{note:"{x}", workdir:"/b",cmd:"scripts/orch b"}]'),
+        cell('tools.exec_command({cmd:"scripts/orch c", yield_time_ms:1000, workdir:"sub"})'),
+        cell('tools.exec_command({cmd:"scripts/orch d", workdir:`e`})'),
+        cell('tools.exec_command({cmd:"scripts/orch e", workdir:f(x)})'),
+        cell('tools.exec_command({cmd:"scripts/orch f", workdir:`${root}/f`})'),
+        cell('tools.exec_command({cmd:"scripts/orch h", workdir:1})'),
+        cell('exec({workdir:"/g"}); exec({cmd:"scripts/orch g"}); exec({cmd:"x", workdir:"/h"})'),
+        cell('tools.exec_command({ // workdir: "/x",\n cmd: "scripts/orch i" })'),
+        ...['join(root, "sub")', "f(x, y)", 'dirs["a"]', 'dir ?? "/a"', '"/a" + sub'].map((value) =>
+          cell(`tools.exec_command({ workdir: ${value}, cmd: "scripts/orch j" })`),
+        ),
+        cell('tools.exec_command({ cmd: "scripts/orch k", workdir: "/a" + sub })'),
+        cell('tools.exec_command({ workdir, cmd: "scripts/orch l" })'),
+        cell('tools.exec_command({ ...given, cmd: "scripts/orch m" })'),
+        cell('tools.exec_command({ [key]: "/w", cmd: "scripts/orch w" })'),
+        cell("tools.exec_command({ cmd: 'scripts/orch q', workdir: '/q' })"),
+        cell('tools.exec_command({ "workdir": "/r", cmd: "scripts/orch r" })'),
+        cell('tools.exec_command({ cmd: "scripts/orch s", /* why */ workdir: "/s" })'),
+        cell('tools.exec_command({ workdir: "/u", cmd: "scripts/orch u", workdir: "/v" })'),
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(top, "d.jsonl"),
+      [
+        cell('tools.exec_command({cmd:"scripts/orch n", workdir:"sub"})'),
+        cell('tools.exec_command({cmd:"scripts/orch o", workdir:""})'),
+        cell('tools.exec_command({cmd:"scripts/orch p", workdir:"/p"})'),
+      ].join("\n"),
+    );
+    const found = extract([top], since, HOME);
+    assert.deepEqual(
+      found.calls.map(({ argv, cwd }) => [argv.join(" "), cwd]),
+      [
+        ["a", "/a"],
+        ["b", "/b"],
+        ["c", "/t/sub"],
+        ["d", "/t/e"],
+        ["g", "/t"],
+        ["i", "/t"],
+        ["q", "/q"],
+        ["r", "/r"],
+        ["s", "/s"],
+        ["u", "/v"],
+        ["n", ""],
+        ["o", ""],
+        ["p", "/p"],
+      ],
+      "a workdir before or after the cmd, relative to the session's folder, never another object's",
+    );
+    assert.deepEqual(
+      found.skipped.map(({ argv, cwd, skip }) => [argv.join(" "), cwd, skip]),
+      [
+        ["e", "/t", "variable"],
+        ["f", "/t", "variable"],
+        ["h", "/t", "variable"],
+        ["j", "/t", "variable"],
+        ["k", "/t", "variable"],
+        ["l", "/t", "variable"],
+        ["m", "/t", "variable"],
+        ["w", "/t", "variable"],
+      ],
+      "a workdir that is not a string or template written out is a variable",
+    );
   } finally {
     rmSync(top, { recursive: true, force: true });
   }

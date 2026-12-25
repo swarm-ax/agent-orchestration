@@ -1,0 +1,6 @@
+{
+  "path": "src/slice-router/write-guard-native.process.test.ts",
+  "rule": "no-skipped-node-tests",
+  "line": 20,
+  "request": "#617"
+}

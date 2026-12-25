@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 
 import type { LockDbHandle } from "../../index-store/locks.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { markWrite } from "../../slice-router/wrote.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
@@ -157,7 +158,9 @@ function rotate(real: string, fd: number): number {
   const last = Number(archivesOf(real).at(-1)?.slice(-16) ?? 0);
   if (last >= Number.MAX_SAFE_INTEGER) deferNow("archive number needs Python");
   fsyncSync(fd);
-  renameSync(real, `${real}.archive-${String(last + 1).padStart(16, "0")}`);
+  const archive = `${real}.archive-${String(last + 1).padStart(16, "0")}`;
+  markWrite(archive);
+  renameSync(real, archive);
   syncDirectory(dirname(real));
   const next = openPlain(real);
   release(fd);
@@ -182,11 +185,12 @@ function openLedger(real: string, durable: boolean, rotateAt: number | undefined
 }
 
 /** `_ledger_writer`: repair a missing newline, then one append; from here on a failure is loud. */
-function writeRow(fd: number, line: string): void {
+function writeRow(fd: number, line: string, path: string): void {
   const size = fstatSync(fd).size;
   const last = Buffer.alloc(1);
   const broken = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
   const bytes = Buffer.from((broken ? "\n" : "") + line);
+  markWrite(path);
   try {
     for (let at = 0; at < bytes.length;) {
       const done = writeSync(fd, bytes, at);
@@ -229,7 +233,7 @@ export function appendLine(
     const opened = openLedger(real, durable, rotateAt);
     try {
       ready?.();
-      writeRow(opened, line);
+      writeRow(opened, line, real);
       return opened;
     } catch (error) {
       release(opened);
