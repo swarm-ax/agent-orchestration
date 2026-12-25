@@ -131,13 +131,19 @@ class CancelOlderHeadsRouting(unittest.TestCase):
             job)
         self.assertIn("    continue-on-error: true\n    permissions:\n      actions: write\n      pull-requests: read\n"
                       "    steps:\n", job)
-        self.assertEqual(text.count("actions: write"), 1)
+        self.assertEqual(text.count("actions: write"), 2)
         for code in ("uses:", "checkout", "tools/", "python", "${{"):
             self.assertNotIn(code, job.split("        run: |\n", 1)[1])
         self.assertNotIn("uses:", job)
         needs = re.findall(r"(?m)^    needs: (.+)$", text)
         self.assertTrue(needs)
-        self.assertFalse([line for line in needs if "cancel-older-heads" in line])
+        self.assertFalse([line for line in needs if "cancel-older-heads" in line or "cancel-obsolete-merge-groups" in line])
+        mg_job = text.split("\n  cancel-obsolete-merge-groups:\n", 1)[1].split("\n  edited-metadata:\n", 1)[0]
+        self.assertIn("    if: github.event_name == 'merge_group'\n", mg_job)
+        self.assertIn("    continue-on-error: true\n    permissions:\n      actions: write\n"
+                      "      contents: read\n      pull-requests: read\n    steps:\n", mg_job)
+        self.assertNotIn("checkout", mg_job)
+        self.assertNotIn("${{", mg_job.split("        run: |\n", 1)[1])
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("timeout"), "requires Actions runner utilities")
