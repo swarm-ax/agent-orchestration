@@ -1,3 +1,5 @@
+import { writeSync } from "node:fs";
+
 import { dispatchAndWait } from "../dispatcher.ts";
 import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
@@ -12,8 +14,31 @@ async function load(): Promise<Dispatch> {
       : c.dispatchSliceC(command, argv, ctx);
 }
 
-/** `review-round` stays Python's; the lineage bridge follows it (#617). Node only: it needs SQLite. */
+/** `review-round` tries the real Node ports first; any `Defer` falls back silently to `followRound`. */
 const round: Follow = async (argv, ctx) => {
+  const { parseReviewRound } = await import("../commands/shared/namespace.ts");
+  const { nodeRoundPorts, runReviewRound } = await import("../commands/review/entry.ts");
+  const { Defer } = await import("../commands/review/report-text.ts");
+  const parsed = parseReviewRound(["review-round", ...argv], { cwd: ctx.cwd, home: ctx.env.HOME });
+  if (parsed.status === "ok") {
+    const out: string[] = [];
+    const warn = (l: string) => {
+      try {
+        ctx.stderr(`${l}\n`);
+      } catch {
+        /* stderr failure loses only the note */
+      }
+    };
+    try {
+      const opts = { env: ctx.env, cwd: ctx.cwd, print: (l: string) => out.push(`${l}\n`), warn };
+      const rc = runReviewRound(parsed.namespace, nodeRoundPorts(parsed.namespace, opts));
+      const text = out.join("");
+      if (text !== "") (ctx.stdout ?? ((s: string) => writeSync(1, Buffer.from(s))))(text);
+      return rc;
+    } catch (error) {
+      if (!(error instanceof Defer)) throw error;
+    }
+  }
   const { followRound } = await import("../commands/review/follow-round.ts");
   return followRound(argv, ctx, (all) => dispatchAndWait([...all]));
 };

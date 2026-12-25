@@ -75,7 +75,7 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly compatibility: (root: string, print: Print) => string | undefined;
   readonly defaultAssets: () => string;
   readonly assets: (path: string) => RoundAssets;
-  readonly target: (root: string, assets: RoundAssets) => RoundTarget | undefined;
+  readonly target: (root: string, assets: RoundAssets, print?: Print) => RoundTarget | undefined;
   /** `reviewed_range(a, repo_dir, ...)` with the target's tip: `checkoutRange` in production. */
   readonly range: (repoDir: string, a: Row, tip: string | undefined, print: Print) => Row;
   /** `core._log_repo(a, aliases, repo_dir)`. */
@@ -171,7 +171,7 @@ function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
     defaultRepoDir: ports.defaultRepoDir,
     skillHold: (repoDir) => {
       const inspected = !truthy(a.cap) && (truthy(a.base) || truthy(a.brief));
-      seen.target = inspected ? ports.target(repoDir, assets()) : undefined;
+      seen.target = inspected ? ports.target(repoDir, assets(), ports.print) : undefined;
       return seen.target?.skillHold;
     },
     logRepo: (repoDir) => ports.logRepo(repoDir, assets()),

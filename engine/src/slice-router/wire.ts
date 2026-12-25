@@ -50,7 +50,13 @@ export type Dispatch = (
 /** A followed command's hook: Python's exit code once it ran, or `undefined` before it runs. */
 export type Follow = (
   argv: readonly string[],
-  ctx: { env: Env; cwd: string; read: ReadBytes; stderr: (text: string) => void },
+  ctx: {
+    env: Env;
+    cwd: string;
+    read: ReadBytes;
+    stdout?: (text: string) => void;
+    stderr: (text: string) => void;
+  },
 ) => Promise<number | undefined>;
 
 export interface WireOptions extends Hosting {
@@ -371,9 +377,14 @@ export async function runPorted(
     record({ defer: held });
     return undefined;
   }
-  if (follow !== undefined) {
-    return follow(argv.slice(1), { env, cwd, read, stderr: options.stderr ?? note });
-  }
+  if (follow !== undefined)
+    return follow(argv.slice(1), {
+      env,
+      cwd,
+      read,
+      ...(options.stdout ? { stdout: options.stdout } : {}),
+      stderr: options.stderr ?? note,
+    });
   const route: RouteContext = {
     assets: loaded.assets,
     env,

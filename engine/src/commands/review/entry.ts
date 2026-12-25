@@ -21,6 +21,7 @@ export * from "./lineage-round.ts";
 export * from "./linked-findings.ts";
 export * from "./moved.ts";
 export * from "./new-round.ts";
+export * from "./node-round-ports.ts";
 export * from "./outcome.ts";
 export * from "./patch.ts";
 export * from "./policy-at-commit.ts";
