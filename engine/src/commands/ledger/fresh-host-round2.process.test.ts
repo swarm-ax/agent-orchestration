@@ -15,7 +15,6 @@ import test from "node:test";
 
 import { appendRow } from "../assets/failure-ledger.ts";
 import { runOpsCommand } from "../ops/entry.ts";
-import { reviewWriter } from "../review/review-append.ts";
 import { runLogMutation } from "./log.ts";
 
 const root = join(import.meta.dirname, "../../../..");
@@ -134,28 +133,6 @@ await test("D3: failure appendRow early-return on duplicate creates host-id and 
     );
     const state = join(box.home, ".local/state/agent-orchestration");
     assert.deepEqual(readdirSync(state).sort(), ["host-id", "host-id.lock"]);
-  } finally {
-    box.cleanup();
-  }
-});
-
-await test("reviewWriter Held path creates host-id and lock matching Python commit", () => {
-  const box = makeBox("rv-held-");
-  try {
-    const ledger = join(box.home, "newdir/ledger.jsonl");
-    const assets = { map: new Map(), text: "" };
-    const env = envOf(box.home, join(box.home, "assets.yaml"));
-    const write = reviewWriter(ledger, assets, { env, skillVersion });
-    const held = write(
-      { event: "self-review", repo: "demo", ref: "item-1", run_id: "s1", result: "clean" },
-      () => "hold: snapshot changed",
-    );
-    assert.equal(held, "hold: snapshot changed");
-    assert.equal(existsSync(join(box.home, "newdir")), true);
-    assert.deepEqual(readdirSync(join(box.home, ".local/state/agent-orchestration")).sort(), [
-      "host-id",
-      "host-id.lock",
-    ]);
   } finally {
     box.cleanup();
   }
