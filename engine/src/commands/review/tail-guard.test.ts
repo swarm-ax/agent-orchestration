@@ -46,33 +46,43 @@ const TARGET: RelevanceTarget = {
 
 const inv = createInvalidates(TARGET);
 
-void test("Branch A: ALWAYS_IRRELEVANT events never invalidate", () => {
+void test("Branch A: ALWAYS_IRRELEVANT has exactly the 6 safe events", () => {
   const expected = [
     "usage",
     "quota-sample",
     "runtime-evidence",
     "gate",
-    "complete",
-    "failure",
     "stalled-tick",
-    "report",
-    "filing",
-    "retro-upstream",
-    "capacity",
-    "capacity-success",
+    "board-nudge",
   ];
+  assert.equal(ALWAYS_IRRELEVANT_EVENTS.size, expected.length);
   for (const event of expected) {
     assert.equal(ALWAYS_IRRELEVANT_EVENTS.has(event), true, event);
     assert.equal(inv({ event, repo: "my-repo", ref: "#42", run_id: "run-observed-1" }), false);
   }
-  assert.equal(ALWAYS_IRRELEVANT_EVENTS.has("retro"), false);
-  assert.equal(ALWAYS_IRRELEVANT_EVENTS.has("identity-correction"), false);
-  assert.equal(ALWAYS_IRRELEVANT_EVENTS.has("ReviewFindingAdjudicated"), false);
-  assert.equal(ALWAYS_IRRELEVANT_EVENTS.has("scope"), false);
-  assert.equal(ALWAYS_IRRELEVANT_EVENTS.has("plan"), false);
+  for (const excluded of [
+    "complete",
+    "failure",
+    "filing",
+    "report",
+    "retro-upstream",
+    "friction",
+    "revert",
+    "handback-receipt",
+    "capacity",
+    "capacity-success",
+    "retro",
+    "identity-correction",
+    "ReviewFindingAdjudicated",
+    "scope",
+    "plan",
+  ]) {
+    assert.equal(ALWAYS_IRRELEVANT_EVENTS.has(excluded), false, excluded);
+  }
 });
 
-void test("Branch B: disjoint repo, PR, and run_id are irrelevant", () => {
+void test("Branch B: disjoint repo, PR, and run_id are irrelevant across all 22 scoped events", () => {
+  assert.equal(SCOPED_GOVERNANCE_EVENTS.size, 22);
   const disjointRows = [
     {
       event: "review-round",
@@ -96,10 +106,44 @@ void test("Branch B: disjoint repo, PR, and run_id are irrelevant", () => {
     { event: "escalate", repo: "other-repo", ref: "#109" },
     { event: "retro", repo: "other-repo" },
     { event: "retro", repo: "other-repo", ref: "#110" },
+    // 8 newly scoped events: disjoint rows must NOT invalidate
+    { event: "complete", repo: "other-repo", ref: "#111", run_id: "r-c1" },
+    { event: "failure", repo: "other-repo", ref: "#112", run_id: "r-f1" },
+    { event: "filing", repo: "my-repo", ref: "#113", run_id: "r-fi1" },
+    { event: "report", repo: "my-repo", ref: "#114", run_id: "r-rp1" },
+    { event: "retro-upstream", repo: "other-repo", ref: "#115", run_id: "r-ru1" },
+    { event: "friction", repo: "my-repo", ref: "#116", run_id: "r-fr1" },
+    { event: "revert", repo: "other-repo", ref: "#117", run_id: "r-rv1" },
+    { event: "handback-receipt", repo: "my-repo", ref: "#118", run_id: "r-hb1" },
   ];
   for (const row of disjointRows) {
-    assert.equal(SCOPED_GOVERNANCE_EVENTS.has(row.event), true);
+    assert.equal(SCOPED_GOVERNANCE_EVENTS.has(row.event), true, row.event);
     assert.equal(inv(row), false, JSON.stringify(row));
+  }
+});
+
+void test("Branch B: moved events invalidate when related by repo/ref, #N, or run_id", () => {
+  const movedScoped = [
+    "complete",
+    "failure",
+    "filing",
+    "report",
+    "retro-upstream",
+    "friction",
+    "revert",
+    "handback-receipt",
+  ];
+  for (const event of movedScoped) {
+    // Same repo & ref
+    assert.equal(inv({ event, repo: "my-repo", ref: "github.com/org/my-repo#42" }), true, event);
+    // Cross-repo same #N
+    assert.equal(inv({ event, repo: "other-repo", ref: "github.com/x/y#42" }), true, `${event} #N`);
+    // Different repo & ref, same run_id
+    assert.equal(
+      inv({ event, repo: "other-repo", ref: "#999", run_id: "run-observed-1" }),
+      true,
+      `${event} run_id`,
+    );
   }
 });
 
@@ -162,12 +206,14 @@ void test("Branch B: cross-repo ref_shadow (#N), moved_review (run_id), retro, a
   // retro without ref in same repo (or aliased repo)
   assert.equal(inv({ event: "retro", repo: "my-repo" }), true);
   assert.equal(inv({ event: "retro", repo: "old-repo" }), true);
-  // Global and fail-closed events
+  // Global and fail-closed events (always invalidate even with disjoint repo/ref)
   for (const row of [
     { event: "identity-correction", repo: "other", ref: "#999" },
     { event: "ReviewFindingAdjudicated", repo: "other", ref: "#999" },
     { event: "scope", repo: "other", ref: "#999" },
     { event: "plan", repo: "other", ref: "#999" },
+    { event: "capacity", repo: "other", ref: "#999" },
+    { event: "capacity-success", repo: "other", ref: "#999" },
     { event: "future-unknown-event", repo: "other", ref: "#999" },
     { repo: "other", ref: "#999" },
     { event: 123, repo: "other", ref: "#999" },
@@ -180,6 +226,21 @@ void test("Branch B: cross-repo ref_shadow (#N), moved_review (run_id), retro, a
   ]) {
     assert.equal(inv(row), true, JSON.stringify(row));
   }
+  // Active repo_transfers always fails closed (empty map/null/undefined stay normal)
+  const withTransfers = createInvalidates({
+    ...TARGET,
+    repoTransfers: new Map([["old/repo", "new/repo"]]),
+  });
+  assert.equal(withTransfers({ event: "usage", tokens: 1 }), true);
+  assert.equal(withTransfers({ event: "review-round", repo: "other", ref: "#999" }), true);
+  const withObjTransfers = createInvalidates({
+    ...TARGET,
+    repoTransfers: { "old/repo": "new/repo" },
+  });
+  assert.equal(withObjTransfers({ event: "board-nudge" }), true);
+  const withEmptyTransfers = createInvalidates({ ...TARGET, repoTransfers: new Map() });
+  assert.equal(withEmptyTransfers({ event: "usage", tokens: 1 }), false);
+  assert.equal(withEmptyTransfers({ event: "review-round", repo: "other", ref: "#999" }), false);
 });
 
 void test("unaffectedTail: identical revision, monotonic irrelevant append, and relevant append", () => {

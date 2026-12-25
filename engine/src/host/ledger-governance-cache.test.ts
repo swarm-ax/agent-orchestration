@@ -53,14 +53,17 @@ const settledClock = (path: string): (() => bigint) => {
   return () => newest + TWO_SECONDS_NS + 1n;
 };
 
-void test("governance-summary keeps all 18 governance events, drops usage/gate, and caches cleanly", () => {
+void test("governance-summary keeps all 22 governance events (incl. complete/filing/failure/friction), drops usage/gate, and caches cleanly", () => {
   withSandbox((_root, ledgerDir, env) => {
+    for (const required of ["complete", "filing", "failure", "friction"])
+      assert.equal(GOVERNANCE_SUMMARY_EVENTS.includes(required), true, required);
+    assert.equal(GOVERNANCE_SUMMARY_EVENTS.length, 22);
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     const lines = [
       '{"event":"usage","tokens":999}',
       ...GOVERNANCE_SUMMARY_EVENTS.map((ev, i) => JSON.stringify({ event: ev, seq: i })),
       '{"event":"gate","gate":"review","result":"pass"}',
-      '{"event":"complete","outcome":"done"}',
+      '{"event":"board-nudge","reason":"ping"}',
       "",
       '{"event":"quota-sample","provider":"p1"}',
     ];
@@ -73,6 +76,9 @@ void test("governance-summary keeps all 18 governance events, drops usage/gate, 
     assert.equal(cold.summary.malformedLine, null);
     assert.equal(cold.summary.lineCount, lines.length);
     assert.equal(cold.summary.entries.length, GOVERNANCE_SUMMARY_EVENTS.length);
+    const keptEvents = new Set(cold.summary.entries.map(([, row]) => row.event));
+    for (const ev of ["complete", "filing", "failure", "friction"])
+      assert.equal(keptEvents.has(ev), true, `archived ${ev} survives`);
     const firstEntry = cold.summary.entries[0];
     assert.ok(firstEntry !== undefined);
     assert.equal(firstEntry[0], 1);
@@ -85,7 +91,7 @@ void test("governance-summary keeps all 18 governance events, drops usage/gate, 
     // Explicit persist outside lock/Defer path
     assert.equal(persistGovernanceSummaries([cold.pending], env, { nowNs }), 1);
 
-    // Warm read hits cache with bit-for-bit identical projection
+    // Warm read hits cache with bit-for-bit identical projection including complete/filing/failure/friction
     const warm = loadGovernanceArchive(archive, env, { nowNs });
     assert.equal(warm.hit, true);
     assert.equal(warm.pending, undefined);
