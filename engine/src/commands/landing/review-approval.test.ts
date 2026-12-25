@@ -2,24 +2,34 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseYaml } from "../../core/yaml.ts";
-import type { YamlMap } from "../../core/yaml.ts";
+import { parseYaml, type YamlMap } from "../../core/yaml.ts";
 import type { Catalog } from "../../reviewer-selection/entry.ts";
 import type { Row } from "../review/projection.ts";
 import { Defer } from "../review/report-text.ts";
 import { PyOSError, PyUnicodeError, PyValueError } from "./forge/errors.ts";
-import { landingReviewApproval } from "./review-approval.ts";
-import type { ApprovalInput, ApprovalPorts } from "./review-approval.ts";
-import { statusDigest, validAttestation, validStatus } from "./review-attestation.ts";
-import type { AttestationInput, AttestationPorts } from "./review-attestation.ts";
+import {
+  landingReceipt,
+  landingReviewApproval,
+  type ApprovalInput,
+  type ApprovalPorts,
+  type ApprovalPolicy,
+  type ReceiptPorts,
+  type ReviewEvidence,
+} from "./review-approval.ts";
+import {
+  reviewEffective,
+  statusDigest,
+  validAttestation,
+  validStatus,
+  type AttestPorts,
+} from "./review-attestation.ts";
 import {
   applicableApprovals,
   reviewExceptionMatches,
   validPolicyRef,
   validWaiver,
+  yamlToPlain,
 } from "./review-exceptions.ts";
-import { landingReceipt } from "./review-receipt.ts";
-import type { ReceiptInput, ReceiptPorts } from "./review-receipt.ts";
 
 const BASE = "a".repeat(40);
 const HEAD = "b".repeat(40);
@@ -107,7 +117,38 @@ const BASE_OPTIONS: Row = {
   round_counting: "patch",
 };
 
-test("review exceptions: validPolicyRef, validWaiver, applicableApprovals, reviewExceptionMatches", () => {
+function makePolicy(extra: Partial<ApprovalPolicy> = {}): ApprovalPolicy {
+  return {
+    parsed: {},
+    assets: ASSETS,
+    approvalAssets: ASSETS,
+    signal: "none",
+    attestation: {},
+    ref: "PR-7",
+    now: NOW,
+    aliases: new Map(),
+    repo: "repo-x",
+    options: BASE_OPTIONS,
+    required: true,
+    legacyItem: null,
+    ...extra,
+  };
+}
+
+function makeEvidence(extra: Partial<ReviewEvidence> = {}): ReviewEvidence {
+  return {
+    available: null,
+    catalog: null,
+    rebaseErrors: new Set(),
+    rows: [CROSS_ROW],
+    head: HEAD,
+    ready: [CROSS_ROW],
+    chain: null,
+    ...extra,
+  };
+}
+
+void test("review exceptions: validPolicyRef, validWaiver, applicableApprovals, reviewExceptionMatches", () => {
   assert.equal(validPolicyRef("PR-7"), true);
   assert.equal(validPolicyRef("org/repo#7"), true);
   assert.equal(validPolicyRef("github.com/org/repo#7"), true);
@@ -121,10 +162,13 @@ test("review exceptions: validPolicyRef, validWaiver, applicableApprovals, revie
   assert.equal(validWaiver({ ...BASE_WAIVER, base: BASE.toUpperCase() }), false);
   assert.equal(validWaiver({ ...BASE_WAIVER, approval: "not-a-url" }), false);
   assert.equal(validWaiver({ ...BASE_WAIVER, verification: [] }), false);
-  // Short-circuit: bad repo returns false before non-ASCII approval defers.
-  assert.equal(validWaiver({ ...BASE_WAIVER, repo: "..", approval: "https://example.test/ñ" }), false);
+  assert.equal(
+    validWaiver({ ...BASE_WAIVER, repo: "..", approval: "https://example.test/ñ" }),
+    false,
+  );
   assert.throws(() => validWaiver({ ...BASE_WAIVER, approval: "https://example.test/ñ" }), Defer);
   assert.throws(() => validWaiver({ ...BASE_WAIVER, verification: ["tést"] }), Defer);
+  assert.throws(() => yamlToPlain(Number.NaN), Defer);
 
   const wVer = { ...BASE_WAIVER, verification: ["ci:unit"] };
   const wOther = { ...BASE_WAIVER, verification: ["ci:other"] };
@@ -135,40 +179,38 @@ test("review exceptions: validPolicyRef, validWaiver, applicableApprovals, revie
     "raw",
   ]);
 
-  const aliases = new Map([["old-repo", "repo-x"]]);
+  const ctx = { repo: "repo-x", aliases: new Map([["old-repo", "repo-x"]]) };
   assert.equal(
-    reviewExceptionMatches(
-      { ...BASE_WAIVER, repo: "old-repo" },
-      "repo-x",
+    reviewExceptionMatches({ ...BASE_WAIVER, repo: "old-repo" }, [
+      ctx,
       new Set(["PR-7"]),
-      aliases,
       BASE,
       HEAD,
-    ),
+    ]),
     true,
   );
+  assert.equal(reviewExceptionMatches(BASE_WAIVER, [ctx, new Set(["PR-8"]), BASE, HEAD]), false);
+  let shadowCalled = false;
   assert.equal(
-    reviewExceptionMatches(BASE_WAIVER, "repo-x", new Set(["PR-8"]), aliases, BASE, HEAD),
+    reviewExceptionMatches(BASE_WAIVER, [ctx, new Set(["PR-7"]), BASE, HEAD], () => {
+      shadowCalled = true;
+      return false;
+    }),
     false,
   );
-  assert.equal(
-    reviewExceptionMatches(
-      BASE_WAIVER,
-      "repo-x",
-      new Set(["PR-7"]),
-      aliases,
-      BASE,
-      HEAD,
-      () => false,
-    ),
-    false,
-  );
+  assert.equal(shadowCalled, true);
 });
 
-test("review attestation: reviewer, orchestrator, status v2 digest, error catch, and silent Defer", () => {
-  const revAttempt: Row = { select: { event: "select", effective: "prov-b:beta-one@high" } };
+void test("review attestation: reviewer, orchestrator, status v2 digest, error catch, and silent Defer", () => {
+  const revAttempt: Row = {
+    select: { event: "select", effective: "prov-b:beta-one@high" },
+    complete: { event: "complete", effective: "prov-b:beta-one@high" },
+  };
   const impAttempt: Row = { select: { event: "select", effective: "prov-a:alpha-one@high" } };
-  const ports: AttestationPorts = {
+  assert.ok(reviewEffective(revAttempt, CATALOG) !== null);
+  assert.equal(reviewEffective({}, CATALOG), null);
+
+  const ports: AttestPorts = {
     ledgerAttempt: (_repo, _ref, role) => (role === "reviewer" ? revAttempt : impAttempt),
   };
   const digest = statusDigest({ ...CROSS_ROW, host_id: "h1", checkout_head: OTHER }, null);
@@ -201,24 +243,18 @@ test("review attestation: reviewer, orchestrator, status v2 digest, error catch,
     false,
   );
 
-  const attInput: AttestationInput = {
-    evidence: statusEvidence,
-    signal: statusSignal,
-    policy: {},
-    assets: ASSETS,
-    catalog: CATALOG,
-    repo: "repo-x",
-    review: CROSS_ROW,
-    head: HEAD,
-    item: { repo: "github.com/org/repo", itemId: "7" },
-    sameFamily: null,
-  };
-  const accepted = validAttestation(attInput, ports);
+  const pol = { signal: statusSignal, parsed: {}, assets: ASSETS, repo: "repo-x" };
+  const item = { repo: "github.com/org/repo", itemId: "7" };
+  const accepted = validAttestation(
+    [statusEvidence, CROSS_ROW, HEAD, null, item],
+    pol,
+    CATALOG,
+    ports,
+  );
   assert.ok(accepted !== null);
   assert.equal(accepted.reviewer, revAttempt);
   assert.equal(accepted.implementer, impAttempt);
 
-  // Orchestrator attestation requires Review-attest = orchestrator-with-run-id and matching report.
   const orchEv: Row = {
     signal: "label:reviewed",
     head: HEAD,
@@ -228,26 +264,21 @@ test("review attestation: reviewer, orchestrator, status v2 digest, error catch,
     posted_by: "orchestrator",
     report: "https://example.test/report-1",
   };
+  const lblPol = { ...pol, signal: "label:reviewed" };
   assert.equal(
-    validAttestation({ ...attInput, evidence: orchEv, signal: "label:reviewed", item: null }, ports),
+    validAttestation([orchEv, CROSS_ROW, HEAD, null, null], lblPol, CATALOG, ports),
     null,
   );
   assert.ok(
     validAttestation(
-      {
-        ...attInput,
-        evidence: orchEv,
-        signal: "label:reviewed",
-        item: null,
-        policy: { "Review-attest": "orchestrator-with-run-id" },
-      },
+      [orchEv, CROSS_ROW, HEAD, null, null],
+      { ...lblPol, parsed: { "Review-attest": "orchestrator-with-run-id" } },
+      CATALOG,
       ports,
     ) !== null,
   );
-
-  // OSError/ValueError from ledgerAttempt returns null; Defer propagates silently.
   assert.equal(
-    validAttestation(attInput, {
+    validAttestation([statusEvidence, CROSS_ROW, HEAD, null, item], pol, CATALOG, {
       ledgerAttempt: () => {
         throw new PyOSError("boom");
       },
@@ -256,61 +287,46 @@ test("review attestation: reviewer, orchestrator, status v2 digest, error catch,
   );
   assert.throws(
     () =>
-      validAttestation(attInput, {
+      validAttestation([statusEvidence, CROSS_ROW, HEAD, null, item], pol, CATALOG, {
         ledgerAttempt: () => {
           throw new Defer("unsupported ledger layout");
         },
       }),
     Defer,
   );
+  assert.throws(
+    () =>
+      validAttestation(
+        [{ ...orchEv, head: "é" }, CROSS_ROW, HEAD, null, null],
+        lblPol,
+        CATALOG,
+        ports,
+      ),
+    Defer,
+  );
 });
 
-test("landingReceipt: qualifying review, authorized exception, error messages, and silent Defer", () => {
+void test("landingReceipt: qualifying review, authorized exception, error messages, and silent Defer", () => {
   const emitted: string[] = [];
   const ports: ReceiptPorts = {
     implementationReceipt: () => AUTHOR,
     scopeRows: () => [],
     emit: (line) => emitted.push(line),
   };
-  const baseInput: ReceiptInput = {
-    a: { base: BASE, head: HEAD, ref: "PR-7", risk: "high" },
-    repo: "repo-x",
-    ref: "PR-7",
-    aliases: new Map(),
-    catalog: CATALOG,
-    assets: ASSETS,
-    options: BASE_OPTIONS,
-    rows: [CROSS_ROW],
-    ready: [CROSS_ROW],
-    head: HEAD,
-    required: true,
-    signal: "none",
-    available: null,
-    approvals: [],
-    legacyItem: null,
-    legacy: true,
-    chain: null,
-    explicitCrossFamily: false,
-    now: NOW,
-  };
+  const a: Row = { base: BASE, head: HEAD, ref: "PR-7", risk: "high" };
+  const pol = makePolicy();
+  const ev = makeEvidence();
 
-  const res = landingReceipt(baseInput, ports);
+  const res = landingReceipt([a, pol, ev, CATALOG, []], ports);
   assert.deepEqual(res, { author: AUTHOR, review: CROSS_ROW });
   assert.deepEqual(emitted, [
     `review receipt: cross-family alpha -> beta; run rev-run-1; author role implementer; head ${HEAD}`,
   ]);
 
-  // Authorized exception with verification matches a.ref.
   emitted.length = 0;
   const verWaiver: Row = { ...BASE_WAIVER, ref: "raw-ref", verification: ["ci:unit"] };
   const exRes = landingReceipt(
-    {
-      ...baseInput,
-      a: { base: BASE, head: HEAD, ref: "raw-ref", risk: "high" },
-      rows: [],
-      ready: [],
-      approvals: [verWaiver],
-    },
+    [{ ...a, ref: "raw-ref" }, pol, makeEvidence({ rows: [], ready: [] }), CATALOG, [verWaiver]],
     ports,
   );
   assert.deepEqual(exRes, { author: AUTHOR, exception: verWaiver });
@@ -318,95 +334,63 @@ test("landingReceipt: qualifying review, authorized exception, error messages, a
     `review receipt: authorized exception https://example.test/waiver-1; head ${HEAD}`,
   ]);
 
-  // Missing author on required high-risk throws record scope ValueError.
   assert.throws(
     () =>
-      landingReceipt(baseInput, {
-        ...ports,
-        implementationReceipt: () => ({}),
-      }),
+      landingReceipt([a, pol, ev, CATALOG, []], { ...ports, implementationReceipt: () => ({}) }),
     (err: unknown) =>
       err instanceof PyValueError &&
-      err.message === `record scope --base ${BASE} --ref PR-7 --author P:M@E --author-role ROLE at ${HEAD}`,
+      err.message ===
+        `record scope --base ${BASE} --ref PR-7 --author P:M@E --author-role ROLE at ${HEAD}`,
   );
 
-  // Silent Defer: nothing emitted if an earlier approval row defers.
+  // Silent Defer: nothing emitted if an earlier approval row or non-ASCII --base defers.
   emitted.length = 0;
   assert.throws(
     () =>
       landingReceipt(
-        {
-          ...baseInput,
-          rows: [],
-          ready: [],
-          approvals: [{ ...BASE_WAIVER, approval: "https://example.test/ñ" }, BASE_WAIVER],
-        },
+        [
+          a,
+          pol,
+          makeEvidence({ rows: [], ready: [] }),
+          CATALOG,
+          [{ ...BASE_WAIVER, approval: "https://example.test/ñ" }, BASE_WAIVER],
+        ],
         ports,
       ),
     Defer,
   );
+  assert.throws(() => landingReceipt([{ ...a, base: "é" }, pol, ev, CATALOG, []], ports), Defer);
   assert.deepEqual(emitted, []);
 });
 
-test("landingReviewApproval: signal holds, implementation-ledger hold, one-call recovery, clearing", () => {
+void test("landingReviewApproval: signal holds, implementation-ledger hold, one-call recovery, clearing", () => {
   const emitted: string[] = [];
   const basePorts: ApprovalPorts = {
     loadCatalog: () => CATALOG,
-    attestation: {
-      ledgerAttempt: (_repo, _ref, role) =>
-        role === "reviewer"
-          ? { select: { event: "select", effective: "prov-b:beta-one@high" } }
-          : { select: { event: "select", effective: "prov-a:alpha-one@high" } },
-    },
-    receipt: {
-      implementationReceipt: () => AUTHOR,
-      scopeRows: () => [],
-      emit: (line) => emitted.push(line),
-    },
-    scopeRowsForAttestation: () => [],
+    ledgerAttempt: (_repo, _ref, role) =>
+      role === "reviewer"
+        ? { select: { event: "select", effective: "prov-b:beta-one@high" } }
+        : { select: { event: "select", effective: "prov-a:alpha-one@high" } },
+    implementationReceipt: () => AUTHOR,
+    scopeRows: () => [],
+    emit: (line) => emitted.push(line),
   };
   const baseInput: ApprovalInput = {
     a: { base: BASE, head: HEAD, ref: "PR-7", risk: "high", operation: "merge" },
     replay: { base: BASE, head: HEAD, ref: "PR-7", risk: "high", operation: "merge" },
     repoDir: "/repo",
-    assetsPath: "/cfg/assets.yaml",
-    catalogPath: "/cfg/catalog.yaml",
     clearing: false,
     item: null,
     gateInputs: {},
-    policy: {
-      parsed: {},
-      assets: ASSETS,
-      approvalAssets: ASSETS,
-      signal: "none",
-      attestation: {},
-      ref: "PR-7",
-      now: NOW,
-      aliases: new Map(),
-      repo: "repo-x",
-      names: new Set(["repo-x"]),
-      legacyItem: null,
-      options: BASE_OPTIONS,
-      required: true,
-    },
-    evidence: {
-      available: null,
-      catalog: null,
-      rebaseErrors: new Set(),
-      rows: [CROSS_ROW],
-      head: HEAD,
-      ready: [CROSS_ROW],
-      chain: null,
-    },
+    policy: makePolicy(),
+    evidence: makeEvidence(),
     capRecovery: null,
   };
 
-  // Happy path with clearing=true emits nothing.
   const ok = landingReviewApproval({ ...baseInput, clearing: true }, basePorts);
   assert.ok(!("rc" in ok));
   assert.deepEqual(emitted, []);
 
-  // Catalog unreadable -> implementation-ledger hold.
   const ledgerErr = landingReviewApproval(baseInput, {
     ...basePorts,
     loadCatalog: () => {
@@ -414,23 +398,21 @@ test("landingReviewApproval: signal holds, implementation-ledger hold, one-call 
     },
   });
   assert.ok("rc" in ledgerErr);
-  assert.equal(ledgerErr.recorded, "implementation-ledger");
+  assert.equal(ledgerErr.reason, "implementation-ledger");
 
-  // One-call missing scope receipt -> review-required hold with recovery command.
   const missingScope = landingReviewApproval(baseInput, {
     ...basePorts,
-    receipt: { ...basePorts.receipt, implementationReceipt: () => ({}) },
+    implementationReceipt: () => ({}),
   });
   assert.ok("rc" in missingScope);
-  assert.equal(missingScope.recorded, "review-required");
-  assert.ok(missingScope.recovery?.includes("orch.py scope --repo /repo"));
-  assert.ok(missingScope.recovery?.includes("orch.py review-round --repo-dir /repo"));
+  assert.equal(missingScope.reason, "review-required");
+  assert.equal(missingScope.recovery?.includes("orch.py scope --repo /repo"), true);
+  assert.equal(missingScope.recovery.includes("orch.py review-round --repo-dir /repo"), true);
 
-  // Missing attestation for non-status signal -> review-attestation hold.
   const noAtt = landingReviewApproval(
-    { ...baseInput, policy: { ...baseInput.policy, signal: "label:reviewed" } },
+    { ...baseInput, policy: makePolicy({ signal: "label:reviewed" }) },
     basePorts,
   );
   assert.ok("rc" in noAtt);
-  assert.equal(noAtt.recorded, "review-attestation");
+  assert.equal(noAtt.reason, "review-attestation");
 });
