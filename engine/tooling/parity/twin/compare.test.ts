@@ -27,6 +27,11 @@ const NOW = new Date(START + 200).toISOString();
 const U1 = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const U2 = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const U3 = "16fd2706-8baf-433b-82eb-8c7fada847da";
+const U4 = "3b241101-e2bb-4255-8caf-4136c566a962";
+const U5 = "9a2f3c4d-1e5b-4a6c-9d7e-8f0a1b2c3d4e";
+const U6 = "c56a4180-65aa-42ec-a945-5fd21dec0538";
+const U7 = "e4eaaaf2-d142-41e1-b3e4-080027620cdd";
+const U8 = "a3bb189e-8bf9-4888-9912-ace4e6543002";
 
 type Write = (root: string) => void;
 interface Run {
@@ -420,6 +425,8 @@ void test("with Python's second run, a JSON line the normalizer rewrites is comp
   assert.deepEqual(compare(first, broken, WINDOW, new Set(), steady), content, "broken");
   assert.deepEqual(compare(first, summary("5"), WINDOW, new Set(), steady), content, "a time out");
   assert.deepEqual(compare(first, seconds("5"), WINDOW, new Set(), steady), [], "its own time");
+  for (const text of [`"${NOW}"`, `"${START / 1000}.34567"`, '"broken"', '{"shown":"x"}'])
+    assert.deepEqual(compare(first, summary(text), WINDOW, new Set(), steady), content, text);
   const lease = (pid: number, state: string, token: string) => ({
     stdout: `{"pid":${pid},"state":"${state}","token":"${token}"}\n`,
   });
@@ -430,6 +437,12 @@ void test("with Python's second run, a JSON line the normalizer rewrites is comp
   assert.deepEqual(compare(ours, lease(1002, "held", "cc"), null, new Set(), kept), [], "pid");
   const same = lease(1001, "held", "bb");
   assert.deepEqual(compare(ours, lease(1002, "held", "cc"), null, new Set(), same), [], "one pid");
+  for (const pid of [-1, 1.5])
+    assert.deepEqual(
+      compare(ours, lease(pid, "held", "cc"), null, new Set(), kept),
+      [{ where: "stdout", line: 1 }],
+      `a pid of ${pid}`,
+    );
   const line = (text: string) => ({ stdout: `${text}\n` });
   const json = (one: string, two: string, three: string) =>
     compare(line(one), line(two), WINDOW, new Set(), line(three));
@@ -447,6 +460,20 @@ void test("with Python's second run, a JSON line the normalizer rewrites is comp
     json(`{"at":[${s}.12345],"t":"aa"}`, '{"at":[5],"t":"cc"}', `{"at":[${s}.23456],"t":"bb"}`),
     [{ where: "stdout", line: 1 }],
     "a time out of the window in an array",
+  );
+  assert.deepEqual(
+    json(`{"at":"${s}.12345","t":"aa"}`, `{"at":${s}.5,"t":"cc"}`, `{"at":"${s}.234567","t":"bb"}`),
+    [{ where: "stdout", line: 1 }],
+    "a number where Python writes a time as a string",
+  );
+  assert.deepEqual(
+    json(
+      `{"at":${s}.12345,"t":"aa"}`,
+      '{"at":"<number <now:s5>>","t":"cc"}',
+      `{"at":${s}.23456,"t":"bb"}`,
+    ),
+    [{ where: "stdout", line: 1 }],
+    "a string that reads as a rewritten number",
   );
   assert.deepEqual(
     json(`{"${U1}":1,"t":"aa"}`, `{"${U3}":1,"t":"cc"}`, `{"${U2}":1,"t":"bb"}`),
@@ -467,5 +494,42 @@ void test("with Python's second run, the engine's file of another kind of bytes 
     compare(stamped(100), bytes, WINDOW, new Set(), other),
     [],
     "Python's runs disagree",
+  );
+});
+
+void test("with Python's second run, each side numbers its ids in step across what it shows", () => {
+  const side = (stdout: string, path: string, text: string) => ({ stdout, write: put(path, text) });
+  const out = "plans/out.txt";
+  const content = (path: string) => [{ where: "tree", path, what: "content", line: 1 }];
+  const ran = (id: string) => `run=${id} ok=true\n`;
+  const [first, steady] = [side(`${U1}\n`, out, ran(U4)), side(`${U3}\n`, out, ran(U5))];
+  assert.deepEqual(
+    compare(first, side(`${U2}\n`, out, "COMPLETELY BROKEN\n"), null, new Set(), steady),
+    content(out),
+    "a broken file after a stdout that matches",
+  );
+  assert.deepEqual(compare(first, side(`${U2}\n`, out, ran(U6)), null, new Set(), steady), []);
+  const json = "plans/out.json";
+  const record = (id: string) => `{"run": "${id}", "ok": true}\n`;
+  const [mine, kept] = [side(`${U1}\n`, json, record(U4)), side(`${U3}\n`, json, record(U5))];
+  for (const id of [U2, "NOT-A-UUID"])
+    assert.deepEqual(
+      compare(mine, side(`${U2}\n`, json, record(id)), null, new Set(), kept),
+      content(json),
+      `a JSON file whose run is ${id === U2 ? "the id stdout showed" : "no id"}`,
+    );
+  const files = (a: string, b: string): Run => ({
+    write: both(put("plans/a.txt", a), put("plans/b.txt", b)),
+  });
+  assert.deepEqual(
+    compare(
+      files(`id=${U4}\n`, ran(U7)),
+      files(`id=${U6}\n`, "BROKEN\n"),
+      null,
+      new Set(),
+      files(`id=${U5}\n`, ran(U8)),
+    ),
+    content("plans/b.txt"),
+    "a broken file after a file that matches",
   );
 });
