@@ -28,6 +28,8 @@ function boundCandidate(
   if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))
     deferNow("legacy binding");
   if (bound.row.ref_shadow !== undefined) deferNow("receipt shadow needs Python");
+  if (Object.hasOwn(bound.row, "worker") && bound.row.worker !== null)
+    deferNow("bound receipt carries worker");
   if (bound.row.ref !== cleanRef(ref) || bound.row.repo !== accepted.row.repo)
     deferNow("receipt already bound");
   return bound;
@@ -190,6 +192,7 @@ function validBoundRow(
     row.exact_run === true &&
     row.worker_run === bound.workerRun &&
     row.ref_shadow === undefined &&
+    (!Object.hasOwn(row, "worker") || row.worker === null) &&
     row.repo === subject.repo &&
     row.ref === cleanRef(subject.ref) &&
     sameIdentity(row.ref_identity, subject.identity)

@@ -38,6 +38,7 @@ export type VerifiedSettings = {
   model: string;
   effort: string;
   executed: string | null;
+  requested: { provider: string; model: string; effort: string };
   reported: Record<DispatchField, string | null>;
   missing: DispatchField[];
 };
@@ -252,5 +253,6 @@ export function verified(
     service_tier: obsTier,
   };
   const missing = DISPATCH_FIELDS.filter((field) => reported[field] === null);
-  return { provider, model: canonical, effort, executed, reported, missing };
+  const requested = { provider: rawProvider, model: mid, effort };
+  return { provider, model: canonical, effort, executed, requested, reported, missing };
 }

@@ -370,6 +370,121 @@ const cases: Case[] = [
     defers: true,
     refused: true,
   },
+  // F1: non-canonical rungs keep literal provider/model on `select` when unverified;
+  // `dispatch-check` keeps canonical provider.
+  {
+    name: "F1: dot model id without observed values (t3)",
+    args: t3(noSettings),
+    ledger: lines(
+      receipt({
+        rung: "claude:claude-opus-5.5@high",
+        candidates: ["claude:claude-opus-5.5@high"],
+        score_breakdown: { "claude:claude-opus-5.5@high": { capability: 2.0 } },
+      }),
+    ),
+  },
+  {
+    name: "F1: dot model id with partial model supplied (t3)",
+    args: t3({ "--model": "claude-opus-5.5", "--effort": null, "--service-tier": null }),
+    ledger: lines(
+      receipt({
+        rung: "claude:claude-opus-5.5@high",
+        candidates: ["claude:claude-opus-5.5@high"],
+        score_breakdown: { "claude:claude-opus-5.5@high": { capability: 2.0 } },
+      }),
+    ),
+  },
+  {
+    name: "F1: dated snapshot model id without observed values (codex)",
+    args: codex(noSettings),
+    ledger: lines(
+      receipt({
+        rung: "claude:claude-opus-5-5-20260101@high",
+        candidates: ["claude:claude-opus-5-5-20260101@high"],
+        score_breakdown: { "claude:claude-opus-5-5-20260101@high": { capability: 2.0 } },
+      }),
+    ),
+  },
+  {
+    name: "F1: dated snapshot model id with partial provider supplied (t3)",
+    args: t3({ "--model": null, "--effort": null, "--service-tier": null }),
+    ledger: lines(
+      receipt({
+        rung: "claude:claude-opus-5-5-20260101@high",
+        candidates: ["claude:claude-opus-5-5-20260101@high"],
+        score_breakdown: { "claude:claude-opus-5-5-20260101@high": { capability: 2.0 } },
+      }),
+    ),
+  },
+  {
+    name: "F1: prefixed model id without observed values (t3)",
+    args: t3(noSettings),
+    ledger: lines(
+      receipt({
+        rung: "claude:anthropic/claude-opus-5-5@high",
+        candidates: ["claude:anthropic/claude-opus-5-5@high"],
+        score_breakdown: { "claude:anthropic/claude-opus-5-5@high": { capability: 2.0 } },
+      }),
+    ),
+  },
+  {
+    name: "F1: other pool casing without provider_instance or observed values",
+    args: t3(noSettings),
+    ledger: lines(
+      receipt({
+        rung: "Claude:claude-opus-5-5@high",
+        candidates: ["Claude:claude-opus-5-5@high"],
+        score_breakdown: { "Claude:claude-opus-5-5@high": { capability: 2.0 } },
+        provider_instance: undefined,
+      }),
+    ),
+  },
+  {
+    name: "F1: other pool casing with partial provider supplied",
+    args: t3({ "--provider": "Claude", "--model": null, "--effort": null, "--service-tier": null }),
+    ledger: lines(
+      receipt({
+        rung: "Claude:claude-opus-5-5@high",
+        candidates: ["Claude:claude-opus-5-5@high"],
+        score_breakdown: { "Claude:claude-opus-5-5@high": { capability: 2.0 } },
+        provider_instance: undefined,
+      }),
+    ),
+  },
+  {
+    name: "F1: pool alias without provider_instance or observed values",
+    args: t3(noSettings),
+    files: {
+      "assets.yaml": assets + "    aliases: [anthropic]\n",
+    },
+    ledger: lines(
+      receipt({
+        rung: "anthropic:claude-opus-5-5@high",
+        candidates: ["anthropic:claude-opus-5-5@high"],
+        score_breakdown: { "anthropic:claude-opus-5-5@high": { capability: 2.0 } },
+        provider_instance: undefined,
+      }),
+    ),
+  },
+  // F2: bound receipt carrying `worker` defers before any write or lock.
+  {
+    name: "F2: bound receipt carrying worker with missing values defers",
+    args: t3(noSettings),
+    ledger: lines(receipt(), boundSelect({ worker: "thread-1" })),
+    defers: true,
+  },
+  {
+    name: "F2: bound receipt carrying worker with full values defers",
+    args: t3(),
+    ledger: lines(receipt(), boundSelect({ worker: "thread-1" })),
+    defers: true,
+  },
+  {
+    name: "F2: bound receipt carrying empty worker defers",
+    args: t3(noSettings),
+    ledger: lines(receipt(), boundSelect({ worker: "" })),
+    defers: true,
+  },
 ];
 
 await runCases(cases);

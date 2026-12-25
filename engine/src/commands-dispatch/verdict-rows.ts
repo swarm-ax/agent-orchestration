@@ -40,8 +40,11 @@ export function markShadow(row: Map<string, PyJson>): void {
 
 /** Built on the parsed receipt, so that its floats stay floats. */
 export function boundRow({ receipt, now, settings, run, shadowed }: Plan): Row {
-  const { provider, model, effort, executed, missing } = settings;
+  const { provider, model, effort, executed, requested, missing } = settings;
   const isOk = missing.length === 0;
+  const writtenProvider = isOk ? provider : requested.provider;
+  const writtenModel = isOk ? model : requested.model;
+  const writtenEffort = isOk ? effort : requested.effort;
   const row = new Map(
     [...receipt].filter(
       ([key]) => !["idempotency_key", "task_shape", "quota_reason_mask"].includes(key),
@@ -54,15 +57,15 @@ export function boundRow({ receipt, now, settings, run, shadowed }: Plan): Row {
     worker_run: run,
     exact_run: true,
     requested: receipt.get("rung"),
-    provider,
-    model,
-    effort,
+    provider: writtenProvider,
+    model: writtenModel,
+    effort: writtenEffort,
     verified: isOk,
     provider_instance: isOk
       ? provider
       : receipt.has("provider_instance")
         ? receipt.get("provider_instance")
-        : provider,
+        : writtenProvider,
     ref_identity: receipt.get("ref_identity"),
     ...(isOk
       ? { effective: `${provider}:${model}@${effort}`, effective_service_tier: "default" }
