@@ -8,15 +8,7 @@ import { shellQuote } from "../../supervision/text.ts";
 import type { SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import { isMap, own } from "./listing.ts";
-import {
-  casCommit,
-  checkLockFile,
-  failResult,
-  findFlock,
-  pyJson,
-  pyRepr,
-  touchLock,
-} from "./owner-lock.ts";
+import * as lock from "./owner-lock.ts";
 import { parseJson, readState } from "./read.ts";
 
 const QUIET = "No orchestrator-facing changes.";
@@ -84,13 +76,13 @@ export function skillVersionNotes(
 ):
   | { kind: "ok"; notes: string[]; ack: string | undefined; commit: () => string | undefined }
   | { kind: "exit"; result: SelectionResult } {
-  const flock = findFlock();
+  const flock = lock.findFlock();
   let version = "";
   let entries = new Map<string, string[]>();
   try {
     ({ version, entries } = readSkill(vars));
   } catch (error) {
-    return failResult(
+    return lock.failResult(
       (error as Error).message === "missing-version"
         ? "restore the installed version in SKILL.md"
         : "restore access to the skill and version acknowledgements",
@@ -98,20 +90,20 @@ export function skillVersionNotes(
   }
   const current = ver(version) as Semver;
   const state = join(pdir, ".skill-versions.json");
-  const lock = state + ".lock";
-  checkLockFile(lock);
+  const lockPath = state + ".lock";
+  lock.checkLockFile(lockPath);
   const raw = readState(state, "{}");
   const loaded = parseJson(raw.text);
-  const refuse = (msg: string) => (touchLock(flock, lock), failResult(msg));
+  const refuse = (msg: string) => (lock.touchLock(flock, lockPath), lock.failResult(msg));
   if (!isMap(loaded)) return refuse("invalid skill versions");
   const stored = own(loaded, opts.mine);
-  if (stored !== undefined && ver(stored) === undefined)
+  if (stored !== undefined && stored !== null && ver(stored) === undefined)
     return refuse(
-      `repair invalid version acknowledgement ${pyRepr(stored)} for ${pyRepr(opts.mine)}`,
+      `repair invalid version acknowledgement ${lock.pyRepr(stored)} for ${lock.pyRepr(opts.mine)}`,
     );
   if (opts.ackVersion !== undefined && opts.ackVersion !== version)
     return refuse(
-      `cannot acknowledge ${pyRepr(opts.ackVersion)}; acknowledge installed version ${version}`,
+      `cannot acknowledge ${lock.pyRepr(opts.ackVersion)}; acknowledge installed version ${version}`,
     );
   const baseline = tracked ? baselineFor(entries, current, version) : version;
   let previous = opts.ackVersion ?? (typeof stored === "string" ? stored : baseline);
@@ -129,9 +121,13 @@ export function skillVersionNotes(
     previous = version;
   const err = "restore access to the skill and version acknowledgements";
   const save = (cur: Record<string, unknown>) =>
-    pyJson({ ...cur, [opts.mine]: previous }, true) + "\n";
-  const commit = () =>
-    stored === previous ? undefined : casCommit(flock, state, "{}", raw, loaded, save, err);
+    lock.pyJson({ ...cur, [opts.mine]: previous }, true) + "\n";
+  const commit = () => {
+    lock.touchLock(flock, lockPath);
+    return stored === previous
+      ? undefined
+      : lock.casCommit(flock, state, "{}", raw, loaded, save, err);
+  };
   if (opts.ackVersion !== undefined || cmp(ver(previous) as Semver, current) >= 0)
     return { kind: "ok", notes: [], ack: undefined, commit };
   const words = ["orch.py", "board", "--ack-version", version];

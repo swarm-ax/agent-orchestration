@@ -169,6 +169,31 @@ const edges: Spec[] = [
     plans: OWNED,
     defers: "flag needs argparse",
   },
+  {
+    name: "F3: stored null version acknowledgement acts as no ack",
+    args: ["--mine", "owner-1"],
+    plans: OWNED,
+    home: { "plans/.skill-versions.json": '{"owner-1": null}\n' },
+    expectExit: 0,
+  },
+  {
+    name: "F4: invalid board-nudges still commits requested skill version ack and lock",
+    args: ["--mine", "owner-1", "--ack-version", CURRENT_VERSION],
+    plans: OWNED,
+    home: { "plans/.board-nudges.json": '{"days": {}, "owner_questions": []}\n' },
+    expectExit: 1,
+    stdoutIncludes: "repair invalid owner_questions value",
+  },
+  {
+    name: "F6: non-ASCII days error text defers without creating nudges lock",
+    args: ["--mine", "owner-1"],
+    plans: OWNED,
+    home: {
+      "plans/.skill-versions.json": versions({ "owner-1": CURRENT_VERSION }),
+      "plans/.board-nudges.json": '{"days": {"x": "café"}}\n',
+    },
+    defers: "error text needs Python",
+  },
 ];
 
 const realShape: Spec[] = [

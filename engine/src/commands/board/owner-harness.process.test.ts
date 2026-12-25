@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -91,21 +95,42 @@ export function writeFile(path: string, content: string): void {
   utimesSync(path, MTIME, MTIME);
 }
 
-function makeSkill(dir: string, spec: { version: string; changelog: string }): string {
+function makeSkill(
+  dir: string,
+  spec: { version: string; changelog: string },
+  realScripts: boolean,
+): string {
   mkdirSync(join(dir, "references"), { recursive: true });
-  mkdirSync(join(dir, "scripts"), { recursive: true });
   writeFileSync(join(dir, "SKILL.md"), `---\nmetadata:\n  version: "${spec.version}"\n---\n`);
   writeFileSync(join(dir, "references/changelog.md"), spec.changelog);
-  writeFileSync(join(dir, "scripts/orch.py"), "import sys\nsys.exit(97)\n");
+  if (realScripts) {
+    cpSync(join(skillSrc, "scripts"), join(dir, "scripts"), { recursive: true });
+  } else {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(join(dir, "scripts/orch.py"), "import sys\nsys.exit(97)\n");
+  }
   return join(dir, "scripts/orch.py");
 }
 
-function snapshot(dir: string, names: readonly string[]): Record<string, string | null> {
-  const out: Record<string, string | null> = {};
-  for (const name of names) {
-    const target = join(dir, name);
-    out[name] = existsSync(target) ? readFileSync(target, "utf8") : null;
-  }
+function snapshot(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (base: string, rel: string) => {
+    if (!existsSync(base)) {
+      const info = lstatSync(base, { throwIfNoEntry: false });
+      if (info?.isSymbolicLink() === true) out[rel] = `<link:${readlinkSync(base)}>`;
+      return;
+    }
+    for (const entry of readdirSync(base).sort()) {
+      const full = join(base, entry);
+      const key = rel === "" ? entry : `${rel}/${entry}`;
+      const info = lstatSync(full);
+      if (info.isSymbolicLink()) out[key] = `<link:${readlinkSync(full)}>`;
+      else if (info.isDirectory()) walk(full, key);
+      else if (info.isFIFO()) out[key] = "<fifo>";
+      else out[key] = readFileSync(full, "utf8");
+    }
+  };
+  walk(join(dir, "home/plans"), "");
   return out;
 }
 
@@ -113,8 +138,10 @@ export function runPair(spec: Spec): void {
   const box = mkdtempSync(join(tmpdir(), "board-owner-"));
   try {
     const [tsBox, pyBox] = [join(box, "ts"), join(box, "py")];
-    const tracked = ["home/plans/.skill-versions.json", "home/plans/.board-nudges.json"];
-    const tsCli = spec.skill === undefined ? orch : makeSkill(join(box, "skill"), spec.skill);
+    const tsCli =
+      spec.skill === undefined ? orch : makeSkill(join(box, "skill-ts"), spec.skill, false);
+    const pyCli =
+      spec.skill === undefined ? orch : makeSkill(join(box, "skill-py"), spec.skill, true);
     const build = (side: string, forPy: boolean) => {
       const [home, work] = [join(side, "home"), join(side, "work")];
       mkdirSync(home, { recursive: true });
@@ -144,7 +171,7 @@ export function runPair(spec: Spec): void {
     const tsSide = build(tsBox, false);
     const args = spec.args.map((a) => a.replaceAll("HOME", tsSide.home));
     if (!args.includes("--now")) args.push("--now", spec.now ?? NOW);
-    const before = snapshot(tsBox, tracked);
+    const before = snapshot(tsBox);
     const actual = guardDefer(["board", ...args], () =>
       runBoard(args, {
         cwd: tsSide.work,
@@ -156,24 +183,15 @@ export function runPair(spec: Spec): void {
     if (spec.defers !== undefined) {
       assert.equal(actual.status, "defer", JSON.stringify(actual));
       assert.equal(actual.reason, spec.defers);
-      assert.deepEqual(snapshot(tsBox, tracked), before, "defer must not write");
+      assert.deepEqual(snapshot(tsBox), before, "defer must not write");
       return;
     }
     assert.equal(actual.status, "handled", JSON.stringify(actual));
-    if (spec.mustNotWrite === true)
-      assert.deepEqual(snapshot(tsBox, tracked), before, "must not write");
-    if (spec.skill !== undefined) {
-      assert.equal(actual.exitCode, spec.expectExit ?? 0, actual.stdout + actual.stderr);
-      if (spec.stdoutIncludes !== undefined)
-        assert.ok(actual.stdout.includes(spec.stdoutIncludes), actual.stdout);
-      if (spec.stdoutExcludes !== undefined)
-        assert.ok(!actual.stdout.includes(spec.stdoutExcludes), actual.stdout);
-      return;
-    }
+    if (spec.mustNotWrite === true) assert.deepEqual(snapshot(tsBox), before, "must not write");
     const pySide = build(pyBox, true);
     const pyArgs = spec.args.map((a) => a.replaceAll("HOME", pySide.home));
     if (!pyArgs.includes("--now")) pyArgs.push("--now", spec.now ?? NOW);
-    const expected = spawnSync("python3", ["-I", orch, "board", ...pyArgs], {
+    const expected = spawnSync("python3", ["-I", pyCli, "board", ...pyArgs], {
       cwd: pySide.work,
       encoding: "utf8",
       env: {
@@ -187,10 +205,12 @@ export function runPair(spec: Spec): void {
     assert.equal(actual.exitCode, expected.status, `${actual.stdout}\n---\n${expected.stdout}`);
     assert.equal(norm(actual.stdout, tsBox), norm(expected.stdout, pyBox));
     assert.equal(norm(actual.stderr, tsBox), norm(expected.stderr, pyBox));
-    assert.deepEqual(snapshot(tsBox, tracked), snapshot(pyBox, tracked), "state files must match");
+    assert.deepEqual(snapshot(tsBox), snapshot(pyBox), "plans tree (incl. .lock) must match");
     if (spec.expectExit !== undefined) assert.equal(actual.exitCode, spec.expectExit);
     if (spec.stdoutIncludes !== undefined)
       assert.ok(actual.stdout.includes(spec.stdoutIncludes), actual.stdout);
+    if (spec.stdoutExcludes !== undefined)
+      assert.ok(!actual.stdout.includes(spec.stdoutExcludes), actual.stdout);
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
