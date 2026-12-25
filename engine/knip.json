@@ -5,6 +5,7 @@
     "src/commands/assets/failure-args.ts!",
     "src/commands/assets/failure-ledger.ts!",
     "src/commands/assets/followups-edit.ts!",
+    "src/commands/landing/entry-p6b.ts!",
     "src/commands/landing/review-findings.ts!",
     "src/commands/landing/review-rows-gate.ts!",
     "src/commands/landing/review-verification.ts!",
