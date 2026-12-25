@@ -158,6 +158,8 @@ jobs:
               # shellcheck disable=SC2254 # the pattern is a glob on purpose
               case $2 in $3) echo "::notice title=check-$1::pass value=$2" ;; *) echo "::notice title=check-$1::fail value=$2"; fail="$fail $1" ;; esac
             }
+            # One attestation per subject: field() joins values, so a second certificate could mask a wrong first.
+            check count "$(jq length "$RUNNER_TEMP/exact.json")" 1
             check trigger "$(field buildTrigger)" merge_group
             check config "$(field buildConfigDigest)" "$GITHUB_SHA"
             check ref "$(field sourceRepositoryRef)" 'refs/heads/gh-readonly-queue/main/*'
