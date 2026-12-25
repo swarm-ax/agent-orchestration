@@ -105,6 +105,7 @@ const env = {
   AO_HOST_ID: "host",
   LANG: "C.UTF-8",
   PYTHONDONTWRITEBYTECODE: "1",
+  _AO_HANDED_OFF: "1",
 };
 const bytes = writeLargeLedger(ledger, 34 * 1024 * 1024);
 

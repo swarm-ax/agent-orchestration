@@ -22,10 +22,11 @@ const STAGE_1: ReadonlyMap<string, Accepts> = new Map([
 ]);
 
 /**
- * The forms, by command, whose own answer `hybrid` may print: each had its 50 comparisons with 0
- * differences. Python answers every other form of an approved stage, compared or not. A form is
- * added only by a PR that cites its counts from `tooling/shadow-counts.ts`; nothing is added at run
- * time.
+ * The forms, by command, whose own answer `hybrid` may print: each has either 50 shadow
+ * comparisons with 0 differences or a real-call replay with 0 differences and 0 defer-after-write.
+ * Python answers every other form of an approved stage, compared or not. A form is added only by a
+ * PR that cites its counts (from `tooling/shadow-counts.ts` or the replay report); nothing is added
+ * at run time.
  */
 export const PROVEN: ReadonlySet<string> = new Set(["check", "item", "log"]);
 
