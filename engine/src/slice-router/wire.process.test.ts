@@ -139,7 +139,7 @@ await test("under hybrid, a later stage and a python slice override run the brid
   const pinned = `${engine("hybrid")}    slice_overrides:\n      classify: python\n`;
   expectBridge(["classify", ...rubric], {}, pinned);
   const checkOverride =
-    "preferences:\n  runtime:\n    slice_overrides:\n      check: python\n      item: python\n      log: python\n";
+    "preferences:\n  runtime:\n    slice_overrides:\n      check: python\n      item: python\n      log: python\n      dispatch-check: python\n";
   expectBridge(["check"], { AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "0" }, checkOverride);
   expectBridge(["check"], { _AO_RELEASED: "1" }, checkOverride);
   expectBridge(["item", "p.md", "a", "--note", "n"], { AO_ENGINE: "hybrid" }, checkOverride);
@@ -154,15 +154,18 @@ await test("under hybrid, a later stage and a python slice override run the brid
     { _AO_RELEASED: "1" },
     checkOverride,
   );
+  expectBridge(["dispatch-check", "--help"], { AO_ENGINE: "hybrid" }, checkOverride);
+  expectBridge(["dispatch-check", "--help"], { _AO_RELEASED: "1" }, checkOverride);
 });
 
-await test("_AO_RELEASED=1 answers check, item and log without Python and respects python pins", () => {
+await test("_AO_RELEASED=1 answers check, item, log and dispatch-check without Python and respects python pins", () => {
   const clean = "version: 1\n";
   expectHandled(["check"], { _AO_RELEASED: "1" }, clean);
   for (const args of [
     ["check"],
     ["item", "p.md", "a", "--note", "n"],
     ["log", "--event", "friction", "--ref", "r", "--note", "n"],
+    ["dispatch-check", "--help"],
   ]) {
     expectBridge(args, { _AO_RELEASED: "1" }, engine("python"));
     expectBridge(args, { _AO_RELEASED: "1", AO_ENGINE: "python" }, clean);
@@ -212,6 +215,10 @@ await test("_AO_RELEASED=1 answers check, item and log without Python and respec
       ref?: string;
     };
     assert.deepEqual([ledgerRow.event, ledgerRow.ref], ["friction", "i-1"]);
+    const dcRun = viaCli(["dispatch-check", "--help"], dir, { PATH: gitBin, _AO_RELEASED: "1" });
+    assert.equal(dcRun.status, 0, dcRun.stderr);
+    assert.equal(dcRun.stderr.includes(bridgeFailure), false, dcRun.stderr);
+    assert.equal(dcRun.stdout.includes("dispatch-check"), true, dcRun.stdout);
     assert.equal(existsSync(join(dir.home, ".local/state/agent-orchestration")), false);
   } finally {
     dir.done();
