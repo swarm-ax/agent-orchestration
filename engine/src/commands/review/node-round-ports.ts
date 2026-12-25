@@ -40,7 +40,39 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         ad.repoOf(typeof a.repo === "string" ? a.repo : "", { cwd: root, env }, alias(s)),
       ),
     checkoutRepo: (root, s) => h.wrapDefer(() => ad.repoOf("", { cwd: root, env }, alias(s))),
-    admissionHold: () => undefined,
+    admissionHold: (repo, path) => {
+      const raw = h.isStr(a.ref) ? a.ref : "";
+      if (raw.trim() === "") return undefined;
+      const clean = ad.cleanRef(raw.trim());
+      const repoOf = alias(last);
+      try {
+        for (const [, row] of ad.reviewEntries(path, {
+          events: ["review-round", "self-review", "review-cap"],
+          strict: true,
+          validate: true,
+        })) {
+          const rRepo = row.get("repo");
+          if (
+            clean === null ||
+            row.get("ref") !== clean ||
+            !h.isStr(rRepo) ||
+            repoOf(rRepo) !== repo
+          )
+            continue;
+          const id = row.get("ref_identity");
+          if (id instanceof Map) {
+            if (id.get("kind") === "local" && id.get("local_id") !== raw)
+              h.defer("ref_identity collision needs Python");
+          } else if (raw !== clean) h.defer("legacy ref collision needs Python");
+        }
+        return undefined;
+      } catch (error) {
+        if (error instanceof ad.MalformedRowError) return `hold review; ${error.message}`;
+        if (error instanceof ad.LedgerAccessError)
+          return "hold review; restore access to the review ledger and repeat the command";
+        throw error;
+      }
+    },
     now: () => h.nowIso(a.now),
     gate: (repo, now) => ({
       gate: "review-round",

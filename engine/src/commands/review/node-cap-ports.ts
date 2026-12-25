@@ -1,13 +1,12 @@
 // #617 B7a P5: real RoundPorts / DecideHooks / CapHooks wiring --cap, --resolves (#1117), and linked port.
 import { randomUUID } from "node:crypto";
 
-import { portedRef } from "../ledger/attempt.ts";
 import { nodeCapHooks } from "./node-cap-hooks.ts";
 import * as st from "./node-cap-step.ts";
 import * as lk from "./node-linked-port.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
-import { decorateLocal, forge, reviewLine, type Gate } from "./node-round-io.ts";
+import { decorateLocal, forge, portedLocalRef, reviewLine, type Gate } from "./node-round-io.ts";
 import {
   nodeRecordPorts,
   nodeRoundPorts,
@@ -47,7 +46,8 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo): void {
   const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al);
   const ref = rev.recordedRef(seen.rounds, seen.decision, t.ref);
   if (typeof ref !== "string") return h.defer("the recorded ref is not a string");
-  if (!rev.truthy(seen.decision) && !portedRef(ref)) h.defer("non-local ref_identity needs Python");
+  if (!rev.truthy(seen.decision) && portedLocalRef(t.a.ref, ref) === undefined)
+    h.defer("non-local ref_identity needs Python");
   if (rev.truthy(seen.decision)) rev.inheritedRef(seen.decision);
   if (rev.truthy(t.a.close_and_redesign)) return;
   const { decision: d, final: f } = seen;
@@ -77,7 +77,7 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     }
   };
   const checkLine = (r: rev.Row) =>
-    void reviewLine(decorateLocal(r), {
+    void reviewLine(decorateLocal(r, t.a.ref), {
       host: "dry",
       key: "0".repeat(32),
       version: h.installedVersion(),
@@ -173,7 +173,8 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   ];
   if (prev !== undefined && rev.truthy(prev.cap_cycle)) once();
   if (prev === undefined) {
-    if (h.isStr(r.ref) && !portedRef(r.ref)) h.defer("non-local ref_identity needs Python");
+    if (h.isStr(r.ref) && portedLocalRef(hc.a.ref, r.ref) === undefined)
+      h.defer("non-local ref_identity needs Python");
     precheckPatch(r, seen, options);
     const fin = seen.final;
     if (fin.cap_decision === "land" && st.patchHold(hc, ref, fin, r.base, r.head) === undefined)

@@ -184,7 +184,7 @@ export function nodeRecordPorts(
     cap: nodeCapHooks(a, dir, repo, inp, env, retry),
     tail,
     redesignRounds: () => h.defer("redesign rounds are handled in P5"),
-    decorate: io.decorateLocal,
+    decorate: (row) => io.decorateLocal(row, a.ref),
     admit: () => undefined,
     write: io.reviewWriter(inp.path, assets, { env, skillVersion: h.installedVersion() }),
   };

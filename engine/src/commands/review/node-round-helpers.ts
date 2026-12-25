@@ -17,6 +17,7 @@ export type { RoundAssets, Row };
 export type Env = Readonly<Record<string, string | undefined>>;
 export type Print = (line: string) => void;
 export const SPACES = pythonRegex(String.raw`\s+`);
+export const CTRL = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f]`);
 export const isStr = (v: unknown): v is string => typeof v === "string" && v !== "";
 export const named = (v: unknown): string | undefined => (isStr(v) ? v : undefined);
 export const defer = (why: string): never => {
