@@ -4,9 +4,11 @@
 // change the real ones. After each call a resync makes the other copies match Python's on the paths
 // any side touched, so the next call starts equal.
 // A watcher outside the replay removes the work folder once the replay's end of a pipe closes, so a
-// signal that stops the replay (or any other death) takes the folder with it.
+// signal that stops the replay (or any other death) takes the folder with it. The watcher runs
+// before the folder is made, so no moment leaves the folder without it.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 
@@ -22,14 +24,20 @@ export interface Workdir {
   readonly watcher: Socket;
 }
 
-/** A detached shell that removes `root` once its stdin, held only by this process, closes. */
+/** Removes the folder `$0` once stdin closes, unless it reads `keep` first. */
+const WATCH = 'read -r line; [ "$line" = keep ] || rm -rf -- "$0"';
+
+/** A detached shell that runs `WATCH` on `root`, its stdin held only by this process. */
 function watcher(root: string): Socket {
-  const shell = spawn("/bin/sh", ["-c", 'read -r _; rm -rf -- "$0"', root], {
+  const shell = spawn("/bin/sh", ["-c", WATCH, root], {
     detached: true,
     stdio: ["pipe", "ignore", "ignore"],
   });
   shell.on("error", () => undefined);
   shell.unref();
+  // spawn gives a pid only once the shell runs, in its own session, so a signal to this process's
+  // group never reaches it.
+  if (shell.pid === undefined) throw new Error("the twin replay could not start its watcher");
   const end = shell.stdin as Socket;
   end.on("error", () => undefined);
   return end;
@@ -46,8 +54,15 @@ function copied(from: string, to: string): void {
 export function workdir(real: Real, scratch: string): Workdir {
   if (!existsSync(real.config) || !existsSync(real.state))
     throw new Error("the real config and state folders must exist");
-  const root = mkdtempSync(join(scratch, "ao-twin-"));
+  const root = join(scratch, `ao-twin-${randomBytes(16).toString("hex")}`);
   const watching = watcher(root);
+  try {
+    mkdirSync(root, { mode: 0o700 });
+  } catch {
+    // The name may be another folder's: the watcher must leave it.
+    watching.end("keep\n");
+    throw new Error("the twin replay could not make its work folder");
+  }
   const side = (name: string): Copy => {
     mkdirSync(join(root, `${name}.tmp`));
     return { root: join(root, name), tmp: join(root, `${name}.tmp`) };
