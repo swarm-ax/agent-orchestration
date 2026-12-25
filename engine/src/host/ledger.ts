@@ -11,7 +11,7 @@ import { strip as pyStrip } from "../core/yaml.ts";
 export type Row = Record<string, unknown>;
 
 /** The most ledger text, in characters, a reader keeps at once; beyond it the answer is Python's. */
-const RETAINED = 64 * 1024 * 1024;
+export const RETAINED = 64 * 1024 * 1024;
 
 /** Counts what a reader keeps from the ledger; a negative count gives it back. */
 export function retention(): (chars: number) => void {
@@ -41,6 +41,21 @@ function skipped(line: string, keeps: (event: unknown) => boolean): boolean {
   return !keeps((value as Row)["event"]);
 }
 
+/** Parses one ledger line; defers on bad JSON, or on a non-object when `strict`. */
+export function parseEntryLine(
+  line: string,
+  strict: boolean,
+  keeps?: (event: unknown) => boolean,
+): Row | undefined {
+  if (keeps !== undefined && skipped(line, keeps)) return undefined;
+  if (pyStrip(line) === "") return undefined;
+  const value = parseJson(line);
+  if (value === undefined) deferNow("ledger row needs Python");
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) return value as Row;
+  if (strict) deferNow("ledger row needs Python");
+  return undefined;
+}
+
 /**
  * `iter_entries`: each object row of the archives and the active file with its position among all
  * their lines and the length of its own. A split, rolled-up, linked or damaged ledger defers. With
@@ -58,13 +73,8 @@ export function* entriesOf(
     join(folder, "ledger.jsonl"),
     events ? { events } : {},
   )) {
-    if (keeps !== undefined && skipped(line, keeps)) continue;
-    if (pyStrip(line) === "") continue;
-    const value = parseJson(line);
-    if (value === undefined) deferNow("ledger row needs Python");
-    if (value !== null && typeof value === "object" && !Array.isArray(value))
-      yield [pos, value as Row, line.length];
-    else if (strict) deferNow("ledger row needs Python");
+    const row = parseEntryLine(line, strict, keeps);
+    if (row !== undefined) yield [pos, row, line.length];
   }
 }
 
