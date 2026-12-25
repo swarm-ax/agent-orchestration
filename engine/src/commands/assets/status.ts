@@ -5,9 +5,16 @@ import { assetsPath, preference } from "../../core/assets.ts";
 import { splitLines, strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { usageError } from "../shared/argv.ts";
-import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
+import {
+  deferNow,
+  deferralReason,
+  finish,
+  guarded,
+  handled,
+  type CommandResult,
+} from "../shared/result.ts";
 import { admitAssetsMapping } from "./admit.ts";
-import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
+import { AssetsContentionError, AssetsTargetError, quoteSingleLine } from "./lock.ts";
 import { editProviderLines, finalizeAssetsText, prepareAssetsLines } from "./provider-edit.ts";
 import {
   editAssetsTransaction,
@@ -228,6 +235,10 @@ function preflightTarget(
   return durability;
 }
 
+/** A writer's answer once it may no longer defer: it already holds lock K. */
+export const assetsChangedAction = (argv: readonly string[]): string =>
+  `action: assets changed during write; rerun ${argv.map(quoteSingleLine).join(" ")}`;
+
 /** Run native `status <provider> ok|low` over K2a transaction and K2b line edits. */
 export function runStatusCommand(
   argv: readonly string[],
@@ -259,6 +270,8 @@ export function runStatusCommand(
     } catch (error) {
       if (error instanceof AssetsContentionError) return handled(1, [error.actionLine]);
       if (error instanceof AssetsTargetError) deferNow(error.message);
+      // Only the transform defers here, under lock K.
+      if (deferralReason(error) !== undefined) return handled(1, [assetsChangedAction(rerunArgv)]);
       throw error;
     }
     return handled(0, [`ok: ${parsed.provider}: ${parsed.state}`]);

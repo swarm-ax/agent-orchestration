@@ -4,12 +4,18 @@
 import { assetsPath, preference } from "../../core/assets.ts";
 import { splitLines, strip, type YamlMap } from "../../core/yaml.ts";
 import { parseTime, type Now } from "../../reviewer-selection/quota.ts";
-import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import {
+  deferNow,
+  deferralReason,
+  guarded,
+  handled,
+  type CommandResult,
+} from "../shared/result.ts";
 import { admitAssetsMapping, resolvePoolId } from "./admit.ts";
 import { editFollowups } from "./followups-edit.ts";
 import { clearProvider, cloneMap, has, isMap, strOf, type ProbeCtx } from "./probe-merge.ts";
 import { finalizeAssetsText, prepareAssetsLines } from "./provider-edit.ts";
-import { formatStatusNow, type StatusCommandOptions } from "./status.ts";
+import { assetsChangedAction, formatStatusNow, type StatusCommandOptions } from "./status.ts";
 import {
   editAssetsTransaction,
   nodeAssetsFileOps,
@@ -246,7 +252,9 @@ function readPreflight(targetArg: string, ops: AssetsFileOps): Buffer {
   deferNow("missing assets file defers to Python");
 }
 
-function txError(error: unknown): CommandResult {
+function txError(error: unknown, argv: readonly string[]): CommandResult {
+  // Only the transform defers here, under lock K.
+  if (deferralReason(error) !== undefined) return handled(1, [assetsChangedAction(argv)]);
   if (error instanceof Error && error.name === "AssetsContentionError")
     return handled(1, [(error as unknown as { actionLine: string }).actionLine]);
   if (error instanceof Error && error.name === "AssetsTargetError") deferNow(error.message);
@@ -291,14 +299,15 @@ export function runProbeCommand(
       preference(admitAssetsMapping(decodeUtf8(bytes)), "daemon.durability") === "on";
     planProbe(bytes, parsed, now, nowIso);
     let planned: PlannedProbe | undefined;
+    const txOptions = buildTxOptions(argv, durability, ops, options);
     try {
       editAssetsTransaction(
         targetArg,
         ({ bytes: fresh }) => (planned = planProbe(fresh, parsed, now, nowIso)).bytes,
-        buildTxOptions(argv, durability, ops, options),
+        txOptions,
       );
     } catch (error) {
-      return txError(error);
+      return txError(error, txOptions.argv ?? []);
     }
     return handled(0, [...(planned?.lines ?? [])]);
   });

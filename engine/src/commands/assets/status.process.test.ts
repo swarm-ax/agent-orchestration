@@ -1,6 +1,7 @@
 // Suite 2 differential tests for K3 native `status` command against Python (#618).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   lstatSync,
@@ -573,4 +574,57 @@ await test("honors preferences.daemon.durability on and off", (t) => {
     assert.deepEqual(seenDurability, [expected]);
     assert.equal(fsyncDirs, expected ? 1 : 0);
   }
+});
+
+// Another process holds lock K, rewrites the file once the writer passed preflight, then releases.
+async function rewriteUnderLock(t: TestContext, target: string, next: string, marker: string) {
+  const code = `
+    import { existsSync, writeFileSync } from "node:fs";
+    import { withAssetsLock } from ${JSON.stringify(new URL("./lock.ts", import.meta.url).href)};
+    const [target, next, marker] = process.argv.slice(1);
+    const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    withAssetsLock(target, () => {
+      process.stdout.write("held");
+      for (let i = 0; i < 2000 && !existsSync(marker); i++) nap(5);
+      nap(200);
+      writeFileSync(target, next);
+    });
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", code, target, next, marker], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill());
+  await once(child.stdout, "data");
+}
+
+function opsMarking(marker: string): AssetsFileOps {
+  const base = nodeAssetsFileOps();
+  return {
+    ...base,
+    readFile: (path) => {
+      const snap = base.readFile(path);
+      writeFileSync(marker, "");
+      return snap;
+    },
+  };
+}
+
+await test("status answers an unsupported shape found under lock K with a rerun action", async (t) => {
+  const home = sandbox(t);
+  const file = join(home, "assets.yaml");
+  writeFileSync(file, RICH_FIXTURE, { mode: 0o600 });
+  const unsupported = `\ufeff${RICH_FIXTURE}`;
+  const marker = join(home, "preflight-read");
+  await rewriteUnderLock(t, resolveAssetsTarget(file), unsupported, marker);
+  const argv = ["alpha", "ok", "--assets", file, "--now", NOW];
+
+  const res = runStatusCommand(argv, { env: makeEnv(home), home, ops: opsMarking(marker) });
+
+  assert.equal(res.status, "handled", JSON.stringify(res));
+  assert.equal(res.exitCode, 1);
+  assert.equal(
+    res.stdout,
+    `action: assets changed during write; rerun orch.py status ${argv.join(" ")}\n`,
+  );
+  assert.equal(readFileSync(file, "utf8"), unsupported);
 });

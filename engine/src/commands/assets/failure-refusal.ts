@@ -6,9 +6,15 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { lockFilePath, pySplit } from "../landing/forge/state-files.ts";
 import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
-import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import {
+  deferNow,
+  deferralReason,
+  guarded,
+  handled,
+  type CommandResult,
+} from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
-import { appendRow, preflightSeal, scanRefusals } from "./failure-ledger.ts";
+import { appendRow, preflightAppend, scanRefusals } from "./failure-ledger.ts";
 
 export const REFUSAL_COMMAND_CHARS = 200;
 type LockHandle = ReturnType<typeof holdLockDb>;
@@ -202,6 +208,10 @@ function refusalRow(
   return base;
 }
 
+/** The answer of a writer that already holds a lock, so it no longer defers. */
+export const ledgerChangedAction = (real: string, argv: readonly string[]): string =>
+  `action: ledger changed during write; check ${real} and rerun ${argv.map(quoteOne).join(" ")}`;
+
 export function handleRefusalFailure(i: RefusalFailureInput): CommandResult {
   return guarded(() => {
     const { provider, runId } = i;
@@ -214,7 +224,7 @@ export function handleRefusalFailure(i: RefusalFailureInput): CommandResult {
       ]);
     if (i.hasSelect) deferNow("--select needs Python");
     const pre = scanRefusals(i.ledgerReal, i.repo, i.ref, i.role, runId);
-    if (pre.replay === undefined && i.writeFriction) preflightSeal(i.env);
+    if (pre.replay === undefined && i.writeFriction) preflightAppend(i.ledgerReal, i.env);
     try {
       return withRefusalsLock(
         i.ledgerReal,
@@ -257,6 +267,9 @@ export function handleRefusalFailure(i: RefusalFailureInput): CommandResult {
         return handled(1, [
           "action: restore ledger access and rerun failure to determine whether a retry remains",
         ]);
+      // The ledger folder and the lock may exist by now, so this run no longer defers.
+      if (deferralReason(error) !== undefined)
+        return handled(1, [ledgerChangedAction(i.ledgerReal, i.argv)]);
       throw error;
     }
   });
