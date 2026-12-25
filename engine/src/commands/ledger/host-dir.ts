@@ -43,11 +43,17 @@ const isRegular = (path: string): boolean => {
 
 export function hostIdPath(env: Env): string {
   const [xdg, home] = [env.XDG_STATE_HOME ?? "", env.HOME ?? ""];
-  if (xdg !== "" && xdg.split("/").includes("..")) return deferNow("host id needs Python");
-  const state = xdg === "" ? (home === "" ? "" : join(home, ".local", "state")) : xdg;
-  return isAbsolute(state)
-    ? join(state, "agent-orchestration", "host-id")
-    : deferNow("host id needs Python");
+  const base = xdg === "" ? home : xdg;
+  if (
+    !isAbsolute(base) ||
+    base.startsWith("//") ||
+    base.includes("\0") ||
+    base.includes("\ufffd") ||
+    base.split("/").includes("..")
+  )
+    return deferNow("host id needs Python");
+  const state = xdg === "" ? join(base, ".local", "state") : base;
+  return join(state, "agent-orchestration", "host-id");
 }
 
 export function resolveLedgerDir(dir: string): { realDir: string; missing: boolean } {

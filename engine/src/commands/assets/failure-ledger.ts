@@ -199,7 +199,10 @@ export function appendRow(
     return;
   }
   const [repo, ref, hash] = [String(row.repo), String(row.ref), String(row.error_hash)];
-  if (hasDup(real, repo, ref, hash)) return;
+  if (hasDup(real, repo, ref, hash)) {
+    prepareHostId(env.env).ensure();
+    return;
+  }
   try {
     appendLine(
       real,
@@ -213,5 +216,6 @@ export function appendRow(
     );
   } catch (err) {
     if (!(err instanceof DuplicateRow)) throw err;
+    prepareHostId(env.env).ensure();
   }
 }

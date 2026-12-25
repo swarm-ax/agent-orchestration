@@ -239,7 +239,10 @@ export function appendUsage(
   return withLedgerLock(real, () => {
     resolveLedger(real); // the layout may have changed while this writer waited
     const seen = scan(real, key) ?? deferNow(PARTIAL);
-    if (seen.found) return false;
+    if (seen.found) {
+      prepareHostId(env).ensure();
+      return false;
+    }
     appendRow(real, typeof prepared === "string" ? () => prepared : prepared, seen.fresh);
     return true;
   });

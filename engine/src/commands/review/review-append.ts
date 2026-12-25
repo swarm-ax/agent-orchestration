@@ -14,6 +14,7 @@ import {
   hostLine,
   ledgerPath,
   prepareHostId,
+  prepareLedgerDir,
   rolledUp,
 } from "../ledger/store.ts";
 import { isMap, put, truthy } from "./projection.ts";
@@ -187,9 +188,10 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
     companion?: Row,
   ) => {
     const store: { begun: boolean; seen?: Seen } = { begun: false };
+    let real = "";
     try {
       const rotateAt = rotation();
-      const real = ledgerPath(path, true);
+      real = ledgerPath(path, true);
       const sealed = (id: string, event: Row) => {
         const key = env.key?.() ?? randomUUID().replaceAll("-", "");
         const seal = { host: id, key, version: env.skillVersion };
@@ -213,7 +215,11 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
       appendLine(real, line, env.durable !== false, admitted, begin, rotateAt);
       return undefined;
     } catch (error) {
-      if (error instanceof Held) return error.message;
+      if (error instanceof Held) {
+        prepareLedgerDir(real);
+        prepareHostId(env.env).ensure();
+        return error.message;
+      }
       // Only a failure after the rotation's rename or the first byte is an AppendFailed; anything
       // earlier changed nothing.
       if (store.begun || error instanceof AppendFailed) throw error;
