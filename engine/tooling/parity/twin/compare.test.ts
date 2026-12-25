@@ -1,6 +1,7 @@
 // #617 twin replay T1: the comparison of one call's Python and engine runs, each over its own copy
 // that started equal: exit code, stdout and stderr by line, and every path either side touched.
-// Given Python's second run, only what Python's two runs agree on is compared.
+// Given Python's second run, only what Python's two runs agree on is compared: a JSON line field
+// by field, and a file's kind of bytes.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -291,4 +292,57 @@ void test("with Python's second run, what Python's two runs leave otherwise is n
     "a path one of Python's runs removed and the other kept",
   );
   assert.deepEqual(twice(drop, {}, drop), [{ where: "tree", path: "plans/p.md", what: "touched" }]);
+});
+
+void test("with Python's second run, a JSON line is compared field by field where they agree", () => {
+  const lease = (token: string) => `{"owner":"t-1","state":"held","token":"${token}"}\n`;
+  const at = "plans/lease.json";
+  const kept = (token: string) => ({ write: put(at, lease(token)), stdout: lease(token) });
+  const broken = { write: put(at, '{"broken":true}\n'), stdout: '{"broken":true}\n' };
+  const tree = { where: "tree", path: at, what: "content", line: 1 } as const;
+  const [first, steady] = [kept("aa"), kept("bb")];
+  assert.deepEqual(compare(first, broken, null, new Set(), steady), [
+    { where: "stdout", line: 1 },
+    tree,
+  ]);
+  assert.deepEqual(compare(first, kept("cc"), null, new Set(), steady), [], "only the token");
+  const extra = (line: string) => ({ stdout: `${line}\n` });
+  const json = (one: string, two: string, three: string) =>
+    compare(extra(one), extra(two), null, new Set(), extra(three));
+  assert.deepEqual(
+    json('{"a":{"n":1,"t":"x"}}', '{"a":{"n":2,"t":"z"}}', '{"a":{"n":1,"t":"y"}}'),
+    [{ where: "stdout", line: 1 }],
+  );
+  assert.deepEqual(json('{"n":1,"t":"x"}', '{"n":1,"t":"z","more":1}', '{"n":1,"t":"y"}'), [
+    { where: "stdout", line: 1 },
+  ]);
+  assert.deepEqual(
+    json('{"n":1,"t":"x"}', '{"n":1,"t":"z"}', '{"n":1}'),
+    [],
+    "a key one run lacks",
+  );
+  assert.deepEqual(json('[1,"x"]', '[2,"z"]', '[1,"y"]'), [{ where: "stdout", line: 1 }]);
+  assert.deepEqual(json('[1,"x"]', '[1,"z",3]', '[1,"y"]'), [{ where: "stdout", line: 1 }]);
+  assert.deepEqual(json('[1,"x"]', "[2]", '[1,"y",3]'), [], "arrays of another length");
+  assert.deepEqual(json('{"n":1,"t":"x"}', "[1]", '{"n":1,"t":"y"}'), [
+    { where: "stdout", line: 1 },
+  ]);
+  assert.deepEqual(json("tok aa", "broken", "tok bb"), [], "a line that is not JSON");
+  assert.deepEqual(json("tok aa", '{"a":1}', "tok bb"), [], "JSON only from the engine");
+  assert.deepEqual(json('"aa"', "broken", '"bb"'), [], "a JSON scalar the two runs differ on");
+});
+
+void test("with Python's second run, the engine's file of another kind of bytes differs", () => {
+  const at = "plans/p.state";
+  const stamped = (ms: number) => ({ write: put(at, `t ${new Date(START + ms).toISOString()}\n`) });
+  const bytes = { write: put(at, new Uint8Array([0xff, 0xfe])) };
+  const content = [{ where: "tree", path: at, what: "content" }];
+  assert.deepEqual(compare(stamped(100), bytes, WINDOW, new Set(), stamped(300)), content);
+  const other = { write: put(at, new Uint8Array([0xff, 0xfd])) };
+  assert.deepEqual(compare(bytes, stamped(100), WINDOW, new Set(), other), content);
+  assert.deepEqual(
+    compare(stamped(100), bytes, WINDOW, new Set(), other),
+    [],
+    "Python's runs disagree",
+  );
 });
