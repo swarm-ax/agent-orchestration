@@ -39,6 +39,7 @@ function makeEnv(home: string, extra?: Record<string, string>): NodeJS.ProcessEn
     HOME: home,
     TMPDIR: home,
     ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    AO_NATIVE: "0",
     AO_REQUIRE_ENGINE_SANDBOX: "1",
     ...extra,
   };
@@ -412,6 +413,46 @@ const DEFER_CASES: readonly {
     label: "flag value starting with dash defers",
     initial: RICH_FIXTURE,
     argv: () => ["alpha", "ok", "--assets", "-bad", "--now", NOW],
+  },
+  {
+    label: "quoted provider id defers before lock K",
+    initial: 'version: 1\nproviders:\n  - id: "codex"\n    status: ok\n',
+    argv: (f) => ["codex", "ok", "--assets", f, "--now", NOW],
+  },
+  {
+    label: "provider id in second key position defers before lock K",
+    initial: "version: 1\nproviders:\n  - status: ok\n    id: codex\n",
+    argv: (f) => ["codex", "ok", "--assets", f, "--now", NOW],
+  },
+  {
+    label: "unindented providers list defers before lock K",
+    initial: "version: 1\nproviders:\n- id: codex\n  status: ok\n",
+    argv: (f) => ["codex", "ok", "--assets", f, "--now", NOW],
+  },
+  {
+    label: "duplicate providers key defers before lock K",
+    initial: "version: 1\nproviders:\n  - id: alpha\nproviders:\n  - id: beta\n",
+    argv: (f) => ["beta", "ok", "--assets", f, "--now", NOW],
+  },
+  {
+    label: "casefold-expanding provider name on existing file defers before lock K",
+    initial: "version: 1\nproviders:\n  - id: ss\n    status: ok\n",
+    argv: (f) => ["\u00df", "ok", "--assets", f, "--now", NOW],
+  },
+  {
+    label: "non-ASCII Unicode digits in --now defer",
+    initial: RICH_FIXTURE,
+    argv: (f) => ["alpha", "ok", "--assets", f, "--now", "2026-12-25T05:06:07+\u0661\u0661:00"],
+  },
+  {
+    label: "single-digit fractional seconds in --now defer",
+    initial: RICH_FIXTURE,
+    argv: (f) => ["alpha", "ok", "--assets", f, "--now", "2026-12-25T05:06:07.5+00:00"],
+  },
+  {
+    label: "colonless timezone offset in --now defers",
+    initial: RICH_FIXTURE,
+    argv: (f) => ["alpha", "ok", "--assets", f, "--now", "2026-12-25T05:06:07+0200"],
   },
 ];
 

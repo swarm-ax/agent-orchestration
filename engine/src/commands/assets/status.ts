@@ -38,9 +38,9 @@ type ParsedStatus = {
 const CLEAR_ON_OK: readonly string[] = ["exhausted_until", "status_note", "unparsed"];
 const NO_CLEAR: readonly string[] = [];
 const VALUED_FLAGS = new Set(["--assets", "--now", "--catalog"]);
-const DATE_ONLY = pythonRegex(String.raw`^(\d{4})-(\d\d)-(\d\d)\Z`);
+const DATE_ONLY = pythonRegex(String.raw`^([0-9]{4})-([0-9]{2})-([0-9]{2})\Z`);
 const ISO_TIME = pythonRegex(
-  String.raw`^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,6}))?)?([+-])?(\d\d)?:?(\d\d)?\Z`,
+  String.raw`^([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{3}|[0-9]{6}))?)?(?:([+-])([0-9]{2}):([0-9]{2}))?\Z`,
 );
 const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -172,7 +172,34 @@ function decodeUtf8(bytes: Buffer): string {
   }
 }
 
-function preflightTarget(targetArg: string, ops: AssetsFileOps): boolean {
+function applyStatusTransform(
+  bytes: Buffer,
+  exists: boolean,
+  parsed: ParsedStatus,
+  nowIso: string,
+): Buffer | undefined {
+  const originalText = exists ? decodeUtf8(bytes) : undefined;
+  if (originalText !== undefined) admitAssetsMapping(originalText);
+  const original = originalText === undefined ? [] : splitLines(originalText);
+  const base = prepareAssetsLines(originalText, nowIso);
+  const clearKeys = parsed.state === "ok" ? CLEAR_ON_OK : NO_CLEAR;
+  const next = editProviderLines(
+    base,
+    parsed.provider,
+    { status: parsed.state },
+    nowIso,
+    clearKeys,
+  );
+  const rendered = finalizeAssetsText(original, next);
+  return rendered === undefined ? undefined : Buffer.from(rendered, "utf8");
+}
+
+function preflightTarget(
+  targetArg: string,
+  parsed: ParsedStatus,
+  nowIso: string,
+  ops: AssetsFileOps,
+): boolean {
   let realPath: string;
   try {
     realPath = resolveAssetsTarget(targetArg, ops);
@@ -185,9 +212,14 @@ function preflightTarget(targetArg: string, ops: AssetsFileOps): boolean {
   } catch {
     deferNow("assets target unreadable");
   }
-  if (snapshot === undefined) return false;
+  if (snapshot === undefined) {
+    applyStatusTransform(Buffer.alloc(0), false, parsed, nowIso);
+    return false;
+  }
   const assets = admitAssetsMapping(decodeUtf8(snapshot.bytes));
-  return preference(assets, "daemon.durability") === "on";
+  const durability = preference(assets, "daemon.durability") === "on";
+  applyStatusTransform(snapshot.bytes, true, parsed, nowIso);
+  return durability;
 }
 
 /** Run native `status <provider> ok|low` over K2a transaction and K2b line edits. */
@@ -202,27 +234,12 @@ export function runStatusCommand(
     const nowIso = formatStatusNow(parsed.now, env);
     const ops: AssetsFileOps = { ...nodeAssetsFileOps(), ...options?.ops };
     const targetArg = parsed.assets ?? assetsPath(env, home);
-    const durability = preflightTarget(targetArg, ops);
-    const clearKeys = parsed.state === "ok" ? CLEAR_ON_OK : NO_CLEAR;
+    const durability = preflightTarget(targetArg, parsed, nowIso, ops);
     const rerunArgv = options?.rerunArgv ?? ["orch.py", "status", ...argv];
     try {
       editAssetsTransaction(
         targetArg,
-        ({ bytes, exists }) => {
-          const originalText = exists ? decodeUtf8(bytes) : undefined;
-          if (originalText !== undefined) admitAssetsMapping(originalText);
-          const original = originalText === undefined ? [] : splitLines(originalText);
-          const base = prepareAssetsLines(originalText, nowIso);
-          const next = editProviderLines(
-            base,
-            parsed.provider,
-            { status: parsed.state },
-            nowIso,
-            clearKeys,
-          );
-          const rendered = finalizeAssetsText(original, next);
-          return rendered === undefined ? undefined : Buffer.from(rendered, "utf8");
-        },
+        ({ bytes, exists }) => applyStatusTransform(bytes, exists, parsed, nowIso),
         {
           argv: rerunArgv,
           create: true,
