@@ -94,7 +94,7 @@ core._review_deltas._has_full_coverage = lambda reviews, base, delta: note(
     "fullCoverage", state["coverage"], [row for _, row in reviews], base, delta)
 core._repo_identity.checkout_identity = lambda *args, **kwargs: set()
 core._repo_identity.ref_rows = lambda *args, **kwargs: None
-cap.refresh_locked_scope = lambda core: False
+cap.refresh_locked_scope = lambda core, _inv=None: False
 cap.validate_new_round = lambda *args: ([], None, None)
 
 def history_stub(core, path, repo, ref, assets, *, snapshots):
