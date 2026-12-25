@@ -5,6 +5,7 @@ import process from "node:process";
 import { dispatch } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
 import { reviewStream } from "./reviews.ts";
+import { prepareBridgeArgv } from "./slice-router/bridge-discovery.ts";
 
 const hookUsage = "usage: python3 -S orch.py hook probe < event.json";
 const probeLimit = 16_384;
@@ -99,6 +100,17 @@ function useDaemonClient(): boolean {
   );
 }
 
+async function runCommand(
+  argv: string[],
+  ported: ((argv: string[]) => Promise<number | undefined>) | undefined,
+  native: boolean | undefined,
+): Promise<number | undefined> {
+  const done = await ported?.(argv);
+  if (done !== undefined) return done;
+  const prepared = prepareBridgeArgv(argv);
+  return prepared.status === "exit" ? prepared.code : dispatch(prepared.argv, undefined, native);
+}
+
 /** `ported` runs a command in TypeScript when the settings opt in (`slice-router/wire.ts`). */
 export async function main(
   ported?: (argv: string[]) => Promise<number | undefined>,
@@ -144,10 +156,7 @@ export async function main(
     const { rpcDispatch } = await import("./daemon-rpc.ts");
     return rpcDispatch(native);
   }
-  if (process.argv[2] !== "hook") {
-    const argv = process.argv.slice(2);
-    return (await ported?.(argv)) ?? dispatch(argv, undefined, native);
-  }
+  if (process.argv[2] !== "hook") return runCommand(process.argv.slice(2), ported, native);
   return hook();
 }
 

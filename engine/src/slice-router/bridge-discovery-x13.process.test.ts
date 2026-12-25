@@ -1,0 +1,287 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+import { parseYaml, type YamlMap } from "../core/yaml.ts";
+import { buildDiscoveryCache, writeDiscoveryCache } from "../host/discovery.ts";
+
+const ENGINE_ROOT = resolve(import.meta.dirname, "../..");
+const CLI = join(ENGINE_ROOT, "src/cli.ts");
+const NATIVE = join(ENGINE_ROOT, "src/native.ts");
+
+const SIBLING_ASSETS = `providers:
+  - id: claude
+    type: subscription
+    status: ok
+    probe: { kind: claude }
+    models: [claude-opus-5-5]
+  - id: claude_extra
+    type: subscription
+    status: ok
+    probe: { kind: claude }
+    models: [claude-opus-5-5]
+  - id: codex
+    type: subscription
+    status: ok
+    probe: { kind: codex }
+    models: [gpt-6-2-sol]
+harnesses:
+  t3:
+    providers:
+      claude: [claude-opus-5-5]
+      claude_extra: [claude-opus-5-5]
+      codex: [gpt-6-2-sol]
+`;
+
+function withTemp(fn: (dir: string, assets: string, binDir: string, logFile: string) => void) {
+  const dir = mkdtempSync(join(tmpdir(), "ao-x13-"));
+  try {
+    const assets = join(dir, "assets.yaml");
+    writeFileSync(assets, SIBLING_ASSETS, "utf8");
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const logFile = join(dir, "py-called.txt");
+    const shim = join(binDir, "python3");
+    writeFileSync(
+      shim,
+      `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const idx = args.findIndex((a) => a === "--cli" || a.endsWith("orch.py"));
+fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(idx >= 0 ? args.slice(idx + 1) : args));
+process.stdout.write("shim-ok\\n");
+`,
+      "utf8",
+    );
+    chmodSync(shim, 0o755);
+    fn(dir, assets, binDir, logFile);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function isoEnv(
+  dir: string,
+  assets: string,
+  binDir: string,
+  extra: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {
+    ...process.env,
+    PATH: `${binDir}:${process.env.PATH ?? ""}`,
+    HOME: dir,
+    XDG_STATE_HOME: join(dir, "state"),
+    XDG_CONFIG_HOME: join(dir, "config"),
+    XDG_CACHE_HOME: join(dir, "cache"),
+    AGENT_ORCHESTRATION_ASSETS: assets,
+    AO_ENGINE: "hybrid",
+    _AO_RELEASED: undefined,
+    T3CODE_THREAD_ID: undefined,
+    T3_ENVIRONMENT_ID: undefined,
+    AGENT_ORCHESTRATION_HARNESS: undefined,
+    ...extra,
+  };
+  for (const [k, v] of Object.entries(out)) {
+    if (v === undefined) delete out[k];
+  }
+  return out;
+}
+
+void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (inline, @txt, @caps, spec) via cli.ts and native.ts", () => {
+  withTemp((dir, assets, binDir, logFile) => {
+    const partialTxt = join(dir, "partial.txt");
+    writeFileSync(partialTxt, "claude:claude-opus-5-5\n", "utf8");
+    const partialCaps = join(dir, "partial-caps.json");
+    writeFileSync(
+      partialCaps,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "claude", canRunChildTask: true, models: ["claude-opus-5-5"] },
+        ],
+      }),
+      "utf8",
+    );
+    const partialSpec = join(dir, "partial.launch.yaml");
+    writeFileSync(partialSpec, "available: claude:claude-opus-5-5\n", "utf8");
+    const badHarnessSpec = join(dir, "bad-h.launch.yaml");
+    writeFileSync(badHarnessSpec, 'harness: "a b"\navailable: claude:claude-opus-5-5\n', "utf8");
+
+    const assertHeld = (
+      entry: string,
+      args: readonly string[],
+      extra: Record<string, string | undefined>,
+      label: string,
+    ) => {
+      rmSync(logFile, { force: true });
+      const r = spawnSync(process.execPath, [entry, ...args], {
+        cwd: dir,
+        encoding: "utf8",
+        env: isoEnv(dir, assets, binDir, extra),
+      });
+      assert.equal(r.status, 1, `${label}: stdout=${r.stdout} stderr=${r.stderr}`);
+      assert.ok(r.stdout.includes("error:"), `${label}: ${r.stdout}`);
+      assert.ok(r.stdout.includes("action:"), `${label}: ${r.stdout}`);
+      assert.equal(existsSync(logFile), false, `${label}: Python must not be called`);
+    };
+
+    // (a) invalid harness/env + inline, @txt, or partial spec on select, launch, escalate, land-check
+    for (const [eLabel, entry] of [
+      ["cli.ts", CLI],
+      ["native.ts", NATIVE],
+    ] as const) {
+      for (const [vLabel, extra, prefix] of [
+        ["space harness", { AGENT_ORCHESTRATION_HARNESS: "my harness" }, []],
+        ["colon envId", { T3CODE_THREAD_ID: "t-a", T3_ENVIRONMENT_ID: "env:1" }, []],
+        ["slash --harness", {}, ["--harness", "a/b"]],
+      ] as const) {
+        assertHeld(
+          entry,
+          [
+            ...prefix,
+            "select",
+            "--complexity",
+            "low",
+            "--risk",
+            "low",
+            "--available",
+            "claude:claude-opus-5-5",
+          ],
+          extra,
+          `${eLabel} ${vLabel} select inline`,
+        );
+        assertHeld(
+          entry,
+          [...prefix, "escalate", "--ref", "item-1", "--available", `@${partialTxt}`],
+          extra,
+          `${eLabel} ${vLabel} escalate @txt`,
+        );
+        assertHeld(
+          entry,
+          [...prefix, "land-check", "--ref", "item-1", "--available", "claude:claude-opus-5-5"],
+          extra,
+          `${eLabel} ${vLabel} land-check inline`,
+        );
+        assertHeld(
+          entry,
+          [...prefix, "launch", partialSpec],
+          extra,
+          `${eLabel} ${vLabel} launch partial spec`,
+        );
+      }
+
+      // (b) valid session + launch --harness "a b" or spec harness "a b" + partial list
+      assertHeld(
+        entry,
+        ["launch", "--harness", "a b", "--available", "claude:claude-opus-5-5", partialSpec],
+        { T3CODE_THREAD_ID: "t-b" },
+        `${eLabel} launch --harness "a b"`,
+      );
+      assertHeld(
+        entry,
+        ["launch", badHarnessSpec],
+        { T3CODE_THREAD_ID: "t-b" },
+        `${eLabel} launch spec harness "a b"`,
+      );
+
+      // (c) invalid env + partial @caps.json -> HOLD through offeredPairs check
+      assertHeld(
+        entry,
+        ["select", "--complexity", "low", "--risk", "low", "--available", `@${partialCaps}`],
+        { T3CODE_THREAD_ID: "t-c", T3_ENVIRONMENT_ID: "env:1" },
+        `${eLabel} colon envId + partial @caps.json`,
+      );
+      assertHeld(
+        entry,
+        ["escalate", "--ref", "item-1", "--available", `@${partialCaps}`],
+        { AGENT_ORCHESTRATION_HARNESS: "my harness" },
+        `${eLabel} space harness + partial @caps.json`,
+      );
+    }
+
+    // Released commands (check, item, log, dispatch-check): untouched (no argv/output/disk change, no discover action)
+    const unpinned = join(dir, "unpinned.yaml");
+    writeFileSync(unpinned, SIBLING_ASSETS, "utf8");
+    const relEnv = isoEnv(dir, unpinned, binDir, {
+      AO_ENGINE: undefined,
+      _AO_RELEASED: "1",
+      T3CODE_THREAD_ID: "t-rel",
+    });
+    const relCache = join(dir, "state/agent-orchestration/discovery/t3.json");
+    for (const [eLabel, entry] of [
+      ["cli.ts", CLI],
+      ["native.ts", NATIVE],
+    ] as const) {
+      for (const args of [
+        ["check", "--available", `@${partialCaps}`],
+        ["item", "missing.md", "a"],
+        ["log", "--event", "select"],
+        ["dispatch-check"],
+      ]) {
+        const r = spawnSync(process.execPath, [entry, ...args], {
+          cwd: dir,
+          encoding: "utf8",
+          env: relEnv,
+        });
+        assert.ok(!r.stdout.includes("discover"), `${eLabel} ${args[0]}: ${r.stdout}`);
+        assert.ok(!r.stderr.includes("discover"), `${eLabel} ${args[0]}: ${r.stderr}`);
+        assert.equal(existsSync(relCache), false, `${eLabel} ${args[0]} must not write cache`);
+      }
+    }
+
+    // X6: preferences.runtime.slice_overrides.<cmd>: python disables bridge injection
+    const overrideAssets = join(dir, "override.yaml");
+    writeFileSync(
+      overrideAssets,
+      `preferences:\n  runtime:\n    engine: hybrid\n    slice_overrides:\n      escalate: python\n${SIBLING_ASSETS}`,
+      "utf8",
+    );
+    writeDiscoveryCache(
+      relCache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        assets: parseYaml(SIBLING_ASSETS) as YamlMap,
+        providers: [
+          { id: "claude", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "claude_extra", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
+    );
+    rmSync(logFile, { force: true });
+    const rOv = spawnSync(process.execPath, [CLI, "escalate", "--ref", "item-1"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: isoEnv(dir, overrideAssets, binDir, { T3CODE_THREAD_ID: "t-ov", AO_ENGINE: "hybrid" }),
+    });
+    assert.equal(rOv.status, 0, `X6: ${rOv.stderr}`);
+    assert.deepEqual(JSON.parse(readFileSync(logFile, "utf8")), ["escalate", "--ref", "item-1"]);
+
+    // Rerun without --available (land-check / escalate with fresh cache) injects --available @<cache>
+    rmSync(logFile, { force: true });
+    const rLc = spawnSync(process.execPath, [CLI, "land-check", "--ref", "item-1"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: isoEnv(dir, overrideAssets, binDir, { T3CODE_THREAD_ID: "t-lc", AO_ENGINE: "hybrid" }),
+    });
+    assert.equal(rLc.status, 0, `land-check: ${rLc.stderr}`);
+    assert.deepEqual(JSON.parse(readFileSync(logFile, "utf8")), [
+      "land-check",
+      "--ref",
+      "item-1",
+      "--available",
+      `@${relCache}`,
+    ]);
+  });
+});
