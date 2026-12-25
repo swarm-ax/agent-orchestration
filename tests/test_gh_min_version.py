@@ -46,6 +46,6 @@ class GhVersionTests(unittest.TestCase):
             script = Path(__file__).resolve().parents[1] / "skills/agent-orchestration/scripts/orch.py"
             for extra in ([], ["--full"]):
                 result = subprocess.run([sys.executable, str(script), "check", *extra],
-                                        env={**os.environ, "PATH": directory}, capture_output=True, text=True)
+                                        env={**os.environ, "PATH": directory, "_AO_HANDED_OFF": "1"}, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("upgrade GitHub CLI (gh) to >= 2.48", result.stdout)

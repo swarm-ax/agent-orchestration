@@ -1,12 +1,17 @@
 # Native engine installer
 
-The bundled skill and `bin/orch` default to Python. Run `sh scripts/orch install` from the skill
+The bundled skill and `bin/orch` default to Python except for the commands listed in `RELEASED`
+(`check` in `orch-launcher.sh`), which the engine answers by default when `AO_ENGINE` is empty
+(roll back by deleting the word from `RELEASED`, setting
+`preferences.runtime.slice_overrides: {check: python}` on one host—including `AO_ENGINE=hybrid`
+hosts—or setting `AO_ENGINE=python` for all commands). Run `sh scripts/orch install` from the skill
 to download and verify its pinned engine, then set `AO_ENGINE=ts` to use it. With this opt-in,
 `AO_NATIVE=0` selects Python and `AO_NATIVE=require` refuses fallback. Python selection and hosts
 without a published build always keep the Python route. The skill looks up the exact pin on disk.
 
-When `AO_ENGINE` selects the engine and no verified binary matches the pin, the call answers on
-Python at once. When `preferences.runtime.engine_install` or `AO_ENGINE_INSTALL` allows it
+When `AO_ENGINE` or a `RELEASED` command routes to the engine and no verified binary matches the
+pin, the call answers on Python at once. When `preferences.runtime.engine_install` or
+`AO_ENGINE_INSTALL` allows it
 ([setting](../../../skills/agent-orchestration/references/assets-updates.md#runtime-overrides)), it
 also starts the same `sh scripts/orch install` detached, with the launcher's own
 `--background` flag. `python3` starts it in its own session with input and output on `/dev/null`
@@ -14,9 +19,10 @@ and no other descriptor of the caller. Nothing starts and nothing is printed wit
 without `curl` or `wget`, when the nearest existing cache folder is not writable, or when the cache
 path is relative or holds an empty, `.` or `..` component. Otherwise nothing starts when the install
 would refuse the cache or while another install holds a lock younger than 10 minutes. Under `ask`
-nothing starts: the one call that creates `.asked` for the pin prints one `action:` line naming the
-install command and the setting. No call creates it while the install would refuse the cache, and
-`scripts/orch check` prints the line on every miss, even then. Neither looks at the lock. The
+nothing starts: when `AO_ENGINE` selects the engine, the one call that creates `.asked` for the pin
+prints one `action:` line naming the install command and the setting (and `scripts/orch check`
+prints the line on every miss, even while the install would refuse the cache); hosts without
+`AO_ENGINE` print nothing. Neither looks at the lock. The
 background install takes the `.install` lock or leaves at once. It takes over a lock older than 10
 minutes and deletes the partial downloads nobody wrote to for as long. A failure writes `.retry`
 (the next allowed time, 10 minutes and then 1 hour later, the count and the reason) and

@@ -461,7 +461,7 @@ function runBoth(spec: Case, dir: string): { port: OpsCommandResult; python?: Op
   if (spec.defers === true) return { port };
   const run = spawnSync(orch.file, [...orch.lead, spec.command, ...args], {
     cwd,
-    env: { ...env, PYTHONDONTWRITEBYTECODE: "1" },
+    env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
     encoding: "utf8",
     timeout: 20000,
   });

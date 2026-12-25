@@ -63,12 +63,15 @@ class BridgeChecks(unittest.TestCase):
         shim.write_text('#!/bin/sh\necho "$1" >> calls\nexec ' + shlex.quote(sys.executable) + ' "$@"\n')
         shim.chmod(0o700)
 
-    def invoke(self, entry, args, children, data=b""):
+    def invoke(self, entry, args, children, data=b"", env=None):
         self.calls.write_bytes(b"")
         result = subprocess.run([*entry, *args], input=data, capture_output=True, timeout=30,
-                                cwd=self.root, env=self.env)
+                                cwd=self.root, env=self.env if env is None else env)
         self.assertEqual(self.calls.read_text().splitlines(), ["-I"] * children, result.stderr)
         return result.returncode, result.stdout, result.stderr
+
+    def oracle(self, args, data=b""):
+        return self.invoke([sys.executable, "-I", SCRIPT], args, 0, data, {**self.env, "_AO_HANDED_OFF": "1"})
 
     def test_skill_files_come_from_the_launcher_folder(self):
         skill = self.root / "installed"
@@ -113,6 +116,7 @@ class BridgeChecks(unittest.TestCase):
             shim = self.root / name
             shim.write_text('#!/bin/sh\necho unexpected >> calls\nexit 99\n')
             shim.chmod(0o700)
+        self.env["AO_ENGINE_SHADOW"] = "0"
         for engine in ("python", "hybrid", "ts"):
             for pin in ("", engine):
                 self.env["AO_ENGINE"] = engine if not pin else ""
@@ -130,7 +134,7 @@ class BridgeChecks(unittest.TestCase):
                         status, _, errors = self.invoke(entry, args, 0)
                         self.assertEqual(status, 0, errors)
                         ported = args in (["severity"], ["check"], ["history"]) or (args in (ranking, ladder) and not pin)
-                        children = 0 if ported and engine == "ts" else 1
+                        children = 0 if (ported and engine == "ts") or (args == ["check"] and engine == "hybrid") else 1
                         self.assertEqual(self.invoke(ENTRY, args, children)[0], status)
 
     def test_hot_path_file_access(self):
@@ -288,7 +292,7 @@ while True:
         statuses = set()
         for args in cases:
             with self.subTest(args=args):
-                expected = self.invoke([sys.executable, "-I", SCRIPT], args, 0)
+                expected = self.oracle(args)
                 statuses.add(expected[0])
                 self.assertEqual(self.invoke(ENTRY, args, int(args[:1] != ["hook"])), expected)
         self.assertEqual(statuses, {0, 1, 2})
@@ -303,15 +307,15 @@ while True:
         for args in (["--help"], ["--harness", "bad harness", "severity"],
                      ["history", "--ledger", "file with spaces"], ["not-a-command"]):
             with self.subTest(args=args):
-                expected = self.invoke([sys.executable, "-I", SCRIPT], args, 0)
+                expected = self.oracle(args)
                 self.assertEqual(self.invoke(ENTRY, args, 1), expected)
         self.assertEqual(self.invoke(ENTRY, ["hook", "probe"], 0, b"{}"), (0, b"", b""))
 
     def test_cli_inherits_stdin(self):
         args = ["dispatch-check", "--ref", "sample", "--expected", "codex:gpt-6.2-sol@low",
                 "--observed", "-", "--ledger", self.ledger.name]
-        expected = self.invoke([sys.executable, "-I", SCRIPT], args, 0, b"[]")
-        self.assertNotEqual(expected, self.invoke([sys.executable, "-I", SCRIPT], args, 0))
+        expected = self.oracle(args, b"[]")
+        self.assertNotEqual(expected, self.oracle(args))
         self.assertEqual(self.invoke(ENTRY, args, 1, b"[]"), expected)
 
     def rpc(self, request):
@@ -409,7 +413,7 @@ while True:
 
     def test_structured_behavior(self):
         args = ["board", "--json", "--plans-dir", ".", "--now", "2026-11-20T21:00:00Z"]
-        status, output, errors = self.invoke([sys.executable, "-I", SCRIPT], args, 0)
+        status, output, errors = self.oracle(args)
         self.assertEqual((status, errors), (0, b""))
         reply = self.rpc({"jsonrpc": "2.0", "id": 1, "method": "query",
                           "params": {"command": args[0], "argv": args[1:]}})
@@ -486,8 +490,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 with self.subTest(sig=sig, group=group):
                     self.interrupt(sig, group=group)
                     self.assertEqual(self.ledger.read_bytes(), before)
-                    self.assertEqual(self.invoke([sys.executable, "-I", SCRIPT],
-                                                 ["history", "--ledger", self.ledger.name], 0)[0], 0)
+                    self.assertEqual(self.oracle(["history", "--ledger", self.ledger.name])[0], 0)
 
     def test_realtime_exit_status(self):
         if hasattr(signal, "SIGRTMIN"):

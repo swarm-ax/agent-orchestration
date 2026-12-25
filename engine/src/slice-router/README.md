@@ -49,13 +49,18 @@ in either place wins.
 
 `ts` asks the engine for every command. `hybrid` asks it only for the forms of approved cutover
 stages (`stages.ts`), and runs every other command or form, followed commands included, on the bridge
-as `python` does. Only stage 1 is approved: `classify`, `policy` without `--check`, `plan-check` and
-`operator-turn status`. A `slice_overrides` entry of `python` moves one command back.
+as `python` does. Stage 1 (`classify`, `policy` without `--check`, `plan-check`,
+`operator-turn status`) and the released command `check` are approved. A `slice_overrides` entry of
+`python` moves one command back (including on `AO_ENGINE=hybrid` hosts).
 Until a form has its 50 comparisons with 0 differences, Python answers its calls, compared or not:
-the proven forms are the constant `PROVEN` in `stages.ts`, empty for now. An uncompared call of any
+the proven forms are the constant `PROVEN` in `stages.ts` (`check`). An uncompared call of any
 other form goes straight to Python without starting the handler. A form is added only by a PR that
 cites its counts from `shadow-counts.ts`; nothing is promoted at run time. `ts` is unaffected. A
-compared call is answered by Python, proven or not (see Shadow comparison).
+compared call is answered by Python, proven or not (see Shadow comparison). When the launcher
+exports `_AO_RELEASED=1` for a command in `RELEASED` with neither `AO_ENGINE` nor
+`preferences.runtime.engine` set, the router selects `hybrid` without shadow comparison or
+`engine-calls` recording; hosts with an explicit `hybrid` pin or `AO_ENGINE=hybrid` keep their
+comparison and recording.
 
 | Entry                           | Runner                             | Commands                            | Hosting                       |
 | ------------------------------- | ---------------------------------- | ----------------------------------- | ----------------------------- |

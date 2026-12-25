@@ -196,7 +196,7 @@ for (const spec of cases) {
       }
       const run = spawnSync("python3", ["-I", orch, "check", ...(spec.args ?? [])], {
         cwd,
-        env,
+        env: { ...env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
         timeout: 30_000,
       });
@@ -297,7 +297,7 @@ for (const row of [
       const path = process.env.PATH ?? "";
       const python = spawnSync("python3", ["-I", orch, ...args], {
         ...options,
-        env: { HOME: home, PATH: path },
+        env: { HOME: home, PATH: path, _AO_HANDED_OFF: "1" },
       });
       // Without a PATH a clean run cannot have come from the Python bridge.
       const cli = spawnSync(process.execPath, [join(root, "engine/src/cli.ts"), ...args], {

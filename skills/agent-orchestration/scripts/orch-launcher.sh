@@ -117,10 +117,12 @@ background() {
   while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir=${dir%/*}; done
   [ -w "${dir:-/}" ] || return 0
   if ! wanted; then
-    if [ -n "$what" ]; then
-      [ "$1" != check ] || printf 'action: the launcher cannot read %s, so it downloads no engine. %s and rerun scripts/orch check\n' "$what" "$edit" >&2
-    elif [ "$choice" = ask ] && { asked || [ "$1" = check ]; }; then
-      tell "the pinned engine is not installed and $setting is ask; set it to auto to download it in the background"
+    if [ -n "${AO_ENGINE:-}" ]; then
+      if [ -n "$what" ]; then
+        [ "$1" != check ] || printf 'action: the launcher cannot read %s, so it downloads no engine. %s and rerun scripts/orch check\n' "$what" "$edit" >&2
+      elif [ "$choice" = ask ] && { asked || [ "$1" = check ]; }; then
+        tell "the pinned engine is not installed and $setting is ask; set it to auto to download it in the background"
+      fi
     fi
     return 0
   fi
@@ -147,6 +149,7 @@ has_python() {
 }
 
 python_cli() {
+  unset _AO_RELEASED
   if has_python; then
     exec python3 "$scripts/orch.py" "$@"
   fi
@@ -441,6 +444,9 @@ install_pin() {
   exit 0
 }
 
+# Commands the engine answers for everyone; delete one here to give it back to Python.
+RELEASED='check'
+
 skill_main() {
   # exec keeps $$: orch.py is this process or the engine's child, never asked to hand off again.
   export AO_PYTHON_CLI="$scripts/orch.py" _AO_LAUNCHER_PID=$$
@@ -453,7 +459,8 @@ skill_main() {
     Linux-aarch64|Linux-arm64) host=linux-arm64-musl ;;
     Darwin-arm64) host=darwin-arm64 ;;
     *)
-      printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
+      [ -z "${AO_ENGINE:-}" ] && [ "${1:-}" != install ] ||
+        printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
       [ "${1:-}" != install ] || exit 0
       python_cli "$@" ;;
   esac
@@ -466,7 +473,11 @@ skill_main() {
     [ -z "${AO_OFFLINE:-}" ] || manual 'unset AO_OFFLINE to download'
     command -v curl >/dev/null || command -v wget >/dev/null || manual 'install curl or wget'
   else
-    case ${AO_ENGINE:-python}:${AO_NATIVE:-} in python:*|*:0) python_cli "$@" ;; esac
+    unset _AO_RELEASED
+    if [ -z "${AO_ENGINE:-}" ] && [ -n "${1:-}" ] && [ -n "$RELEASED" ] && [ "${AO_NATIVE:-}" != 0 ]; then
+      case $1 in *' '*) ;; *) case " $RELEASED " in *" $1 "*) export _AO_RELEASED=1 ;; esac ;; esac
+    fi
+    case ${AO_ENGINE:-${_AO_RELEASED:-python}}:${AO_NATIVE:-} in python:*|*:0) python_cli "$@" ;; esac
     if [ "${AO_NATIVE:-}" = require ]; then unset AO_NATIVE; required=true; fi
     if [ -n "${AO_BIN_PATH:-}" ]; then
       case $AO_BIN_PATH in -*) ;; */*) usable "$AO_BIN_PATH" && run_native "$AO_BIN_PATH" "$@" ;; esac

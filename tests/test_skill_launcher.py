@@ -599,9 +599,14 @@ exec /bin/mv "$@"
                 result = self.call("--help", AO_ENGINE=engine)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(b"usage:", result.stdout)
-                self.assertIn(b"no engine build", result.stderr)
-                self.assertEqual(len(result.stderr.splitlines()), 1)
-            self.assertEqual(self.call("install").returncode, 0)
+                if engine:
+                    self.assertIn(b"no engine build", result.stderr)
+                    self.assertEqual(len(result.stderr.splitlines()), 1)
+                else:
+                    self.assertEqual(result.stderr, b"")
+            install = self.call("install", AO_ENGINE="")
+            self.assertEqual(install.returncode, 0)
+            self.assertIn(b"no engine build", install.stderr)
             self.assertFalse(self.cache.exists())
 
     def test_native_overrides_and_unsafe_parent(self):

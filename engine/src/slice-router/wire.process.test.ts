@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -67,6 +76,7 @@ function expectHandled(args: string[], env: Record<string, string>, assets?: str
   try {
     const expected = run(orch.file, [...orch.lead, ...args], dir, {
       PATH: process.env.PATH ?? "",
+      _AO_HANDED_OFF: "1",
     });
     const actual = viaCli(args, dir, env);
     assert.equal(actual.stderr.includes(bridgeFailure), false, actual.stderr);
@@ -127,6 +137,107 @@ await test("under hybrid, a later stage and a python slice override run the brid
   expectBridge(["operator-turn", "acquire", "--owner", "t-1"], { AO_ENGINE: "hybrid" });
   const pinned = `${engine("hybrid")}    slice_overrides:\n      classify: python\n`;
   expectBridge(["classify", ...rubric], {}, pinned);
+  const checkOverride = "preferences:\n  runtime:\n    slice_overrides:\n      check: python\n";
+  expectBridge(["check"], { AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "0" }, checkOverride);
+  expectBridge(["check"], { _AO_RELEASED: "1" }, checkOverride);
+});
+
+await test("_AO_RELEASED=1 answers check without Python and respects python pins", () => {
+  const clean = "version: 1\n";
+  expectHandled(["check"], { _AO_RELEASED: "1" }, clean);
+  expectBridge(["check"], { _AO_RELEASED: "1" }, engine("python"));
+  expectBridge(["check"], { _AO_RELEASED: "1", AO_ENGINE: "python" }, clean);
+});
+
+await test("released check through the launcher leaves no engine-calls record while explicit hybrid records", () => {
+  const launcher = join(root, "skills/agent-orchestration/scripts/orch");
+  const dir = sandbox("version: 1\n");
+  try {
+    const wrapper = join(dir.bin, "fake-engine");
+    writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`);
+    chmodSync(wrapper, 0o755);
+    const statePy = join(dir.home, "state-py");
+    const stateReleased = join(dir.home, "state-released");
+    const stateHybrid = join(dir.home, "state-hybrid");
+    const shared = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      AO_OFFLINE: "1",
+      AO_BIN_PATH: wrapper,
+    };
+    const expected = run(orch.file, [...orch.lead, "check"], dir, {
+      PATH: shared.PATH,
+      XDG_STATE_HOME: statePy,
+      _AO_HANDED_OFF: "1",
+    });
+    const released = run("/bin/sh", [launcher, "check"], dir, {
+      ...shared,
+      XDG_STATE_HOME: stateReleased,
+    });
+    assert.deepEqual(
+      [released.status, released.stdout, released.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    const listFiles = (rootDir: string, prefix = ""): string[] => {
+      if (!existsSync(rootDir)) return [];
+      const out: string[] = [];
+      for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
+        const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+        if (entry.isDirectory()) out.push(...listFiles(join(rootDir, entry.name), rel));
+        else out.push(rel);
+      }
+      return out.sort();
+    };
+    assert.deepEqual(listFiles(stateReleased), listFiles(statePy));
+    assert.equal(existsSync(join(stateReleased, "agent-orchestration")), false);
+
+    const hybrid = run("/bin/sh", [launcher, "check"], dir, {
+      ...shared,
+      AO_ENGINE: "hybrid",
+      AO_ENGINE_SHADOW: "0",
+      XDG_STATE_HOME: stateHybrid,
+    });
+    assert.deepEqual(
+      [hybrid.status, hybrid.stdout, hybrid.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    const recordsDir = join(stateHybrid, "agent-orchestration/engine-calls");
+    const files = readdirSync(recordsDir).filter((name) => name.endsWith(".jsonl"));
+    assert.equal(files.length, 1);
+    const row = JSON.parse(readFileSync(join(recordsDir, files[0] ?? ""), "utf8").trim()) as {
+      command?: string;
+    };
+    assert.equal(row.command, "check");
+  } finally {
+    dir.done();
+  }
+});
+
+await test("the real launcher with a python pin answers check in Python with no AO_ENGINE action line", () => {
+  const launcher = join(root, "skills/agent-orchestration/scripts/orch");
+  const dir = sandbox(`version: 1\n${engine("python")}`);
+  try {
+    const wrapper = join(dir.bin, "fake-engine");
+    writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`);
+    chmodSync(wrapper, 0o755);
+    const shared = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      AO_OFFLINE: "1",
+      AO_BIN_PATH: wrapper,
+    };
+    const expected = run(orch.file, [...orch.lead, "check"], dir, {
+      PATH: shared.PATH,
+      _AO_HANDED_OFF: "1",
+    });
+    const actual = run("/bin/sh", [launcher, "check"], dir, shared);
+    assert.deepEqual(
+      [actual.status, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    assert.equal(actual.stdout.includes("AO_ENGINE"), false, actual.stdout);
+    assert.equal(actual.stderr.includes("AO_ENGINE"), false, actual.stderr);
+  } finally {
+    dir.done();
+  }
 });
 
 await test("a Slice C command is handled in TypeScript on an empty host", () => {
@@ -160,7 +271,7 @@ await test("an assets path that is a pipe is left for Python to read", () => {
   const dir = sandbox();
   try {
     // A shell pipe (not spawnSync's socket) so that `/dev/stdin` can be opened by path.
-    const piped = (file: string, args: string[]) =>
+    const piped = (file: string, args: string[], extra: Record<string, string> = {}) =>
       spawnSync("sh", ["-c", 'printf "%s" "$TIERS" | exec "$@"', "sh", file, ...args], {
         cwd: dir.cwd,
         encoding: "utf8",
@@ -172,9 +283,12 @@ await test("an assets path that is a pipe is left for Python to read", () => {
           PATH: process.env.PATH ?? "",
           AGENT_ORCHESTRATION_ASSETS: "/dev/stdin",
           TIERS: tiers,
+          ...extra,
         },
       });
-    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric]);
+    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric], {
+      _AO_HANDED_OFF: "1",
+    });
     const actual = piped(process.execPath, [cli, "classify", ...rubric]);
     assert.deepEqual([actual.status, actual.stdout], [expected.status, expected.stdout]);
     assert.ok(actual.stdout.includes("orchestrator: T4"), actual.stdout);
@@ -209,7 +323,7 @@ await test("a FIFO with a writer waiting is left for Python, which still reads i
     assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
     // The writer starts first and waits for a reader; the command must be the reader it gets.
     const script = 'printf "%s" "$TIERS" > "$FIFO" & sleep 0.2; "$@"; code=$?; wait; exit $code';
-    const piped = (file: string, args: string[]) =>
+    const piped = (file: string, args: string[], extra: Record<string, string> = {}) =>
       spawnSync("sh", ["-c", script, "sh", file, ...args], {
         cwd: dir.cwd,
         encoding: "utf8",
@@ -222,9 +336,12 @@ await test("a FIFO with a writer waiting is left for Python, which still reads i
           AGENT_ORCHESTRATION_ASSETS: fifo,
           FIFO: fifo,
           TIERS: tiers,
+          ...extra,
         },
       });
-    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric]);
+    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric], {
+      _AO_HANDED_OFF: "1",
+    });
     const actual = piped(process.execPath, [cli, "classify", ...rubric]);
     assert.deepEqual([actual.status, actual.stdout], [expected.status, expected.stdout]);
     assert.ok(actual.stdout.includes("orchestrator: T4"), actual.stdout);

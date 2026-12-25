@@ -143,7 +143,7 @@ await test("neither engine writes anything for a listed form", () => {
     const reason = result.status === "defer" ? result.reason : "handled";
     assert.ok(reason === "handled" || (command === "check" && reason === STALE), label);
     assert.deepEqual(tree(host), before, `engine: ${label}`);
-    run(orch.file, [...orch.lead, ...args]);
+    run(orch.file, [...orch.lead, ...args], { _AO_HANDED_OFF: "1" });
     assert.deepEqual(tree(host), before, `python: ${label}`);
   }
 });
@@ -152,7 +152,7 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
   const before = tree(host);
   rmSync(adapters, { force: true });
   for (const args of forms) {
-    const python = run(orch.file, [...orch.lead, ...args]);
+    const python = run(orch.file, [...orch.lead, ...args], { _AO_HANDED_OFF: "1" });
     const hybrid = run(process.execPath, [cli, ...args], {
       AO_ENGINE: "hybrid",
       AO_ENGINE_SHADOW: "1",
@@ -192,7 +192,7 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
       env: { ...env, ...extra },
     });
   const [first = []] = forms;
-  const alone = onFull(orch.file, [...orch.lead, ...first]);
+  const alone = onFull(orch.file, [...orch.lead, ...first], { _AO_HANDED_OFF: "1" });
   const compared = onFull(process.execPath, [cli, ...first], {
     AO_ENGINE: "hybrid",
     AO_ENGINE_SHADOW: "1",
@@ -211,7 +211,7 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
       child.on("close", (code) => resolve({ code, stderr }));
     });
   const [args = []] = forms;
-  const python = await closed(orch.file, [...orch.lead, ...args]);
+  const python = await closed(orch.file, [...orch.lead, ...args], { _AO_HANDED_OFF: "1" });
   assert.ok(python.stderr.includes("BrokenPipeError"), python.stderr);
   const hybrid = await closed(process.execPath, [cli, ...args], {
     AO_ENGINE: "hybrid",

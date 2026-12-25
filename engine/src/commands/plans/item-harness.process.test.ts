@@ -135,6 +135,7 @@ const oracleRun = (c: Case, refBox: Box) =>
       PATH,
       ...c.env,
       AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
+      _AO_HANDED_OFF: "1",
     },
   });
 

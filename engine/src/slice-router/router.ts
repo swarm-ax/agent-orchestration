@@ -115,7 +115,9 @@ export function runtimeSettings(assets: unknown, env: Env): RuntimeSettings {
   const pin = isEngine(engine) ? engine : undefined;
   const exported = isEngine(override) ? override : undefined;
   const requested =
-    pin === "python" || exported === "python" ? "python" : (exported ?? pin ?? "python");
+    pin === "python" || exported === "python"
+      ? "python"
+      : (exported ?? pin ?? (env._AO_RELEASED === "1" ? "hybrid" : "python"));
   return { engine: requested, native: native !== false && nativeOverride !== "0", error: null };
 }
 

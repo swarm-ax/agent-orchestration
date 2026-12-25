@@ -248,6 +248,8 @@ jobs:
         if: env.METADATA_ONLY != 'true'
       - run: python3 -I skills/agent-orchestration/scripts/orch.py check --assets skills/agent-orchestration/assets/assets.example.yaml
         if: env.METADATA_ONLY != 'true'
+        env:
+          _AO_HANDED_OFF: "1"
       - run: python3 -I tools/repo.py check --self-test
         if: env.METADATA_ONLY != 'true'
       - name: Find the diff base

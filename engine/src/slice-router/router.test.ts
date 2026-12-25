@@ -106,6 +106,30 @@ void test("precedence table", () => {
       "native",
       "default native",
     ],
+    [
+      "_AO_RELEASED=1 selects hybrid when neither pin nor AO_ENGINE is set",
+      { assets: {}, env: { _AO_RELEASED: "1" } },
+      "native",
+      "default native",
+    ],
+    [
+      "python pin beats _AO_RELEASED=1",
+      { assets: assets({ engine: "python" }), env: { _AO_RELEASED: "1" } },
+      "python-bridge",
+      "engine python",
+    ],
+    [
+      "AO_ENGINE=python beats _AO_RELEASED=1",
+      { assets: {}, env: { AO_ENGINE: "python", _AO_RELEASED: "1" } },
+      "python-bridge",
+      "engine python",
+    ],
+    [
+      "slice override python beats _AO_RELEASED=1",
+      { assets: assets({ slice_overrides: { [HOOK]: "python" } }), env: { _AO_RELEASED: "1" } },
+      "python-bridge",
+      "explicit override",
+    ],
     ["empty AO_ENGINE inherits assets", { env: { AO_ENGINE: "" } }, "native", "default native"],
     [
       "invalid AO_ENGINE fails open",

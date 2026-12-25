@@ -136,7 +136,7 @@ def measure_cli(orch, work, home, name, argv, *, path="", engine=None):
         "AGENT_ORCHESTRATION_ASSETS": str(work / "quota.yaml"),
         "CLAUDE_CONFIG_DIR": home, "CODEX_HOME": home, "LANG": "C.UTF-8", "NO_COLOR": "1",
         # No forge/probe executables, shared Git config, or credentials.
-        "PATH": path, "GIT_CONFIG_NOSYSTEM": "1",
+        "PATH": path, "GIT_CONFIG_NOSYSTEM": "1", "_AO_HANDED_OFF": "1",
     }
     if engine:
         env["AO_ENGINE"] = engine

@@ -226,6 +226,8 @@ if __name__ == "__main__":
             entry.__loader__ = loader
             entry.__package__ = ""
             sys.modules["__main__"] = entry
+            if os.path.basename(sys.argv[0]) == "orch.py":
+                os.environ.setdefault("_AO_HANDED_OFF", "1")
             exec(loader.get_code("__main__"), vars(entry))
     except UserStateAccess as exc:
         print(exc, file=sys.stderr)
