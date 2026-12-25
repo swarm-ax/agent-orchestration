@@ -90,7 +90,10 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   }
   if (typeof found === "string") return handled(1, [action(found)]);
   const scoped = shorthandScope(ref, found, env);
-  return scoped !== undefined ? handled(1, [action(scoped)]) : runVerdict(args, found, env);
+  if (scoped.status === "defer") deferNow(scoped.reason);
+  return scoped.status === "refuse"
+    ? handled(1, [action(scoped.message)])
+    : runVerdict(args, found, env);
 }
 
 export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {
