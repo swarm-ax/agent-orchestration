@@ -77,7 +77,7 @@ await test("parseNodePinRow accepts one strict LF row and rejects malformed form
   }
 });
 
-await test("checkNodePin passes when hash matches and version matches engine.txt or a released tag", (t) => {
+await test("checkNodePin warns on lag without --base and passes when versions match or engine.txt is absent with a local tag", (t) => {
   const sameVersion = makeRepo(t, {
     pinText: `0.144.7 node ${BUNDLE_SHA}\n`,
     bundleText: BUNDLE_BODY,
@@ -87,17 +87,18 @@ await test("checkNodePin passes when hash matches and version matches engine.txt
   assert.equal(okSame.ok, true, okSame.error);
   assert.equal(okSame.version, "0.144.7");
   assert.equal(okSame.sha256, BUNDLE_SHA);
+  assert.equal(okSame.warning, undefined);
 
   const botLag = makeRepo(t, {
     pinText: `0.144.7 node ${BUNDLE_SHA}\n`,
     bundleText: BUNDLE_BODY,
     engineTxt: FIVE_ROWS("0.144.8"),
   });
-  const okLag = checkNodePin(botLag, () => ["0.144.7", "0.144.8"]);
-  assert.equal(okLag.ok, true);
+  const warnLag = checkNodePin(botLag, () => ["0.144.7", "0.144.8"]);
+  assert.equal(warnLag.ok, true, warnLag.error);
   assert.match(
-    okLag.warning ?? "",
-    /gh release download engine-v0\.144\.8 -p agent-orchestration-node\.mjs.*engine-node\.txt/u,
+    warnLag.warning ?? "",
+    /gh release download engine-v0\.144\.8 -p agent-orchestration-node\.mjs -O skills\/agent-orchestration\/scripts\/engine\.mjs --clobber.*engine-node\.txt/u,
   );
 
   const bundleLeads = makeRepo(t, {
@@ -105,11 +106,11 @@ await test("checkNodePin passes when hash matches and version matches engine.txt
     bundleText: BUNDLE_BODY,
     engineTxt: FIVE_ROWS("0.144.7"),
   });
-  const okLead = checkNodePin(bundleLeads, () => ["0.144.7", "0.144.8"]);
-  assert.equal(okLead.ok, true);
+  const warnLead = checkNodePin(bundleLeads, () => ["0.144.7", "0.144.8"]);
+  assert.equal(warnLead.ok, true, warnLead.error);
   assert.match(
-    okLead.warning ?? "",
-    /gh release download engine-v0\.144\.7 -p agent-orchestration-node\.mjs/u,
+    warnLead.warning ?? "",
+    /gh release download engine-v0\.144\.7 -p agent-orchestration-node\.mjs -O skills\/agent-orchestration\/scripts\/engine\.mjs --clobber/u,
   );
 
   const noEngineTxt = makeRepo(t, {
@@ -119,6 +120,14 @@ await test("checkNodePin passes when hash matches and version matches engine.txt
   const okNoTxt = checkNodePin(noEngineTxt, () => ["0.144.7"]);
   assert.equal(okNoTxt.ok, true);
   assert.equal(okNoTxt.warning, undefined);
+
+  const noEngineTxtUntagged = makeRepo(t, {
+    pinText: `0.144.7 node ${BUNDLE_SHA}\n`,
+    bundleText: BUNDLE_BODY,
+  });
+  const failNoTxtUntagged = checkNodePin(noEngineTxtUntagged, () => []);
+  assert.equal(failNoTxtUntagged.ok, false);
+  assert.match(failNoTxtUntagged.error ?? "", /0\.144\.7.*absent.*git fetch --tags origin/u);
 });
 
 await test("checkNodePin fails on missing files, empty bundle, wrong hash, and unreleased version", (t) => {

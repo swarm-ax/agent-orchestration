@@ -199,13 +199,13 @@ await test("release binding skips gh when pin is unchanged and fails/passes when
   rmSync(ghLog, { force: true });
   writeFileSync(join(scripts, "engine.mjs"), v2ReleaseBody);
   writeFileSync(join(scripts, "engine-node.txt"), `0.144.8 node ${v2ReleaseSha}\n`);
-  const matched = spawnSync(
+  const lagged = spawnSync(
     process.execPath,
     [scriptPath, "--root", repo, "--base", baseCommit, "--wait-seconds", "5"],
     { encoding: "utf8", env: envWithGh },
   );
-  assert.equal(matched.status, 0, matched.stderr);
-  assert.match(matched.stderr, /warning: node-pin-check:.*gh release download engine-v0\.144\.7/u);
+  assert.equal(lagged.status, 1, "version lag against engine.txt must fail closed");
+  assert.match(lagged.stderr, /error: node-pin-check:.*gh release download engine-v0\.144\.7/u);
   const logText = readFileSync(ghLog, "utf8");
   assert.match(
     logText,
@@ -218,6 +218,17 @@ await test("release binding skips gh when pin is unchanged and fails/passes when
       "u",
     ),
   );
+
+  rmSync(ghLog, { force: true });
+  writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.8"));
+  const matched = spawnSync(
+    process.execPath,
+    [scriptPath, "--root", repo, "--base", baseCommit, "--wait-seconds", "5"],
+    { encoding: "utf8", env: envWithGh },
+  );
+  assert.equal(matched.status, 0, matched.stderr);
+  assert.match(matched.stdout, /ok: node bundle pin verified \(0\.144\.8/u);
+  writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.7"));
 
   writeFakeGh(fakeBin, ghLog, releaseAsset, 1);
   const badAttest = spawnSync(
@@ -296,4 +307,118 @@ await test("release binding fails closed on pre-pin base, unknown base sha, and 
   assert.equal(relabeled.status, 1, "re-labeling row to another tag must trigger release binding");
   assert.equal(existsSync(ghLog), true, "row-only re-label must invoke gh");
   assert.match(readFileSync(ghLog, "utf8"), /release download engine-v0\.144\.8 /u);
+});
+
+await test("version lag errors only when a pin file changed relative to --base", (t) => {
+  const { scratch, repo, scripts, fakeBin, gitEnv } = setupGitFixture(t);
+  const ghLog = join(scratch, "gh.log");
+  const releaseAsset = join(scratch, "release-asset.mjs");
+  const v2ReleaseBody = "export const release = '0.144.8-official';\n";
+  const v2ReleaseSha = sha256(v2ReleaseBody);
+  writeFileSync(releaseAsset, v2ReleaseBody);
+  writeFakeGh(fakeBin, ghLog, releaseAsset, 0);
+  const envWithGh: NodeJS.ProcessEnv = {
+    ...gitEnv,
+    PATH: `${fakeBin}:${dirname(process.execPath)}:/usr/bin:/bin`,
+    GITHUB_REPOSITORY: "acme/widgets",
+  };
+  const v2TagCommit = runGit(repo, ["rev-parse", "HEAD"], gitEnv);
+  runGit(repo, ["tag", "-a", "engine-v0.144.8", "-m", "engine-v0.144.8", v2TagCommit], gitEnv);
+  runGit(repo, ["push", "-q", "origin", "refs/tags/engine-v0.144.8"], gitEnv);
+
+  const commitState = (label: string, fn: () => void) => {
+    fn();
+    runGit(repo, ["add", "-A"], gitEnv);
+    runGit(repo, ["commit", "-q", "-m", label], gitEnv);
+    return runGit(repo, ["rev-parse", "HEAD"], gitEnv);
+  };
+
+  // (1) Lag already present at base, unrelated PR changes no pin file -> ok with warning.
+  const laggedBase = commitState("lagged-base", () => {
+    writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.8"));
+  });
+  writeFileSync(join(repo, "README.md"), "unrelated edit\n");
+  const noPinChange = spawnSync(
+    process.execPath,
+    [scriptPath, "--root", repo, "--base", laggedBase, "--wait-seconds", "5"],
+    { encoding: "utf8", env: envWithGh },
+  );
+  assert.equal(noPinChange.status, 0, noPinChange.stderr);
+  assert.match(
+    noPinChange.stderr,
+    /warning: node-pin-check:.*gh release download engine-v0\.144\.8/u,
+  );
+  assert.equal(existsSync(ghLog), false, "no pin change must not invoke gh");
+
+  // (5) Same lag without --base -> warning only, exit 0.
+  const noBase = spawnSync(process.execPath, [scriptPath, "--root", repo], {
+    encoding: "utf8",
+    env: envWithGh,
+  });
+  assert.equal(noBase.status, 0, noBase.stderr);
+  assert.match(noBase.stderr, /warning: node-pin-check:.*gh release download engine-v0\.144\.8/u);
+
+  // (2) Lag caused by changing engine.txt alone -> error, exit 1.
+  const syncedBase = commitState("synced-base", () => {
+    writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.7"));
+  });
+  writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.8"));
+  const onlyEngineTxt = spawnSync(
+    process.execPath,
+    [scriptPath, "--root", repo, "--base", syncedBase, "--wait-seconds", "5"],
+    { encoding: "utf8", env: envWithGh },
+  );
+  assert.equal(onlyEngineTxt.status, 1, "changing engine.txt alone into a lag must fail");
+  assert.match(
+    onlyEngineTxt.stderr,
+    /error: node-pin-check:.*gh release download engine-v0\.144\.8/u,
+  );
+
+  // (3a) Lag with only engine.mjs changed relative to base -> error, exit 1.
+  const staleBundleBase = commitState("stale-bundle-base", () => {
+    writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.7"));
+    writeFileSync(join(scripts, "engine-node.txt"), `0.144.8 node ${v2ReleaseSha}\n`);
+    writeFileSync(join(scripts, "engine.mjs"), "export const stale = true;\n");
+  });
+  writeFileSync(join(scripts, "engine.mjs"), v2ReleaseBody);
+  const onlyBundle = spawnSync(
+    process.execPath,
+    [scriptPath, "--root", repo, "--base", staleBundleBase, "--wait-seconds", "5"],
+    { encoding: "utf8", env: envWithGh },
+  );
+  assert.equal(onlyBundle.status, 1, "changing only engine.mjs while lagging engine.txt must fail");
+  assert.match(onlyBundle.stderr, /error: node-pin-check:.*gh release download engine-v0\.144\.7/u);
+
+  // (3b) Lag with only engine-node.txt changed relative to base -> error, exit 1.
+  const stalePinBase = commitState("stale-pin-base", () => {
+    writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.7"));
+    writeFileSync(join(scripts, "engine-node.txt"), `0.144.7 node ${v2ReleaseSha}\n`);
+    writeFileSync(join(scripts, "engine.mjs"), v2ReleaseBody);
+  });
+  writeFileSync(join(scripts, "engine-node.txt"), `0.144.8 node ${v2ReleaseSha}\n`);
+  const onlyNodePin = spawnSync(
+    process.execPath,
+    [scriptPath, "--root", repo, "--base", stalePinBase, "--wait-seconds", "5"],
+    { encoding: "utf8", env: envWithGh },
+  );
+  assert.equal(
+    onlyNodePin.status,
+    1,
+    "changing only engine-node.txt while lagging engine.txt must fail",
+  );
+  assert.match(
+    onlyNodePin.stderr,
+    /error: node-pin-check:.*gh release download engine-v0\.144\.7/u,
+  );
+
+  // (4) All three move together to 0.144.8 -> ok, exit 0, no warning.
+  writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.8"));
+  const allThree = spawnSync(
+    process.execPath,
+    [scriptPath, "--root", repo, "--base", syncedBase, "--wait-seconds", "5"],
+    { encoding: "utf8", env: envWithGh },
+  );
+  assert.equal(allThree.status, 0, allThree.stderr);
+  assert.equal(allThree.stderr.includes("warning:"), false, allThree.stderr);
+  assert.match(allThree.stdout, /ok: node bundle pin verified \(0\.144\.8/u);
 });

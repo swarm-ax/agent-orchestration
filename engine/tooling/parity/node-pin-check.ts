@@ -6,7 +6,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { gitEnv, verifyPinReleaseIfChanged } from "./node-pin-release.ts";
+import { gitEnv, isPinChanged, verifyPinReleaseIfChanged } from "./node-pin-release.ts";
 
 const PIN_REL = "skills/agent-orchestration/scripts/engine-node.txt";
 const BUNDLE_REL = "skills/agent-orchestration/scripts/engine.mjs";
@@ -113,8 +113,28 @@ function readValidatedBundle(
   return { bytes, actual };
 }
 
-function driftWarning(pinVersion: string, binVersion: string): string {
-  return `${PIN_REL} pins ${pinVersion} while ${ENGINE_TXT_REL} pins ${binVersion}; action: refresh with gh release download engine-v${binVersion} -p ${ASSET_NAME} -O ${BUNDLE_REL} && printf '%s node %s\\n' ${binVersion} "$(sha256sum ${BUNDLE_REL} | cut -d' ' -f1)" > ${PIN_REL}`;
+function driftMessage(pinVersion: string, binVersion: string): string {
+  return `${PIN_REL} pins ${pinVersion} while ${ENGINE_TXT_REL} pins ${binVersion}; action: refresh with gh release download engine-v${binVersion} -p ${ASSET_NAME} -O ${BUNDLE_REL} --clobber && printf '%s node %s\\n' ${binVersion} "$(sha256sum ${BUNDLE_REL} | cut -d' ' -f1)" > ${PIN_REL}`;
+}
+
+function checkVersionDrift(
+  root: string,
+  row: NodePinRow,
+  binVersion: string,
+  actual: string,
+  base: string | undefined,
+): NodePinResult {
+  const message = driftMessage(row.version, binVersion);
+  let pinChanged = false;
+  if (base !== undefined && base !== "") {
+    try {
+      pinChanged = isPinChanged(root, base, [ENGINE_TXT_REL, PIN_REL, BUNDLE_REL]);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  if (pinChanged) return { ok: false, error: message };
+  return { ok: true, version: row.version, sha256: actual, warning: message };
 }
 
 export function checkNodePin(
@@ -135,10 +155,11 @@ export function checkNodePin(
       error: `${PIN_REL} version ${row.version} matches neither ${ENGINE_TXT_REL} (${binVersion ?? "absent"}) nor any local engine-v* tag; action: pin a released engine version from ${ENGINE_TXT_REL} or an engine-v<version> tag, or run git fetch --tags origin`,
     };
   }
-  if (options.base !== undefined && options.base !== "") {
+  const hasBase = options.base !== undefined && options.base !== "";
+  if (hasBase) {
     const releaseError = verifyPinReleaseIfChanged(
       root,
-      options.base,
+      options.base ?? "",
       row.version,
       row.sha256,
       bundle.bytes,
@@ -147,15 +168,13 @@ export function checkNodePin(
     );
     if (releaseError !== undefined) return { ok: false, error: releaseError };
   }
-  const warning =
-    binVersion !== undefined && row.version !== binVersion
-      ? driftWarning(row.version, binVersion)
-      : undefined;
+  if (binVersion !== undefined && row.version !== binVersion) {
+    return checkVersionDrift(root, row, binVersion, bundle.actual, options.base);
+  }
   return {
     ok: true,
     version: row.version,
     sha256: bundle.actual,
-    ...(warning === undefined ? {} : { warning }),
   };
 }
 

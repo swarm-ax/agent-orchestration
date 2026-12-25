@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
@@ -47,7 +47,7 @@ function runCommand(
   return { status: res.status, stdout: res.stdout, stderr: res.stderr };
 }
 
-function isPinChanged(root: string, base: string, paths: PinPaths): boolean {
+export function isPinChanged(root: string, base: string, rels: readonly string[]): boolean {
   const env = gitEnv(root);
   const mb = runCommand("git", ["merge-base", "--", base, "HEAD"], root, 30_000, env);
   if (mb.status !== 0) {
@@ -56,7 +56,7 @@ function isPinChanged(root: string, base: string, paths: PinPaths): boolean {
     );
   }
   const mergeBase = mb.stdout.toString("utf8").trim();
-  for (const rel of [paths.pinRel, paths.bundleRel]) {
+  for (const rel of rels) {
     const shown = runCommand("git", ["show", `${mergeBase}:${rel}`], root, 30_000, env);
     if (shown.status !== 0) {
       const errText = shown.stderr.toString("utf8");
@@ -67,6 +67,7 @@ function isPinChanged(root: string, base: string, paths: PinPaths): boolean {
         `cannot read ${rel} at ${mergeBase.slice(0, 12)}: ${errText.trim().slice(0, 200)}; action: run git fetch origin`,
       );
     }
+    if (!existsSync(join(root, rel))) return true;
     if (!readFileSync(join(root, rel)).equals(shown.stdout)) return true;
   }
   return false;
@@ -173,7 +174,7 @@ export function verifyPinReleaseIfChanged(
   paths: PinPaths,
 ): string | undefined {
   try {
-    if (!isPinChanged(root, base, paths)) return undefined;
+    if (!isPinChanged(root, base, [paths.pinRel, paths.bundleRel])) return undefined;
     const tag = `engine-v${version}`;
     const deadlineMs = Date.now() + waitSeconds * 1_000;
     const commit = originTagCommit(root, tag, deadlineMs);
