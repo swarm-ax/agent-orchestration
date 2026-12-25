@@ -13,8 +13,11 @@ export type Entry = { row: Readonly<Record<string, unknown>>; line: string };
 export function receiptEntries(ledger: string, selection?: string): Entry[] {
   const keep = retention();
   const entries: Entry[] = [];
-  for (const { text: line } of ledgerLines(ledger, { events: ["select-receipt", "select"] })) {
-    if (selection !== undefined && !line.includes("\\") && !line.includes(selection)) continue;
+  const request = {
+    events: ["select-receipt", "select"],
+    ...(selection === undefined ? {} : { refs: [selection] }),
+  };
+  for (const { text: line } of ledgerLines(ledger, request)) {
     for (const row of parseRows(line)) {
       if (selection !== undefined && get(row, "run_id") !== selection) continue;
       keep(line.length);

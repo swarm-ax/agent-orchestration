@@ -34,3 +34,25 @@ await test("receiptEntries filters by run_id while streaming and keeps JSON-esca
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const event of ["select", "usage"]) {
+  await test(`receiptEntries defers on a deeply nested unrelated ${event} row without the run id`, () => {
+    const dir = mkdtempSync(join(tmpdir(), "receipt-rows-deep-"));
+    try {
+      const ledger = join(dir, "ledger.jsonl");
+      const valid = JSON.stringify({ event: "select-receipt", run_id: "sel-1", ref: "x" }) + "\n";
+      const depth = 250;
+      const nested =
+        `{"event":"${event}","run_id":"other","extra":` +
+        "[".repeat(depth) +
+        "0" +
+        "]".repeat(depth) +
+        "}\n";
+      writeFileSync(ledger, valid + nested);
+
+      assert.throws(() => receiptEntries(ledger, "sel-1"), { message: "row needs Python json" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
