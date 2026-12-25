@@ -806,7 +806,7 @@ await test("followups --expire survives an outer transaction retry with both fil
   });
   assert.deepEqual(attempts, [1, 2]);
   assert.equal(res.status, "handled", JSON.stringify(res));
-  assert.equal(res.status === "handled" && res.exitCode, 0, JSON.stringify(res));
+  assert.equal(res.exitCode, 0, JSON.stringify(res));
   const after = readFileSync(assets, "utf8");
   assert.ok(after.includes("# external edit"), after);
   assert.ok(!after.includes("ref: task-old"), after);
