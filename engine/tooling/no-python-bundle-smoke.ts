@@ -12,6 +12,7 @@ import {
   COMMANDS,
   diffMaps,
   firstLine,
+  reapSession,
   snapshotAll,
   type CommandCase,
 } from "./no-python-bundle-smoke-cases.ts";
@@ -19,42 +20,39 @@ import {
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
 const USAGE = "Usage: node engine/tooling/no-python-bundle-smoke.ts [--bundle P] [--launcher P]";
 const MIN_TOOLS =
-  "sh bash git dirname readlink uname stat cat grep sed awk cut tr wc mktemp mv rm mkdir rmdir chmod cp ln touch date find env id busybox sha256sum shasum sleep head tail".split(
-    " ",
-  );
+  "sh bash git dirname readlink uname stat cat grep sed awk cut tr wc mktemp mv rm mkdir rmdir chmod cp ln touch date find env id busybox sha256sum shasum sleep head tail setsid";
 const TIMEOUT_MS = 20_000;
 type Verdict = "pass" | "xfail" | "xpass" | "fail";
 type Sb = ReturnType<typeof setupSandbox>;
 
 function parseArgs(argv: readonly string[]): { bundle: string; launcher: string; help: boolean } {
-  let bundle = join(repoRoot, "skills/agent-orchestration/scripts/engine.mjs");
-  let launcher = join(repoRoot, "skills/agent-orchestration/scripts/orch");
-  for (let i = 0; i < argv.length; i += 1) {
-    const a = argv[i];
-    if (a === "--help" || a === "-h") return { bundle, launcher, help: true };
-    const v = argv[i + 1];
-    if ((a !== "--bundle" && a !== "--launcher") || v === undefined || v === "") {
-      throw new Error(`Invalid arg: ${a ?? ""}\n${USAGE}`);
-    }
-    if (a === "--bundle") bundle = resolve(v);
-    else launcher = resolve(v);
-    i += 1;
+  const res = {
+    bundle: join(repoRoot, "skills/agent-orchestration/scripts/engine.mjs"),
+    launcher: join(repoRoot, "skills/agent-orchestration/scripts/orch"),
+    help: argv.includes("--help") || argv.includes("-h"),
+  };
+  for (let i = 0; !res.help && i < argv.length; i += 2) {
+    const [a, v] = [argv[i], argv[i + 1]];
+    if ((a !== "--bundle" && a !== "--launcher") || v === undefined || v === "")
+      throw new Error(`Invalid arg\n${USAGE}`);
+    res[a === "--bundle" ? "bundle" : "launcher"] = resolve(v);
   }
-  return { bundle, launcher, help: false };
+  return res;
 }
 
 function hashDir(root: string, out = new Map<string, string>()): Map<string, string> {
   if (!fs.existsSync(root)) return out;
   const info = fs.lstatSync(root, { bigint: true });
   const id = `${info.mode}:${info.ino}:${info.ctimeNs}`;
-  if (info.isSymbolicLink()) return out.set(root, `l:${id}`);
-  if (info.isDirectory()) {
-    out.set(root, `d:${id}`);
-    for (const e of fs.readdirSync(root)) hashDir(join(root, e), out);
-    return out;
+  if (!info.isDirectory()) {
+    const body = info.isSymbolicLink()
+      ? `l:${id}`
+      : `f:${id}:${info.size}:${createHash("sha256").update(fs.readFileSync(root)).digest("hex")}`;
+    return out.set(root, body);
   }
-  const sha = createHash("sha256").update(fs.readFileSync(root)).digest("hex");
-  return out.set(root, `f:${id}:${info.size}:${sha}`);
+  out.set(root, `d:${id}`);
+  for (const e of fs.readdirSync(root)) hashDir(join(root, e), out);
+  return out;
 }
 
 function hashProtected(sb: Sb): Map<string, string> {
@@ -77,19 +75,22 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
   for (const d of [binDir, trapDir, homeDir, tmpDir, workDir]) fs.mkdirSync(d, { recursive: true });
   fs.symlinkSync(process.execPath, join(binDir, "node"));
   const pathDirs = (process.env.PATH ?? "/usr/bin:/bin").split(":").filter(Boolean);
-  for (const tool of MIN_TOOLS) {
+  for (const tool of MIN_TOOLS.split(" ")) {
     const hit = pathDirs
       .map((d) => join(d, tool))
       .find((c) => fs.existsSync(c) && fs.statSync(c).isFile());
     if (hit !== undefined) fs.symlinkSync(hit, join(binDir, tool));
   }
   const trap = `#!/bin/sh\nprintf '%s %s\\n' "$0" "$*" >>"${marker}"\nprintf 'python trap\\n' >&2\nexit 127\n`;
-  for (const name of ["python3", "python"]) {
-    fs.writeFileSync(join(trapDir, name), trap);
-    fs.chmodSync(join(trapDir, name), 0o755);
-  }
+  for (const name of ["python3", "python"])
+    fs.writeFileSync(join(trapDir, name), trap, { mode: 0o755 });
+  fs.writeFileSync(
+    join(trapDir, "sitecustomize.py"),
+    `import os,sys\nopen(${JSON.stringify(marker)},"a").write("sitecustomize:"+" ".join(sys.argv)+"\\n")\nos._exit(127)\n`,
+  );
   fs.writeFileSync(marker, "");
-  const markerSig = `${fs.lstatSync(marker, { bigint: true }).ino}:0:${fs.lstatSync(marker, { bigint: true }).ctimeNs}`;
+  const ms = fs.lstatSync(marker, { bigint: true });
+  const markerSig = `${ms.ino}:0:${ms.ctimeNs}`;
   const skillDir = join(stageDir, "skills/agent-orchestration");
   const scriptsDir = join(skillDir, "scripts");
   fs.mkdirSync(scriptsDir, { recursive: true });
@@ -97,15 +98,13 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
   const staged = join(scriptsDir, "orch");
   fs.copyFileSync(launcher, staged);
   fs.chmodSync(staged, 0o755);
-  for (const f of ["orch-launcher.sh", "engine.txt", "engine-node.txt"]) {
+  for (const f of ["orch-launcher.sh", "engine.txt", "engine-node.txt"])
     if (fs.existsSync(join(srcScripts, f)))
       fs.copyFileSync(join(srcScripts, f), join(scriptsDir, f));
-  }
   fs.copyFileSync(bundle, join(scriptsDir, "engine.mjs"));
-  for (const f of ["catalog.yaml", "assets", "references"]) {
-    const src = join(dirname(srcScripts), f);
-    if (fs.existsSync(src)) fs.symlinkSync(src, join(skillDir, f));
-  }
+  for (const f of ["catalog.yaml", "assets", "references"])
+    if (fs.existsSync(join(dirname(srcScripts), f)))
+      fs.symlinkSync(join(dirname(srcScripts), f), join(skillDir, f));
   const skip = new Set([homeDir]);
   if (
     process.env.GITHUB_ACTIONS === "true" &&
@@ -128,7 +127,14 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
     workDir,
     staged,
     stagedBundle: join(scriptsDir, "engine.mjs"),
-    baseEnv: { PATH: binDir, HOME: homeDir, TMPDIR: tmpDir, AO_OFFLINE: "1", LC_ALL: "C" },
+    baseEnv: {
+      PATH: binDir,
+      HOME: homeDir,
+      TMPDIR: tmpDir,
+      PYTHONPATH: trapDir,
+      AO_OFFLINE: "1",
+      LC_ALL: "C",
+    },
     roots: [...new Set([repoRoot, scratch, workDir, tmpDir, ...sharedRoots])],
     realHome: process.env.HOME,
     skip,
@@ -146,17 +152,12 @@ function markerIssue(marker: string, expected: string): string | undefined {
 
 function findRecord(dir: string, cmd: string): { stage?: unknown; defer?: unknown } | undefined {
   if (!fs.existsSync(dir)) return undefined;
-  for (const name of fs.readdirSync(dir)) {
-    const full = join(dir, name);
-    if (fs.lstatSync(full).isDirectory()) {
-      const hit = findRecord(full, cmd);
-      if (hit !== undefined) return hit;
-    } else if (name.endsWith(".jsonl")) {
-      for (const line of fs.readFileSync(full, "utf8").split(/\r?\n/u)) {
-        if (line.trim() === "") continue;
-        const row = JSON.parse(line) as { command?: string; stage?: unknown; defer?: unknown };
-        if (row.command === cmd) return row;
-      }
+  for (const rel of fs.readdirSync(dir, { recursive: true, encoding: "utf8" })) {
+    if (!rel.endsWith(".jsonl")) continue;
+    for (const line of fs.readFileSync(join(dir, rel), "utf8").split(/\r?\n/u)) {
+      if (line.trim() === "") continue;
+      const row = JSON.parse(line) as { command?: string; stage?: unknown; defer?: unknown };
+      if (row.command === cmd) return row;
     }
   }
   return undefined;
@@ -169,15 +170,16 @@ function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): stri
   const probeHome = join(probeDir, "home");
   fs.mkdirSync(probeHome);
   try {
+    const env = {
+      ...sb.baseEnv,
+      ...entry.env,
+      HOME: probeHome,
+      AO_ENGINE: "hybrid",
+      AO_PYTHON_CLI: join(sb.workDir, "missing.py"),
+    };
     spawnSync(process.execPath, [sb.stagedBundle, ...args], {
       cwd: entry.cwd ?? sb.workDir,
-      env: {
-        ...sb.baseEnv,
-        ...entry.env,
-        HOME: probeHome,
-        AO_ENGINE: "hybrid",
-        AO_PYTHON_CLI: join(sb.workDir, "missing.py"),
-      },
+      env,
       encoding: "utf8",
       timeout: TIMEOUT_MS,
       killSignal: "SIGKILL",
@@ -196,21 +198,21 @@ function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): stri
 
 function checkFatal(
   run: SpawnSyncReturns<string>,
-  combined: string,
+  c: string,
   sb: Sb,
   leaks: readonly string[],
   snapErr: string | undefined,
+  left: readonly number[],
 ): string[] {
   return [
     snapErr,
-    run.error?.message === undefined ? undefined : `spawn error: ${run.error.message}`,
+    run.error ? `spawn error: ${run.error.message}` : undefined,
     run.status === null ? "process terminated by signal or timeout" : undefined,
-    combined.includes("Traceback (most recent call last):")
-      ? "printed Python traceback"
-      : undefined,
-    combined.includes("\n    at ") ? "printed JS stack trace" : undefined,
+    c.includes("Traceback (most recent call last):") ? "printed Python traceback" : undefined,
+    c.includes("\n    at ") ? "printed JS stack trace" : undefined,
     markerIssue(sb.marker, sb.markerSig),
-    leaks.length > 0 ? `wrote outside HOME: ${leaks.slice(0, 20).join(", ")}` : undefined,
+    left.length ? `leftover process(es) in session: ${left.join(", ")}` : undefined,
+    leaks.length ? `wrote outside HOME: ${leaks.slice(0, 20).join(", ")}` : undefined,
   ].filter((x): x is string => x !== undefined);
 }
 
@@ -231,12 +233,19 @@ function report(
   contract: readonly string[],
   mismatch: string | undefined,
 ): Verdict {
-  const combined = `${run.stdout}${run.stderr}`;
-  if (fatal.length > 0) {
-    console.error(`FAIL ${entry.command}: ${fatal.join("; ")} | ${firstLine(combined)}`);
+  const xf = entry.xfail;
+  const err =
+    fatal.length > 0
+      ? fatal.join("; ")
+      : contract.length === 0
+        ? ""
+        : xf === undefined
+          ? contract.join("; ")
+          : (mismatch ?? "");
+  if (err !== "") {
+    console.error(`FAIL ${entry.command}: ${err} | ${firstLine(`${run.stdout}${run.stderr}`)}`);
     return "fail";
   }
-  const xf = entry.xfail;
   if (contract.length === 0) {
     console.log(
       xf === undefined
@@ -245,33 +254,33 @@ function report(
     );
     return xf === undefined ? "pass" : "xpass";
   }
-  if (xf === undefined) {
-    console.error(`FAIL ${entry.command}: ${contract.join("; ")} | ${firstLine(combined)}`);
-    return "fail";
-  }
-  if (mismatch === undefined) {
-    console.log(`XFAIL ${entry.command}: ${xf.reason}`);
-    return "xfail";
-  }
-  console.error(`FAIL ${entry.command}: ${mismatch} | ${firstLine(combined)}`);
-  return "fail";
+  console.log(`XFAIL ${entry.command}: ${xf?.reason ?? ""}`);
+  return "xfail";
 }
 
 function runRow(sb: Sb, entry: CommandCase, ledger: string, prot: Map<string, string>): Verdict {
   const before = snapshotAll(sb.roots, sb.realHome, sb.skip);
   const args = [entry.command, ...entry.args.map((a) => a.replaceAll("{ledger}", ledger))];
-  const run = spawnSync("sh", [sb.staged, ...args], {
-    cwd: entry.cwd ?? sb.workDir,
-    env: {
-      ...sb.baseEnv,
-      ...entry.env,
-      PATH: entry.xfail === undefined ? `${sb.binDir}:${sb.trapDir}` : sb.binDir,
+  const sidFile = join(sb.homeDir, ".sid");
+  const run = spawnSync(
+    join(sb.binDir, "setsid"),
+    ["-w", "sh", "-c", 'echo $$ >"$1"; shift; exec sh "$@"', "_", sidFile, sb.staged, ...args],
+    {
+      cwd: entry.cwd ?? sb.workDir,
+      env: {
+        ...sb.baseEnv,
+        ...entry.env,
+        PATH: entry.xfail ? sb.binDir : `${sb.binDir}:${sb.trapDir}`,
+      },
+      input: entry.stdin,
+      encoding: "utf8",
+      timeout: TIMEOUT_MS,
+      killSignal: "SIGKILL",
     },
-    input: entry.stdin,
-    encoding: "utf8",
-    timeout: TIMEOUT_MS,
-    killSignal: "SIGKILL",
-  });
+  );
+  const sid = fs.existsSync(sidFile) ? fs.readFileSync(sidFile, "utf8").trim() : "";
+  fs.rmSync(sidFile, { force: true });
+  const leftover = reapSession(sid);
   const combined = `${run.stdout}${run.stderr}`;
   const contract = checkContract(entry, run, combined, sb.homeDir);
   const xf = entry.xfail;
@@ -283,7 +292,7 @@ function runRow(sb: Sb, entry: CommandCase, ledger: string, prot: Map<string, st
         : "xfail signature mismatch";
   const after = snapshotAll(sb.roots, sb.realHome, sb.skip);
   const leaks = [...diffMaps(before.map, after.map), ...diffMaps(prot, hashProtected(sb))];
-  const fatal = checkFatal(run, combined, sb, leaks, before.error ?? after.error);
+  const fatal = checkFatal(run, combined, sb, leaks, before.error ?? after.error, leftover);
   return report(entry, run, fatal, contract, mismatch);
 }
 
