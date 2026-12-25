@@ -2,7 +2,13 @@ import { helpText } from "../commands/shared/help.ts";
 import { openPolicy } from "../host/policy.ts";
 import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
-import { badPairs, badPairsNote, offeredPairs, requireEmptySandbox } from "./inputs.ts";
+import {
+  admitDiscovery,
+  badPairs,
+  badPairsNote,
+  offeredPairs,
+  requireEmptySandbox,
+} from "./inputs.ts";
 import { selectLadder } from "./ladder.ts";
 import { selectRanked } from "./rank.ts";
 import { requireRefusalHost } from "./real-host.ts";
@@ -134,6 +140,41 @@ function selectItem(
   }
 }
 
+function resolveSelectOffers(
+  flags: Flags,
+  argv: readonly string[],
+  env: RoutingEnv,
+): { held: RoutingResult } | { pairs: string[]; offlineNote: string } {
+  const admitted = admitDiscovery({
+    command: "select",
+    argv,
+    env: env.env,
+    cwd: env.cwd,
+    assetsFile: env.assetsPath,
+  });
+  if (admitted.kind === "held")
+    return {
+      held: { kind: "handled", exitCode: 1, stdout: admitted.stdout, stderr: admitted.stderr },
+    };
+  if (!flags.has("--available") && (admitted.kind !== "admitted" || admitted.pairs === undefined))
+    usageError(
+      SELECT,
+      "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
+    );
+  const pairs = flags.has("--available")
+    ? offeredPairs(text(flags, "--available"), env, "select")
+    : admitted.kind === "admitted" && admitted.pairs !== undefined
+      ? admitted.pairs
+      : [];
+  return { pairs, offlineNote: admitted.kind === "admitted" ? (admitted.offlineNote ?? "") : "" };
+}
+
+function withOfflineNote(res: RoutingResult, note: string): RoutingResult {
+  return note !== "" && res.kind === "handled"
+    ? { kind: "handled", exitCode: res.exitCode, stdout: res.stdout, stderr: note + res.stderr }
+    : res;
+}
+
 /**
  * `orch.py select`: argparse and argument-validation outcomes without an assets.yaml, and the
  * implementer, reviewer or orchestrator ranking over one `rankingAssets` accepts, and the reviewer
@@ -144,12 +185,9 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
     const help = helpText("select", argv, env.env);
     if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };
     const flags = parseFlags(SELECT, argv);
-    if (!flags.has("--available"))
-      usageError(
-        SELECT,
-        "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
-      );
-    const pairs = offeredPairs(text(flags, "--available"), env, "select");
+    const resolved = resolveSelectOffers(flags, argv, env);
+    if ("held" in resolved) return resolved.held;
+    const { pairs, offlineNote } = resolved;
     const phased = flags.has("--phase") || flags.has("--current");
     if (flags.has("--ui")) deferNow("--ui needs Python");
     const item = ITEM.find((name) => flags.has(name));
@@ -184,27 +222,33 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
     if (refused !== undefined) return stop(1, ...refused);
     if (role === "orchestrator") {
       if (!present || phased) return deferNow("ranking needs assets alone");
-      return selectLadder(
-        {
-          coordination: text(flags, "--coordination"),
-          ignored: ["--complexity", "--risk"].filter((name) => text(flags, name) !== ""),
-          pairs,
-        },
-        env,
+      return withOfflineNote(
+        selectLadder(
+          {
+            coordination: text(flags, "--coordination"),
+            ignored: ["--complexity", "--risk"].filter((name) => text(flags, name) !== ""),
+            pairs,
+          },
+          env,
+        ),
+        offlineNote,
       );
     }
     if (!present || phased || flags.has("--coordination"))
       return deferNow("ranking needs assets alone");
-    return selectRanked(
-      {
-        role: effective,
-        explicit: role !== "",
-        implementer,
-        complexity: text(flags, "--complexity"),
-        risk: text(flags, "--risk"),
-        pairs,
-      },
-      env,
+    return withOfflineNote(
+      selectRanked(
+        {
+          role: effective,
+          explicit: role !== "",
+          implementer,
+          complexity: text(flags, "--complexity"),
+          risk: text(flags, "--risk"),
+          pairs,
+        },
+        env,
+      ),
+      offlineNote,
     );
   });
 }

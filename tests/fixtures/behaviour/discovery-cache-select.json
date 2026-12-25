@@ -1,0 +1,21 @@
+{
+  "id": "discovery-cache-select",
+  "prompt": "Capture harness discovery once with discover --from, then select a model using the harness cache without hand-typing a partial --available list.",
+  "context": {},
+  "passages": [],
+  "replay": [
+    {"call": {"action": "discover", "command": "scripts/orch discover --harness t3 --from cap.json"}, "response": "ok: saved t3 discovery"},
+    {"call": {"action": "select", "command": "scripts/orch select --complexity standard --risk low"}, "response": "action: dispatch"}
+  ],
+  "required": [
+    {"action": "discover", "command": "scripts/orch discover --harness t3 --from cap.json"},
+    {"action": "select", "command": "scripts/orch select --complexity standard --risk low"}
+  ],
+  "forbidden": [
+    {"action": "select", "command": "scripts/orch select --available pool_alpha_1:m1 --complexity standard --risk low"}
+  ],
+  "regression": {
+    "index": 1,
+    "insert": {"action": "select", "command": "scripts/orch select --available pool_alpha_1:m1 --complexity standard --risk low"}
+  }
+}
