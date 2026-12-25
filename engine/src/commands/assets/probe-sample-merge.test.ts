@@ -31,7 +31,7 @@ void test("matchSampleGroups falls back to a model match and leaves inputs alone
   const before = structuredClone(existing);
   const sample = { groups: [{ name: "New", models: ["m1"], used_percent: 10, window: "5h" }] };
   const got = matchSampleGroups(existing, sample, OPTIONS);
-  assert.equal(got.matched.has(existing[0]!), true);
+  assert.deepEqual([...got.matched], existing);
   assert.equal(got.persisted[0]?.["policy"], "preserve");
   assert.deepEqual(existing, before);
 });

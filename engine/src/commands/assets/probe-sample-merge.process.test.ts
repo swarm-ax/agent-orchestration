@@ -167,8 +167,8 @@ function cases(seed: number, count: number): Case[] {
           ["resets_day", () => pick([0, 5, 31, 32, "5", true]), 3],
           ["groups", () => list(4, group), 8],
         ]),
-      } as ProbeRecord,
-      result: (account
+      },
+      result: account
         ? {
             ...sample(),
             ...some([
@@ -180,7 +180,7 @@ function cases(seed: number, count: number): Case[] {
         : {
             groups: list(4, () => ({ name: name(), models: models(), ...sample() })),
             ...some([["unmatched", () => models(), 4]]),
-          }) as ProbeRecord,
+          },
       cfg: i % 2 ? { group: "x" } : {},
       manualReset: next(3) === 0,
       persisted: list(4, () => ({
@@ -215,7 +215,7 @@ void test("differential: merge functions match orch_probe.py on generated cases"
     } catch (error) {
       assert.fail(`case ${i} ${c.op}: ${deferralReason(error) ?? String(error)}`);
     }
-    const exp = expected[i]!;
+    const exp = expected[i] ?? {};
     // matchSampleGroups hands notices to its caller, so compare the Python warning count only.
     if (c.op === "match") {
       const { emits, ...rest } = got as { emits: { old: unknown; next: unknown }[] };
