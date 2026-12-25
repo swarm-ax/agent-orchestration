@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import test, { after } from "node:test";
 
 import { runDispatchCheck } from "../../commands-dispatch/entry.ts";
 import { runLedgerCommand } from "../../commands-ledger/entry.ts";
 import { runRetroCommand } from "../../commands-retro/entry.ts";
 import { runSelect } from "../../commands-routing/entry.ts";
+import { runTick } from "../board/entry.ts";
 import { runPlansItem } from "../plans/entry.ts";
 
 // Differential parity for the static help texts: the real orch.py says what `--help` prints, so an
@@ -19,14 +19,14 @@ const orch =
     ? { file: oracle, lead: [] as string[] }
     : { file: "python3", lead: [`${root}skills/agent-orchestration/scripts/orch.py`] };
 
-const box = mkdtempSync(`${tmpdir()}/help-`);
+const box = mkdtempSync(`${process.env.TMPDIR ?? "/tmp"}/help-`);
 after(() => rmSync(box, { recursive: true, force: true }));
 // A hostile host: help must not care that assets and ledger are unreadable garbage.
 const assets = `${box}/assets.yaml`;
 writeFileSync(assets, "\0not: [yaml");
 mkdirSync(`${box}/ledger.jsonl`);
 
-const commands = ["select", "log", "dispatch-check", "retro-check", "item"] as const;
+const commands = ["select", "log", "dispatch-check", "retro-check", "item", "tick"] as const;
 type Command = (typeof commands)[number];
 type Vars = Readonly<Record<string, string>>;
 
@@ -59,6 +59,7 @@ function engine(command: Command, argv: string[], vars: Vars = {}, tty = false) 
     if (command === "log") return runLedgerCommand(command, argv, { ...scope, env });
     if (command === "retro-check") return runRetroCommand(command, argv, { ...scope, env });
     if (command === "item") return runPlansItem(argv, { ...scope, home: box, repoRoot: box, env });
+    if (command === "tick") return runTick(argv, { ...scope, home: box, env });
     return runDispatchCheck(argv, { ...scope, repoRoot: box });
   } finally {
     Object.defineProperty(process.stdout, "isTTY", { value: wasTty, configurable: true });

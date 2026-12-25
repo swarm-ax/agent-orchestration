@@ -133,6 +133,25 @@ options:
 
 example: python3 scripts/orch.py item queue.md "Check dependency" --state pending --repo-dir .
 `,
+  tick: `usage: orch.py tick [options]
+
+positional arguments:
+  FILE                    single-plan snapshot or harness input with --from
+
+options:
+  -h, --help              show this help message and exit
+  --full                  print every detail line and remove the list caps
+  --assets ASSETS
+  --now NOW
+  --mine THREAD           show work owned by this conversation
+  --from {codex,t3}       normalize saved harness observations
+  --managed               reconcile completions against a single managed plan
+  --plans-dir DIR         plans to join with --snapshot
+  --snapshot FILE         one conversation snapshot for all plans
+  --repo, --repo-dir DIR  repository policy to use for supervision
+
+example: python3 scripts/orch.py tick --from t3 page-1.json page-2.json --mine owner-thread
+`,
 } as const;
 
 type Vars = Readonly<Record<string, string | undefined>>;
