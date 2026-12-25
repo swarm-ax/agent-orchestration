@@ -20,6 +20,7 @@ const SCAN_RATIO_LIMIT = 95;
 const SCAN_SCALE = 4;
 const SCAN_MIN_CPU_MS = 20;
 const SCAN_MAX_CPU_MS = 1000;
+const SCAN_TOTAL_CPU_MS = SCAN_MAX_CPU_MS * 3;
 
 function item(values: Record<string, string>): PlanItem {
   return {
@@ -374,18 +375,21 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     const used = process.cpuUsage(start);
     return { ms: (used.user + used.system) / 1000, ids };
   };
-  // Best of 3 CPU times per side, small and full interleaved so that both see the same load; stops early when the
-  // full scan alone is over SCAN_MAX_CPU_MS, which the caller then fails.
+  // Best of 3 CPU times per side, small and full interleaved so that both see the same load; stops early after at
+  // least two samples when every sample so far exceeded SCAN_MAX_CPU_MS and cumulative full-scan CPU reached
+  // SCAN_TOTAL_CPU_MS, so one slow sample does not fail the test while a truly slow scan cannot hang the suite.
   const measure = (full: string, small: string) => {
     let fullMs = Infinity;
     let smallMs = Infinity;
+    let totalFullMs = 0;
     let ids: string[] = [];
     for (let run = 0; run < 3; run++) {
       smallMs = Math.min(smallMs, cpuMs(small).ms);
       const scanned = cpuMs(full);
       fullMs = Math.min(fullMs, scanned.ms);
+      totalFullMs += scanned.ms;
       ids = scanned.ids;
-      if (fullMs > SCAN_MAX_CPU_MS) break;
+      if (run > 0 && fullMs > SCAN_MAX_CPU_MS && totalFullMs >= SCAN_TOTAL_CPU_MS) break;
     }
     return { fullMs, smallMs, ids };
   };
