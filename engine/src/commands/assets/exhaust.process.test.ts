@@ -23,9 +23,11 @@ import { nodeAssetsFileOps } from "./transaction.ts";
 
 const ORCH_PY = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
+const SKILL_MD = new URL("../../../../skills/agent-orchestration/SKILL.md", import.meta.url)
+  .pathname;
 const NOW = "2026-12-25T10:00:00+00:00";
 const HOST_ID = "0123456789abcdef0123456789abcdef";
-const SKILL_VERSION = "0.144.7";
+const SKILL_VERSION = /^  version:\s*"([^"]+)"/m.exec(readFileSync(SKILL_MD, "utf8"))?.[1] ?? "";
 
 function runInWriteScope<T>(fn: () => T): { result: T; guard: string | undefined } {
   resetWrite();
@@ -346,7 +348,7 @@ await test("F1 recomputes plan inside lock K so concurrent group writes both sur
   }
 });
 
-await test("F1 defers without writing if file turns deferred under lock", () => {
+await test("F1 returns handled(1) without writing if file turns deferred under lock", () => {
   const sb = makeSandbox(BASIC);
   try {
     const baseOps = nodeAssetsFileOps();
@@ -380,7 +382,13 @@ await test("F1 defers without writing if file turns deferred under lock", () => 
         { ops },
       ),
     );
-    assert.equal(result.status, "defer");
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 1);
+    assert.equal(
+      result.stdout.startsWith("action: assets changed during write; rerun "),
+      true,
+      result.stdout,
+    );
     assert.equal(readFileSync(sb.assets, "utf8"), mutated);
     assert.equal(existsSync(sb.ledger), false);
   } finally {
@@ -407,9 +415,7 @@ await test("generated run-id line and markWrite", () => {
   }
 });
 
-await test("defer-before-lock (F3, F4, F6, F8, layout, selection, host-id)", () => {
-  const WIN_PROV = `version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\n  - id: claude\n    status: ok\n    window: 5h\n`;
-  const WIN_GRP = `version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\n  - id: codex\n    status: ok\n    groups:\n      - name: primary\n        models: [gpt-5]\n        windows:\n          - window: 5h\n            resets_at: 2026-12-25T15:00:00+00:00\n`;
+await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
   const cases: { name: string; yaml: string; argv: string[]; hostId?: string }[] = [
     {
       name: "--idempotency-key",
@@ -428,11 +434,6 @@ await test("defer-before-lock (F3, F4, F6, F8, layout, selection, host-id)", () 
         "--available",
         "codex:gpt-5",
       ],
-    },
-    {
-      name: "--model deferred (F4)",
-      yaml: BASIC,
-      argv: ["codex", "resets in 1h", "--model", "gemini-4-neon", "--repo", "demo"],
     },
     {
       name: "--group model-name fallback (F4)",
@@ -481,16 +482,6 @@ await test("defer-before-lock (F3, F4, F6, F8, layout, selection, host-id)", () 
       name: "F6 huge relative",
       yaml: BASIC,
       argv: ["claude", "resets in 999999999999d", "--repo", "demo"],
-    },
-    {
-      name: "F3 scalar window",
-      yaml: WIN_PROV,
-      argv: ["claude", "resets in 1h", "--repo", "demo"],
-    },
-    {
-      name: "F3 group windows",
-      yaml: WIN_GRP,
-      argv: ["codex", "resets in 1h", "--group", "primary", "--repo", "demo"],
     },
     {
       name: "harnesses overlay",

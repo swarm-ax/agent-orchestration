@@ -12,6 +12,9 @@ import { assetsLockPath } from "./lock.ts";
 
 const ORCH_PY = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
+const SKILL_MD = new URL("../../../../skills/agent-orchestration/SKILL.md", import.meta.url)
+  .pathname;
+const SKILL_VERSION = /^  version:\s*"([^"]+)"/m.exec(readFileSync(SKILL_MD, "utf8"))?.[1] ?? "";
 const NOW = "2026-12-25T10:00:00+00:00";
 const HOST_ID = "0123456789abcdef0123456789abcdef";
 const BASE = `version: 1
@@ -50,7 +53,7 @@ function sandbox(yaml: string) {
   const env = (extra: Record<string, string | undefined> = {}): ExhaustEnv => ({
     cwd: root,
     assetsPath: assets,
-    skillVersion: "0.144.7",
+    skillVersion: SKILL_VERSION,
     durable: false,
     env: {
       HOME: home,
