@@ -12,16 +12,20 @@ on:
 
 permissions: {}
 
-# Both jobs stop after run 16. run_number counts every run of this workflow, either event and
-# skipped ones included, and a re-run keeps its number, so this is at most 16 attempts: about
-# 7 merges, one queue run and one push run each. The attested digest is the sha256 of
-# "queue-artifact-probe <commit>", one per commit: no engine binary, `newest` or skill fingerprint
-# has it, so these attestations never enter what `gh attestation verify` lists for those digests.
-# After run 16 the workflow is inert; delete or replace it.
+# The queue job stops after run 16 and the push job after run 30. run_number counts every run of
+# this workflow, either event and skipped ones included, and a re-run keeps its number. A push run
+# gets its number after the queue runs built meanwhile (up to 5 groups, plus evictions), so the push
+# job gets 14 more numbers to measure the queue runs up to 16; a push whose queue run is past 16
+# only reports it (past_cap) and does not fail. That is at most 16 attestations, about 7 merges.
+# The attested digest is the sha256 of "queue-artifact-probe <commit>", one per commit: no engine
+# binary, `newest` or skill fingerprint has it, so these attestations never enter what
+# `gh attestation verify` lists for those digests. After run 30 the workflow is inert; delete or
+# replace it.
 jobs:
   queue:
     if: >-
       github.repository == 'swarm-ax/agent-orchestration' && github.event_name == 'merge_group' &&
+      github.event.merge_group.base_ref == 'refs/heads/main' &&
       github.run_number <= 16 && github.run_attempt == 1
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -55,9 +59,9 @@ jobs:
   main:
     if: >-
       github.repository == 'swarm-ax/agent-orchestration' && github.event_name == 'push' &&
-      github.run_number <= 16 && github.run_attempt == 1
+      github.run_number <= 30 && github.run_attempt == 1
     runs-on: ubuntu-22.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     permissions:
       actions: read # this workflow's queue runs and their artifact
       attestations: read # gh attestation verify
@@ -72,22 +76,26 @@ jobs:
           set -euo pipefail
           runs() {
             gh api "repos/$GITHUB_REPOSITORY/actions/workflows/queue-artifact-probe.yml/runs?event=merge_group&head_sha=$1&per_page=10" \
-              --jq '[.workflow_runs[] | {id, status, conclusion, head_sha, head_branch, path, updated_at}]'
+              --jq '[.workflow_runs[] | {id, run_number, event, status, conclusion, head_sha, head_branch, path, updated_at}]'
           }
-          # The queue waited only for the required checks, so this run may still be going: wait at most 60 s.
-          waited=0
-          for try in 1 2 3 4; do
-            found=$(runs "$GITHUB_SHA")
-            [ "$(jq '[.[] | select(.status != "completed")] | length' <<<"$found")" = 0 ] && break
-            [ "$try" = 4 ] || { sleep 20; waited=$((waited + 20)); }
+          # The queue waited only for the required checks, and its jobs waited up to 162 s for a runner
+          # (#842 data), so this run may not be listed or done yet: wait at most 220 s (12 tries).
+          waited=0 found='[]'
+          for try in $(seq 1 12); do
+            found=$(runs "$GITHUB_SHA") || found='[]'
+            [ "$(jq 'length > 0 and all(.status == "completed")' <<<"$found")" = true ] && break
+            [ "$try" = 12 ] || { sleep 20; waited=$((waited + 20)); }
           done
-          good=$(jq -c --arg sha "$GITHUB_SHA" --arg path "$WORKFLOW" '[.[] | select(.status == "completed" and
-            .conclusion == "success" and .head_sha == $sha and .path == $path and
-            (.head_branch | startswith("gh-readonly-queue/main/")))]' <<<"$found")
+          match=$(jq -c --arg sha "$GITHUB_SHA" --arg path "$WORKFLOW" '[.[] | select(.event == "merge_group" and
+            .head_sha == $sha and .path == $path and ((.head_branch // "") | startswith("gh-readonly-queue/main/")))]' <<<"$found")
+          good=$(jq -c '[.[] | select(.status == "completed" and .conclusion == "success" and .run_number <= 16)]' <<<"$match")
+          # A queue run numbered past 16 skipped its job: nothing was attested, so there is nothing to check.
+          past_cap=$(jq -r 'if length > 0 and all(.run_number > 16) then "true" else "false" end' <<<"$match")
           run_id=$(jq -r 'if length == 1 then .[0].id else "" end' <<<"$good")
-          before=$(runs "$BEFORE" | jq length)
-          echo "::notice title=find::runs=$(jq -c 'map({id, status, conclusion, head_branch, updated_at})' <<<"$found") accepted=$(jq length <<<"$good") waited_s=$waited now=$(date -u +%FT%TZ) runs_for_before=$before"
+          before=$(runs "$BEFORE" | jq length) || before=error
+          echo "::notice title=find::runs=$(jq -c 'map({id, run_number, event, status, conclusion, head_branch, updated_at})' <<<"$found") accepted=$(jq length <<<"$good") past_cap=$past_cap waited_s=$waited now=$(date -u +%FT%TZ) runs_for_before=$before"
           echo "run_id=$run_id" >>"$GITHUB_OUTPUT"
+          echo "past_cap=$past_cap" >>"$GITHUB_OUTPUT"
       - name: Download the file of that queue run
         id: download
         if: steps.find.outputs.run_id != ''
@@ -109,6 +117,7 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ steps.find.outputs.run_id }}
       - name: Verify the file and its attestation
+        if: steps.find.outputs.past_cap != 'true'
         env:
           RUN_ID: ${{ steps.find.outputs.run_id }}
           DOWNLOAD: ${{ steps.download.outcome }}
@@ -128,7 +137,7 @@ jobs:
           [ "$got" = "$want" ] || [ "$got" = rebuilt ] || fail="$fail digest"
           api=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${RUN_ID:-0}/artifacts" \
             --jq '[.artifacts[] | {name, expired, digest, expires_at}]' 2>&1) || true
-          echo "::notice title=artifact::run_id=${RUN_ID:-none} download=$DOWNLOAD missing_name=$MISSING want=$want got=$got api=$api"
+          echo "::notice title=artifact::run_id=${RUN_ID:-none} download=$DOWNLOAD missing_name=$MISSING want=$want got=$got api=$(tr '\n' ' ' <<<"$api")"
           verify() { gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners "$@"; }
           # Any signer of this repository: report what the certificate says.
           if verify --format json >"$RUNNER_TEMP/any.json" 2>"$RUNNER_TEMP/any.err"; then
@@ -136,9 +145,23 @@ jobs:
           else
             fail="$fail verify-any"; echo "::notice title=certificate::none: $(tr '\n' ' ' <"$RUNNER_TEMP/any.err")"
           fi
-          # The checks a publisher would make: this workflow signed it, from this exact commit.
-          if verify --signer-workflow "$GITHUB_REPOSITORY/$WORKFLOW" --source-digest "$GITHUB_SHA" >/dev/null 2>"$RUNNER_TEMP/exact.err"; then
+          # gh checks that this workflow file signed it (SAN, any ref), that the source commit is this
+          # commit and that the signing workflow's definition came from this commit too. The fields
+          # gh does not check are checked below, each in its own notice: event merge_group, workflow
+          # config from this commit, a ref under the queue's branches and the queue run found above.
+          # They are what this probe measures; a fail names the field and its value.
+          if verify --signer-workflow "$GITHUB_REPOSITORY/$WORKFLOW" --source-digest "$GITHUB_SHA" \
+            --signer-digest "$GITHUB_SHA" --format json >"$RUNNER_TEMP/exact.json" 2>"$RUNNER_TEMP/exact.err"; then
             exact=pass
+            field() { jq -r --arg k "$1" '[.[].verificationResult.signature.certificate[$k] // ""] | unique | join(",")' "$RUNNER_TEMP/exact.json"; }
+            check() { # check <name> <value> <glob pattern>
+              # shellcheck disable=SC2254 # the pattern is a glob on purpose
+              case $2 in $3) echo "::notice title=check-$1::pass value=$2" ;; *) echo "::notice title=check-$1::fail value=$2"; fail="$fail $1" ;; esac
+            }
+            check trigger "$(field buildTrigger)" merge_group
+            check config "$(field buildConfigDigest)" "$GITHUB_SHA"
+            check ref "$(field sourceRepositoryRef)" 'refs/heads/gh-readonly-queue/main/*'
+            check run "$(field runInvocationURI)" "*/actions/runs/${RUN_ID:-none}/*"
           else
             exact=fail; fail="$fail verify-exact"
           fi
