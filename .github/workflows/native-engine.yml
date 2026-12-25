@@ -84,6 +84,7 @@ jobs:
           fi
           # Only an empty diff on the actual checked-out candidate opts out.
           if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- \
+            '.github/workflows/engine-release.yml' \
             '.github/workflows/native-engine.yml' \
             'engine/' \
             '.nvmrc' \
@@ -304,6 +305,7 @@ jobs:
             # Pull requests run the suite only when they change the native build
             # itself. The merge queue runs it for every other suite change.
             native_build=(
+              '.github/workflows/engine-release.yml'
               '.github/workflows/native-engine.yml'
               '.nvmrc'
               'engine/package.json'

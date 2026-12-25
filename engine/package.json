@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "check:fast-gates": "node tooling/fast-gates.ts",
+    "engine:marker": "node tooling/engine-marker.ts",
     "check:runtime": "node tooling/check-runtime.ts",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",

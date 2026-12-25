@@ -77,6 +77,8 @@ jobs:
           if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- \
             '.claude/settings.json' \
             '.codex/config.toml' \
+            '.github/workflows/engine-release.yml' \
+            '.github/workflows/native-engine.yml' \
             '.github/workflows/typescript.yml' \
             '.github/swarmready/' \
             '.swarmready/' \
@@ -379,6 +381,8 @@ jobs:
         run: pnpm check:runtime
       - name: Run fast gates
         id: fast-gates
+        env:
+          CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
         run: pnpm check:fast-gates
       - name: Check production dependencies
         id: dependencies
