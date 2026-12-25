@@ -277,6 +277,77 @@ await test("missing remotes with --expect-pr fall back to checkout Repo-name pol
   }
 });
 
+await test("underscore args stay unquoted and all 128 ASCII chars match shlex.quote", () => {
+  const box = sandbox("STATUS: DONE\n", { reportName: "my_report.md", assets: REAL_ASSETS });
+  try {
+    const args = ["--ref", "task_1", "--report", "my_report.md", "--run-id", "a_b%"];
+    const actual = runLedgerCommand("handback", args, box.paths);
+    const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
+      cwd: box.work,
+      env: box.env,
+      encoding: "utf8",
+    });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    const missing = ["--ref", "task_1", "--report", "missing_report.md", "--run-id", "a_b%"];
+    const missActual = runLedgerCommand("handback", missing, box.paths);
+    const missExpected = spawnSync("python3", ["-I", orch, "handback", ...missing], {
+      cwd: box.work,
+      env: box.env,
+      encoding: "utf8",
+    });
+    assert.equal(missActual.status, "handled");
+    assert.equal(missActual.stdout, missExpected.stdout);
+    assert.ok(
+      missActual.stdout.includes("--report missing_report.md --ref task_1 --run-id a_b%"),
+      missActual.stdout,
+    );
+    const quoted = JSON.parse(
+      spawnSync(
+        "python3",
+        [
+          "-c",
+          "import json, shlex; print(json.dumps([shlex.quote('a' + chr(i) + 'b') for i in range(128)]))",
+        ],
+        { encoding: "utf8" },
+      ).stdout,
+    ) as string[];
+    for (let code = 0; code < 128; code++) {
+      const value = `a${String.fromCharCode(code)}b`;
+      const call = ["--ref", "task-1", "--report", "no-such.md", "--run-id", value];
+      const res = runLedgerCommand("handback", call, box.paths);
+      if (code < 32 || code === 127) {
+        assert.equal(res.status, "defer", `control char ${code}`);
+        continue;
+      }
+      assert.equal(res.status, "handled", `ascii char ${code}`);
+      const marker = "--run-id ";
+      const at = res.stdout.indexOf(marker);
+      assert.ok(at >= 0, res.stdout);
+      assert.equal(res.stdout.slice(at + marker.length).trimEnd(), quoted[code], `char ${code}`);
+    }
+    const nonAscii = runLedgerCommand(
+      "handback",
+      ["--ref", "task-1", "--report", "no-such.md", "--run-id", "aéb"],
+      box.paths,
+    );
+    assert.equal(nonAscii.status, "defer");
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("CRLF line endings with BOM and underscore match Python", () => {
+  compare(`\uFEFFSTATUS: DONE\r\n${delivery.replace("\n", "\r\n")}`, ["--expect-pr"], {
+    reportName: "my_report.md",
+    assets: REAL_ASSETS,
+  });
+  compare("STATUS: ESCALATE\r\n", [], { reportName: "my_report.md", assets: REAL_ASSETS });
+});
+
 const deferred: Array<[string, string | Buffer, string[], string?, string?]> = [
   ["no status line with --expect-pr", "text\n", ["--expect-pr"]],
   ["blocked", "STATUS: BLOCKED\n", []],
@@ -287,6 +358,15 @@ const deferred: Array<[string, string | Buffer, string[], string?, string?]> = [
   ["huge", `STATUS: DONE\n${"x".repeat(300_000)}`, []],
   ["non-ASCII url", "STATUS: DONE\nhttps://github.com/ñ/proj/pull/3\n", []],
   ["invalid assets.yaml", "STATUS: DONE\n", [], "- id: codex\n"],
+  ["JSON adapter object", JSON.stringify({ result: `STATUS: DONE\n${delivery}` }), []],
+  ["JSON string", JSON.stringify("STATUS: DONE\nfoo"), []],
+  ["JSON array", JSON.stringify(["STATUS: ESCALATE\nx"]), []],
+  ["JSON key with head SHA", JSON.stringify({ "head abcdef1": 1 }), []],
+  ["JSON scalar null", "null", []],
+  ["JSON scalar true", "true", []],
+  ["JSON scalar number", "42", []],
+  ["double BOM", "\uFEFF\uFEFFSTATUS: DONE\n", []],
+  ["double BOM CRLF", "\uFEFF\uFEFFSTATUS: DONE\r\n", []],
 ];
 for (const [name, report, flags, assets] of deferred) {
   await test(`defers: ${name}`, () => {
