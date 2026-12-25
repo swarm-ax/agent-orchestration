@@ -41,8 +41,8 @@ if [ "${NODE_CHECK_FD3:-}" = 1 ]; then
     printf 'fd3=closed\\n'
   fi
 fi
-printf 'bundle:%s|reason=%s|cli=%s|pid_match=%s|dir=%s|tag=%s\\n' \
-  "$*" "${_AO_NODE_REASON:-}" "${AO_PYTHON_CLI:-}" "$pid_match" "${AO_ENGINE_DIR:-}" "${NODE_TAG:-path}"
+printf 'bundle:%s|reason=%s|cli=%s|pid_match=%s|dir=%s|tag=%s|native=%s\\n' \
+  "$*" "${_AO_NODE_REASON:-}" "${AO_PYTHON_CLI:-}" "$pid_match" "${AO_ENGINE_DIR:-}" "${NODE_TAG:-path}" "${AO_NATIVE-unset}"
 [ -z "${NODE_STDERR:-}" ] || printf '%s\\n' "$NODE_STDERR" >&2
 exit "${NODE_EXIT:-0}"
 """
@@ -81,8 +81,8 @@ class NodeBundleRoute(unittest.TestCase):
         for name in ("bg.start", "bg.end", "node.log"):
             (self.root / name).unlink(missing_ok=True)
 
-    def expected_bundle(self, args="x", reason="absent", tag="path"):
-        return f"bundle:{args}|reason={reason}|cli={self.scripts}/orch.py|pid_match=1|dir=|tag={tag}\n".encode()
+    def expected_bundle(self, args="x", reason="absent", tag="path", native="unset"):
+        return f"bundle:{args}|reason={reason}|cli={self.scripts}/orch.py|pid_match=1|dir=|tag={tag}|native={native}\n".encode()
 
     def test_no_binary_no_python_node26_runs_bundle_and_starts_background_install(self):
         self.mirror.mode = "hold"
@@ -124,14 +124,24 @@ class NodeBundleRoute(unittest.TestCase):
         self.assertIn(self.expected_bundle("x", reason="offline"), stdout)
 
     def test_ao_native_zero_with_ao_engine_ts_runs_node_even_with_python_and_binary(self):
+        stdout, stderr, code = self.call("x", AO_OFFLINE="1", AO_ENGINE="ts", AO_NATIVE="1")
+        self.assertEqual((stdout, stderr, code), (self.expected_bundle("x", reason="offline", native="1"), b"", 0))
         self.assertEqual(self.call("install")[2], 0)
         stdout, stderr, code = self.call("x", PATH=self.with_python, AO_ENGINE="ts", AO_NATIVE="0")
         self.assertEqual((stdout, stderr, code), (self.expected_bundle("x", reason="disabled"), b"", 0))
+        (self.scripts / "orch.py").write_text('import os, sys\nprint("fallback", os.environ.get("AO_NATIVE", "unset"), *sys.argv[1:])\n')
+        stdout, stderr, code = self.call("x", PATH=self.with_python, AO_ENGINE="ts", AO_NATIVE="0", FAKE_NODE_VERSION="v25.0.0")
+        self.assertEqual((stdout, stderr, code), (b"fallback 0 x\n", b"", 0))
         for engine in ("", "python", "hybrid"):
             with self.subTest(AO_ENGINE=engine):
                 stdout, stderr, code = self.call("--help", PATH=self.with_python, AO_ENGINE=engine, AO_NATIVE="0")
-                self.assertEqual((stdout, stderr, code), self.expected)
+                self.assertEqual((stdout, stderr, code), (b"fallback 0 --help\n", b"", 0))
         self.assertEqual(self.call("x", PATH=self.with_python, AO_ENGINE="ts"), self.hit())
+        uname = self.bin / "uname"
+        uname.write_text("#!/bin/sh\necho Darwin x86_64\n")
+        uname.chmod(0o755)
+        stdout, stderr, code = self.call("x", PATH=self.with_python, AO_ENGINE="ts", AO_NATIVE="0")
+        self.assertEqual((stdout, stderr, code), (self.expected_bundle("x", reason="disabled"), b"", 0))
 
     def test_node25_and_garbage_version_fall_through_and_name_required_version(self):
         node_log = self.root / "node.log"

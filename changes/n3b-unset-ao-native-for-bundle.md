@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- Unset `AO_NATIVE` when `orch-launcher.sh` execs `scripts/engine.mjs` on the `AO_ENGINE=ts` + `AO_NATIVE=0` (`_AO_NODE_REASON=disabled`) route so the Node bundle answers TypeScript commands directly instead of deferring to Python; `AO_NATIVE=0` still disables native binaries in the launcher and stays intact on Python fallbacks (`#618`).
