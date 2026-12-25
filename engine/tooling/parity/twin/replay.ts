@@ -24,7 +24,7 @@ import { bwrapWorks, inBox, REFUSAL, type Copy, type Ran, type Real } from "./bo
 import { compareCall, type Difference, type Side } from "./compare.ts";
 import { removeWorkdir, resync, workdir, type Workdir } from "./copies.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
-import { addIds, found, named, overCap, remember, scanTmp } from "./ids.ts";
+import { addIds, found, named, notRead, remember, scanTmp } from "./ids.ts";
 import { same, snapshot, touched, type Tree } from "./tree.ts";
 
 export interface Call {
@@ -183,12 +183,9 @@ function timed<T>(state: State, phase: Phase, work: () => T): T {
 
 /** The engine side's answer in its box: `engine-call.ts`'s, or the native binary's. */
 function engineAnswer(state: State, run: Runner, argv: readonly string[]) {
-  const env = { ...state.env, AO_ENGINE: "ts" };
-  const native = state.options.native;
-  if (native !== undefined)
-    return nativeOutput(
-      run(state.work.engine, [native, ...argv], { ...env, AO_PYTHON_CLI: state.stub }),
-    );
+  const [env, { native }] = [{ ...state.env, AO_ENGINE: "ts" }, state.options];
+  const stub = { ...env, AO_PYTHON_CLI: state.stub };
+  if (native !== undefined) return nativeOutput(run(state.work.engine, [native, ...argv], stub));
   const line = [...(state.options.engine ?? [process.execPath, ENGINE_CALL]), JSON.stringify(argv)];
   return engineOutput(run(state.work.engine, line, env).stdout);
 }
@@ -198,6 +195,7 @@ const answerOf = ({ started, exit, stdout, stderr }: Ran): EngineOutput | undefi
   started ? { deferred: false, exit, stdout, stderr } : undefined;
 
 type OnPython = (copy: Copy, argv: readonly string[]) => Ran;
+type Again = (again: Side) => Difference[];
 
 /** The engine side's run of `argv`: its answer, its copy after, whether the engine left that copy
  *  as it was, and, on a chain, why Python answered on that copy instead. */
@@ -209,6 +207,11 @@ function engineSide(state: State, run: Runner, onPython: OnPython, argv: readonl
   const unchanged = same(state.engine, after);
   const deferred = state.chain && output?.deferred === true;
   const handed = turn ? "turn" : deferred ? "deferred" : undefined;
+  if (deferred) {
+    // Python on the engine's copy may undo what the engine left there, so that is scanned first.
+    addIds(state.ids, copy.root, after, touched(state.engine, after));
+    state.skipped.push(...notRead(after), ...scanTmp(state.ids, state.tmps, copy.tmp));
+  }
   if (handed !== undefined) {
     output = answerOf(timed(state, "engine", () => onPython(copy, argv)));
     after = snapshot(copy.root, after);
@@ -218,33 +221,20 @@ function engineSide(state: State, run: Runner, onPython: OnPython, argv: readonl
 
 /** Python's second run of `argv` on the third copy: the paths it touched, and the differences left
  *  once its marks are excused; none when it was cut or never started, as it then tells nothing. */
-function secondRun(
-  state: State,
-  onPython: OnPython,
-  argv: readonly string[],
-  compared: (again: Side) => Difference[],
-) {
+function secondRun(state: State, onPython: OnPython, argv: readonly string[], compared: Again) {
   const rerun = timed(state, "again", () => onPython(state.work.again, argv));
   const after = snapshot(state.work.again.root);
   const steady = { root: state.work.again.root, before: state.python, after, ...rerun };
-  return {
-    touched: touched(state.python, after),
-    left: rerun.started ? compared(steady) : undefined,
-  };
+  const left = rerun.started ? compared(steady) : undefined;
+  return { touched: touched(state.python, after), left };
 }
 
 /** One call's row; it leaves the copies ready for the next call. */
 function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const { options, work, ids } = state;
   const command = words[0] ?? "";
-  const gone = {
-    command,
-    verdict: "no working folder",
-    pinned: false,
-    wrote: 0,
-    reran: false,
-  } as const;
-  if (!existsSync(cwd)) return { ...gone, differences: [] };
+  const gone = { verdict: "no working folder", pinned: false, wrote: 0, reran: false } as const;
+  if (!existsSync(cwd)) return { command, ...gone, differences: [] };
   // What every run of the call printed, Python's too, even one cut or with no answer.
   const heard: string[] = [];
   const run: Runner = (copy, line, env = state.env) => {
@@ -258,60 +248,48 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const onPython: OnPython = (copy, argv) =>
     run(copy, ["python3", "-I", options.orch, ...argv], { ...state.env, _AO_HANDED_OFF: "1" });
   // argparse refuses the probe before the command runs, so it writes nothing.
-  let pinned = state.takes.get(command);
-  if (pinned === undefined) {
-    pinned = acceptsNow(onPython(work.python, [command, "--now"]).stderr);
-    state.takes.set(command, pinned);
-  }
+  const probe = () => acceptsNow(onPython(work.python, [command, "--now"]).stderr);
+  const pinned = state.takes.get(command) ?? probe();
+  state.takes.set(command, pinned);
   const argv = pinNow(words, pinned, options.now);
   for (const id of found(named([cwd, ...argv], cwd))) ids.add(id);
   const start = Date.now();
   const ran = timed(state, "python", () => onPython(work.python, argv));
   // A box that never started Python (its folder is not in the box) leaves nothing to compare.
-  if (!ran.started && ran.exit !== -1) return { ...gone, differences: [] };
+  if (!ran.started && ran.exit !== -1) return { command, ...gone, differences: [] };
   const pythonAfter = snapshot(work.python.root, state.python);
   const { output, after: engineAfter, unchanged, handed } = engineSide(state, run, onPython, argv);
   const wrote = touched(state.python, pythonAfter);
   const theirsTouched = touched(state.engine, engineAfter);
-  // A file too big to read may hold an id this or a later call shows: none of them is compared.
+  // An entry not read may hold an id this or a later call shows: none of them is compared.
   const tmps = [work.python, work.engine].map(({ tmp }) => snapshot(tmp, state.tmps.get(tmp)));
-  state.skipped.push(...[pythonAfter, engineAfter, ...tmps].flatMap(overCap));
+  state.skipped.push(...[pythonAfter, engineAfter, ...tmps].flatMap(notRead));
   const blind = [...new Set(state.skipped)].map(unread);
-  const comparing: typeof compareCall = (...given) =>
-    blind.length > 0 ? blind : compareCall(...given);
   const window = pinned ? null : { start, end: Date.now() };
   const ours = { root: work.python.root, before: state.python, after: pythonAfter, ...ran };
-  const theirs = ({ stdout, stderr, exit }: EngineOutput): Side => ({
-    root: work.engine.root,
-    before: state.engine,
-    after: engineAfter,
-    stdout,
-    stderr,
-    exit: exit ?? -1,
-  });
-  const compared = (answered: EngineOutput) => comparing(ours, theirs(answered), window, ids);
+  const at = { root: work.engine.root, before: state.engine, after: engineAfter };
+  const theirs = (out: EngineOutput): Side => ({ ...at, ...out, exit: out.exit ?? -1 });
+  const compared = (answered: EngineOutput) =>
+    blind.length > 0 ? blind : compareCall(ours, theirs(answered), window, ids);
   let result = verdictOf(output, unchanged, compared, handed);
   let again: string[] = [];
   // A first run cut tells nothing about what Python repeats, so its divergence stands; nor does a
   // run nothing is compared with.
-  const reran =
-    blind.length === 0 &&
-    result.verdict === "diverged" &&
-    output?.deferred === false &&
-    ran.started;
+  const answered = output?.deferred === false && ran.started && blind.length === 0;
+  const reran = answered && result.verdict === "diverged";
   if (reran) {
     const second = secondRun(state, onPython, argv, (steady) =>
-      comparing(ours, theirs(output), window, ids, steady, window && { start, end: Date.now() }),
+      compareCall(ours, theirs(output), window, ids, steady, window && { start, end: Date.now() }),
     );
     again = second.touched;
     if (second.left?.length === 0)
       result = { verdict: "not reproducible", differences: result.differences };
   }
   const said = { deferred: false, exit: null, stdout: heard.join("\n"), stderr: "" };
-  if (state.chain) state.skipped.push(...remember(ids, [theirs(said)]));
+  if (state.chain) remember(ids, [theirs(said)]);
   else resync(work.python.root, work.engine.root, [...new Set([...wrote, ...theirsTouched])]);
   resync(work.python.root, work.again.root, [...new Set([...wrote, ...again])]);
-  state.skipped.push(...addIds(ids, work.python.root, pythonAfter, wrote));
+  addIds(ids, work.python.root, pythonAfter, wrote);
   for (const { tmp } of [work.python, work.engine, work.again])
     state.skipped.push(...scanTmp(ids, state.tmps, tmp));
   state.python = pythonAfter;
@@ -354,7 +332,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       turns: 0,
       cut: 0,
     };
-    state.skipped.push(...addIds(state.ids, work.python.root, python, [...python.keys()]));
+    addIds(state.ids, work.python.root, python, [...python.keys()]);
     const rows: Row[] = [];
     for (const call of calls) {
       rows.push(replayCall(state, call));

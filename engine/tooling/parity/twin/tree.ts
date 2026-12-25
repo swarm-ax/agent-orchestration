@@ -29,19 +29,19 @@ export const sha256 = (bytes: Uint8Array | string): string =>
   createHash("sha256").update(bytes).digest("hex");
 
 const CAP = 256 * 2 ** 20; // The most bytes of one file read, about half of V8's longest string.
-export const OVER = "over the cap"; // The digest of a file over `CAP`, whose bytes are never read.
-/** A file's bytes, or none over `CAP`: one byte more than it held is read, to tell it grew. */
+export const UNREAD = "unread"; // The digest of an entry whose bytes no scan or comparison reads.
+/** A file's bytes; none over `CAP`, nor when it reads other than its size, as it changed meanwhile. */
 export function capped(path: string): Buffer | undefined {
   const size = lstatSync(path).size;
   if (size > CAP) return undefined;
   const [fd, bytes] = [openSync(path, "r"), Buffer.alloc(size + 1)];
   try {
-    return readSync(fd, bytes, 0, size + 1, 0) > size ? undefined : bytes.subarray(0, size);
+    return readSync(fd, bytes, 0, size + 1, 0) === size ? bytes.subarray(0, size) : undefined;
   } finally {
     closeSync(fd);
   }
 }
-const hashOf = (bytes: Buffer | undefined): string => (bytes === undefined ? OVER : sha256(bytes));
+const hashOf = (bytes?: Buffer): string => (bytes === undefined ? UNREAD : sha256(bytes));
 const fileHash = (path: string): string => hashOf(capped(path));
 const FRESH_MS = 1000;
 
@@ -70,9 +70,17 @@ export function snapshot(root: string, previous?: Tree, hash = fileHash, now = D
     const fresh = stat.ctimeNs >= recent;
     tree.set(path, { kind, mode, mtime: stat.mtimeNs, ctime: stat.ctimeNs, digest, fresh });
     if (kind === "dir")
-      for (const name of readdirSync(full)) add(path === "." ? name : `${path}/${name}`);
+      for (const name of readdirSync(full)) entry(path === "." ? name : `${path}/${name}`);
   };
-  add(".");
+  // An entry that cannot be read, or a folder that cannot be listed, is in the tree as unread.
+  function entry(path: string): void {
+    try {
+      add(path);
+    } catch {
+      tree.set(path, { kind: "other", mode: 0, mtime: 0n, ctime: 0n, digest: UNREAD, fresh: true });
+    }
+  }
+  entry(".");
   return tree;
 }
 
