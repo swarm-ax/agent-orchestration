@@ -189,6 +189,8 @@ with tempfile.TemporaryDirectory(dir=payload["tmp"]) as d:
             results.append({"status": "ok", "changed": after != case["text"], "text": after})
         except orch_followups._FollowupEditError as exc:
             results.append({"status": "error", "message": str(exc)})
+        except orch._assets._AssetsChoiceError as exc:
+            results.append({"status": "error", "message": exc.args[1][0].split(": ", 1)[1]})
         except Exception as exc:
             results.append({"status": "exc", "type": type(exc).__name__, "message": str(exc)})
 print(json.dumps(results))
@@ -433,6 +435,25 @@ const explicitCases: Case[] = [
     expectKind: "error",
   },
   {
+    id: "error-not-a-mapping",
+    text: "- a\n- b\n",
+    nowIso: NOW_ISO,
+    ops: [{ type: "clear" }],
+    expectKind: "error",
+  },
+  {
+    id: "provider-float-not-deferred",
+    text: "version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\n  - id: a\n    spent_usd: 1.0\nfollowups:\n  - kind: resume\n    ref: r1\n    needs: any\n    count: 3\n",
+    nowIso: NOW_ISO,
+    ops: [{ type: "rekey", index: 0, ref: "r2" }],
+  },
+  {
+    id: "followup-sci-string-matches-python",
+    text: "version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\nfollowups:\n  - kind: resume\n    ref: r1\n    needs: any\n    note: 1e+16\n",
+    nowIso: NOW_ISO,
+    ops: [{ type: "rekey", index: 0, ref: "r2" }],
+  },
+  {
     id: "nested-dict-list-and-non-ascii",
     text: 'version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\nfollowups:\n  - kind: ui-review # 日本語 note\n    ref: "café-1"\n    needs: ui-ux-review\n    recorded_at: 2026-12-01T00:00:00+00:00\n    meta: {"clé": "café"}\n    steps:\n      - name: first\n        ok: true\n      - name: second\n        ok: false\n',
     nowIso: NOW_ISO,
@@ -458,63 +479,53 @@ const explicitCases: Case[] = [
   },
 ];
 
+const dcase = (id: string, text: string, ops: Op[]): Case => ({
+  id,
+  text,
+  nowIso: NOW_ISO,
+  ops,
+  expectKind: "defer",
+});
+const addA: Op[] = [{ type: "add", item: { kind: "resume", ref: "a", needs: "any" } }];
+const clearOps: Op[] = [{ type: "clear" }];
+const fuNum = (field: string): string =>
+  `version: 1\nproviders:\nfollowups:\n  - kind: resume\n    ref: r1\n    needs: any\n    ${field}\n`;
+
 const deferredCases: Case[] = [
-  {
-    id: "defer-bom",
-    text: "\ufeffversion: 1\nproviders:\nfollowups: []\n",
-    nowIso: NOW_ISO,
-    ops: [{ type: "add", item: { kind: "resume", ref: "a", needs: "any" } }],
-    expectKind: "defer",
-  },
-  {
-    id: "defer-cr",
-    text: "version: 1\r\nproviders:\r\nfollowups: []\r\n",
-    nowIso: NOW_ISO,
-    ops: [{ type: "add", item: { kind: "resume", ref: "a", needs: "any" } }],
-    expectKind: "defer",
-  },
-  {
-    id: "defer-u2028",
-    text: "version: 1\u2028providers:\nfollowups: []\n",
-    nowIso: NOW_ISO,
-    ops: [{ type: "add", item: { kind: "resume", ref: "a", needs: "any" } }],
-    expectKind: "defer",
-  },
-  {
-    id: "defer-next-line-x85",
-    text: "version: 1\x85providers:\nfollowups: []\n",
-    nowIso: NOW_ISO,
-    ops: [{ type: "add", item: { kind: "resume", ref: "a", needs: "any" } }],
-    expectKind: "defer",
-  },
-  {
-    id: "defer-anchor",
-    text: "version: 1\nproviders:\nfollowups: &fu []\n",
-    nowIso: NOW_ISO,
-    ops: [{ type: "add", item: { kind: "resume", ref: "a", needs: "any" } }],
-    expectKind: "defer",
-  },
-  {
-    id: "defer-tag",
-    text: "version: 1\nproviders:\nfollowups: !custom []\n",
-    nowIso: NOW_ISO,
-    ops: [{ type: "add", item: { kind: "resume", ref: "a", needs: "any" } }],
-    expectKind: "defer",
-  },
-  {
-    id: "defer-indented-multiline-flow-followups",
-    text: "providers:\nfollowups: [\n  {kind: resume, ref: a, needs: any}\n  ]\n",
-    nowIso: NOW_ISO,
-    ops: [{ type: "clear" }],
-    expectKind: "defer",
-  },
-  {
-    id: "defer-multiline-flow-scalars",
-    text: "providers:\nfollowups: [a,\n  b]\n",
-    nowIso: NOW_ISO,
-    ops: [{ type: "clear" }],
-    expectKind: "defer",
-  },
+  dcase("defer-bom", "\ufeffversion: 1\nproviders:\nfollowups: []\n", addA),
+  dcase("defer-cr", "version: 1\r\nproviders:\r\nfollowups: []\r\n", addA),
+  dcase("defer-u2028", "version: 1\u2028providers:\nfollowups: []\n", addA),
+  dcase("defer-next-line-x85", "version: 1\x85providers:\nfollowups: []\n", addA),
+  dcase("defer-anchor", "version: 1\nproviders:\nfollowups: &fu []\n", addA),
+  dcase("defer-tag", "version: 1\nproviders:\nfollowups: !custom []\n", addA),
+  dcase(
+    "defer-indented-multiline-flow-followups",
+    "providers:\nfollowups: [\n  {kind: resume, ref: a, needs: any}\n  ]\n",
+    clearOps,
+  ),
+  dcase("defer-multiline-flow-scalars", "providers:\nfollowups: [a,\n  b]\n", clearOps),
+  dcase("defer-float-3-0", fuNum("ratio: 3.0"), addA),
+  dcase("defer-float-list", fuNum("tags: [1.0, 2.0]"), addA),
+  dcase("defer-float-dict", fuNum('meta: {"a": 1.0}'), addA),
+  dcase("defer-small-decimal", fuNum("tiny: 0.0000001"), addA),
+  dcase("defer-sci-float", fuNum("big: 10000000000000000.0"), addA),
+  dcase("defer-big-int-precision", fuNum("big: 9007199254740993"), addA),
+  dcase("defer-big-int-exp", fuNum("big: 1000000000000000000000"), addA),
+  dcase("defer-neg-zero", fuNum("zero: -0"), addA),
+  dcase("defer-neg-zero-float", fuNum("zero: -0.0"), addA),
+  dcase("defer-unicode-digits", fuNum("count: \u0661\u0662"), addA),
+  dcase("defer-leading-zero", fuNum("count: 007"), addA),
+  dcase("defer-dup-provider-id", "providers:\n  - id: Foo\n  - id: foo\nfollowups: []\n", addA),
+  dcase(
+    "defer-harness-providers",
+    "providers:\nharnesses:\n  claude:\n    providers:\n      - id: a\nfollowups: []\n",
+    addA,
+  ),
+  dcase(
+    "defer-harness-aliases",
+    "providers:\nharnesses:\n  claude:\n    aliases:\n      x: a\nfollowups: []\n",
+    addA,
+  ),
 ];
 
 void test("Suite 1: editFollowups matches Python _edit_followups byte-for-byte on 320+ seeded and explicit cases", () => {
@@ -528,6 +539,13 @@ void test("Suite 1: editFollowups matches Python _edit_followups byte-for-byte o
       for (const op of c.ops) applyOp(followups, op, c.nowIso);
     });
     if (c.expectKind === "error" || py.status === "error") {
+      if (c.expectKind === "error") {
+        assert.equal(
+          py.status,
+          "error",
+          `${c.id} (seed=${SEED}): expected python error, got ${JSON.stringify(py)}`,
+        );
+      }
       assert.equal(
         engine.status,
         "error",
@@ -563,7 +581,6 @@ void test("Suite 1: editFollowups matches Python _edit_followups byte-for-byte o
 
 void test("Suite 1: editFollowups defers cleanly on unsupported shapes without output or mutation", () => {
   for (const c of deferredCases) {
-    const before = c.text;
     let mutated = false;
     const engine = editFollowups(c.text, c.nowIso, (_, followups) => {
       mutated = true;
@@ -575,6 +592,5 @@ void test("Suite 1: editFollowups defers cleanly on unsupported shapes without o
       `${c.id} (seed=${SEED}): expected defer, got ${JSON.stringify(engine)}`,
     );
     assert.equal(mutated, false, `${c.id} (seed=${SEED}): mutate must not run on deferred shape`);
-    assert.equal(c.text, before, `${c.id} (seed=${SEED}): input mutated`);
   }
 });

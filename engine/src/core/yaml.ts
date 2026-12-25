@@ -13,6 +13,8 @@ type YamlOptions = {
   pythonNumerals?: boolean;
   /** Sees each unquoted string key and scalar, which a caller cannot tell apart afterwards. */
   plain?: (text: string) => void;
+  /** Sees each unquoted numeric literal before conversion. */
+  number?: (raw: string) => void;
 };
 type Line = [indent: number, content: string];
 
@@ -111,10 +113,19 @@ function scalar(raw: string, options: YamlOptions): YamlValue {
   if (`"'`.includes(first) && text.endsWith(first) && text.length > 1) return text.slice(1, -1);
   if (text === "true" || text === "false") return text === "true";
   if (options.pythonNumerals === true) {
-    if (unicodeInteger.test(text)) return unicodeNumber(text) || 0;
-    if (unicodeDecimal.test(text)) return unicodeNumber(text);
+    if (unicodeInteger.test(text)) {
+      options.number?.(text);
+      return unicodeNumber(text) || 0;
+    }
+    if (unicodeDecimal.test(text)) {
+      options.number?.(text);
+      return unicodeNumber(text);
+    }
   }
-  if (integer.test(text) || decimal.test(text)) return Number(text);
+  if (integer.test(text) || decimal.test(text)) {
+    options.number?.(text);
+    return Number(text);
+  }
   options.plain?.(text);
   return text;
 }

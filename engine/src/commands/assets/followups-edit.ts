@@ -14,6 +14,7 @@ import {
   type YamlValue,
 } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { casefold } from "../../plan-catalog/states.ts";
 
 export type EditFollowupsResult =
   | { status: "ok"; changed: boolean; lines: string[]; text: string }
@@ -95,22 +96,59 @@ function updateTopUpdated(lines: string[], nowIso: string): void {
   lines.unshift(`updated: ${nowIso}`);
 }
 
-function topSectionSpan(lines: readonly string[]): [number, number] | undefined {
+function followupsSpan(lines: readonly string[]): [number, number] | undefined {
   const start = lines.findIndex((line) => FOLLOWUPS_HEADING.test(line));
-  if (start < 0) return undefined;
-  let end = start + 1;
-  while (end < lines.length) {
-    const line = lines[end] ?? "";
-    if (strip(line) !== "" && !line.startsWith(" ") && !line.startsWith("#")) break;
-    end++;
+  if (start >= 0) {
+    let end = start + 1;
+    while (end < lines.length) {
+      const line = lines[end] ?? "";
+      if (strip(line) !== "" && !line.startsWith(" ") && !line.startsWith("#")) break;
+      end++;
+    }
+    while (
+      end > start + 1 &&
+      (strip(lines[end - 1] ?? "") === "" || (lines[end - 1] ?? "").startsWith("#"))
+    )
+      end--;
+    return [start, end];
   }
-  while (
-    end > start + 1 &&
-    (strip(lines[end - 1] ?? "") === "" || (lines[end - 1] ?? "").startsWith("#"))
-  ) {
-    end--;
+  const fallback = lines.findIndex((line) => line.startsWith("followups:"));
+  return fallback >= 0 ? [fallback, fallback + 1] : undefined;
+}
+
+function hasUnexactFollowupNumber(lines: readonly string[]): boolean {
+  const span = followupsSpan(lines);
+  if (span === undefined) return false;
+  const rawNumbers: string[] = [];
+  parseYaml(lines.slice(span[0], span[1]).join("\n"), {
+    pythonNumerals: true,
+    number: (raw) => {
+      rawNumbers.push(raw);
+    },
+  });
+  return rawNumbers.some((raw) => String(Number(raw)) !== raw);
+}
+
+function hasDuplicateProviderId(assets: YamlMap): boolean {
+  const providers = assets.get("providers");
+  if (!Array.isArray(providers)) return false;
+  const seen = new Set<string>();
+  for (const entry of providers) {
+    const id = entry instanceof Map ? entry.get("id") : undefined;
+    if (typeof id !== "string" || id === "") continue;
+    const key = casefold(id);
+    if (seen.has(key)) return true;
+    seen.add(key);
   }
-  return [start, end];
+  return false;
+}
+
+function hasHarnessOverride(assets: YamlMap): boolean {
+  const harnesses = assets.get("harnesses");
+  if (!(harnesses instanceof Map)) return false;
+  for (const scope of harnesses.values())
+    if (scope instanceof Map && (scope.has("providers") || scope.has("aliases"))) return true;
+  return false;
 }
 
 function yamlScalar(value: YamlValue): string {
@@ -297,28 +335,30 @@ function validateDocument(
   const reason = deferredShape(text);
   if (reason !== undefined) return { status: "defer", reason };
   if (hasYamlNodeSyntax(original)) return { status: "defer", reason: "YAML node syntax" };
-  const parsed = parseYaml(original.join("\n"));
-  const assets = parsed ?? new Map<string, YamlValue>();
+  const assets = parseYaml(original.join("\n")) ?? new Map<string, YamlValue>();
   if (!(assets instanceof Map))
     return { status: "error", reason: "not-a-mapping", message: "expected a top-level mapping" };
+  if (hasDuplicateProviderId(assets)) return { status: "defer", reason: "duplicate provider ID" };
+  if (hasHarnessOverride(assets))
+    return { status: "defer", reason: "harness provider or alias override" };
   const raw = assets.get("followups");
-  if (typeof raw === "string" && raw.startsWith("[")) {
+  if (typeof raw === "string" && raw.startsWith("["))
     return {
       status: "error",
       reason: "multiline-flow",
       message:
         "use a YAML block or one-line flow list for followups; a multi-line flow list is unsupported",
     };
-  }
-  if (raw !== undefined && raw !== null && !Array.isArray(raw)) {
+  if (raw !== undefined && raw !== null && !Array.isArray(raw))
     return {
       status: "error",
       reason: "invalid-followups",
       message: "repair the followups list in assets.yaml",
     };
-  }
   if (hasMultilineFlowFollowups(original))
     return { status: "defer", reason: "multi-line flow followups" };
+  if (hasUnexactFollowupNumber(original))
+    return { status: "defer", reason: "numeric literal formatting" };
   return { ok: true, assets, lines: [...original], rawFollowups: raw ?? [] };
 }
 
@@ -329,11 +369,7 @@ function applySectionEdit(
   nowIso: string,
 ): void {
   updateTopUpdated(lines, nowIso);
-  let span = topSectionSpan(lines);
-  if (span === undefined) {
-    const start = lines.findIndex((line) => line.startsWith("followups:"));
-    if (start >= 0) span = [start, start + 1];
-  }
+  const span = followupsSpan(lines);
   const rendered = followups.length > 0 ? formatYamlField(0, "followups", followups) : [];
   if (span === undefined) {
     if (rendered.length > 0) lines.push(...rendered);
