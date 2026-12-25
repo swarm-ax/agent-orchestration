@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "parity/no-unguarded-write",
+    "off",
+    [
+      "src/commands/ledger/store.ts"
+    ],
+    []
+  ],
+  "reason": "The ledger store is a shared write helper: it calls markWrite before appending and rotating."
+}

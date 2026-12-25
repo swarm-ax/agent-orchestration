@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "parity/no-unguarded-write",
+    "off",
+    [
+      "src/commands/board/snapshot.ts"
+    ],
+    []
+  ],
+  "reason": "writeAtomic is a shared write helper: it calls markWrite before its rename."
+}

@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "parity/no-unguarded-write",
+    "off",
+    [
+      "src/commands/landing/forge/merged-result-node.ts"
+    ],
+    []
+  ],
+  "reason": "It writes only temporary files and IPC bytes, never persistent state."
+}
