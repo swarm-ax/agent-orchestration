@@ -703,14 +703,15 @@ def select(core, a):
     ref = core._opt_str(a, "ref")
     if ref and (run_id := core._opt_str(a, "run_id")):
         try:
-            path, store, assets, cap = os.path.realpath(gate.path), core._ledger.backend(gate.path), core._assets_at(gate.ap), core._sibling_module("orch_review_cap")
+            path, store, assets, cap, now = os.path.realpath(gate.path), core._ledger.backend(gate.path), core._assets_at(gate.ap), core._sibling_module("orch_review_cap"), core.get_now(core._opt_str(a, "now"))
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            inv = core._sibling_module("orch_identity_admission").tail_invalidates(core, repos=(repo,) if (repo := cap.context(core, a, assets)[1]) else (), refs=(ref,), nums=core.re.findall(r"\d+", ref), aliases=core._repo_aliases(assets), assets=assets, runs=() if core._runs.same(run_id, "auto") else (run_id,))
+            base_inv = core._sibling_module("orch_identity_admission").tail_invalidates(core, repos=(repo,) if (repo := cap.context(core, a, assets)[1]) else (), refs=(ref,), nums=core.re.findall(r"\d+", ref), aliases=core._repo_aliases(assets), assets=assets, runs=() if core._runs.same(run_id, "auto") else (run_id,))
             with core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path) as snap:
                 snap.ensure_loaded(store)
-                (history := core._ranking_history(a, gate.ap, strict=True))[1]()
-                router = core._sibling_module("orch_identity_shadow_router")
-                router.ensure_bundle(core, reader="cap", path=path, repo=repo)
+                rows = (history := core._ranking_history(a, gate.ap, strict=True))[1]()
+                active_cap = any(r.get("event") == "capacity" and (ts := core.parse_time(r.get("ts"), now)) and ts <= now and (u := core.parse_time(r.get("until"), now)) and u > now for _, r in rows)
+                inv = lambda row: base_inv(row) or (active_cap and row.get("event") == "complete" and row.get("outcome") in ("ok", "rework")) or (row.get("event") in ("failure", "friction") and any(k in row for k in ("field", "capability_field", "mismatches", "missing"))) or (row.get("event") == "dispatch-check" and bool(row.get("mismatches") or row.get("missing")))
+                (router := core._sibling_module("orch_identity_shadow_router")).ensure_bundle(core, reader="cap", path=path, repo=repo)
                 with core._reviews_lock(path):
                     if cap.refresh_locked_scope(core, inv) or not snap.advance_if_unaffected(store, inv):
                         snap.invalidate()

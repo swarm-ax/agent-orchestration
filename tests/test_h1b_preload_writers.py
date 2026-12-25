@@ -254,6 +254,70 @@ class H1bPreloadWritersTest(LandingAdapterFixture, unittest.TestCase):
         self.assertEqual((rc_r, self._decision_line(out_r), err_r), (rc_f, self._decision_line(out_f), err_f))
         self.assertGreaterEqual(cnt_r["snap"] + cnt_r["ranking"], 1, f"select cross-repo local ref did not reload: {cnt_r} {ev_r}")
 
+    def test_select_reloads_on_capacity_cooldown_complete_and_capability_evidence(self):
+        assets_p = self.env["AGENT_ORCHESTRATION_ASSETS"]
+        base_bytes = self.ledger.read_bytes()
+
+        def sel_argv(lpath, run_id):
+            return (
+                "select", "--repo-dir", str(self.checkout), "--ref", self.ref, "--run-id", run_id,
+                "--complexity", "hard", "--risk", "medium",
+                "--available", "pool-a:engine-a,pool-b:engine-b",
+                "--ledger", str(lpath), "--assets", assets_p, "--catalog", str(self.catalog),
+                "--now", NOW,
+            )
+
+        foreign_ok = (json.dumps({
+            "event": "complete", "ts": NOW, "repo": "other-repo", "ref": "other#9999",
+            "run_id": "oth-cap-ok", "outcome": "ok", "provider": "pool-a", "model": "engine-a",
+        }) + "\n").encode("utf-8")
+
+        active_cap_row = (json.dumps({
+            "event": "capacity", "ts": "2026-11-20T20:55:00Z", "until": "2026-11-20T21:15:00Z",
+            "provider": "pool-a", "model": "engine-a", "step": 1, "run_id": "cap-cool-1",
+        }) + "\n").encode("utf-8")
+        expired_cap_row = (json.dumps({
+            "event": "capacity", "ts": "2026-11-20T20:00:00Z", "until": "2026-11-20T20:30:00Z",
+            "provider": "pool-a", "model": "engine-a", "step": 1, "run_id": "cap-exp-1",
+        }) + "\n").encode("utf-8")
+
+        active_led = self.root / "sel-cap-active.jsonl"
+        active_led.write_bytes(base_bytes + active_cap_row + foreign_ok)
+        rc_f, out_f, err_f = self._run_inproc(*sel_argv(active_led, "h1b-cap-1"))
+        active_led.write_bytes(base_bytes + active_cap_row)
+        rc_r, out_r, err_r, ev_r, cnt_r = self._run_with_lock_mutation(active_led, self._append_mutator(foreign_ok), sel_argv(active_led, "h1b-cap-1"))
+        self.assertEqual((rc_r, self._decision_line(out_r), err_r), (rc_f, self._decision_line(out_f), err_f))
+        self.assertGreaterEqual(cnt_r["snap"] + cnt_r["ranking"], 1, f"active capacity + foreign complete ok did not reload: {cnt_r} {ev_r}")
+
+        exp_led = self.root / "sel-cap-expired.jsonl"
+        exp_led.write_bytes(base_bytes + expired_cap_row)
+        rc_e, out_e, err_e, ev_e, cnt_e = self._run_with_lock_mutation(exp_led, self._append_mutator(foreign_ok), sel_argv(exp_led, "h1b-cap-exp"))
+        self.assertEqual(rc_e, 0, out_e + err_e)
+        self.assertEqual((cnt_e["snap"], cnt_e["ranking"]), (0, 0), f"expired capacity should not reload on foreign complete ok: {cnt_e} {ev_e}")
+
+        for label, row, expect_reload in (
+            ("failure_capability_field", {"event": "failure", "ts": NOW, "repo": "other-repo", "ref": "other#9999", "field": "effort"}, True),
+            ("friction_capability_field", {"event": "friction", "ts": NOW, "repo": "other-repo", "ref": "other#9999", "capability_field": "effort"}, True),
+            ("failure_mismatches", {"event": "failure", "ts": NOW, "repo": "other-repo", "ref": "other#9999", "mismatches": ["effort"]}, True),
+            ("dispatch_check_mismatches", {"event": "dispatch-check", "ts": NOW, "repo": "other-repo", "ref": "other#9999", "mismatches": ["effort"]}, True),
+            ("dispatch_check_missing", {"event": "dispatch-check", "ts": NOW, "repo": "other-repo", "ref": "other#9999", "missing": ["model"]}, True),
+            ("failure_plain", {"event": "failure", "ts": NOW, "repo": "other-repo", "ref": "other#9999", "note": "unrelated"}, False),
+            ("friction_plain", {"event": "friction", "ts": NOW, "repo": "other-repo", "ref": "other#9999", "note": "unrelated"}, False),
+            ("dispatch_check_clean", {"event": "dispatch-check", "ts": NOW, "repo": "other-repo", "ref": "other#9999", "mismatches": [], "missing": []}, False),
+        ):
+            with self.subTest(select_signal=label):
+                payload = (json.dumps(row) + "\n").encode("utf-8")
+                led = self.root / f"sel-sig-{label}.jsonl"
+                led.write_bytes(base_bytes + payload)
+                rc_f, out_f, err_f = self._run_inproc(*sel_argv(led, f"h1b-sig-{label}"))
+                led.write_bytes(base_bytes)
+                rc_r, out_r, err_r, ev_r, cnt_r = self._run_with_lock_mutation(led, self._append_mutator(payload), sel_argv(led, f"h1b-sig-{label}"))
+                self.assertEqual((rc_r, self._decision_line(out_r), err_r), (rc_f, self._decision_line(out_f), err_f))
+                if expect_reload:
+                    self.assertGreaterEqual(cnt_r["snap"] + cnt_r["ranking"], 1, f"{label}: expected locked reload, got {cnt_r} {ev_r}")
+                else:
+                    self.assertEqual((cnt_r["snap"], cnt_r["ranking"]), (0, 0), f"{label}: expected 0 reloads, got {cnt_r} {ev_r}")
+
 
 if __name__ == "__main__":
     unittest.main()
