@@ -1,0 +1,368 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+import { parseYaml, type YamlMap } from "../core/yaml.ts";
+import {
+  buildDiscoveryCache,
+  discoveryCachePath,
+  readDiscoveryCache,
+  writeDiscoveryCache,
+} from "../host/discovery.ts";
+
+const ENGINE_ROOT = resolve(import.meta.dirname, "../..");
+const CLI = join(ENGINE_ROOT, "src/cli.ts");
+const NATIVE = join(ENGINE_ROOT, "src/native.ts");
+
+const ASSETS_UNPINNED = `providers:
+  - id: claude
+    type: subscription
+    status: ok
+    probe: { kind: claude }
+    models: [claude-opus-5-5]
+  - id: claude_extra
+    type: subscription
+    status: ok
+    probe: { kind: claude }
+    models: [claude-opus-5-5]
+  - id: codex
+    type: subscription
+    status: ok
+    probe: { kind: codex }
+    models: [gpt-6-2-sol]
+harnesses:
+  t3:
+    providers:
+      claude: [claude-opus-5-5]
+      claude_extra: [claude-opus-5-5]
+      codex: [gpt-6-2-sol]
+`;
+
+function makeShim(dir: string, exitCode = 0): { binDir: string; logFile: string } {
+  const binDir = join(dir, `bin-${exitCode}`);
+  mkdirSync(binDir, { recursive: true });
+  const logFile = join(dir, `py-argv-${exitCode}.json`);
+  const shim = join(binDir, "python3");
+  writeFileSync(
+    shim,
+    `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const idx = args.findIndex((a) => a === "--cli" || a.endsWith("orch.py"));
+const cmdArgs = idx >= 0 ? args.slice(idx + 1) : args;
+fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(cmdArgs));
+process.stdout.write("shim-ok\\n");
+process.exit(${exitCode});
+`,
+    "utf8",
+  );
+  chmodSync(shim, 0o755);
+  return { binDir, logFile };
+}
+
+function isoEnv(
+  dir: string,
+  assets: string,
+  binDir: string,
+  extra: Record<string, string | undefined> = {},
+): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {
+    ...process.env,
+    PATH: `${binDir}:${process.env.PATH ?? ""}`,
+    HOME: dir,
+    XDG_STATE_HOME: join(dir, "state"),
+    XDG_CONFIG_HOME: join(dir, "config"),
+    XDG_CACHE_HOME: join(dir, "cache"),
+    AGENT_ORCHESTRATION_ASSETS: assets,
+    AO_ENGINE: undefined,
+    _AO_RELEASED: undefined,
+    T3CODE_THREAD_ID: undefined,
+    T3_ENVIRONMENT_ID: undefined,
+    AGENT_ORCHESTRATION_HARNESS: undefined,
+    ...extra,
+  };
+  for (const [k, v] of Object.entries(out)) {
+    if (v === undefined) delete out[k];
+  }
+  return out;
+}
+
+function withTemp(fn: (dir: string, assets: string, assetsMap: YamlMap) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "ao-b2a-slice1-"));
+  try {
+    const assets = join(dir, "assets.yaml");
+    writeFileSync(assets, ASSETS_UNPINNED, "utf8");
+    fn(dir, assets, parseYaml(ASSETS_UNPINNED) as YamlMap);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+void test("slice 1: discover through cli.ts and native.ts answers natively even with python3 stubbed to exit 97", () => {
+  withTemp((dir, assets) => {
+    const { binDir, logFile } = makeShim(dir, 97);
+    const caps = join(dir, "caps.json");
+    writeFileSync(
+      caps,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "claude", canRunChildTask: true, models: ["claude-opus-5-5"] },
+          {
+            providerInstanceId: "claude_extra",
+            canRunChildTask: true,
+            models: ["claude-opus-5-5"],
+          },
+          { providerInstanceId: "codex", canRunChildTask: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
+      "utf8",
+    );
+    const env = isoEnv(dir, assets, binDir, { T3CODE_THREAD_ID: "t-disc" });
+    for (const [label, entry] of [
+      ["cli.ts", CLI],
+      ["native.ts", NATIVE],
+    ] as const) {
+      rmSync(logFile, { force: true });
+      const r = spawnSync(process.execPath, [entry, "discover", "--from", caps], {
+        cwd: dir,
+        encoding: "utf8",
+        env,
+      });
+      assert.equal(r.status, 0, `${label}: stdout=${r.stdout} stderr=${r.stderr}`);
+      assert.ok(r.stdout.includes("ok: saved t3 discovery"), `${label}: ${r.stdout}`);
+      assert.equal(existsSync(logFile), false, `${label}: Python must not run`);
+    }
+    const cache = discoveryCachePath({ harness: "t3", env });
+    assert.equal(readDiscoveryCache(cache)?.pairs.length, 3);
+  });
+});
+
+void test("slice 1: released commands (check, item, log, dispatch-check) never print a discover action", () => {
+  withTemp((dir, assets) => {
+    const { binDir } = makeShim(dir, 0);
+    const env = isoEnv(dir, assets, binDir, {
+      T3CODE_THREAD_ID: "t-rel",
+      _AO_RELEASED: "1",
+    });
+    for (const [label, entry] of [
+      ["cli.ts", CLI],
+      ["native.ts", NATIVE],
+    ] as const) {
+      for (const args of [
+        ["check"],
+        ["item", "missing.md", "a"],
+        ["log", "--event", "select"],
+        ["dispatch-check"],
+      ]) {
+        const r = spawnSync(process.execPath, [entry, ...args], {
+          cwd: dir,
+          encoding: "utf8",
+          env,
+        });
+        assert.ok(!r.stdout.includes("discover"), `${label} ${args[0]} stdout=${r.stdout}`);
+        assert.ok(!r.stderr.includes("discover"), `${label} ${args[0]} stderr=${r.stderr}`);
+      }
+    }
+  });
+});
+
+void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallback, and 99-case invalid-segment matrix", () => {
+  withTemp((dir, assets, assetsMap) => {
+    const { binDir, logFile } = makeShim(dir, 0);
+    const t3TsEnv = isoEnv(dir, assets, binDir, {
+      T3CODE_THREAD_ID: "t-sel",
+      AO_ENGINE: "ts",
+    });
+    const cache = discoveryCachePath({ harness: "t3", env: t3TsEnv });
+    writeDiscoveryCache(
+      cache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        assets: assetsMap,
+        providers: [
+          { id: "claude", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "claude_extra", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
+    );
+
+    // Partial inline select holds via cli.ts and native.ts without calling Python
+    for (const [label, entry] of [
+      ["cli.ts", CLI],
+      ["native.ts", NATIVE],
+    ] as const) {
+      rmSync(logFile, { force: true });
+      const rHold = spawnSync(
+        process.execPath,
+        [
+          entry,
+          "select",
+          "--complexity",
+          "standard",
+          "--risk",
+          "low",
+          "--available",
+          "claude:claude-opus-5-5",
+        ],
+        { cwd: dir, encoding: "utf8", env: t3TsEnv },
+      );
+      assert.equal(rHold.status, 1, `${label}: stdout=${rHold.stdout} stderr=${rHold.stderr}`);
+      assert.ok(rHold.stdout.includes("error:") && rHold.stdout.includes("action:"), rHold.stdout);
+      assert.equal(existsSync(logFile), false, `${label}: hold must not call Python`);
+    }
+
+    // #1965: invalid harness/env + full @caps.json with canRunChildTask:false sibling reaches Python
+    const fullCapsUnrunnable = join(dir, "full-unrunnable.json");
+    writeFileSync(
+      fullCapsUnrunnable,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "claude", canRunChildTask: true, models: ["claude-opus-5-5"] },
+          {
+            providerInstanceId: "claude_extra",
+            canRunChildTask: false,
+            models: ["claude-opus-5-5"],
+          },
+          { providerInstanceId: "codex", canRunChildTask: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
+      "utf8",
+    );
+    const partialCaps = join(dir, "partial-caps.json");
+    writeFileSync(
+      partialCaps,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "claude", canRunChildTask: true, models: ["claude-opus-5-5"] },
+        ],
+      }),
+      "utf8",
+    );
+
+    for (const [label, extra] of [
+      ["space harness", { AGENT_ORCHESTRATION_HARNESS: "my harness", AO_ENGINE: "ts" }],
+      ["colon envId", { T3CODE_THREAD_ID: "t-1965", T3_ENVIRONMENT_ID: "env:1", AO_ENGINE: "ts" }],
+    ] as const) {
+      rmSync(logFile, { force: true });
+      const rOk = spawnSync(
+        process.execPath,
+        [
+          CLI,
+          "select",
+          "--complexity",
+          "standard",
+          "--risk",
+          "low",
+          "--available",
+          `@${fullCapsUnrunnable}`,
+        ],
+        { cwd: dir, encoding: "utf8", env: isoEnv(dir, assets, binDir, extra) },
+      );
+      assert.equal(rOk.status, 0, `#1965 ${label} full: stdout=${rOk.stdout} stderr=${rOk.stderr}`);
+      assert.equal(existsSync(logFile), true, `#1965 ${label} full must reach Python`);
+
+      rmSync(logFile, { force: true });
+      const rBad = spawnSync(
+        process.execPath,
+        [
+          CLI,
+          "select",
+          "--complexity",
+          "standard",
+          "--risk",
+          "low",
+          "--available",
+          `@${partialCaps}`,
+        ],
+        { cwd: dir, encoding: "utf8", env: isoEnv(dir, assets, binDir, extra) },
+      );
+      assert.equal(rBad.status, 1, `#1965 ${label} partial: stdout=${rBad.stdout}`);
+      assert.equal(existsSync(logFile), false, `#1965 ${label} partial must hold`);
+    }
+
+    // Arguments after `--` in select do not throw and defer cleanly
+    rmSync(logFile, { force: true });
+    const rDash = spawnSync(
+      process.execPath,
+      [
+        CLI,
+        "select",
+        "--complexity",
+        "standard",
+        "--risk",
+        "low",
+        "--",
+        "--available",
+        "claude:claude-opus-5-5",
+      ],
+      { cwd: dir, encoding: "utf8", env: t3TsEnv },
+    );
+    assert.equal(rDash.status, 0, `select --: stdout=${rDash.stdout} stderr=${rDash.stderr}`);
+    assert.equal(existsSync(logFile), true);
+
+    // 99-case matrix: 3 invalid values x hybrid/ts/released x 11 commands
+    const modes = [
+      ["hybrid", { AO_ENGINE: "hybrid" }],
+      ["ts", { AO_ENGINE: "ts" }],
+      ["released", { _AO_RELEASED: "1" }],
+    ] as const;
+    const invalids = [
+      ["space harness", { AGENT_ORCHESTRATION_HARNESS: "my harness" }, []],
+      ["colon envId", { T3CODE_THREAD_ID: "t-m", T3_ENVIRONMENT_ID: "env:1" }, []],
+      ["slash --harness", {}, ["--harness", "a/b"]],
+    ] as const;
+    const cmds = [
+      "select",
+      "launch",
+      "escalate",
+      "defer",
+      "exhaust",
+      "rebalance",
+      "land-check",
+      "followups",
+      "probe",
+      "pause",
+      "board",
+    ] as const;
+    let count = 0;
+    for (const [mLabel, mEnv] of modes) {
+      for (const [iLabel, iEnv, prefix] of invalids) {
+        for (const cmd of cmds) {
+          const args =
+            cmd === "select"
+              ? [
+                  ...prefix,
+                  "select",
+                  "--complexity",
+                  "standard",
+                  "--risk",
+                  "low",
+                  "--available",
+                  `@${fullCapsUnrunnable}`,
+                ]
+              : [...prefix, cmd, "--ref", "item-1"];
+          const r = spawnSync(process.execPath, [CLI, ...args], {
+            cwd: dir,
+            encoding: "utf8",
+            env: isoEnv(dir, assets, binDir, { ...mEnv, ...iEnv }),
+          });
+          assert.ok(
+            r.status === 0 || (mLabel === "ts" && cmd !== "select" && r.status === 2),
+            `99-matrix ${mLabel}/${iLabel}/${cmd}: status=${r.status} stderr=${r.stderr}`,
+          );
+          assert.ok(
+            !r.stderr.includes("Error:") && !r.stderr.includes("invalid discovery "),
+            `99-matrix ${mLabel}/${iLabel}/${cmd}: ${r.stderr}`,
+          );
+          count++;
+        }
+      }
+    }
+    assert.equal(count, 99);
+  });
+});

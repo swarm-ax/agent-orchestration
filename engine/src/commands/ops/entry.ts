@@ -3,6 +3,7 @@ import { runOperatorTurn } from "./operator-turn.ts";
 import type { OpsCommandResult, OpsContext } from "./result.ts";
 import { runUsage } from "./usage.ts";
 
+export { runDiscover, type DiscoverResult } from "./discover.ts";
 export type { OpsCommandResult, OpsContext } from "./result.ts";
 
 type Handler = (argv: readonly string[], ctx: OpsContext) => OpsCommandResult;
