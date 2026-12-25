@@ -3,7 +3,9 @@ import test from "node:test";
 
 import {
   DEFAULT_GRACE_MS,
+  GRACE_MS_ENV,
   parseContext,
+  parseGraceMs,
   parseQueueResponse,
   parseWorkflowRunsResponse,
   planObsoleteMergeGroupCancellations,
@@ -35,6 +37,15 @@ const makeRun = (
   ...extra,
 });
 
+const makeRawRun = (id: number, headSha: string, ageMs: number, status = "in_progress") => ({
+  id,
+  event: "merge_group",
+  status,
+  head_sha: headSha,
+  head_branch: `gh-readonly-queue/main/pr-${id}-${"0".repeat(40)}`,
+  created_at: new Date(NOW - ageMs).toISOString(),
+});
+
 const okQueue = (
   headShas: readonly string[],
   extra: Partial<Extract<QueueSnapshot, { status: "ok" }>> = {},
@@ -48,13 +59,40 @@ const okQueue = (
   ...extra,
 });
 
-void test("cancels only older unfinished merge_group runs absent from live queue", () => {
+const queuePage = (
+  nodes: readonly unknown[],
+  totalCount: number,
+  hasNextPage = false,
+  endCursor: string | null = null,
+) => ({
+  data: {
+    repository: {
+      mergeQueue: {
+        entries: { totalCount, pageInfo: { hasNextPage, endCursor }, nodes },
+      },
+    },
+  },
+});
+
+const baseEnv = {
+  GITHUB_EVENT_NAME: "merge_group",
+  GITHUB_REPOSITORY: "swarm-ax/agent-orchestration",
+  WORKFLOW_FILES: "native-engine.yml,typescript.yml,validate.yml",
+  GITHUB_RUN_ID: "200",
+  GITHUB_SHA: SHA_OWN,
+  GITHUB_EVENT_PATH: "ev.json",
+};
+
+const readMergeGroupEvent = () => JSON.stringify({ merge_group: { base_ref: "refs/heads/main" } });
+
+void test("live SHA is never cancelled (queued, in_progress, or own SHA)", () => {
   const runs = [
     makeRun(101, SHA_OLD_A, DEFAULT_GRACE_MS + 60_000),
     makeRun(102, SHA_OLD_B, DEFAULT_GRACE_MS, { status: "queued" }),
-    makeRun(103, SHA_IN_QUEUE, DEFAULT_GRACE_MS + 600_000),
-    makeRun(104, SHA_OWN, DEFAULT_GRACE_MS + 600_000),
-    makeRun(200, SHA_OWN, 0),
+    makeRun(103, SHA_IN_QUEUE, DEFAULT_GRACE_MS + 600_000, { status: "in_progress" }),
+    makeRun(104, SHA_IN_QUEUE, DEFAULT_GRACE_MS + 600_000, { status: "queued" }),
+    makeRun(200, SHA_OWN, DEFAULT_GRACE_MS + 600_000, { status: "in_progress" }),
+    makeRun(201, SHA_OWN, DEFAULT_GRACE_MS + 600_000, { status: "queued" }),
     makeRun(105, SHA_OLD_A, DEFAULT_GRACE_MS + 600_000, { status: "completed" }),
     makeRun(106, SHA_OLD_A, DEFAULT_GRACE_MS + 600_000, { event: "pull_request" }),
     makeRun(107, SHA_OLD_A, DEFAULT_GRACE_MS + 600_000, {
@@ -70,71 +108,68 @@ void test("cancels only older unfinished merge_group runs absent from live queue
     ownHeadSha: SHA_OWN,
   });
   assert.deepEqual(plan.cancelIds, [101, 102]);
+  assert.equal(plan.failedClosed, false);
 });
 
-void test("never cancels when queue read fails or snapshot is incomplete", () => {
+void test("evicted run cancels itself and other evicted runs (defect b)", () => {
+  const runs = [
+    makeRun(200, SHA_OWN, DEFAULT_GRACE_MS + 10_000, { status: "in_progress" }),
+    makeRun(101, SHA_OLD_A, DEFAULT_GRACE_MS + 10_000, { status: "queued" }),
+    makeRun(102, SHA_IN_QUEUE, DEFAULT_GRACE_MS + 600_000, { status: "in_progress" }),
+    makeRun(202, SHA_OWN, DEFAULT_GRACE_MS - 1, { status: "in_progress" }),
+  ];
+  const plan = planObsoleteMergeGroupCancellations({
+    queue: okQueue([SHA_IN_QUEUE]),
+    runs,
+    ownRunId: 200,
+    ownHeadSha: SHA_OWN,
+  });
+  assert.deepEqual(plan.cancelIds, [101, 200]);
+  assert.equal(plan.failedClosed, false);
+});
+
+void test("empty queue (totalCount 0) cancels obsolete runs (defect c)", () => {
+  const runs = [
+    makeRun(101, SHA_OLD_A, DEFAULT_GRACE_MS + 5_000),
+    makeRun(102, SHA_OLD_B, DEFAULT_GRACE_MS, { status: "queued" }),
+    makeRun(103, SHA_RACE, DEFAULT_GRACE_MS - 1, { status: "queued" }),
+  ];
+  const plan = planObsoleteMergeGroupCancellations({
+    queue: okQueue([], { totalCount: 0 }),
+    runs,
+    ownRunId: 200,
+    ownHeadSha: SHA_OWN,
+  });
+  assert.deepEqual(plan.cancelIds, [101, 102]);
+  assert.equal(plan.failedClosed, false);
+});
+
+void test("fails closed when queue read fails, is incomplete, or has malformed SHA", () => {
   const old = [makeRun(101, SHA_OLD_A, 600_000)];
-  assert.deepEqual(
-    planObsoleteMergeGroupCancellations({
-      queue: { status: "error", reason: "timeout" },
+  for (const queue of [
+    { status: "error", reason: "timeout" } as const,
+    okQueue([SHA_OWN], { complete: false, totalCount: 101 }),
+    okQueue([SHA_OWN, "not-a-sha"]),
+  ]) {
+    const plan = planObsoleteMergeGroupCancellations({
+      queue,
       runs: old,
       ownRunId: 200,
       ownHeadSha: SHA_OWN,
-    }).cancelIds,
-    [],
-  );
-  assert.deepEqual(
-    planObsoleteMergeGroupCancellations({
-      queue: okQueue([SHA_OWN], { complete: false, totalCount: 101 }),
-      runs: old,
-      ownRunId: 200,
-      ownHeadSha: SHA_OWN,
-    }).cancelIds,
-    [],
-  );
-  assert.deepEqual(
-    planObsoleteMergeGroupCancellations({
-      queue: okQueue([SHA_OWN, "not-a-sha"]),
-      runs: old,
-      ownRunId: 200,
-      ownHeadSha: SHA_OWN,
-    }).cancelIds,
-    [],
-  );
+    });
+    assert.deepEqual(plan.cancelIds, []);
+    assert.equal(plan.failedClosed, true);
+  }
 });
 
-void test("never cancels when live queue is empty or has no head commits", () => {
-  const old = [makeRun(101, SHA_OLD_A, 600_000)];
-  assert.deepEqual(
-    planObsoleteMergeGroupCancellations({
-      queue: okQueue([], { totalCount: 0 }),
-      runs: old,
-      ownRunId: 200,
-      ownHeadSha: SHA_OWN,
-    }).cancelIds,
-    [],
-  );
-  assert.deepEqual(
-    planObsoleteMergeGroupCancellations({
-      queue: okQueue([], { totalCount: 4 }),
-      runs: old,
-      ownRunId: 200,
-      ownHeadSha: SHA_OWN,
-    }).cancelIds,
-    [],
-  );
-  assert.deepEqual(
-    planObsoleteMergeGroupCancellations({
-      queue: okQueue([SHA_IN_QUEUE]),
-      runs: old,
-      ownRunId: 200,
-      ownHeadSha: SHA_OWN,
-    }).cancelIds,
-    [],
-  );
-});
+void test("grace period defaults to 20s, is honoured, and is overridable by env (defect d)", () => {
+  assert.equal(DEFAULT_GRACE_MS, 20_000);
+  assert.equal(parseGraceMs({}), 20_000);
+  assert.equal(parseGraceMs({ [GRACE_MS_ENV]: "0" }), 0);
+  assert.equal(parseGraceMs({ [GRACE_MS_ENV]: "30000" }), 30_000);
+  assert.equal(typeof parseGraceMs({ [GRACE_MS_ENV]: "-1" }), "string");
+  assert.equal(typeof parseGraceMs({ [GRACE_MS_ENV]: "abc" }), "string");
 
-void test("protects just-created runs, runs started after queue read, and retries", () => {
   const runs = [
     makeRun(301, SHA_RACE, DEFAULT_GRACE_MS - 1),
     makeRun(302, SHA_RACE, -5_000),
@@ -149,37 +184,27 @@ void test("protects just-created runs, runs started after queue read, and retrie
     ownHeadSha: SHA_OWN,
   });
   assert.deepEqual(plan.cancelIds, [304]);
-});
 
-void test("never cancels own run even if own head sha differs", () => {
-  const plan = planObsoleteMergeGroupCancellations({
+  const overridden = planObsoleteMergeGroupCancellations({
     queue: okQueue([SHA_OWN]),
-    runs: [makeRun(200, SHA_OLD_A, 600_000)],
+    runs: [makeRun(301, SHA_RACE, 5_000)],
     ownRunId: 200,
     ownHeadSha: SHA_OWN,
+    graceMs: 5_000,
   });
-  assert.deepEqual(plan.cancelIds, []);
+  assert.deepEqual(overridden.cancelIds, [301]);
 });
 
 void test("parseQueueResponse handles mixed entries, empty, pagination, and errors", () => {
   const good = parseQueueResponse(
-    {
-      data: {
-        repository: {
-          mergeQueue: {
-            entries: {
-              totalCount: 3,
-              pageInfo: { hasNextPage: false },
-              nodes: [
-                { headCommit: { oid: SHA_OWN } },
-                { headCommit: { oid: SHA_IN_QUEUE } },
-                { state: "QUEUED", headCommit: null },
-              ],
-            },
-          },
-        },
-      },
-    },
+    queuePage(
+      [
+        { headCommit: { oid: SHA_OWN } },
+        { headCommit: { oid: SHA_IN_QUEUE } },
+        { state: "QUEUED", headCommit: null },
+      ],
+      3,
+    ),
     "main",
     NOW,
   );
@@ -193,24 +218,11 @@ void test("parseQueueResponse handles mixed entries, empty, pagination, and erro
   });
 
   const paged = parseQueueResponse(
-    {
-      data: {
-        repository: {
-          mergeQueue: {
-            entries: {
-              totalCount: 101,
-              pageInfo: { hasNextPage: true },
-              nodes: [{ headCommit: { oid: SHA_OWN } }],
-            },
-          },
-        },
-      },
-    },
+    queuePage([{ headCommit: { oid: SHA_OWN } }], 101, true, "c1"),
     "main",
     NOW,
   );
   assert.equal(paged.status === "ok" && paged.complete, false);
-
   assert.equal(parseQueueResponse({ errors: [{ message: "boom" }] }, "main", NOW).status, "error");
   assert.equal(
     parseQueueResponse({ data: { repository: { mergeQueue: null } } }, "main", NOW).status,
@@ -218,52 +230,23 @@ void test("parseQueueResponse handles mixed entries, empty, pagination, and erro
   );
   assert.equal(parseQueueResponse("bad", "main", NOW).status, "error");
   assert.equal(
-    parseQueueResponse(
-      {
-        data: {
-          repository: {
-            mergeQueue: {
-              entries: {
-                totalCount: 1,
-                pageInfo: { hasNextPage: false },
-                nodes: [{ headCommit: { oid: "BAD" } }],
-              },
-            },
-          },
-        },
-      },
-      "main",
-      NOW,
-    ).status,
+    parseQueueResponse(queuePage([{ headCommit: { oid: "BAD" } }], 1), "main", NOW).status,
     "error",
   );
 });
 
 void test("parseQueueResponse allows null headCommit only in QUEUED state", () => {
-  const queueOf = (nodes: readonly unknown[]) =>
-    parseQueueResponse(
-      {
-        data: {
-          repository: {
-            mergeQueue: {
-              entries: { totalCount: nodes.length, pageInfo: { hasNextPage: false }, nodes },
-            },
-          },
-        },
-      },
-      "main",
-      NOW,
-    );
-
-  assert.deepEqual(queueOf([{ state: "QUEUED", headCommit: null }]), {
-    status: "ok",
-    readStartedAtMs: NOW,
-    baseBranch: "main",
-    complete: true,
-    totalCount: 1,
-    headShas: [],
-  });
-
+  assert.deepEqual(
+    parseQueueResponse(queuePage([{ state: "QUEUED", headCommit: null }], 1), "main", NOW),
+    {
+      status: "ok",
+      readStartedAtMs: NOW,
+      baseBranch: "main",
+      complete: true,
+      totalCount: 1,
+      headShas: [],
+    },
+  );
   for (const node of [
     { state: "AWAITING_CHECKS", headCommit: null },
     { state: "MERGEABLE", headCommit: null },
@@ -274,17 +257,12 @@ void test("parseQueueResponse allows null headCommit only in QUEUED state", () =
     { headCommit: null },
     { state: "AWAITING_CHECKS" },
   ]) {
-    const parsed = queueOf([{ state: "AWAITING_CHECKS", headCommit: { oid: SHA_OWN } }, node]);
-    assert.equal(parsed.status, "error", `expected error for ${JSON.stringify(node)}`);
-    assert.deepEqual(
-      planObsoleteMergeGroupCancellations({
-        queue: parsed,
-        runs: [makeRun(101, SHA_OLD_A, 600_000)],
-        ownRunId: 200,
-        ownHeadSha: SHA_OWN,
-      }).cancelIds,
-      [],
+    const parsed = parseQueueResponse(
+      queuePage([{ state: "AWAITING_CHECKS", headCommit: { oid: SHA_OWN } }, node], 2),
+      "main",
+      NOW,
     );
+    assert.equal(parsed.status, "error", `expected error for ${JSON.stringify(node)}`);
   }
 });
 
@@ -325,157 +303,217 @@ void test("parseWorkflowRunsResponse filters malformed items and keeps valid run
   ]);
 });
 
-void test("parseContext rejects non-merge_group and malformed env values", () => {
-  const baseEnv = {
-    GITHUB_EVENT_NAME: "merge_group",
-    GITHUB_REPOSITORY: "swarm-ax/agent-orchestration",
-    WORKFLOW_FILE: "validate.yml",
-    GITHUB_RUN_ID: "200",
-    GITHUB_SHA: SHA_OWN,
-    GITHUB_EVENT_PATH: "/tmp/ev.json",
-  };
-  const read = () => JSON.stringify({ merge_group: { base_ref: "refs/heads/main" } });
-  assert.deepEqual(parseContext(baseEnv, read), {
+void test("parseContext accepts merge_group, push to main, and workflow_run", () => {
+  assert.deepEqual(parseContext(baseEnv, readMergeGroupEvent), {
     owner: "swarm-ax",
     repo: "agent-orchestration",
     baseBranch: "main",
-    workflowFile: "validate.yml",
+    workflowFiles: ["native-engine.yml", "typescript.yml", "validate.yml"],
     ownRunId: 200,
     ownHeadSha: SHA_OWN,
   });
+  assert.deepEqual(
+    parseContext({ ...baseEnv, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" }, () =>
+      JSON.stringify({ ref: "refs/heads/main" }),
+    ),
+    {
+      owner: "swarm-ax",
+      repo: "agent-orchestration",
+      baseBranch: "main",
+      workflowFiles: ["native-engine.yml", "typescript.yml", "validate.yml"],
+      ownRunId: 200,
+      ownHeadSha: SHA_OWN,
+    },
+  );
+  assert.deepEqual(
+    parseContext({ ...baseEnv, GITHUB_EVENT_NAME: "workflow_run", DEFAULT_BRANCH: "main" }, () =>
+      JSON.stringify({ repository: { default_branch: "main" } }),
+    ),
+    {
+      owner: "swarm-ax",
+      repo: "agent-orchestration",
+      baseBranch: "main",
+      workflowFiles: ["native-engine.yml", "typescript.yml", "validate.yml"],
+      ownRunId: 200,
+      ownHeadSha: SHA_OWN,
+    },
+  );
   assert.equal(
-    typeof parseContext({ ...baseEnv, GITHUB_EVENT_NAME: "pull_request" }, read),
+    typeof parseContext({ ...baseEnv, GITHUB_EVENT_NAME: "pull_request" }, readMergeGroupEvent),
     "string",
   );
-  assert.equal(typeof parseContext({ ...baseEnv, WORKFLOW_FILE: "../bad.yml" }, read), "string");
-  assert.equal(typeof parseContext({ ...baseEnv, GITHUB_RUN_ID: "abc" }, read), "string");
-  assert.equal(typeof parseContext({ ...baseEnv, GITHUB_SHA: "short" }, read), "string");
+  assert.equal(
+    typeof parseContext({ ...baseEnv, WORKFLOW_FILES: "../bad.yml" }, readMergeGroupEvent),
+    "string",
+  );
+  assert.equal(
+    typeof parseContext({ ...baseEnv, GITHUB_RUN_ID: "abc" }, readMergeGroupEvent),
+    "string",
+  );
+  assert.equal(
+    typeof parseContext({ ...baseEnv, GITHUB_SHA: "short" }, readMergeGroupEvent),
+    "string",
+  );
   assert.equal(
     typeof parseContext(baseEnv, () => JSON.stringify({ merge_group: { base_ref: "main" } })),
     "string",
   );
 });
 
-void test("runCancelObsoleteMergeGroups cancels obsolete runs and tolerates errors", () => {
-  const env = {
-    GITHUB_EVENT_NAME: "merge_group",
-    GITHUB_REPOSITORY: "swarm-ax/agent-orchestration",
-    WORKFLOW_FILE: "validate.yml",
-    GITHUB_RUN_ID: "200",
-    GITHUB_SHA: SHA_OWN,
-    GITHUB_EVENT_PATH: "ev.json",
-  };
+void test("runCancelObsoleteMergeGroups queries only queued/in_progress across all 3 workflows and paginates >100 runs", () => {
+  const getPaths: string[] = [];
   const posts: string[] = [];
-  const logs: string[] = [];
-  const events: string[] = [];
-  const clockTicks = [NOW, NOW + 30_000];
-  let tick = 0;
+  const graphqlCursors: (string | undefined)[] = [];
+  const qNodesPage1 = Array.from({ length: 100 }, (_, i) => ({
+    state: "AWAITING_CHECKS",
+    headCommit: { oid: (i + 1).toString(16).padStart(40, "0") },
+  }));
+  const qNodesPage2 = [{ state: "AWAITING_CHECKS", headCommit: { oid: SHA_IN_QUEUE } }];
+  const liveRunId = 9001;
+  const oldRunIds = Array.from({ length: 105 }, (_, i) => 1000 + i);
   const deps: CancelDeps = {
-    readFile: () => JSON.stringify({ merge_group: { base_ref: "refs/heads/main" } }),
-    nowMs: () => {
-      events.push("now");
-      return clockTicks[tick++] ?? NOW + 30_000;
-    },
-    ghGraphql: (query) => {
-      events.push("graphql");
+    readFile: readMergeGroupEvent,
+    nowMs: () => NOW,
+    ghGraphql: (query, vars) => {
       assert.match(query, /\bstate\b/u);
-      return {
-        data: {
-          repository: {
-            mergeQueue: {
-              entries: {
-                totalCount: 2,
-                pageInfo: { hasNextPage: false },
-                nodes: [
-                  { state: "AWAITING_CHECKS", headCommit: { oid: SHA_OWN } },
-                  { state: "AWAITING_CHECKS", headCommit: { oid: SHA_IN_QUEUE } },
-                ],
-              },
-            },
-          },
-        },
-      };
+      assert.match(query, /\bendCursor\b/u);
+      graphqlCursors.push(vars.after);
+      if (vars.after === undefined) return queuePage(qNodesPage1, 101, true, "cursor-1");
+      assert.equal(vars.after, "cursor-1");
+      return queuePage(qNodesPage2, 101, false, null);
     },
     ghRest: (method, path) => {
       if (method === "GET") {
-        return {
-          workflow_runs: [
-            {
-              id: 10,
-              event: "merge_group",
-              status: "in_progress",
-              head_sha: SHA_OLD_A,
-              head_branch: "gh-readonly-queue/main/pr-10-0",
-              created_at: new Date(NOW - 300_000).toISOString(),
-            },
-            {
-              id: 11,
-              event: "merge_group",
-              status: "queued",
-              head_sha: SHA_RACE,
-              head_branch: "gh-readonly-queue/main/pr-11-0",
-              created_at: new Date(NOW - 10_000).toISOString(),
-            },
-            {
-              id: 12,
-              event: "merge_group",
-              status: "in_progress",
-              head_sha: SHA_IN_QUEUE,
-              head_branch: "gh-readonly-queue/main/pr-12-0",
-              created_at: new Date(NOW - 600_000).toISOString(),
-            },
-          ],
-        };
+        getPaths.push(path);
+        const isValidateQueued =
+          path.includes("/validate.yml/runs?") && path.includes("status=queued");
+        if (isValidateQueued && path.endsWith("&page=1")) {
+          return {
+            total_count: 106,
+            workflow_runs: [
+              makeRawRun(liveRunId, SHA_IN_QUEUE, 600_000, "queued"),
+              ...oldRunIds.slice(0, 99).map((id) => makeRawRun(id, SHA_OLD_A, 600_000, "queued")),
+            ],
+          };
+        }
+        if (isValidateQueued && path.endsWith("&page=2")) {
+          return {
+            total_count: 106,
+            workflow_runs: oldRunIds
+              .slice(99)
+              .map((id) => makeRawRun(id, SHA_OLD_B, 600_000, "queued")),
+          };
+        }
+        return { total_count: 0, workflow_runs: [] };
+      }
+      posts.push(path);
+      return {};
+    },
+    log: () => {},
+  };
+
+  const plan = runCancelObsoleteMergeGroups(baseEnv, deps);
+  assert.deepEqual(graphqlCursors, [undefined, "cursor-1"]);
+  assert.equal(plan.failedClosed, false);
+  assert.deepEqual(plan.cancelIds, oldRunIds);
+  assert.ok(!plan.cancelIds.includes(liveRunId));
+  assert.equal(posts.length, 105);
+
+  for (const wf of ["native-engine.yml", "typescript.yml", "validate.yml"]) {
+    assert.ok(
+      getPaths.some((p) => p.includes(`workflows/${wf}/runs?`) && p.includes("status=queued")),
+    );
+    assert.ok(
+      getPaths.some((p) => p.includes(`workflows/${wf}/runs?`) && p.includes("status=in_progress")),
+    );
+  }
+  for (const p of getPaths) {
+    assert.match(p, /event=merge_group/u);
+    assert.match(p, /status=(queued|in_progress)\b/u);
+    assert.match(p, /per_page=100\b/u);
+    assert.match(p, /page=\d+\b/u);
+  }
+});
+
+void test("runCancelObsoleteMergeGroups fails closed on GraphQL error or incomplete/truncated page", () => {
+  const mkDeps = (overrides: Partial<CancelDeps>, posts: string[]): CancelDeps => ({
+    readFile: readMergeGroupEvent,
+    nowMs: () => NOW,
+    ghGraphql: () =>
+      queuePage([{ state: "AWAITING_CHECKS", headCommit: { oid: SHA_IN_QUEUE } }], 1),
+    ghRest: (method, path) => {
+      if (method === "POST") posts.push(path);
+      return { total_count: 0, workflow_runs: [] };
+    },
+    log: () => {},
+    ...overrides,
+  });
+
+  const assertFailClosed = (overrides: Partial<CancelDeps>) => {
+    const posts: string[] = [];
+    const plan = runCancelObsoleteMergeGroups(baseEnv, mkDeps(overrides, posts));
+    assert.equal(plan.failedClosed, true);
+    assert.deepEqual(plan.cancelIds, []);
+    assert.deepEqual(posts, []);
+  };
+  assertFailClosed({ ghGraphql: () => ({ errors: [{ message: "rate limited" }] }) });
+  assertFailClosed({
+    ghGraphql: () => {
+      throw new Error("network");
+    },
+  });
+  assertFailClosed({
+    ghGraphql: () =>
+      queuePage([{ state: "AWAITING_CHECKS", headCommit: { oid: SHA_IN_QUEUE } }], 5, true, null),
+  });
+  assertFailClosed({
+    ghGraphql: () =>
+      queuePage([{ state: "AWAITING_CHECKS", headCommit: { oid: SHA_IN_QUEUE } }], 2, false, null),
+  });
+  assertFailClosed({
+    ghGraphql: () =>
+      queuePage(
+        [
+          { state: "AWAITING_CHECKS", headCommit: { oid: SHA_OWN } },
+          { state: "AWAITING_CHECKS", headCommit: null },
+        ],
+        2,
+      ),
+  });
+  assertFailClosed({
+    ghRest: (method, path) => {
+      if (method === "POST") {
+        throw new Error(`unexpected cancel POST: ${path}`);
+      }
+      return path.endsWith("&page=1")
+        ? { total_count: 105, workflow_runs: [makeRawRun(10, SHA_OLD_A, 600_000, "queued")] }
+        : { total_count: 105, workflow_runs: [] };
+    },
+  });
+});
+
+void test("runCancelObsoleteMergeGroups tolerates individual POST cancel errors and cleans empty queue", () => {
+  const posts: string[] = [];
+  const logs: string[] = [];
+  const deps: CancelDeps = {
+    readFile: readMergeGroupEvent,
+    nowMs: () => NOW,
+    ghGraphql: () => queuePage([], 0, false, null),
+    ghRest: (method, path) => {
+      if (method === "GET") {
+        if (path.includes("native-engine.yml") && path.includes("status=in_progress")) {
+          return { total_count: 1, workflow_runs: [makeRawRun(10, SHA_OLD_A, 300_000)] };
+        }
+        return { total_count: 0, workflow_runs: [] };
       }
       posts.push(path);
       throw new Error("403");
     },
     log: (line) => logs.push(line),
   };
-  const plan = runCancelObsoleteMergeGroups(env, deps);
-  assert.deepEqual(events.slice(0, 2), ["now", "graphql"]);
+  const plan = runCancelObsoleteMergeGroups(baseEnv, deps);
+  assert.equal(plan.failedClosed, false);
   assert.deepEqual(plan.cancelIds, [10]);
   assert.deepEqual(posts, ["repos/swarm-ax/agent-orchestration/actions/runs/10/cancel"]);
   assert.deepEqual(logs, ["::notice::Could not cancel run 10"]);
-
-  let restCalled = false;
-  const failed = runCancelObsoleteMergeGroups(env, {
-    ...deps,
-    ghGraphql: () => {
-      throw new Error("network");
-    },
-    ghRest: () => {
-      restCalled = true;
-      return {};
-    },
-  });
-  assert.deepEqual(failed.cancelIds, []);
-  assert.equal(restCalled, false);
-
-  let restCalledOnNull = false;
-  const nullAwaiting = runCancelObsoleteMergeGroups(env, {
-    ...deps,
-    ghGraphql: () => ({
-      data: {
-        repository: {
-          mergeQueue: {
-            entries: {
-              totalCount: 2,
-              pageInfo: { hasNextPage: false },
-              nodes: [
-                { state: "AWAITING_CHECKS", headCommit: { oid: SHA_OWN } },
-                { state: "AWAITING_CHECKS", headCommit: null },
-              ],
-            },
-          },
-        },
-      },
-    }),
-    ghRest: () => {
-      restCalledOnNull = true;
-      return {};
-    },
-  });
-  assert.deepEqual(nullAwaiting.cancelIds, []);
-  assert.equal(restCalledOnNull, false);
 });

@@ -1,0 +1,41 @@
+name: Cancel obsolete merge-group runs
+on:
+  merge_group:
+  push:
+    branches: [main]
+  # Fetches the script from the trusted default branch, never candidate code.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [Native engine, TypeScript, validate]
+    types: [completed]
+
+concurrency:
+  group: cancel-obsolete-merge-groups
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cancel-obsolete-merge-groups:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'merge_group'
+    name: Cancel obsolete merge-group runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_FILES: native-engine.yml,typescript.yml,validate.yml
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ "$DEFAULT_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$DEFAULT_BRANCH" != *".."* ]] || exit 1
+          script=$(mktemp --suffix=.ts)
+          trap 'rm -f -- "$script"' EXIT
+          timeout 10s gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/$GITHUB_REPOSITORY/contents/engine/tooling/cancel-obsolete-merge-groups.ts?ref=heads/$DEFAULT_BRANCH" \
+            >"$script"
+          node "$script"
