@@ -239,7 +239,13 @@ function stopAfterWrite(
 
 function noteFailure(options: WireOptions, env: Env, command: string): void {
   const message = failureNote(env, command);
-  if (message !== undefined) write(options.stderr, process.stderr, message);
+  if (message === undefined) return;
+  try {
+    if (options.stderr === undefined) note(message);
+    else write(options.stderr, process.stderr, message);
+  } catch {
+    // The note is optional: a closed stderr must not change Python's exit code.
+  }
 }
 
 /** Runs a ported command and prints the engine's answer, or Python's when it is compared. */
