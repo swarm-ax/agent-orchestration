@@ -1,0 +1,404 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
+const script = join(repoRoot, "engine/tooling/no-python-bundle-smoke.ts");
+const defaultLauncher = join(repoRoot, "skills/agent-orchestration/scripts/orch");
+const defaultBundle = join(repoRoot, "skills/agent-orchestration/scripts/engine.mjs");
+
+function makeTmp(prefix: string): string {
+  return fs.mkdtempSync(join(tmpdir(), prefix));
+}
+
+function makeFakeLauncher(dir: string, body: string): string {
+  const path = join(dir, "orch");
+  fs.writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  return path;
+}
+
+function makeFakeBundle(dir: string, body: string): string {
+  const path = join(dir, "engine.mjs");
+  fs.writeFileSync(path, `${body}\n`);
+  return path;
+}
+
+function runSmoke(
+  opts: {
+    launcher?: string;
+    bundle?: string;
+    env?: Record<string, string | undefined>;
+    timeout?: number;
+  } = {},
+) {
+  const root = makeTmp("ao-smoke-test-");
+  const shared = join(root, "shared");
+  const home = join(root, "home");
+  const selfRoot = join(root, "self-root");
+  const selfBin = join(root, "self-bin");
+  for (const d of [shared, home, selfRoot, selfBin]) fs.mkdirSync(d, { recursive: true });
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: home,
+    TMPDIR: shared,
+    AO_SMOKE_SHARED_ROOTS: shared,
+    AO_SMOKE_SELF_CHECK_ROOT: selfRoot,
+    AO_SMOKE_SELF_CHECK_PATH: selfBin,
+    ...opts.env,
+  };
+  const res = spawnSync(
+    process.execPath,
+    [
+      script,
+      ...(opts.bundle === undefined ? [] : ["--bundle", opts.bundle]),
+      ...(opts.launcher === undefined ? [] : ["--launcher", opts.launcher]),
+    ],
+    { encoding: "utf8", env, timeout: opts.timeout ?? 30_000 },
+  );
+  return { root, shared, home, selfRoot, selfBin, res, out: `${res.stdout}${res.stderr}` };
+}
+
+function cleanup(dir: string): void {
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+test("baseline: real launcher and bundle pass with isolated shared roots", () => {
+  const ctx = runSmoke();
+  try {
+    assert.equal(ctx.res.status, 0, ctx.out);
+    assert.match(ctx.out, /PASS self-check:/u);
+    assert.match(ctx.out, /PASS item:/u);
+    assert.match(ctx.out, /PASS select:/u);
+  } finally {
+    cleanup(ctx.root);
+  }
+});
+
+test("case 1: python3 by name in PATH fails with ENOENT", () => {
+  const dir = makeTmp("ao-c1-");
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "item" ]; then python3 -c "print(1)"; exit $?; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({ launcher });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /FAIL item:/u);
+    assert.match(ctx.out, /exit 127/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+test("case 2: absolute path to absent python3 fails with ENOENT", () => {
+  const dir = makeTmp("ao-c2-");
+  const absent = join(dir, "usr/bin/python3");
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "item" ]; then "${absent}" -c "print(1)"; exit $?; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({ launcher });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /FAIL item:/u);
+    assert.match(ctx.out, /exit 127/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+test("case 3: python3 with -I -E -S and env -u PYTHONPATH fails with ENOENT", () => {
+  const dir = makeTmp("ao-c3-");
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "item" ]; then env -u PYTHONPATH python3 -I -E -S -c "print(1)"; exit $?; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({ launcher });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /FAIL item:/u);
+    assert.match(ctx.out, /exit 127/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+test("case 4: detached child in new session cannot run Python", async () => {
+  const dir = makeTmp("ao-c4-");
+  const witness = join(dir, "witness");
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "item" ]; then ( sleep 0.1; python3 -c "open('${witness}','w').write('ran')" ) >/dev/null 2>&1 & echo "usage: orch.py item"; exit 0; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({ launcher });
+  try {
+    assert.equal(ctx.res.status, 0, ctx.out);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(fs.existsSync(witness), false, "detached child unexpectedly ran python3");
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+test("case 5: process chain ending in python3 cannot run Python", async () => {
+  const dir = makeTmp("ao-c5-");
+  const witness = join(dir, "witness");
+  const step = join(dir, "step.sh");
+  fs.writeFileSync(
+    step,
+    `#!/bin/sh\nn=$1\nif [ "$n" -gt 0 ]; then sh "${step}" $((n-1)) & exit 0; fi\npython3 -c "open('${witness}','w').write('ran')"\n`,
+    { mode: 0o755 },
+  );
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "item" ]; then sh "${step}" 5 >/dev/null 2>&1 & echo "usage: orch.py item"; exit 0; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({ launcher });
+  try {
+    assert.equal(ctx.res.status, 0, ctx.out);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(fs.existsSync(witness), false, "process chain unexpectedly ran python3");
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+test("case 6: hybrid-mode bundle leak outside HOME fails and delayed child cannot run Python", async () => {
+  const dir = makeTmp("ao-c6-");
+  const witness = join(dir, "witness");
+  const leak = join(dir, "leak");
+  fs.mkdirSync(leak, { recursive: true });
+  const bundle = makeFakeBundle(
+    dir,
+    `import { spawn } from "node:child_process";
+import fs from "node:fs";
+import process from "node:process";
+if (process.env.AO_ENGINE === "hybrid") {
+  fs.writeFileSync(${JSON.stringify(join(leak, "escape"))}, "x");
+  const c = spawn("sh", ["-c", "sleep 0.1; python3 -c \\"open('${witness}','w').write('ran')\\""], { detached: true, stdio: "ignore" });
+  c.unref();
+  process.stderr.write("Cannot run Python dispatcher: spawn python3 ENOENT\\n");
+  process.exit(1);
+}
+if (process.argv[2] === "item") { process.stdout.write("usage: orch.py item\\n"); process.exit(0); }
+if (process.argv[2] === "select") { process.stderr.write("orch.py select: error: the following arguments are required:\\n"); process.exit(2); }
+process.stderr.write("Cannot run Python dispatcher: spawn python3 ENOENT\\n");
+process.exit(1);`,
+  );
+  const ctx = runSmoke({ bundle, env: { AO_SMOKE_SHARED_ROOTS: leak } });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /wrote outside HOME/u);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(fs.existsSync(witness), false, "hybrid delayed child unexpectedly ran python3");
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+test("case 7a: self-check fails and names executable python* under root", () => {
+  const root = makeTmp("ao-c7a-");
+  const py = join(root, "usr/bin/python3.12");
+  fs.mkdirSync(join(root, "usr/bin"), { recursive: true });
+  fs.writeFileSync(py, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const ctx = runSmoke({ env: { AO_SMOKE_SELF_CHECK_ROOT: root } });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /FAIL self-check:/u);
+    assert.ok(ctx.out.includes(py), `expected ${py} in:\n${ctx.out}`);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(root);
+  }
+});
+
+test("case 7b: self-check fails and names python/python3 found via command -v", () => {
+  const bin = makeTmp("ao-c7b-");
+  const py = join(bin, "python3");
+  fs.writeFileSync(py, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const ctx = runSmoke({ env: { AO_SMOKE_SELF_CHECK_PATH: bin } });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /FAIL self-check:/u);
+    assert.ok(ctx.out.includes(py), `expected ${py} in:\n${ctx.out}`);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(bin);
+  }
+});
+
+test("case 8a: rejects write to shared root outside HOME", () => {
+  const dir = makeTmp("ao-c8a-");
+  const shared = join(dir, "shared");
+  fs.mkdirSync(shared, { recursive: true });
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "item" ]; then echo x >"${join(shared, "leak")}"; echo "usage: orch.py item"; exit 0; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({ launcher, env: { AO_SMOKE_SHARED_ROOTS: shared } });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /wrote outside HOME/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+test("case 8b: rejects same-size overwrite with restored mtime in real HOME (ctimeMs)", () => {
+  const dir = makeTmp("ao-c8b-");
+  const home = makeTmp("ao-c8b-home-");
+  const target = join(home, "data.txt");
+  const ref = join(dir, "ref.txt");
+  fs.writeFileSync(target, "aaa");
+  fs.writeFileSync(ref, "aaa");
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(target, old, old);
+  fs.utimesSync(ref, old, old);
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "item" ]; then printf 'bbb' >"${target}"; touch -r "${ref}" "${target}"; echo "usage: orch.py item"; exit 0; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({
+    launcher,
+    env: { HOME: home },
+  });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /wrote outside HOME/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(home);
+    cleanup(dir);
+  }
+});
+
+test("case 8c: rejects write to $HOME/.. in hybrid probe (nested probeHome)", () => {
+  const dir = makeTmp("ao-c8c-");
+  const bundle = makeFakeBundle(
+    dir,
+    `import fs from "node:fs";
+import path from "node:path";
+import process from "node:process";
+if (process.env.AO_ENGINE === "hybrid") {
+  fs.writeFileSync(path.join(process.env.HOME, "..", "escape"), "x");
+  process.stderr.write("Cannot run Python dispatcher: spawn python3 ENOENT\\n");
+  process.exit(1);
+}
+if (process.argv[2] === "item") { process.stdout.write("usage: orch.py item\\n"); process.exit(0); }
+if (process.argv[2] === "select") { process.stderr.write("orch.py select: error: the following arguments are required:\\n"); process.exit(2); }
+process.stderr.write("Cannot run Python dispatcher: spawn python3 ENOENT\\n");
+process.exit(1);`,
+  );
+  const ctx = runSmoke({ bundle });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /hybrid probe wrote outside HOME/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+test("case 9: snapshot cap fails closed even in the last root (real HOME)", () => {
+  const root = makeTmp("ao-c9-");
+  const shared = join(root, "shared");
+  const home = join(root, "home");
+  fs.mkdirSync(shared, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  const big = join(home, "big");
+  fs.mkdirSync(big);
+  for (let i = 0; i < 205; i++) {
+    const sub = join(big, `d${i}`);
+    fs.mkdirSync(sub);
+    for (let j = 0; j < 500; j++) fs.writeFileSync(join(sub, `f${j}`), "");
+  }
+  const ctx = runSmoke({ env: { HOME: home, AO_SMOKE_SHARED_ROOTS: shared } });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /snapshot cap exceeded/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(root);
+  }
+});
+
+test("contract: rejects wrong exit code on pass row", () => {
+  const dir = makeTmp("ao-exit-");
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "item" ]; then echo "usage: orch.py item"; exit 7; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({ launcher });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /FAIL item: exit 7/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+test("contract: rejects xfail row with wrong stderr", () => {
+  const dir = makeTmp("ao-xf-");
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "log" ]; then echo "wrong" >&2; exit 1; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({ launcher });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /FAIL log:/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+test("contract: rejects Python traceback and JS stack trace", () => {
+  const dir = makeTmp("ao-tb-");
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "item" ]; then echo "Traceback (most recent call last):" >&2; echo "usage: orch.py item"; exit 0; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({ launcher });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /printed Python traceback/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+test("contract: kills TERM-ignoring hung launcher promptly with SIGKILL", () => {
+  const dir = makeTmp("ao-hang-");
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "item" ]; then trap '' TERM; sleep 60; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const start = Date.now();
+  const ctx = runSmoke({ launcher, timeout: 40_000 });
+  const elapsed = Date.now() - start;
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /signal or timeout/u);
+    assert.ok(elapsed < 30_000, `expected <30s SIGKILL, took ${elapsed}ms`);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+assert.ok(defaultBundle.endsWith("engine.mjs"));
