@@ -51,7 +51,7 @@ function collectInferred(dir: string, git: Git, aliases: Aliases, out: Set<strin
   const common = git(["rev-parse", "--git-common-dir"]);
   if (common.code !== 0) return;
   try {
-    const p = realpathSync(resolve(dir, common.stdout.trim()));
+    const p = realpathSync(resolve(realpathSync(dir), common.stdout.trim()));
     add(basename(p).startsWith(".") ? dirname(p) : p);
   } catch {
     // Missing common dir infers nothing.

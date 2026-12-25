@@ -78,9 +78,7 @@ export function policyAtCommit(repoDir: string, commit: string, given?: Git): Po
 
 const repoNameOf = (p: Policy) => {
   const raw = p.fields.get("Repo-name");
-  return raw !== undefined && !p.invalidFields.has("Repo-name") && validRepoName(raw)
-    ? raw
-    : undefined;
+  return raw !== undefined && validRepoName(raw) ? raw : undefined;
 };
 export const repoNameAtCommit = (dir: string, commit: string, given?: Git): string | undefined =>
   repoNameOf(policyAtCommit(dir, commit, given));

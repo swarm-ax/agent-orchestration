@@ -134,6 +134,18 @@ void test("policyAtCommit and repoNameAtCommit match _load_repo_policy(base_tip=
     writeFileSync(join(repo, "AGENTS.md"), "# A\n\n## Orchestration\n\n- Repo-name: bad/name\n");
     const cInvalidName = commitAll(repo, "invalid name");
 
+    writeFileSync(
+      join(repo, "AGENTS.md"),
+      "# A\n\n## Orchestration\n\n- Repo-name: alpha\n- Repo-name: beta\n",
+    );
+    const cDupName = commitAll(repo, "duplicate repo-name");
+
+    writeFileSync(
+      join(repo, "AGENTS.md"),
+      "# A\n\n## Orchestration\n\n- Repo-name:\n- Repo-name: gamma\n",
+    );
+    const cBlankThenValid = commitAll(repo, "blank then valid repo-name");
+
     const treeSha = gitRun(repo, "rev-parse", `${cDot}^{tree}`);
     const missingSha = "0".repeat(40);
     const commits = [
@@ -145,6 +157,8 @@ void test("policyAtCommit and repoNameAtCommit match _load_repo_policy(base_tip=
       cDotLink,
       cAgentsLink,
       cInvalidName,
+      cDupName,
+      cBlankThenValid,
       treeSha,
       missingSha,
     ];
@@ -255,6 +269,14 @@ void test("checkoutIdentity and repoNameLog match Python across renames, baseTip
     writeFileSync(join(badPortRepo, "README.md"), "# b\n");
     commitAll(badPortRepo, "init");
 
+    const symRepo = join(top, "real-sym-root");
+    initRepo(symRepo);
+    mkdirSync(join(symRepo, "a", "b"), { recursive: true });
+    writeFileSync(join(symRepo, "README.md"), "# s\n");
+    commitAll(symRepo, "init");
+    const symSub = join(top, "sym-sub");
+    symlinkSync(join(symRepo, "a", "b"), symSub);
+
     const aliases = { "old-name": "canonical-old", "wt-123": "mapped-wt" };
     const cases: readonly [string, string | null, Record<string, string>, boolean, string][] = [
       [repo, null, {}, false, "HEAD"],
@@ -269,6 +291,7 @@ void test("checkoutIdentity and repoNameLog match Python across renames, baseTip
       [linkedWt, null, {}, true, "HEAD"],
       [pctRepo, null, {}, true, "HEAD"],
       [badPortRepo, null, {}, true, "HEAD"],
+      [symSub, null, {}, true, "HEAD"],
     ];
 
     try {
