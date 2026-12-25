@@ -116,7 +116,9 @@ const proven = (at: number): Row => ({
 /** A row of the item under `ref`, with a proven identity of this kind. */
 const spelledAs = (event: string, ref: string, kind = "pr"): Row => ({
   ...proven(0),
-  ...{ event, ref, run_id: `run-${event}` },
+  event,
+  ref,
+  run_id: `run-${event}`,
   ref_identity: { ...(proven(0)["ref_identity"] as Row), kind },
 });
 
