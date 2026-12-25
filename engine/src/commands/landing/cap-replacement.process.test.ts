@@ -12,6 +12,7 @@ import { runGit, spawnExec } from "../../core/entry.ts";
 import {
   claimReplacementLocked,
   evaluateReplacementLanding,
+  planReplacementDispatch,
   planReplacementRound,
   projectCapSlot,
 } from "./cap-replacement.ts";
@@ -233,5 +234,107 @@ print(json.dumps({"rejected": isinstance(out, c.CapRejected)}))
     );
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+void test("R2 F1 counterexample: orch.py dispatch-check rejects ambiguous --repo and parses active-binding --repo-name", () => {
+  const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "ao-cap-r2f1-"));
+  const home = join(root, "home");
+  try {
+    const [b, h] = ["1".repeat(40), "a".repeat(40)];
+    const caps = [
+      {
+        event: "review-cap",
+        repo: "org/example",
+        ref: "PR-42",
+        decision: "final-review",
+        cycle: "c1",
+        base: b,
+        head: h,
+        selection: "sel-same-1",
+        worker_run: "run-same-1",
+        ts: "2026-12-24T00:00:00Z",
+      },
+      {
+        event: "review-cap",
+        repo: "org/example",
+        ref: "PR-42",
+        decision: "final-review",
+        cycle: "c1",
+        base: b,
+        head: h,
+        selection: "sel-cross-1",
+        worker_run: "run-cross-1",
+        replaces_worker_run: "run-same-1",
+        ts: "2026-12-24T01:00:00Z",
+      },
+    ];
+    const pLive = projectCapSlot({
+      caps,
+      rounds: [],
+      base: b,
+      head: h,
+      obligationOpen: true,
+      resolveFamily,
+      workerStatus: () => "live",
+    });
+    const active = planReplacementDispatch(
+      pLive,
+      {
+        selection: "sel-3",
+        workerRun: "run-3",
+        reviewerModel: "gemini-2.5-pro",
+        implementerModel: "gpt-5",
+        now: "2026-12-24T02:00:00Z",
+      },
+      {
+        a: { ledger: join(root, "ledger.jsonl") },
+        root,
+        repo: "org/example",
+        ref: "PR-42",
+        resolveFamily,
+        emitReplacement: true,
+      },
+    );
+    assert.equal(active.kind, "rejected");
+    assert.equal(active.code, "active-binding");
+
+    // Verify against real Python orch.py parser: emitted command parses cleanly (--repo-name), while --repo is rejected as ambiguous
+    const pyCheck = `
+import io, json, shlex, sys
+from contextlib import redirect_stderr
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import orch
+parser = orch.build_parser()
+good_argv = shlex.split(${JSON.stringify(active.nextCommand)})[1:]
+bad_argv = ["--repo" if tok == "--repo-name" else tok for tok in good_argv]
+parsed = parser.parse_args(good_argv)
+err = io.StringIO()
+bad_ok = True
+try:
+    with redirect_stderr(err):
+        parser.parse_args(bad_argv)
+except SystemExit:
+    bad_ok = False
+print(json.dumps({"cmd": parsed.cmd, "repo": parsed.repo, "bad_ok": bad_ok, "err": err.getvalue()}))
+`;
+    const res = spawnSync("python3", ["-c", pyCheck], {
+      cwd: REPO_ROOT,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: root },
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout.trim()) as {
+      cmd: string;
+      repo: string;
+      bad_ok: boolean;
+      err: string;
+    };
+    assert.equal(out.cmd, "dispatch-check");
+    assert.equal(out.repo, "org/example");
+    assert.equal(out.bad_ok, false);
+    assert.ok(out.err.includes("--repo-dir") && out.err.includes("--repo-name"), out.err);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

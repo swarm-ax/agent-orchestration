@@ -166,7 +166,7 @@ function stateNext(p: P, c: Ctx, land: boolean): Next {
   if (s === "replacement-bound-live" && has(a)) {
     if (land) return mk("replacement-review-pending", "record review:", r0);
     const s0 = has(a.selection) ? [`--selection=${a.selection}`] : [];
-    const dc = capOrch(c, "dispatch-check", "--final-review", "--repo", [
+    const dc = capOrch(c, "dispatch-check", "--final-review", "--repo-name", [
       ...s0,
       `--worker-run=${a.workerRun}`,
     ]);

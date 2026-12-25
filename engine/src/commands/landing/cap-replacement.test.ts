@@ -494,7 +494,7 @@ void test("F6 & F7: locked claim rejects previously used fallback/failed runs an
       "--final-review",
       "--ref",
       "PR-42",
-      "--repo",
+      "--repo-name",
       "org/example",
       "--ledger",
       "/tmp/ledger.jsonl",
@@ -502,4 +502,5 @@ void test("F6 & F7: locked claim rejects previously used fallback/failed runs an
       "--worker-run=run-cross-1",
     ),
   );
+  assert.equal(active.nextCommand.includes(" --repo "), false);
 });
