@@ -169,6 +169,11 @@ void test("review exceptions: validPolicyRef, validWaiver, applicableApprovals, 
   assert.throws(() => validWaiver({ ...BASE_WAIVER, approval: "https://example.test/ñ" }), Defer);
   assert.throws(() => validWaiver({ ...BASE_WAIVER, verification: ["tést"] }), Defer);
   assert.throws(() => yamlToPlain(Number.NaN), Defer);
+  const protoYaml = parseYaml(
+    `repo: repo-x\nref: PR-7\nbase: "${BASE}"\nhead: "${HEAD}"\napproval: https://example.test/w\n__proto__: typo\n`,
+  );
+  assert.throws(() => yamlToPlain(protoYaml), Defer);
+  assert.throws(() => yamlToPlain(parseYaml("nested:\n  __proto__: typo\n")), Defer);
 
   const wVer = { ...BASE_WAIVER, verification: ["ci:unit"] };
   const wOther = { ...BASE_WAIVER, verification: ["ci:other"] };
@@ -215,6 +220,10 @@ void test("review attestation: reviewer, orchestrator, status v2 digest, error c
   };
   const digest = statusDigest({ ...CROSS_ROW, host_id: "h1", checkout_head: OTHER }, null);
   assert.equal(digest, statusDigest(CROSS_ROW, null));
+  const protoReview = JSON.parse(
+    `${JSON.stringify(CROSS_ROW).slice(0, -1)},"__proto__":"typo"}`,
+  ) as Row;
+  assert.throws(() => statusDigest(protoReview, null), Defer);
 
   const statusSignal = "status:review/cross-family/7";
   const statusEvidence: Row = {

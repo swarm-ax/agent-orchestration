@@ -43,6 +43,7 @@ export function reviewEffective(att: Row, cat: Cat): Eff {
   return p === undefined || m === undefined ? null : [p[0], m];
 }
 export function statusDigest(review: Row, correction: unknown): string {
+  if (Object.hasOwn(review, "__proto__")) throw new Defer("__proto__ key");
   const fields: Record<string, unknown> = {};
   for (const k of Object.keys(review)) if (!SKIP.has(k)) fields[k] = review[k];
   return fingerprint({ review: fields, correction } as Parameters<typeof fingerprint>[0]);

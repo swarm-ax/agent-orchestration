@@ -23,6 +23,7 @@ export function yamlToPlain(v: unknown, depth?: number): unknown {
   if (n > 100 || (typeof v === "number" && !Number.isFinite(v))) throw new Defer("bad YAML");
   if (Array.isArray(v)) return (v as readonly unknown[]).map((x) => yamlToPlain(x, n + 1));
   if (!(v instanceof Map)) return v;
+  if (v.has("__proto__")) throw new Defer("__proto__ key");
   const out: Record<string, unknown> = {};
   for (const [k, val] of v as ReadonlyMap<string, unknown>) out[k] = yamlToPlain(val, n + 1);
   return out;
