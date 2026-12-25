@@ -20,10 +20,12 @@ const RANGE = pythonRegex(
   String.raw`(?:#|/(?:pull|issues)/)([0-9]+)\)?\s*[-\u2013\u2014]\s*#?([0-9]+)`,
 );
 
-function ranged(text: string, number: number): boolean {
+// Python drops a range of `board.forge_batch_size` numbers or more.
+function ranged(text: string, number: number, limit: number): boolean {
   let rest = text;
   for (let found = RANGE.exec(rest); found !== null; found = RANGE.exec(rest)) {
-    if (Number(found[1]) <= number && number <= Number(found[2])) return true;
+    const [first, last] = [Number(found[1]), Number(found[2])];
+    if (first <= number && number <= last && last - first < limit) return true;
     rest = rest.slice(found.index + found[0].length);
   }
   return false;
@@ -56,12 +58,15 @@ export function requireNoOwnerDecision(
   const wanted = ref.trim();
   const number = NUMBERED.exec(wanted)?.[1];
   const named = spells(number ?? "");
+  const batch = preference(host.assets, "board.forge_batch_size");
+  const limit = batch === undefined ? 100 : Number.POSITIVE_INFINITY;
   const spelled = (text: string): boolean =>
     number === undefined
       ? text.toLowerCase().includes(wanted.toLowerCase())
-      : named.test(text) || ranged(text, Number(number));
+      : named.test(text) || ranged(text, Number(number), limit);
   for (const { path, text } of planTexts(host.plansDir)) {
-    if (!spelled(text)) continue;
+    // Only a table row can be the decision: prose names refs and ranges too.
+    if (!text.split("\n").some((line) => line.includes("|") && spelled(line))) continue;
     let open: boolean;
     try {
       open = mayBeOpen(path, folded, spelled);

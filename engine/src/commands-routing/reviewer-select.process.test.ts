@@ -239,7 +239,11 @@ export const answered: readonly Case[] = [
   },
   {
     name: "an owner question over ranges that leave the number out",
-    plan: planOf("yes: ship it?", "pending").replace("#7", "#2-#4, #8-9, 2026-12-01"),
+    plan: planOf("yes: ship it?", "pending").replace("#7", "#2-#4, #8-9, 2026-12-01, #5-2026"),
+  },
+  {
+    name: "an unreadable plan that names the ref only in prose",
+    plan: planOf("no", "pending").replace("| #7 |", "| #3 |") + "after #7\u2028\n",
   },
   { name: "a plan row that needs no owner", plan: planOf("no", "pending") },
   {
@@ -275,7 +279,7 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
   },
   {
     name: "a plan the port cannot read",
-    plan: planOf("no", "pending") + "\u2028\n",
+    plan: planOf("no", "pending") + "  \u2028\n",
     reason: "a plan that names this ref needs Python",
   },
   {
