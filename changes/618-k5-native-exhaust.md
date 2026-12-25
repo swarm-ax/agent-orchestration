@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- Add K5 native `exhaust` assets writer and friction-signal ledger append (`runExhaust`) under `engine/src/commands/assets/` (`exhaust.ts`, `exhaust-reset.ts`, `exhaust-ledger.ts`, exported from `entry.ts`), reusing K2a `editAssetsTransaction` (lock K, 15 s fixed wait, no lending, no new env var), K2b `editProviderLines`/`admitAssetsMapping`, and W1 `appendLine` (`markWrite` on both writes). Recomputes the plan inside lock K so concurrent group exhaustions survive and defers cleanly before or under lock on unported shapes (`--model`, `--idempotency-key`, selection flags, capacity messages, `manual_reset`, scalar `window:` / group `windows:`, named-month/time-only/non-UTC resets, non-ASCII digits, invalid/out-of-range dates, empty `--model`/`--group`, trailing-space provider ids, layout errors, and pre-open ledger errors). Excludes individual-lock carriers when summarizing partitioned `probe.kind: antigravity` providers (defaulting missing group status to `"ok"`) and slices `status_note` by Unicode code points (Part of `#618`).
