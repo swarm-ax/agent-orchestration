@@ -169,7 +169,11 @@ await test("R1 F1: corrupt ledger rows hold with rc 3 matching Python across ord
       const tag = `${kind}/${mode}`;
       assert.equal(py.status, 3, `${tag}: Python oracle must return rc 3: ${py.stdout}`);
       assert.equal(ts.status, 3, `${tag}: TS must return rc 3, got ${ts.status}: ${ts.stdout}`);
-      assert.equal(ts.stdout, py.stdout, `${tag}: stdout mismatch`);
+      assert.equal(
+        ts.stdout.replaceAll(tsBox.ledger, "<LEDGER>"),
+        py.stdout.replaceAll(pyBox.ledger, "<LEDGER>"),
+        `${tag}: stdout mismatch`,
+      );
       assert.equal(ts.stderr, "", `${tag}: unexpected stderr: ${ts.stderr}`);
       assert.ok(
         ts.stdout.includes(
@@ -321,16 +325,16 @@ await test("R1 F2: unnormalized refs (feat/x, fix login) keep raw ref_identity.l
     local_id: "feat/x",
   });
 
-  // 4. Spelling collision (feat_x then feat/x): TS matches Python (1/2, not 2/2)
+  // 4. Real spelling collision (feat-x then feat/x — both clean to feat-x): TS matches Python
   const pyCol = makeBox("f2-col-py", assetsYaml);
   const tsCol = makeBox("f2-col-ts", assetsYaml);
   assert.equal(
-    runPy(repo.cwd, pyCol.ledger, pyCol.env, ["--ref", "feat_x", "--self", "--run-id", "s1"])
+    runPy(repo.cwd, pyCol.ledger, pyCol.env, ["--ref", "feat-x", "--self", "--run-id", "s1"])
       .status,
     0,
   );
   assert.equal(
-    runTs(repo.cwd, tsCol.ledger, tsCol.env, ["--ref", "feat_x", "--self", "--run-id", "s1"])
+    runTs(repo.cwd, tsCol.ledger, tsCol.env, ["--ref", "feat-x", "--self", "--run-id", "s1"])
       .status,
     0,
   );
@@ -350,6 +354,65 @@ await test("R1 F2: unnormalized refs (feat/x, fix login) keep raw ref_identity.l
   ]);
   assert.equal(tsCol2.status, pyCol2.status);
   assert.equal(tsCol2.stdout, pyCol2.stdout);
+});
+
+await test("R2 F1: cross-project same-ref row defers cleanly before makedirs/lock and matches Python rc 3 hold on --self and --cap", () => {
+  const repo = makeRepo("r2-f1");
+  const assetsYaml = "preferences:\n  review:\n    max_rounds: 1\n    max_self_passes: 2\n";
+  for (const [label, rawRef, cleanRef] of [
+    ["PR-1", "PR-1", "PR-1"],
+    ["feat/x", "feat/x", "feat-x"],
+    ["main", "main", "main"],
+    ["#5", "#5", "#5"],
+  ] as const) {
+    const seed = `${JSON.stringify({
+      event: "review-round",
+      repo: "zzz",
+      ref: cleanRef,
+      run_id: "r0",
+      role: "reviewer",
+      result: "clean",
+      base: repo.base,
+      head: repo.head,
+      dirty: false,
+      evidence: ["ev0"],
+      ts: "2026-12-25T09:00:00+00:00",
+    })}\n`;
+    for (const [mode, args] of [
+      ["self", ["--ref", rawRef, "--self", "--run-id", "s1"]],
+      ["cap", ["--ref", rawRef, "--cap"]],
+    ] as const) {
+      const slug = `${label.replaceAll("/", "_").replaceAll("#", "h")}-${mode}`;
+      const pyBox = makeBox(`r2f1-py-${slug}`, assetsYaml);
+      const tsBox = makeBox(`r2f1-ts-${slug}`, assetsYaml);
+      writeFileSync(pyBox.ledger, seed);
+      writeFileSync(tsBox.ledger, seed);
+      const py = runPy(repo.cwd, pyBox.ledger, pyBox.env, args);
+      const ts = runTs(repo.cwd, tsBox.ledger, tsBox.env, args);
+      const tag = `${label}/${mode}`;
+      assert.equal(
+        py.status,
+        3,
+        `${tag}: Python oracle expected rc 3, got ${py.status}: ${py.stdout}`,
+      );
+      assert.equal(
+        ts.status,
+        3,
+        `${tag}: TS must defer to Python and return rc 3, got ${ts.status}: ${ts.stdout}`,
+      );
+      assert.equal(
+        ts.stdout.replaceAll(tsBox.ledger, "<LEDGER>"),
+        py.stdout.replaceAll(pyBox.ledger, "<LEDGER>"),
+        `${tag}: stdout mismatch`,
+      );
+      assert.equal(readFileSync(tsBox.ledger, "utf8"), seed, `${tag}: ledger must not be mutated`);
+      assert.deepEqual(
+        readdirSync(tsBox.dir).toSorted(),
+        ["assets.yaml", "home", "ledger.jsonl"],
+        `${tag}: must create 0 lockfiles/gates/dirs`,
+      );
+    }
+  }
 });
 
 await test("Check #67: dry-run catch rethrows Deferral (deferNow) before makedirs/lock in record and cap", () => {

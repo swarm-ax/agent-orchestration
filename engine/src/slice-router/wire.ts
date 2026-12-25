@@ -353,6 +353,18 @@ function gate(
   return { answers, shadow, held: stage ? "form not proven" : "stage not approved", record };
 }
 
+function bridgeCall(
+  argv: readonly string[],
+  command: string,
+  shadow: boolean,
+  options: WireOptions,
+  ctx: { env: Env; cwd: string; read: ReadBytes },
+): ReturnType<BridgeHook> {
+  if (options.beforeRun === undefined || command === "check" || (command === "select" && !shadow))
+    return { status: "run", argv: [...argv], pythonPrefix: undefined };
+  return options.beforeRun(argv, { ...ctx, stdout: options.stdout, stderr: options.stderr });
+}
+
 /**
  * The exit code of a command the TypeScript engine handled (its output is already written), or
  * `undefined` when the Python bridge must run it.
@@ -385,10 +397,7 @@ export async function runPorted(
     record({ defer: held });
     return undefined;
   }
-  const bridged =
-    options.beforeRun !== undefined && command !== "check" && (command !== "select" || shadow)
-      ? options.beforeRun(argv, { env, cwd, read, stdout: options.stdout, stderr: options.stderr })
-      : { status: "run" as const, argv, pythonPrefix: undefined };
+  const bridged = bridgeCall(argv, command, shadow, options, { env, cwd, read });
   if (bridged.status === "exit") return bridged.code;
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
@@ -402,7 +411,5 @@ export async function runPorted(
     const handled = await answer(runArgv, options, { route, env, cwd, py, ...call });
     if (handled !== undefined) return handled;
   }
-  if (follow !== undefined)
-    return follow(runArgv.slice(1), { env, cwd, read, stderr: options.stderr ?? note }, py);
-  return undefined;
+  return follow?.(runArgv.slice(1), { env, cwd, read, stderr: options.stderr ?? note }, py);
 }

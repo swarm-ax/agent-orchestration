@@ -151,6 +151,26 @@ await test("a followed command runs its hook under an opted-in engine; unported 
   });
   assert.equal(await runPorted(["review-round", "--ref", "v1"], portedHandled.options), 0);
   assert.deepEqual([portedHandled.log.out, calls.length], ["ok\n", 3]);
+  // Check #67 (#1996 merge): beforeRun's rewritten runArgv and pythonPrefix reach deferred follow.
+  const bridgedFollow: [readonly string[], readonly string[] | undefined][] = [];
+  const portedBridged = harness({
+    follow: new Map([
+      [
+        "review-round",
+        (argv, _ctx, py) => {
+          bridgedFollow.push([argv, py]);
+          return Promise.resolve(5);
+        },
+      ],
+    ]),
+    beforeRun: () => ({
+      status: "run",
+      argv: ["review-round", "--ref", "v2"],
+      pythonPrefix: ["--bridge-flag"],
+    }),
+  });
+  assert.equal(await runPorted(["review-round", "--ref", "v1"], portedBridged.options), 5);
+  assert.deepEqual(bridgedFollow, [[["--ref", "v2"], ["--bridge-flag"]]]);
   // The default engine, a lossy argument and another command never reach the hook.
   for (const [argv, over] of [
     [["review-follow"], { read: () => undefined }],

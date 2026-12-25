@@ -47,18 +47,22 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       const repoOf = alias(last);
       try {
         for (const [, row] of ad.reviewEntries(path, {
-          events: ["review-round", "self-review", "review-cap"],
+          events: [
+            "review-round",
+            "self-review",
+            "review-cap",
+            "select",
+            "complete",
+            "scope",
+            "escalate",
+          ],
           strict: true,
           validate: true,
         })) {
+          if (clean === null || row.get("ref") !== clean) continue;
           const rRepo = row.get("repo");
-          if (
-            clean === null ||
-            row.get("ref") !== clean ||
-            !h.isStr(rRepo) ||
-            repoOf(rRepo) !== repo
-          )
-            continue;
+          if (!h.isStr(rRepo) || repoOf(rRepo) !== repo)
+            h.defer("cross-project ref requires Python admission");
           const id = row.get("ref_identity");
           if (id instanceof Map) {
             if (id.get("kind") === "local" && id.get("local_id") !== raw)
