@@ -153,9 +153,10 @@ def preview_engine(root, run, state, out):
 def node_refresh_action(version):
     return (
         f"action: refresh {NODE_BUNDLE} and {NODE_PIN} with "
-        f"`gh release download engine-v{version} -p {NODE_ASSET} -O {NODE_BUNDLE} && "
+        f"`gh release download engine-v{version} -p {NODE_ASSET} -O {NODE_BUNDLE} --clobber && "
         f"printf '%s node %s\\n' {version} \"$(sha256sum {NODE_BUNDLE} | cut -d' ' -f1)\" > {NODE_PIN}` "
-        f"or rerun the updated pin tool (tools.repo_engine_release.publish_engine)"
+        f"or close any open pin/engine-v{version} PR, delete origin/pin/engine-v{version}, "
+        f"and rerun tools.repo_engine_release.publish_engine"
     )
 
 

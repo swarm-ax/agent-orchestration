@@ -114,7 +114,27 @@ function readValidatedBundle(
 }
 
 function driftMessage(pinVersion: string, binVersion: string): string {
-  return `${PIN_REL} pins ${pinVersion} while ${ENGINE_TXT_REL} pins ${binVersion}; action: refresh with gh release download engine-v${binVersion} -p ${ASSET_NAME} -O ${BUNDLE_REL} && printf '%s node %s\\n' ${binVersion} "$(sha256sum ${BUNDLE_REL} | cut -d' ' -f1)" > ${PIN_REL}`;
+  return `${PIN_REL} pins ${pinVersion} while ${ENGINE_TXT_REL} pins ${binVersion}; action: refresh with gh release download engine-v${binVersion} -p ${ASSET_NAME} -O ${BUNDLE_REL} --clobber && printf '%s node %s\\n' ${binVersion} "$(sha256sum ${BUNDLE_REL} | cut -d' ' -f1)" > ${PIN_REL}`;
+}
+
+function checkVersionDrift(
+  root: string,
+  row: NodePinRow,
+  binVersion: string,
+  actual: string,
+  base: string | undefined,
+): NodePinResult {
+  const message = driftMessage(row.version, binVersion);
+  let pinChanged = false;
+  if (base !== undefined && base !== "") {
+    try {
+      pinChanged = isPinChanged(root, base, [ENGINE_TXT_REL, PIN_REL, BUNDLE_REL]);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  if (pinChanged) return { ok: false, error: message };
+  return { ok: true, version: row.version, sha256: actual, warning: message };
 }
 
 export function checkNodePin(
@@ -149,22 +169,7 @@ export function checkNodePin(
     if (releaseError !== undefined) return { ok: false, error: releaseError };
   }
   if (binVersion !== undefined && row.version !== binVersion) {
-    const message = driftMessage(row.version, binVersion);
-    let pinChanged = false;
-    if (hasBase) {
-      try {
-        pinChanged = isPinChanged(root, options.base ?? "", [ENGINE_TXT_REL, PIN_REL, BUNDLE_REL]);
-      } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) };
-      }
-    }
-    if (pinChanged) return { ok: false, error: message };
-    return {
-      ok: true,
-      version: row.version,
-      sha256: bundle.actual,
-      warning: message,
-    };
+    return checkVersionDrift(root, row, binVersion, bundle.actual, options.base);
   }
   return {
     ok: true,

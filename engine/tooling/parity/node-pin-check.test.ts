@@ -98,7 +98,7 @@ await test("checkNodePin warns on lag without --base and passes when versions ma
   assert.equal(warnLag.ok, true, warnLag.error);
   assert.match(
     warnLag.warning ?? "",
-    /gh release download engine-v0\.144\.8 -p agent-orchestration-node\.mjs.*engine-node\.txt/u,
+    /gh release download engine-v0\.144\.8 -p agent-orchestration-node\.mjs -O skills\/agent-orchestration\/scripts\/engine\.mjs --clobber.*engine-node\.txt/u,
   );
 
   const bundleLeads = makeRepo(t, {
@@ -110,7 +110,7 @@ await test("checkNodePin warns on lag without --base and passes when versions ma
   assert.equal(warnLead.ok, true, warnLead.error);
   assert.match(
     warnLead.warning ?? "",
-    /gh release download engine-v0\.144\.7 -p agent-orchestration-node\.mjs/u,
+    /gh release download engine-v0\.144\.7 -p agent-orchestration-node\.mjs -O skills\/agent-orchestration\/scripts\/engine\.mjs --clobber/u,
   );
 
   const noEngineTxt = makeRepo(t, {

@@ -212,6 +212,8 @@ class EnginePins(unittest.TestCase):
         self.assertIn(NODE_BUNDLE, msg)
         self.assertIn(NODE_PIN, msg)
         self.assertIn(f"gh release download {TAG}", msg)
+        self.assertIn("--clobber", msg)
+        self.assertIn(f"origin/pin/{TAG}", msg)
         self.assertFalse(self.queued)
 
     def test_pin_tree_and_blob_matches_bypass_autocrlf_filters(self):
@@ -287,6 +289,8 @@ class EnginePins(unittest.TestCase):
         self.assertIn(NODE_BUNDLE, msg)
         self.assertIn(NODE_PIN, msg)
         self.assertIn(f"gh release download {TAG}", msg)
+        self.assertIn("--clobber", msg)
+        self.assertIn(f"origin/pin/{TAG}", msg)
         self.assertFalse(self.has_remote_branch("pin/" + TAG))
         self.assertFalse(self.queued)
 
