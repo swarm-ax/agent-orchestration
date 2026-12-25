@@ -29,7 +29,7 @@ PLACES = (
     ("native-engine", "native-selection", "changes", "CANDIDATE_BASE", FULL),
     ("concurrency", "concurrency", "changes", "CANDIDATE_BASE", PR_ONLY),
 )
-PR_CHANGES = {"skills/agent-orchestration/references/repo-policy.md", "changes/pr.md"}
+PR_CHANGES = {"README.md", "changes/pr.md"}
 
 
 def job(workflow, name):
@@ -93,12 +93,13 @@ class Workflow:
 
 
 class MergeRefBase(unittest.TestCase):
-    def merge_ref(self, fragments=("changes/pr.md",), *, landed=True):
+    def merge_ref(self, fragments=("changes/pr.md",), *, landed=True,
+                  change="skills/agent-orchestration/references/repo-policy.md"):
         """Build GitHub's refs/pull/N/merge after another pull request landed with its own fragment."""
         root = git_fixture(self)
         event_base, default = (git(root, *args).strip() for args in (("rev-parse", "HEAD"), ("branch", "--show-current")))
         git(root, "switch", "-qc", "pull-request")
-        repo._append(root, "skills/agent-orchestration/references/repo-policy.md", "\nA pull request note.\n")
+        repo._append(root, change, "\nA pull request note.\n")
         for path in fragments:
             write(root, path, repo.FIX_FRAGMENT)
         git(root, "add", "-A")
@@ -151,7 +152,7 @@ class MergeRefBase(unittest.TestCase):
                     self.assertEqual(errors, [f"fragment: guarded changes require exactly one new fragment ({error})"])
 
     def test_unit_selection_selects_only_the_pull_requests_shards(self):
-        root, workflow, *_ = self.merge_ref()
+        root, workflow, *_ = self.merge_ref(change="README.md")
         base = workflow.place("validate", "unit_selection", "selection", "AO_BASE")
         changed = unit_shards.changed_unit_paths(Path(root), base)
         with tempfile.TemporaryDirectory() as policy:

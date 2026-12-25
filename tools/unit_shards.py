@@ -197,10 +197,7 @@ def documentation_path(path):
     relative = Path(path)
     if relative.suffix.lower() != ".md":
         return False
-    if path == "README.md" or path.startswith("docs/"):
-        return True
-    return (path.startswith("skills/") and relative.parts[2:3] == ("references",)
-            and not relative.name.lower().startswith("changelog"))
+    return path == "README.md" or path.startswith("docs/")
 
 
 SCRIPT_ROOT = "skills/agent-orchestration/scripts/"
@@ -256,7 +253,8 @@ ENGINE_INPUTS = {
         "receipt", "receipt-archive", "receipt-digest", "receipt-head",
     )},
     # The Python daemon durability fixture starts the daemon's TypeScript worker.
-    **{f"src/{name}/": DAEMON_TESTS for name in ("singleflight", "state-store", "wakeup")},
+    "src/state-store/": DAEMON_TESTS | {"test_slice3b2_lineage_ratchet"},
+    **{f"src/{name}/": DAEMON_TESTS for name in ("singleflight", "wakeup")},
 }
 # Bind subprocess entry points to their unit tests when Python imports cannot
 # express the call. An empty set denotes a repository command outside unittest.
