@@ -11,7 +11,6 @@ import { toPy } from "./landing-adapter.ts";
 import { policyBlobOidLocal } from "./policy-blob.ts";
 import type { PyJson } from "./py-json.ts";
 import { at, pyTruthy } from "./py-value.ts";
-import { deferRevalidation } from "./recheck.ts";
 
 const NOW = "land now";
 
@@ -30,7 +29,6 @@ export function finishPlan(
   preflight: LandingPreflight,
   input: FinishInput,
 ): FinishPlan {
-  deferRevalidation(a);
   const { inputs, evidence, action } = input;
   const useQueue = inputs["enqueue"] === true;
   const repo = optStr(a, "repo") ?? "";

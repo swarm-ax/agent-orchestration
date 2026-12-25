@@ -73,27 +73,21 @@ void test("F14.1: one-call landing runs executeOneCall on the preflight's range 
   assert.deepEqual(finish(A).touched, []);
 });
 
-void test("a ledger revision land-check set defers before any effect (B5f)", () => {
+void test("a ledger revision land-check set runs recheck instead of deferring (B7a P8)", () => {
   const once = finish({ ...A, ...REVISION });
-  assert.ok(once.got instanceof Defer);
-  assert.deepEqual([once.events, once.lines, once.touched], [[], [], []]);
-  // F14 defers in its plan, before it reads the checkout or the receipt.
-  const saved = { ...A, receipt: "r.json" };
-  const run = ports({});
-  const preflight = { item: { repo: "github.com/o/r", itemId: "12" }, current: dict(RANGE) };
-  const input = { repo: null, inputs: INPUTS, evidence: {}, action: "land now", attestation: null };
-  assert.throws(
-    () =>
-      finishLanding(
-        run.all,
-        { ...saved, ...REVISION },
-        { ...preflight, coordinates: [], saved: dict({ decision: "land" }) },
-        { ...input, admission: ADMISSION },
-      ),
-    Defer,
-  );
-  assert.deepEqual(run.touched, []);
-  // Python's recheck revalidates only when both are set.
+  assert.deepEqual(once.got, PASSED);
+  assert.ok(once.events.some((event) => event[0] === "recheck"));
+  // Recheck runs for both one-call and --receipt flows when both revision and callback are set.
+  const hold = {
+    rc: 3,
+    action: "hold landing; new finding",
+    recorded: "review-findings",
+    lastReason: "review-findings",
+  };
+  const blocked = finish({ ...A, ...REVISION }, { recheck: () => hold });
+  assert.deepEqual(blocked.got, hold);
+  assert.ok(!blocked.events.some((event) => event[1] === "merge" || event[0] === "write"));
+  // Python's recheck revalidates only when both are set; calling without ports defers cleanly.
   for (const key of Object.keys(REVISION)) {
     const one = { ...A, [key]: REVISION[key as keyof typeof REVISION] };
     assert.deepEqual(seen(finish(one)), seen(execute(one)));

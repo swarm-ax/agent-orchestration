@@ -1,21 +1,48 @@
-// `orch_landing_base.recheck_ledger_before_execution` (B5f) before land-check's own port (B7a):
-// only land-check's flow sets the ledger revision it revalidates, before `_finish_landing`, so the
-// finish and one-call plans defer on one before any effect and the recheck never meets it later.
+// `orch_landing_base.recheck_ledger_before_execution` (B7a P8a, Architect #52 point 3).
 import { Defer } from "../../review/report-text.ts";
-import type { LandArgs } from "../command.ts";
-import type { LandingStop } from "../stop.ts";
+import { HOLD, stop, type LandingStop } from "../stop.ts";
 
-/** `vars(a).get(key) is None`. */
-const none = (a: LandArgs, key: string): boolean => a[key] === undefined || a[key] === null;
+export type RevalidateFn = () => LandingStop | null;
+export type RecheckPorts = {
+  readonly lock: <T>(dl: number | undefined, work: () => T) => T;
+  readonly revision: () => unknown;
+  readonly refreshLocked: () => void;
+};
+const none = (a: Readonly<Record<string, unknown>>, k: string): boolean =>
+  a[k] === undefined || a[k] === null;
 
-/** Defers when land-check's flow set the revision and the callback the recheck revalidates with. */
-export function deferRevalidation(a: LandArgs): void {
-  if (!none(a, "_landing_evidence_revision") && !none(a, "_revalidate_ledger_decision"))
-    throw new Defer("the ledger recheck's revalidation runs in land-check's port (B7a)");
+/** Structural equality for ledger revision tokens (strings, numbers, or nested tuples). */
+export function sameRevision(l: unknown, r: unknown): boolean {
+  if (Object.is(l, r)) return true;
+  const both = Array.isArray(l) && Array.isArray(r) && l.length === r.length;
+  return both && l.every((x, i) => sameRevision(x, r[i]));
 }
 
-/** `recheck_ledger_before_execution(core, a, ledger_path)`: without a revision, no hold. */
-export function recheckLedger(a: LandArgs): LandingStop | null {
-  deferRevalidation(a);
-  return null;
+/** `recheck_ledger_before_execution(core, a, ledger_path, deadline=..., on_stable=...)`. */
+export function recheckLedger(
+  a: Record<string, unknown>,
+  ports?: RecheckPorts,
+  dl?: number,
+  onStable?: () => void,
+): LandingStop | null {
+  if (none(a, "_landing_evidence_revision") || none(a, "_revalidate_ledger_decision")) {
+    onStable?.();
+    return null;
+  }
+  const revalidate = a["_revalidate_ledger_decision"];
+  if (typeof revalidate !== "function" || ports === undefined)
+    throw new Defer("ledger recheck requires recheck ports and callable revalidator");
+  for (let i = 0; i < 8; i++) {
+    const stable = ports.lock(dl, () => {
+      const cur = ports.revision();
+      if (sameRevision(cur, a["_landing_evidence_revision"])) return (onStable?.(), true);
+      ports.refreshLocked();
+      a["_landing_evidence_revision"] = cur;
+      return false;
+    });
+    if (stable) return null;
+    const held = (revalidate as RevalidateFn)();
+    if (held !== null) return held;
+  }
+  return stop(HOLD + "review ledger changed continuously during verification; rerun land-check", 3);
 }
