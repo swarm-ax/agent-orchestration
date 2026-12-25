@@ -1,6 +1,5 @@
 // Read-only selection receipt & binding audit (`orch_selection_receipts.audit`) and ISO row stamp
-// parsing (`orch_ledger_fields._ts`). Runs in one streaming pass so memory tracks open receipts, not
-// the whole ledger.
+// parsing (`orch_ledger_fields._ts`), streaming so memory tracks open receipts, not the ledger.
 import { preference, type YamlMap } from "../../core/entry.ts";
 import { strip as pyStrip } from "../../core/yaml.ts";
 import type { Row } from "../../host/ledger.ts";
@@ -21,10 +20,8 @@ const SERVICE_TIERS = new Set(["default", "fast", "ultrafast"]);
 const EFFORTS = new Set(["none", "low", "medium", "high", "xhigh", "max", "ultra"]);
 const RUBRIC_KEYS = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
 const BIND_KEYS = ["repo", "role", "complexity", "risk", "rung", "service_tier"] as const;
-const isPlainObject = (value: unknown): value is Row =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-const isFiniteNum = (value: unknown): value is number =>
-  typeof value === "number" && Number.isFinite(value);
+const isObj = (v: unknown): v is Row => v !== null && typeof v === "object" && !Array.isArray(v);
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
 function hasControl(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
@@ -35,38 +32,34 @@ function hasControl(text: string): boolean {
 }
 
 function validClock(parts: readonly number[], zone: string): number | undefined {
-  const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = parts;
+  const [y = 0, m = 0, d = 0, h = 0, min = 0, s = 0] = parts;
   const probe = new Date(0);
-  probe.setUTCFullYear(year, month - 1, day);
-  const validDate =
-    probe.getUTCFullYear() === year &&
-    probe.getUTCMonth() === month - 1 &&
-    probe.getUTCDate() === day;
+  probe.setUTCFullYear(y, m - 1, d);
   const offset = zone === "Z" ? 0 : Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4, 6));
   const ok =
-    validDate &&
-    year >= 1000 &&
-    hour <= 23 &&
-    minute <= 59 &&
-    second <= 59 &&
+    probe.getUTCFullYear() === y &&
+    probe.getUTCMonth() === m - 1 &&
+    probe.getUTCDate() === d &&
+    y >= 1000 &&
+    h <= 23 &&
+    min <= 59 &&
+    s <= 59 &&
     offset < 1440 &&
     zone.slice(4, 6) <= "59";
-  if (!ok) return undefined;
-  return zone.startsWith("-") ? -offset : offset;
+  return ok ? (zone.startsWith("-") ? -offset : offset) : undefined;
 }
 
 /** `orch_ledger_fields._ts` with `require_offset=False`: naive stamps are UTC; invalid is `undefined`. */
 export function rowStamp(value: unknown): Date | undefined {
-  if (typeof value !== "string") return undefined;
-  const match = ISO_ROW.exec(value);
+  const match = typeof value === "string" ? ISO_ROW.exec(value) : null;
   if (match === null) return undefined;
   const parts = match.slice(1, 7).map(Number);
-  const frac = match[7] ?? "";
-  const ms = frac === "" ? 0 : Number(frac.slice(0, 3).padEnd(3, "0"));
   const signed = validClock(parts, match[8] ?? "Z");
   if (signed === undefined) return undefined;
-  const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = parts;
-  return new Date(Date.UTC(year, month - 1, day, hour, minute, second, ms) - signed * 60_000);
+  const frac = match[7] ?? "";
+  const ms = frac === "" ? 0 : Number(frac.slice(0, 3).padEnd(3, "0"));
+  const [y = 0, m = 0, d = 0, h = 0, min = 0, s = 0] = parts;
+  return new Date(Date.UTC(y, m - 1, d, h, min, s, ms) - signed * 60_000);
 }
 
 /** `preferences.selection.receipt_ttl_hours`, defaulting to 24 as in `orch_selection_receipts._ttl`. */
@@ -78,91 +71,79 @@ export function receiptTtlHours(assets: YamlMap): number {
     : deferNow("receipt TTL needs Python");
 }
 
-function decodedRun(value: string): string {
+function validRunId(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 200) return false;
   let out = value;
   for (let i = 0; i < 4 && out.includes("%"); i++)
     out = out.replaceAll(RUN_ESCAPE, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-  return out;
-}
-
-function validRunId(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= 200 &&
-    RUN_PLAIN.test(decodedRun(value))
-  );
+  return RUN_PLAIN.test(out);
 }
 
 /** `orch_core._parse_pme(value, allow_slash=True)`. */
 function validRung(value: unknown): boolean {
   if (typeof value !== "string") return false;
   const trimmed = pyStrip(value);
-  if (trimmed === "" || trimmed.includes(";") || hasControl(trimmed)) return false;
   const at = trimmed.lastIndexOf("@");
-  if (at < 0) return false;
+  if (trimmed === "" || trimmed.includes(";") || hasControl(trimmed) || at < 0) return false;
   const pair = pyStrip(trimmed.slice(0, at));
   const effort = pyStrip(trimmed.slice(at + 1)).toLowerCase();
   const sep = pair.includes(":") ? ":" : pair.includes("/") ? "/" : "";
-  if (sep === "") return false;
-  const idx = pair.indexOf(sep);
+  const idx = sep === "" ? -1 : pair.indexOf(sep);
+  if (idx < 0) return false;
   const prov = pyStrip(pair.slice(0, idx));
-  const mid = pyStrip(pair.slice(idx + 1));
-  return prov !== "" && mid !== "" && !WHITE.test(prov) && EFFORTS.has(effort);
-}
-
-function validRubric(row: Row): boolean {
-  if (!Object.hasOwn(row, "rubric")) return false;
-  const rubric = row.rubric;
-  if (rubric === null) return true;
-  if (!isPlainObject(rubric)) return false;
   return (
-    Object.keys(rubric).length === RUBRIC_KEYS.length &&
-    RUBRIC_KEYS.every((key) => {
-      const score = rubric[key];
-      return typeof score === "number" && Number.isInteger(score) && score >= 0 && score <= 2;
-    })
+    prov !== "" && pyStrip(pair.slice(idx + 1)) !== "" && !WHITE.test(prov) && EFFORTS.has(effort)
   );
 }
 
-function validScores(row: Row, candidates: string[]): boolean {
+function validRubric(row: Row): boolean {
+  const rubric = row.rubric;
+  if (!Object.hasOwn(row, "rubric")) return false;
+  if (rubric === null) return true;
+  if (!isObj(rubric) || Object.keys(rubric).length !== RUBRIC_KEYS.length) return false;
+  return RUBRIC_KEYS.every((k) => {
+    const v = rubric[k];
+    return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 2;
+  });
+}
+
+function validScores(row: Row, candidates: readonly string[]): boolean {
   const scores = row.score_breakdown;
-  if (!isPlainObject(scores)) return false;
-  if (
-    Object.keys(scores).length !== candidates.length ||
-    !candidates.every((cand) => Object.hasOwn(scores, cand))
-  )
-    return false;
+  if (!isObj(scores) || Object.keys(scores).length !== candidates.length) return false;
   return candidates.every((cand) => {
-    const detail = scores[cand];
-    if (!isPlainObject(detail) || !Object.hasOwn(detail, "capability")) return false;
+    const detail = Object.hasOwn(scores, cand) ? scores[cand] : undefined;
+    if (!isObj(detail) || !Object.hasOwn(detail, "capability")) return false;
     const cap = detail.capability;
-    const capOk = isFiniteNum(cap) || (row.escalation === true && cap === null);
-    const costOk =
-      !Object.hasOwn(detail, "measured_cost") ||
-      (Array.isArray(detail.measured_cost) && detail.measured_cost.every(isFiniteNum));
-    return capOk && costOk;
+    const cost = detail.measured_cost;
+    const capOk = isNum(cap) || (row.escalation === true && cap === null);
+    return (
+      capOk &&
+      (!Object.hasOwn(detail, "measured_cost") || (Array.isArray(cost) && cost.every(isNum)))
+    );
   });
 }
 
 function validTierAndRisk(row: Row, orchestrator: boolean): boolean {
-  const complexityOk =
+  const c = row.complexity;
+  const r = row.risk;
+  const cOk =
     Object.hasOwn(row, "complexity") &&
-    ((typeof row.complexity === "string" && TIERS.has(row.complexity)) ||
-      (orchestrator && row.complexity === null));
-  const riskOk =
+    ((typeof c === "string" && TIERS.has(c)) || (orchestrator && c === null));
+  const rOk =
     Object.hasOwn(row, "risk") &&
-    ((typeof row.risk === "string" && RISKS.has(row.risk)) || (orchestrator && row.risk === null));
-  return complexityOk && riskOk;
+    ((typeof r === "string" && RISKS.has(r)) || (orchestrator && r === null));
+  return cOk && rOk;
 }
 
 function validCandidates(row: Row): string[] | undefined {
-  const candidates = row.candidates;
-  if (!Array.isArray(candidates) || candidates.length === 0) return undefined;
-  if (!candidates.every((item): item is string => validRung(item))) return undefined;
-  if (candidates[0] !== row.rung || new Set(candidates).size !== candidates.length)
-    return undefined;
-  return candidates;
+  const raw = row.candidates;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const list: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || !validRung(item)) return undefined;
+    list.push(item);
+  }
+  return list[0] === row.rung && new Set(list).size === list.length ? list : undefined;
 }
 
 function validReceipt(row: Row): boolean {
@@ -186,13 +167,12 @@ function validReceipt(row: Row): boolean {
 
 function validBinding(row: Row, receipt: Row): boolean {
   const stamp = rowStamp(row.ts);
-  const receiptStamp = rowStamp(receipt.ts);
-  if (stamp === undefined || receiptStamp === undefined || stamp.getTime() < receiptStamp.getTime())
-    return false;
+  const prior = rowStamp(receipt.ts);
+  if (stamp === undefined || prior === undefined || stamp.getTime() < prior.getTime()) return false;
   return (
     validRunId(row.worker_run) &&
     (!Object.hasOwn(row, "verified") || typeof row.verified === "boolean") &&
-    BIND_KEYS.every((key) => row[key] === receipt[key]) &&
+    BIND_KEYS.every((k) => row[k] === receipt[k]) &&
     (receipt.ref === null || row.ref === receipt.ref) &&
     (!Object.hasOwn(row, "worker") || validRunId(row.worker)) &&
     (!Object.hasOwn(row, "executed_model") ||
@@ -202,8 +182,11 @@ function validBinding(row: Row, receipt: Row): boolean {
 
 const isStale = (receipt: Row, now: Date, ttlHours: number): boolean => {
   const stamp = rowStamp(receipt.ts);
-  if (stamp === undefined || now.getTime() < stamp.getTime()) return true;
-  return (now.getTime() - stamp.getTime()) / 1000 >= ttlHours * 3600;
+  return (
+    stamp === undefined ||
+    now.getTime() < stamp.getTime() ||
+    (now.getTime() - stamp.getTime()) / 1000 >= ttlHours * 3600
+  );
 };
 
 /** Single-pass streaming audit matching `orch_selection_receipts.audit` without `--repo`. */
@@ -240,9 +223,8 @@ export function createReceiptScan(
     }
   };
   const done = (): string[] => {
-    for (const [runId, { pos, row }] of receipts)
-      if (!bindings.has(runId) && isStale(row, now, ttlHours))
-        push(pos, "orphan selection receipt");
+    for (const [id, { pos, row }] of receipts)
+      if (!bindings.has(id) && isStale(row, now, ttlHours)) push(pos, "orphan selection receipt");
     return findings.sort((a, b) => a[0] - b[0]).map(([pos, reason]) => `row ${pos + 1}: ${reason}`);
   };
   return { add, done };

@@ -8,8 +8,8 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 
 const SUFFIX = ".threads.json";
-const OPEN_STATES = new Set(["queued", "running", "waiting", "idle", "held", "quota"]);
-const CLOSED_STATES = new Set([
+const OPEN = new Set(["queued", "running", "waiting", "idle", "held", "quota"]);
+const CLOSED = new Set([
   "closed",
   "complete",
   "completed",
@@ -27,56 +27,51 @@ const SUSPICIOUS = pythonRegex(
   String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`,
   "i",
 );
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-const shown = (name: string, limit: number): string =>
-  name.length <= limit ? name : `${name.slice(0, limit - 1)}…`;
-const nonEmpty = (value: unknown): value is string =>
-  typeof value === "string" && pyStrip(value) !== "";
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+const shown = (name: string): string => (name.length <= 50 ? name : `${name.slice(0, 49)}…`);
+const nonEmpty = (v: unknown): v is string => typeof v === "string" && pyStrip(v) !== "";
 
-function validThread(
-  entry: unknown,
-): entry is { id: string; ref: string; state: string; role: string } {
-  if (!isPlainObject(entry)) return false;
-  const { id, ref, state, role } = entry;
-  if (!nonEmpty(id) || !nonEmpty(ref) || !nonEmpty(state)) return false;
-  if (!OPEN_STATES.has(state) && !CLOSED_STATES.has(state)) return false;
-  if (typeof role !== "string" || !ROLES.has(role)) return false;
-  if (
-    Object.hasOwn(entry, "work_type") &&
-    (typeof entry.work_type !== "string" || !WORK_TYPE.test(entry.work_type))
-  )
-    return false;
-  if (
-    Object.hasOwn(entry, "wait_kind") &&
-    (typeof entry.wait_kind !== "string" || !WAIT_KINDS.has(entry.wait_kind))
-  )
-    return false;
+type SnapThread = { id: string; ref: string; state: string; role: string };
+type Snap = { repo: string; threads: SnapThread[] };
+
+function parseThread(raw: unknown): SnapThread | undefined {
+  if (!isObj(raw)) return undefined;
+  const { id, ref, state, role, work_type: wt, wait_kind: wk } = raw;
+  if (!nonEmpty(id) || !nonEmpty(ref) || !nonEmpty(state) || typeof role !== "string")
+    return undefined;
+  if ((!OPEN.has(state) && !CLOSED.has(state)) || !ROLES.has(role)) return undefined;
+  if (Object.hasOwn(raw, "work_type") && (typeof wt !== "string" || !WORK_TYPE.test(wt)))
+    return undefined;
+  if (Object.hasOwn(raw, "wait_kind") && (typeof wk !== "string" || !WAIT_KINDS.has(wk)))
+    return undefined;
   for (const key of ["notifies", "pending_work"])
-    if (Object.hasOwn(entry, key) && typeof entry[key] !== "boolean") return false;
-  return true;
+    if (Object.hasOwn(raw, key) && typeof raw[key] !== "boolean") return undefined;
+  return { id, ref, state, role };
 }
 
-function validSnapshot(
-  value: unknown,
-): value is { repo: string; threads: { id: string; ref: string; state: string; role: string }[] } {
-  if (!isPlainObject(value)) return false;
-  const { repo, threads } = value;
+function parseSnapshot(value: unknown): Snap | undefined {
+  if (!isObj(value)) return undefined;
+  const { repo, threads: rawThreads, owner_thread: owner, signals } = value;
   if (typeof repo !== "string" || repo === "" || repo === "unknown" || SUSPICIOUS.test(repo))
-    return false;
-  if (!Array.isArray(threads) || !threads.every(validThread)) return false;
-  const ids = new Set(threads.map((thread) => thread.id));
-  if (ids.size !== threads.length) return false;
-  if (
-    Object.hasOwn(value, "owner_thread") &&
-    (typeof value.owner_thread !== "string" || !ids.has(value.owner_thread))
-  )
-    return false;
-  if (Object.hasOwn(value, "signals")) {
-    const signals = value.signals;
-    if (!Array.isArray(signals) || !signals.every((item) => typeof item === "string")) return false;
+    return undefined;
+  if (!Array.isArray(rawThreads)) return undefined;
+  const threads: SnapThread[] = [];
+  const ids = new Set<string>();
+  for (const raw of rawThreads) {
+    const thread = parseThread(raw);
+    if (thread === undefined || ids.has(thread.id)) return undefined;
+    ids.add(thread.id);
+    threads.push(thread);
   }
-  return true;
+  if (Object.hasOwn(value, "owner_thread") && (typeof owner !== "string" || !ids.has(owner)))
+    return undefined;
+  if (
+    Object.hasOwn(value, "signals") &&
+    (!Array.isArray(signals) || !signals.every((s) => typeof s === "string"))
+  )
+    return undefined;
+  return { repo, threads };
 }
 
 /** Counts open attempts and notes unreadable snapshots or unlogged delegations. */
@@ -97,24 +92,23 @@ export function snapshotAttempts(
   for (const name of names) {
     if (!name.endsWith(SUFFIX)) continue;
     const plan = name.slice(0, -SUFFIX.length);
-    let data: unknown;
+    let snap: Snap | undefined;
     try {
-      data = JSON.parse(readFileSync(join(plansDir, name), "utf8"));
+      snap = parseSnapshot(JSON.parse(readFileSync(join(plansDir, name), "utf8")));
     } catch {
-      note("unreadable thread snapshot(s)", shown(plan, 50));
+      snap = undefined;
+    }
+    if (snap === undefined) {
+      note("unreadable thread snapshot(s)", shown(plan));
       continue;
     }
-    if (!validSnapshot(data)) {
-      note("unreadable thread snapshot(s)", shown(plan, 50));
-      continue;
-    }
-    const repo = repoKey(data.repo);
-    for (const thread of data.threads) {
+    const repo = repoKey(snap.repo);
+    for (const thread of snap.threads) {
       const ref = cleanRef(thread.ref) ?? "item";
       const key = JSON.stringify([repo, ref, thread.role]);
-      if (OPEN_STATES.has(thread.state)) active.set(key, (active.get(key) ?? 0) + 1);
+      if (OPEN.has(thread.state)) active.set(key, (active.get(key) ?? 0) + 1);
       if (thread.state !== "queued" && !selections.has(key))
-        note("delegation(s) without a select", `${shown(plan, 50)}: ${ref} (${thread.role})`);
+        note("delegation(s) without a select", `${shown(plan)}: ${ref} (${thread.role})`);
     }
   }
   return active;
