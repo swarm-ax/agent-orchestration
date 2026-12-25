@@ -65,7 +65,7 @@ import io, json, os, shutil, sys
 from contextlib import redirect_stdout
 sys.path.insert(0, sys.argv[1])
 spec = json.loads(sys.stdin.read())
-import orch, orch_cli
+import orch
 
 stubs = spec["stubs"]
 def make_stub(kind):
@@ -92,7 +92,7 @@ orch._ledger.append_quota_samples = capture_samples
 
 buf = io.StringIO()
 with redirect_stdout(buf):
-    code = orch_cli.main(["probe", *spec["argv"]])
+    code = orch.main(["probe", *spec["argv"]])
 print(json.dumps({"exitCode": code, "stdout": buf.getvalue(), "samples": recorded_samples}))
 `;
 
@@ -214,24 +214,29 @@ void test("CLI differential: probe --init creates assets.yaml and unsaved probe 
   }
 });
 
-void test("CLI differential: invalid group values, unknown kind, and --available match Python", (t) => {
+void test("CLI differential: unknown kind and --provider match Python; invalid groups defer", (t) => {
+  const badHome = sandbox(t);
+  const badFile = join(badHome, "assets.yaml");
+  const badYaml = [
+    "version: 1",
+    "updated: 2026-12-24T00:00:00+00:00",
+    "providers:",
+    "  - id: ag",
+    "    groups:",
+    "      - name: g1",
+    "        used_percent: bad",
+    "",
+  ].join("\n");
+  writeFileSync(badFile, badYaml, { mode: 0o600 });
+  const badRes = runLiveProbeCommand(["--assets", badFile, "--now", NOW], {
+    env: makeEnv(badHome),
+    home: badHome,
+    hasAgy: () => false,
+  });
+  assert.equal(badRes.status, "defer");
+  assert.equal(readFileSync(badFile, "utf8"), badYaml);
+
   const cases: { label: string; yaml: string; extra: string[] }[] = [
-    {
-      label: "invalid group fields",
-      yaml: [
-        "version: 1",
-        "updated: 2026-12-24T00:00:00+00:00",
-        "providers:",
-        "  - id: ag",
-        "    groups:",
-        "      - name: g1",
-        "        used_percent: bad",
-        "      - name: g2",
-        "        models: [ok, 9]",
-        "",
-      ].join("\n"),
-      extra: [],
-    },
     {
       label: "unknown probe kind",
       yaml: [
@@ -246,7 +251,7 @@ void test("CLI differential: invalid group values, unknown kind, and --available
       extra: [],
     },
     {
-      label: "available filter excludes unexposed providers",
+      label: "provider filter targets only requested provider alias",
       yaml: [
         "version: 1",
         "updated: 2026-12-24T00:00:00+00:00",
@@ -260,7 +265,7 @@ void test("CLI differential: invalid group values, unknown kind, and --available
         "      kind: other-api",
         "",
       ].join("\n"),
-      extra: ["--available", "ex:model-a"],
+      extra: ["--provider", "ex"],
     },
   ];
 
@@ -318,7 +323,7 @@ void test("live differential: probe --init seeds codex, claude, antigravity and 
         window: "5h",
         resets_at: "2026-12-25T15:00:00+00:00",
         spend_observed: true,
-        status_note: "USD: used 4.00, limit 20.00",
+        status_note: "USD: used 4.25, limit 20.50",
         windows: [
           {
             used_percent: 90,
@@ -379,10 +384,13 @@ void test("live differential: probe --init seeds codex, claude, antigravity and 
   });
 });
 
-void test("live differential: expired lockout clear + sample merge + policy notice + thresholds", (t) => {
+void test("live differential: expired lockout clear + sample merge + policy notice + preferences thresholds", (t) => {
   const initial = [
     "version: 1",
     "updated: 2026-12-24T00:00:00+00:00",
+    "preferences:",
+    "  low_threshold: 60",
+    "  exhausted_threshold: 95",
     "providers:",
     "  - id: codex",
     "    status: exhausted",
@@ -442,25 +450,17 @@ void test("live differential: expired lockout clear + sample merge + policy noti
   };
 
   assertStubbedMatchesPython(t, {
-    label: "clear + merge + policy notice + custom thresholds",
+    label: "clear + merge + policy notice + preference thresholds",
     initial,
-    argvFor: (ap) => [
-      "--assets",
-      ap,
-      "--now",
-      NOW,
-      "--low-threshold",
-      "60",
-      "--exhausted-threshold",
-      "95",
-    ],
+    argvFor: (ap) => ["--assets", ap, "--now", NOW],
     stubs,
     expectCreated: true,
   });
 
   assertStubbedMatchesPython(t, {
-    label: "unverified sampler error + --provider fallback",
-    initial: "version: 1\nupdated: 2026-12-24T00:00:00+00:00\nproviders:\n",
+    label: "unverified sampler error on configured provider",
+    initial:
+      "version: 1\nupdated: 2026-12-24T00:00:00+00:00\nproviders:\n  - id: codex\n    status: ok\n",
     argvFor: (ap) => ["--assets", ap, "--now", NOW, "--provider", "codex"],
     stubs: {
       codex: { result: null, error: "unverified (no rollout logs for today/yesterday)" },

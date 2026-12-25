@@ -1,10 +1,10 @@
-// AC-16d3a inventory (orch_probe.py + orch_harness.py + orch_assets_check.py; #618):
-// parseLiveProbeArgv: probe CLI flags (--init, --available, --low/exhausted-threshold, --fresh, --full).
-// inferProbe / seedDefaultProviders / providerGroupValueErrors: pool inference, seeding, validation.
-// formatProbeOutput: policy-change notices first, compact/short vs --full, CAP=10 truncation.
+// AC-16d3a inventory (orch_probe.py + orch_harness.py; #618):
+// parseLiveProbeArgv: probe CLI flags (--init, --fresh, --full, --assets, --now, --provider, --ledger).
+// inferProbe / seedDefaultProviders / formatProbeOutput: pool inference, seeding, CAP=10 output.
 // runLiveProbeCommand: missing-assets unsaved mode, --init create, pluggable ProbeSamplers + ledger sink,
 // Check #62 defer-before-mkdir/lock/write, Check #65 under-lock fail-closed, durability + single lock.
-// Remaining for AC-16d3b: concrete probeCodex/probeClaude/probeAntigravity samplers + appendQuotaSamples.
+// Remaining for AC-16d3b: concrete probeCodex/probeClaude/probeAntigravity samplers, appendQuotaSamples,
+// --available/--low-threshold/--exhausted-threshold/--catalog flags, missing --provider fallback.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,7 +15,6 @@ import {
   formatProbeOutput,
   inferProbe,
   parseLiveProbeArgv,
-  providerGroupValueErrors,
   runLiveProbeCommand,
   seedDefaultProviders,
   type ProbeSamplers,
@@ -52,10 +51,6 @@ void test("parseLiveProbeArgv parses supported flags and defers unsupported ones
     "--now=2026-12-25T12:00:00Z",
     "--provider",
     "codex",
-    "--available=codex:gpt-5,claude:sonnet",
-    "--low-threshold",
-    "70",
-    "--exhausted-threshold=95.5",
     "--ledger",
     "/tmp/l.jsonl",
   ]);
@@ -65,18 +60,17 @@ void test("parseLiveProbeArgv parses supported flags and defers unsupported ones
   assert.equal(parsed.assets, "/tmp/a.yaml");
   assert.equal(parsed.now, "2026-12-25T12:00:00Z");
   assert.equal(parsed.provider, "codex");
-  assert.equal(parsed.available, "codex:gpt-5,claude:sonnet");
-  assert.equal(parsed.lowThreshold, 70);
-  assert.equal(parsed.exhaustedThreshold, 95.5);
   assert.equal(parsed.ledger, "/tmp/l.jsonl");
 
   for (const bad of [
     ["--capabilities"],
+    ["--available", "codex:gpt-5"],
+    ["--low-threshold", "70"],
+    ["--exhausted-threshold=95"],
+    ["--catalog", "/tmp/c.yaml"],
     ["--idempotency-key", "k"],
     ["--init", "--init"],
     ["--assets", ""],
-    ["--low-threshold", "nan"],
-    ["--low-threshold", "abc"],
     ["--unknown"],
     ["positional"],
     ["--"],
@@ -119,32 +113,23 @@ void test("seedDefaultProviders detects codex dir, claude credentials, and agy",
       ["antigravity", "antigravity"],
     ],
   );
-  assert.equal((seeded[1]?.get("probe") as YamlMap).get("config_dir"), "~/alt-claude");
+  const claudeProbe = seeded[1]?.get("probe") as YamlMap | undefined;
+  assert.equal(claudeProbe?.get("config_dir"), "~/alt-claude");
 });
 
-void test("providerGroupValueErrors reports invalid group name, used_percent, and models", () => {
-  const doc = yamlMap(
-    [
-      "providers:",
-      "  - id: ag",
-      "    groups:",
-      "      - name: 42",
-      "      - name: badpct",
-      "        used_percent: nope",
-      "      - name: badmodels",
-      "        models: [ok, 7]",
-      "      - name: good",
-      "        used_percent: 50",
-      "        models: [m1]",
-      "",
-    ].join("\n"),
-  );
-  const providers = doc.get("providers") as YamlMap[];
-  assert.deepEqual(providerGroupValueErrors(providers), [
-    "assets ag group 42: name must be a string",
-    "assets ag group badpct: used_percent must be a finite number",
-    "assets ag group badmodels: models must contain only strings",
-  ]);
+void test("invalid group fields defer cleanly before touching assets.yaml", (t) => {
+  const home = sandbox(t);
+  const file = join(home, "assets.yaml");
+  const bad =
+    "version: 1\nupdated: 2026-12-24T00:00:00+00:00\nproviders:\n  - id: ag\n    groups:\n      - name: g1\n        used_percent: nope\n";
+  writeFileSync(file, bad, { mode: 0o600 });
+  const r = runLiveProbeCommand(["--assets", file, "--now", NOW], {
+    env: makeEnv(home),
+    home,
+    hasAgy: () => false,
+  });
+  assert.equal(r.status, "defer");
+  assert.equal(readFileSync(file, "utf8"), bad);
 });
 
 void test("formatProbeOutput puts policy notices first and caps compact lines at 10", () => {
@@ -241,8 +226,8 @@ void test("Check #62: defer paths perform zero mkdirp, lockfile, or write operat
   assert.equal(r4.status, "handled");
   assert.equal(r4.exitCode, 0);
   assert.deepEqual(touched, []);
-  assert.match(r4.stdout, /\[note\] no assets file at /u);
-  assert.match(r4.stdout, /results not saved \(no assets file\): offer probe --init/u);
+  assert.ok(r4.stdout.includes("[note] no assets file at "));
+  assert.ok(r4.stdout.includes("results not saved (no assets file): offer probe --init"));
 });
 
 void test("Check #65: under-lock state change that defers fails closed without writing", (t) => {
@@ -289,8 +274,8 @@ void test("Check #65: under-lock state change that defers fails closed without w
   });
   assert.equal(res.status, "handled");
   assert.equal(res.exitCode, 1);
-  assert.match(res.stdout, /^action: assets changed during write; rerun /u);
-  assert.match(readFileSync(file, "utf8"), /harnesses:/u);
+  assert.ok(res.stdout.startsWith("action: assets changed during write; rerun "));
+  assert.ok(readFileSync(file, "utf8").includes("harnesses:"));
 });
 
 void test("durability preference and quota-sample sink/advisory are honored", (t) => {
@@ -352,5 +337,7 @@ void test("durability preference and quota-sample sink/advisory are honored", (t
   assert.equal(sawDurability, true);
   assert.equal(fsyncedDir, true);
   assert.deepEqual(recorded, [{ ledger: join(home, "ledger.jsonl"), count: 1, minMinutes: 7 }]);
-  assert.match(res.stdout, /advisory: quota history could not be saved; restore ledger access/u);
+  assert.ok(
+    res.stdout.includes("advisory: quota history could not be saved; restore ledger access"),
+  );
 });
