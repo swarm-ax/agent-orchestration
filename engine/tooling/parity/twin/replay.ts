@@ -1,9 +1,9 @@
 // #617 twin replay T2: each call runs once on Python and once on the engine, each in its own box
 // over its own copy, and gets one verdict: answered equal, deferred without writing, deferred but
 // wrote, diverged, or not reproducible. A call the engine answered otherwise runs on Python once
-// more, over a third copy from the same start, unless its first run was cut; when nothing stands
-// once what Python's two runs do not share is left out, the call is not reproducible rather than
-// diverged. The second run's later window normalizes only that run. `--now` is pinned to
+// more, over a third copy from the same start, unless its first run was cut; when every difference
+// is a mark Python's two runs show otherwise, the call is not reproducible rather than diverged.
+// The second run's later window normalizes only that run. `--now` is pinned to
 // one instant where the form takes it; elsewhere the call's window lets the normalizer hide its
 // times. After each call the other copies are made Python's again on the touched paths, so every
 // call starts from equal copies. The work folder goes away. Both sides run with `AO_NO_DAEMON=1`,

@@ -1,22 +1,17 @@
 // #617 twin replay T1: what differs between the Python and the engine runs of one call, each over
 // its own copy that started equal. Both must give the same exit code, stdout and stderr, and touch
 // the same paths. A touched lock or SQLite catalog is compared by existence and mode, UTF-8 text
-// (JSONL rows among it, a BOM kept) by line after normalizing, and anything else by its hash. A
-// difference names no value. Given Python's second run of the call, from the same start, only what
-// Python's two runs agree on is compared: an exit, line, path or entry they leave otherwise is not.
-// A line that is JSON in both of Python's runs is compared field by field, through objects and
-// arrays, where they agree: it is parsed as written, then its keys, strings and numbers are
-// normalized one by one. A key both of Python's runs hold, a kind of value both keep (a time the
-// normalizer rewrites keeps its unit), and a line both hold must stay in the engine's. A file both
-// of Python's runs leave as text, or both as other bytes, differs when the engine leaves it the
-// other way. Python's second run is normalized with its own,
-// later window, and the first runs with theirs.
+// (JSONL rows among it, a BOM kept) by its parts once normalized, and anything else by its hash. A
+// difference names no value. Given Python's second run of the call, from the same start, a mark is
+// excused where Python's two runs show it otherwise and all three runs hold a mark of that unit
+// there; nothing else is, so an exit, a literal, a path or an entry Python's two runs leave
+// otherwise still differs. Python's second run is normalized with its own, later window, and the
+// first runs with theirs.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 
 import { Normalizer } from "./normalize.ts";
-import type { Window } from "./normalize.ts";
+import type { Mark, Window } from "./normalize.ts";
 import { touched } from "./tree.ts";
 import type { Entry, Tree } from "./tree.ts";
 
@@ -43,120 +38,37 @@ export type Difference =
 const LOCK = /\.(?:lock(?:\.sqlite)?|catalog\.sqlite)(?:-wal|-shm|-journal)?$/u;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-const NOT_JSON = Symbol("not JSON");
-
-/** The line as JSON, or `NOT_JSON`; a line one text lacks is not JSON. */
-function parsed(line: string | undefined): unknown {
-  try {
-    return JSON.parse(line ?? "") as unknown;
-  } catch {
-    return NOT_JSON;
-  }
-}
-
-/** A number the normalizer rewrites, by its unit (`s`, `ms` or `pid`) and as it shows it: each unit
- *  a kind of its own, apart from any string, number or other unit. */
-class NumberMark {
-  readonly unit: string;
-  readonly shown: string;
-  constructor(unit: string, shown: string) {
-    this.unit = unit;
-    this.shown = shown;
-  }
-}
-
-/** A time the normalizer rewrites whole, in seconds or milliseconds, with its precision. */
-const TIME_MARK = /^<now:(s|ms)\d+>$/u;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" &&
-  value !== null &&
-  !Array.isArray(value) &&
-  !(value instanceof NumberMark);
-
-/** A JSON value's kind: `null`, `array`, `rewritten` and its unit for a `NumberMark`, or what
- *  `typeof` gives; `symbol` for a line not JSON. */
-const kindOf = (value: unknown): string => {
-  if (value instanceof NumberMark) return `rewritten ${value.unit}`;
-  return value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
-};
-
-/** Whether `theirs` differs from `ours` where `steady` agrees with `ours`: a field or item both
- *  hold alike, a key both hold, a kind of value both keep, or a key neither holds. Values of one
- *  kind the two differ on are left out, and so is a key one of them lacks. */
-function differsWhereSteady(ours: unknown, theirs: unknown, steady: unknown): boolean {
-  if (isDeepStrictEqual(ours, steady)) return !isDeepStrictEqual(ours, theirs);
-  const kind = kindOf(ours);
-  if (kind !== kindOf(steady)) return false;
-  if (kindOf(theirs) !== kind) return true;
-  if (isRecord(ours) && isRecord(theirs) && isRecord(steady)) {
-    const keys = new Set([...Object.keys(ours), ...Object.keys(steady), ...Object.keys(theirs)]);
-    return [...keys].some((key) => {
-      const has = (side: Record<string, unknown>) => Object.hasOwn(side, key);
-      const [mine, other, kept] = [has(ours), has(theirs), has(steady)];
-      if (mine !== kept) return false;
-      return !mine || !other || differsWhereSteady(ours[key], theirs[key], steady[key]);
-    });
-  }
-  if (!Array.isArray(ours) || !Array.isArray(theirs) || !Array.isArray(steady)) return false;
-  if (ours.length !== steady.length) return false;
-  if (theirs.length !== ours.length) return true;
-  return ours.some((item, at) => differsWhereSteady(item, theirs[at], steady[at]));
-}
-
 /** One side's text of a stream or file, and that side's normalizer. */
 interface Shown {
   readonly raw: string;
   readonly normalizer: Normalizer;
 }
 
-/** A parsed JSON value as the normalizer would show it: keys and strings normalized as text, and a
- *  number it would rewrite whole (a time in the window, a JSON `pid` of digits) a `NumberMark`. A
- *  number it would rewrite only in part, such as a negative time, stays as written. */
-function shownJson(value: unknown, normalizer: Normalizer, key = ""): unknown {
-  if (typeof value === "string") return normalizer.text(value);
-  if (typeof value === "number") {
-    const written = String(value);
-    if (key === "pid" && /^\d+$/u.test(written)) return new NumberMark("pid", "<pid>");
-    const shown = normalizer.text(written);
-    const unit = TIME_MARK.exec(shown)?.[1];
-    return unit === undefined ? value : new NumberMark(unit, shown);
-  }
-  if (Array.isArray(value)) return value.map((item) => shownJson(item, normalizer));
-  if (!isRecord(value)) return value;
-  const entries = Object.entries(value);
-  return Object.fromEntries(
-    entries.map(([name, item]) => [normalizer.text(name), shownJson(item, normalizer, name)]),
-  );
-}
+const isMark = (part: string | Mark | undefined): part is Mark => typeof part === "object";
+const show = (part: string | Mark | undefined): string =>
+  isMark(part) ? part.shown : (part ?? "");
 
-/** The first line, counted from 1, where the texts differ once normalized and `steady` agrees with
- *  `left`: on the line, on whether it is there at all, or, for a line JSON as written in both, on
- *  what differs; 0 when there is none.
- *  Each side's normalizer reads its text even when the texts match, so the ids each side mints stay
- *  numbered in step across its streams and files. */
-function firstLine(left: Shown, right: Shown, steady = left): number {
-  const shown = ({ raw, normalizer }: Shown) => normalizer.text(raw);
-  const [ours, theirs] = [shown(left), shown(right)];
-  const kept = steady === left ? ours : shown(steady);
-  if (ours === theirs) return 0;
-  const one = ours.split("\n");
-  const two = theirs.split("\n");
-  const three = kept.split("\n");
-  const raw = [left, right, steady].map((side) => side.raw.split("\n"));
-  const json = (at: number, index: number, side: Shown) => {
-    const value = parsed(raw[at]?.[index]);
-    return value === NOT_JSON ? value : shownJson(value, side.normalizer);
-  };
-  const has = (lines: readonly string[], index: number) => index < lines.length;
-  for (let index = 0; index < Math.max(one.length, two.length); index++) {
-    if (one[index] === two[index]) continue;
-    if (one[index] === three[index]) return index + 1;
-    const held = has(one, index);
-    if (held === has(three, index) && held !== has(two, index)) return index + 1;
-    const [mine, other, again] = [left, right, steady].map((side, at) => json(at, index, side));
-    // A second run's line that is not JSON matches no field of the first's, so it masks the line.
-    if (mine !== NOT_JSON && differsWhereSteady(mine, other, again)) return index + 1;
+/** The first line, counted from 1, where the engine's text differs from Python's once normalized:
+ *  part by part, a literal to the byte, a mark by how it shows; 0 when there is none. A mark the
+ *  engine shows otherwise is excused where `steady`, Python's second run, shows it otherwise too
+ *  and all three hold a mark of one unit. Each side's normalizer reads its text even when the
+ *  texts match, so the ids each side mints stay numbered in step across its streams and files. */
+function firstLine(left: Shown, right: Shown, steady?: Shown): number {
+  const parts = ({ raw, normalizer }: Shown) => normalizer.parts(raw);
+  const [one, two] = [parts(left), parts(right)];
+  const three = steady === undefined ? one : parts(steady);
+  let before = "";
+  for (let at = 0; at < Math.max(one.length, two.length); at++) {
+    const [mine, theirs, kept] = [one[at], two[at], three[at]];
+    const units = [mine, theirs, kept].map((part) => (isMark(part) ? part.unit : undefined));
+    const excused = units[0] !== undefined && units.every((unit) => unit === units[0]);
+    const [ours, other] = [show(mine), show(theirs)];
+    if (ours !== other && !(excused && show(kept) !== ours)) {
+      let same = 0;
+      while (same < ours.length && ours[same] === other[same]) same++;
+      return (before + ours.slice(0, same)).split("\n").length;
+    }
+    before += ours;
   }
   return 0;
 }
@@ -173,62 +85,35 @@ function text(root: string, path: string): string | undefined {
 
 type Sides = readonly [Side, Normalizer, Side, Normalizer, Side | undefined, Normalizer];
 
-/** How the entries of one path both sides touched and kept differ, where `steady`, Python's second
- *  run's entry, agrees with Python's. */
-function entryDifferences(
-  path: string,
-  [left, right, steady]: readonly [Entry, Entry, Entry],
-  sides: Sides,
-): Difference[] {
-  if (left.kind !== right.kind)
-    return steady.kind === left.kind ? [{ where: "tree", path, what: "kind" }] : [];
+/** How the entries of one path both sides touched and kept differ; Python's second run's file at
+ *  that path, as text, may excuse only a mark. */
+function entryDifferences(path: string, left: Entry, right: Entry, sides: Sides): Difference[] {
+  if (left.kind !== right.kind) return [{ where: "tree", path, what: "kind" }];
   const found: Difference[] = [];
-  if (left.mode !== right.mode && steady.mode === left.mode)
-    found.push({ where: "tree", path, what: "mode" });
-  const differs = left.digest !== right.digest && steady.digest === left.digest;
+  if (left.mode !== right.mode) found.push({ where: "tree", path, what: "mode" });
   if (left.kind !== "file" || LOCK.test(path)) {
-    if (differs && !LOCK.test(path)) found.push({ where: "tree", path, what: "content" });
+    if (left.digest !== right.digest && !LOCK.test(path))
+      found.push({ where: "tree", path, what: "content" });
     return found;
   }
   const [python, pyText, engine, tsText, again, reText] = sides;
-  const [one, two] = [text(python.root, path), text(engine.root, path)];
-  const three = again === undefined ? one : text(again.root, path);
-  if (one === undefined || two === undefined || three === undefined) {
-    const kind =
-      (one === undefined) === (three === undefined) && (one === undefined) !== (two === undefined);
-    if (differs || kind) found.push({ where: "tree", path, what: "content" });
+  const one = text(python.root, path);
+  const two = text(engine.root, path);
+  if (one === undefined || two === undefined) {
+    if (left.digest !== right.digest) found.push({ where: "tree", path, what: "content" });
     return found;
   }
-  const ours = { raw: one, normalizer: pyText };
-  const kept = again === undefined ? ours : { raw: three, normalizer: reText };
-  const line = firstLine(ours, { raw: two, normalizer: tsText }, kept);
+  const filed = again?.after.get(path)?.kind === "file";
+  const three = again !== undefined && filed ? text(again.root, path) : undefined;
+  const kept = three === undefined ? undefined : { raw: three, normalizer: reText };
+  const line = firstLine({ raw: one, normalizer: pyText }, { raw: two, normalizer: tsText }, kept);
   if (line > 0) found.push({ where: "tree", path, what: "content", line });
-  return found;
-}
-
-/** The paths the two sides touched or kept otherwise; a path Python's two runs (`steady` being the
- *  second) touch or keep otherwise is left out. */
-function treeDifferences(sides: Sides, steady: Side): Difference[] {
-  const [python, , engine] = sides;
-  const ours = new Set(touched(python.before, python.after));
-  const theirs = new Set(touched(engine.before, engine.after));
-  const again = new Set(touched(steady.before, steady.after));
-  const found: Difference[] = [];
-  for (const path of [...new Set([...ours, ...theirs])].sort()) {
-    const [left, right, kept] = [python, engine, steady].map((side) => side.after.get(path));
-    if (ours.has(path) !== again.has(path) || (left === undefined) !== (kept === undefined))
-      continue;
-    if (!ours.has(path) || !theirs.has(path) || (left === undefined) !== (right === undefined))
-      found.push({ where: "tree", path, what: "touched" });
-    else if (left !== undefined && right !== undefined && kept !== undefined)
-      found.push(...entryDifferences(path, [left, right, kept], sides));
-  }
   return found;
 }
 
 /** The differences of one call; `window` is null when both sides ran with the same `--now`, and
  *  `ids` holds the UUIDs the call found, as `uuids` gives them from the copy and the arguments.
- *  With `again`, Python's second run, only what Python's two runs agree on is compared; its
+ *  With `again`, Python's second run, a mark its two runs show otherwise is excused; its
  *  `againWindow` normalizes only that run. */
 export function compareCall(
   python: Side,
@@ -240,14 +125,23 @@ export function compareCall(
 ): Difference[] {
   const normalizer = (span = window) => new Normalizer(span, ids);
   const sides: Sides = [python, normalizer(), engine, normalizer(), again, normalizer(againWindow)];
-  const steady = again ?? python;
   const found: Difference[] = [];
-  if (python.exit !== engine.exit && python.exit === steady.exit) found.push({ where: "exit" });
+  if (python.exit !== engine.exit) found.push({ where: "exit" });
   for (const where of ["stdout", "stderr"] as const) {
-    const ours = { raw: python[where], normalizer: sides[1] };
-    const kept = again === undefined ? ours : { raw: again[where], normalizer: sides[5] };
-    const line = firstLine(ours, { raw: engine[where], normalizer: sides[3] }, kept);
+    const kept = again && { raw: again[where], normalizer: sides[5] };
+    const mine = { raw: python[where], normalizer: sides[1] };
+    const line = firstLine(mine, { raw: engine[where], normalizer: sides[3] }, kept);
     if (line > 0) found.push({ where, line });
   }
-  return [...found, ...treeDifferences(sides, steady)];
+  const ours = new Set(touched(python.before, python.after));
+  const theirs = new Set(touched(engine.before, engine.after));
+  for (const path of [...new Set([...ours, ...theirs])].sort()) {
+    const left = python.after.get(path);
+    const right = engine.after.get(path);
+    if (!ours.has(path) || !theirs.has(path) || (left === undefined) !== (right === undefined))
+      found.push({ where: "tree", path, what: "touched" });
+    else if (left !== undefined && right !== undefined)
+      found.push(...entryDifferences(path, left, right, sides));
+  }
+  return found;
 }
