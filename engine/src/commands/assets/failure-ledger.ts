@@ -24,7 +24,8 @@ const sameRun = (a: unknown, b: unknown): boolean => {
 const rowProvider = (row: Record<string, unknown>): string | undefined => {
   if (typeof row.provider !== "string" || row.provider === "") return undefined;
   return row.provider_given === true ||
-    (row.provider_given === undefined && row.provider !== "unknown")
+    ((row.provider_given === undefined || row.provider_given === null) &&
+      row.provider !== "unknown")
     ? row.provider
     : undefined;
 };
@@ -179,6 +180,8 @@ export function openTarget(
   if (writeFriction) hostId(env);
   return { real: target.real, limit: target.rotateAt };
 }
+
+export const preflightSeal = (env: LedgerMutationEnv): void => void sealed(env);
 
 export function appendRow(
   real: string,
