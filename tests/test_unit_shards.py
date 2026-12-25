@@ -67,7 +67,7 @@ class ValidateMatrix(unittest.TestCase):
 
     def test_full_events_require_the_complete_computed_matrix(self):
         full = [f"{i}/26" for i in range(1, 27)]
-        for event in ("merge_group", "workflow_dispatch", "push"):
+        for event in ("workflow_dispatch", "push"):
             with self.subTest(event=event):
                 self.assertEqual(self.validate(full, event=event).returncode, 0)
                 for shards in (["1/26"], full[:-1] + ["1/26"], ["1/2", "2/2"]):
@@ -76,12 +76,15 @@ class ValidateMatrix(unittest.TestCase):
                     self.assertIn("1/26 through 26/26", result.stdout)
                     self.assertIn("python3 -I tools/repo.py unit-shards --all", result.stdout)
 
-    def test_pr_subset_is_unique_and_matches_the_computed_count(self):
-        self.assertEqual(self.validate(["2/26"], event="pull_request").returncode, 0)
-        self.assertEqual(self.validate([], event="pull_request", suite="skipped").returncode, 0)
-        for shards in (["2/26", "2/26"], ["1/2"], ["27/26"], {"shard": "2/26"}):
-            with self.subTest(shards=shards):
-                self.assertNotEqual(self.validate(shards, event="pull_request").returncode, 0)
+    def test_pr_and_merge_group_subsets_are_unique_and_match_the_computed_count(self):
+        for event in ("pull_request", "merge_group"):
+            with self.subTest(event=event):
+                self.assertEqual(self.validate(["2/26"], event=event).returncode, 0)
+                self.assertEqual(self.validate([], event=event, suite="skipped").returncode, 0)
+                self.assertNotEqual(self.validate(["2/26"], event=event, suite="failure").returncode, 0)
+                for shards in (["2/26", "2/26"], ["1/2"], ["27/26"], {"shard": "2/26"}):
+                    with self.subTest(shards=shards):
+                        self.assertNotEqual(self.validate(shards, event=event).returncode, 0)
 
     def test_selection_uses_no_ruff(self):
         selection = WORKFLOW.read_text(encoding="utf-8").split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
