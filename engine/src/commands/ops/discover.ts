@@ -126,6 +126,7 @@ export function runDiscover(
   const envId = extractFlag(argv, "--environment-id") ?? opts.env.T3_ENVIRONMENT_ID;
   const assets = tryLoadAssetsMap(opts.env, opts.cwd, extractFlag(argv, "--assets"));
   let cachePath: string;
+  let candidate: ReturnType<typeof buildDiscoveryCache>;
   try {
     cachePath = discoveryCachePath({
       harness: args.harness,
@@ -133,20 +134,20 @@ export function runDiscover(
       env: opts.env,
       cwd: opts.cwd,
     });
+    candidate = buildDiscoveryCache({
+      harness: args.harness,
+      environmentId: envId,
+      source: args.source,
+      providers: parsed.providers,
+      assets,
+      now: opts.now,
+    });
   } catch (err) {
     return fail(
       err instanceof Error ? err.message : String(err),
       "pass a valid --harness and --environment-id and rerun discover",
     );
   }
-  const candidate = buildDiscoveryCache({
-    harness: args.harness,
-    environmentId: envId,
-    source: args.source,
-    providers: parsed.providers,
-    assets,
-    now: opts.now,
-  });
   const integrity = checkDiscoveryIntegrity({
     harness: args.harness,
     assets,

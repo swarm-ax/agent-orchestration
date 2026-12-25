@@ -408,13 +408,10 @@ function makeCtx(opts: {
   const assets =
     opts.assets ??
     tryLoadAssetsMap(env, cwd, opts.assetsFile ?? extractFlag(argv, "--assets"), opts.read);
-  let path: string | undefined;
-  if (h !== undefined || (!cross && nonEmpty(env.AO_DISCOVERY_FILE) !== undefined))
-    try {
-      path = disc.discoveryCachePath({ harness: h ?? "harness", environmentId: envId, env, cwd });
-    } catch {
-      path = undefined;
-    }
+  const path =
+    h !== undefined || (!cross && nonEmpty(env.AO_DISCOVERY_FILE) !== undefined)
+      ? disc.discoveryCachePath({ harness: h ?? "harness", environmentId: envId, env, cwd })
+      : undefined;
   const ex = path !== undefined ? disc.readDiscoveryCache(path) : undefined;
   const canon = canonicalProviderResolver(assets, h);
   const excl = scanFlag(argv, "--exclude-provider").values;
@@ -422,6 +419,13 @@ function makeCtx(opts: {
   return { h, envId, path, ex, assets, canon, excl, env, cwd, now, cross, specAvail: spec.avail };
 }
 export function admitDiscovery(opts: Parameters<typeof makeCtx>[0]): DiscoveryAdmission {
+  try {
+    return admitDiscoveryInner(opts);
+  } catch {
+    return PASS;
+  }
+}
+function admitDiscoveryInner(opts: Parameters<typeof makeCtx>[0]): DiscoveryAdmission {
   const { command: cmd, argv } = opts;
   if (
     hasHelpFlag(argv) ||

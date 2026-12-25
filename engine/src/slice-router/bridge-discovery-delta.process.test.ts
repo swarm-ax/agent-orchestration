@@ -489,6 +489,49 @@ void test("X1 & X2 through cli.ts and native.ts: invalid cache segment passes th
       assert.deepEqual(JSON.parse(readFileSync(logFile, "utf8")), [...args], label);
     }
 
+    // X1b: invalid segment with @caps.json on select, probe, and launch spec available: "@caps.json"
+    const capsFile = join(dir, "x1b-caps.json");
+    writeFileSync(
+      capsFile,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "claude", canRunChildTask: true, models: ["claude-opus-5-5"] },
+        ],
+      }),
+      "utf8",
+    );
+    const atSpec = join(dir, "at-spec.launch.yaml");
+    writeFileSync(atSpec, `available: "@${capsFile}"\n`, "utf8");
+    for (const [label, extra, prefix] of [
+      ["space harness", { AGENT_ORCHESTRATION_HARNESS: "my harness" }, []],
+      ["colon envId", { T3CODE_THREAD_ID: "t-x1b", T3_ENVIRONMENT_ID: "env:1" }, []],
+      ["slash --harness", {}, ["--harness", "a/b"]],
+    ] as const) {
+      for (const cmdArgs of [
+        [
+          ...prefix,
+          "select",
+          "--complexity",
+          "low",
+          "--risk",
+          "low",
+          "--available",
+          `@${capsFile}`,
+        ],
+        [...prefix, "probe", "--available", `@${capsFile}`],
+        [...prefix, "launch", atSpec],
+      ]) {
+        rmSync(logFile, { force: true });
+        const r = spawnSync(process.execPath, [cli, ...cmdArgs], {
+          cwd: dir,
+          encoding: "utf8",
+          env: isoEnv(dir, assets, { ...baseShim, ...extra }),
+        });
+        assert.equal(r.status, 0, `X1b ${label} ${cmdArgs[0]}: stderr=${r.stderr}`);
+        assert.deepEqual(JSON.parse(readFileSync(logFile, "utf8")), cmdArgs, `X1b ${label}`);
+      }
+    }
+
     // X2: end-to-end injection and holds via cli.ts and native.ts (kills M8, M9, M10, M11)
     const t3Env = isoEnv(dir, assets, { ...baseShim, T3CODE_THREAD_ID: "t-x2" });
     const cache = discoveryCachePath({ harness: "t3", env: t3Env });
