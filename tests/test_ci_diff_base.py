@@ -17,11 +17,12 @@ from tools import ci_diff_base, unit_shards
 setUpModule = isolate_module
 ROOT = Path(__file__).resolve().parents[1]
 FULL = "github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before"
+PR_OR_MG = "github.event.merge_group.base_sha || github.event.pull_request.base.sha"
 PR_ONLY = "github.event.pull_request.base.sha"
 PLACES = (
-    ("validate", "unit_selection", "selection", "AO_BASE", PR_ONLY),
+    ("validate", "unit_selection", "selection", "AO_BASE", PR_OR_MG),
     ("validate", "repo-rules-check", "rules", "PR_BASE", PR_ONLY),
-    ("validate", "validate", "Require the checks for this event", "AO_BASE", PR_ONLY),
+    ("validate", "validate", "Require the checks for this event", "AO_BASE", PR_OR_MG),
     ("typescript", "ts-selection", "changes", "CANDIDATE_BASE", FULL),
     ("typescript", "ts-unit-and-gates", "oxlint", "CANDIDATE_BASE", FULL),
     ("typescript", "ts-bridge", "Check native compiler coverage", "CANDIDATE_BASE", PR_ONLY),

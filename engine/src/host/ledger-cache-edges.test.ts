@@ -28,7 +28,9 @@ import {
 } from "./ledger-cache.ts";
 import { entriesOf, type Row } from "./ledger.ts";
 
+const SETTLED = { nowNs: () => BigInt(Date.now()) * 1_000_000n + 10_000_000_000n };
 const SPEC: LedgerSummarySpec = {
+  strict: true,
   keptEvents: ["select", "review-round", "complete", "capacity"],
   unrankedEvents: ["filing", "report"],
 };
@@ -63,16 +65,16 @@ void test("F1: same-size edit outside head and tail with mtime restored invalida
     writeFileSync(archive, head + mid1 + tail);
     const fixedTime = new Date("2026-01-03T00:00:00.000Z");
     utimesSync(archive, fixedTime, fixedTime);
-    const cold = loadArchiveSummaries([archive], SPEC, env);
-    persistArchiveSummaries(cold.pending, env);
+    const cold = loadArchiveSummaries([archive], SPEC, env, SETTLED);
+    persistArchiveSummaries(cold.pending, env, SETTLED);
     const firstKey = cold.pending[0]?.summary.key;
     assert.ok(firstKey !== undefined);
     assert.equal(typeof firstKey.ctimeNs, "string");
-    assert.equal(loadArchiveSummaries([archive], SPEC, env).hits, 1);
+    assert.equal(loadArchiveSummaries([archive], SPEC, env, SETTLED).hits, 1);
 
     writeFileSync(archive, head + mid2 + tail);
     utimesSync(archive, fixedTime, fixedTime);
-    const after = loadArchiveSummaries([archive], SPEC, env);
+    const after = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(after.hits, 0);
     assert.equal(after.rows[0]?.provider, "bbb");
     const nextKey = after.pending[0]?.summary.key;
@@ -111,15 +113,15 @@ void test("F3: differential test with file over 256 KiB and single line over 256
       directChars += chars;
       (KEPT.has(row.event) ? directRows : directUnranked).push(row);
     }
-    const cold = loadArchiveSummaries([archive], SPEC, env);
+    const cold = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(cold.hits, 0);
     assert.equal(cold.strict_invalid, false);
     assert.deepEqual(cold.rows, directRows);
     assert.deepEqual(cold.unranked, directUnranked);
     assert.equal(cold.line_count, lines.length);
     assert.equal(cold.retained_chars, directChars);
-    assert.equal(persistArchiveSummaries(cold.pending, env), 1);
-    const warm = loadArchiveSummaries([archive], SPEC, env);
+    assert.equal(persistArchiveSummaries(cold.pending, env, SETTLED), 1);
+    const warm = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(warm.hits, 1);
     assert.equal(warm.strict_invalid, false);
     assert.deepEqual(warm.rows, directRows);
@@ -134,6 +136,7 @@ void test("F3: file changing during read omits pending write", () => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, '{"event":"select","provider":"before"}\n');
     const loaded = loadArchiveSummary(archive, SPEC, env, {
+      ...SETTLED,
       afterRead: () => {
         writeFileSync(archive, '{"event":"select","provider":"after-change"}\n');
       },
@@ -151,21 +154,21 @@ void test("F3: carriage returns and invalid UTF-8 throw", () => {
     const crlf = join(ledgerDir, "ledger.jsonl.archive-crlf");
     writeFileSync(crlf, '{"event":"select","provider":"p1"}\r\n');
     assert.throws(
-      () => loadArchiveSummary(crlf, SPEC, env),
+      () => loadArchiveSummary(crlf, SPEC, env, SETTLED),
       (err: unknown) => err instanceof Error && err.message.includes("carriage returns"),
     );
 
     const bareCr = join(ledgerDir, "ledger.jsonl.archive-cr");
     writeFileSync(bareCr, '{"event":"select","provider":"p1"}\r{"event":"usage"}\n');
     assert.throws(
-      () => loadArchiveSummary(bareCr, SPEC, env),
+      () => loadArchiveSummary(bareCr, SPEC, env, SETTLED),
       (err: unknown) => err instanceof Error && err.message.includes("carriage returns"),
     );
 
     const badUtf8 = join(ledgerDir, "ledger.jsonl.archive-utf8");
     writeFileSync(badUtf8, Buffer.from([0x7b, 0x22, 0xff, 0x22, 0x7d, 0x0a]));
     assert.throws(
-      () => loadArchiveSummary(badUtf8, SPEC, env),
+      () => loadArchiveSummary(badUtf8, SPEC, env, SETTLED),
       (err: unknown) => err instanceof Error && err.message.includes("not UTF-8"),
     );
   });
@@ -175,11 +178,14 @@ void test("F3: usage row with 1e400 sets strict_invalid", () => {
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, '{"event":"usage","n":1e400}\n');
-    const cold = loadArchiveSummary(archive, SPEC, env);
+    const cold = loadArchiveSummary(archive, SPEC, env, SETTLED);
     assert.equal(cold.summary.strict_invalid, true);
     assert.equal(cold.summary.line_count, 1);
-    assert.equal(persistArchiveSummaries(cold.pending === undefined ? [] : [cold.pending], env), 1);
-    const warm = loadArchiveSummary(archive, SPEC, env);
+    assert.equal(
+      persistArchiveSummaries(cold.pending === undefined ? [] : [cold.pending], env, SETTLED),
+      1,
+    );
+    const warm = loadArchiveSummary(archive, SPEC, env, SETTLED);
     assert.equal(warm.hit, true);
     assert.equal(warm.summary.strict_invalid, true);
   });
@@ -193,15 +199,15 @@ void test("F3: each key field mismatch and tail anchor edit invalidates cache", 
     const tail2 = '{"event":"select","provider":"tail-b"}\n';
     assert.equal(tail1.length, tail2.length);
     writeFileSync(archive, head + tail1);
-    const cold = loadArchiveSummary(archive, SPEC, env);
-    persistArchiveSummaries(cold.pending === undefined ? [] : [cold.pending], env);
+    const cold = loadArchiveSummary(archive, SPEC, env, SETTLED);
+    persistArchiveSummaries(cold.pending === undefined ? [] : [cold.pending], env, SETTLED);
     const cacheFile = cachePathForArchive(archive, env);
     assert.ok(cacheFile !== undefined);
     const saved = JSON.parse(readFileSync(cacheFile, "utf8")) as {
       key: ArchiveKey;
       version: string;
     };
-    assert.equal(loadArchiveSummary(archive, SPEC, env).hit, true);
+    assert.equal(loadArchiveSummary(archive, SPEC, env, SETTLED).hit, true);
 
     const keyFields: (keyof ArchiveKey)[] = [
       "size",
@@ -214,7 +220,7 @@ void test("F3: each key field mismatch and tail anchor edit invalidates cache", 
     for (const field of keyFields) {
       const nextKey = { ...saved.key, [field]: `${saved.key[field]}1` };
       writeFileSync(cacheFile, JSON.stringify({ ...saved, key: nextKey }));
-      const loaded = loadArchiveSummary(archive, SPEC, env);
+      const loaded = loadArchiveSummary(archive, SPEC, env, SETTLED);
       assert.equal(loaded.hit, false, `key field ${field} must invalidate`);
     }
     writeFileSync(
@@ -222,26 +228,30 @@ void test("F3: each key field mismatch and tail anchor edit invalidates cache", 
       JSON.stringify({ ...saved, key: { ...saved.key, format: LEDGER_SUMMARY_FORMAT + 1 } }),
     );
     assert.equal(
-      loadArchiveSummary(archive, SPEC, env).hit,
+      loadArchiveSummary(archive, SPEC, env, SETTLED).hit,
       false,
       "format mismatch must invalidate",
     );
     writeFileSync(cacheFile, JSON.stringify({ ...saved, version: "f".repeat(64) }));
     assert.equal(
-      loadArchiveSummary(archive, SPEC, env).hit,
+      loadArchiveSummary(archive, SPEC, env, SETTLED).hit,
       false,
       "version mismatch must invalidate",
     );
 
-    persistArchiveSummaries(cold.pending === undefined ? [] : [cold.pending], env);
-    assert.equal(loadArchiveSummary(archive, SPEC, env).hit, true);
+    persistArchiveSummaries(cold.pending === undefined ? [] : [cold.pending], env, SETTLED);
+    assert.equal(loadArchiveSummary(archive, SPEC, env, SETTLED).hit, true);
     const fixedTime = new Date("2026-01-04T00:00:00.000Z");
     utimesSync(archive, fixedTime, fixedTime);
-    const withTail1 = loadArchiveSummary(archive, SPEC, env);
-    persistArchiveSummaries(withTail1.pending === undefined ? [] : [withTail1.pending], env);
+    const withTail1 = loadArchiveSummary(archive, SPEC, env, SETTLED);
+    persistArchiveSummaries(
+      withTail1.pending === undefined ? [] : [withTail1.pending],
+      env,
+      SETTLED,
+    );
     writeFileSync(archive, head + tail2);
     utimesSync(archive, fixedTime, fixedTime);
-    const tailAfter = loadArchiveSummary(archive, SPEC, env);
+    const tailAfter = loadArchiveSummary(archive, SPEC, env, SETTLED);
     assert.equal(tailAfter.hit, false);
     assert.equal(tailAfter.summary.rows[0]?.provider, "tail-b");
     assert.notEqual(tailAfter.summary.key.anchorHash, withTail1.summary.key.anchorHash);
@@ -254,13 +264,16 @@ void test("F3: stopOnInvalid halts batch before reading later archives", () => {
     const a2 = join(ledgerDir, "ledger.jsonl.archive-0000000000000002");
     writeFileSync(a1, '{"event":"select"\n');
     writeFileSync(a2, '{"event":"select","provider":"later"}\n');
-    const stopped = loadArchiveSummaries([a1, a2], SPEC, env, { stopOnInvalid: true });
+    const stopped = loadArchiveSummaries([a1, a2], SPEC, env, { stopOnInvalid: true, ...SETTLED });
     assert.equal(stopped.strict_invalid, true);
     assert.equal(stopped.hits + stopped.misses, 1);
     assert.equal(stopped.line_count, 1);
     assert.equal(stopped.rows.length, 0);
 
-    const continued = loadArchiveSummaries([a1, a2], SPEC, env, { stopOnInvalid: false });
+    const continued = loadArchiveSummaries([a1, a2], SPEC, env, {
+      stopOnInvalid: false,
+      ...SETTLED,
+    });
     assert.equal(continued.strict_invalid, true);
     assert.equal(continued.hits + continued.misses, 2);
     assert.equal(continued.line_count, 2);
@@ -272,14 +285,14 @@ void test("F3: valid cache padded over MAX_CACHE_BYTES with spaces is treated as
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, '{"event":"select","provider":"p1"}\n');
-    const cold = loadArchiveSummary(archive, SPEC, env);
-    persistArchiveSummaries(cold.pending === undefined ? [] : [cold.pending], env);
+    const cold = loadArchiveSummary(archive, SPEC, env, SETTLED);
+    persistArchiveSummaries(cold.pending === undefined ? [] : [cold.pending], env, SETTLED);
     const cacheFile = cachePathForArchive(archive, env);
     assert.ok(cacheFile !== undefined);
     const spaces = Buffer.alloc(1024 * 1024, 0x20);
     for (let i = 0; i < 128; i++) appendFileSync(cacheFile, spaces);
     assert.ok(statSync(cacheFile).size > MAX_CACHE_BYTES);
-    const loaded = loadArchiveSummary(archive, SPEC, env);
+    const loaded = loadArchiveSummary(archive, SPEC, env, SETTLED);
     assert.equal(loaded.hit, false);
     assert.equal(loaded.summary.rows[0]?.provider, "p1");
   });
@@ -291,7 +304,7 @@ void test("F3: symlinked archive is refused without following", () => {
     const link = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(real, '{"event":"select","provider":"p1"}\n');
     symlinkSync(real, link);
-    assert.throws(() => loadArchiveSummary(link, SPEC, env));
+    assert.throws(() => loadArchiveSummary(link, SPEC, env, SETTLED));
   });
 });
 
@@ -299,20 +312,29 @@ void test("F3: atomic persist replaces inode, keeps 0600, and handles rename fai
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, '{"event":"select","provider":"v1"}\n');
-    const c1 = loadArchiveSummary(archive, SPEC, env);
-    assert.equal(persistArchiveSummaries(c1.pending === undefined ? [] : [c1.pending], env), 1);
+    const c1 = loadArchiveSummary(archive, SPEC, env, SETTLED);
+    assert.equal(
+      persistArchiveSummaries(c1.pending === undefined ? [] : [c1.pending], env, SETTLED),
+      1,
+    );
     const cacheFile = cachePathForArchive(archive, env);
     assert.ok(cacheFile !== undefined);
     const ino1 = statSync(cacheFile, { bigint: true }).ino;
     assert.equal(statSync(cacheFile).mode & 0o777, 0o600);
-    assert.equal(persistArchiveSummaries(c1.pending === undefined ? [] : [c1.pending], env), 1);
+    assert.equal(
+      persistArchiveSummaries(c1.pending === undefined ? [] : [c1.pending], env, SETTLED),
+      1,
+    );
     const ino2 = statSync(cacheFile, { bigint: true }).ino;
     assert.notEqual(ino2, ino1);
     assert.equal(statSync(cacheFile).mode & 0o777, 0o600);
 
     rmSync(cacheFile);
     mkdirSync(cacheFile);
-    assert.equal(persistArchiveSummaries(c1.pending === undefined ? [] : [c1.pending], env), 0);
+    assert.equal(
+      persistArchiveSummaries(c1.pending === undefined ? [] : [c1.pending], env, SETTLED),
+      0,
+    );
     const dir = ledgerCacheDir(env);
     assert.ok(dir !== undefined);
     assert.equal(
@@ -331,9 +353,9 @@ void test("F4: -0 and -0.0 in kept and unranked rows match direct read and are n
     writeFileSync(a2, '{"event":"select","x":-0.0}\n');
     writeFileSync(a3, '{"event":"filing","n":-0}\n');
     const direct = [...entriesOf(ledgerDir, undefined, true)].map(([, row]) => row);
-    const loaded = loadArchiveSummaries([a1, a2, a3], SPEC, env);
+    const loaded = loadArchiveSummaries([a1, a2, a3], SPEC, env, SETTLED);
     assert.equal(loaded.pending.length, 0);
-    assert.equal(persistArchiveSummaries(loaded.pending, env), 0);
+    assert.equal(persistArchiveSummaries(loaded.pending, env, SETTLED), 0);
     assert.equal(Object.is(loaded.rows[0]?.n, -0), true);
     assert.equal(Object.is(direct[0]?.n, -0), true);
     const row1 = loaded.rows[1];
@@ -342,7 +364,7 @@ void test("F4: -0 and -0.0 in kept and unranked rows match direct read and are n
     assert.equal(Object.is((row1.x as Record<string, unknown>)["\u0000float"], -0), true);
     assert.equal(Object.is(loaded.unranked[0]?.n, -0), true);
     assert.equal(Object.is(direct[2]?.n, -0), true);
-    const second = loadArchiveSummaries([a1, a2, a3], SPEC, env);
+    const second = loadArchiveSummaries([a1, a2, a3], SPEC, env, SETTLED);
     assert.equal(second.hits, 0);
     assert.equal(Object.is(second.rows[0]?.n, -0), true);
     assert.equal(Object.is(second.unranked[0]?.n, -0), true);
@@ -364,12 +386,14 @@ void test("F7: maxRetainedChars stops batch load on cumulative total across arch
     assert.ok(line1.length - 1 < cap && line2.length - 1 < cap);
     const capped = loadArchiveSummaries([a1, a2, a3], SPEC, env, {
       maxRetainedChars: cap,
+      ...SETTLED,
     });
     assert.equal(capped.retained_exceeded, true);
     assert.equal(capped.hits + capped.misses, 2);
     assert.equal(capped.rows.length, 2);
     const uncapped = loadArchiveSummaries([a1, a2, a3], SPEC, env, {
       maxRetainedChars: 10_000,
+      ...SETTLED,
     });
     assert.equal(uncapped.retained_exceeded, false);
     assert.equal(uncapped.hits + uncapped.misses, 3);

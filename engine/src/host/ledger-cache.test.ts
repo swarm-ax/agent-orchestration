@@ -30,7 +30,9 @@ import {
 } from "./ledger-cache.ts";
 import { entriesOf, type Row } from "./ledger.ts";
 
+const SETTLED = { nowNs: () => BigInt(Date.now()) * 1_000_000n + 10_000_000_000n };
 const SPEC: LedgerSummarySpec = {
+  strict: true,
   keptEvents: ["select", "review-round", "complete", "capacity"],
   unrankedEvents: ["filing", "report"],
 };
@@ -138,7 +140,7 @@ void test("missing cache falls back to direct read without creating cache dir", 
     writeFileSync(archive, sampleArchive());
     const dir = ledgerCacheDir(env);
     assert.ok(dir !== undefined);
-    const loaded = loadArchiveSummaries([archive], SPEC, env);
+    const loaded = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(loaded.hits, 0);
     assert.equal(loaded.misses, 1);
     assert.equal(loaded.pending.length, 1);
@@ -156,13 +158,13 @@ void test("explicit persist writes mode 0600 cache and enables warm hits", () =>
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, sampleArchive());
-    const cold = loadArchiveSummaries([archive], SPEC, env);
+    const cold = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(cold.hits, 0);
-    assert.equal(persistArchiveSummaries(cold.pending, env), 1);
+    assert.equal(persistArchiveSummaries(cold.pending, env, SETTLED), 1);
     const cacheFile = cachePathForArchive(archive, env);
     assert.ok(cacheFile !== undefined && existsSync(cacheFile));
     assert.equal(statSync(cacheFile).mode & 0o777, 0o600);
-    const warm = loadArchiveSummaries([archive], SPEC, env);
+    const warm = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(warm.hits, 1);
     assert.equal(warm.misses, 0);
     assert.equal(warm.pending.length, 0);
@@ -178,8 +180,8 @@ void test("corrupt cache falls back to direct read with same answer", () => {
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, sampleArchive());
-    const cold = loadArchiveSummaries([archive], SPEC, env);
-    persistArchiveSummaries(cold.pending, env);
+    const cold = loadArchiveSummaries([archive], SPEC, env, SETTLED);
+    persistArchiveSummaries(cold.pending, env, SETTLED);
     const cacheFile = cachePathForArchive(archive, env);
     assert.ok(cacheFile !== undefined);
     const payloads = [
@@ -205,7 +207,7 @@ void test("corrupt cache falls back to direct read with same answer", () => {
     ];
     for (const payload of payloads) {
       writeFileSync(cacheFile, payload);
-      const loaded = loadArchiveSummaries([archive], SPEC, env);
+      const loaded = loadArchiveSummaries([archive], SPEC, env, SETTLED);
       assert.equal(loaded.hits, 0);
       assert.equal(loaded.misses, 1);
       assert.deepEqual(loaded.rows, cold.rows);
@@ -220,13 +222,13 @@ void test("truncated cache falls back to direct read with same answer", () => {
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, sampleArchive());
-    const cold = loadArchiveSummaries([archive], SPEC, env);
-    persistArchiveSummaries(cold.pending, env);
+    const cold = loadArchiveSummaries([archive], SPEC, env, SETTLED);
+    persistArchiveSummaries(cold.pending, env, SETTLED);
     const cacheFile = cachePathForArchive(archive, env);
     assert.ok(cacheFile !== undefined);
     const raw = readFileSync(cacheFile, "utf8");
     writeFileSync(cacheFile, raw.slice(0, Math.floor(raw.length / 2)));
-    const loaded = loadArchiveSummaries([archive], SPEC, env);
+    const loaded = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(loaded.hits, 0);
     assert.equal(loaded.misses, 1);
     assert.deepEqual(loaded.rows, cold.rows);
@@ -238,8 +240,8 @@ void test("older-version and changed-spec caches fall back to direct read", () =
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, sampleArchive());
-    const cold = loadArchiveSummaries([archive], SPEC, env);
-    persistArchiveSummaries(cold.pending, env);
+    const cold = loadArchiveSummaries([archive], SPEC, env, SETTLED);
+    persistArchiveSummaries(cold.pending, env, SETTLED);
     const cacheFile = cachePathForArchive(archive, env);
     assert.ok(cacheFile !== undefined);
     const saved = JSON.parse(readFileSync(cacheFile, "utf8")) as Record<string, unknown>;
@@ -248,21 +250,22 @@ void test("older-version and changed-spec caches fall back to direct read", () =
       cacheFile,
       JSON.stringify({ ...saved, key: { ...key, format: LEDGER_SUMMARY_FORMAT - 1 } }),
     );
-    const olderFormat = loadArchiveSummaries([archive], SPEC, env);
+    const olderFormat = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(olderFormat.hits, 0);
     assert.deepEqual(olderFormat.rows, cold.rows);
 
     writeFileSync(cacheFile, JSON.stringify({ ...saved, version: "0".repeat(64) }));
-    const olderVersion = loadArchiveSummaries([archive], SPEC, env);
+    const olderVersion = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(olderVersion.hits, 0);
     assert.deepEqual(olderVersion.rows, cold.rows);
 
-    persistArchiveSummaries(olderVersion.pending, env);
+    persistArchiveSummaries(olderVersion.pending, env, SETTLED);
     const wider: LedgerSummarySpec = {
+      strict: true,
       keptEvents: [...SPEC.keptEvents, "gate"],
       unrankedEvents: SPEC.unrankedEvents,
     };
-    const changedSpec = loadArchiveSummaries([archive], wider, env);
+    const changedSpec = loadArchiveSummaries([archive], wider, env, SETTLED);
     assert.equal(changedSpec.hits, 0);
     assert.equal(
       changedSpec.rows.some((row) => row.event === "gate"),
@@ -278,9 +281,9 @@ void test("unwritable cache falls back cleanly without throwing or leaving temp 
     const blockedCache = join(root, "blocked-file");
     writeFileSync(blockedCache, "not a dir");
     const blockedEnv = { HOME: env.HOME ?? "", XDG_CACHE_HOME: blockedCache };
-    const loaded = loadArchiveSummaries([archive], SPEC, blockedEnv);
+    const loaded = loadArchiveSummaries([archive], SPEC, blockedEnv, SETTLED);
     assert.equal(loaded.hits, 0);
-    assert.equal(persistArchiveSummaries(loaded.pending, blockedEnv), 0);
+    assert.equal(persistArchiveSummaries(loaded.pending, blockedEnv, SETTLED), 0);
     const direct = directRead(ledgerDir);
     assert.deepEqual(loaded.rows, direct.rows);
 
@@ -288,9 +291,9 @@ void test("unwritable cache falls back cleanly without throwing or leaving temp 
     assert.ok(roDir !== undefined);
     mkdirSync(roDir, { recursive: true, mode: 0o700 });
     chmodSync(roDir, 0o500);
-    const loadedRo = loadArchiveSummaries([archive], SPEC, env);
+    const loadedRo = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(loadedRo.hits, 0);
-    const wrote = persistArchiveSummaries(loadedRo.pending, env);
+    const wrote = persistArchiveSummaries(loadedRo.pending, env, SETTLED);
     assert.equal(wrote, process.getuid?.() === 0 ? 1 : 0);
     assert.deepEqual(loadedRo.rows, direct.rows);
     const files = readdirSync(roDir);
@@ -305,8 +308,8 @@ void test("symlink cache file is ignored as a miss", () => {
   withSandbox((root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, sampleArchive());
-    const cold = loadArchiveSummaries([archive], SPEC, env);
-    persistArchiveSummaries(cold.pending, env);
+    const cold = loadArchiveSummaries([archive], SPEC, env, SETTLED);
+    persistArchiveSummaries(cold.pending, env, SETTLED);
     const cacheFile = cachePathForArchive(archive, env);
     assert.ok(cacheFile !== undefined);
     const target = join(root, "real-cache.json");
@@ -314,7 +317,7 @@ void test("symlink cache file is ignored as a miss", () => {
     rmSync(cacheFile);
     symlinkSync(target, cacheFile);
     assert.equal(lstatSync(cacheFile).isSymbolicLink(), true);
-    const loaded = loadArchiveSummaries([archive], SPEC, env);
+    const loaded = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(loaded.hits, 0);
     assert.equal(loaded.misses, 1);
     assert.deepEqual(loaded.rows, cold.rows);
@@ -330,9 +333,9 @@ void test("archive replaced under the same name invalidates cache even with same
     writeFileSync(archive, first);
     const fixedTime = new Date("2026-01-01T00:00:00.000Z");
     utimesSync(archive, fixedTime, fixedTime);
-    const cold = loadArchiveSummaries([archive], SPEC, env);
-    persistArchiveSummaries(cold.pending, env);
-    assert.equal(loadArchiveSummaries([archive], SPEC, env).hits, 1);
+    const cold = loadArchiveSummaries([archive], SPEC, env, SETTLED);
+    persistArchiveSummaries(cold.pending, env, SETTLED);
+    assert.equal(loadArchiveSummaries([archive], SPEC, env, SETTLED).hits, 1);
 
     const replacement = join(root, "replacement");
     writeFileSync(replacement, second);
@@ -340,7 +343,7 @@ void test("archive replaced under the same name invalidates cache even with same
     const oldIno = statSync(archive, { bigint: true }).ino;
     renameSync(replacement, archive);
     const newIno = statSync(archive, { bigint: true }).ino;
-    const after = loadArchiveSummaries([archive], SPEC, env);
+    const after = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(after.hits, 0);
     assert.equal(after.rows[0]?.provider, "p2");
     assert.notEqual(oldIno, newIno);
@@ -358,15 +361,15 @@ void test("archive changed in-place with same inode, size, and mtime invalidates
     const fixedTime = new Date("2026-01-02T00:00:00.000Z");
     utimesSync(archive, fixedTime, fixedTime);
     const beforeIno = statSync(archive, { bigint: true }).ino;
-    const cold = loadArchiveSummaries([archive], SPEC, env);
-    persistArchiveSummaries(cold.pending, env);
-    assert.equal(loadArchiveSummaries([archive], SPEC, env).hits, 1);
+    const cold = loadArchiveSummaries([archive], SPEC, env, SETTLED);
+    persistArchiveSummaries(cold.pending, env, SETTLED);
+    assert.equal(loadArchiveSummaries([archive], SPEC, env, SETTLED).hits, 1);
 
     writeFileSync(archive, second);
     utimesSync(archive, fixedTime, fixedTime);
     const afterIno = statSync(archive, { bigint: true }).ino;
     assert.equal(afterIno, beforeIno);
-    const after = loadArchiveSummaries([archive], SPEC, env);
+    const after = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(after.hits, 0);
     assert.equal(after.rows[0]?.provider, "bbb");
   });
@@ -413,15 +416,15 @@ void test("strict_invalid handles invalid JSON, non-object rows, escaped NUL, Na
     for (const tc of cases) {
       const archive = join(ledgerDir, `ledger.jsonl.archive-${tc.name}`);
       writeFileSync(archive, tc.content);
-      const cold = loadArchiveSummary(archive, SPEC, env);
+      const cold = loadArchiveSummary(archive, SPEC, env, SETTLED);
       assert.equal(cold.hit, false, tc.name);
       assert.equal(cold.summary.strict_invalid, tc.invalid, tc.name);
       assert.equal(cold.summary.line_count, tc.lines, tc.name);
       assert.equal(
-        persistArchiveSummaries(cold.pending === undefined ? [] : [cold.pending], env),
+        persistArchiveSummaries(cold.pending === undefined ? [] : [cold.pending], env, SETTLED),
         1,
       );
-      const warm = loadArchiveSummary(archive, SPEC, env);
+      const warm = loadArchiveSummary(archive, SPEC, env, SETTLED);
       assert.equal(warm.hit, true, tc.name);
       assert.equal(warm.summary.strict_invalid, tc.invalid, tc.name);
       assert.equal(warm.summary.line_count, tc.lines, tc.name);
@@ -434,13 +437,13 @@ void test("AO_LEDGER_CACHE=0 disables both reads and writes", () => {
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, sampleArchive());
-    const cold = loadArchiveSummaries([archive], SPEC, env);
-    persistArchiveSummaries(cold.pending, env);
+    const cold = loadArchiveSummaries([archive], SPEC, env, SETTLED);
+    persistArchiveSummaries(cold.pending, env, SETTLED);
     const offEnv = { ...env, AO_LEDGER_CACHE: "0" };
-    const loaded = loadArchiveSummaries([archive], SPEC, offEnv);
+    const loaded = loadArchiveSummaries([archive], SPEC, offEnv, SETTLED);
     assert.equal(loaded.hits, 0);
     assert.equal(loaded.pending.length, 0);
-    assert.equal(persistArchiveSummaries(cold.pending, offEnv), 0);
+    assert.equal(persistArchiveSummaries(cold.pending, offEnv, SETTLED), 0);
   });
 });
 
@@ -459,7 +462,7 @@ void test("differential test against direct entriesOf across multiple archives",
       ].join("\n") + "\n",
     );
     const direct = directRead(ledgerDir);
-    const cold = loadArchiveSummaries([a1, a2], SPEC, env);
+    const cold = loadArchiveSummaries([a1, a2], SPEC, env, SETTLED);
     assert.equal(cold.hits, 0);
     assert.equal(cold.misses, 2);
     assert.deepEqual(cold.rows, direct.rows);
@@ -467,8 +470,8 @@ void test("differential test against direct entriesOf across multiple archives",
     assert.equal(cold.line_count, direct.line_count);
     assert.equal(cold.strict_invalid, direct.strict_invalid);
     assert.equal(cold.retained_chars, direct.retained_chars);
-    assert.equal(persistArchiveSummaries(cold.pending, env), 2);
-    const warm = loadArchiveSummaries([a1, a2], SPEC, env);
+    assert.equal(persistArchiveSummaries(cold.pending, env, SETTLED), 2);
+    const warm = loadArchiveSummaries([a1, a2], SPEC, env, SETTLED);
     assert.equal(warm.hits, 2);
     assert.equal(warm.misses, 0);
     assert.deepEqual(warm.rows, direct.rows);

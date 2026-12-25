@@ -299,6 +299,173 @@ void test("discover --from - handles delayed and partial piped stdin writes thro
   }
 });
 
+void test("every flag named in any discover action: line is accepted by discover (with and without --replace)", () => {
+  const ACCEPTED = new Set([
+    "--from",
+    "--harness",
+    "--environment-id",
+    "--source",
+    "--assets",
+    "--replace",
+    "--help",
+  ]);
+  const extractActionFlags = (stdout: string): string[] =>
+    stdout
+      .split("\n")
+      .filter((l) => l.startsWith("action:"))
+      .flatMap((l) =>
+        l
+          .replaceAll("(", " ")
+          .replaceAll(")", " ")
+          .replaceAll(",", " ")
+          .split(" ")
+          .map((t) => t.trim())
+          .filter((t) => t.startsWith("--") && t.length > 2),
+      );
+
+  withTemp((dir) => {
+    const assetsFile = join(dir, "assets.yaml");
+    writeFileSync(
+      assetsFile,
+      `version: 1
+providers:
+  - id: pool_alpha_1
+    status: ok
+    probe: { kind: alpha }
+  - id: pool_alpha_2
+    status: ok
+    probe: { kind: alpha }
+`,
+      "utf8",
+    );
+    const env = {
+      HOME: dir,
+      XDG_STATE_HOME: join(dir, "state"),
+      AGENT_ORCHESTRATION_ASSETS: assetsFile,
+      T3CODE_THREAD_ID: "t-1",
+    };
+
+    const partial = join(dir, "partial.json");
+    writeFileSync(
+      partial,
+      JSON.stringify({
+        providers: [{ providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] }],
+      }),
+      "utf8",
+    );
+    const full = join(dir, "full.json");
+    writeFileSync(
+      full,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] },
+          { providerInstanceId: "pool_alpha_2", canRunChildTask: true, models: ["m2"] },
+          { providerInstanceId: "pool_beta_1", canRunChildTask: true, models: ["m3"] },
+        ],
+      }),
+      "utf8",
+    );
+    const drop = join(dir, "drop.json");
+    writeFileSync(
+      drop,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] },
+          { providerInstanceId: "pool_alpha_2", canRunChildTask: true, models: ["m2"] },
+        ],
+      }),
+      "utf8",
+    );
+    const plain = join(dir, "plain.txt");
+    writeFileSync(plain, "pool_alpha_1:m1\n", "utf8");
+    const badJson = join(dir, "bad.json");
+    writeFileSync(badJson, "{not json", "utf8");
+
+    // Seed verified cache for regression cases.
+    assert.equal(runDiscover(["--from", full], { env, cwd: dir, now: NOW }).exitCode, 0);
+
+    const cases: { name: string; res: ReturnType<typeof runDiscover> }[] = [
+      {
+        name: "sibling_omission without --replace",
+        res: runDiscover(["--from", partial], { env, cwd: dir, now: NOW }),
+      },
+      {
+        name: "sibling_omission with --replace",
+        res: runDiscover(["--from", partial, "--replace"], { env, cwd: dir, now: NOW }),
+      },
+      {
+        name: "pool_regression without --replace",
+        res: runDiscover(["--from", drop], { env, cwd: dir, now: NOW }),
+      },
+      {
+        name: "verified_regression (unverified manual) with --replace",
+        res: runDiscover(["--from", "-", "--replace"], {
+          env,
+          cwd: dir,
+          stdin: JSON.stringify({
+            providers: [
+              { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] },
+              { providerInstanceId: "pool_alpha_2", canRunChildTask: true, models: ["m2"] },
+            ],
+          }),
+          now: NOW,
+        }),
+      },
+      {
+        name: "verified_regression (older) without --replace",
+        res: runDiscover(["--from", full], {
+          env,
+          cwd: dir,
+          now: new Date(NOW.getTime() - 60_000),
+        }),
+      },
+      {
+        name: "missing --from",
+        res: runDiscover([], { env, cwd: dir, now: NOW }),
+      },
+      {
+        name: "invalid --source",
+        res: runDiscover(["--from", full, "--source", "bogus"], { env, cwd: dir, now: NOW }),
+      },
+      {
+        name: "missing harness",
+        res: runDiscover(["--from", full], {
+          env: { HOME: dir, XDG_STATE_HOME: join(dir, "state") },
+          cwd: dir,
+          now: NOW,
+        }),
+      },
+      {
+        name: "unreadable file",
+        res: runDiscover(["--from", join(dir, "missing.json")], { env, cwd: dir, now: NOW }),
+      },
+      {
+        name: "invalid json",
+        res: runDiscover(["--from", badJson], { env, cwd: dir, now: NOW }),
+      },
+      {
+        name: "plain pairs",
+        res: runDiscover(["--from", plain], { env, cwd: dir, now: NOW }),
+      },
+      {
+        name: "invalid harness segment",
+        res: runDiscover(["--from", full, "--harness", "bad/id"], { env, cwd: dir, now: NOW }),
+      },
+    ];
+
+    for (const { name, res } of cases) {
+      assert.equal(res.exitCode, 1, `${name}: expected exitCode 1, got ${res.exitCode}`);
+      assert.ok(res.stdout.includes("action:"), `${name}: missing action line: ${res.stdout}`);
+      for (const flag of extractActionFlags(res.stdout)) {
+        assert.ok(
+          ACCEPTED.has(flag),
+          `${name}: action line names unsupported flag ${flag}: ${res.stdout}`,
+        );
+      }
+    }
+  });
+});
+
 void test("discover --assets expands ~/ with HOME and rejects missing or unexpandable --assets", () => {
   withTemp((dir) => {
     const altSrc = `version: 1

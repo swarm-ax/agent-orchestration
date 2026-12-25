@@ -2,7 +2,6 @@
 // defer comes before the one write.
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "./ledger-lines.ts";
-import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
 import { recordSelection } from "./record-selection.ts";
 import { runInputs } from "./record-state.ts";
@@ -27,7 +26,6 @@ export type ReviewerCall = {
 
 export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResult {
   const { host, at } = loadHeldHost(call, env);
-  requireNoOwnerDecision(host, call.ref);
   const held = selectHold(call, host, env, at);
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) return handled(3, [...held.advisories, action(held.hold)]);

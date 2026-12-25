@@ -176,7 +176,7 @@ export function runDiscover(
     canonicalProvider: canonicalProviderResolver(assets, args.harness),
   });
   if (!integrity.ok)
-    return { exitCode: 1, stdout: formatIntegrityIssues(integrity.issues), stderr: "" };
+    return { exitCode: 1, stdout: formatIntegrityIssues(integrity.issues, "discover"), stderr: "" };
   try {
     disc.writeDiscoveryCache(cachePath, candidate);
   } catch (err) {

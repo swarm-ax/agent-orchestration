@@ -631,7 +631,7 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertIn("fromJSON(needs.unit_selection.outputs.shards)", unit)
         self.assertIn("--shard \"$AO_SUITE_SHARD\"", unit)
         self.assertIn("args=(--all)", workflow.split("\n  unit:\n", 1)[0])
-        self.assertIn("not pr and actual != expected", workflow.split("\n  validate:\n", 1)[1])
+        self.assertIn("not selective and actual != expected", workflow.split("\n  validate:\n", 1)[1])
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("git"), "requires bash and git from the workflow runner")
