@@ -268,14 +268,24 @@ void test("discover --from - handles delayed and partial piped stdin writes thro
           child.stderr.on("data", (chunk: Buffer) => {
             stderr += chunk.toString("utf8");
           });
-          child.on("error", rejectDone);
-          child.on("close", (code) => resolveDone({ code, stdout, stderr }));
-          setTimeout(() => {
-            child.stdin.write(payload.slice(0, mid));
-            setTimeout(() => {
+          let step = 0;
+          const timer = setInterval(() => {
+            if (child.stdin.destroyed) {
+              clearInterval(timer);
+              return;
+            }
+            step++;
+            if (step === 40) child.stdin.write(payload.slice(0, mid));
+            else if (step === 48) {
+              clearInterval(timer);
               child.stdin.end(payload.slice(mid));
-            }, 150);
-          }, 180);
+            }
+          }, 50);
+          child.on("error", rejectDone);
+          child.on("close", (code) => {
+            clearInterval(timer);
+            resolveDone({ code, stdout, stderr });
+          });
         },
       );
       assert.equal(result.code, 0, `${label}: stdout=${result.stdout} stderr=${result.stderr}`);
