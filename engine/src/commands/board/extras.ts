@@ -8,7 +8,7 @@ import { deferNow } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import { BATCH, seconds } from "./board-plans.ts";
 import { quietLedger } from "./extras-ledger.ts";
-import { worktreeSummary } from "./extras-worktree.ts";
+import { checkPriorityPolicy, validReminderHours, worktreeSummary } from "./extras-worktree.ts";
 import { absent, type BoardEnv } from "./sandbox.ts";
 import { clock } from "./state.ts";
 
@@ -33,16 +33,20 @@ export function requirePortedSections(
     if (value !== undefined && value !== null && !allowed.includes(value))
       deferNow(`board.${key} needs Python`);
   }
-  const dir = dirname(resolve(env.cwd, env.assetsPath));
+  const assetsFile = resolve(env.cwd, env.assetsPath);
+  const dir = dirname(assetsFile);
   // Issue flow, filed priorities and open signals come from the forge cache.
   if (!absent(join(dir, ".forge-states.json"))) deferNow("forge cache needs Python");
+  checkPriorityPolicy(env);
   const advisory = worktreeSummary(env, assets);
   const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
   quietLedger(assets.raw, join(dir, "ledger.jsonl"), now);
-  const hrs = preference(assets.raw, "board.owner_question_reminder_hours");
   return {
     advisory,
-    reminderHours: typeof hrs === "number" && Number.isInteger(hrs) && hrs > 0 ? hrs : 24,
+    reminderHours: validReminderHours(
+      assetsFile,
+      preference(assets.raw, "board.owner_question_reminder_hours"),
+    ),
     priorityEnabled: preference(assets.raw, "priority.enabled") !== false,
   };
 }

@@ -20,6 +20,7 @@ import { THREAD_ID_MAX } from "./args.ts";
 
 const HARNESS = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
 const REPO_FIELDS = new Set(["repo", "forge repo", "repository"]);
+const REPORTS_TO = new Set(["reports to"]);
 const FORGE_REPO = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\Z`, "iu");
 /** A `ref ` pause record without a ref, which Python matches against the plan itself. */
 const BLANK_REF = pythonRegex(String.raw`^ref \s*\Z`, "u");
@@ -82,6 +83,9 @@ export type Row = {
   decisions: string;
   asked: string;
   rejected: string;
+  /** Whether the Decisions and Asked at columns are present in the table header. */
+  decisionsCol: boolean;
+  askedCol: boolean;
   /** `thread_harnesses`: the valid tag of each of the row's threads that has one. */
   harnesses: Record<string, string>;
 };
@@ -98,6 +102,8 @@ export type Plan = {
   hasRepo: boolean;
   /** `_plan_repo` without a default repository. */
   repo: string | null;
+  /** Single `Reports to` header value (trimmed of backticks), matching `orch_child_health`. */
+  reportsTo: string | null;
   /** File modification time in seconds. */
   mtime: number;
   /** `plan_holds`; the board reads them for open plans only. */
@@ -168,6 +174,8 @@ function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, 
     decisions: cell("decisions"),
     asked: cell("asked"),
     rejected: cell("rejected"),
+    decisionsCol: columns.has("decisions"),
+    askedCol: columns.has("asked"),
     threads,
     harnesses: use === "tick" ? harnessesOf(cell("harnesses"), threads) : {},
   };
@@ -351,6 +359,7 @@ export function readBoardPlan(
     owner: null,
     hasRepo: false,
     repo: null,
+    reportsTo: null,
     mtime,
     holds: [],
     paused: false,
@@ -366,6 +375,8 @@ export function readBoardPlan(
   const repos = scanFieldValues(head, REPO_FIELDS);
   plan.hasRepo = repos.length > 0;
   plan.repo = planRepo(repos.at(-1));
+  const reports = scanFieldValues(head, REPORTS_TO);
+  plan.reportsTo = reports.length === 1 ? trimTicks(reports[0] ?? "") : null;
   if (use === "board") project(plan.rows ?? [], folded);
   if (use === "tick" || !plan.closed) holdsOf(plan, text, view.keys, use);
   return plan;

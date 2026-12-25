@@ -50,7 +50,8 @@ function checkState(loaded: unknown, mine: string, path: string) {
 
 const questionFp = (row: Row): string => {
   const q: unknown[] = [row.decision, row.state];
-  if (row.asked !== "" || row.decisions !== "") q.push(row.asked, row.decisions);
+  if (row.asked !== "" || row.decisions !== "")
+    q.push(row.askedCol ? row.asked : null, row.decisionsCol ? row.decisions : null);
   return createHash("sha256").update(pyDumps(q), "utf8").digest("hex");
 };
 
