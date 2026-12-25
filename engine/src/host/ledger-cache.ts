@@ -543,13 +543,10 @@ export function persistArchiveSummaries(
   return written;
 }
 
-/** Non-`usage` governance events cached by the `governance-summary` archive profile (design §4.1). */
-export const GOVERNANCE_SUMMARY_EVENTS: readonly string[] =
-  "review-round review-cap implementation self-review merge-review-chain select select-receipt select-floor dispatch-check dispatch dispatch-hold dispatch-exempt escalate retro complete filing failure friction identity-correction ReviewFindingAdjudicated scope plan".split(
-    " ",
-  );
-const GOV_NAMES: ReadonlySet<string> = new Set<string>(GOVERNANCE_SUMMARY_EVENTS);
-const isGovEvent = (v: unknown): boolean => typeof v === "string" && GOV_NAMES.has(v);
+/** 3 universally skipped events dropped by the `governance-summary` archive profile (design §4.1). */
+export const GOVERNANCE_DROPPED_EVENTS: readonly string[] = ["usage", "gate", "quota-sample"];
+const GOV_DROP: ReadonlySet<string> = new Set<string>(GOVERNANCE_DROPPED_EVENTS);
+const isGovDropped = (v: unknown): boolean => typeof v === "string" && GOV_DROP.has(v);
 
 export type GovernanceArchiveEntry = readonly [offset: number, row: Row];
 export type GovernanceArchiveSummary = {
@@ -564,11 +561,10 @@ export type LoadedGovernanceArchive = {
   readonly hit: boolean;
   readonly pending?: PendingReducedWrite;
 };
-export type GovernanceArchiveBatch = Pick<
-  GovernanceArchiveSummary,
-  "lineCount" | "retainedChars"
-> & {
+export type GovernanceArchiveBatch = {
   readonly entries: GovernanceArchiveEntry[];
+  readonly lineCount: number;
+  readonly retainedChars: number;
   readonly firstMalformed: { readonly archivePath: string; readonly line: number } | null;
   readonly hits: number;
   readonly misses: number;
@@ -576,22 +572,22 @@ export type GovernanceArchiveBatch = Pick<
   readonly pending: readonly PendingReducedWrite[];
 };
 
-const isGovEntry = (it: unknown, max: number): it is GovernanceArchiveEntry =>
-  Array.isArray(it) &&
-  it.length === 2 &&
-  isInt(it[0]) &&
-  it[0] < max &&
-  isObj(it[1]) &&
-  isGovEvent(it[1].event);
+const isGovEntry = (it: unknown, max: number): it is GovernanceArchiveEntry => {
+  if (!Array.isArray(it) || it.length !== 2) return false;
+  return isInt(it[0]) && it[0] < max && isObj(it[1]) && !isGovDropped(it[1].event);
+};
 
 function parseGovLine(block: Buffer, from: number, to: number): [Row, number] | null | undefined {
   const text = block.toString("utf8", from, to);
   if (pyStrip(text) === "") return undefined;
   if (text.includes("\\u0000")) return null;
-  const slow = lineMayBeKept(block, from, to, GOV_NAMES) || lineNeedsSlowParse(text);
+  const fastDrop = lineMayBeKept(block, from, to, GOV_DROP) && !lineNeedsSlowParse(text);
   try {
-    const v: unknown = slow ? parseJson(text) : JSON.parse(text);
-    return !isObj(v) ? null : slow && isGovEvent(v.event) ? [v, text.length] : undefined;
+    const first: unknown = fastDrop ? JSON.parse(text) : parseJson(text);
+    if (!isObj(first)) return null;
+    if (isGovDropped(first.event)) return undefined;
+    const row = fastDrop ? parseJson(text) : first;
+    return isObj(row) ? [row, text.length] : null;
   } catch {
     return null;
   }
@@ -599,7 +595,7 @@ function parseGovLine(block: Buffer, from: number, to: number): [Row, number] | 
 
 const GOV_SPEC: ReducedArchiveSpec<GovernanceArchiveSummary> = {
   id: "governance-summary",
-  version: 1,
+  version: 2,
   canPersist: (s) => !hasNegZero(s.entries),
   reduce(fd) {
     const entries: GovernanceArchiveEntry[] = [];

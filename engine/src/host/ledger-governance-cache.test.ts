@@ -16,7 +16,7 @@ import { test } from "node:test";
 
 import {
   cachePathForArchive,
-  GOVERNANCE_SUMMARY_EVENTS,
+  GOVERNANCE_DROPPED_EVENTS,
   ledgerCacheDir,
   loadArchiveReduced,
   loadArchiveSummary,
@@ -28,6 +28,7 @@ import {
   type LedgerSummarySpec,
   type ReducedArchiveSpec,
 } from "./ledger-cache.ts";
+import { entriesOf } from "./ledger.ts";
 
 const TWO_SECONDS_NS = 2_000_000_000n;
 
@@ -53,19 +54,52 @@ const settledClock = (path: string): (() => bigint) => {
   return () => newest + TWO_SECONDS_NS + 1n;
 };
 
-void test("governance-summary keeps all 22 governance events (incl. complete/filing/failure/friction), drops usage/gate, and caches cleanly", () => {
+void test("governance-summary denylist drops only usage/gate/quota-sample and keeps all other valid rows", () => {
   withSandbox((_root, ledgerDir, env) => {
-    for (const required of ["complete", "filing", "failure", "friction"])
-      assert.equal(GOVERNANCE_SUMMARY_EVENTS.includes(required), true, required);
-    assert.equal(GOVERNANCE_SUMMARY_EVENTS.length, 22);
+    assert.deepEqual([...GOVERNANCE_DROPPED_EVENTS].sort(), ["gate", "quota-sample", "usage"]);
+    const keptSample = [
+      "review-round",
+      "review-cap",
+      "implementation",
+      "self-review",
+      "merge-review-chain",
+      "select",
+      "select-receipt",
+      "select-floor",
+      "dispatch-check",
+      "dispatch",
+      "dispatch-hold",
+      "dispatch-exempt",
+      "escalate",
+      "retro",
+      "complete",
+      "filing",
+      "failure",
+      "friction",
+      "report",
+      "retro-upstream",
+      "revert",
+      "handback-receipt",
+      "capacity",
+      "capacity-success",
+      "instance-hold",
+      "stalled-tick",
+      "board-nudge",
+      "runtime-evidence",
+      "identity-correction",
+      "ReviewFindingAdjudicated",
+      "scope",
+      "plan",
+      "future-unknown-event",
+    ];
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     const lines = [
       '{"event":"usage","tokens":999}',
-      ...GOVERNANCE_SUMMARY_EVENTS.map((ev, i) => JSON.stringify({ event: ev, seq: i })),
+      ...keptSample.map((ev, i) => JSON.stringify({ event: ev, seq: i })),
       '{"event":"gate","gate":"review","result":"pass"}',
-      '{"event":"board-nudge","reason":"ping"}',
       "",
       '{"event":"quota-sample","provider":"p1"}',
+      '{"event":"us\\u0061ge","tokens":1}',
     ];
     writeFileSync(archive, lines.join("\n") + "\n");
     const nowNs = settledClock(archive);
@@ -75,14 +109,13 @@ void test("governance-summary keeps all 22 governance events (incl. complete/fil
     assert.equal(cold.hit, false);
     assert.equal(cold.summary.malformedLine, null);
     assert.equal(cold.summary.lineCount, lines.length);
-    assert.equal(cold.summary.entries.length, GOVERNANCE_SUMMARY_EVENTS.length);
+    assert.equal(cold.summary.entries.length, keptSample.length);
     const keptEvents = new Set(cold.summary.entries.map(([, row]) => row.event));
-    for (const ev of ["complete", "filing", "failure", "friction"])
-      assert.equal(keptEvents.has(ev), true, `archived ${ev} survives`);
+    for (const ev of keptSample) assert.equal(keptEvents.has(ev), true, `archived ${ev} survives`);
     const firstEntry = cold.summary.entries[0];
     assert.ok(firstEntry !== undefined);
     assert.equal(firstEntry[0], 1);
-    assert.equal(firstEntry[1].event, GOVERNANCE_SUMMARY_EVENTS[0]);
+    assert.equal(firstEntry[1].event, keptSample[0]);
     assert.ok(cold.pending !== undefined);
     const cacheDir = ledgerCacheDir(env);
     assert.ok(cacheDir !== undefined);
@@ -91,7 +124,7 @@ void test("governance-summary keeps all 22 governance events (incl. complete/fil
     // Explicit persist outside lock/Defer path
     assert.equal(persistGovernanceSummaries([cold.pending], env, { nowNs }), 1);
 
-    // Warm read hits cache with bit-for-bit identical projection including complete/filing/failure/friction
+    // Warm read hits cache with bit-for-bit identical projection
     const warm = loadGovernanceArchive(archive, env, { nowNs });
     assert.equal(warm.hit, true);
     assert.equal(warm.pending, undefined);
@@ -271,5 +304,48 @@ void test("governance-summary does not collide with select or tick cache profile
     assert.equal(loadArchiveSummary(archive, selectSpec, env, { nowNs }).hit, true);
     assert.equal(loadArchiveReduced(archive, tickSpec, env, { nowNs }).hit, true);
     assert.equal(loadGovernanceArchive(archive, env, { nowNs }).hit, true);
+  });
+});
+
+void test("differential parity: physical pos and lineCount match direct entriesOf with prepended, interleaved, and appended usage rows", () => {
+  withSandbox((_root, ledgerDir, env) => {
+    const a1 = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
+    const a2 = join(ledgerDir, "ledger.jsonl.archive-0000000000000002");
+    const seg1 = [
+      '{"event":"usage","n":0}',
+      '{"event":"usage","n":1}',
+      '{"event":"review-round","id":"r1"}',
+      '{"event":"usage","n":2}',
+      "",
+      '{"event":"complete","id":"c1"}',
+      '{"event":"usage","n":3}',
+    ];
+    const seg2 = [
+      '{"event":"usage","n":4}',
+      '{"event":"filing","id":"f1"}',
+      '{"event":"usage","n":5}',
+      '{"event":"failure","id":"fa1"}',
+      '{"event":"friction","id":"fr1"}',
+      '{"event":"usage","n":6}',
+      '{"event":"usage","n":7}',
+    ];
+    writeFileSync(a1, seg1.join("\n") + "\n");
+    writeFileSync(a2, seg2.join("\n") + "\n");
+    const droppedSet = new Set<unknown>(GOVERNANCE_DROPPED_EVENTS);
+    const direct: [number, Record<string, unknown>][] = [];
+    for (const [pos, row] of entriesOf(ledgerDir, undefined, true)) {
+      if (!droppedSet.has(row.event)) direct.push([pos, row]);
+    }
+    const nowNs = () => BigInt(Date.now()) * 1_000_000n + 10_000_000_000n;
+
+    const cold = loadGovernanceArchives([a1, a2], env, { nowNs });
+    assert.equal(cold.lineCount, seg1.length + seg2.length);
+    assert.deepEqual(cold.entries, direct);
+    assert.equal(persistGovernanceSummaries(cold.pending, env, { nowNs }), 2);
+
+    const warm = loadGovernanceArchives([a1, a2], env, { nowNs });
+    assert.equal(warm.hits, 2);
+    assert.equal(warm.lineCount, seg1.length + seg2.length);
+    assert.deepEqual(warm.entries, direct);
   });
 });

@@ -19,6 +19,7 @@ import {
   createInvalidates,
   DEFAULT_TAIL_MAX_BYTES,
   isRelevantRow,
+  REPO_REF_OPTIONAL_EVENTS,
   SCOPED_GOVERNANCE_EVENTS,
   segmentStamp,
   unaffectedTail,
@@ -46,21 +47,17 @@ const TARGET: RelevanceTarget = {
 
 const inv = createInvalidates(TARGET);
 
-void test("Branch A: ALWAYS_IRRELEVANT has exactly the 6 safe events", () => {
-  const expected = [
-    "usage",
-    "quota-sample",
-    "runtime-evidence",
-    "gate",
-    "stalled-tick",
-    "board-nudge",
-  ];
-  assert.equal(ALWAYS_IRRELEVANT_EVENTS.size, expected.length);
+void test("Branch A: ALWAYS_IRRELEVANT has only the 3 universally skipped events", () => {
+  const expected = ["usage", "gate", "quota-sample"];
+  assert.equal(ALWAYS_IRRELEVANT_EVENTS.size, 3);
   for (const event of expected) {
     assert.equal(ALWAYS_IRRELEVANT_EVENTS.has(event), true, event);
     assert.equal(inv({ event, repo: "my-repo", ref: "#42", run_id: "run-observed-1" }), false);
   }
   for (const excluded of [
+    "stalled-tick",
+    "board-nudge",
+    "runtime-evidence",
     "complete",
     "failure",
     "filing",
@@ -71,6 +68,7 @@ void test("Branch A: ALWAYS_IRRELEVANT has exactly the 6 safe events", () => {
     "handback-receipt",
     "capacity",
     "capacity-success",
+    "instance-hold",
     "retro",
     "identity-correction",
     "ReviewFindingAdjudicated",
@@ -81,8 +79,9 @@ void test("Branch A: ALWAYS_IRRELEVANT has exactly the 6 safe events", () => {
   }
 });
 
-void test("Branch B: disjoint repo, PR, and run_id are irrelevant across all 22 scoped events", () => {
-  assert.equal(SCOPED_GOVERNANCE_EVENTS.size, 22);
+void test("Branch B: disjoint repo, PR, and run_id are irrelevant across all 25 scoped events", () => {
+  assert.equal(SCOPED_GOVERNANCE_EVENTS.size, 25);
+  assert.equal(REPO_REF_OPTIONAL_EVENTS.size, 3);
   const disjointRows = [
     {
       event: "review-round",
@@ -93,11 +92,11 @@ void test("Branch B: disjoint repo, PR, and run_id are irrelevant across all 22 
     { event: "review-round", repo: "my-repo", ref: "github.com/org/my-repo#99", run_id: "r-y" },
     { event: "review-cap", repo: "my-repo", ref: "#100", run_id: "r-cap" },
     { event: "implementation", repo: "other-repo", ref: "PR-101", run_id: "r-imp" },
-    { event: "self-review", repo: "my-repo", ref: "feat/unrelated", run_id: "r-sr" },
+    { event: "self-review", repo: "other-repo", ref: "feat/unrelated", run_id: "r-sr" },
     { event: "merge-review-chain", repo: "other-repo", ref: "#102" },
     { event: "select", repo: "other-repo", ref: "#103", run_id: "sel-other" },
-    { event: "select", repo: "my-repo", run_id: "sel-other-no-ref" },
-    { event: "select-receipt", repo: "my-repo", run_id: "sel-other-receipt" },
+    { event: "select", repo: "other-repo", run_id: "sel-other-no-ref" },
+    { event: "select-receipt", repo: "other-repo", run_id: "sel-other-receipt" },
     { event: "select-floor", repo: "my-repo", ref: "#104" },
     { event: "dispatch-check", repo: "other-repo", ref: "#105", run_id: "dc-other" },
     { event: "dispatch", repo: "other-repo", ref: "#106", run_id: "d-other" },
@@ -106,7 +105,6 @@ void test("Branch B: disjoint repo, PR, and run_id are irrelevant across all 22 
     { event: "escalate", repo: "other-repo", ref: "#109" },
     { event: "retro", repo: "other-repo" },
     { event: "retro", repo: "other-repo", ref: "#110" },
-    // 8 newly scoped events: disjoint rows must NOT invalidate
     { event: "complete", repo: "other-repo", ref: "#111", run_id: "r-c1" },
     { event: "failure", repo: "other-repo", ref: "#112", run_id: "r-f1" },
     { event: "filing", repo: "my-repo", ref: "#113", run_id: "r-fi1" },
@@ -115,11 +113,97 @@ void test("Branch B: disjoint repo, PR, and run_id are irrelevant across all 22 
     { event: "friction", repo: "my-repo", ref: "#116", run_id: "r-fr1" },
     { event: "revert", repo: "other-repo", ref: "#117", run_id: "r-rv1" },
     { event: "handback-receipt", repo: "my-repo", ref: "#118", run_id: "r-hb1" },
+    // REPO_REF_OPTIONAL without ref/ref_identity/linked_issues -> irrelevant even without repo
+    { event: "stalled-tick", classification: "stalled" },
+    { event: "board-nudge", reason: "ping", repo: "my-repo" },
+    { event: "runtime-evidence", probe: "ok" },
+    // REPO_REF_OPTIONAL with disjoint repo & numbered ref -> irrelevant
+    { event: "board-nudge", repo: "other-repo", ref: "#119" },
   ];
   for (const row of disjointRows) {
     assert.equal(SCOPED_GOVERNANCE_EVENTS.has(row.event), true, row.event);
     assert.equal(inv(row), false, JSON.stringify(row));
   }
+});
+
+void test("Branch B: REPO_REF_OPTIONAL fails closed when carrying ref, ref_identity, linked_issues, or matching run_id", () => {
+  for (const event of ["stalled-tick", "board-nudge", "runtime-evidence"]) {
+    assert.equal(REPO_REF_OPTIONAL_EVENTS.has(event), true, event);
+    // Without ref/ref_identity/linked_issues and disjoint run_id -> false
+    assert.equal(inv({ event, run_id: "other-run" }), false, `${event} plain`);
+    // Matching run_id -> true
+    assert.equal(inv({ event, run_id: "run-observed-1" }), true, `${event} run_id`);
+    // Carrying ref without repo -> fail-closed true
+    assert.equal(inv({ event, ref: "#999" }), true, `${event} ref no repo`);
+    // Carrying ref for same PR -> true
+    assert.equal(inv({ event, repo: "my-repo", ref: "#42" }), true, `${event} same ref`);
+    // Carrying ambiguous local ref in same repo -> true
+    assert.equal(inv({ event, repo: "my-repo", ref: "feat/x" }), true, `${event} local ref`);
+    // Carrying ref_identity -> full checks (missing repo or matching #N -> true)
+    assert.equal(
+      inv({ event, repo: "other-repo", ref: "#999", ref_identity: { item_id: "42" } }),
+      true,
+      `${event} ref_identity #42`,
+    );
+    // Carrying linked_issues with matching issue -> true
+    assert.equal(
+      inv({
+        event,
+        repo: "other-repo",
+        ref: "#999",
+        linked_issues: ["github.com/org/tracker#77"],
+      }),
+      true,
+      `${event} linked_issues`,
+    );
+    // Invalid types on ref / ref_identity / linked_issues -> fail-closed true
+    assert.equal(inv({ event, ref: 123 }), true, `${event} bad ref`);
+    assert.equal(inv({ event, linked_issues: "not-array" }), true, `${event} bad linked_issues`);
+  }
+});
+
+void test("F1: same-repo missing or non-numbered local ref (either side) invalidates; disjoint numbered items do not", () => {
+  const mustInvalidate = [
+    { event: "self-review", repo: "my-repo", ref: "feat/unrelated", run_id: "r-sr" },
+    { event: "select", repo: "my-repo", run_id: "sel-other-no-ref" },
+    { event: "select-receipt", repo: "my-repo", run_id: "sel-other-receipt" },
+    { event: "implementation", repo: "my-repo", ref: "feat/x", run_id: "r-i1" },
+    { event: "review-round", repo: "my-repo", ref: "feat/x", run_id: "r-r1" },
+    { event: "review-round", repo: "my-repo", ref: "plan-item", run_id: "r-r2" },
+    { event: "review-round", repo: "my-repo", ref: "feat/x2", run_id: "r-r3" },
+    { event: "review-round", repo: "my-repo", ref: "item-7", run_id: "r-r5" },
+    { event: "review-round", repo: "old-repo", ref: "lane5-foo", run_id: "r-r4" },
+  ];
+  for (const row of mustInvalidate) assert.equal(inv(row), true, JSON.stringify(row));
+
+  // Local/ambiguous target ref: even a numeric PR-99 in the same repo MUST invalidate
+  const localTargetInv = createInvalidates({ targetRepos: ["my-repo"], targetRefs: ["feat/a"] });
+  assert.equal(localTargetInv({ event: "review-round", repo: "my-repo", ref: "PR-99" }), true);
+  assert.equal(localTargetInv({ event: "review-round", repo: "my-repo", ref: "#99" }), true);
+  // Different repo with disjoint ref still returns false
+  assert.equal(localTargetInv({ event: "review-round", repo: "other-repo", ref: "PR-99" }), false);
+
+  // Both sides unambiguous numeric items with different numbers -> false
+  const pr42Inv = createInvalidates({ targetRepos: ["my-repo"], targetRefs: ["PR-42"] });
+  assert.equal(pr42Inv({ event: "review-round", repo: "my-repo", ref: "PR-99" }), false);
+  const disjointNumbered = [
+    { event: "review-round", repo: "my-repo", ref: "PR-99", run_id: "r-d1" },
+    { event: "review-round", repo: "my-repo", ref: "#99", run_id: "r-d2" },
+    { event: "review-round", repo: "my-repo", ref: "github.com/org/my-repo#99", run_id: "r-d3" },
+    {
+      event: "review-round",
+      repo: "my-repo",
+      ref: "https://github.com/org/my-repo/pull/99",
+      run_id: "r-d4",
+    },
+    {
+      event: "review-round",
+      repo: "my-repo",
+      ref: "https://github.com/org/my-repo/issues/99",
+      run_id: "r-d5",
+    },
+  ];
+  for (const row of disjointNumbered) assert.equal(inv(row), false, JSON.stringify(row));
 });
 
 void test("Branch B: moved events invalidate when related by repo/ref, #N, or run_id", () => {
@@ -214,6 +298,7 @@ void test("Branch B: cross-repo ref_shadow (#N), moved_review (run_id), retro, a
     { event: "plan", repo: "other", ref: "#999" },
     { event: "capacity", repo: "other", ref: "#999" },
     { event: "capacity-success", repo: "other", ref: "#999" },
+    { event: "instance-hold", repo: "other", ref: "#999" },
     { event: "future-unknown-event", repo: "other", ref: "#999" },
     { repo: "other", ref: "#999" },
     { event: 123, repo: "other", ref: "#999" },

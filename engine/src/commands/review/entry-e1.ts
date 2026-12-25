@@ -1,7 +1,7 @@
 // Slice E1 public entrypoint: fail-closed tail-guard + governance-summary archive cache (Part of #617).
 export * from "./tail-guard.ts";
 export {
-  GOVERNANCE_SUMMARY_EVENTS,
+  GOVERNANCE_DROPPED_EVENTS,
   loadGovernanceArchive,
   loadGovernanceArchives,
   persistGovernanceSummaries,

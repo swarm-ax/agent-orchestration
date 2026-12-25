@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { strip as pyStrip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { parseForgeItem, policyForgeRepo, policyKey } from "../landing/forge-item.ts";
+import { parseForgeItem, policyForgeRepo, policyKey, REPO } from "../landing/forge-item.ts";
 import { aliasRepo, repoKey, type Aliases } from "../landing/identity.ts";
 import { decodedRun, runKey } from "../shared/run-id.ts";
 
@@ -15,16 +15,24 @@ export const DEFAULT_TAIL_MAX_BYTES = 262_144;
 const MAX_JSON_DEPTH = 200;
 const ARCHIVE_SUFFIX = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const NUMS = pythonRegex(String.raw`0*([1-9][0-9]*)`, "g");
+const ITEM_REF = pythonRegex(
+  String.raw`^(?:(?:#|pr-|${REPO}#)[1-9][0-9]*|https?://${REPO}/(?:(?:-/)?merge_requests|pulls?|issues)/[1-9][0-9]*(?:[/?#]\S*)?)\Z`,
+  "i",
+);
 const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
 
 export const ALWAYS_IRRELEVANT_EVENTS: ReadonlySet<string> = new Set(
-  "usage quota-sample runtime-evidence gate stalled-tick board-nudge".split(" "),
+  "usage gate quota-sample".split(" "),
 );
-export const SCOPED_GOVERNANCE_EVENTS: ReadonlySet<string> = new Set(
-  "review-round review-cap implementation self-review merge-review-chain select select-receipt select-floor dispatch-check dispatch dispatch-hold dispatch-exempt escalate retro complete failure filing report retro-upstream friction revert handback-receipt".split(
+export const REPO_REF_OPTIONAL_EVENTS: ReadonlySet<string> = new Set(
+  "stalled-tick board-nudge runtime-evidence".split(" "),
+);
+export const SCOPED_GOVERNANCE_EVENTS: ReadonlySet<string> = new Set([
+  ...REPO_REF_OPTIONAL_EVENTS,
+  ..."review-round review-cap implementation self-review merge-review-chain select select-receipt select-floor dispatch-check dispatch dispatch-hold dispatch-exempt escalate retro complete failure filing report retro-upstream friction revert handback-receipt".split(
     " ",
   ),
-);
+]);
 const REF_OPTIONAL: ReadonlySet<string> = new Set(["select", "select-receipt", "retro"]);
 const RUN_ID_FIELDS = ["run_id", "worker_run", "selection", "selection_run_id"] as const;
 
@@ -225,9 +233,10 @@ function addRefKeys(raw: string, local: Set<string>, forge: Set<string>, nums: S
 }
 
 function addIdRefs(id: TailRow, local: Set<string>, forge: Set<string>, nums: Set<string>): void {
-  const raw = id.item_id;
   const item =
-    typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 ? String(raw) : strVal(raw);
+    typeof id.item_id === "number" && Number.isSafeInteger(id.item_id) && id.item_id > 0
+      ? String(id.item_id)
+      : strVal(id.item_id);
   if (item !== undefined) addNums(item, nums);
   const repo =
     strVal(id.authority) !== undefined && strVal(id.path) !== undefined
@@ -247,11 +256,6 @@ function hasRepoTransfers(v: unknown): boolean {
   return !isObj(v) || Object.keys(v).length > 0;
 }
 
-const hitRepo = (raw: string, repos: ReadonlySet<string>, aliases?: Aliases): boolean => {
-  if (repos.has(raw) || repos.has(repoKey(raw))) return true;
-  const al = aliases === undefined ? null : aliasRepo(raw, aliases);
-  return al !== null && (repos.has(al) || repos.has(repoKey(al)));
-};
 const hitSet = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean =>
   [...a].some((x) => b.has(x));
 const runForms = (raw: string): string[] => {
@@ -261,62 +265,67 @@ const runForms = (raw: string): string[] => {
 };
 const matchesRun = (row: TailRow, runs: ReadonlySet<string>): boolean =>
   runs.size > 0 &&
-  RUN_ID_FIELDS.some((f) => {
-    const raw = strVal(row[f]);
-    return raw !== undefined && runForms(raw).some((x) => runs.has(x));
-  });
-const mkRefSets = (): [Set<string>, Set<string>, Set<string>] => [
-  new Set<string>(),
-  new Set<string>(),
-  new Set<string>(),
-];
+  RUN_ID_FIELDS.some((f) => runForms(strVal(row[f]) ?? "").some((x) => runs.has(x)));
+const mkRefSets = (): [Set<string>, Set<string>, Set<string>] => [new Set(), new Set(), new Set()];
 
 function extractRowRefs(row: TailRow, ref: string | undefined, id: TailRow | undefined) {
   const [rN, rL, rF] = mkRefSets();
-  if (ref !== undefined) addRefKeys(ref, rL, rF, rN);
+  addRefKeys(ref ?? "", rL, rF, rN);
   if (id !== undefined) addIdRefs(id, rL, rF, rN);
   if (Array.isArray(row.linked_issues))
     for (const it of row.linked_issues) if (typeof it === "string") addRefKeys(it, rL, rF, rN);
   return { rN, rL, rF };
 }
 
+const isItemRef = (ref: string | undefined): boolean =>
+  ref !== undefined && ITEM_REF.test(pyStrip(ref));
+const optBad = (v: unknown, ok: boolean): boolean => v !== undefined && v !== null && !ok;
+const badRowShape = (row: TailRow): boolean =>
+  optBad(row.ref, typeof row.ref === "string") ||
+  optBad(row.ref_identity, isObj(row.ref_identity)) ||
+  optBad(row.linked_issues, Array.isArray(row.linked_issues));
+const skipOptionalRow = (ev: string, row: TailRow, ref?: string, id?: TailRow): boolean =>
+  REPO_REF_OPTIONAL_EVENTS.has(ev) &&
+  ref === undefined &&
+  id === undefined &&
+  (!Array.isArray(row.linked_issues) || row.linked_issues.length === 0);
+function repoForms(raw: string, al?: Aliases): string[] {
+  const m = al === undefined ? null : aliasRepo(raw, al);
+  return m === null ? [raw, repoKey(raw)] : [raw, repoKey(raw), m, repoKey(m)];
+}
+const sameRepoMatch = (
+  repo: string,
+  ns: string | undefined,
+  repos: ReadonlySet<string>,
+  al?: Aliases,
+): boolean =>
+  repoForms(repo, al).some((k) => repos.has(k)) ||
+  (ns !== undefined && repoForms(ns, al).some((k) => repos.has(k)));
+
 /** Builds a 100% fail-closed `invalidates(row)` predicate for design §2.2. */
 export function createInvalidates(target: RelevanceTarget): TailInvalidates {
   if (hasRepoTransfers(target.repoTransfers)) return () => true;
   const [repos, runs] = [new Set<string>(), new Set<string>()];
   const [local, forge, nums] = mkRefSets();
-  for (const r of target.targetRepos) {
-    repos.add(r).add(repoKey(r));
-    const al = target.aliases === undefined ? null : aliasRepo(r, target.aliases);
-    if (al !== null) repos.add(al).add(repoKey(al));
-  }
-  for (const r of [...(target.targetRefs ?? []), ...(target.linkedIssues ?? [])])
-    addRefKeys(r, local, forge, nums);
+  for (const r of target.targetRepos) for (const k of repoForms(r, target.aliases)) repos.add(k);
+  const tRefs = target.targetRefs ?? [];
+  const targetNumeric = tRefs.length > 0 && tRefs.every(isItemRef);
+  for (const r of [...tRefs, ...(target.linkedIssues ?? [])]) addRefKeys(r, local, forge, nums);
   for (const n of target.targetNums ?? []) addNums(String(n), nums);
   for (const run of target.targetRunIds ?? []) for (const f of runForms(run)) runs.add(f);
   return (row: TailRow): boolean => {
     const ev = row.event;
     if (typeof ev !== "string") return true;
     if (ALWAYS_IRRELEVANT_EVENTS.has(ev)) return false;
-    if (!SCOPED_GOVERNANCE_EVENTS.has(ev)) return true;
+    if (!SCOPED_GOVERNANCE_EVENTS.has(ev) || badRowShape(row) || matchesRun(row, runs)) return true;
     const [repo, ref] = [strVal(row.repo), strVal(row.ref)];
-    const badId =
-      row.ref_identity !== undefined && row.ref_identity !== null && !isObj(row.ref_identity);
-    if (
-      repo === undefined ||
-      (ref === undefined && !REF_OPTIONAL.has(ev)) ||
-      badId ||
-      matchesRun(row, runs)
-    )
-      return true;
     const id = isObj(row.ref_identity) ? row.ref_identity : undefined;
+    if (skipOptionalRow(ev, row, ref, id)) return false;
+    if (repo === undefined || (ref === undefined && !REF_OPTIONAL.has(ev))) return true;
     const { rN, rL, rF } = extractRowRefs(row, ref, id);
     if (hitSet(rN, nums) || hitSet(rF, forge)) return true;
-    const ns = id === undefined ? undefined : strVal(id.namespace);
-    const same =
-      hitRepo(repo, repos, target.aliases) ||
-      (ns !== undefined && hitRepo(ns, repos, target.aliases));
-    return same && (ev === "retro" || hitSet(rL, local));
+    if (!sameRepoMatch(repo, strVal(id?.namespace), repos, target.aliases)) return false;
+    return ev === "retro" || !targetNumeric || !isItemRef(ref) || hitSet(rL, local);
   };
 }
 
