@@ -73,8 +73,10 @@ void test("governance-summary keeps all 18 governance events, drops usage/gate, 
     assert.equal(cold.summary.malformedLine, null);
     assert.equal(cold.summary.lineCount, lines.length);
     assert.equal(cold.summary.entries.length, GOVERNANCE_SUMMARY_EVENTS.length);
-    assert.equal(cold.summary.entries[0]?.[0], 1);
-    assert.equal(cold.summary.entries[0]?.[1].event, GOVERNANCE_SUMMARY_EVENTS[0]);
+    const firstEntry = cold.summary.entries[0];
+    assert.ok(firstEntry !== undefined);
+    assert.equal(firstEntry[0], 1);
+    assert.equal(firstEntry[1].event, GOVERNANCE_SUMMARY_EVENTS[0]);
     assert.ok(cold.pending !== undefined);
     const cacheDir = ledgerCacheDir(env);
     assert.ok(cacheDir !== undefined);

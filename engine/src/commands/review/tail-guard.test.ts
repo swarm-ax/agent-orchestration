@@ -74,7 +74,12 @@ void test("Branch A: ALWAYS_IRRELEVANT events never invalidate", () => {
 
 void test("Branch B: disjoint repo, PR, and run_id are irrelevant", () => {
   const disjointRows = [
-    { event: "review-round", repo: "other-repo", ref: "github.com/org/other-repo#99", run_id: "r-x" },
+    {
+      event: "review-round",
+      repo: "other-repo",
+      ref: "github.com/org/other-repo#99",
+      run_id: "r-x",
+    },
     { event: "review-round", repo: "my-repo", ref: "github.com/org/my-repo#99", run_id: "r-y" },
     { event: "review-cap", repo: "my-repo", ref: "#100", run_id: "r-cap" },
     { event: "implementation", repo: "other-repo", ref: "PR-101", run_id: "r-imp" },
@@ -128,7 +133,12 @@ void test("Branch B: same PR, linked issue, alias, and ref_identity invalidate",
 void test("Branch B: cross-repo ref_shadow (#N), moved_review (run_id), retro, and globals invalidate", () => {
   // Cross-repo ref_shadow with identical PR number #42
   assert.equal(
-    inv({ event: "review-round", repo: "totally-different", ref: "github.com/x/y#42", run_id: "r1" }),
+    inv({
+      event: "review-round",
+      repo: "totally-different",
+      ref: "github.com/x/y#42",
+      run_id: "r1",
+    }),
     true,
   );
   // moved_review: different repo & ref, same run_id / worker_run / selection (incl. percent-encoding)
@@ -144,10 +154,7 @@ void test("Branch B: cross-repo ref_shadow (#N), moved_review (run_id), retro, a
     inv({ event: "dispatch-check", repo: "other", ref: "#999", worker_run: "run-observed-1" }),
     true,
   );
-  assert.equal(
-    inv({ event: "select-receipt", repo: "other", run_id: "sel-run-9" }),
-    true,
-  );
+  assert.equal(inv({ event: "select-receipt", repo: "other", run_id: "sel-run-9" }), true);
   assert.equal(
     inv({ event: "dispatch-check", repo: "other", ref: "#999", selection: "sel-run-9" }),
     true,
@@ -228,10 +235,13 @@ void test("unaffectedTail: physical fail-closed on rotation, reorder, inode swap
     writeFileSync(active, '{"event":"usage","n":1}\n');
     const rev0 = captureLedgerRevision(active);
 
+    const [revArch, revAct] = rev0;
+    assert.ok(revArch !== undefined && revAct !== undefined);
+
     // Zero delta with changed mtime/ctime -> false
     const st = statSync(active, { bigint: true });
     const fakeStamp: SegmentStamp = [st.dev, st.ino, st.size, st.mtimeNs + 1n, st.ctimeNs];
-    const revMtimeOnly: LedgerRevision = [rev0[0]!, [active, fakeStamp]];
+    const revMtimeOnly: LedgerRevision = [revArch, [active, fakeStamp]];
     assert.equal(unaffectedTail(rev0, revMtimeOnly, active, inv), false);
 
     // Historical archive stamp changed -> false
@@ -243,10 +253,10 @@ void test("unaffectedTail: physical fail-closed on rotation, reorder, inode swap
       stArch.mtimeNs,
       stArch.ctimeNs,
     ];
-    assert.equal(unaffectedTail(rev0, [[archive1, fakeArch], rev0[1]!], active, inv), false);
+    assert.equal(unaffectedTail(rev0, [[archive1, fakeArch], revAct], active, inv), false);
 
     // Segment reorder -> false
-    assert.equal(unaffectedTail(rev0, [rev0[1]!, rev0[0]!], active, inv), false);
+    assert.equal(unaffectedTail(rev0, [revAct, revArch], active, inv), false);
 
     // Rotation (new archive segment added -> length differs) -> false
     const archive2 = join(dir, "ledger.jsonl.archive-0000000000000002");
@@ -315,7 +325,11 @@ void test("unaffectedTail: strict boundary, CR, UTF-8, malformed JSON, non-objec
     {
       name: "invalid UTF-8 bytes",
       initial: Buffer.from('{"event":"usage"}\n'),
-      append: Buffer.concat([Buffer.from('{"event":"usage","x":"'), Buffer.from([0xff, 0xfe]), Buffer.from('"}\n')]),
+      append: Buffer.concat([
+        Buffer.from('{"event":"usage","x":"'),
+        Buffer.from([0xff, 0xfe]),
+        Buffer.from('"}\n'),
+      ]),
     },
     {
       name: "malformed JSON",
@@ -340,7 +354,9 @@ void test("unaffectedTail: strict boundary, CR, UTF-8, malformed JSON, non-objec
     {
       name: "duplicate keys smuggling event",
       initial: Buffer.from('{"event":"usage"}\n'),
-      append: Buffer.from('{"event":"review-round","repo":"my-repo","ref":"#42","event":"usage"}\n'),
+      append: Buffer.from(
+        '{"event":"review-round","repo":"my-repo","ref":"#42","event":"usage"}\n',
+      ),
     },
     {
       name: "unicode-escaped duplicate keys",

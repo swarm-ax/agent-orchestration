@@ -290,8 +290,10 @@ function processLine(block: Buffer, from: number, to: number, f: FilterSets, acc
   }
 }
 
-function summarizeFd(fd: number, f: FilterSets): Acc {
-  const acc = mkAcc();
+function scanArchiveLines(
+  fd: number,
+  onLine: (block: Buffer, from: number, to: number) => void,
+): void {
   let buffer = Buffer.allocUnsafe(CHUNK_BYTES);
   let held = 0;
   let offset = 0;
@@ -307,7 +309,7 @@ function summarizeFd(fd: number, f: FilterSets): Acc {
       for (let from = 0; from < block.length;) {
         const nl = block.indexOf(0x0a, from);
         const to = nl < 0 ? block.length : nl;
-        processLine(block, from, to, f, acc);
+        onLine(block, from, to);
         from = to + 1;
       }
       buffer.copyWithin(0, cut, end);
@@ -319,6 +321,11 @@ function summarizeFd(fd: number, f: FilterSets): Acc {
       buffer = grown;
     }
   }
+}
+
+function summarizeFd(fd: number, f: FilterSets): Acc {
+  const acc = mkAcc();
+  scanArchiveLines(fd, (block, from, to) => processLine(block, from, to, f, acc));
   return acc;
 }
 
@@ -535,3 +542,140 @@ export function persistArchiveSummaries(
   }
   return written;
 }
+
+/** Non-`usage` governance events cached by the `governance-summary` archive profile (design §4.1). */
+export const GOVERNANCE_SUMMARY_EVENTS: readonly string[] =
+  "review-round review-cap implementation self-review merge-review-chain select select-receipt select-floor dispatch-check dispatch dispatch-hold dispatch-exempt escalate retro identity-correction ReviewFindingAdjudicated scope plan".split(
+    " ",
+  );
+const GOV_NAMES: ReadonlySet<string> = new Set<string>(GOVERNANCE_SUMMARY_EVENTS);
+const isGovEvent = (v: unknown): boolean => typeof v === "string" && GOV_NAMES.has(v);
+
+export type GovernanceArchiveEntry = readonly [offset: number, row: Row];
+export type GovernanceArchiveSummary = {
+  readonly entries: readonly GovernanceArchiveEntry[];
+  readonly lineCount: number;
+  readonly retainedChars: number;
+  readonly malformedLine: { readonly line: number } | null;
+};
+export type LoadedGovernanceArchive = {
+  readonly archivePath: string;
+  readonly summary: GovernanceArchiveSummary;
+  readonly hit: boolean;
+  readonly pending?: PendingReducedWrite;
+};
+export type GovernanceArchiveBatch = Pick<
+  GovernanceArchiveSummary,
+  "lineCount" | "retainedChars"
+> & {
+  readonly entries: GovernanceArchiveEntry[];
+  readonly firstMalformed: { readonly archivePath: string; readonly line: number } | null;
+  readonly hits: number;
+  readonly misses: number;
+  readonly retainedExceeded: boolean;
+  readonly pending: readonly PendingReducedWrite[];
+};
+
+const isGovEntry = (it: unknown, max: number): it is GovernanceArchiveEntry =>
+  Array.isArray(it) &&
+  it.length === 2 &&
+  isInt(it[0]) &&
+  it[0] < max &&
+  isObj(it[1]) &&
+  isGovEvent(it[1].event);
+
+function parseGovLine(block: Buffer, from: number, to: number): [Row, number] | null | undefined {
+  const text = block.toString("utf8", from, to);
+  if (pyStrip(text) === "") return undefined;
+  if (text.includes("\\u0000")) return null;
+  const slow = lineMayBeKept(block, from, to, GOV_NAMES) || lineNeedsSlowParse(text);
+  try {
+    const v: unknown = slow ? parseJson(text) : JSON.parse(text);
+    return !isObj(v) ? null : slow && isGovEvent(v.event) ? [v, text.length] : undefined;
+  } catch {
+    return null;
+  }
+}
+
+const GOV_SPEC: ReducedArchiveSpec<GovernanceArchiveSummary> = {
+  id: "governance-summary",
+  version: 1,
+  canPersist: (s) => !hasNegZero(s.entries),
+  reduce(fd) {
+    const entries: GovernanceArchiveEntry[] = [];
+    let [lineCount, retainedChars] = [0, 0];
+    let malformedLine: { readonly line: number } | null = null;
+    scanArchiveLines(fd, (block, from, to) => {
+      const offset = lineCount++;
+      const res = parseGovLine(block, from, to);
+      if (res === null) malformedLine ??= { line: lineCount };
+      else if (res !== undefined) {
+        retainedChars += res[1];
+        entries.push([offset, res[0]]);
+      }
+    });
+    return { entries, lineCount, retainedChars, malformedLine };
+  },
+  parse(v) {
+    if (!isObj(v) || !isInt(v.lineCount) || !isInt(v.retainedChars) || !Array.isArray(v.entries))
+      return undefined;
+    const { lineCount, retainedChars, malformedLine: b } = v;
+    const malformedLine =
+      b === null ? null : isObj(b) && isInt(b.line) && b.line >= 1 ? { line: b.line } : undefined;
+    return malformedLine !== undefined && v.entries.every((it) => isGovEntry(it, lineCount))
+      ? { entries: v.entries, lineCount, retainedChars, malformedLine }
+      : undefined;
+  },
+};
+
+export function loadGovernanceArchive(
+  archivePath: string,
+  env: Env = process.env,
+  options: Pick<LoadOptions, "afterRead" | "nowNs"> = {},
+): LoadedGovernanceArchive {
+  const { value: summary, hit, pending } = loadArchiveReduced(archivePath, GOV_SPEC, env, options);
+  return { archivePath, summary, hit, ...(pending !== undefined ? { pending } : {}) };
+}
+
+export function loadGovernanceArchives(
+  archivePaths: readonly string[],
+  env: Env = process.env,
+  options: LoadOptions = {},
+): GovernanceArchiveBatch {
+  const [entries, pending]: [GovernanceArchiveEntry[], PendingReducedWrite[]] = [[], []];
+  let [lineCount, retainedChars, hits, misses, retainedExceeded] = [0, 0, 0, 0, false];
+  let firstMalformed: { readonly archivePath: string; readonly line: number } | null = null;
+  for (const archivePath of archivePaths) {
+    const { hit, pending: item, summary } = loadGovernanceArchive(archivePath, env, options);
+    hits += Number(hit);
+    misses += Number(!hit);
+    if (item !== undefined) pending.push(item);
+    for (const [offset, row] of summary.entries) entries.push([lineCount + offset, row]);
+    lineCount += summary.lineCount;
+    retainedChars += summary.retainedChars;
+    if (options.maxRetainedChars !== undefined && retainedChars > options.maxRetainedChars) {
+      retainedExceeded = true;
+      break;
+    }
+    if (summary.malformedLine !== null) {
+      firstMalformed ??= { archivePath, line: summary.malformedLine.line };
+      if (options.stopOnInvalid === true) break;
+    }
+  }
+  return {
+    entries,
+    lineCount,
+    retainedChars,
+    firstMalformed,
+    hits,
+    misses,
+    retainedExceeded,
+    pending,
+  };
+}
+
+export const persistGovernanceSummaries = (
+  pending: readonly PendingReducedWrite[],
+  env: Env = process.env,
+  options: Pick<LoadOptions, "nowNs"> = {},
+): number => persistReducedWrites(pending, env, options);
