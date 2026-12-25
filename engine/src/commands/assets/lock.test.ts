@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import type { Settings } from "../../index-store/locks.ts";
+import { holdLockDb } from "../shared/lock-db.ts";
 import {
-  ASSETS_LOCK_WAIT,
   AssetsContentionError,
   AssetsTargetError,
   assetsLockPath,
-  formatContentionAction,
   withAssetsLock,
 } from "./lock.ts";
 
@@ -19,25 +19,49 @@ function sandbox(t: TestContext): string {
   return dir;
 }
 
-await test("ASSETS_LOCK_WAIT uses a short fixed timeout with bounded backoff", () => {
-  assert.equal(ASSETS_LOCK_WAIT.timeout, 15_000);
-  assert.equal(ASSETS_LOCK_WAIT.min, 1_000);
-  assert.equal(ASSETS_LOCK_WAIT.max, 10_000);
+await test("withAssetsLock defaults to a 15 s fixed wait with 1-10 ms backoff", (t) => {
+  const dir = sandbox(t);
+  const target = join(dir, "assets.yaml");
+  let observed: Settings | undefined;
+  const result = withAssetsLock(target, () => "ok", {
+    hold: (path, wait) => {
+      observed = wait;
+      return holdLockDb(path, wait);
+    },
+  });
+  assert.equal(result, "ok");
+  assert.deepEqual(observed, { timeout: 15_000, min: 1_000, max: 10_000 });
 });
 
-await test("formatContentionAction renders exact action line with shell-quoted argv", () => {
+await test("AssetsContentionError renders single-line action line with shell-safe quoting", () => {
+  const quoted = new AssetsContentionError("lock-timeout", "/tmp/assets.yaml", [
+    "orch.py",
+    "status",
+    "--assets",
+    "/tmp/my dir/assets.yaml",
+  ]);
   assert.equal(
-    formatContentionAction("/tmp/assets.yaml", [
-      "orch.py",
-      "status",
-      "--assets",
-      "/tmp/my dir/assets.yaml",
-    ]),
+    quoted.actionLine,
     "action: another orch call is changing /tmp/assets.yaml; rerun orch.py status --assets '/tmp/my dir/assets.yaml' when it finishes",
   );
+
+  const emptyArgv = new AssetsContentionError("lock-timeout", "/tmp/a\nb.yaml", []);
   assert.equal(
-    formatContentionAction("/tmp/a\nb.yaml", []),
+    emptyArgv.actionLine,
     "action: another orch call is changing /tmp/a b.yaml; rerun orch.py when it finishes",
+  );
+
+  const multilineArgv = new AssetsContentionError("concurrent-modification", "/tmp/assets.yaml", [
+    "orch.py",
+    "status",
+    "--note",
+    "line1\nline2\r'it'\\x\tend",
+  ]);
+  assert.equal(multilineArgv.actionLine.includes("\n"), false);
+  assert.equal(multilineArgv.actionLine.includes("\r"), false);
+  assert.equal(
+    multilineArgv.actionLine,
+    "action: another orch call is changing /tmp/assets.yaml; rerun orch.py status --note $'line1\\nline2\\r\\'it\\'\\\\x\\tend' when it finishes",
   );
 });
 

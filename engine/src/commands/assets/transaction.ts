@@ -14,16 +14,19 @@ import {
 export const ASSETS_TEMP_PREFIX = ".orch-";
 export const ASSETS_TEMP_MAX_AGE_MS = 60 * 60 * 1000;
 const TEMP_MAX_AGE_NS = BigInt(ASSETS_TEMP_MAX_AGE_MS) * 1_000_000n;
-const MAX_ATTEMPTS = 3;
-const MAX_SYMLINK_HOPS = 40;
 
-export type AssetsStat = Pick<
-  fs.BigIntStats,
-  "dev" | "ino" | "size" | "mtimeNs" | "mode" | "isFile" | "isSymbolicLink"
->;
+export type AssetsStat = {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly mode: bigint;
+  readonly isFile: boolean;
+  readonly isSymbolicLink: boolean;
+};
 export type AssetsSnapshot = { readonly bytes: Buffer; readonly exists: boolean };
 export type AssetsTransform = (snapshot: AssetsSnapshot) => Buffer | undefined;
-export type AssetsReadResult = { readonly bytes: Buffer; readonly stats: AssetsStat };
+type AssetsReadResult = { readonly bytes: Buffer; readonly stats: AssetsStat };
 export type AssetsHookContext = {
   readonly targetPath: string;
   readonly attempt: number;
@@ -63,21 +66,28 @@ export type AssetsTransactionResult = {
   readonly attempts: number;
   readonly bytes: Buffer;
 };
-
-type CheckedSnapshot =
-  | { readonly exists: false; readonly bytes: Buffer; readonly stamp: undefined }
-  | { readonly exists: true; readonly bytes: Buffer; readonly stamp: string };
+type CheckedSnapshot = {
+  readonly exists: boolean;
+  readonly bytes: Buffer;
+  readonly stamp?: string;
+};
 
 const errnoCode = (error: unknown): string | undefined =>
   typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
     ? error.code
     : undefined;
-
-const fingerprint = (info: AssetsStat): string =>
-  `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.mode}`;
-
+const fingerprint = (s: AssetsStat): string => `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.mode}`;
 const nonRegular = (path: string): AssetsTargetError =>
   new AssetsTargetError(`Assets target is not a regular file: ${path}`);
+const toAssetsStat = (s: fs.BigIntStats): AssetsStat => ({
+  dev: s.dev,
+  ino: s.ino,
+  size: s.size,
+  mtimeNs: s.mtimeNs,
+  mode: s.mode,
+  isFile: s.isFile(),
+  isSymbolicLink: s.isSymbolicLink(),
+});
 
 function ignoreFailure(work: () => void): void {
   try {
@@ -99,8 +109,8 @@ function readNodeFile(path: string): AssetsReadResult | undefined {
     throw error;
   }
   try {
-    const stats = fs.fstatSync(fd, { bigint: true });
-    if (!stats.isFile()) throw nonRegular(path);
+    const stats = toAssetsStat(fs.fstatSync(fd, { bigint: true }));
+    if (!stats.isFile) throw nonRegular(path);
     return { bytes: fs.readFileSync(fd), stats };
   } finally {
     fs.closeSync(fd);
@@ -138,44 +148,44 @@ function writeNodeStaged(dir: string, bytes: Buffer, durability: boolean): strin
   throw new Error("Could not allocate unique staged assets file");
 }
 
-function fsyncNodeDir(dir: string): void {
-  if (process.platform === "win32") return;
-  const fd = fs.openSync(dir, fs.constants.O_RDONLY);
+const DEFAULT_FILE_OPS: AssetsFileOps = {
+  lstat: (path) => {
+    const info = fs.lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    return info === undefined ? undefined : toAssetsStat(info);
+  },
+  readlink: (path) => fs.readlinkSync(path, "utf8"),
+  realpathCwd: () => fs.realpathSync.native(process.cwd()),
+  mkdirp: (dir) => {
+    fs.mkdirSync(dir, { recursive: true });
+  },
+  readFile: readNodeFile,
+  writeStaged: writeNodeStaged,
+  rename: (stagedPath, targetPath) => fs.renameSync(stagedPath, targetPath),
+  fsyncDir: (dir) => {
+    if (process.platform === "win32") return;
+    const fd = fs.openSync(dir, fs.constants.O_RDONLY);
+    try {
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  },
+  unlink: (path) => fs.unlinkSync(path),
+  readdir: (dir) => fs.readdirSync(dir),
+};
+
+export const nodeAssetsFileOps = (): AssetsFileOps => ({ ...DEFAULT_FILE_OPS });
+
+const stepPath = (base: string, name: string): string =>
+  name === ".."
+    ? base.slice(0, base.lastIndexOf("/")) || "/"
+    : base === "/"
+      ? `/${name}`
+      : `${base}/${name}`;
+
+function safeLstat(path: string, lstat: AssetsFileOps["lstat"]): AssetsStat | undefined {
   try {
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-export function nodeAssetsFileOps(): AssetsFileOps {
-  return {
-    lstat: (path) => fs.lstatSync(path, { bigint: true, throwIfNoEntry: false }),
-    readlink: (path) => fs.readlinkSync(path, "utf8"),
-    realpathCwd: () => fs.realpathSync.native(process.cwd()),
-    mkdirp: (dir) => {
-      fs.mkdirSync(dir, { recursive: true });
-    },
-    readFile: readNodeFile,
-    writeStaged: writeNodeStaged,
-    rename: (stagedPath, targetPath) => fs.renameSync(stagedPath, targetPath),
-    fsyncDir: fsyncNodeDir,
-    unlink: (path) => fs.unlinkSync(path),
-    readdir: (dir) => fs.readdirSync(dir),
-  };
-}
-
-const DEFAULT_FILE_OPS = nodeAssetsFileOps();
-
-function stepPath(base: string, name: string): string {
-  if (name !== "..") return base === "/" ? `/${name}` : `${base}/${name}`;
-  const slash = base.lastIndexOf("/");
-  return slash <= 0 ? "/" : base.slice(0, slash);
-}
-
-function safeLstat(path: string, ops: Pick<AssetsFileOps, "lstat">): AssetsStat | undefined {
-  try {
-    return ops.lstat(path);
+    return lstat(path);
   } catch (error) {
     const code = errnoCode(error);
     if (code === "ENOENT") return undefined;
@@ -185,7 +195,7 @@ function safeLstat(path: string, ops: Pick<AssetsFileOps, "lstat">): AssetsStat 
 
 export function resolveAssetsTarget(
   inputPath: string,
-  ops: Pick<AssetsFileOps, "lstat" | "readlink" | "realpathCwd"> = DEFAULT_FILE_OPS,
+  ops: AssetsFileOps = DEFAULT_FILE_OPS,
 ): string {
   if (inputPath === "" || inputPath.endsWith("/")) throw nonRegular(inputPath);
   const queue = inputPath.split("/").reverse();
@@ -199,13 +209,12 @@ export function resolveAssetsTarget(
       continue;
     }
     const next = stepPath(current, part);
-    const info = safeLstat(next, ops);
-    if (info === undefined || !info.isSymbolicLink()) {
+    const info = safeLstat(next, ops.lstat);
+    if (info === undefined || !info.isSymbolicLink) {
       current = next;
       continue;
     }
-    if (++hops > MAX_SYMLINK_HOPS)
-      throw new AssetsTargetError(`Too many levels of symbolic links: ${inputPath}`);
+    if (++hops > 40) throw new AssetsTargetError(`Too many levels of symbolic links: ${inputPath}`);
     const target = ops.readlink(next);
     if (queue.length === 0 && target.endsWith("/")) throw nonRegular(inputPath);
     if (target.startsWith("/")) current = "/";
@@ -220,29 +229,24 @@ function readSnapshot(
   ops: AssetsFileOps,
   allowMissing: boolean,
 ): CheckedSnapshot | "changed" {
-  const before = safeLstat(realPath, ops);
+  const before = safeLstat(realPath, ops.lstat);
   if (before === undefined) {
     if (!allowMissing) throw new AssetsTargetError(`Assets target does not exist: ${realPath}`);
-    return { exists: false, bytes: Buffer.alloc(0), stamp: undefined };
+    return { exists: false, bytes: Buffer.alloc(0) };
   }
-  if (!before.isFile()) throw nonRegular(realPath);
+  if (!before.isFile) throw nonRegular(realPath);
   const opened = ops.readFile(realPath);
   if (opened === undefined) return "changed";
   const stamp = fingerprint(before);
-  const after = safeLstat(realPath, ops);
+  const after = safeLstat(realPath, ops.lstat);
   const stable =
     after !== undefined &&
-    after.isFile() &&
+    after.isFile &&
     stamp === fingerprint(opened.stats) &&
     stamp === fingerprint(after) &&
     BigInt(opened.bytes.length) === before.size;
   return stable ? { exists: true, bytes: opened.bytes, stamp } : "changed";
 }
-
-const snapshotMatches = (base: CheckedSnapshot, current: CheckedSnapshot): boolean =>
-  !base.exists
-    ? !current.exists
-    : current.exists && current.stamp === base.stamp && current.bytes.equals(base.bytes);
 
 function sweepStaleTemps(dir: string, nowMs: number, ops: AssetsFileOps): void {
   let names: string[];
@@ -261,7 +265,7 @@ function sweepStaleTemps(dir: string, nowMs: number, ops: AssetsFileOps): void {
     } catch {
       continue;
     }
-    if (info !== undefined && info.isFile() && info.mtimeNs < cutoffNs)
+    if (info !== undefined && info.isFile && info.mtimeNs < cutoffNs)
       ignoreFailure(() => ops.unlink(candidate));
   }
 }
@@ -282,7 +286,12 @@ function commitStaged(
   try {
     hooks?.afterStage?.({ targetPath: realPath, stagedPath, attempt });
     const current = readSnapshot(realPath, ops, true);
-    if (current === "changed" || !snapshotMatches(base, current)) return false;
+    const same =
+      current !== "changed" &&
+      (base.exists
+        ? current.exists && current.stamp === base.stamp && current.bytes.equals(base.bytes)
+        : !current.exists);
+    if (!same) return false;
     hooks?.afterCheck?.({ targetPath: realPath, stagedPath, attempt });
     markWrite(realPath);
     ops.rename(stagedPath, realPath);
@@ -304,41 +313,30 @@ export function editAssetsTransaction(
   const create = options?.create === true;
   const durability = options?.durability === true;
   const argv = options?.argv ?? [];
-  const nowMs = options?.nowMs ?? Date.now;
-  const realPath = resolveAssetsTarget(assetsPath, ops);
-
-  const pre = safeLstat(realPath, ops);
-  if (pre !== undefined && !pre.isFile()) throw nonRegular(realPath);
+  const targetPath = resolveAssetsTarget(assetsPath, ops);
+  const pre = safeLstat(targetPath, ops.lstat);
+  if (pre !== undefined && !pre.isFile) throw nonRegular(targetPath);
   if (pre === undefined) {
-    if (!create) throw new AssetsTargetError(`Assets target does not exist: ${realPath}`);
-    ops.mkdirp(dirname(realPath));
+    if (!create) throw new AssetsTargetError(`Assets target does not exist: ${targetPath}`);
+    ops.mkdirp(dirname(targetPath));
   }
-
-  const lockPath = assetsLockPath(realPath);
-  const lockOptions = options?.wait === undefined ? { argv } : { wait: options.wait, argv };
+  const lockPath = assetsLockPath(targetPath);
+  const lockOpts = options?.wait === undefined ? { argv } : { wait: options.wait, argv };
   return withAssetsLock(
-    realPath,
+    targetPath,
     () => {
-      sweepStaleTemps(dirname(realPath), nowMs(), ops);
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        const base = readSnapshot(realPath, ops, create);
+      sweepStaleTemps(dirname(targetPath), (options?.nowMs ?? Date.now)(), ops);
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const base = readSnapshot(targetPath, ops, create);
         if (base === "changed") continue;
         const next = transform({ bytes: Buffer.from(base.bytes), exists: base.exists });
-        if (next === undefined || (base.exists && next.equals(base.bytes))) {
-          return {
-            wrote: false,
-            targetPath: realPath,
-            lockPath,
-            attempts: attempt,
-            bytes: base.bytes,
-          };
-        }
-        if (commitStaged(realPath, base, next, attempt, durability, ops, options?.hooks)) {
-          return { wrote: true, targetPath: realPath, lockPath, attempts: attempt, bytes: next };
-        }
+        if (next === undefined || (base.exists && next.equals(base.bytes)))
+          return { wrote: false, targetPath, lockPath, attempts: attempt, bytes: base.bytes };
+        if (commitStaged(targetPath, base, next, attempt, durability, ops, options?.hooks))
+          return { wrote: true, targetPath, lockPath, attempts: attempt, bytes: next };
       }
-      throw new AssetsContentionError("concurrent-modification", realPath, argv);
+      throw new AssetsContentionError("concurrent-modification", targetPath, argv);
     },
-    lockOptions,
+    lockOpts,
   );
 }

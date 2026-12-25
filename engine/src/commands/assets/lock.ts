@@ -5,13 +5,36 @@ import type { LockDbHandle, Settings } from "../../index-store/locks.ts";
 import { lockFilePath, pySplit } from "../landing/forge/state-files.ts";
 import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
 
-export const ASSETS_LOCK_WAIT: Settings = { timeout: 15_000, min: 1_000, max: 10_000 };
+const ASSETS_LOCK_WAIT: Settings = { timeout: 15_000, min: 1_000, max: 10_000 };
+type AssetsContentionReason = "lock-timeout" | "concurrent-modification";
+type AssetsLockOptions = {
+  readonly wait?: Settings;
+  readonly argv?: readonly string[];
+  readonly hold?: typeof holdLockDb;
+  readonly tryHold?: typeof tryLockDb;
+};
 
-export type AssetsContentionReason = "lock-timeout" | "concurrent-modification";
+function quoteSingleLine(value: string): string {
+  let hasControl = false;
+  let out = "";
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i] ?? "";
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      hasControl = true;
+      if (ch === "\n") out += "\\n";
+      else if (ch === "\r") out += "\\r";
+      else if (ch === "\t") out += "\\t";
+      else out += `\\x${code.toString(16).padStart(2, "0")}`;
+    } else if (ch === "\\" || ch === "'") out += `\\${ch}`;
+    else out += ch;
+  }
+  return hasControl ? `$'${out}'` : shellQuote(value);
+}
 
-export function formatContentionAction(path: string, argv: readonly string[]): string {
+function formatContentionAction(path: string, argv: readonly string[]): string {
   const target = path.replaceAll("\r", " ").replaceAll("\n", " ");
-  const command = argv.length > 0 ? argv.map(shellQuote).join(" ") : "orch.py";
+  const command = argv.length > 0 ? argv.map(quoteSingleLine).join(" ") : "orch.py";
   return `action: another orch call is changing ${target}; rerun ${command} when it finishes`;
 }
 
@@ -37,13 +60,6 @@ export class AssetsTargetError extends Error {
   }
 }
 
-export type AssetsLockOptions = {
-  readonly wait?: Settings;
-  readonly argv?: readonly string[];
-  readonly hold?: typeof holdLockDb;
-  readonly tryHold?: typeof tryLockDb;
-};
-
 export function assetsLockPath(realPath: string): string {
   const lock = `${realPath}.lock.sqlite`;
   const [directory, fileName] = pySplit(lock);
@@ -52,17 +68,11 @@ export function assetsLockPath(realPath: string): string {
   return lockFilePath(directory, `assets.${digest}.lock.sqlite`);
 }
 
-function acquireHandle(
-  realPath: string,
-  lockPath: string,
-  options?: AssetsLockOptions,
-): LockDbHandle {
-  const wait = options?.wait ?? ASSETS_LOCK_WAIT;
-  const argv = options?.argv ?? [];
-  const hold = options?.hold ?? holdLockDb;
-  const tryHold = options?.tryHold ?? tryLockDb;
+function acquireHandle(realPath: string, lockPath: string, opts?: AssetsLockOptions): LockDbHandle {
+  const hold = opts?.hold ?? holdLockDb;
+  const tryHold = opts?.tryHold ?? tryLockDb;
   try {
-    return hold(lockPath, wait);
+    return hold(lockPath, opts?.wait ?? ASSETS_LOCK_WAIT);
   } catch {
     let last: LockDbHandle | undefined;
     try {
@@ -71,7 +81,8 @@ function acquireHandle(
       const detail = error instanceof Error ? error.message : String(error);
       throw new AssetsTargetError(`Assets lock is unusable (${lockPath}): ${detail}`);
     }
-    if (last === undefined) throw new AssetsContentionError("lock-timeout", realPath, argv);
+    if (last === undefined)
+      throw new AssetsContentionError("lock-timeout", realPath, opts?.argv ?? []);
     return last;
   }
 }
@@ -84,8 +95,8 @@ function releaseQuietly(handle: LockDbHandle): void {
   }
 }
 
-export function withAssetsLock<T>(realPath: string, work: () => T, options?: AssetsLockOptions): T {
-  const handle = acquireHandle(realPath, assetsLockPath(realPath), options);
+export function withAssetsLock<T>(realPath: string, work: () => T, opts?: AssetsLockOptions): T {
+  const handle = acquireHandle(realPath, assetsLockPath(realPath), opts);
   try {
     return work();
   } finally {
