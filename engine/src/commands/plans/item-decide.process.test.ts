@@ -215,6 +215,9 @@ const cases: Case[] = [
   ]),
   decide("answer from owner thread", ["p.md", "b", "approved", "--source", "t-1", ...NOW]),
   decide("answer without source", ["p.md", "b", "  go ahead  ", ...NOW]),
+  decide("answer beside an unblock marker", ["p.md", "b", "go", ...NOW], {
+    files: { "p.md": plan([askRow], { extra: ["Owner thread: t-1", unblockMark] }) },
+  }),
   decide("needs-owner transitions to blocked", ["p.md", "c", "ship it", "--source", "t-9", ...NOW]),
   decide(
     "append to existing Decisions column",
@@ -295,8 +298,7 @@ const cases: Case[] = [
       "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "a", "step": "s", "state": "p"}}`,
     },
   }),
-  item("existing unblock marker defers", ["p.md", "b", "--no-needs-owner", ...NOW], {
-    defers: true,
+  item("existing unblock marker takes the ID", ["p.md", "b", "--no-needs-owner", ...NOW], {
     files: { "p.md": plan([askRow], { extra: ["Owner thread: t-1", unblockMark] }) },
   }),
   item("harness env without Owner thread defers", ["p.md", "a", "--note", "x", ...NOW], {
