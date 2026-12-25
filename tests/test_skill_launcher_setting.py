@@ -341,7 +341,7 @@ class AllowList(unittest.TestCase):
                 path.write_text(RUNTIME + f"    engine_install: {value}\n")
                 result = subprocess.run(
                     [sys.executable, base.SKILL / "scripts/orch.py", "check", "--assets", path],
-                    env={"HOME": temp.name, "PATH": "/usr/bin:/bin"},
+                    env={"HOME": temp.name, "PATH": "/usr/bin:/bin", "_AO_HANDED_OFF": "1"},
                     capture_output=True,
                     text=True,
                 )

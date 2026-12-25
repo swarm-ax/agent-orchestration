@@ -247,7 +247,7 @@ for (const spec of cases) {
         encoding: "utf8",
         input: "",
         timeout: 60_000,
-        env: { ...env, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1" },
+        env: { ...env, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
       });
       const after = [listing(home), listing(work)];
       if (spec.defers === true) {

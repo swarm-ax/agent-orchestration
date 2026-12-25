@@ -248,7 +248,7 @@ export function play(
       const done = spawnSync(orch.file, [...orch.lead, ...run], {
         cwd: box.work,
         encoding: "utf8",
-        env,
+        env: { ...env, _AO_HANDED_OFF: "1" },
       });
       results.push({ code: done.status, stdout: done.stdout, stderr: done.stderr });
       continue;

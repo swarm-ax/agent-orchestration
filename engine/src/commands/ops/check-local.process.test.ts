@@ -31,7 +31,7 @@ function compare(local: string | undefined, args: string[] = [], assets = ""): R
     if (port.status === "defer") return port;
     const run = spawnSync("python3", ["-I", orch, "check", ...argv], {
       cwd: dir,
-      env: env(dir),
+      env: { ...env(dir), _AO_HANDED_OFF: "1" },
       encoding: "utf8",
       timeout: 30_000,
     });
@@ -191,7 +191,7 @@ await test("local catalog beside a path that goes through a link", () => {
     const port = runOpsCommand("check", argv, { cwd: dir, env: env(dir) });
     const run = spawnSync("python3", ["-I", orch, "check", ...argv], {
       cwd: dir,
-      env: env(dir),
+      env: { ...env(dir), _AO_HANDED_OFF: "1" },
       encoding: "utf8",
       timeout: 30_000,
     });

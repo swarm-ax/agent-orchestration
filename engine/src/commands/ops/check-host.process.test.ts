@@ -18,7 +18,7 @@ function both(dir: string, args: string[], env: Record<string, string>, script =
   const full = { HOME: dir, PATH: process.env.PATH ?? "/usr/bin:/bin", ...env };
   const run = spawnSync("python3", ["-I", script, "check", ...args], {
     cwd: dir,
-    env: full,
+    env: { ...full, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
     timeout: 30_000,
   });

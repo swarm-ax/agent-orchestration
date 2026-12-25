@@ -118,7 +118,7 @@ function python(command: string, argv: string[]): Run {
       encoding: "utf8",
       input: "",
       timeout: 60_000,
-      env: { ...env, PYTHONDONTWRITEBYTECODE: "1" },
+      env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
     });
     return { code: done.status, stdout: done.stdout, stderr: done.stderr };
   });

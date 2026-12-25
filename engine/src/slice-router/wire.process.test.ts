@@ -67,6 +67,7 @@ function expectHandled(args: string[], env: Record<string, string>, assets?: str
   try {
     const expected = run(orch.file, [...orch.lead, ...args], dir, {
       PATH: process.env.PATH ?? "",
+      _AO_HANDED_OFF: "1",
     });
     const actual = viaCli(args, dir, env);
     assert.equal(actual.stderr.includes(bridgeFailure), false, actual.stderr);
@@ -160,7 +161,7 @@ await test("an assets path that is a pipe is left for Python to read", () => {
   const dir = sandbox();
   try {
     // A shell pipe (not spawnSync's socket) so that `/dev/stdin` can be opened by path.
-    const piped = (file: string, args: string[]) =>
+    const piped = (file: string, args: string[], extra: Record<string, string> = {}) =>
       spawnSync("sh", ["-c", 'printf "%s" "$TIERS" | exec "$@"', "sh", file, ...args], {
         cwd: dir.cwd,
         encoding: "utf8",
@@ -172,9 +173,12 @@ await test("an assets path that is a pipe is left for Python to read", () => {
           PATH: process.env.PATH ?? "",
           AGENT_ORCHESTRATION_ASSETS: "/dev/stdin",
           TIERS: tiers,
+          ...extra,
         },
       });
-    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric]);
+    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric], {
+      _AO_HANDED_OFF: "1",
+    });
     const actual = piped(process.execPath, [cli, "classify", ...rubric]);
     assert.deepEqual([actual.status, actual.stdout], [expected.status, expected.stdout]);
     assert.ok(actual.stdout.includes("orchestrator: T4"), actual.stdout);
@@ -209,7 +213,7 @@ await test("a FIFO with a writer waiting is left for Python, which still reads i
     assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
     // The writer starts first and waits for a reader; the command must be the reader it gets.
     const script = 'printf "%s" "$TIERS" > "$FIFO" & sleep 0.2; "$@"; code=$?; wait; exit $code';
-    const piped = (file: string, args: string[]) =>
+    const piped = (file: string, args: string[], extra: Record<string, string> = {}) =>
       spawnSync("sh", ["-c", script, "sh", file, ...args], {
         cwd: dir.cwd,
         encoding: "utf8",
@@ -222,9 +226,12 @@ await test("a FIFO with a writer waiting is left for Python, which still reads i
           AGENT_ORCHESTRATION_ASSETS: fifo,
           FIFO: fifo,
           TIERS: tiers,
+          ...extra,
         },
       });
-    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric]);
+    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric], {
+      _AO_HANDED_OFF: "1",
+    });
     const actual = piped(process.execPath, [cli, "classify", ...rubric]);
     assert.deepEqual([actual.status, actual.stdout], [expected.status, expected.stdout]);
     assert.ok(actual.stdout.includes("orchestrator: T4"), actual.stdout);
