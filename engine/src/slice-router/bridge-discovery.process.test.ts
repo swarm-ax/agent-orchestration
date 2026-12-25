@@ -226,3 +226,139 @@ providers:
     assert.deepEqual(readDiscoveryCache(cachePath)?.pairs, ["pool_alpha_1:m1", "pool_alpha_2:m2"]);
   });
 });
+
+void test("B2 F1-F3 & design 5.4: exhaust, launch spec, abbreviated flags, global --harness, non-T3 prefix", () => {
+  withTemp((dir) => {
+    const assets = join(dir, "assets.yaml");
+    const assetsMap = writeMinimalAssets(assets);
+    const t3Env = {
+      HOME: dir,
+      XDG_STATE_HOME: join(dir, "state"),
+      AGENT_ORCHESTRATION_ASSETS: assets,
+      T3CODE_THREAD_ID: "t-1",
+      AO_ENGINE: "hybrid",
+    };
+    const t3Cache = discoveryCachePath({ harness: "t3", env: t3Env });
+    writeDiscoveryCache(
+      t3Cache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        assets: assetsMap,
+        providers: [
+          { id: "claude", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
+    );
+
+    assert.deepEqual(prepareBridgeArgv(["exhaust", "codex", "limit"], { env: t3Env, cwd: dir }), {
+      status: "run",
+      argv: ["exhaust", "codex", "limit"],
+    });
+    assert.deepEqual(
+      prepareBridgeArgv(["exhaust", "codex", "limit", "--self", "--coordination", "1"], {
+        env: t3Env,
+        cwd: dir,
+      }),
+      {
+        status: "run",
+        argv: [
+          "exhaust",
+          "codex",
+          "limit",
+          "--self",
+          "--coordination",
+          "1",
+          "--available",
+          `@${t3Cache}`,
+        ],
+      },
+    );
+
+    const specWithAvail = join(dir, "task.launch.yaml");
+    writeFileSync(specWithAvail, "available: claude:claude-opus-5-5,codex:gpt-6-2-sol\n", "utf8");
+    assert.deepEqual(prepareBridgeArgv(["launch", specWithAvail], { env: t3Env, cwd: dir }), {
+      status: "run",
+      argv: ["launch", specWithAvail],
+    });
+
+    assert.deepEqual(
+      prepareBridgeArgv(
+        ["escalate", "--ref", "item-1", "--avail", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
+        {
+          env: t3Env,
+          cwd: dir,
+        },
+      ),
+      {
+        status: "run",
+        argv: [
+          "escalate",
+          "--ref",
+          "item-1",
+          "--avail",
+          "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+        ],
+      },
+    );
+
+    assert.deepEqual(
+      prepareBridgeArgv(["launch", "--harness", "codex", "task.yaml"], { env: t3Env, cwd: dir }),
+      { status: "run", argv: ["launch", "--harness", "codex", "task.yaml"] },
+    );
+
+    const codexEnv = {
+      HOME: dir,
+      XDG_STATE_HOME: join(dir, "state"),
+      AGENT_ORCHESTRATION_ASSETS: assets,
+      CODEX_THREAD_ID: "c-1",
+      AO_ENGINE: "hybrid",
+    };
+    const codexCache = discoveryCachePath({ harness: "codex", env: codexEnv });
+    writeDiscoveryCache(
+      codexCache,
+      buildDiscoveryCache({
+        harness: "codex",
+        source: "file",
+        assets: assetsMap,
+        providers: [{ id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] }],
+      }),
+    );
+
+    assert.deepEqual(
+      prepareBridgeArgv(["escalate", "--ref", "item-1"], { env: codexEnv, cwd: dir }),
+      {
+        status: "run",
+        argv: [
+          "--harness",
+          "codex",
+          "escalate",
+          "--ref",
+          "item-1",
+          "--available",
+          `@${codexCache}`,
+        ],
+      },
+    );
+
+    assert.deepEqual(
+      prepareBridgeArgv(["--harness", "codex", "escalate", "--ref", "item-1"], {
+        env: t3Env,
+        cwd: dir,
+      }),
+      {
+        status: "run",
+        argv: [
+          "--harness",
+          "codex",
+          "escalate",
+          "--ref",
+          "item-1",
+          "--available",
+          `@${codexCache}`,
+        ],
+      },
+    );
+  });
+});

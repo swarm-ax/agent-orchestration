@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -190,5 +190,39 @@ providers:
     assert.ok(rDrop.stdout.includes("pool_beta_1"));
     const rReplace = runDiscover(["--from", dropPool, "--replace"], { env, cwd: dir, now: NOW });
     assert.equal(rReplace.exitCode, 0);
+  });
+});
+
+void test("F5 & F6: discover rejects unknown flags and formats write errors with one action line", () => {
+  withTemp((dir) => {
+    const cap = join(dir, "cap.json");
+    writeFileSync(
+      cap,
+      JSON.stringify({
+        providers: [{ providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] }],
+      }),
+      "utf8",
+    );
+    const env = { HOME: dir, XDG_STATE_HOME: join(dir, "state"), T3CODE_THREAD_ID: "t-1" };
+
+    const unknown = runDiscover(["--from", cap, "--bogus-flag"], { env, cwd: dir, now: NOW });
+    assert.equal(unknown.exitCode, 1);
+    assert.ok(unknown.stdout.includes("--bogus-flag"));
+    assert.ok(unknown.stdout.includes("action:"));
+
+    const roState = join(dir, "ro-state");
+    mkdirSync(roState, { mode: 0o500 });
+    try {
+      const unwritable = runDiscover(["--from", cap], {
+        env: { ...env, XDG_STATE_HOME: roState },
+        cwd: dir,
+        now: NOW,
+      });
+      assert.equal(unwritable.exitCode, 1);
+      assert.ok(unwritable.stdout.includes("action:"));
+      assert.ok(!unwritable.stdout.includes("at "));
+    } finally {
+      chmodSync(roState, 0o700);
+    }
   });
 });

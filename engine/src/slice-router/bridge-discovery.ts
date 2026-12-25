@@ -25,6 +25,27 @@ function toPlain(value: YamlValue): unknown {
   return Array.isArray(value) ? value.map(toPlain) : value;
 }
 
+function splitLeadingHarness(argv: readonly string[]): {
+  command?: string | undefined;
+  subArgv: readonly string[];
+  globalHarness?: string | undefined;
+} {
+  let i = 0;
+  let globalHarness: string | undefined;
+  while (i < argv.length) {
+    const t = argv[i] ?? "";
+    const eq = t.indexOf("=");
+    const name = eq < 0 ? t : t.slice(0, eq);
+    if (name.startsWith("--") && name.length >= 4 && "--harness".startsWith(name)) {
+      globalHarness = eq >= 0 ? t.slice(eq + 1) : argv[i + 1];
+      i += eq >= 0 ? 1 : 2;
+      continue;
+    }
+    break;
+  }
+  return { command: argv[i], subArgv: argv.slice(i + 1), globalHarness };
+}
+
 export function applyDiscoveryBridge(
   argv: readonly string[],
   opts: {
@@ -35,13 +56,14 @@ export function applyDiscoveryBridge(
     stderr?: ((text: string) => void) | undefined;
   },
 ): BridgeArgvResult {
-  const command = argv[0];
+  const { command, subArgv, globalHarness } = splitLeadingHarness(argv);
   if (command === undefined) return { status: "run", argv: [...argv] };
   const admitted = admitDiscovery({
     command,
-    argv: argv.slice(1),
+    argv: subArgv,
     env: opts.env,
     cwd: opts.cwd,
+    globalHarness,
     read: opts.read,
   });
   if (admitted.kind === "held") {
@@ -51,16 +73,22 @@ export function applyDiscoveryBridge(
     else if (admitted.stderr !== "") writeSync(2, admitted.stderr);
     return { status: "exit", code: admitted.exitCode };
   }
+  if (admitted.kind === "admitted" && admitted.offlineNote !== undefined) {
+    if (opts.stderr !== undefined) opts.stderr(admitted.offlineNote);
+    else writeSync(2, admitted.offlineNote);
+  }
   if (
     admitted.kind === "admitted" &&
     admitted.event === "admit_cache" &&
     admitted.cachePath !== undefined
   ) {
-    if (admitted.offlineNote !== undefined) {
-      if (opts.stderr !== undefined) opts.stderr(admitted.offlineNote);
-      else writeSync(2, admitted.offlineNote);
-    }
-    return { status: "run", argv: [...argv, "--available", `@${admitted.cachePath}`] };
+    const needPrefix =
+      admitted.harness !== undefined &&
+      admitted.harness !== "t3" &&
+      globalHarness === undefined &&
+      (opts.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "";
+    const prefix = needPrefix ? ["--harness", admitted.harness as string] : [];
+    return { status: "run", argv: [...prefix, ...argv, "--available", `@${admitted.cachePath}`] };
   }
   return { status: "run", argv: [...argv] };
 }

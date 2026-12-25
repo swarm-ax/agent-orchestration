@@ -1,4 +1,5 @@
 import { readSync } from "node:fs";
+import { dirname } from "node:path";
 import process from "node:process";
 
 import {
@@ -53,6 +54,27 @@ const fail = (message: string, actionLine: string): DiscoverResult => ({
   stderr: "",
 });
 
+const VALUED_FLAGS = new Set(["--from", "--harness", "--environment-id", "--source", "--assets"]);
+const SWITCH_FLAGS = new Set(["--replace", "-h", "--help"]);
+
+function checkUnknownArgs(argv: readonly string[]): DiscoverResult | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const t = argv[i] ?? "";
+    const eq = t.indexOf("=");
+    const name = eq < 0 ? t : t.slice(0, eq);
+    if (SWITCH_FLAGS.has(name) && eq < 0) continue;
+    if (VALUED_FLAGS.has(name)) {
+      if (eq < 0) i++;
+      continue;
+    }
+    return fail(
+      `unknown argument ${t}`,
+      `remove ${t} and rerun scripts/orch discover --from <file>`,
+    );
+  }
+  return undefined;
+}
+
 function parseDiscoverArgs(
   argv: readonly string[],
   env: DiscoveryEnv,
@@ -60,6 +82,8 @@ function parseDiscoverArgs(
   | { ok: true; from: string; source: DiscoverySource; harness: string }
   | { ok: false; res: DiscoverResult } {
   if (hasHelpFlag(argv)) return { ok: false, res: { exitCode: 0, stdout: USAGE, stderr: "" } };
+  const bad = checkUnknownArgs(argv);
+  if (bad !== undefined) return { ok: false, res: bad };
   const from = extractFlag(argv, "--from");
   if (from === undefined || from.trim() === "")
     return {
@@ -153,7 +177,15 @@ export function runDiscover(
   });
   if (!integrity.ok)
     return { exitCode: 1, stdout: formatIntegrityIssues(integrity.issues), stderr: "" };
-  writeDiscoveryCache(cachePath, candidate);
+  try {
+    writeDiscoveryCache(cachePath, candidate);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return fail(
+      `cannot write discovery cache ${cachePath}: ${msg}`,
+      `ensure ${dirname(cachePath)} is writable (or set XDG_STATE_HOME / AO_DISCOVERY_FILE) and rerun discover`,
+    );
+  }
   return {
     exitCode: 0,
     stdout: `ok: saved ${args.harness} discovery (${candidate.providers.length} providers, ${candidate.pairs.length} pairs) to ${cachePath}\n`,

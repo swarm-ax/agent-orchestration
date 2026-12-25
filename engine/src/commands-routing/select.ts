@@ -1,6 +1,6 @@
 import { helpText } from "../commands/shared/help.ts";
 import { openPolicy } from "../host/policy.ts";
-import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
 import {
   admitDiscovery,
@@ -156,13 +156,23 @@ function resolveSelectOffers(
     return {
       held: { kind: "handled", exitCode: 1, stdout: admitted.stdout, stderr: admitted.stderr },
     };
-  const offlineNote = admitted.kind === "admitted" ? (admitted.offlineNote ?? "") : "";
+  if (!flags.has("--available") && (admitted.kind !== "admitted" || admitted.pairs === undefined))
+    usageError(
+      SELECT,
+      "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
+    );
   const pairs = flags.has("--available")
     ? offeredPairs(text(flags, "--available"), env, "select")
     : admitted.kind === "admitted" && admitted.pairs !== undefined
       ? admitted.pairs
       : [];
-  return { pairs, offlineNote };
+  return { pairs, offlineNote: admitted.kind === "admitted" ? (admitted.offlineNote ?? "") : "" };
+}
+
+function withOfflineNote(res: RoutingResult, note: string): RoutingResult {
+  return note !== "" && res.kind === "handled"
+    ? { kind: "handled", exitCode: res.exitCode, stdout: res.stdout, stderr: note + res.stderr }
+    : res;
 }
 
 /**
@@ -178,68 +188,67 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
     const resolved = resolveSelectOffers(flags, argv, env);
     if ("held" in resolved) return resolved.held;
     const { pairs, offlineNote } = resolved;
-    const done = selectCore(flags, pairs, env);
-    return offlineNote !== "" && done.kind === "handled"
-      ? { ...done, stderr: offlineNote + done.stderr }
-      : done;
+    const phased = flags.has("--phase") || flags.has("--current");
+    if (flags.has("--ui")) deferNow("--ui needs Python");
+    const item = ITEM.find((name) => flags.has(name));
+    if (item !== undefined) return selectItem(item, flags, pairs, env);
+    // Python reads the rubric before any of these, and refuses a bad one first.
+    if (flags.has("--rubric")) deferNow("a rubric needs Python");
+    // With an assets.yaml Python validates it and the host around it before any of these.
+    const present = assetsPresent(env);
+    if (!present) {
+      requireEmptySandbox(env);
+      // Python asks to repair an unreadable policy before it refuses, with or without assets.
+      // Without git, Python too reads the policy of the working directory.
+      requireReadablePolicy(env.repoRoot || env.cwd);
+    }
+    const decided = (rc: number, ...lines: string[]): RoutingResult => {
+      if (present) requireRefusalHost(env, pairs, { select: true });
+      return handled(rc, lines);
+    };
+    const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
+    if (pairs.length === 0) return decided(2, NO_OFFERS);
+    const bad = badPairs(pairs);
+    if (bad.length > 0)
+      return stop(
+        1,
+        "note: --available entries are not provider:model: " + badPairsNote(bad),
+        "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
+      );
+    const role = text(flags, "--role");
+    const implementer = text(flags, "--implementer");
+    const effective = role || (implementer !== "" ? "reviewer" : "implementer");
+    const refused = roleRefusal(flags, effective);
+    if (refused !== undefined) return stop(1, ...refused);
+    if (role === "orchestrator") {
+      if (!present || phased) return deferNow("ranking needs assets alone");
+      return withOfflineNote(
+        selectLadder(
+          {
+            coordination: text(flags, "--coordination"),
+            ignored: ["--complexity", "--risk"].filter((name) => text(flags, name) !== ""),
+            pairs,
+          },
+          env,
+        ),
+        offlineNote,
+      );
+    }
+    if (!present || phased || flags.has("--coordination"))
+      return deferNow("ranking needs assets alone");
+    return withOfflineNote(
+      selectRanked(
+        {
+          role: effective,
+          explicit: role !== "",
+          implementer,
+          complexity: text(flags, "--complexity"),
+          risk: text(flags, "--risk"),
+          pairs,
+        },
+        env,
+      ),
+      offlineNote,
+    );
   });
-}
-
-function selectCore(flags: Flags, pairs: readonly string[], env: RoutingEnv): RoutingResult {
-  const phased = flags.has("--phase") || flags.has("--current");
-  if (flags.has("--ui")) deferNow("--ui needs Python");
-  const item = ITEM.find((name) => flags.has(name));
-  if (item !== undefined) return selectItem(item, flags, pairs, env);
-  // Python reads the rubric before any of these, and refuses a bad one first.
-  if (flags.has("--rubric")) deferNow("a rubric needs Python");
-  // With an assets.yaml Python validates it and the host around it before any of these.
-  const present = assetsPresent(env);
-  if (!present) {
-    requireEmptySandbox(env);
-    // Python asks to repair an unreadable policy before it refuses, with or without assets.
-    // Without git, Python too reads the policy of the working directory.
-    requireReadablePolicy(env.repoRoot || env.cwd);
-  }
-  const decided = (rc: number, ...lines: string[]): RoutingResult => {
-    if (present) requireRefusalHost(env, pairs, { select: true });
-    return handled(rc, lines);
-  };
-  const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
-  if (pairs.length === 0) return decided(2, NO_OFFERS);
-  const bad = badPairs(pairs);
-  if (bad.length > 0)
-    return stop(
-      1,
-      "note: --available entries are not provider:model: " + badPairsNote(bad),
-      "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
-    );
-  const role = text(flags, "--role");
-  const implementer = text(flags, "--implementer");
-  const effective = role || (implementer !== "" ? "reviewer" : "implementer");
-  const refused = roleRefusal(flags, effective);
-  if (refused !== undefined) return stop(1, ...refused);
-  if (role === "orchestrator") {
-    if (!present || phased) return deferNow("ranking needs assets alone");
-    return selectLadder(
-      {
-        coordination: text(flags, "--coordination"),
-        ignored: ["--complexity", "--risk"].filter((name) => text(flags, name) !== ""),
-        pairs,
-      },
-      env,
-    );
-  }
-  if (!present || phased || flags.has("--coordination"))
-    return deferNow("ranking needs assets alone");
-  return selectRanked(
-    {
-      role: effective,
-      explicit: role !== "",
-      implementer,
-      complexity: text(flags, "--complexity"),
-      risk: text(flags, "--risk"),
-      pairs,
-    },
-    env,
-  );
 }
