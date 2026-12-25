@@ -7,13 +7,15 @@ import {
   type StatePrefixes,
 } from "../../plan-catalog/states.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
+import { pyDumpsCompact } from "../landing/forge/executable.ts";
 import { isDict, pyJsonLoads, type PyJson } from "../landing/forge/py-json.ts";
+import { Defer } from "../review/report-text.ts";
 import { deferNow } from "../shared/result.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
 
 // The Items table `orch_plans.py` reads and rewrites, for the plans this port decides: opaque text, an
-// explicit ID column and every canonical column already present. Anything that would add a column,
-// mint an ID or touch an existing `orch:unblocked` marker defers before a byte is written.
+// explicit ID column and every canonical column already present. Anything that would add a column
+// or mint an ID defers before a byte is written.
 
 /** `(key, pattern)` in the oracle's order: each header cell goes to the first key that matches it. */
 const SOURCES: ReadonlyArray<readonly [string, string]> = [
@@ -41,7 +43,6 @@ const EXTRA_HEADERS = new Map([
 export const OWNER = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
 const CLOSED = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
 const UNBLOCKED = pythonRegex(String.raw`^<!-- orch:unblocked (.+) -->\Z`);
-const PLAIN_ID = pythonRegex(String.raw`^[A-Za-z0-9._-]+\Z`);
 const TERMINATOR = pythonRegex(String.raw`[\r\n]+\Z`);
 const ENDS = pythonRegex(String.raw`[\r\n]\Z`);
 
@@ -105,24 +106,32 @@ export function unescape(cell: string): string {
 const escape = (value: string): string => value.replaceAll("\\", "\\\\").replaceAll("|", "\\|");
 
 const DEFAULT = fold(defaultStatePrefixes);
-/** `_state_kind`; `undefined` is a state no group names (`folded`: the casefolded `board.state_prefixes`). */
-/** `_unblock_times(plan)[1].get(id)`: what the first `orch:unblocked` marker of Current state holds. */
-export function unblockedAt(plan: Plan, { start }: Layout, id: string): PyJson | undefined {
+
+/** `_unblock_times`: the first `orch:unblocked` marker of Current state, its line and what it holds
+ * (nothing when it is not a JSON object). */
+function unblockTimes(plan: Plan, start: number): [number | undefined, Map<string, PyJson>] {
   const [open] = plan.span ?? deferNow("no Current state");
-  for (const line of plan.plain.slice(open + 1, start)) {
-    const match = UNBLOCKED.exec(rstrip(line));
+  const none = new Map<string, PyJson>();
+  for (let at = open + 1; at < start; at++) {
+    const match = UNBLOCKED.exec(rstrip(plan.plain[at] ?? ""));
     if (match === null) continue;
     try {
       const times = pyJsonLoads(match[1] ?? "");
-      return isDict(times) ? times.get(id) : undefined;
+      return [at, isDict(times) ? new Map(times) : none];
     } catch (error) {
-      if (error instanceof JsonDecodeError) return undefined;
+      if (error instanceof JsonDecodeError) return [at, none];
+      if (error instanceof Defer) deferNow(`the unblock marker: ${error.message}`);
       throw error;
     }
   }
-  return undefined;
+  return [undefined, none];
 }
 
+/** `_unblock_times(plan)[1].get(id)`: what the first `orch:unblocked` marker of Current state holds. */
+export const unblockedAt = (plan: Plan, { start }: Layout, id: string): PyJson | undefined =>
+  unblockTimes(plan, start)[1].get(id);
+
+/** `_state_kind`; `undefined` is a state no group names (`folded`: the casefolded `board.state_prefixes`). */
 export const stateKind = (state: string, folded: StatePrefixes = DEFAULT): string | undefined =>
   kindOf(state, folded);
 
@@ -174,7 +183,8 @@ export function itemsLayout(plan: Plan): Layout | undefined {
   return undefined;
 }
 
-/** Adds the `orch:unblocked` marker to `result` for the rows that stop being blocked. */
+/** `_record_unblocks`: merges the rows that stop being blocked into the first `orch:unblocked`
+ * marker of `result`, or adds one first in Current state. */
 function markUnblocked(
   plan: Plan,
   { start, rows }: Layout,
@@ -193,12 +203,12 @@ function markUnblocked(
     );
   });
   if (moved.length === 0) return;
-  const ids = [...new Set(moved.map((row) => row.id))];
-  const marks = plan.plain.slice(open + 1, start).some((line) => UNBLOCKED.test(rstrip(line)));
-  if (marks || !ids.every((id) => PLAIN_ID.test(id)))
-    throw new Unsupported("an unblock marker needs Python");
-  const data = ids.map((id) => `"${id}":"${stamp}"`).join(",");
-  result.splice(open + 1, 0, `<!-- orch:unblocked {${data}} -->${eol}`);
+  const [at, times] = unblockTimes(plan, start);
+  for (const row of moved) times.set(row.id, stamp);
+  // The marker sits above the table, so the rebuilt table leaves its index as it was.
+  const marker = `<!-- orch:unblocked ${pyDumpsCompact(times)} -->${eol}`;
+  if (at === undefined) result.splice(open + 1, 0, marker);
+  else result[at] = marker;
 }
 
 /**

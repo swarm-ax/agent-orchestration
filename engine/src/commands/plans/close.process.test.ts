@@ -127,10 +127,7 @@ const cases: Case[] = [
     withPlan(plan("abc".split("").map((id) => `| ${id} | I | pending | | no | | | | |`))),
   ),
   close("a quoted item id", [], withPlan(plan(["| it's.1 | A | pending | | no | | | | |"]))),
-  close("an id that needs JSON escapes", [], {
-    ...withPlan(plan(['| a"b | A | blocked | | no | | | | |'])),
-    defers: true,
-  }),
+  close("an id with JSON escapes", [], withPlan(plan(['| a"b | A | blocked | | no | | | | |']))),
   close(
     "duplicate blocked ids",
     [],
@@ -181,10 +178,13 @@ const cases: Case[] = [
     [],
     withPlan(plan([done], ['<!-- orch:unblocked {"z":"2026-01-01T00:00:00+00:00"} -->'])),
   ),
-  close("an unblock marker while unblocking", [], {
-    ...withPlan(plan([stuck], ['<!-- orch:unblocked {"z":"2026"} -->'])),
-    defers: true,
-  }),
+  close(
+    "an unblock marker while unblocking a plain and an escaped ID",
+    [],
+    withPlan(
+      plan([stuck, stuck.replace("d", 'é"')], ['<!-- orch:unblocked {"\\u00e9\\"":"1"} -->']),
+    ),
+  ),
   close(
     "an unblock marker below the table",
     [],
