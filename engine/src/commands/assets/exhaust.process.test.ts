@@ -79,10 +79,10 @@ function makeEnv(sb: Sandbox, extra: Record<string, string | undefined> = {}): E
   };
 }
 
-function runPython(sb: Sandbox, argv: readonly string[]) {
+function runPython(sb: Sandbox, argv: readonly string[], now = NOW) {
   const res = spawnSync(
     "python3",
-    [ORCH_PY, "exhaust", ...argv, "--assets", sb.assets, "--now", NOW],
+    [ORCH_PY, "exhaust", ...argv, "--assets", sb.assets, "--now", now],
     {
       cwd: sb.root,
       encoding: "utf8",
@@ -197,6 +197,127 @@ await test("reset parsing, emoji note cap (F8), and provider byte-parity", () =>
       pySb.cleanup();
       tsSb.cleanup();
     }
+  }
+});
+
+const SAMPLED = BASIC.replace(
+  "    custom_key: 42",
+  `    custom_key: 42
+    used_percent: 95.0
+    windows:
+      - window: 5h
+        used_percent: 95.0
+        status: low
+        resets_at: 2026-12-25T11:40:00.123456+00:00
+      - window: 7d
+        used_percent: 23.0
+        status: ok
+        resets_at: 2026-12-31T13:00:00+00:00`,
+);
+const CUSTOM = `${BASIC}preferences:\n  capacity:\n    patterns: [temporarily saturated, STRASSE]\n    backoff_minutes: [3, 9]\n`;
+const EASTERN = `${BASIC}preferences:\n  quota_reset_timezone: America/New_York\n`;
+
+await test("real-host exhaust forms match Python output, assets bytes, and ledger rows", async (t) => {
+  const cases = [
+    ["sampled windows confirmed", SAMPLED, "resets in 2h"],
+    ["sampled windows preserved", SAMPLED, "resets in 5h"],
+    ["manual reset", BASIC.replace("    custom_key: 42", "    manual_reset: true"), "resets in 1h"],
+    ["ungrouped named scope", BASIC, "resets in 1h", ["--group", "secondary"]],
+    ["configured patterns with ordinary lock", CUSTOM, "resets in 1h"],
+    ["custom capacity requires a model", CUSTOM, " temporarily saturated "],
+    [
+      "custom capacity uses casefold and records cooldown",
+      CUSTOM,
+      "Straße",
+      ["--model", "claude-sonnet-5-5"],
+    ],
+    [
+      "capacity with mismatched provider",
+      CUSTOM,
+      "temporarily saturated",
+      ["--model", "codex:gpt-5"],
+    ],
+    ["quota overrides capacity", CUSTOM, "Weekly limit, temporarily saturated, resets in 1h"],
+    ["default capacity retry", BASIC, "503 Service Unavailable", ["--model", "claude-sonnet-5-5"]],
+    [
+      "named month uses now's year",
+      BASIC,
+      "resets Jan. 2nd, at 3am",
+      [],
+      "2027-01-01T00:30:00+14:00",
+    ],
+    ["named month with year and 24h time", EASTERN, "Dec 27, 2026 at 13:45 (UTC)"],
+    ["named month with no time", BASIC, "resets Dec 27"],
+    ["explicit UTC time", BASIC, "resets at 3am (UTC)"],
+    ["configured local time", EASTERN, "try again at 3pm."],
+    ["configured local time with non-zone parens", EASTERN, "(quota warning) resets at 3pm."],
+    [
+      "parentheses after time do not opt into explicit zone parsing",
+      EASTERN,
+      "resets at 3pm (tomorrow)",
+    ],
+    ["unknown explicit zone suppresses configured zone", EASTERN, "resets at 3pm (Invalid/Zone)"],
+    [
+      "DST gap moves to first valid minute",
+      EASTERN,
+      "resets at 2:30am",
+      [],
+      "2026-03-08T06:00:00+00:00",
+    ],
+    [
+      "DST fold uses first future instant",
+      EASTERN,
+      "resets at 1:30am",
+      [],
+      "2026-11-01T05:00:00+00:00",
+    ],
+    [
+      "DST fold uses second instant after first passes",
+      EASTERN,
+      "resets at 1:30am",
+      [],
+      "2026-11-01T05:45:00+00:00",
+    ],
+    ["dated DST gap retains fold-zero offset", BASIC, "2026-03-08 02:30 (America/New_York)"],
+    [
+      "first ISO date supplies offset",
+      EASTERN,
+      "2026-12-26 9:30+0330 or 2026-12-28T12:00Z (America/New_York)",
+    ],
+    [
+      "later ISO offset does not override first",
+      EASTERN,
+      "2026-12-26 9:30 or 2026-12-28T12:00Z (America/New_York)",
+    ],
+  ] as const;
+  for (const [name, yaml, msg, flags = [], now = NOW] of cases) {
+    await t.test(name, () => {
+      const [pySb, tsSb] = [makeSandbox(yaml), makeSandbox(yaml)];
+      try {
+        const argv = ["claude", msg, ...flags, "--run-id", "real-host", "--repo", "demo"];
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const py = runPython(pySb, argv, now);
+          const { result: ts } = runInWriteScope(() =>
+            runExhaust([...argv, "--assets", tsSb.assets, "--now", now], makeEnv(tsSb)),
+          );
+          assert.equal(ts.status, "handled", JSON.stringify(ts));
+          assert.equal(ts.exitCode, py.exitCode);
+          assert.equal(ts.stdout, py.stdout);
+          assert.equal(ts.stderr, py.stderr);
+          assert.equal(readFileSync(tsSb.assets, "utf8"), py.assetsBytes);
+          const tsRows = existsSync(tsSb.ledger)
+            ? readFileSync(tsSb.ledger, "utf8")
+                .trim()
+                .split("\n")
+                .map((row) => JSON.parse(row))
+            : [];
+          assert.deepEqual(tsRows.map(normRow), py.ledgerRows.map(normRow));
+        }
+      } finally {
+        pySb.cleanup();
+        tsSb.cleanup();
+      }
+    });
   }
 });
 
@@ -466,16 +587,6 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
       yaml: BASIC,
       argv: ["claude", "resets in \u0664h", "--repo", "demo"],
     },
-    {
-      name: "named-month defer",
-      yaml: BASIC,
-      argv: ["claude", "resets Dec 27, 3am", "--repo", "demo"],
-    },
-    {
-      name: "time-only UTC defer",
-      yaml: BASIC,
-      argv: ["claude", "resets at 3am (UTC)", "--repo", "demo"],
-    },
     { name: "F6 10:70", yaml: BASIC, argv: ["claude", "2026-12-26 10:70", "--repo", "demo"] },
     { name: "F6 10:00:75", yaml: BASIC, argv: ["claude", "2026-12-26 10:00:75", "--repo", "demo"] },
     { name: "F6 Jan 2 10:99", yaml: BASIC, argv: ["claude", "Jan 2 10:99", "--repo", "demo"] },
@@ -498,21 +609,6 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
       name: "BOM in assets",
       yaml: `\ufeff${BASIC}`,
       argv: ["claude", "resets in 1h", "--repo", "demo"],
-    },
-    {
-      name: "capacity message",
-      yaml: BASIC,
-      argv: ["claude", "503 Service Unavailable", "--repo", "demo"],
-    },
-    {
-      name: "manual_reset provider",
-      yaml: `version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\n  - id: claude\n    status: ok\n    manual_reset: true\n`,
-      argv: ["claude", "resets in 1h", "--repo", "demo"],
-    },
-    {
-      name: "non-UTC IANA zone",
-      yaml: BASIC,
-      argv: ["claude", "resets at 3am (America/New_York)", "--repo", "demo"],
     },
     {
       name: "invalid host-id",
