@@ -4,18 +4,17 @@ import { runItem } from "../../commands-plans/entry.ts";
 import { pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { asksOwner, badValue, changesOf, reviseQuestion, stripValues } from "./item-changes.ts";
 import * as m from "./item-meta.ts";
 import {
   assignThreads,
   inProgressAction,
   leftovers,
   MODES,
-  badThreads,
   storedTags,
   takeThreads,
   unrecognized,
   threadFlags,
-  threadsCell,
   type ThreadFlags,
 } from "./item-threads.ts";
 import {
@@ -49,6 +48,7 @@ const SPEC: Spec = {
     "--thread-harness": null,
     "--replace-thread": null,
     "--now": null,
+    "--needs-owner": null,
   },
   switches: ["--no-needs-owner", "--new", "--json"],
   required: [],
@@ -135,14 +135,18 @@ function validateItem(
     assignThreads(found.row, columns, threads, changes) ?? checkAfter(layout, found.row, changes);
   if (bad !== undefined) return { result: handled(1, [`action: ${bad}`]) };
   const nextKind = stateKind(state ?? found.row.state, host.folded);
-  const blocked = state !== undefined && (nextKind === "blocked" || nextKind === "needs-owner");
+  const blocked =
+    asksOwner(changes) ||
+    (state !== undefined && (nextKind === "blocked" || nextKind === "needs-owner"));
   const retro = state !== undefined && stateEffects(host, plan, found.row, changes, nextKind);
   return { found, nextState: state ?? found.row.state, nextKind, retro, blocked };
 }
 
 /** The columns the changed row needs and the table lacks, in the order the oracle appends them. */
 const addedColumns = (extra: ReadonlyMap<string, number>, changes: Map<string, string>): string[] =>
-  ["threads", "thread_harnesses"].filter((key) => changes.has(key) && !extra.has(key));
+  ["threads", "thread_harnesses", "asked_at", "rejected_decisions"].filter(
+    (key) => changes.has(key) && !extra.has(key),
+  );
 
 function applyItem(
   env: PlansEnv,
@@ -170,6 +174,7 @@ function applyItem(
     const columns = new Map([...layout.columns, ...extra]);
     const c = validateItem(host, plan, layout, sel, fields, creates, given, columns);
     if (c.result !== undefined) return { result: c.result };
+    reviseQuestion(c.found.row, extra, fields);
     const ref = fields.get("ref") ?? m.cellOf(c.found.row, layout.columns, "ref");
     if (!json && (fields.has("state") || fields.has("owner")))
       m.requireNoRoute(env, plan, ref, host);
@@ -241,30 +246,6 @@ function answerOf(
   ]);
 }
 
-/** The row fields the flags set, before the oracle's whitespace strip. */
-function changesOf(flags: Flags, ids: readonly string[] | undefined): Map<string, string> {
-  const changes = new Map<string, string>();
-  for (const k of ["state", "note", "ref", "after"] as const)
-    if (typeof flags.get(`--${k}`) === "string") changes.set(k, String(flags.get(`--${k}`)));
-  if (ids !== undefined) changes.set("threads", threadsCell(ids));
-  if (flags.has("--no-needs-owner")) changes.set("owner", "no");
-  return changes;
-}
-
-/** The first flag value the oracle refuses, before it strips them. */
-function badValue(changes: Map<string, string>, threads: ThreadFlags): string | undefined {
-  const bad = badThreads(threads);
-  if (bad !== undefined) return bad;
-  if ([...changes.values()].some((v) => v !== "" && !m.pyPrintable(v)))
-    return "use single-line item values";
-  return undefined;
-}
-
-/** The oracle's strip of every value. */
-function stripValues(changes: Map<string, string>): void {
-  for (const [k, v] of changes) changes.set(k, pyStrip(v));
-}
-
 /**
  * `item <plan> <id> --json` without a change: the row, read unlocked, and nothing written. A plan
  * that is not written gets no Owner thread advice (`_item_owner_action`).
@@ -312,7 +293,7 @@ function itemResult(
 
 /**
  * `orch.py item <plan> <id-or-title>` mutations on an existing row of a UTF-8 plan file.
- * The modes (`ready` is `item-ready.ts`), URL `--ref` (`://`), `--needs-owner`, `--dispatch`,
+ * The modes (`ready` is `item-ready.ts`), URL `--ref` (`://`), `--dispatch`,
  * `--complete-event`, `--from`, `--by-ref`, and blocked/needs-owner advisories defer.
  */
 export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
@@ -338,11 +319,11 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     if (typeof refRaw === "string" && refRaw.includes("://"))
       deferNow("--ref URL needs Python credential sanitizer");
     if (extras.length > 0) return unrecognized(sel, extras, env);
-    const { stamp } = m.parseNow(flags.get("--now"), env);
+    const { stamp, local } = m.parseNow(flags.get("--now"), env);
     const host = m.itemHost(env);
     const path = locateNamed(env, name);
     if (path === undefined && !plainName(name)) return runItem(argv, env);
-    const changes = changesOf(flags, taken.ids);
+    const changes = changesOf(flags, taken.ids, local);
     const bad = badValue(changes, threads);
     if (bad !== undefined) return fin(handled(1, [`action: ${bad}`]));
     stripValues(changes);
