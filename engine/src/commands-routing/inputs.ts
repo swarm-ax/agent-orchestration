@@ -39,7 +39,7 @@ function failAvailableFile(bad: string, env: RoutingEnv, command: string): never
       try {
         if (fs.lstatSync(p, { throwIfNoEntry: false }) === undefined) continue;
       } catch {
-        // Unreadable parent/path defers below.
+        // Unreadable path defers below.
       }
       deferNow("pause state may precede --available @file error");
     }
@@ -72,12 +72,13 @@ function openRegularAvailable(filePath: string, env: RoutingEnv, command: string
 }
 
 function readAvailableFile(filePath: string, env: RoutingEnv, command: string): string {
-  if (
+  const badPath =
     filePath.endsWith("/") ||
+    filePath.endsWith("/.") ||
+    filePath === "." ||
     filePath.split("/").includes("..") ||
-    env.cwd.split("/").includes("..")
-  )
-    deferNow("discovery file path form");
+    env.cwd.split("/").includes("..");
+  if (badPath) deferNow("discovery file path form");
   const fd = openRegularAvailable(filePath, env, command);
   try {
     if (!regularBounded(fs.fstatSync(fd))) deferNow("discovery file is special or oversized");
@@ -106,30 +107,30 @@ export function requireInlineText(raw: string): string {
 /** `--available` as the oracle normalises it: inline CSV or `@file` (capabilities JSON or pairs text). */
 export function offeredPairs(raw: string, env?: RoutingEnv, command?: string): string[] {
   if (nonAscii.test(raw)) deferNow("non-ASCII text");
-  if (raw.startsWith("@")) {
-    if (env === undefined || command === undefined) deferNow("discovery file needs routing env");
-    const filePath = raw.slice(1).trimStart();
-    if (filePath === "") failAvailableFile("@", env, command);
-    const parsed = parseAvailableFileContent(filePath, readAvailableFile(filePath, env, command));
-    if (!parsed.ok) {
-      if (parsed.defer === true) deferNow(parsed.reason);
-      failAvailableFile(parsed.reason, env, command);
-    }
-    if (
-      parsed.capabilities &&
-      (env.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "" &&
-      (env.env.T3CODE_THREAD_ID ?? "").trim() === "" &&
-      (env.env.CODEX_THREAD_ID ?? "").trim() !== ""
-    )
-      deferNow("capabilities JSON implies harness t3 over CODEX_THREAD_ID");
-    if (parsed.pairs.some((pair) => pair.includes(",") || nonAscii.test(pair)))
-      deferNow("discovery pair contains control characters or comma");
-    return parsed.pairs;
+  if (!raw.startsWith("@"))
+    return raw
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part !== "");
+  if (env === undefined || command === undefined) deferNow("discovery file needs routing env");
+  const filePath = raw.slice(1).trimStart();
+  if (filePath === "") failAvailableFile("@", env, command);
+  const parsed = parseAvailableFileContent(filePath, readAvailableFile(filePath, env, command));
+  if (!parsed.ok) {
+    if (parsed.defer === true) deferNow(parsed.reason);
+    failAvailableFile(parsed.reason, env, command);
   }
-  return raw
-    .split(",")
-    .map((part) => part.trim())
-    .filter((part) => part !== "");
+  const e = env.env;
+  if (
+    parsed.capabilities &&
+    (e.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "" &&
+    (e.T3CODE_THREAD_ID ?? "").trim() === "" &&
+    (e.CODEX_THREAD_ID ?? "").trim() !== ""
+  )
+    deferNow("capabilities JSON implies harness t3 over CODEX_THREAD_ID");
+  if (parsed.pairs.some((pair) => pair.includes(",") || nonAscii.test(pair)))
+    deferNow("discovery pair contains control characters or comma");
+  return parsed.pairs;
 }
 
 /**

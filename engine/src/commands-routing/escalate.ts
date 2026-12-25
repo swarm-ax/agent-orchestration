@@ -76,17 +76,12 @@ function missing(flags: Flags, catalog: models.Catalog): RoutingResult | null {
       `--complexity/--risk (required for --role ${role})`,
     );
   if (role !== "reviewer") return null;
-  const implementer = offeredText(text(flags, "--implementer"));
+  const implementer = requireInlineText(text(flags, "--implementer"));
   if (models.resolveImplementer(catalog, implementer) !== undefined) return null;
   return fix(
     "--implementer (the implementing model) is required for --role reviewer and must be in the catalog",
     "--implementer (required for --role reviewer; the implementing <model-id>)",
   );
-}
-
-/** Text the model lookup reads; `requireInlineText` owns the non-ASCII and `@` deferrals. */
-function offeredText(value: string): string {
-  return requireInlineText(value);
 }
 
 /** `_match_catalog_offer`: the exact route, or the one offer of that catalog model in the provider. */

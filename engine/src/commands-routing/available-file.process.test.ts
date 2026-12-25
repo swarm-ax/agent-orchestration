@@ -227,6 +227,31 @@ const deferred: Case[] = [
     files: { "caps.json": capsJson },
     reason: "discovery file path form",
   },
+  {
+    name: "trailing /. segment in @file path defers",
+    args: ["--available", "@caps.json/.", "--complexity", "standard", "--risk", "low"],
+    assets: null,
+    files: { "caps.json": capsJson },
+    reason: "discovery file path form",
+  },
+  {
+    name: "U+FEFF inside decoded model string defers",
+    args: ["--available", "@feff.json", "--complexity", "standard", "--risk", "low"],
+    assets: null,
+    files: {
+      "feff.json": '{"providers":[{"id":"claude","canRunChildTask":true,"models":["\\ufeff"]}]}',
+    },
+    reason: "capabilities JSON has odd provider shape",
+  },
+  {
+    name: ">4300-digit integer in JSON defers",
+    args: ["--available", "@bigint.json", "--complexity", "standard", "--risk", "low"],
+    assets: null,
+    files: {
+      "bigint.json": `{"providers":[{"id":"claude","canRunChildTask":true,"models":["m"]}],"n":${"9".repeat(4301)}}`,
+    },
+    reason: "discovery JSON has >4300-digit integer",
+  },
 ];
 
 await compare(ranked, deferred);
