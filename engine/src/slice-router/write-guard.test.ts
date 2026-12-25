@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -174,3 +174,77 @@ await test("writeGuard fallback messages stay single-line and runnable", () => {
   assert.equal((writeGuard(["log"]) ?? "").includes("orch.py history --last 5"), true);
   resetWrite();
 });
+
+/** The action line `writeGuard` gives `argv` after a write to `path`. */
+function actionAfter(argv: string[], path: string): string {
+  resetWrite();
+  markWrite(path);
+  const line = (writeGuard(argv) ?? "").split("\n")[1] ?? "";
+  resetWrite();
+  return line;
+}
+const landed = (check: string, command: string): string =>
+  `action: run ${check} to check whether the write landed before repeating ${command}`;
+
+// Each case gets an assets file named other than assets.yaml, reached through a link, with a quote
+// to escape.
+type Box = { real: string; link: string; checked: string };
+const named = "/tmp/ao cfg/assets.yaml";
+const byName = `scripts/orch check --assets '/tmp/ao cfg/assets.yaml'`;
+const guardCases: [
+  string,
+  (b: Box) => [argv: string[], path: string, line: string, env?: string],
+][] = [
+  [
+    "--assets names the file through a link",
+    (b) => [["followups", "--assets", b.link], b.real, landed(b.checked, "followups")],
+  ],
+  [
+    "--assets= names the file",
+    (b) => [["probe", `--assets=${b.real}`], b.real, landed(b.checked, "probe")],
+  ],
+  [
+    "the assets path names the file",
+    (b) => [["exhaust"], b.real, landed(b.checked, "exhaust"), b.link],
+  ],
+  ["a file named assets.yaml", () => [["failure"], named, landed(byName, "failure")]],
+  [
+    "a file named assets.yaml under a ledger command",
+    () => [["select"], named, landed(byName, "select")],
+  ],
+  [
+    "a plan keeps cat",
+    () => [["item", "p.md", "a"], "/tmp/my plan/p.md", landed("cat '/tmp/my plan/p.md'", "item")],
+  ],
+  [
+    "another YAML file keeps cat",
+    (b) => [
+      ["followups", "--assets", b.link],
+      "/tmp/other.yaml",
+      landed("cat /tmp/other.yaml", "followups"),
+    ],
+  ],
+  [
+    "a ledger keeps tail",
+    () => [["log"], "/tmp/a b/ledger.jsonl", landed("tail -n 5 '/tmp/a b/ledger.jsonl'", "log")],
+  ],
+];
+for (const [name, shape] of guardCases)
+  await test(`write guard after an assets write: ${name}`, () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "guard assets-")));
+    const saved = process.env.AGENT_ORCHESTRATION_ASSETS;
+    try {
+      const real = join(dir, "my's.yaml");
+      const link = join(dir, "link.yml");
+      writeFileSync(real, "providers: []\n");
+      symlinkSync(real, link);
+      const checked = `scripts/orch check --assets '${dir}/my'"'"'s.yaml'`;
+      const [argv, path, line, env] = shape({ real, link, checked });
+      process.env.AGENT_ORCHESTRATION_ASSETS = env ?? join(dir, "absent.yaml");
+      assert.equal(actionAfter(argv, path), line);
+    } finally {
+      if (saved === undefined) delete process.env.AGENT_ORCHESTRATION_ASSETS;
+      else process.env.AGENT_ORCHESTRATION_ASSETS = saved;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
