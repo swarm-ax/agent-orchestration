@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { parseYaml, type YamlMap } from "../../core/yaml.ts";
 import { Defer } from "../review/report-text.ts";
 import { pyJsonLoads, type PyObject } from "./forge/py-json.ts";
 import { holdReviewFindings, landingLinkedFindings } from "./review-findings.ts";
@@ -165,7 +166,7 @@ void test("pendingVerification (#1769): delta, same-family, own UNEXECUTED, reba
   );
 });
 
-void test("validWaiver & applicableApprovals: rejects short base, defers non-ASCII, filters waived verification", () => {
+void test("validWaiver & applicableApprovals (F2, F3): handles YamlMap from parseYaml, value equality, short base, and non-ASCII Defer", () => {
   const waiver = {
     repo: REPO,
     ref: REF,
@@ -179,12 +180,34 @@ void test("validWaiver & applicableApprovals: rejects short base, defers non-ASC
   assert.equal(validWaiver({ ...waiver, extra: "nope" }), false);
   assert.throws(() => validWaiver({ ...waiver, approval: "https://example.invalid/é" }), Defer);
   assert.throws(() => validWaiver({ ...waiver, ref: "pr-é" }), Defer);
+
+  // F3: equal-but-distinct waiver objects match by Python value equality
+  const copy = { ...waiver, verification: ["smoke"] };
+  const other = { ...waiver, approval: "https://other.invalid/1" };
   assert.deepEqual(
-    applicableApprovals([waiver, { ...waiver, approval: "https://other.invalid/1" }], {
-      waived_verification: { waiver },
-    }),
+    applicableApprovals([waiver, other], { waived_verification: { waiver: copy } }),
     [waiver],
   );
+
+  // F2: real parseYaml YamlMap approvals work without failing open
+  const parsed = parseYaml(
+    `preferences:\n  review:\n    authorized_exceptions:\n` +
+      `      - {repo: ${REPO}, ref: "${REF}", base: "${B2}", head: "${H3}", approval: "https://example.invalid/issues/99", verification: [smoke]}\n` +
+      `      - {repo: ${REPO}, ref: "${REF}", base: "${B2}", head: "${H3}", approval: "https://other.invalid/2", verification: [other]}\n` +
+      `      - {repo: ${REPO}, ref: "${REF}", base: "${B2}", head: "${H3}", approval: "https://plain.invalid/3"}\n`,
+  ) as YamlMap;
+  const prefs = parsed.get("preferences") as YamlMap;
+  const rev = prefs.get("review") as YamlMap;
+  const list = rev.get("authorized_exceptions") as unknown[];
+  assert.equal(validWaiver(list[0]), true);
+  assert.equal(validWaiver(list[2]), true);
+  // Without waived_verification, verification-bearing YamlMaps are filtered out (must not fail open!)
+  assert.equal((applicableApprovals(list, {}) as unknown[]).length, 1);
+  // With plain waived_verification matching YamlMap list[0], both list[0] and non-verification list[2] stay
+  const kept = applicableApprovals(list, { waived_verification: { waiver: copy } }) as unknown[];
+  assert.equal(kept.length, 2);
+  assert.equal(kept[0], list[0]);
+  assert.equal(kept[1], list[2]);
 });
 
 void test("landingRows: filters holdOnly, legacy refs, defers range-diff validation, rejects injected adjudications, defers adjudication_ids", () => {
@@ -354,22 +377,43 @@ void test("holdReviewFindings: formats inherited/blocked lines, _capped, capReco
   });
   assert.equal(dirty.stop.action?.includes("current evidence is from a dirty tree"), true);
 
-  const many = Array.from({ length: 22 }, (_, i) => round(`r${i}`, "findings", B0, H1));
-  const capped = holdReviewFindings({
+  // F5: stops on the first dirty row even when it has no _landing_target (matching Python next())
+  const dirtyNoTargetFirst = holdReviewFindings({
     a: {},
-    blocked: many,
-    inherited: [],
-    capRecovery: "cap",
-    current: [B0, H1],
+    blocked: [],
+    inherited: [
+      { ...inh, dirty: true },
+      { ...inh, dirty: true, _landing_target: [B1, H2] },
+    ],
+    capRecovery: null,
+    current: [B1, H2],
     verified: [],
     options: OPTIONS,
     full: false,
     chainPlan: null,
     rebasedResolutionAction: () => "",
-    recoveryCommands: () => [],
+    recoveryCommands: () => [{ text: "orch.py review-round" }],
   });
-  assert.equal(capped.lines.length, 21);
-  assert.equal(capped.lines[20], "… 2 more (rerun with --full)");
+  assert.equal(dirtyNoTargetFirst.stop.action?.includes("verify the listed fixes"), true);
+
+  // F1: CAP = 10 matching orch_core.py:160
+  const many = Array.from({ length: 22 }, (_, i) => round(`r${i}`, "findings", B0, H1));
+  const capBase = {
+    a: {},
+    blocked: many,
+    inherited: [],
+    capRecovery: "cap",
+    current: [B0, H1] as readonly [string, string],
+    verified: [],
+    options: OPTIONS,
+    chainPlan: null,
+    rebasedResolutionAction: () => "",
+    recoveryCommands: () => [],
+  };
+  const capped = holdReviewFindings({ ...capBase, full: false });
+  assert.equal(capped.lines.length, 11);
+  assert.equal(capped.lines[10], "… 12 more (rerun with --full)");
+  assert.equal(holdReviewFindings({ ...capBase, full: true }).lines.length, 22);
 
   // Silent defer on non-string run_id before advisory callback runs
   const advisoryCalls: string[] = [];

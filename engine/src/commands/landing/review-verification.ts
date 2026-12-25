@@ -17,31 +17,38 @@ export interface PendingVerificationInput {
   readonly authorFor: (base: string, head: string) => Row | null;
   readonly coversGap: (examined: readonly [string, string], gap: Row) => boolean;
 }
+interface State {
+  readonly accepted: ReadonlyMap<number, Row>;
+  readonly pending: Map<string, Row>;
+  readonly missing: Map<string, readonly [string, string]>;
+  readonly fullBase: string | null;
+}
 
 const hasRangeDiff = (row: Row): boolean =>
   ["scope", "old_base", "old_head"].some((key) => Object.hasOwn(row, key));
 
 function resolvedKeys(
-  pending: ReadonlyMap<string, Row>,
+  input: PendingVerificationInput,
   review: Row,
   examined: readonly [string, string],
   accepted: boolean,
-  fullBase: string | null,
-  landHead: string,
-  coversGap: (examined: readonly [string, string], gap: Row) => boolean,
+  st: State,
 ): string[] {
   const cleanFull =
     review.result === "clean" && !truthy(review.delta_from) && !hasRangeDiff(review);
+  const landHead = input.landingRange[1];
   const fullOnLineage =
-    cleanFull && (accepted || (fullBase !== null && coversGap([fullBase, landHead], review)));
-  const landingMatch = fullBase !== null && examined[0] === fullBase && examined[1] === landHead;
+    cleanFull &&
+    (accepted || (st.fullBase !== null && input.coversGap([st.fullBase, landHead], review)));
+  const landingMatch =
+    st.fullBase !== null && examined[0] === st.fullBase && examined[1] === landHead;
   const explicit = new Set(Array.isArray(review.resolves) ? review.resolves.map(runKey) : []);
   const resolved: string[] = [];
-  for (const [turnKey, gap] of pending) {
+  for (const [turnKey, gap] of st.pending) {
     const same = examined[0] === gap.base && examined[1] === gap.head;
     if (
       (explicit.has(turnKey) && (same || accepted)) ||
-      (cleanFull && (same || landingMatch || (fullOnLineage && coversGap(examined, gap))))
+      (cleanFull && (same || landingMatch || (fullOnLineage && input.coversGap(examined, gap))))
     )
       resolved.push(turnKey);
   }
@@ -55,37 +62,21 @@ function recordGap(row: Row, pending: Map<string, Row>): void {
   pending.set(turnKey, row);
 }
 
-function applyRow(
-  input: PendingVerificationInput,
-  n: number,
-  row: Row,
-  acceptedRows: ReadonlyMap<number, Row>,
-  pending: Map<string, Row>,
-  missingScope: Map<string, readonly [string, string]>,
-  fullBase: string | null,
-): void {
-  if (Object.hasOwn(row, "unexecuted")) return recordGap(row, pending);
-  if (pending.size === 0 || input.rebaseErrors.has(n) || truthy(row._implementer_run)) return;
-  const review = acceptedRows.get(n) ?? row;
+function applyRow(input: PendingVerificationInput, n: number, row: Row, st: State): void {
+  if (Object.hasOwn(row, "unexecuted")) return recordGap(row, st.pending);
+  if (st.pending.size === 0 || input.rebaseErrors.has(n) || truthy(row._implementer_run)) return;
+  const review = st.accepted.get(n) ?? row;
   if (!resolutionSourceReady(review, n, input.options)) return;
   const examined: readonly [string, string] = [review.base as string, review.head as string];
-  const resolved = resolvedKeys(
-    pending,
-    review,
-    examined,
-    acceptedRows.has(n),
-    fullBase,
-    input.landingRange[1],
-    input.coversGap,
-  );
+  const resolved = resolvedKeys(input, review, examined, st.accepted.has(n), st);
   if (resolved.length === 0) return;
   if (input.qualifies(review, input.rows.slice(0, n))) {
-    for (const turnKey of resolved) pending.delete(turnKey);
+    for (const turnKey of resolved) st.pending.delete(turnKey);
   } else if (
     review.relation !== "same-family" &&
     !truthy(input.authorFor(examined[0], examined[1]))
   )
-    for (const turnKey of resolved) missingScope.set(turnKey, examined);
+    for (const turnKey of resolved) st.missing.set(turnKey, examined);
 }
 
 /** `pending_verification` with rule #1769; a short `--base` SHA never matches. */
@@ -93,17 +84,19 @@ export function pendingVerification(input: PendingVerificationInput): {
   readonly pending: readonly Row[];
   readonly missingScope: readonly [string, string] | null;
 } {
-  const acceptedRows = new Map<number, Row>(input.accepted);
-  const pending = new Map<string, Row>();
-  const missingScope = new Map<string, readonly [string, string]>();
   const [landBase, landHead] = input.landingRange;
   const fullBase =
     landBase !== null && isCommitSha(landBase) && isCommitSha(landHead) ? landBase : null;
-  for (const [index, row] of input.rows.entries())
-    applyRow(input, index + 1, row, acceptedRows, pending, missingScope, fullBase);
-  const firstKey = Array.from(pending.keys()).find((key) => missingScope.has(key));
+  const st: State = {
+    accepted: new Map<number, Row>(input.accepted),
+    pending: new Map(),
+    missing: new Map(),
+    fullBase,
+  };
+  for (const [index, row] of input.rows.entries()) applyRow(input, index + 1, row, st);
+  const firstKey = Array.from(st.pending.keys()).find((key) => st.missing.has(key));
   return {
-    pending: Array.from(pending.values()),
-    missingScope: firstKey === undefined ? null : (missingScope.get(firstKey) ?? null),
+    pending: Array.from(st.pending.values()),
+    missingScope: firstKey === undefined ? null : (st.missing.get(firstKey) ?? null),
   };
 }

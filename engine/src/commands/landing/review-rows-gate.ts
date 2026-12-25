@@ -73,10 +73,9 @@ export function reviewDecisions(
 ): { readonly accepted: readonly (readonly [number, Row])[]; readonly blocked: readonly Row[] } {
   const accepted: (readonly [number, Row])[] = [];
   const blocked: Row[] = [];
-  for (const [n, row] of reviews) {
+  for (const [n, row] of reviews)
     if (!["clean", "nonblocking"].includes(reviewOutcome(row, n, options))) blocked.push(row);
     else if (!truthy(row._implementer_run)) accepted.push([n, row]);
-  }
   return { accepted, blocked };
 }
 /** `ready_reviews` + `_budget_ready` (orch_landing_check.py) without mutating the caller's rows. */
@@ -91,11 +90,11 @@ export function budgetReady(
   for (const [n, rev] of accepted) {
     const existing = updated[n - 1];
     if (existing === undefined) continue;
-    const item =
+    ready.push(
       truthy(rev.candidate_sha256) || truthy(rev._manifest_bound)
         ? (updated[n - 1] = { ...existing, head: rev.head, dirty: false })
-        : existing;
-    ready.push(item);
+        : existing,
+    );
   }
   if (limitRun !== null && limitRun !== "") {
     ready = ready.filter((row) => runKey(row.run_id) === limitRun);

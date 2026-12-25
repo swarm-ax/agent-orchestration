@@ -14,9 +14,8 @@ import { resolutionTarget, type Independence } from "../review/resolutions.ts";
 import { optStr, type LandArgs } from "./command.ts";
 import { HOLD, hold, type LandingStop } from "./stop.ts";
 
-const CAP = 20;
+const CAP = 10;
 const FALLBACK = "hold landing; follow review-round for the findings on this range";
-
 type Range = readonly [string | null, string];
 export type RecoveryCommand = { readonly text: string; readonly steps?: readonly string[] };
 export type FindingsHold = {
@@ -24,6 +23,13 @@ export type FindingsHold = {
   readonly stop: LandingStop;
   readonly lines: readonly string[];
   readonly ignoredLinked?: readonly Finding[];
+};
+type RecReq = {
+  readonly rows: readonly Row[];
+  readonly fix: boolean;
+  readonly current?: Range;
+  readonly verified?: readonly Row[];
+  readonly options?: ReviewOptions;
 };
 export interface HoldFindingsInput {
   readonly a: LandArgs;
@@ -39,13 +45,7 @@ export interface HoldFindingsInput {
     cur: readonly [string, string],
     rows: readonly Row[],
   ) => string;
-  readonly recoveryCommands: (req: {
-    readonly rows: readonly Row[];
-    readonly fix: boolean;
-    readonly current?: Range;
-    readonly verified?: readonly Row[];
-    readonly options?: ReviewOptions;
-  }) => readonly RecoveryCommand[];
+  readonly recoveryCommands: (req: RecReq) => readonly RecoveryCommand[];
   readonly reviewAdvisory?: (action: string, steps: readonly string[]) => void;
 }
 export interface LinkedGateInput {
@@ -69,8 +69,9 @@ function shownText(value: unknown, limit: number): string {
 }
 function dirtyTarget(inherited: readonly Row[]): readonly [string, string] | null {
   for (const row of inherited) {
-    if (row.dirty === false || !truthy(row._landing_target)) continue;
+    if (row.dirty === false) continue;
     const t = row._landing_target;
+    if (!truthy(t)) return null;
     if (!Array.isArray(t) || t.length !== 2 || typeof t[0] !== "string" || typeof t[1] !== "string")
       throw new Defer("invalid _landing_target shape");
     return [t[0], t[1]];
@@ -102,26 +103,25 @@ function findingsAction(input: HoldFindingsInput, cmds: readonly RecoveryCommand
       : `${HOLD}${cmds.some((c) => (c.steps?.length ?? 0) > 0) ? "" : "verify the listed fixes and record each review with "}`;
   return lead + joined;
 }
-
-/** `_hold_review_findings` (orch_landing_check.py); buffers lines so `Defer` stays silent. */
+const stopWith = (action: string, lines: readonly string[]): FindingsHold => ({
+  kind: "hold",
+  stop: hold("review-findings", action),
+  lines,
+});
 export function holdReviewFindings(input: HoldFindingsInput): FindingsHold {
   const lines = findingLines(input);
-  const stopWith = (action: string): FindingsHold => ({
-    kind: "hold",
-    stop: hold("review-findings", action),
-    lines,
-  });
   if (input.capRecovery !== null && input.capRecovery !== "")
-    return stopWith(HOLD + input.capRecovery);
+    return stopWith(HOLD + input.capRecovery, lines);
   const [base, head] = input.current;
-  const rebased =
+  if (
     input.blocked.length > 0 &&
     input.inherited.length === 0 &&
     base !== null &&
     base !== "" &&
     head !== "" &&
-    input.blocked.every((r) => r.base !== base && resolutionTarget(r));
-  if (rebased) return stopWith(HOLD + input.rebasedResolutionAction([base, head], input.blocked));
+    input.blocked.every((r) => r.base !== base && resolutionTarget(r))
+  )
+    return stopWith(HOLD + input.rebasedResolutionAction([base, head], input.blocked), lines);
   const cmds = input.recoveryCommands(
     input.blocked.length > 0
       ? { rows: input.blocked, fix: true }
@@ -140,7 +140,7 @@ export function holdReviewFindings(input: HoldFindingsInput): FindingsHold {
       action,
       cmds.flatMap((c) => ((c.steps?.length ?? 0) > 0 ? (c.steps ?? []) : [c.text])),
     );
-  return stopWith(action);
+  return stopWith(action, lines);
 }
 /** #1716 v2 linked-issue findings gate: only eligible `--resolves` or `foreign` proof clears a finding. */
 export function landingLinkedFindings(input: LinkedGateInput): LinkedGateResult {
@@ -158,10 +158,5 @@ export function landingLinkedFindings(input: LinkedGateInput): LinkedGateResult 
   const held = holdAction(verdict, input.fixCommand);
   return held === undefined
     ? { kind: "clear", ignoredLinked: verdict.ignored }
-    : {
-        kind: "hold",
-        stop: hold("review-findings", held.action),
-        lines: held.lines,
-        ignoredLinked: verdict.ignored,
-      };
+    : { ...stopWith(held.action, held.lines), ignoredLinked: verdict.ignored };
 }

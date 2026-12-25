@@ -5,6 +5,7 @@ import { isMap, type Row } from "../review/projection.ts";
 import { isCommitSha } from "../review/refs.ts";
 import { Defer, isAscii } from "../review/report-text.ts";
 import { validUnexecuted } from "../review/report.ts";
+import { pyEquals } from "../review/values.ts";
 import { parseForgeItem } from "./forge-item.ts";
 import { validRepoName } from "./identity.ts";
 
@@ -18,7 +19,17 @@ const LEGACY_PR_URL = pythonRegex(
   "i",
 );
 const REPORT_URL = pythonRegex(String.raw`\A[a-z][a-z0-9+.-]*://\S+\Z`);
-
+function toPlain(value: unknown): unknown {
+  if (value instanceof Map) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of value.entries()) {
+      if (typeof k !== "string" || k === "__proto__") throw new Defer("non-plain waiver key");
+      out[k] = toPlain(v);
+    }
+    return out;
+  }
+  return Array.isArray(value) ? value.map(toPlain) : value;
+}
 function validPolicyRef(ref: string): boolean {
   if (!isAscii(ref)) throw new Defer("non-ASCII waiver ref");
   return (
@@ -28,9 +39,9 @@ function validPolicyRef(ref: string): boolean {
     parseForgeItem(ref) !== undefined
   );
 }
-
-/** `valid_waiver` (orch_review_verification.py). */
-export function validWaiver(row: unknown): row is Row {
+/** `valid_waiver` (orch_review_verification.py); accepts plain objects and `YamlMap`s. */
+export function validWaiver(raw: unknown): boolean {
+  const row = toPlain(raw);
   if (!isMap(row)) return false;
   const keys = Object.keys(row).filter((key) => key !== "verification");
   if (keys.length !== WAIVER_KEYS.length || !WAIVER_KEYS.every((k) => typeof row[k] === "string"))
@@ -50,10 +61,17 @@ export function validWaiver(row: unknown): row is Row {
     REPORT_URL.test(approval)
   );
 }
-
-/** `applicable_approvals` (orch_review_verification.py). */
+/** `applicable_approvals` (orch_review_verification.py); normalizes `YamlMap`s and uses value equality. */
 export function applicableApprovals(approvals: unknown, inputs: Row): unknown {
   if (!Array.isArray(approvals)) return approvals;
-  const waived = isMap(inputs.waived_verification) ? inputs.waived_verification.waiver : undefined;
-  return approvals.filter((r) => !isMap(r) || !Object.hasOwn(r, "verification") || r === waived);
+  const box = toPlain(inputs.waived_verification);
+  const waived = isMap(box) ? box.waiver : undefined;
+  return approvals.filter((r) => {
+    const item = toPlain(r);
+    return (
+      !isMap(item) ||
+      !Object.hasOwn(item, "verification") ||
+      (waived !== undefined && pyEquals(item, waived))
+    );
+  });
 }
