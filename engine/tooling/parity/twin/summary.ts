@@ -1,14 +1,13 @@
 // #617 twin replay T3a: the report by form, the command and the subcommand the call records name.
 // Real and generated calls are counted apart and judged apart, never added for a threshold. A
 // form's source passes with at least `min` distinct calls answered equal (a call deferred without
-// writing, not reproducible, whose folder is gone or equal on Python's turn of a chain never
-// counts), none diverged and none deferred
+// writing, not reproducible or whose folder is gone never counts), none diverged and none deferred
 // but wrote. A form with calls that are not reproducible lists where they differ. Skipped calls
 // are counted by form and reason, and the `--self-check` probes left out by their number. Lines
 // hold counts and fixed words only: a command `orch.py` does not name is `other`. The report names
-// the engine that ran, so no count taken on Node reads as the native binary's, whether the copies
-// were chained, and what the boxes
-// leave out: the daemon, live lock holders, unnamed /tmp paths, runtime folder.
+// the engine that ran, so no count taken on Node reads as the native binary's, and what the boxes
+// leave out: the daemon, live lock holders, unnamed /tmp paths, runtime folder. It says whether the
+// copies were chained, where a call equal on Python's turn never counts either.
 import { subcommandOf } from "../../../src/slice-router/record.ts";
 import type { Reason } from "./calls.ts";
 import type { Difference } from "./compare.ts";
@@ -123,9 +122,9 @@ const unsteady = (forms: ReadonlyMap<string, Form>): string[] =>
     }),
   );
 
-/** The report's lines: the rule, the engine, how the copies ran, the transcripts it could not read,
- *  the probes left out, one line per form, where the calls that are not reproducible differ, and
- *  the totals of each source. */
+/** The report's lines: the rule, the engine, the transcripts it could not read, the probes left
+ *  out, one line per form, where the calls that are not reproducible differ, and the totals of each
+ *  source; after the engine, how the copies ran. */
 export function report(
   forms: ReadonlyMap<string, Form>,
   min: number,

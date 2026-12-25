@@ -11,12 +11,10 @@
 // folders they lead to. The engine side runs on Node, or as the native binary given. The binary
 // gets, as the launcher would name it, a copy of the skill folder around `orch` whose
 // `scripts/orch.py` only exits 97, so a call it hands to Python is deferred.
-// Both sides name the default assets file, so a ledger write that `--now` alone would skip
-// happens on the copies. On a chain the engine's copy is never made Python's again: Python runs
-// on it on every other call, where an equal answer is equal on Python's turn, and after each call
-// the engine hands over, so each engine reads what the other wrote; what either side showed or
-// wrote counts as found (`ids.ts`). The time each side takes is summed by phase and given after
-// each call, with how many runs were cut.
+// Both sides name the default assets file, so a ledger write `--now` alone would skip happens on
+// the copies. On a chain the engine's copy is never made Python's again: Python runs on it every
+// other call, where an equal answer is equal on Python's turn, and after each call the engine hands
+// over; what either side showed or wrote is found (`ids.ts`). Each call reports time and cut runs.
 import { cpSync, existsSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
@@ -26,7 +24,7 @@ import { bwrapWorks, inBox, REFUSAL, type Copy, type Ran, type Real } from "./bo
 import { compareCall, type Difference, type Side } from "./compare.ts";
 import { removeWorkdir, resync, workdir, type Workdir } from "./copies.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
-import { addIds, found, named, remember, scanTmp, tooBig } from "./ids.ts";
+import { addIds, found, named, overCap, remember, scanTmp } from "./ids.ts";
 import { same, snapshot, touched, type Tree } from "./tree.ts";
 
 export interface Call {
@@ -75,11 +73,9 @@ export interface ReplayOptions {
    *  `orch` must then sit in a skill folder's `scripts`. */
   readonly native?: string;
   readonly timeoutMs?: number;
-  /** Keep each copy for the whole sequence: Python runs on the engine's copy on every other call,
-   *  and after each call the engine hands over. */
+  /** Keep each copy for the whole sequence, Python on the engine's on every other call. */
   readonly chain?: boolean;
-  /** Told after each call how many are done, the milliseconds spent so far by phase, and how many
-   *  runs were cut at the time limit or by a signal. */
+  /** Told after each call the calls done, the milliseconds so far by phase and the runs cut. */
   readonly progress?: (done: number, spent: Readonly<Record<Phase, number>>, cut: number) => void;
 }
 
@@ -129,14 +125,12 @@ export function pinNow(argv: readonly string[], takes: boolean, now: string): st
   return takes && !given ? [...argv, "--now", now] : [...argv];
 }
 
-/** The verdict from the engine's output, whether its copy stayed as it was, and the comparison. On a
- *  chain, `handed` says that the output is Python's on the engine's copy, after the engine deferred
- *  or on Python's turn. */
+/** The verdict from the engine's output, whether its copy stayed as it was, and the comparison. */
 export function verdictOf(
   engine: EngineOutput | undefined,
   unchanged: boolean,
   compared: (answered: EngineOutput) => readonly Difference[],
-  handed?: "deferred" | "turn",
+  handed?: "deferred" | "turn", // On a chain, why the output is Python's on the engine's copy.
 ): { verdict: Verdict; differences: readonly Difference[] } {
   if (handed === "deferred" && !unchanged)
     return { verdict: "deferred but wrote", differences: [] };
@@ -171,7 +165,6 @@ interface State {
   readonly skipped: string[];
   python: Tree;
   engine: Tree;
-  /** How many calls ran so far. */
   turns: number;
   /** How many runs bwrap did not see end, with no exit: cut at the time limit or by a signal. */
   cut: number;
@@ -223,9 +216,8 @@ function engineSide(state: State, run: Runner, onPython: OnPython, argv: readonl
   return { output, after, unchanged, handed } as const;
 }
 
-/** Python's second run of `argv` on the third copy: the paths it touched, and the differences that
- *  stand once a mark Python's two runs show otherwise is excused; none when it was cut or never
- *  started, as such a run tells nothing about what Python repeats. */
+/** Python's second run of `argv` on the third copy: the paths it touched, and the differences left
+ *  once its marks are excused; none when it was cut or never started, as it then tells nothing. */
 function secondRun(
   state: State,
   onPython: OnPython,
@@ -245,14 +237,14 @@ function secondRun(
 function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const { options, work, ids } = state;
   const command = words[0] ?? "";
-  const unreached = {
+  const gone = {
     command,
     verdict: "no working folder",
     pinned: false,
     wrote: 0,
     reran: false,
   } as const;
-  if (!existsSync(cwd)) return { ...unreached, differences: [] };
+  if (!existsSync(cwd)) return { ...gone, differences: [] };
   // What every run of the call printed, Python's too, even one cut or with no answer.
   const heard: string[] = [];
   const run: Runner = (copy, line, env = state.env) => {
@@ -276,14 +268,14 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const start = Date.now();
   const ran = timed(state, "python", () => onPython(work.python, argv));
   // A box that never started Python (its folder is not in the box) leaves nothing to compare.
-  if (!ran.started && ran.exit !== -1) return { ...unreached, differences: [] };
+  if (!ran.started && ran.exit !== -1) return { ...gone, differences: [] };
   const pythonAfter = snapshot(work.python.root, state.python);
   const { output, after: engineAfter, unchanged, handed } = engineSide(state, run, onPython, argv);
   const wrote = touched(state.python, pythonAfter);
   const theirsTouched = touched(state.engine, engineAfter);
   // A file too big to read may hold an id this or a later call shows: none of them is compared.
-  state.skipped.push(...tooBig(work.python.root, pythonAfter, wrote));
-  state.skipped.push(...tooBig(work.engine.root, engineAfter, theirsTouched));
+  const tmps = [work.python, work.engine].map(({ tmp }) => snapshot(tmp, state.tmps.get(tmp)));
+  state.skipped.push(...[pythonAfter, engineAfter, ...tmps].flatMap(overCap));
   const blind = [...new Set(state.skipped)].map(unread);
   const comparing: typeof compareCall = (...given) =>
     blind.length > 0 ? blind : compareCall(...given);
@@ -300,8 +292,13 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const compared = (answered: EngineOutput) => comparing(ours, theirs(answered), window, ids);
   let result = verdictOf(output, unchanged, compared, handed);
   let again: string[] = [];
-  // A first run cut tells nothing about what Python repeats, so its divergence stands.
-  const reran = result.verdict === "diverged" && output?.deferred === false && ran.started;
+  // A first run cut tells nothing about what Python repeats, so its divergence stands; nor does a
+  // run nothing is compared with.
+  const reran =
+    blind.length === 0 &&
+    result.verdict === "diverged" &&
+    output?.deferred === false &&
+    ran.started;
   if (reran) {
     const second = secondRun(state, onPython, argv, (steady) =>
       comparing(ours, theirs(output), window, ids, steady, window && { start, end: Date.now() }),
@@ -338,6 +335,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       writeFileSync(stub, "import sys\nsys.exit(97)\n");
     }
     const python = snapshot(work.python.root);
+    const given = [...Object.values(env), options.real.config, options.real.state, work.root];
     const state: State = {
       options,
       real,
@@ -345,7 +343,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       env,
       limit: options.timeoutMs ?? 60_000,
       stub,
-      ids: new Set(found(named([...Object.values(env), ...Object.values(real), work.root], "/"))),
+      ids: new Set(found(named(given, "/"))),
       takes: new Map(),
       chain: options.chain === true,
       spent: { python: 0, engine: 0, again: 0, rest: 0 },
