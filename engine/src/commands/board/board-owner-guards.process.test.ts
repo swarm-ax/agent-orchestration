@@ -130,6 +130,30 @@ const cases: Spec[] = [
     },
     defers: "repository policy overrides Priority options",
   },
+  {
+    name: "B1: closed plan of mine delegating to owner-2 with open kid plan defers",
+    args: ["--mine", "owner-1"],
+    plans: {
+      "closed-parent.md": plan(
+        ["| p1 | Item p1 | running | #1 | no | owner-2 | |"],
+        "<!-- orch:closed 2026-03-01 -->\nOwner thread: owner-1",
+        THREADS_HEAD,
+      ),
+      "kid.md": plan([row("k1", "pending", "#2")], "Owner thread: owner-2"),
+    },
+    defers: "child health needs Python",
+  },
+  {
+    name: "B2: plain board without --mine in repo with Priority policy is handled",
+    args: [],
+    assets: "preferences: {priority: {enabled: false}}\n",
+    plans: {
+      "q.md": plan([row("q1", "running", "o/r#12")], "Owner thread: owner-1"),
+    },
+    home: {
+      "../work/.agents/orchestration.md": "# Policy\n\n- Priority: {enabled: true}\n",
+    },
+  },
 ];
 
 void test("board-1c guard and fingerprint counterexamples", async (t) => {

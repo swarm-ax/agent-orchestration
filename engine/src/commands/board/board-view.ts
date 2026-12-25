@@ -155,7 +155,9 @@ export function planBoard(
     deferNow("nudge offers need Python");
   if (owner !== undefined) {
     const delegated = new Set(
-      views.flatMap((v) => v.rows.filter((r) => r.group !== "done").flatMap((r) => r.threads)),
+      all
+        .filter((p) => p.span && p.owner === owner.mine)
+        .flatMap((p) => (p.rows ?? []).filter((r) => r.group !== "done").flatMap((r) => r.threads)),
     );
     const hasChild = all.some(
       (p) =>

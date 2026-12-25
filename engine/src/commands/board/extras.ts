@@ -37,7 +37,7 @@ export function requirePortedSections(
   const dir = dirname(assetsFile);
   // Issue flow, filed priorities and open signals come from the forge cache.
   if (!absent(join(dir, ".forge-states.json"))) deferNow("forge cache needs Python");
-  checkPriorityPolicy(env);
+  if (args.flags.has("--mine")) checkPriorityPolicy(env);
   const advisory = worktreeSummary(env, assets);
   const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
   quietLedger(assets.raw, join(dir, "ledger.jsonl"), now);
