@@ -221,14 +221,27 @@ class NodeBundleRoute(unittest.TestCase):
             ("quoted engine_install before pin", RUNTIME + '    engine_install: "auto"\n    engine: python\n'),
             ("repeated engine_install before pin", RUNTIME + "    engine_install: auto\n    engine_install: auto\n    engine: python\n"),
             ("quoted value with engine comment before pin", RUNTIME + '    foo: "x" # engine\n    engine: python\n'),
+            ("binary assets file", RUNTIME + "    engine_install: auto  # \0\n    engine: python\n"),
+            ("line over 512 bytes", RUNTIME + "    engine_install: auto  # " + "x" * 500 + "\n"),
+            ("non-ASCII line", RUNTIME + "    engine_install: auto\r\n"),
         )
         for label, text in bad_before_pin:
             with self.subTest(label):
-                self.assets.write_text(text, encoding="utf-8")
+                self.assets.write_text(text, encoding="utf-8", newline="")
                 stdout, stderr, code = self.call("x", AO_OFFLINE="1")
                 self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
                 self.assertNotIn(b"bundle:", stdout)
                 self.assertNotIn(b"Node 26+", stderr)
+        with self.subTest("non-regular assets path"):
+            self.assets.unlink()
+            self.assets.mkdir()
+            try:
+                stdout, stderr, code = self.call("x", AO_OFFLINE="1")
+                self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
+                self.assertNotIn(b"bundle:", stdout)
+                self.assertNotIn(b"Node 26+", stderr)
+            finally:
+                self.assets.rmdir()
         self.assets.write_text(RUNTIME + "    engine: python\n", encoding="utf-8")
         self.assets.chmod(0)
         self.addCleanup(self.assets.chmod, 0o600)
