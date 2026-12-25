@@ -191,6 +191,20 @@ const STILL_DEFER: ReadonlyArray<{ name: string; ch: string; cell?: string }> = 
   { name: "U+212A kelvin sign (re.I matches k)", ch: "\u212a" },
   { name: "U+2028 line separator (splitlines/strip)", ch: "\u2028" },
   { name: "U+2029 paragraph separator (splitlines/strip)", ch: "\u2029" },
+  { name: "U+0295 latin letter pharyngeal voiced fricative (Ll in Python 3.14)", ch: "\u0295" },
+  { name: "U+088F arabic letter assigned after Unicode 16 (Cn in Python 3.14)", ch: "\u088f" },
+  { name: "U+0C5C telugu letter assigned after Unicode 16 (Cn in Python 3.14)", ch: "\u0c5c" },
+  { name: "U+0CDC kannada letter assigned after Unicode 16 (Cn in Python 3.14)", ch: "\u0cdc" },
+  { name: "U+0870 arabic letter assigned in Unicode 14 (Cn in Python 3.10)", ch: "\u0870" },
+  { name: "U+088E arabic letter assigned in Unicode 14 (Cn in Python 3.10)", ch: "\u088e" },
+  { name: "U+08B5 arabic letter assigned in Unicode 14 (Cn in Python 3.10)", ch: "\u08b5" },
+  { name: "U+08C8 arabic letter assigned in Unicode 14 (Cn in Python 3.10)", ch: "\u08c8" },
+  { name: "U+0C5D telugu letter assigned in Unicode 14 (Cn in Python 3.10)", ch: "\u0c5d" },
+  { name: "U+0CDD kannada letter assigned in Unicode 14 (Cn in Python 3.10)", ch: "\u0cdd" },
+  { name: "U+170D tagalog letter assigned in Unicode 14 (Cn in Python 3.10)", ch: "\u170d" },
+  { name: "U+171F tagalog letter assigned in Unicode 14 (Cn in Python 3.10)", ch: "\u171f" },
+  { name: "U+1B4C balinese letter assigned in Unicode 14 (Cn in Python 3.10)", ch: "\u1b4c" },
+  { name: "U+9FFD CJK ideograph assigned in Unicode 14 (Cn in Python 3.10)", ch: "\u9ffd" },
 ];
 
 for (const spec of STILL_DEFER) {
@@ -201,6 +215,79 @@ for (const spec of STILL_DEFER) {
     });
   });
 }
+
+await test("scanPlan admits no BMP code point outside opaqueText that Python disagrees with", () => {
+  const py = execFileSync(
+    "python3",
+    [
+      "-c",
+      `
+import json, re, unicodedata
+ascii_i = re.compile(r"[a-zA-Z0-9_]", re.I)
+bad = []
+for cp in range(0x80, 0x10000):
+    if 0xD800 <= cp <= 0xDFFF or cp == 0xFE0F:
+        continue
+    ch = chr(cp)
+    cat = unicodedata.category(ch)
+    if cat in ("So", "No"):
+        continue
+    if cat in ("Lo", "Nd", "Sm"):
+        w = bool(re.fullmatch(r"\\w", ch))
+        d = bool(re.fullmatch(r"\\d", ch))
+        s = bool(re.fullmatch(r"\\s", ch))
+        ok = (
+            not s
+            and not ch.isspace()
+            and ch.lower() == ch
+            and ch.upper() == ch
+            and ch.casefold() == ch
+            and ch.strip() == ch
+            and len(("a" + ch + "b").splitlines()) == 1
+            and not ascii_i.fullmatch(ch)
+            and (
+                (cat == "Sm" and not w and not d and not ch.isalnum())
+                or (cat == "Lo" and w and not d and ch.isalnum())
+                or (cat == "Nd" and w and d and ch.isalnum())
+            )
+        )
+        if ok:
+            continue
+    bad.append(cp)
+print(json.dumps(bad))
+`,
+    ],
+    { encoding: "utf8" },
+  );
+  const bad = JSON.parse(py) as number[];
+  const dir = mkdtempSync(join(tmpdir(), "ao-scan-sweep-"));
+  const path = join(dir, "plan.md");
+  try {
+    const baseAdmitted = pythonRegex(String.raw`^[\p{So}\p{No}\ufe0f]$`, "u");
+    const admitted: string[] = [];
+    for (const cp of bad) {
+      const ch = String.fromCodePoint(cp);
+      if (baseAdmitted.test(ch)) continue;
+      writeFileSync(path, ch, "utf8");
+      let inView = true;
+      try {
+        viewPlan(path);
+      } catch {
+        inView = false;
+      }
+      if (inView) continue;
+      try {
+        scanPlan(path);
+        admitted.push(`U+${cp.toString(16).toUpperCase().padStart(4, "0")}`);
+      } catch {
+        // Expected: scanPlan rejects this code point.
+      }
+    }
+    assert.deepEqual(admitted, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 await test("scanPlan still defers on a symlinked plan", () => {
   const dir = mkdtempSync(join(tmpdir(), "ao-scan-link-"));

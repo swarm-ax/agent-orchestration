@@ -146,10 +146,12 @@ export function viewPlan(path: string): Plan {
 
 // Characters outside the admitted text that change no row search: emoji, math and other symbols
 // are neither word, space nor digit to either reader; other numbers, BMP decimal digits, BMP
-// caseless letters and astral letters are word characters only.
+// caseless letters assigned up to Unicode 13 (matching UNREAD's cutoff) and astral letters are
+// word characters only.
 const SYMBOL = pythonRegex(String.raw`[\p{So}\ufe0f]|(?=\p{Sm})[\u0080-\uFFFF]`, "gu");
+const BMP_LO_AFTER_13 = String.raw`[\u0295\u0870-\u088f\u08b5\u08c8\u0c5c\u0c5d\u0cdc\u0cdd\u170d\u171f\u1b4c\u9ffd-\u9fff]`;
 const WORD = pythonRegex(
-  String.raw`\p{No}|(?=[\p{Lo}\p{Nd}])[\u0080-\uFFFF]|(?=\p{L})[\u{10000}-\u{10FFFF}]`,
+  String.raw`\p{No}|(?=[\p{Lo}\p{Nd}])(?!${BMP_LO_AFTER_13})[\u0080-\uFFFF]|(?=\p{L})[\u{10000}-\u{10FFFF}]`,
   "gu",
 );
 
