@@ -214,7 +214,7 @@ class ReplayTests(unittest.TestCase):
         case = case_named("queue-one-step")
         with tempfile.TemporaryDirectory() as folder:
             skill = Path(folder) / "skill"
-            shutil.copytree(SKILL, skill)
+            shutil.copytree(SKILL, skill, ignore=shutil.ignore_patterns("__pycache__"))
             script = skill / "scripts/orch_dispatch_select.py"
             original = script.read_text(encoding="utf-8")
             revised = original.replace("queue only this step until {when}", "hold the whole batch until {when}", 1)

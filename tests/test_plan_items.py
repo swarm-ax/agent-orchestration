@@ -298,7 +298,7 @@ class PlanItems(PlanItemsFixture, unittest.TestCase):
 
     def test_board_auto_acknowledges_only_quiet_updates(self):
         skill = self.root / "skill"
-        shutil.copytree(ORCH.parent.parent, skill)
+        shutil.copytree(ORCH.parent.parent, skill, ignore=shutil.ignore_patterns("__pycache__"))
         entry = skill / "SKILL.md"
         entry.write_text(re.sub(r'(?m)^  version: "[^"]+"', '  version: "1.0.2"', entry.read_text()), encoding="utf-8")
         (skill / "references/changelog.md").write_text(
