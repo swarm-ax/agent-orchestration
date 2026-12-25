@@ -9,6 +9,7 @@ import { readBounded, textOf } from "../commands/ops/files.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pyRepr } from "../core/entry.ts";
+export { pyRepr };
 import { splitLines, strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { checkoutRoot, gitAnswer } from "./checkout.ts";

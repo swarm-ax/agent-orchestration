@@ -5,7 +5,7 @@ import { repoOf } from "../commands/ledger/log-repo.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
-import { handbackReport } from "./handback-report.ts";
+import { handbackReport, pyRepr } from "./handback-report.ts";
 import { plainRef } from "./history.ts";
 import { climbs, isMissingPath, requireEmptySandbox } from "./sandbox.ts";
 import {
@@ -81,7 +81,9 @@ export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerComm
       deferNow("a path with .. needs Python");
     if (isMissingPath(env, report)) {
       requireEmptySandbox(env);
-      return handled(1, [`action: make '${report}' a readable report and rerun ${rerun(flags)}`]);
+      return handled(1, [
+        `action: make ${pyRepr(report)} a readable report and rerun ${rerun(flags)}`,
+      ]);
     }
     // A sidecar refusal reads the ledger first; every other report reads only the assets.
     let repoKey: ((name: string) => string) | undefined;
