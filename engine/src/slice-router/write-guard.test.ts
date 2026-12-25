@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { SKILL_COMMAND } from "../skill-dir.ts";
 import { runPorted, type Dispatch, type WireOptions } from "./wire.ts";
 import { markWrite, resetWrite, writeGuard } from "./wrote.ts";
 
@@ -190,7 +191,7 @@ const landed = (check: string, command: string): string =>
 // to escape.
 type Box = { real: string; link: string; checked: string };
 const named = "/tmp/ao cfg/assets.yaml";
-const byName = `scripts/orch check --assets '/tmp/ao cfg/assets.yaml'`;
+const byName = `${SKILL_COMMAND} check --assets '/tmp/ao cfg/assets.yaml'`;
 const guardCases: [
   string,
   (b: Box) => [argv: string[], path: string, line: string, env?: string],
@@ -229,6 +230,9 @@ const guardCases: [
     () => [["log"], "/tmp/a b/ledger.jsonl", landed("tail -n 5 '/tmp/a b/ledger.jsonl'", "log")],
   ],
 ];
+await test("action lines name the command as SKILL.md does", () => {
+  assert.equal(SKILL_COMMAND, "scripts/orch");
+});
 for (const [name, shape] of guardCases)
   await test(`write guard after an assets write: ${name}`, () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "guard assets-")));
@@ -238,7 +242,7 @@ for (const [name, shape] of guardCases)
       const link = join(dir, "link.yml");
       writeFileSync(real, "providers: []\n");
       symlinkSync(real, link);
-      const checked = `scripts/orch check --assets '${dir}/my'"'"'s.yaml'`;
+      const checked = `${SKILL_COMMAND} check --assets '${dir}/my'"'"'s.yaml'`;
       const [argv, path, line, env] = shape({ real, link, checked });
       process.env.AGENT_ORCHESTRATION_ASSETS = env ?? join(dir, "absent.yaml");
       assert.equal(actionAfter(argv, path), line);
@@ -248,3 +252,24 @@ for (const [name, shape] of guardCases)
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+await test("write guard after an assets write: the default assets path names the file", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "guard assets-")));
+  const saved = { assets: process.env.AGENT_ORCHESTRATION_ASSETS, home: process.env.HOME };
+  try {
+    const real = join(dir, "my's.yaml");
+    writeFileSync(real, "providers: []\n");
+    mkdirSync(join(dir, ".config/agent-orchestration"), { recursive: true });
+    symlinkSync(real, join(dir, ".config/agent-orchestration/assets.yaml"));
+    delete process.env.AGENT_ORCHESTRATION_ASSETS;
+    process.env.HOME = dir;
+    const checked = `${SKILL_COMMAND} check --assets '${dir}/my'"'"'s.yaml'`;
+    assert.equal(actionAfter(["exhaust"], real), landed(checked, "exhaust"));
+  } finally {
+    if (saved.assets === undefined) delete process.env.AGENT_ORCHESTRATION_ASSETS;
+    else process.env.AGENT_ORCHESTRATION_ASSETS = saved.assets;
+    if (saved.home === undefined) delete process.env.HOME;
+    else process.env.HOME = saved.home;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
