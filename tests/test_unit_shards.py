@@ -426,15 +426,18 @@ class UnitShards(unittest.TestCase):
         self.assertNotEqual(lineage_shards[0], lineage_shards[1])
 
     def test_regex_parity_change_selects_lineage_ratchet_across_weight_tables(self):
-        daemon_id = "test_daemon_durability.Daemon.test_one"
+        base_ids = {
+            sel: (sel if "." in sel else f"{sel}.Synthetic.test_one")
+            for sel in sorted(unit_shards.CLI_TESTS | unit_shards.PROJECTION_TESTS)
+        }
         lineage_id = "test_slice3b2_lineage_ratchet.LineageRatchetTests.test_deps_fingerprint_matches_typescript_parity"
-        filler_a = "test_alpha.Alpha.test_first"
-        filler_b = "test_beta.Beta.test_second"
-        self.ids = [daemon_id, lineage_id, filler_a, filler_b]
-        self.policy(target_seconds=2, min_count=3, max_count=8)
+        filler_id = "test_alpha.Alpha.test_first"
+        self.ids = [*base_ids.values(), lineage_id, filler_id]
+        self.policy(target_seconds=8, min_count=3, max_count=8)
+        base_weights = dict.fromkeys(base_ids.values(), 0.1)
         tables = (
-            {daemon_id: 2.0, lineage_id: 1.5, filler_a: 1.0, filler_b: 0.5},
-            {daemon_id: 0.5, lineage_id: 2.0, filler_a: 1.5, filler_b: 1.0},
+            {**base_weights, lineage_id: 10.0, filler_id: 11.0},
+            {**base_weights, lineage_id: 11.0, filler_id: 10.0},
         )
         self.assertIn("test_slice3b2_lineage_ratchet", unit_shards.ENGINE_INPUTS["src/parity/regex.ts"])
         lineage_shards = []
@@ -452,11 +455,14 @@ class UnitShards(unittest.TestCase):
                     selected = unit_shards.select_shards(
                         self.root, {"engine/src/parity/regex.ts"}, estimates, count, ruff_ids=ruff_ids,
                     )
-                daemon_shard = f"{assignments[daemon_id] + 1}/{count}"
                 lineage_shard = f"{assignments[lineage_id] + 1}/{count}"
+                expected = sorted(
+                    {f"{assignments[tid] + 1}/{count}" for tid in (*base_ids.values(), lineage_id)},
+                    key=lambda s: int(s.split("/")[0]),
+                )
                 lineage_shards.append(lineage_shard)
-                self.assertNotEqual(daemon_shard, lineage_shard)
-                self.assertIn(lineage_shard, selected)
+                self.assertNotEqual(selected, unit_shards.matrix(count))
+                self.assertEqual(selected, expected)
         self.assertNotEqual(lineage_shards[0], lineage_shards[1])
 
     def test_policy_and_data_markdown_run_all_shards(self):
