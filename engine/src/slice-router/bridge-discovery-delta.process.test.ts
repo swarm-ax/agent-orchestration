@@ -489,13 +489,14 @@ void test("X1 & X2 through cli.ts and native.ts: invalid cache segment passes th
       assert.deepEqual(JSON.parse(readFileSync(logFile, "utf8")), [...args], label);
     }
 
-    // X1b: invalid segment with @caps.json on select, probe, and launch spec available: "@caps.json"
+    // X1b: invalid segment with full @caps.json on select, probe, and launch spec available: "@caps.json"
     const capsFile = join(dir, "x1b-caps.json");
     writeFileSync(
       capsFile,
       JSON.stringify({
         providers: [
           { providerInstanceId: "claude", canRunChildTask: true, models: ["claude-opus-5-5"] },
+          { providerInstanceId: "codex", canRunChildTask: true, models: ["gpt-6-2-sol"] },
         ],
       }),
       "utf8",

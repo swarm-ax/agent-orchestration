@@ -344,6 +344,18 @@ function admitOmitted(cmd: string, argv: readonly string[], ctx: Ctx): Discovery
       : PASS)
   );
 }
+function catchInvalidSeg<T>(fn: () => T): T | undefined {
+  try {
+    return fn();
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("invalid discovery ")) return undefined;
+    throw err;
+  }
+}
+const safeBuild = (o: Parameters<typeof disc.buildDiscoveryCache>[0]) =>
+  catchInvalidSeg(() => disc.buildDiscoveryCache(o));
+const safePath = (o: Parameters<typeof disc.discoveryCachePath>[0]) =>
+  catchInvalidSeg(() => disc.discoveryCachePath(o));
 function trySaveCache(path: string, cand: disc.DiscoveryCache | undefined): string | undefined {
   if (cand === undefined)
     return "note: skipped saving discovery cache (input has no providers[])\n";
@@ -367,7 +379,7 @@ function admitFile(
   const h = parsed.capabilities ? (ctx.h ?? ctx.ex?.harness ?? "t3") : ctx.h;
   const cand =
     parsed.capabilities && parsed.providers !== undefined
-      ? disc.buildDiscoveryCache({
+      ? safeBuild({
           harness: h ?? "t3",
           environmentId: ctx.envId,
           source: "file",
@@ -410,7 +422,7 @@ function makeCtx(opts: {
     tryLoadAssetsMap(env, cwd, opts.assetsFile ?? extractFlag(argv, "--assets"), opts.read);
   const path =
     h !== undefined || (!cross && nonEmpty(env.AO_DISCOVERY_FILE) !== undefined)
-      ? disc.discoveryCachePath({ harness: h ?? "harness", environmentId: envId, env, cwd })
+      ? safePath({ harness: h ?? "harness", environmentId: envId, env, cwd })
       : undefined;
   const ex = path !== undefined ? disc.readDiscoveryCache(path) : undefined;
   const canon = canonicalProviderResolver(assets, h);
@@ -419,13 +431,6 @@ function makeCtx(opts: {
   return { h, envId, path, ex, assets, canon, excl, env, cwd, now, cross, specAvail: spec.avail };
 }
 export function admitDiscovery(opts: Parameters<typeof makeCtx>[0]): DiscoveryAdmission {
-  try {
-    return admitDiscoveryInner(opts);
-  } catch {
-    return PASS;
-  }
-}
-function admitDiscoveryInner(opts: Parameters<typeof makeCtx>[0]): DiscoveryAdmission {
   const { command: cmd, argv } = opts;
   if (
     hasHelpFlag(argv) ||

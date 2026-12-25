@@ -280,3 +280,23 @@ providers:
     assert.equal(cachePath.endsWith("t3.json"), true);
   });
 });
+
+void test("X15(d): non-validSeg TypeError from assets.get propagates out of admitDiscovery", () => {
+  const brokenAssets = {
+    get(): never {
+      throw new TypeError("boom-assets-get");
+    },
+  } as unknown as YamlMap;
+  assert.throws(
+    () =>
+      admitDiscovery({
+        command: "select",
+        argv: ["--available", "claude:claude-opus-5-5"],
+        env: { T3CODE_THREAD_ID: "t-x15d" },
+        cwd: tmpdir(),
+        assets: brokenAssets,
+        now: NOW,
+      }),
+    { name: "TypeError", message: "boom-assets-get" },
+  );
+});

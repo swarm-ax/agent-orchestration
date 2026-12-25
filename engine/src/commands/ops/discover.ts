@@ -13,15 +13,7 @@ import {
   type DiscoveryEnv,
 } from "../../host/discovery-guard.ts";
 import { checkDiscoveryIntegrity } from "../../host/discovery-integrity.ts";
-import {
-  buildDiscoveryCache,
-  detectDiscoveryHarness,
-  discoveryCachePath,
-  parseAvailableFileContent,
-  readDiscoveryCache,
-  writeDiscoveryCache,
-  type DiscoverySource,
-} from "../../host/discovery.ts";
+import * as disc from "../../host/discovery.ts";
 
 const MAX_STDIN_BYTES = 1024 * 1024;
 const SOURCES: ReadonlySet<string> = new Set("cli hook file declared manual".split(" "));
@@ -82,13 +74,13 @@ function parseDiscoverArgs(argv: readonly string[], env: DiscoveryEnv) {
       "rerun scripts/orch discover --from <file|-> with structured discovery JSON",
     );
   const rawSource = extractFlag(argv, "--source");
-  const source = (rawSource ?? (from === "-" ? "manual" : "file")) as DiscoverySource;
+  const source = (rawSource ?? (from === "-" ? "manual" : "file")) as disc.DiscoverySource;
   if (!SOURCES.has(source))
     return errArg(
       `invalid --source ${rawSource ?? ""}`,
       "pass --source cli|hook|file|declared|manual and rerun discover",
     );
-  const harness = detectDiscoveryHarness(env, extractFlag(argv, "--harness"));
+  const harness = disc.detectDiscoveryHarness(env, extractFlag(argv, "--harness"));
   if (harness === undefined && (env.AO_DISCOVERY_FILE ?? "").trim() === "")
     return errArg(
       "cannot detect harness for discovery cache",
@@ -112,7 +104,7 @@ export function runDiscover(
       `cannot read discovery input ${args.from}`,
       "pass a readable UTF-8 JSON file (<= 1 MiB) to scripts/orch discover --from <file>",
     );
-  const parsed = parseAvailableFileContent(args.from, text);
+  const parsed = disc.parseAvailableFileContent(args.from, text);
   if (!parsed.ok)
     return fail(
       `invalid discovery payload: ${parsed.reason}`,
@@ -126,15 +118,15 @@ export function runDiscover(
   const envId = extractFlag(argv, "--environment-id") ?? opts.env.T3_ENVIRONMENT_ID;
   const assets = tryLoadAssetsMap(opts.env, opts.cwd, extractFlag(argv, "--assets"));
   let cachePath: string;
-  let candidate: ReturnType<typeof buildDiscoveryCache>;
+  let candidate: ReturnType<typeof disc.buildDiscoveryCache>;
   try {
-    cachePath = discoveryCachePath({
+    cachePath = disc.discoveryCachePath({
       harness: args.harness,
       environmentId: envId,
       env: opts.env,
       cwd: opts.cwd,
     });
-    candidate = buildDiscoveryCache({
+    candidate = disc.buildDiscoveryCache({
       harness: args.harness,
       environmentId: envId,
       source: args.source,
@@ -151,7 +143,7 @@ export function runDiscover(
   const integrity = checkDiscoveryIntegrity({
     harness: args.harness,
     assets,
-    existingCache: readDiscoveryCache(cachePath),
+    existingCache: disc.readDiscoveryCache(cachePath),
     now: opts.now,
     candidate,
     forCacheWrite: true,
@@ -161,7 +153,7 @@ export function runDiscover(
   if (!integrity.ok)
     return { exitCode: 1, stdout: formatIntegrityIssues(integrity.issues), stderr: "" };
   try {
-    writeDiscoveryCache(cachePath, candidate);
+    disc.writeDiscoveryCache(cachePath, candidate);
   } catch (err) {
     return fail(
       `cannot write discovery cache ${cachePath}: ${err instanceof Error ? err.message : String(err)}`,
