@@ -133,8 +133,9 @@ function refMatchesForge(
   path: string,
   fact: ForgeFact,
 ): boolean {
-  if (cleanRef(label) === cleanRef(subjectRef)) return true;
-  const web = WEB_URL.exec(label);
+  if (label === subjectRef || label === cleanRef(subjectRef)) return true;
+  const web =
+    label.startsWith("https://") || label.startsWith("http://") ? WEB_URL.exec(label) : null;
   const flat = web === null ? FLAT_REF.exec(label) : null;
   if (web === null && flat === null) return false;
   if (web !== null && (web[1] ?? "").toLowerCase() !== path) return false;

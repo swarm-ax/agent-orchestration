@@ -60,6 +60,7 @@ function makeEnv(home: string): Record<string, string> {
     AGENT_ORCHESTRATION_ASSETS: join(home, "assets.yaml"),
     LANG: "C.UTF-8",
     PYTHONDONTWRITEBYTECODE: "1",
+    _AO_HANDED_OFF: "1",
   };
 }
 

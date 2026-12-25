@@ -311,6 +311,7 @@ for (const spec of cases) {
           AGENT_ORCHESTRATION_ASSETS: assets,
           LANG: "C.UTF-8",
           PYTHONDONTWRITEBYTECODE: "1",
+          _AO_HANDED_OFF: "1",
         },
       });
       const after = [listing(home), listing(work)];

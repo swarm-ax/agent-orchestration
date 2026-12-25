@@ -15,7 +15,10 @@ import { deferNow, type DispatchEnv } from "./result.ts";
 
 export { sameIdentity };
 
-const ODD = pythonRegex(String.raw`^(?:pr[0-9]|#?0|item\Z)`, "i");
+const ODD = pythonRegex(
+  String.raw`^(?:pr[0-9]|#?0|item\Z)|-(?:pull-requests|pulls?|merge_requests|issues)-`,
+  "i",
+);
 
 // A lowercase github.com ref: the one spelling that needs no normalising to name its pull request.
 export const PULL = pythonRegex(

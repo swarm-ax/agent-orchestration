@@ -185,10 +185,15 @@ await test("_AO_RELEASED=1 answers proven check without comparison, while explic
     python,
     random: () => 0,
   });
-  for (const argv of [["check"], ["item", "p.md", "a"], ["log", "--event", "select"]]) {
+  for (const argv of [
+    ["check"],
+    ["item", "p.md", "a"],
+    ["log", "--event", "select"],
+    ["dispatch-check", "--help"],
+  ]) {
     assert.equal(await runPorted(argv, ordinary.options), 0, argv.join(" "));
   }
-  assert.deepEqual([ordinary.log.out, pythonRuns], ["ok: engine\n".repeat(3), 0]);
+  assert.deepEqual([ordinary.log.out, pythonRuns], ["ok: engine\n".repeat(4), 0]);
 
   const older = harness({
     read: () => undefined,

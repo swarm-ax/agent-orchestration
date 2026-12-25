@@ -280,6 +280,12 @@ jobs:
           else
             python3 -I tools/repo.py check
           fi
+          pin_args=()
+          pin_base="${PR_BASE:-${MERGE_GROUP_BASE:-${BASE_REF:+origin/$BASE_REF}}}"
+          if [ -n "$pin_base" ]; then
+            pin_args=(--base "$pin_base")
+          fi
+          node engine/tooling/parity/node-pin-check.ts "${pin_args[@]}"
       - name: Only agent-orchestration is installable
         if: env.METADATA_ONLY != 'true'
         run: |

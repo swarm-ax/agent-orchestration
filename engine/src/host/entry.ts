@@ -36,3 +36,20 @@ export {
   type LoadOptions,
   type PendingArchiveWrite,
 } from "./ledger-cache.ts";
+export {
+  admitDiscovery,
+  canonicalProviderResolver,
+  DISCOVERY_ADMISSION_TRANSITIONS,
+  extractFlag,
+  formatIntegrityIssues,
+  hasFlag,
+  hasHelpFlag,
+  missingCacheAction,
+  readBoundedUtf8File,
+  transitionAdmission,
+  tryLoadAssetsMap,
+  type AdmissionEvent,
+  type AdmissionState,
+  type DiscoveryAdmission,
+  type DiscoveryEnv,
+} from "./discovery-guard.ts";
