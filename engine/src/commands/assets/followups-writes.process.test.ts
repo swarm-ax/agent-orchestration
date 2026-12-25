@@ -205,3 +205,82 @@ await test("harnesses overlay applies preferences per active harness and preserv
     env: { T3CODE_THREAD_ID: "thread-1" },
   });
 });
+
+await test("F1: rekey with non-empty list/map thread defers pre-lock with zero writes", (t) => {
+  for (const field of ["thread: [a, b]", "thread: {a: b}"]) {
+    const dir = sandbox(t);
+    const [assets, ledger] = [join(dir, "assets.yaml"), join(dir, "ledger.jsonl")];
+    const seed = BASE.replace(
+      "    needs: ui-ux-review\n",
+      `    needs: ui-ux-review\n    ${field}\n`,
+    );
+    writeFileSync(assets, seed, { mode: 0o600 });
+    const res = runFollowups(fu(assets, ledger, "--rekey", "task-active", "--ref", "task-moved"), {
+      home: dir,
+      env: { HOME: dir },
+    });
+    assert.equal(res.status, "defer", `${field}: ${JSON.stringify(res)}`);
+    assert.equal(readOpt(assets), seed, `${field}: assets mutated on defer`);
+  }
+});
+
+await test("F2: add with invalid or ambiguous provider aliases defers pre-lock with zero writes", (t) => {
+  const cases = [
+    ["scalar-alias", "version: 1\nproviders:\n  - id: codex\n    aliases: foo\n"],
+    [
+      "dup-alias",
+      "version: 1\nproviders:\n  - id: codex\n    aliases: [foo]\n  - id: claude\n    aliases: [foo]\n",
+    ],
+    [
+      "alias-collides-id",
+      "version: 1\nproviders:\n  - id: codex\n    aliases: [claude]\n  - id: claude\n",
+    ],
+    ["colon-alias", "version: 1\nproviders:\n  - id: codex\n    aliases: [a:b]\n"],
+    ["colon-id", "version: 1\nproviders:\n  - id: a:b\n"],
+  ] as const;
+  for (const [label, seed] of cases) {
+    const dir = sandbox(t);
+    const [assets, ledger] = [join(dir, "assets.yaml"), join(dir, "ledger.jsonl")];
+    writeFileSync(assets, seed, { mode: 0o600 });
+    const res = runFollowups(
+      fu(assets, ledger, "--add", "--ref", "r1", "--needs", "provider:codex/m"),
+      {
+        home: dir,
+        env: { HOME: dir },
+      },
+    );
+    assert.equal(res.status, "defer", `${label}: ${JSON.stringify(res)}`);
+    assert.equal(readOpt(assets), seed, `${label}: assets mutated on defer`);
+  }
+});
+
+await test("F3: expire with float expire_after_days in overlay or base defers pre-lock with zero writes", (t) => {
+  const threeDay = [
+    "version: 1",
+    "updated: 2026-12-01T00:00:00+00:00",
+    "providers:",
+    "  - id: codex",
+    "followups:",
+    "  - kind: ui-review",
+    "    ref: task-3d",
+    "    needs: ui-ux-review",
+    "    recorded_at: 2026-12-22T00:00:00+00:00",
+    "",
+  ].join("\n");
+  const overlaySeed = `${threeDay}harnesses:\n  t3:\n    preferences:\n      followups:\n        expire_after_days: 2.0\n`;
+  const baseSeed = `${threeDay}preferences:\n  followups:\n    expire_after_days: 2.0\n`;
+  for (const [label, seed, env] of [
+    ["overlay", overlaySeed, { T3CODE_THREAD_ID: "thread-1" }],
+    ["base", baseSeed, {}],
+  ] as const) {
+    const dir = sandbox(t);
+    const [assets, ledger] = [join(dir, "assets.yaml"), join(dir, "ledger.jsonl")];
+    writeFileSync(assets, seed, { mode: 0o600 });
+    const res = runFollowups(fu(assets, ledger, "--expire"), {
+      home: dir,
+      env: { HOME: dir, ...env },
+    });
+    assert.equal(res.status, "defer", `${label}: ${JSON.stringify(res)}`);
+    assert.equal(readOpt(assets), seed, `${label}: assets mutated on defer`);
+  }
+});

@@ -14,6 +14,7 @@ import {
   detectHarness,
   effectivePreference,
   formatOutcome,
+  hasFloatExpireDays,
   isValidPolicyRef,
   resolveDoneOrRekey,
   resolvePoolIdForHarness,
@@ -45,6 +46,7 @@ type RunState = {
   rekeyed: [string, YamlMap][];
   archiveBody: string | undefined;
   durability: boolean;
+  output: { exitCode: number; lines: string[] } | undefined;
 };
 type Ctx = {
   args: Args;
@@ -81,6 +83,7 @@ const newState = (): RunState => ({
   rekeyed: [],
   archiveBody: undefined,
   durability: false,
+  output: undefined,
 });
 const expandHome = (p: string, home: string) =>
   p === "~" ? home : p.startsWith("~/") ? joinPath(home, p.slice(2)) : p;
@@ -209,6 +212,7 @@ function runTransform(ctx: Ctx, text: string) {
     st.durability = durability === "on";
     if (args.op === "add") {
       mutateAdd(args, assets, fus, nowIso, harness, st);
+      st.output = formatOutcome(args.op, args.vals, st, fa.displayText, shQuote);
       return;
     }
     if (args.op === "done" || args.op === "rekey") {
@@ -218,6 +222,7 @@ function runTransform(ctx: Ctx, text: string) {
       st.affected = done.affected;
       st.rekeyed = done.rekeyed;
     } else {
+      if (hasFloatExpireDays(text)) deferNow("float expire_after_days needs Python");
       stampUnseen(fus, nowIso);
       st.affected = fus.filter(
         (f): f is YamlMap => f instanceof Map && isExpired(f, assets, nowMs, harness),
@@ -229,6 +234,7 @@ function runTransform(ctx: Ctx, text: string) {
       for (const item of st.affected) gone.add(item);
       fus.splice(0, fus.length, ...fus.filter((f) => !gone.has(f)));
     }
+    st.output = formatOutcome(args.op, args.vals, st, fa.displayText, shQuote);
   });
   return { st, res };
 }
@@ -297,7 +303,9 @@ function commitFollowups(
         },
         { create: args.op === "add", argv, durability, ops, hooks },
       );
-    return formatResult(args, st);
+    return st.output !== undefined
+      ? handled(st.output.exitCode, st.output.lines)
+      : formatResult(args, st);
   } catch (err) {
     if (deferralReason(err) !== undefined)
       return handled(1, [
