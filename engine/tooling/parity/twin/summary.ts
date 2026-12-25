@@ -1,11 +1,13 @@
 // #617 twin replay T3a: the report by form, the command and the subcommand the call records name.
 // Real and generated calls are counted apart and judged apart, never added for a threshold. A
 // form's source passes with at least `min` distinct calls answered equal (a call deferred without
-// writing, not reproducible or whose folder is gone never counts), none diverged and none deferred
+// writing, not reproducible, whose folder is gone or equal on Python's turn of a chain never
+// counts), none diverged and none deferred
 // but wrote. A form with calls that are not reproducible lists where they differ. Skipped calls
 // are counted by form and reason, and the `--self-check` probes left out by their number. Lines
 // hold counts and fixed words only: a command `orch.py` does not name is `other`. The report names
-// the engine that ran, so no count taken on Node reads as the native binary's, and what the boxes
+// the engine that ran, so no count taken on Node reads as the native binary's, whether the copies
+// were chained, and what the boxes
 // leave out: the daemon, live lock holders, unnamed /tmp paths, runtime folder.
 import { subcommandOf } from "../../../src/slice-router/record.ts";
 import type { Reason } from "./calls.ts";
@@ -19,6 +21,7 @@ const VERDICTS = [
   "diverged",
   "no working folder",
   "not reproducible",
+  "equal on Python's turn",
 ] as const satisfies readonly Verdict[];
 const REASONS = ["variable", "pattern", "unparsed"] as const satisfies readonly Reason[];
 
@@ -120,14 +123,15 @@ const unsteady = (forms: ReadonlyMap<string, Form>): string[] =>
     }),
   );
 
-/** The report's lines: the rule, the engine, the transcripts it could not read, the probes left
- *  out, one line per form, where the calls that are not reproducible differ, and the totals of each
- *  source. */
+/** The report's lines: the rule, the engine, how the copies ran, the transcripts it could not read,
+ *  the probes left out, one line per form, where the calls that are not reproducible differ, and
+ *  the totals of each source. */
 export function report(
   forms: ReadonlyMap<string, Form>,
   min: number,
   engine: "node" | "native",
   { unreadable, probes }: { readonly unreadable: number; readonly probes: number },
+  chain = false,
 ): string[] {
   const totals = { real: new Map<string, number>(), generated: new Map<string, number>() };
   const lines = [...forms].map(([name, { real, generated, skipped }]) => {
@@ -144,8 +148,11 @@ export function report(
   const sum = (by: Map<string, number>) =>
     ["pass", "fail", "too few calls"].map((verdict) => `${by.get(verdict) ?? 0} ${verdict}`);
   return [
-    `twin replay: a form passes with at least ${min} distinct calls answered equal, 0 diverged and 0 deferred but wrote; calls deferred without writing, not reproducible or without a working folder never count toward it; real and generated calls are judged apart`,
+    `twin replay: a form passes with at least ${min} distinct calls answered equal, 0 diverged and 0 deferred but wrote; calls deferred without writing, not reproducible, without a working folder or equal on Python's turn never count toward it; real and generated calls are judged apart`,
     `engine: ${engine}`,
+    chain
+      ? "copies: chained, so each engine reads what the other wrote: Python runs on the engine's copy on every other call and after each call the engine hands over"
+      : "copies: made Python's again after each call",
     `unreadable transcripts: ${unreadable}`,
     `excluded calls: ${probes} of --self-check, the native binary's probe, not an orch.py call`,
     "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace, with only the paths the call names under /tmp and an empty runtime folder, so what needs the daemon or a live lock holder is not compared",
