@@ -6,7 +6,6 @@ export interface CommandCase {
   args: readonly string[];
   expectedExit: number;
   expectOutput: string;
-  note: string;
   env?: Readonly<Record<string, string>>;
   stdin?: string;
   cwd?: string;
@@ -39,7 +38,6 @@ export const COMMANDS: readonly CommandCase[] = [
     args: LOG_ARGS,
     expectedExit: 0,
     expectOutput: "",
-    note: "first run creating ledger",
     expectHomeFiles: ["ledger.jsonl"],
     xfail: {
       reason: "missing assets.yaml (#618 comment 8067915324, lane 5)",
@@ -53,7 +51,6 @@ export const COMMANDS: readonly CommandCase[] = [
     args: [],
     expectedExit: 0,
     expectOutput: "",
-    note: "clean-host check",
     xfail: {
       reason: "missing assets.yaml (#618 comment 8067915324, lane 5)",
       ...DISPATCH,
@@ -66,14 +63,12 @@ export const COMMANDS: readonly CommandCase[] = [
     args: ["--help"],
     expectedExit: 0,
     expectOutput: "usage: orch.py item",
-    note: "read/usage form",
   },
   {
     command: "dispatch-check",
     args: ["--ref", "smoke-1"],
     expectedExit: 1,
     expectOutput: "action:",
-    note: "refusal form fails closed",
     xfail: {
       reason: "not in released bundle until 0.145.0 (#1976)",
       ...DISPATCH,
@@ -86,7 +81,6 @@ export const COMMANDS: readonly CommandCase[] = [
     args: [],
     expectedExit: 2,
     expectOutput: "orch.py select: error: the following arguments are required:",
-    note: "executes bundle without Python",
     env: { AO_ENGINE: "ts", AO_NATIVE: "0" },
   },
   // pending: gap owner lane N (#618 comment 8067915324) — probe --init, tick, review-round --help, land-check --help

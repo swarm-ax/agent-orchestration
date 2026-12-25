@@ -56,12 +56,8 @@ function hashDir(root: string, out = new Map<string, string>()): Map<string, str
   return out.set(root, `f:${info.mode}:${info.size}:${sha}`);
 }
 
-function hashProtected(sb: Sb): Map<string, string> {
-  return [sb.stageDir, sb.binDir, sb.trapDir].reduce(
-    (m, d) => hashDir(d, m),
-    new Map<string, string>(),
-  );
-}
+const hashProtected = (sb: Sb): Map<string, string> =>
+  [sb.stageDir, sb.binDir, sb.trapDir].reduce((m, d) => hashDir(d, m), new Map<string, string>());
 
 function setupSandbox(scratch: string, bundle: string, launcher: string) {
   const binDir = join(scratch, "bin"),
@@ -187,16 +183,17 @@ function checkFatal(
   leaks: readonly string[],
   snapErr: string | undefined,
 ): string[] {
-  const out: string[] = [];
-  if (snapErr !== undefined) out.push(snapErr);
-  if (run.error !== undefined) out.push(`spawn error: ${run.error.message}`);
-  if (run.status === null) out.push("process terminated by signal or timeout");
-  if (combined.includes("Traceback (most recent call last):")) out.push("printed Python traceback");
-  if (combined.includes("\n    at ")) out.push("printed JS stack trace");
-  const bad = markerIssue(marker);
-  if (bad !== undefined) out.push(bad);
-  if (leaks.length > 0) out.push(`wrote outside HOME: ${leaks.slice(0, 5).join(", ")}`);
-  return out;
+  return [
+    snapErr,
+    run.error?.message === undefined ? undefined : `spawn error: ${run.error.message}`,
+    run.status === null ? "process terminated by signal or timeout" : undefined,
+    combined.includes("Traceback (most recent call last):")
+      ? "printed Python traceback"
+      : undefined,
+    combined.includes("\n    at ") ? "printed JS stack trace" : undefined,
+    markerIssue(marker),
+    leaks.length > 0 ? `wrote outside HOME: ${leaks.slice(0, 5).join(", ")}` : undefined,
+  ].filter((x): x is string => x !== undefined);
 }
 
 function checkContract(
@@ -205,14 +202,13 @@ function checkContract(
   combined: string,
   home: string,
 ): string[] {
-  const out: string[] = [];
+  const out = (entry.expectHomeFiles ?? [])
+    .filter((rel) => !fs.existsSync(join(home, rel)))
+    .map((rel) => `missing HOME file: ${rel}`);
   if (run.status !== entry.expectedExit) out.push(`exit ${run.status ?? "null"}`);
   if (entry.expectOutput !== "" && !combined.includes(entry.expectOutput))
     out.push("missing output");
   if (combined.includes("Cannot run Python dispatcher:")) out.push("Python dispatcher fallback");
-  for (const rel of entry.expectHomeFiles ?? []) {
-    if (!fs.existsSync(join(home, rel))) out.push(`missing HOME file: ${rel}`);
-  }
   return out;
 }
 
@@ -230,17 +226,17 @@ function report(
     return "fail";
   }
   const xf = entry.xfail;
+  if (contract.length === 0) {
+    console.log(
+      xf === undefined
+        ? `PASS ${entry.command}: exit ${run.status}`
+        : `xpass: remove the xfail for ${entry.command} (${xf.reason})`,
+    );
+    return xf === undefined ? "pass" : "xpass";
+  }
   if (xf === undefined) {
-    if (contract.length === 0) {
-      console.log(`PASS ${entry.command}: exit ${run.status}`);
-      return "pass";
-    }
     console.error(`FAIL ${entry.command}: ${contract.join("; ")} | ${firstLine(combined)}`);
     return "fail";
-  }
-  if (contract.length === 0) {
-    console.log(`xpass: remove the xfail for ${entry.command} (${xf.reason})`);
-    return "xpass";
   }
   const sigOk = run.status === xf.exit && run.stdout === xf.stdout && run.stderr === xf.stderr;
   const mismatch = sigOk ? verifyHybrid(sb, entry, args) : "xfail signature mismatch";
