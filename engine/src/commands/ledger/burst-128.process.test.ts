@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -42,7 +42,18 @@ function environment(dir: string): LedgerMutationEnv {
 if (process.argv[2] === "writer") {
   const [, , , dir = "", index = "0"] = process.argv;
   process.stdout.write("ready\n");
-  readSync(0, Buffer.alloc(1), 0, 1, null);
+  // Wait via the stream API so a non-blocking fd 0 (left by any transitive node:process import) cannot EAGAIN.
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      process.stdin.off("data", done);
+      process.stdin.off("end", done);
+      process.stdin.pause();
+      process.stdin.unref();
+      resolve();
+    };
+    process.stdin.once("data", done);
+    process.stdin.once("end", done);
+  });
   const begin = process.hrtime.bigint();
   const result = runLedgerMutation("log", argvFor(Number(index)), environment(dir));
   const end = process.hrtime.bigint();
