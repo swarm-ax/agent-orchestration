@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -30,7 +30,7 @@ function withTempDir(run: (dir: string) => void): void {
   }
 }
 
-void test("state x event transition matrix covers all 24 pairs and preserves state on rejection", () => {
+void test("state x event transition matrix covers all 21 pairs and preserves state on rejection", () => {
   const matrix: readonly [AdmissionState, AdmissionEvent, AdmissionState | "illegal-transition"][] =
     [
       ["pending", "admit_inline", "admitted"],
@@ -40,7 +40,6 @@ void test("state x event transition matrix covers all 24 pairs and preserves sta
       ["pending", "hold_subset_omission", "held"],
       ["pending", "hold_sibling_omission", "held"],
       ["pending", "hold_cache_regression", "held"],
-      ["pending", "hold_invalid_input", "held"],
       ["admitted", "admit_inline", "illegal-transition"],
       ["admitted", "admit_file", "illegal-transition"],
       ["admitted", "admit_cache", "illegal-transition"],
@@ -48,7 +47,6 @@ void test("state x event transition matrix covers all 24 pairs and preserves sta
       ["admitted", "hold_subset_omission", "illegal-transition"],
       ["admitted", "hold_sibling_omission", "illegal-transition"],
       ["admitted", "hold_cache_regression", "illegal-transition"],
-      ["admitted", "hold_invalid_input", "illegal-transition"],
       ["held", "admit_inline", "illegal-transition"],
       ["held", "admit_file", "illegal-transition"],
       ["held", "admit_cache", "illegal-transition"],
@@ -56,7 +54,6 @@ void test("state x event transition matrix covers all 24 pairs and preserves sta
       ["held", "hold_subset_omission", "illegal-transition"],
       ["held", "hold_sibling_omission", "illegal-transition"],
       ["held", "hold_cache_regression", "illegal-transition"],
-      ["held", "hold_invalid_input", "illegal-transition"],
     ];
   assert.equal(Object.keys(DISCOVERY_ADMISSION_TRANSITIONS).length, 3);
   for (const [state, event, expected] of matrix) {
@@ -344,5 +341,251 @@ providers:
     });
     assert.equal(scoped.kind, "admitted");
     assert.deepEqual(scoped.pairs, ["pool_alpha_1:m1"]);
+  });
+});
+
+void test("F1-F7: review findings on discovery-guard", () => {
+  withTempDir((dir) => {
+    const env = { XDG_STATE_HOME: dir, T3CODE_THREAD_ID: "t-1" };
+    const assets = yaml(`version: 1
+providers:
+  - id: pool_alpha_1
+    status: ok
+    probe: { kind: alpha }
+  - id: pool_alpha_2
+    status: ok
+    probe: { kind: alpha }
+  - id: pool_beta_1
+    status: ok
+    probe: { kind: beta }
+`);
+    const cachePath = discoveryCachePath({ harness: "t3", env });
+    writeDiscoveryCache(
+      cachePath,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        providers: [
+          { id: "pool_alpha_1", can_run_child: true, models: ["m1"] },
+          { id: "pool_alpha_2", can_run_child: true, models: ["m1"] },
+          { id: "pool_beta_1", can_run_child: true, models: ["m2"] },
+        ],
+        assets,
+        now: NOW,
+      }),
+    );
+
+    const escHold = admitDiscovery({
+      command: "escalate",
+      argv: ["--available", "pool_alpha_1:m1"],
+      env,
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.equal(escHold.kind, "held");
+    assert.ok(!escHold.stdout.includes("--exclude-provider"));
+    assert.ok(escHold.stdout.includes("action: rerun escalate without --available"));
+
+    const landHold = admitDiscovery({
+      command: "land-check",
+      argv: ["--available", "pool_alpha_1:m1"],
+      env,
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.equal(landHold.kind, "held");
+    assert.ok(!landHold.stdout.includes("--exclude-provider"));
+
+    const revOverrideInline = admitDiscovery({
+      command: "select",
+      argv: [
+        "--role",
+        "reviewer",
+        "--implementer",
+        "m1",
+        "--override",
+        "pool_beta_1:m2@high",
+        "--reason",
+        "owner",
+        "--available",
+        "pool_alpha_1:m1",
+      ],
+      env,
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.notEqual(revOverrideInline.kind, "held");
+
+    const revOverrideOmitted = admitDiscovery({
+      command: "select",
+      argv: [
+        "--role",
+        "reviewer",
+        "--implementer",
+        "m1",
+        "--override",
+        "pool_beta_1:m2@high",
+        "--reason",
+        "owner",
+      ],
+      env,
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.equal(revOverrideOmitted.kind, "admitted");
+    assert.equal(revOverrideOmitted.event, "admit_cache");
+    assert.equal(revOverrideOmitted.cachePath, cachePath);
+
+    const noHarness = admitDiscovery({
+      command: "select",
+      argv: ["--complexity", "standard", "--risk", "low"],
+      env: { XDG_STATE_HOME: dir },
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.equal(noHarness.kind, "passthrough");
+
+    const partialSpec = join(dir, "partial.launch.yaml");
+    writeFileSync(partialSpec, "available: pool_alpha_1:m1\n", "utf8");
+    const launchPartial = admitDiscovery({
+      command: "launch",
+      argv: [partialSpec],
+      env,
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.equal(launchPartial.kind, "held");
+
+    const fullSpec = join(dir, "full.launch.yaml");
+    writeFileSync(
+      fullSpec,
+      "available:\n  - pool_alpha_1:m1\n  - pool_alpha_2:m1\n  - pool_beta_1:m2\n",
+      "utf8",
+    );
+    const launchFull = admitDiscovery({
+      command: "launch",
+      argv: [fullSpec],
+      env,
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.equal(launchFull.kind, "admitted");
+    assert.equal(launchFull.event, "admit_inline");
+    assert.equal(launchFull.cachePath, undefined);
+
+    const roState = join(dir, "ro-state");
+    mkdirSync(roState, { mode: 0o500 });
+    const capFile = join(dir, "cap.json");
+    writeFileSync(
+      capFile,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] },
+          { providerInstanceId: "pool_alpha_2", canRunChildTask: true, models: ["m1"] },
+          { providerInstanceId: "pool_beta_1", canRunChildTask: true, models: ["m2"] },
+        ],
+      }),
+      "utf8",
+    );
+    try {
+      const roSave = admitDiscovery({
+        command: "check",
+        argv: ["--available", `@${capFile}`],
+        env: { XDG_STATE_HOME: roState, T3CODE_THREAD_ID: "t-1" },
+        cwd: dir,
+        assets,
+        now: NOW,
+      });
+      assert.equal(roSave.kind, "admitted");
+      assert.ok((roSave.offlineNote ?? "").includes("could not save discovery cache"));
+    } finally {
+      chmodSync(roState, 0o700);
+    }
+
+    assert.equal(
+      Object.keys(DISCOVERY_ADMISSION_TRANSITIONS.pending).includes("hold_invalid_input"),
+      false,
+    );
+
+    const changedAssets = yaml(`version: 1
+providers:
+  - id: pool_alpha_1
+    status: ok
+    probe: { kind: alpha }
+  - id: pool_alpha_2
+    status: ok
+    probe: { kind: alpha }
+  - id: pool_beta_1
+    status: ok
+    probe: { kind: beta }
+  - id: pool_gamma_1
+    status: ok
+    probe: { kind: gamma }
+`);
+    const offlineChanged = admitDiscovery({
+      command: "select",
+      argv: ["--complexity", "standard", "--risk", "low"],
+      env: { ...env, AO_OFFLINE: "1" },
+      cwd: dir,
+      assets: changedAssets,
+      now: new Date(NOW.getTime() + 4_000_000),
+    });
+    assert.equal(offlineChanged.kind, "held");
+
+    const codexCachePath = discoveryCachePath({ harness: "codex", env });
+    writeDiscoveryCache(
+      codexCachePath,
+      buildDiscoveryCache({
+        harness: "codex",
+        source: "file",
+        providers: [
+          { id: "pool_beta_1", can_run_child: true, models: ["m2"] },
+          { id: "pool_gamma_1", can_run_child: true, models: ["m3"] },
+        ],
+        assets: changedAssets,
+        now: NOW,
+      }),
+    );
+
+    const crossOmit = admitDiscovery({
+      command: "launch",
+      argv: ["--harness", "codex", "task.yaml"],
+      env,
+      cwd: dir,
+      assets: changedAssets,
+      now: NOW,
+    });
+    assert.equal(crossOmit.kind, "passthrough");
+
+    const crossPartial = admitDiscovery({
+      command: "launch",
+      argv: ["--harness", "codex", "--available", "pool_beta_1:m2", "task.yaml"],
+      env,
+      cwd: dir,
+      assets: changedAssets,
+      now: NOW,
+    });
+    assert.equal(crossPartial.kind, "held");
+    assert.ok(!crossPartial.stdout.includes("rerun without --available"));
+    assert.ok(crossPartial.stdout.includes(`pass --available @${codexCachePath}`));
+    assert.ok(crossPartial.stdout.includes("pool_gamma_1"));
+    assert.ok(!crossPartial.stdout.includes("pool_alpha_1"));
+
+    const crossNoChildCache = admitDiscovery({
+      command: "launch",
+      argv: ["--harness", "claude", "--available", "pool_beta_1:m2", "task.yaml"],
+      env,
+      cwd: dir,
+      assets: changedAssets,
+      now: NOW,
+    });
+    assert.equal(crossNoChildCache.kind, "admitted");
   });
 });
