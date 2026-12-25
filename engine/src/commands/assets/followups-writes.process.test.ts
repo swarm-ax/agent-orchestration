@@ -15,11 +15,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { runFollowups } from "./entry.ts";
+
+const ENTRY_TOK_RE = pythonRegex(String.raw`--entry ([0-9a-f]{16}(?:-\d+-of-\d+)?)`);
+const ENTRY_2OF2_RE = pythonRegex(String.raw`--entry ([0-9a-f]{16}-2-of-2)`);
+const ONE_OF_TWO_RE = pythonRegex(String.raw`-1-of-2`);
 
 const REPO_ROOT = new URL("../../../../", import.meta.url).pathname;
 const ORCH_PY = join(REPO_ROOT, "skills/agent-orchestration/scripts/orch.py");
 const NOW = "2026-12-25T10:20:30+00:00";
+const fu = (a: string, l: string, ...rest: string[]) => [
+  "followups",
+  ...rest,
+  "--assets",
+  a,
+  "--ledger",
+  l,
+  "--now",
+  NOW,
+];
 
 const BASE = [
   "version: 1",
@@ -84,18 +99,19 @@ function sandbox(t: TestContext): string {
   return dir;
 }
 const readOpt = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : undefined);
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const fuDigest = (fields: Record<string, unknown>) =>
-  sha256(
-    JSON.stringify({
-      after: fields.after ?? null,
-      fail_on_low: fields.fail_on_low ?? null,
-      kind: fields.kind ?? null,
-      needs: fields.needs ?? null,
-      on_recovery: fields.on_recovery ?? null,
-      ref: fields.ref ?? null,
-    }),
-  );
+const fuDigest = (f: Record<string, unknown>) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify({
+        after: f.after ?? null,
+        fail_on_low: f.fail_on_low ?? null,
+        kind: f.kind ?? null,
+        needs: f.needs ?? null,
+        on_recovery: f.on_recovery ?? null,
+        ref: f.ref ?? null,
+      }),
+    )
+    .digest("hex");
 
 function normLedger(text: string | undefined): unknown[] | undefined {
   if (text === undefined) return undefined;
@@ -128,30 +144,25 @@ function runPy(home: string, args: string[], extraEnv?: NodeJS.ProcessEnv) {
 function diff(
   t: TestContext,
   seed: string | undefined,
-  mkArgs: (a: string, l: string, dir: string) => string[],
+  mkArgs: (a: string, l: string) => string[],
   opts?: {
     setup?: (dir: string, ledger: string) => void;
     env?: NodeJS.ProcessEnv;
-    ledgerName?: string;
     checkLedger?: boolean;
   },
 ) {
   const pyHome = sandbox(t);
   const enHome = sandbox(t);
-  const lName = opts?.ledgerName ?? "ledger.jsonl";
   const [pyA, enA] = [join(pyHome, "assets.yaml"), join(enHome, "assets.yaml")];
-  const [pyL, enL] = [join(pyHome, lName), join(enHome, lName)];
+  const [pyL, enL] = [join(pyHome, "ledger.jsonl"), join(enHome, "ledger.jsonl")];
   if (seed !== undefined) {
     writeFileSync(pyA, seed, { mode: 0o600 });
     writeFileSync(enA, seed, { mode: 0o600 });
   }
   opts?.setup?.(pyHome, pyL);
   opts?.setup?.(enHome, enL);
-  const py = runPy(pyHome, mkArgs(pyA, pyL, pyHome), opts?.env);
-  const en = runFollowups(mkArgs(enA, enL, enHome), {
-    home: enHome,
-    env: { HOME: enHome, ...opts?.env },
-  });
+  const py = runPy(pyHome, mkArgs(pyA, pyL), opts?.env);
+  const en = runFollowups(mkArgs(enA, enL), { home: enHome, env: { HOME: enHome, ...opts?.env } });
   assert.equal(en.status, "handled", `expected handled, got ${JSON.stringify(en)}`);
   assert.equal(en.exitCode, py.status, `exit mismatch\npy: ${py.stdout}\nen: ${en.stdout}`);
   assert.equal(en.stderr, py.stderr, "stderr mismatch");
@@ -162,60 +173,43 @@ function diff(
   );
   assert.equal(readOpt(enA), readOpt(pyA), "assets.yaml mismatch");
   assert.equal(readOpt(`${enL}.gates.json`), readOpt(`${pyL}.gates.json`), "gates.json mismatch");
-  if (opts?.checkLedger) {
+  if (opts?.checkLedger === true)
     assert.deepEqual(normLedger(readOpt(enL)), normLedger(readOpt(pyL)), "ledger.jsonl mismatch");
-  }
   return { py, en };
 }
 
-function gateFile(followups: string[], gate = "review-round", ref = "repo/#12"): string {
-  const key = `${gate}:${ref}`;
-  return (
-    JSON.stringify({
-      [key]: {
-        gate,
-        ref,
-        reason: "review-followup-ready",
-        inputs: "abc",
-        grants: {},
-        retry_after: null,
-        followups,
-      },
-    }) + "\n"
-  );
-}
-
+const gateFile = (followups: string[], gate = "review-round", ref = "repo/#12") =>
+  `${JSON.stringify({ [`${gate}:${ref}`]: { gate, ref, reason: "review-followup-ready", inputs: "abc", grants: {}, retry_after: null, followups } })}\n`;
 const dActive = fuDigest({ kind: "ui-review", ref: "task-active", needs: "ui-ux-review" });
 const dOther = fuDigest({ kind: "resume", ref: "task-old", needs: "any", on_recovery: true });
 
 await test("done with gates.json clears gate and appends resolved-followups-done", (t) => {
-  diff(t, BASE, (a, l) => ["followups", "--done", "task-active", "--assets", a, "--ledger", l, "--now", NOW], {
+  diff(t, BASE, (a, l) => fu(a, l, "--done", "task-active"), {
     setup: (_, l) => writeFileSync(`${l}.gates.json`, gateFile([dActive]), { mode: 0o600 }),
     checkLedger: true,
   });
 });
 
 await test("done with gates.json decrements remaining followups without appending ledger", (t) => {
-  diff(t, BASE, (a, l) => ["followups", "--done", "task-active", "--assets", a, "--ledger", l, "--now", NOW], {
+  diff(t, BASE, (a, l) => fu(a, l, "--done", "task-active"), {
     setup: (_, l) => writeFileSync(`${l}.gates.json`, gateFile([dActive, dOther]), { mode: 0o600 }),
     checkLedger: true,
   });
 });
 
 await test("done with unrelated or corrupt gates.json matches Python", (t) => {
-  diff(t, BASE, (a, l) => ["followups", "--done", "task-active", "--assets", a, "--ledger", l, "--now", NOW], {
+  diff(t, BASE, (a, l) => fu(a, l, "--done", "task-active"), {
     setup: (_, l) => writeFileSync(`${l}.gates.json`, gateFile([dOther]), { mode: 0o600 }),
     checkLedger: true,
   });
-  diff(t, BASE, (a, l) => ["followups", "--done", "task-active", "--assets", a, "--ledger", l, "--now", NOW], {
+  diff(t, BASE, (a, l) => fu(a, l, "--done", "task-active"), {
     setup: (_, l) => writeFileSync(`${l}.gates.json`, "not-json\n", { mode: 0o600 }),
     checkLedger: true,
   });
 });
 
 await test("done with symlinked ledger and gates.json matches Python", (t) => {
-  const pyHome = sandbox(t);
-  const enHome = sandbox(t);
+  const [pyHome, enHome] = [sandbox(t), sandbox(t)];
   for (const h of [pyHome, enHome]) {
     writeFileSync(join(h, "assets.yaml"), BASE, { mode: 0o600 });
     const real = join(h, "real.jsonl");
@@ -223,105 +217,104 @@ await test("done with symlinked ledger and gates.json matches Python", (t) => {
     writeFileSync(`${real}.gates.json`, gateFile([dActive]), { mode: 0o600 });
     symlinkSync(real, join(h, "link.jsonl"));
   }
-  const py = runPy(pyHome, ["followups", "--done", "task-active", "--assets", join(pyHome, "assets.yaml"), "--ledger", join(pyHome, "link.jsonl"), "--now", NOW]);
-  const en = runFollowups(["followups", "--done", "task-active", "--assets", join(enHome, "assets.yaml"), "--ledger", join(enHome, "link.jsonl"), "--now", NOW], { home: enHome, env: { HOME: enHome } });
+  const py = runPy(
+    pyHome,
+    fu(join(pyHome, "assets.yaml"), join(pyHome, "link.jsonl"), "--done", "task-active"),
+  );
+  const en = runFollowups(
+    fu(join(enHome, "assets.yaml"), join(enHome, "link.jsonl"), "--done", "task-active"),
+    { home: enHome, env: { HOME: enHome } },
+  );
   assert.equal(en.status, "handled", JSON.stringify(en));
   assert.equal(en.exitCode, py.status);
   assert.equal(en.stdout.replaceAll(enHome, "<HOME>"), py.stdout.replaceAll(pyHome, "<HOME>"));
-  assert.equal(readOpt(join(enHome, "real.jsonl.gates.json")), readOpt(join(pyHome, "real.jsonl.gates.json")));
-  assert.deepEqual(normLedger(readOpt(join(enHome, "real.jsonl"))), normLedger(readOpt(join(pyHome, "real.jsonl"))));
+  assert.equal(
+    readOpt(join(enHome, "real.jsonl.gates.json")),
+    readOpt(join(pyHome, "real.jsonl.gates.json")),
+  );
+  assert.deepEqual(
+    normLedger(readOpt(join(enHome, "real.jsonl"))),
+    normLedger(readOpt(join(pyHome, "real.jsonl"))),
+  );
 });
 
 await test("done on ambiguous ref prints choices then --entry clears selected followup", (t) => {
-  const { py } = diff(t, AMBIGUOUS, (a, l) => ["followups", "--done", "dup-ref", "--assets", a, "--ledger", l, "--now", NOW]);
-  const token = /--entry ([0-9a-f]{16}(?:-\d+-of-\d+)?)/u.exec(py.stdout)?.[1];
-  assert.ok(token, `expected --entry token in:\n${py.stdout}`);
-  diff(t, AMBIGUOUS, (a, l) => ["followups", "--done", "dup-ref", "--entry", token, "--assets", a, "--ledger", l, "--now", NOW]);
-  diff(t, AMBIGUOUS, (a, l) => ["followups", "--done", "dup-ref", "--entry", "deadbeefdeadbeef", "--assets", a, "--ledger", l, "--now", NOW]);
-  diff(t, AMBIGUOUS, (a, l) => ["followups", "--done", "missing", "--entry", token, "--assets", a, "--ledger", l, "--now", NOW]);
+  const { py } = diff(t, AMBIGUOUS, (a, l) => fu(a, l, "--done", "dup-ref"));
+  const token = ENTRY_TOK_RE.exec(py.stdout)?.[1];
+  assert.ok(token !== undefined && token !== "", py.stdout);
+  diff(t, AMBIGUOUS, (a, l) => fu(a, l, "--done", "dup-ref", "--entry", token));
+  diff(t, AMBIGUOUS, (a, l) => fu(a, l, "--done", "dup-ref", "--entry", "deadbeefdeadbeef"));
+  diff(t, AMBIGUOUS, (a, l) => fu(a, l, "--done", "missing", "--entry", token));
 });
 
 await test("done on identical duplicate followups disambiguates with -1-of-2 / -2-of-2", (t) => {
-  const { py } = diff(t, IDENTICAL, (a, l) => ["followups", "--done", "same-ref", "--assets", a, "--ledger", l, "--now", NOW]);
-  assert.match(py.stdout, /-1-of-2/u);
-  assert.match(py.stdout, /-2-of-2/u);
-  const token = /--entry ([0-9a-f]{16}-2-of-2)/u.exec(py.stdout)?.[1];
-  assert.ok(token);
-  diff(t, IDENTICAL, (a, l) => ["followups", "--done", "same-ref", "--entry", token, "--assets", a, "--ledger", l, "--now", NOW]);
+  const { py } = diff(t, IDENTICAL, (a, l) => fu(a, l, "--done", "same-ref"));
+  assert.ok(ONE_OF_TWO_RE.test(py.stdout), py.stdout);
+  const token = ENTRY_2OF2_RE.exec(py.stdout)?.[1];
+  assert.ok(token !== undefined && token !== "", py.stdout);
+  diff(t, IDENTICAL, (a, l) => fu(a, l, "--done", "same-ref", "--entry", token));
 });
 
 await test("rekey handles unique, missing, conflict, invalid args, missing assets, and gates.json", (t) => {
-  diff(t, BASE, (a, l) => ["followups", "--rekey", "task-active", "--ref", "org/repo#42", "--assets", a, "--ledger", l, "--now", NOW], {
+  diff(t, BASE, (a, l) => fu(a, l, "--rekey", "task-active", "--ref", "org/repo#42"), {
     setup: (_, l) => writeFileSync(`${l}.gates.json`, gateFile([dActive]), { mode: 0o600 }),
     checkLedger: true,
   });
-  diff(t, BASE, (a, l) => ["followups", "--rekey", "missing", "--ref", "task-new", "--assets", a, "--ledger", l, "--now", NOW]);
-  diff(t, undefined, (a, l) => ["followups", "--rekey", "missing", "--ref", "task-new", "--assets", a, "--ledger", l, "--now", NOW]);
-  diff(t, BASE, (a, l) => ["followups", "--rekey", "task-active", "--ref", "task-active", "--assets", a, "--now", NOW]);
-  diff(t, BASE, (a, l) => ["followups", "--rekey", "task-active", "--ref", "bad ref", "--assets", a, "--now", NOW]);
-  diff(t, BASE, (a, l) => ["followups", "--rekey", "task-active", "--assets", a, "--now", NOW]);
-  diff(t, BASE, (a, l) => ["followups", "--rekey", "", "--ref", "task-new", "--assets", a, "--now", NOW]);
-  diff(t, BASE, (a, l) => ["followups", "--rekey", "", "--entry", "abc", "--assets", a, "--now", NOW]);
-  const conflict = BASE + "  - kind: ui-review\n    ref: task-moved\n    needs: ui-ux-review\n";
-  diff(t, conflict, (a, l) => ["followups", "--rekey", "task-active", "--ref", "task-moved", "--assets", a, "--now", NOW]);
+  diff(t, BASE, (a, l) => fu(a, l, "--rekey", "missing", "--ref", "task-new"));
+  diff(t, undefined, (a, l) => fu(a, l, "--rekey", "missing", "--ref", "task-new"));
+  diff(t, BASE, (a, l) => fu(a, l, "--rekey", "task-active", "--ref", "task-active"));
+  diff(t, BASE, (a, l) => fu(a, l, "--rekey", "task-active", "--ref", "bad ref"));
+  diff(t, BASE, (a, l) => fu(a, l, "--rekey", "task-active"));
+  diff(t, BASE, (a, l) => fu(a, l, "--rekey", "", "--ref", "task-new"));
+  diff(t, BASE, (a, l) => fu(a, l, "--rekey", "", "--entry", "abc"));
+  const conflict = `${BASE}  - kind: ui-review\n    ref: task-moved\n    needs: ui-ux-review\n`;
+  diff(t, conflict, (a, l) => fu(a, l, "--rekey", "task-active", "--ref", "task-moved"));
 });
 
 await test("rekey on ambiguous ref prints choices then --entry rekeys chosen entry", (t) => {
-  const { py } = diff(t, AMBIGUOUS, (a, l) => ["followups", "--rekey", "dup-ref", "--ref", "moved-ref", "--assets", a, "--ledger", l, "--now", NOW]);
-  const token = /--entry ([0-9a-f]{16}(?:-\d+-of-\d+)?)/u.exec(py.stdout)?.[1];
-  assert.ok(token, `expected --entry token in:\n${py.stdout}`);
-  diff(t, AMBIGUOUS, (a, l) => ["followups", "--rekey", "dup-ref", "--ref", "moved-ref", "--entry", token, "--assets", a, "--ledger", l, "--now", NOW]);
+  const { py } = diff(t, AMBIGUOUS, (a, l) => fu(a, l, "--rekey", "dup-ref", "--ref", "moved-ref"));
+  const token = ENTRY_TOK_RE.exec(py.stdout)?.[1];
+  assert.ok(token !== undefined && token !== "", py.stdout);
+  diff(t, AMBIGUOUS, (a, l) =>
+    fu(a, l, "--rekey", "dup-ref", "--ref", "moved-ref", "--entry", token),
+  );
 });
 
 await test("rekey and done handle leading-dash refs passed with =", (t) => {
-  const dashed = BASE.replace("task-active", "-dash-ref");
-  diff(t, dashed, (a, l) => ["followups", "--rekey=-dash-ref", "--ref", "clean-ref", "--assets", a, "--ledger", l, "--now", NOW]);
-  const dupDash = AMBIGUOUS.replaceAll("dup-ref", "-dup");
-  diff(t, dupDash, (a, l) => ["followups", "--done=-dup", "--assets", a, "--ledger", l, "--now", NOW]);
+  diff(t, BASE.replace("task-active", "-dash-ref"), (a, l) =>
+    fu(a, l, "--rekey=-dash-ref", "--ref", "clean-ref"),
+  );
+  diff(t, AMBIGUOUS.replaceAll("dup-ref", "-dup"), (a, l) => fu(a, l, "--done=-dup"));
 });
 
 await test("harnesses overlay applies preferences per active harness and preserves base otherwise", (t) => {
-  const withHarness = [
-    BASE,
-    "harnesses:",
-    "  claude-code:",
-    "    preferences:",
-    "      followups:",
-    "        expire_after_days: 0",
-    "  t3:",
-    "    preferences:",
-    "      daemon:",
-    "        durability: on",
-    "",
-  ].join("\n");
-  diff(t, withHarness, (a, l) => ["followups", "--expire", "--assets", a, "--ledger", l, "--now", NOW]);
-  diff(t, withHarness, (a, l) => ["followups", "--expire", "--assets", a, "--ledger", l, "--now", NOW], {
+  const withHarness = `${BASE}harnesses:\n  claude-code:\n    preferences:\n      followups:\n        expire_after_days: 0\n  t3:\n    preferences:\n      daemon:\n        durability: on\n`;
+  diff(t, withHarness, (a, l) => fu(a, l, "--expire"));
+  diff(t, withHarness, (a, l) => fu(a, l, "--expire"), {
     env: { AGENT_ORCHESTRATION_HARNESS: "claude-code" },
   });
-  diff(t, withHarness, (a, l) => ["followups", "--add", "--ref", "h-add", "--assets", a, "--ledger", l, "--now", NOW], {
+  diff(t, withHarness, (a, l) => fu(a, l, "--add", "--ref", "h-add"), {
     env: { T3CODE_THREAD_ID: "thread-1" },
   });
-  diff(t, withHarness, (a, l) => ["followups", "--done", "task-active", "--assets", a, "--ledger", l, "--now", NOW], {
+  diff(t, withHarness, (a, l) => fu(a, l, "--done", "task-active"), {
     env: { T3CODE_THREAD_ID: "thread-1" },
   });
 });
 
 await test("done defers cleanly before write when gate digest hits a numeric followup field", (t) => {
   const dir = sandbox(t);
-  const assets = join(dir, "assets.yaml");
-  const ledger = join(dir, "ledger.jsonl");
+  const [assets, ledger] = [join(dir, "assets.yaml"), join(dir, "ledger.jsonl")];
   const seed = BASE.replace("needs: ui-ux-review", "needs: 42");
   writeFileSync(assets, seed, { mode: 0o600 });
   writeFileSync(`${ledger}.gates.json`, gateFile([dActive]), { mode: 0o600 });
-  const res = runFollowups(["followups", "--done", "task-active", "--assets", assets, "--ledger", ledger, "--now", NOW], {
+  const res = runFollowups(fu(assets, ledger, "--done", "task-active"), {
     home: dir,
     env: { HOME: dir },
   });
   assert.equal(res.status, "defer", JSON.stringify(res));
-  assert.equal(readOpt(assets), seed, "assets.yaml must be untouched on defer");
+  assert.equal(readOpt(assets), seed);
   assert.deepEqual(
     readdirSync(dir).filter((n) => n.endsWith(".lock.sqlite")),
     [],
-    "no lockfile created on defer",
   );
 });

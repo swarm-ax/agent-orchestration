@@ -496,11 +496,11 @@ process.stdout.write(JSON.stringify(res));`,
   const code = await new Promise<number | null>((resolve) => contender.once("exit", resolve));
   assert.equal(code, 0);
   const parsed = JSON.parse(out) as { status: string; exitCode?: number; stdout?: string };
-  assert.ok(
-    parsed.status === "defer" ||
-      (parsed.status === "handled" &&
-        parsed.exitCode === 1 &&
-        (parsed.stdout ?? "").includes("assets changed during write")),
+  assert.equal(
+    parsed.status === "handled" &&
+      parsed.exitCode === 1 &&
+      (parsed.stdout ?? "").includes("choose one follow-up using a listed --entry command"),
+    true,
     out,
   );
   assert.equal(readFileSync(assets, "utf8").split("ref: task-active").length - 1, 2);
@@ -592,26 +592,6 @@ await test("defer-before-lock covers F2, F4, F5, F8, F9, F10 and unported ops", 
     "  - bad # note",
     "",
   ].join("\n");
-  const harnessPrefs = [
-    "version: 1",
-    "providers:",
-    "  - id: codex",
-    "harnesses:",
-    "  claude-code:",
-    "    preferences:",
-    "      followups:",
-    "        expire_after_days: 0",
-    "",
-  ].join("\n");
-
-  assertDefersCleanly(t, "F2-harness-prefs", harnessPrefs, (a) => [
-    "followups",
-    "--expire",
-    "--assets",
-    a,
-    "--now",
-    NOW,
-  ]);
   assertDefersCleanly(t, "F4-nested-meta-expire", nestedMeta, (a) => [
     "followups",
     "--expire",
@@ -658,28 +638,6 @@ await test("defer-before-lock covers F2, F4, F5, F8, F9, F10 and unported ops", 
     "--now",
     "2026-12-25",
   ]);
-  assertDefersCleanly(
-    t,
-    "F9-symlinked-ledger-gates",
-    BASE_ASSETS,
-    (a, dir) => [
-      "followups",
-      "--done",
-      "task-active",
-      "--assets",
-      a,
-      "--ledger",
-      join(dir, "link.jsonl"),
-      "--now",
-      NOW,
-    ],
-    (dir) => {
-      const realLedger = join(dir, "real.jsonl");
-      writeFileSync(realLedger, "", { mode: 0o600 });
-      writeFileSync(`${realLedger}.gates.json`, "{}", { mode: 0o600 });
-      symlinkSync(realLedger, join(dir, "link.jsonl"));
-    },
-  );
   assertDefersCleanly(
     t,
     "F9-symlinked-archive",
@@ -749,11 +707,6 @@ await test("defer-before-lock covers F2, F4, F5, F8, F9, F10 and unported ops", 
       (a: string) => ["followups", "--add", "--ref", "r", "--assets", a],
     ],
     ["listing-mode", BASE_ASSETS, (a: string) => ["followups", "--due", "--assets", a]],
-    [
-      "rekey",
-      BASE_ASSETS,
-      (a: string) => ["followups", "--rekey", "task-active", "--ref", "task-moved", "--assets", a],
-    ],
     ["stale", BASE_ASSETS, (a: string) => ["followups", "--stale", "--assets", a]],
     ["restore", BASE_ASSETS, (a: string) => ["followups", "--restore", "task-old", "--assets", a]],
   ] as const) {

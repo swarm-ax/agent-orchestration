@@ -1,7 +1,6 @@
 // Native `followups` writer using K2a lock K and K2c line-editing primitives (#618 K4).
 import * as fs from "node:fs";
 
-import { preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
@@ -11,9 +10,17 @@ import {
   handled,
   type CommandResult,
 } from "../shared/result.ts";
-import { resolvePoolId } from "./admit.ts";
+import {
+  detectHarness,
+  effectivePreference,
+  formatOutcome,
+  isValidPolicyRef,
+  resolveDoneOrRekey,
+  resolvePoolIdForHarness,
+} from "./followups-actions.ts";
 import * as fa from "./followups-archive.ts";
 import { editFollowups } from "./followups-edit.ts";
+import { clearGateFollowups, precheckGateUpdate } from "./followups-gates.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import {
   editAssetsTransaction,
@@ -30,18 +37,22 @@ export type FollowupsOptions = {
   readonly ops?: Partial<AssetsFileOps>;
   readonly hooks?: AssetsHooks;
 };
-type Op = "add" | "done" | "expire" | "entry-only";
+type Op = "add" | "done" | "rekey" | "expire" | "entry-only";
 type Args = { vals: Map<string, string>; flags: Set<string>; op: Op };
 type RunState = {
   existed: boolean;
   scheduled: boolean;
   affected: YamlMap[];
+  rekeyed: [string, YamlMap][];
+  gateRotate: number | undefined;
   archiveBody: string | undefined;
   durability: boolean;
 };
 type Ctx = {
   args: Args;
   argv: readonly string[];
+  env: Readonly<Record<string, string | undefined>>;
+  harness: string | undefined;
   realPath: string;
   archivePath: string;
   ledgerPath: string;
@@ -51,19 +62,27 @@ type Ctx = {
 
 const VALID_KINDS = new Set(["ui-review", "preferred-review", "resume"]);
 const SAFE_SH_RE = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
-const OPS = new Set(["--add", "--expire", "--done"]);
-const DEFER = " --idempotency-key --harness --full --due --available --rekey --stale --restore ";
+const OPS = new Set(["--add", "--expire", "--done", "--rekey"]);
+const DEFER = " --idempotency-key --harness --full --due --available --stale --restore ";
 const BOOL = " --add --expire --on-recovery ";
 const VAL =
-  " --assets --catalog --ledger --now --done --entry --kind --ref --needs --after --plans-dir ";
+  " --assets --catalog --ledger --now --done --rekey --entry --kind --ref --needs --after --plans-dir ";
 
-class FollowupEditError extends Error {}
+class FollowupEditError extends Error {
+  readonly lines: readonly string[];
+  constructor(message: string, lines: readonly string[] = []) {
+    super(message);
+    this.lines = lines;
+  }
+}
 const shQuote = (v: string) =>
   v === "" ? "''" : SAFE_SH_RE.test(v) ? v : `'${v.replaceAll("'", "'\"'\"'")}'`;
 const newState = (): RunState => ({
   existed: false,
   scheduled: false,
   affected: [],
+  rekeyed: [],
+  gateRotate: undefined,
   archiveBody: undefined,
   durability: false,
 });
@@ -72,10 +91,13 @@ const expandHome = (p: string, home: string) =>
 const joinPath = (d: string, n: string) =>
   `${d === "/" ? "" : d.endsWith("/") ? d.slice(0, -1) : d}/${n}`;
 
-function isExpired(e: YamlMap, assets: YamlMap, nowMs: number): boolean {
-  const prefs = assets.get("preferences");
-  const f = prefs instanceof Map ? prefs.get("followups") : undefined;
-  const raw = f instanceof Map ? f.get("expire_after_days") : undefined;
+function isExpired(
+  e: YamlMap,
+  assets: YamlMap,
+  nowMs: number,
+  harness: string | undefined,
+): boolean {
+  const raw = effectivePreference(assets, "followups.expire_after_days", harness);
   const days = typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 7;
   const stamp = fa.dateMs(e);
   return days > 0 && stamp !== undefined && (nowMs - stamp) / 1000 > days * 86_400;
@@ -141,6 +163,7 @@ function mutateAdd(
   assets: YamlMap,
   fus: YamlValue[],
   nowIso: string,
+  harness: string | undefined,
   st: RunState,
 ): void {
   const kind = args.vals.get("--kind") ?? "ui-review";
@@ -154,7 +177,7 @@ function mutateAdd(
     "needs",
     slash === -1
       ? needs
-      : `provider:${resolvePoolId(assets, needs.slice(9, slash))}${needs.slice(slash)}`,
+      : `provider:${resolvePoolIdForHarness(assets, needs.slice(9, slash), harness)}${needs.slice(slash)}`,
   );
   if (after !== "") item.set("after", after);
   if (kind === "resume" && args.flags.has("--on-recovery")) item.set("on_recovery", true);
@@ -181,32 +204,31 @@ function mutateAdd(
   fus.push(c);
 }
 function runTransform(ctx: Ctx, text: string) {
-  const { args, archivePath, ledgerPath, nowIso, nowMs } = ctx;
+  const { args, archivePath, env, harness, ledgerPath, nowIso, nowMs } = ctx;
   const st = newState();
   const res = editFollowups(text, nowIso, (assets, fus) => {
-    if (assets.has("harnesses")) deferNow("harnesses overlay");
-    const durability = preference(assets, "daemon.durability");
+    const durability = effectivePreference(assets, "daemon.durability", harness);
     if (durability !== undefined && durability !== "off" && durability !== "on")
       deferNow("unmodeled daemon.durability");
     st.durability = durability === "on";
     if (args.op === "add") {
-      mutateAdd(args, assets, fus, nowIso, st);
+      mutateAdd(args, assets, fus, nowIso, harness, st);
       return;
     }
-    if (args.op === "done") {
-      if (fs.existsSync(`${ledgerPath}.gates.json`)) deferNow("gate state update needs Python");
-      const src = args.vals.get("--done") ?? "";
-      const matches = fus.filter((f): f is YamlMap => f instanceof Map && f.get("ref") === src);
-      if (matches.length > 1) deferNow("ambiguous followup ref needs Python");
-      if (matches[0] !== undefined) st.affected = [matches[0]];
+    if (args.op === "done" || args.op === "rekey") {
+      const done = resolveDoneOrRekey(args.op, args.vals, fus, shQuote);
+      if (!done.ok) throw new FollowupEditError(done.message, done.lines);
+      st.affected = done.affected;
+      st.rekeyed = done.rekeyed;
+      st.gateRotate = precheckGateUpdate(ledgerPath, text, assets, st.affected, env);
     } else {
       stampUnseen(fus, nowIso);
       st.affected = fus.filter(
-        (f): f is YamlMap => f instanceof Map && isExpired(f, assets, nowMs),
+        (f): f is YamlMap => f instanceof Map && isExpired(f, assets, nowMs, harness),
       );
       st.archiveBody = fa.buildArchiveBody(archivePath, st.affected, nowIso);
     }
-    if (st.affected.length > 0) {
+    if (args.op !== "rekey" && st.affected.length > 0) {
       const gone = new Set<YamlValue>();
       for (const item of st.affected) gone.add(item);
       fus.splice(0, fus.length, ...fus.filter((f) => !gone.has(f)));
@@ -214,38 +236,14 @@ function runTransform(ctx: Ctx, text: string) {
   });
   return { st, res };
 }
-function formatResult(args: Args, st: RunState): CommandResult {
-  if (args.op === "add") {
-    const kind = args.vals.get("--kind") ?? "ui-review";
-    const needs = args.vals.get("--needs") ?? (kind === "resume" ? "any" : "ui-ux-review");
-    const ref = args.vals.get("--ref") ?? "";
-    const after = args.vals.get("--after") ?? "";
-    const at = after !== "" ? `, after ${after}` : "";
-    if (kind === "resume") {
-      if (st.scheduled)
-        return handled(0, [`followup already scheduled: [resume] ${ref} (needs ${needs}${at})`]);
-      const msg = st.existed
-        ? `followup updated: [resume] ${ref} (needs ${needs}${at}); reschedule its wakeup`
-        : `followup recorded: [resume] ${ref} (needs ${needs}${at})`;
-      return handled(0, [msg]);
-    }
-    return handled(0, [`followup recorded: [${kind}] ${ref} (needs ${needs})${at}`]);
-  }
-  const n = st.affected.length;
-  if (args.op === "done")
-    return handled(0, [`action: cleared ${n} followup(s) for ${args.vals.get("--done") ?? ""}`]);
-  const lines = st.affected.map(
-    (e) => `archived: [${fa.displayText(e.get("kind"), 30)}] ${fa.displayText(e.get("ref"), 120)}`,
-  );
-  const act =
-    n > 0
-      ? `archived ${n} follow-up(s); use orch.py followups --restore <ref> to recover an entry`
-      : "no stale follow-ups to archive";
-  return handled(0, [...lines, `action: ${act}`]);
+function formatResult(args: Args, st: RunState, gateLines: readonly string[]): CommandResult {
+  const out = formatOutcome(args.op, args.vals, st, gateLines, fa.displayText, shQuote);
+  return handled(out.exitCode, out.lines);
 }
 function formatErr(error: unknown): CommandResult {
   if (error instanceof AssetsContentionError) return handled(1, [error.actionLine]);
-  if (error instanceof FollowupEditError) return handled(1, [`action: ${error.message}`]);
+  if (error instanceof FollowupEditError)
+    return handled(1, [...error.lines, `action: ${error.message}`]);
   return handled(1, [
     "action: check access and fix invalid YAML in the assets file or follow-up archive, then retry",
   ]);
@@ -278,10 +276,10 @@ function commitFollowups(
   durability: boolean,
   options?: FollowupsOptions,
 ): CommandResult {
-  const { args, argv, realPath, archivePath } = ctx;
+  const { args, argv, env, ledgerPath, nowIso, realPath, archivePath } = ctx;
   const ops: AssetsFileOps = { ...nodeAssetsFileOps(), ...options?.ops };
+  let st = newState();
   try {
-    let st = newState();
     // The archive is written once the assets snapshot is verified, so a retried attempt wrote nothing.
     const hooks: AssetsHooks = {
       ...options?.hooks,
@@ -303,7 +301,6 @@ function commitFollowups(
         },
         { create: args.op === "add", argv, durability, ops, hooks },
       );
-    return formatResult(args, st);
   } catch (err) {
     if (deferralReason(err) !== undefined)
       return handled(1, [
@@ -311,22 +308,45 @@ function commitFollowups(
       ]);
     return formatErr(err);
   }
+  const gateLines: string[] = [];
+  if ((args.op === "done" || args.op === "rekey") && st.gateRotate !== undefined) {
+    const why = args.op === "rekey" ? "resolved-association" : "resolved-followups-done";
+    clearGateFollowups(ledgerPath, st.affected, nowIso, why, env, st.gateRotate, gateLines);
+  }
+  return formatResult(args, st, gateLines);
 }
-function execFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {
-  const args = parseArgs(argv);
-  if (args.vals.has("--entry") && args.op !== "done")
+function validateArgs(args: Args): CommandResult | undefined {
+  const rekeyVal = args.vals.get("--rekey");
+  const hasEntryOp = (args.vals.get("--done") ?? "") !== "" || (rekeyVal ?? "") !== "";
+  if (args.vals.has("--entry") && !hasEntryOp)
     return handled(1, ["action: use --entry with --done or --rekey"]);
-  if (args.op === "done" && args.vals.has("--entry")) deferNow("entry selector needs Python");
-  if (args.op === "add" && (args.vals.get("--ref") ?? "") === "")
+  const target = args.vals.get("--ref") ?? "";
+  if (
+    rekeyVal !== undefined &&
+    (rekeyVal.trim() === "" || target === "" || !isValidPolicyRef(target) || rekeyVal === target)
+  )
+    return handled(1, [
+      "action: pass --rekey OLD_REF --ref NEW_REF with a distinct valid policy or forge ref",
+    ]);
+  if (args.op === "add" && target === "")
     return handled(1, [
       "error: followups --add requires --ref",
       "action: rerun followups --add with --ref <item>",
     ]);
+  return undefined;
+}
+function execFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {
+  const args = parseArgs(argv);
+  const bad = validateArgs(args);
+  if (bad !== undefined) return bad;
+  const env = options?.env ?? process.env;
   const { realPath, ledgerPath, archivePath } = readCtxPaths(args, options);
   const nowIso = fa.fmtIso(args.vals.get("--now") ?? options?.nowIso?.());
   const ctx: Ctx = {
     args,
     argv,
+    env,
+    harness: detectHarness(env),
     realPath,
     archivePath,
     ledgerPath,
