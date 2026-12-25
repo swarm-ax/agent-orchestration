@@ -208,6 +208,10 @@ function refusalRow(
   return base;
 }
 
+/** The answer of a writer that already holds a lock, so it no longer defers. */
+export const ledgerChangedAction = (real: string, argv: readonly string[]): string =>
+  `action: ledger changed during write; check ${real} and rerun ${argv.map(quoteOne).join(" ")}`;
+
 export function handleRefusalFailure(i: RefusalFailureInput): CommandResult {
   return guarded(() => {
     const { provider, runId } = i;
@@ -265,9 +269,7 @@ export function handleRefusalFailure(i: RefusalFailureInput): CommandResult {
         ]);
       // The ledger folder and the lock may exist by now, so this run no longer defers.
       if (deferralReason(error) !== undefined)
-        return handled(1, [
-          `action: ledger changed during write; check ${i.ledgerReal} and rerun ${i.argv.map(quoteOne).join(" ")}`,
-        ]);
+        return handled(1, [ledgerChangedAction(i.ledgerReal, i.argv)]);
       throw error;
     }
   });

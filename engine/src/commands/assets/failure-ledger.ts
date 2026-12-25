@@ -192,6 +192,7 @@ export function appendRow(
   env: LedgerMutationEnv,
   limit: number,
   dedup: boolean,
+  locked?: () => void,
 ): void {
   const seal = sealParts(env);
   const line = hostLine(env.env, (host) =>
@@ -212,6 +213,7 @@ export function appendRow(
       line,
       env.durable !== false,
       () => {
+        locked?.();
         if (hasDup(real, repo, ref, hash)) throw new DuplicateRow();
       },
       undefined,

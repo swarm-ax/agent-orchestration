@@ -6,7 +6,7 @@ import * as res from "../shared/result.ts";
 import * as fa from "./failure-args.ts";
 import * as fl from "./failure-ledger.ts";
 import * as fp from "./failure-policy.ts";
-import { handleRefusalFailure } from "./failure-refusal.ts";
+import { handleRefusalFailure, ledgerChangedAction } from "./failure-refusal.ts";
 
 const skipOf = (p: fa.Parsed, e: fa.FailureEnv): string | undefined =>
   !p.dryRun &&
@@ -46,12 +46,20 @@ const writeRow = (
   row: Record<string, unknown>,
   lines: string[],
   skipNote: string | undefined,
+  argv: readonly string[],
 ): res.CommandResult => {
-  fl.preflightSeal(env);
+  fl.preflightAppend(target.real, env);
+  const lock = { held: false };
   try {
-    fl.appendRow(target.real, row, env, target.rotateAt, true);
+    fl.appendRow(target.real, row, env, target.rotateAt, true, () => {
+      lock.held = true;
+    });
   } catch (e) {
-    if (res.deferralReason(e) !== undefined) throw e;
+    // Before the guard nothing was made, so the defer stands; past it, this run answers for itself.
+    if (res.deferralReason(e) !== undefined) {
+      if (!lock.held) throw e;
+      return res.handled(1, [ledgerChangedAction(target.real, argv)]);
+    }
     lines.splice(skipNote !== undefined ? 1 : 0, 0, fp.WRITE_FAIL_NOTE);
   }
   return res.handled(0, lines);
@@ -145,7 +153,10 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
       ...fp.actionLines(ctx, [id.repo, id.role, clsRes, notes, capped, bad, seen, n]),
     ];
     return write
-      ? writeRow(env, target, fp.frictionRow(ctx, id.repo, clsRes.cls, evidence), lines, skipNote)
+      ? writeRow(env, target, fp.frictionRow(ctx, id.repo, clsRes.cls, evidence), lines, skipNote, [
+          "failure",
+          ...argv,
+        ])
       : res.handled(0, lines);
   });
 }

@@ -196,3 +196,27 @@ await test("F3: empty --ledger and --repo defer cleanly before any write", (t) =
     );
   }
 });
+
+await test("a friction append that defers under the ledger lock answers a rerun action", (t) => {
+  const box = makeBox(t);
+  const initial = '{"event":"note","ref":"seed"}\n';
+  writeFileSync(box.ledger, initial);
+  // Read after the preflight and before the lock: the ledger turns into one only Python appends to.
+  const env: FailureEnv = {
+    ...box.env,
+    get durable() {
+      writeFileSync(`${box.ledger}.order`, "");
+      return false;
+    },
+  };
+  resetWrite();
+  const res = runFailureCommand(
+    ["boom", "--ref", "u1", "--role", "implementer", "--ledger", box.ledger, "--repo", box.repo],
+    env,
+  );
+  assert.equal(res.status, "handled", JSON.stringify(res));
+  assert.equal(res.exitCode, 1);
+  assert.ok(res.stdout.startsWith("action: ledger changed during write; check "), res.stdout);
+  assert.ok(res.stdout.includes(" and rerun failure boom --ref u1 "), res.stdout);
+  assert.equal(readFileSync(box.ledger, "utf8"), initial);
+});
