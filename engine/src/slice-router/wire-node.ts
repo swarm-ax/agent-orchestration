@@ -1,7 +1,5 @@
-import { writeSync } from "node:fs";
-
 import { dispatchAndWait } from "../dispatcher.ts";
-import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
+import { delivered, runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
 /** Node source: Slice A and Slice C. The handlers load only after the settings opt in. */
 async function load(): Promise<Dispatch> {
@@ -33,7 +31,10 @@ const round: Follow = async (argv, ctx) => {
       const opts = { env: ctx.env, cwd: ctx.cwd, print: (l: string) => out.push(`${l}\n`), warn };
       const rc = runReviewRound(parsed.namespace, nodeRoundPorts(parsed.namespace, opts));
       const text = out.join("");
-      if (text !== "") (ctx.stdout ?? ((s: string) => writeSync(1, Buffer.from(s))))(text);
+      if (text !== "") {
+        if (ctx.stdout !== undefined) ctx.stdout(text);
+        else delivered(Buffer.from(text));
+      }
       return rc;
     } catch (error) {
       if (!(error instanceof Defer)) throw error;

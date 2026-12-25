@@ -1,6 +1,6 @@
 // #617 B7a P4c: unit, integration, wire-node, and silent-defer tests for nodeRoundPorts.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -399,4 +399,105 @@ void test("wire-node runs review-round natively on supported forms and falls bac
     [capRc, capOut.join(""), readFileSync(sbCap.ledger, "utf8")],
     [undefined, "", ""],
   );
+});
+
+void test("F1: busy or deferred ledger lock during finish warns instead of throwing Defer after write", async () => {
+  const [repo, sb] = [makeRepo("f1-busy-gate"), makeSandbox("f1-busy-gate")];
+  const lockPath = `${sb.ledger}.write.lock.sqlite`;
+  const ns = parsedNs(
+    [
+      "--ref",
+      "PR-55",
+      "--run-id",
+      "r1",
+      "--result",
+      "findings",
+      "--base",
+      repo.base,
+      "--head",
+      repo.head,
+      "--evidence",
+      "ev1",
+      "--repo-dir",
+      repo.cwd,
+      "--ledger",
+      sb.ledger,
+      "--now",
+      "2026-12-25T10:00:00Z",
+    ],
+    repo.cwd,
+    sb.home,
+  );
+  const out: string[] = [];
+  const basePorts = nodeRoundPorts(ns, {
+    env: sb.env,
+    cwd: repo.cwd,
+    print: (l) => out.push(l),
+  });
+  let rc: number;
+  try {
+    rc = runReviewRound(ns, {
+      ...basePorts,
+      finish: (...args) => {
+        // Forces ledgerPath() in gate append to throw Deferral after the review-round row is written.
+        writeFileSync(`${sb.ledger}.order`, "");
+        return basePorts.finish(...args);
+      },
+    });
+  } finally {
+    rmSync(`${sb.ledger}.order`, { force: true });
+  }
+  assert.equal(rc, 0);
+  assert.ok(
+    out.includes(
+      "note: gate telemetry could not be recorded; restore the local ledger and gate index",
+    ),
+    JSON.stringify(out),
+  );
+  assert.equal(readRows(sb.ledger).filter((r) => r.event === "review-round").length, 1);
+
+  // Real cross-process SQLite EXCLUSIVE lock held on the ledger lock file.
+  const locker = spawn(
+    "python3",
+    [
+      "-c",
+      'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("BEGIN EXCLUSIVE"); sys.stdout.write("LOCKED\\n"); sys.stdout.flush(); sys.stdin.read()',
+      lockPath,
+    ],
+    { stdio: ["pipe", "pipe", "pipe"] },
+  );
+  try {
+    await new Promise<void>((resolve, reject) => {
+      locker.stdout.once("data", () => resolve());
+      locker.once("error", reject);
+      locker.once("exit", (code) => reject(new Error(`locker exited ${code}`)));
+    });
+    const warned: string[] = [];
+    const gatePorts = nodeGatePorts(
+      sb.ledger,
+      { map: new Map(), text: "" },
+      sb.env,
+      repo.cwd,
+      (l) => warned.push(l),
+    );
+    const gate: Gate = {
+      gate: "review-round",
+      label: "PR-55",
+      repo: () => "demo",
+      now: () => ({ stamp: "2026-12-25T10:00:00+00:00", micros: 1_798_192_800_000_000 }),
+      inputs: () => new Map([["round", 1]]),
+      retryAfter: null,
+      grants: new Map(),
+    };
+    assert.doesNotThrow(() => recordGate(gatePorts, gate, { reason: "continue" }));
+    assert.deepEqual(warned, [
+      "note: gate telemetry could not be recorded; restore the local ledger and gate index",
+    ]);
+  } finally {
+    locker.stdin.end();
+    await new Promise<void>((resolve) => {
+      if (locker.exitCode !== null) resolve();
+      else locker.once("exit", () => resolve());
+    });
+  }
 });

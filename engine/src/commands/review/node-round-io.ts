@@ -5,6 +5,7 @@ import * as forge from "../landing/forge/entry.ts";
 import { portedRef, refIdentity } from "../ledger/attempt.ts";
 import { instant } from "../ledger/gate-rows.ts";
 import { recordGate, type Gate, type GatePorts } from "../ledger/gate-state.ts";
+import { AppendFailed } from "../ledger/store.ts";
 import * as h from "./node-round-helpers.ts";
 import { reviewWriter } from "./review-append.ts";
 import type { RoundTarget } from "./round-inputs.ts";
@@ -32,9 +33,16 @@ export const nodeGatePorts = (
   print,
   clock: { monotonic: () => performance.now() / 1000, sleep },
   append: (row, comp) => {
-    const w = reviewWriter(ledger, assets, { env, skillVersion: h.installedVersion() });
-    const held = w(toMap(row), () => undefined, undefined, comp && toMap(comp));
-    if (held !== undefined) h.defer(`gate append held: ${held}`);
+    try {
+      const w = reviewWriter(ledger, assets, { env, skillVersion: h.installedVersion() });
+      const held = w(toMap(row), () => undefined, undefined, comp && toMap(comp));
+      if (held !== undefined) throw new AppendFailed(`gate append held: ${held}`);
+    } catch (error) {
+      if (error instanceof AppendFailed) throw error;
+      if (error instanceof h.Defer || h.deferralReason(error) !== undefined)
+        throw new AppendFailed((error as Error).message, { cause: error });
+      throw error;
+    }
   },
 });
 export function nodeTarget(

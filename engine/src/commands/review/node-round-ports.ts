@@ -58,7 +58,6 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     checkoutRef: (root, ref) => ad.reviewCheckoutRef(io.checkoutGit({ cwd: root, env }), ref),
     fixCommand: (spec) => ad.reviewFixCommand(a, spec),
     record: (input, ctx) => {
-      h.deferUnsupportedFlags(a);
       const repo = typeof input.record.repo === "string" ? input.record.repo : "";
       return recordReview(
         input,
@@ -76,7 +75,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     },
     reportStore: (s) => h.reportStorePossible(s, env),
     finish: (input, gate, retries, out) => {
-      const gates = io.nodeGatePorts(input.path, last, env, cwd, out.print);
+      const gates = io.nodeGatePorts(input.path, last, env, cwd, print);
       const g = (inputs: unknown, manual?: string) => ({
         ...gate,
         inputs: () => io.forge.toPy(inputs as never),

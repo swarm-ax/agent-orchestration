@@ -44,10 +44,10 @@ export function nodeRecordPorts(
         ? h.defer("review CI read is not ported")
         : { failed: [], fixes: [] },
   };
-  const turn = {
+  const turn: RecordPorts["turn"] = {
     retry,
     checkoutHead: () => ad.reviewCommit(git, "HEAD"),
-    shadowMatch: (_r: unknown, ok: boolean) => ok,
+    shadowMatch: (_r, ok) => ok,
     historyContext: () =>
       reviewHistoryContext(
         {

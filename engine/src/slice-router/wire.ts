@@ -138,7 +138,7 @@ function write(
  * Writes `data` to stdout at once; `false` when it cannot be written (a closed pipe, a full disk).
  * A stream would raise that error later, as an uncaught one.
  */
-function delivered(data: Buffer): boolean {
+export function delivered(data: Buffer): boolean {
   const pause = new Int32Array(new SharedArrayBuffer(4));
   for (let at = 0; at < data.length;) {
     try {
