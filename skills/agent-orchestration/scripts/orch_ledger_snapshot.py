@@ -70,7 +70,8 @@ class LedgerSnapshot:
                 except ValueError:
                     row = None
                 if isinstance(row, dict):
-                    entries.append((pos, row))
+                    if row.get("event") != "usage":
+                        entries.append((pos, row))
                 elif malformed is None and line.strip():
                     malformed = (segment, number)
         except (OSError, UnicodeError) as exc:

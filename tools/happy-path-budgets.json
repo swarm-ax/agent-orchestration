@@ -41,7 +41,8 @@
     "retro-critical-filing-dispatch": 3,
     "retro-confirm-fix": 3,
     "land-retire-advice": 3,
-    "dirty-tree-manifest-bind": 2
+    "dirty-tree-manifest-bind": 2,
+    "land-check-interleaved-usage": 2
   },
   "notes": {
     "child-approval-routing": "Compares coordinator routing with the unchanged owner route.",
@@ -78,6 +79,7 @@
     "retro-critical-filing-dispatch": "Counts reserving a P0 group, linking the issue, and dispatching with a full cap. Excludes filing on the tracker.",
     "decide": "Counts recording and routing the answer on a plan with an owner thread. Excludes discovery and sending the message.",
     "land-retire-advice": "Records review, prepares landing, and advises safe retirement after merge.",
-    "dirty-tree-manifest-bind": "Records a clean dirty-tree review and lands after committing the exact same working tree without another reviewer turn."
+    "dirty-tree-manifest-bind": "Records a clean dirty-tree review and lands after committing the exact same working tree without another reviewer turn.",
+    "land-check-interleaved-usage": "Checks landing on a ledger with interleaved usage rows and confirms malformed usage rows still report the exact line number."
   }
 }
