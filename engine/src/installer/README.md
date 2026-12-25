@@ -22,6 +22,9 @@ minutes and deletes the partial downloads nobody wrote to for as long. A failure
 (the next allowed time, 10 minutes and then 1 hour later, the count and the reason) and
 `native.health.json`. The first failure for a pin also leaves `.told`, and the one later call that
 removes it prints one `action:` line. `install` ignores `.retry`, and a success removes both files.
+Without `python3` or `scripts/orch.py`, a miss starts the same shared download in `sh`, polls the
+verified marker for up to `AO_ENGINE_WAIT_SECONDS` (default `60`), stops early when `.retry` is not
+due, and runs the binary; on timeout, failure, or a gate refusal it exits 1 with one `action:` line.
 
 ## Legacy checkout and manifest workflow
 
