@@ -485,9 +485,8 @@ await test("pre-write defers leave no state byte or lock file behind", () => {
   }
 });
 
-await test("batched --mine defers before loading assets, snapshot, or plans", () => {
+await test("batched --mine with plans present defers cleanly without writing", () => {
   const box = makeBox({
-    assets: "preferences:\n  board:\n    nudge_timezone: Europe/Madrid\n",
     plans: { "p.md": planMd("owner-1", [{ id: "a-1", threads: "t-1" }]) },
     threads: [stalled("t-1")],
   });
@@ -496,7 +495,7 @@ await test("batched --mine defers before loading assets, snapshot, or plans", ()
     const beforeAo = readdirSync(box.ao).sort();
     const { res, guard } = runNative(box, [
       "--snapshot",
-      join(box.cwd, "missing.json"),
+      "s.json",
       "--mine",
       "owner-1",
       "--now",

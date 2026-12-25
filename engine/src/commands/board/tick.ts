@@ -5,14 +5,7 @@ import { action, deferNow, handled, type SelectionResult } from "../selection/ty
 import { isThreadId, parseArgs, pathArg, pathFlag, type Parsed } from "./args.ts";
 import { claim } from "./claim.ts";
 import { listingInput, snapshotInput } from "./input.ts";
-import {
-  absent,
-  planFile,
-  plansDir,
-  plansEntries,
-  requireQuietHost,
-  type BoardEnv,
-} from "./sandbox.ts";
+import { absent, plansDir, plansEntries, requireQuietHost, type BoardEnv } from "./sandbox.ts";
 import { failed, RESTORE, type TickHost } from "./state.ts";
 import { tickHost } from "./tick-host.ts";
 import { requirePlainInput } from "./tick-recovery.ts";
@@ -86,19 +79,6 @@ function refusal(parsed: Parsed, ask: Request): SelectionResult | undefined {
   return undefined;
 }
 
-function deferMineWithPlans(
-  env: BoardEnv,
-  parsed: Parsed,
-  batched: boolean,
-  refused: SelectionResult | undefined,
-): boolean {
-  if (!batched || refused !== undefined || typeof parsed.flags.get("--mine") !== "string") {
-    return false;
-  }
-  const pdir = plansDir(env, pathFlag(parsed, "--plans-dir"));
-  return plansEntries(pdir)?.some(planFile) === true;
-}
-
 /**
  * `orch.py tick`: the argument refusals, the unreadable-input errors, and the batch tick of an
  * existing plans folder with its recovery blocks (`claim`) on the host `tickHost` reads. The single
@@ -120,8 +100,6 @@ export function runTickCommand(argv: readonly string[], env: BoardEnv): Selectio
     snapshot: pathFlag(parsed, "--snapshot"),
   };
   const refused = refusal(parsed, ask);
-  if (deferMineWithPlans(env, parsed, batched, refused))
-    return deferNow("child health and legacy owners need Python");
   const host = batched ? tickHost(env, parsed) : undefined;
   if (host === undefined) requireQuietHost(env);
   if (refused !== undefined) return refused;

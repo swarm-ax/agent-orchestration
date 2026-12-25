@@ -21,7 +21,7 @@ import { runTick } from "./entry.ts";
 
 const root = new URL("../../../..", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
-const cli = join(root, "engine/src/cli.ts");
+const entryUrl = new URL("./entry.ts", import.meta.url).href;
 const NOW = "2026-03-04T05:06:07Z";
 const USAGE_ON = "preferences:\n  ledger:\n    usage_enabled: true\n";
 const HOST_ID = "00000000000000000000000000000001";
@@ -152,10 +152,62 @@ await test("F1: refusal beats early --mine defer even when plans exist", () => {
   }
 });
 
+await test("F1b: missing input with --mine and a plan still answers natively", () => {
+  const forms: readonly { label: string; argv: readonly string[]; withAssets: boolean }[] = [
+    {
+      label: "missing snapshot without assets.yaml",
+      argv: ["--snapshot", "missing.json", "--mine", "owner-1", "--now", NOW],
+      withAssets: false,
+    },
+    {
+      label: "missing snapshot with assets.yaml",
+      argv: ["--snapshot", "missing.json", "--mine", "owner-1", "--now", NOW],
+      withAssets: true,
+    },
+    {
+      label: "from t3 with missing listing",
+      argv: ["--from", "t3", "missing.json", "--mine", "owner-1", "--now", NOW],
+      withAssets: true,
+    },
+  ];
+  for (const form of forms) {
+    const box = makeBox({
+      plans: { "p.md": planMd("owner-1", [{ id: "a-1", threads: "t-1" }]) },
+      threads: [],
+    });
+    try {
+      if (!form.withAssets) rmSync(box.assets);
+      const py = spawnSync("python3", [orch, "tick", ...form.argv], {
+        cwd: box.cwd,
+        env: { ...box.env, _AO_HANDED_OFF: "1" },
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      const nat = runTick(form.argv, {
+        cwd: box.cwd,
+        assetsPath: box.assets,
+        home: box.home,
+        env: box.env,
+      });
+      assert.equal(nat.status, "handled", `${form.label}: ${JSON.stringify(nat)}`);
+      assert.equal(nat.exitCode, py.status, form.label);
+      assert.equal(nat.stdout, py.stdout, form.label);
+      assert.equal(nat.stderr, py.stderr, form.label);
+    } finally {
+      box.cleanup();
+    }
+  }
+});
+
 await test("F2: RLIMIT_FSIZE zero-byte and partial ledger writes warn and exit 0 like Python", () => {
   // Seed ledger.jsonl above the 8 KiB SQLite lock page size so RLIMIT_FSIZE hits the ledger write.
   const largeSeed =
     '{"event":"note","ts":"2026-03-04T00:00:00+00:00","note":"' + "z".repeat(10_000) + '"}\n';
+  const runner =
+    `import { runTick } from ${JSON.stringify(entryUrl)};` +
+    "const [cwd, assetsPath, home, now] = process.argv.slice(1);" +
+    `const res = runTick(["--snapshot", "s.json", "--now", now], { cwd, assetsPath, home, env: process.env });` +
+    "process.stdout.write(JSON.stringify(res));";
   for (const [label, extraBytes] of [
     ["zero-byte", 0],
     ["partial", 40],
@@ -170,43 +222,42 @@ await test("F2: RLIMIT_FSIZE zero-byte and partial ledger writes warn and exit 0
     const py = makeBox(opts);
     try {
       const limit = Buffer.byteLength(largeSeed, "utf8") + extraBytes;
-      const argv = ["tick", "--snapshot", "s.json", "--now", NOW];
       const pyRes = runWithFsize(
         "python3",
-        [orch, ...argv],
+        [orch, "tick", "--snapshot", "s.json", "--now", NOW],
         py.cwd,
         { ...py.env, _AO_HANDED_OFF: "1" },
         limit,
       );
-      const natRes = runWithFsize(
+      const natProc = runWithFsize(
         process.execPath,
-        [cli, ...argv],
+        ["--input-type=module", "-e", runner, nat.cwd, nat.assets, nat.home, NOW],
         nat.cwd,
-        {
-          ...nat.env,
-          AO_ENGINE: "ts",
-          AO_NATIVE: "0",
-          AO_PYTHON_CLI: join(nat.root, "missing.py"),
-        },
+        nat.env,
         limit,
       );
       assert.equal(pyRes.status, 0, `${label} py stderr: ${pyRes.stderr}`);
-      assert.equal(natRes.status, 0, `${label} nat stderr: ${natRes.stderr}`);
+      assert.equal(natProc.status, 0, `${label} nat stderr: ${natProc.stderr}`);
+      const natRes = JSON.parse(natProc.stdout) as {
+        status: string;
+        exitCode?: number;
+        stdout?: string;
+        stderr?: string;
+      };
+      assert.equal(natRes.status, "handled", `${label}: ${natProc.stdout}`);
+      assert.equal(natRes.exitCode, 0, `${label}: ${natProc.stdout}`);
+      const stdout = natRes.stdout ?? "";
       assert.equal(
-        natRes.stdout.replaceAll(nat.root, "<root>"),
+        stdout.replaceAll(nat.root, "<root>"),
         pyRes.stdout.replaceAll(py.root, "<root>"),
         label,
       );
       assert.equal(
-        natRes.stdout.startsWith("note: quality claim telemetry could not be written"),
+        stdout.startsWith("note: quality claim telemetry could not be written"),
         true,
-        `${label}: ${natRes.stdout}`,
+        `${label}: ${stdout}`,
       );
-      assert.equal(
-        natRes.stdout.includes("orchestrator: owner-1"),
-        true,
-        `${label}: lost recovery`,
-      );
+      assert.equal(stdout.includes("orchestrator: owner-1"), true, `${label}: lost recovery`);
     } finally {
       nat.cleanup();
       py.cleanup();
