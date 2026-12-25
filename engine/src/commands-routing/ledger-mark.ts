@@ -1,24 +1,29 @@
-// Where the select host's read of the ledger ended, and the rows appended since. A `select` reads
-// the whole ledger once; under the reviews lock it reads only those rows. Read only.
-import { isUtf8 } from "node:buffer";
+// Where the select host's read of the ledger ended, and fail-closed verification of what changed
+// since. A `select` reads the whole ledger once outside the lock; under the reviews lock it verifies
+// only the appended tail via `tail-guard.ts`. Read only.
+import { Buffer } from "node:buffer";
 import {
   closeSync,
+  constants,
   fstatSync,
   lstatSync,
   openSync,
   readdirSync,
   readFileSync,
   readSync,
+  realpathSync,
   statSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
-import { pyStrip } from "../commands-dispatch/pycompat.ts";
 import { git } from "../commands/ledger/log-repo.ts";
-import { archivesOf } from "../commands/ledger/reader.ts";
-import { parseJson } from "../commands/selection/io.ts";
-import type { Row } from "../host/ledger.ts";
-import { deferNow } from "./types.ts";
+import {
+  ALWAYS_IRRELEVANT_EVENTS,
+  captureLedgerRevision,
+  unaffectedTail,
+  type LedgerRevision,
+  type TailInvalidates,
+} from "../commands/review/tail-guard.ts";
 
 const POLICIES = ["AGENTS.md", ".agents/orchestration.md"];
 const GIT_STATE: ReadonlyArray<readonly string[]> = [
@@ -27,6 +32,7 @@ const GIT_STATE: ReadonlyArray<readonly string[]> = [
   ["for-each-ref", "--format=%(refname) %(objectname) %(symref)"],
   ["config", "--list"],
 ];
+const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants;
 
 /** A file's bytes; else what stands at `path`, so that one kind turning into another shows. */
 function textOf(path: string): string {
@@ -51,6 +57,69 @@ function plansOf(folder: string): string[] {
   }
 }
 
+function gitDirs(root: string): { gitDir: string; commonDir: string } | undefined {
+  const dot = join(root, ".git");
+  try {
+    const info = lstatSync(dot, { throwIfNoEntry: false });
+    if (info === undefined) return undefined;
+    if (info.isDirectory()) return { gitDir: dot, commonDir: dot };
+    if (!info.isFile()) return undefined;
+    const raw = readFileSync(dot, "utf8").trim();
+    if (!raw.startsWith("gitdir:")) return undefined;
+    const gitDir = resolve(root, raw.slice("gitdir:".length).trim());
+    const commonFile = join(gitDir, "commondir");
+    const hasCommon = statSync(commonFile, { throwIfNoEntry: false })?.isFile() === true;
+    const commonDir = hasCommon ? resolve(gitDir, readFileSync(commonFile, "utf8").trim()) : gitDir;
+    return { gitDir, commonDir };
+  } catch {
+    return undefined;
+  }
+}
+
+function walkTree(dir: string, prefix = ""): string[] {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [textOf(dir)];
+  }
+  const out: string[] = [];
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) out.push(...walkTree(full, rel));
+    else out.push(`${rel} ${textOf(full)}`);
+  }
+  return out;
+}
+
+function gitSnapshot(root: string, env: Readonly<Record<string, string | undefined>>): string[] {
+  const dirs = gitDirs(root);
+  if (
+    dirs === undefined ||
+    statSync(join(dirs.commonDir, "reftable"), { throwIfNoEntry: false }) !== undefined
+  )
+    return GIT_STATE.map((args) => git({ cwd: root, env }, [...args]).stdout);
+  const { gitDir, commonDir } = dirs;
+  const head = textOf(join(gitDir, "HEAD"));
+  const seen = [head, textOf(join(commonDir, "config")), textOf(join(commonDir, "packed-refs"))];
+  if (gitDir !== commonDir)
+    seen.push(textOf(join(gitDir, "config")), textOf(join(gitDir, "config.worktree")));
+  const lineEnd = head.indexOf("\n");
+  const firstLine = (lineEnd === -1 ? head : head.slice(0, lineEnd)).replaceAll("\r", "");
+  const ref = firstLine.startsWith("file ref: ")
+    ? firstLine.slice("file ref: ".length).trim()
+    : undefined;
+  if (ref !== undefined && !ref.includes("..")) {
+    seen.push(textOf(join(commonDir, ref)));
+    if (gitDir !== commonDir) seen.push(textOf(join(gitDir, ref)));
+  }
+  seen.push(...walkTree(join(commonDir, "refs/remotes")));
+  if (gitDir !== commonDir) seen.push(...walkTree(join(gitDir, "refs/remotes")));
+  return seen;
+}
+
 /** What a `select` read besides the ledger: the assets, the local catalog and plans beside them, and
  * each checkout's policy and git state. */
 export function inputsOf(
@@ -63,69 +132,77 @@ export function inputsOf(
   seen.push(...plansOf(join(home, "plans")));
   for (const root of roots) {
     for (const name of POLICIES) seen.push(textOf(join(root, name)));
-    for (const args of GIT_STATE) seen.push(git({ cwd: root, env }, [...args]).stdout);
+    seen.push(...gitSnapshot(root, env));
   }
   return JSON.stringify(seen);
 }
 
 export type Mark = {
-  /** The archive names, so a rotation shows. */
-  archives: string;
-  /** `0` without an active file. */
-  ino: number;
-  dev: number;
-  size: number;
+  readonly activePath: string;
+  readonly revision: LedgerRevision;
 };
 
-const archived = (ledger: string): string => archivesOf(ledger).join("\n");
-
-/** Taken before the read, so that a row appended during it is read again, never missed. */
-export function markOf(ledger: string): Mark {
-  const found = statSync(ledger, { throwIfNoEntry: false });
-  if (found === undefined) return { archives: "", ino: 0, dev: 0, size: 0 };
-  // Field by field: the native binary does not destructure `Stats`.
-  return { archives: archived(ledger), ino: found.ino, dev: found.dev, size: found.size };
-}
-
-/** The bytes after `mark` in the active file that was marked. */
-function appended(ledger: string, mark: Mark): Buffer {
-  const fd = openSync(ledger, "r");
+/** Canonical path of the active ledger file, even before it is created on disk. */
+export function activeLedgerPath(ledger: string): string {
   try {
-    const now = fstatSync(fd);
-    const marked = mark.ino === 0 || (now.ino === mark.ino && now.dev === mark.dev);
-    if (!marked || now.size < mark.size || archived(ledger) !== mark.archives)
-      deferNow("the ledger rotated meanwhile");
-    // A row appended to an unended line makes one line that Python cannot read.
-    const last = Buffer.alloc(1);
-    if (mark.size > 0 && (readSync(fd, last, 0, 1, mark.size - 1) !== 1 || last[0] !== 10))
-      deferNow("ledger row needs Python");
-    const found = Buffer.alloc(now.size - mark.size);
-    if (readSync(fd, found, 0, found.length, mark.size) !== found.length)
-      deferNow("the ledger rotated meanwhile");
-    return found;
-  } finally {
-    closeSync(fd);
+    return realpathSync.native(ledger);
+  } catch {
+    try {
+      return join(realpathSync.native(dirname(ledger)), basename(ledger));
+    } catch {
+      return ledger;
+    }
   }
 }
 
-/** The object rows appended since `mark`; a line still being written defers. */
-export function rowsSince(ledger: string, mark: Mark): Row[] {
-  if (statSync(ledger, { throwIfNoEntry: false }) === undefined) {
-    if (mark.ino !== 0) deferNow("the ledger rotated meanwhile");
-    return [];
+/** Taken before the read, so that a row appended during it is checked again, never missed. */
+export function markOf(ledger: string): Mark {
+  const activePath = activeLedgerPath(ledger);
+  return { activePath, revision: captureLedgerRevision(activePath) };
+}
+
+/** Ensures a non-empty active ledger ends with `\n` even when no bytes arrived since `mark`. */
+function hasTrailingNewline(activePath: string, rev: LedgerRevision): boolean {
+  const entry = rev.find(([name]) => name === activePath);
+  const stamp = entry?.[1];
+  if (stamp === null || stamp === undefined) return true;
+  const size = typeof stamp[2] === "bigint" ? stamp[2] : BigInt(stamp[2]);
+  if (size === 0n) return true;
+  if (size > BigInt(Number.MAX_SAFE_INTEGER)) return false;
+  let fd: number | undefined;
+  try {
+    fd = openSync(activePath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const st = fstatSync(fd, { bigint: true });
+    if (
+      !st.isFile() ||
+      st.dev !== BigInt(stamp[0]) ||
+      st.ino !== BigInt(stamp[1]) ||
+      st.size < size
+    )
+      return false;
+    const last = Buffer.allocUnsafe(1);
+    return readSync(fd, last, 0, 1, Number(size) - 1) === 1 && last[0] === 0x0a;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-  const found = appended(ledger, mark);
-  const text = found.toString("utf8");
-  const whole = found.length === 0 || text.endsWith("\n");
-  if (!whole || !isUtf8(found) || text.includes("\r")) deferNow("ledger row needs Python");
-  const rows: Row[] = [];
-  for (const line of text.split("\n")) {
-    if (pyStrip(line) === "") continue;
-    const value = parseJson(line);
-    if (value === undefined) deferNow("ledger row needs Python");
-    if (value !== null && typeof value === "object" && !Array.isArray(value))
-      rows.push(value as Row);
-    else deferNow("ledger row needs Python");
-  }
-  return rows;
+}
+
+const defaultInvalidates: TailInvalidates = (row) =>
+  typeof row.event !== "string" || !ALWAYS_IRRELEVANT_EVENTS.has(row.event);
+
+/** Fail-closed tail check under the reviews lock using `tail-guard.ts`. */
+export function tailUnaffected(
+  ledger: string,
+  mark: Mark,
+  invalidates: TailInvalidates = defaultInvalidates,
+): boolean {
+  const activePath = activeLedgerPath(ledger);
+  if (activePath !== mark.activePath) return false;
+  const afterRev = captureLedgerRevision(activePath);
+  return (
+    unaffectedTail(mark.revision, afterRev, activePath, invalidates) &&
+    hasTrailingNewline(activePath, afterRev)
+  );
 }

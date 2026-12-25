@@ -150,7 +150,7 @@ async function holdReviewsLock(ledger: string): Promise<LockHolder> {
 
   const waiters: Array<(line: string) => void> = [];
   let buf = "";
-  child.stdout!.on("data", (chunk: Buffer) => {
+  child.stdout.on("data", (chunk: Buffer) => {
     buf += chunk.toString("utf8");
     for (;;) {
       const idx = buf.indexOf("\n");
@@ -177,12 +177,12 @@ async function holdReviewsLock(ledger: string): Promise<LockHolder> {
     child,
     async append(row) {
       const p = nextLine();
-      child.stdin!.write(`APPEND:${JSON.stringify(row)}\n`);
+      child.stdin.write(`APPEND:${JSON.stringify(row)}\n`);
       assert.equal(await p, "APPENDED");
     },
     async release() {
       const p = nextLine();
-      child.stdin!.write("RELEASE\n");
+      child.stdin.write("RELEASE\n");
       assert.equal(await p, "RELEASED");
       await new Promise<void>((resolve) => child.once("close", () => resolve()));
     },
@@ -226,11 +226,11 @@ function spawnSelect(argv: readonly string[], routingEnv: RoutingEnv): SelectChi
   const result = new Promise<RoutingResult>((resolve, reject) => {
     let out = "";
     let err = "";
-    child.stdout!.on("data", (chunk: Buffer) => {
+    child.stdout.on("data", (chunk: Buffer) => {
       out += chunk.toString("utf8");
       if (out.includes("READY\n")) resolveReady();
     });
-    child.stderr!.on("data", (chunk: Buffer) => {
+    child.stderr.on("data", (chunk: Buffer) => {
       err += chunk.toString("utf8");
     });
     child.once("error", reject);
@@ -424,7 +424,7 @@ await test("conflict on the re-read is bounded (at most one re-read) and defers 
   const box = createSandbox();
   const holder = await holdReviewsLock(box.ledger);
   let child: SelectChild | undefined;
-  let stopWriter = false;
+  const state = { stopWriter: false };
   try {
     child = spawnSelect([...BASE_ARGS, "--ref", "#101", "--run-id", "auto"], box.env);
     await child.ready;
@@ -442,7 +442,7 @@ await test("conflict on the re-read is bounded (at most one re-read) and defers 
     // Keep appending relevant rows for #101 so any bounded re-read also sees a conflict.
     const writer = (async () => {
       let i = 1;
-      while (!stopWriter && i < 200) {
+      while (!state.stopWriter && i < 200) {
         appendFileSync(
           box.ledger,
           `${JSON.stringify({
@@ -458,7 +458,7 @@ await test("conflict on the re-read is bounded (at most one re-read) and defers 
     })();
 
     const res = await child.result;
-    stopWriter = true;
+    state.stopWriter = true;
     await writer;
 
     assert.equal(
@@ -469,7 +469,7 @@ await test("conflict on the re-read is bounded (at most one re-read) and defers 
     const receipts = readLedgerRows(box.ledger).filter((r) => r["event"] === "select-receipt");
     assert.equal(receipts.length, 0, "deferred select must write no select-receipt");
   } finally {
-    stopWriter = true;
+    state.stopWriter = true;
     holder.kill();
     child?.kill();
     box.cleanup();

@@ -20,6 +20,8 @@ export type SelectHold = {
   advisories: string[];
   /** The rows of the pick carry the advisory's mark. */
   shadowed?: true | undefined;
+  /** Observed `run_id`s from the item's matched rounds, for `moved_review` tail checks. */
+  roundRuns?: readonly string[];
 };
 
 const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
@@ -104,8 +106,11 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
   const hold = capHold(rounds, host.assets, { ...env, repoRoot: root }, scope);
   // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
   if (hold === undefined && external === "unverified") requireUnmarked(rounds.length);
+  const roundRuns = rounds
+    .map((entry) => entry.get("run_id"))
+    .filter((id): id is string => typeof id === "string" && id !== "");
   // One literal with every key: natively a spread copies the object.
-  return { hold, advisories, shadowed };
+  return { hold, advisories, shadowed, roundRuns };
 }
 
 export function selectHold(

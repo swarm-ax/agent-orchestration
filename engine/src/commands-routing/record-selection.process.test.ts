@@ -435,25 +435,19 @@ function changed(path: string): void {
   appendFileSync(path, path.endsWith("config") ? "[x]\n\ty = z\n" : "\n# changed\n");
 }
 
+const TAIL_CHANGED = "the ledger changed meanwhile";
+
 const appendedSince: readonly [string, (ledger: string) => void, string | undefined][] = [
-  [
-    "a selection took the run ID",
-    (l) => appendFileSync(l, `${TAKEN}\n`),
-    "the run ID was taken meanwhile",
-  ],
-  [
-    "a review round",
-    (l) => appendFileSync(l, ROUND),
-    "a round, cap or cooldown was recorded meanwhile",
-  ],
-  ["a line still being written", (l) => appendFileSync(l, '{"event":'), "ledger row needs Python"],
+  ["a selection took the run ID", (l) => appendFileSync(l, `${TAKEN}\n`), TAIL_CHANGED],
+  ["a review round", (l) => appendFileSync(l, ROUND), TAIL_CHANGED],
+  ["a line still being written", (l) => appendFileSync(l, '{"event":'), TAIL_CHANGED],
   [
     "a rotation",
     (l) => {
       renameSync(l, `${l}.archive-0000000000000001`);
       writeFileSync(l, "");
     },
-    "the ledger rotated meanwhile",
+    TAIL_CHANGED,
   ],
   [
     "a replaced file",
@@ -461,31 +455,19 @@ const appendedSince: readonly [string, (ledger: string) => void, string | undefi
       copyFileSync(l, `${l}.tmp`);
       renameSync(`${l}.tmp`, l);
     },
-    "the ledger rotated meanwhile",
+    TAIL_CHANGED,
   ],
-  [
-    "a new archive",
-    (l) => writeFileSync(`${l}.archive-0000000000000001`, ""),
-    "the ledger rotated meanwhile",
-  ],
-  [
-    "a whole row not yet ended",
-    (l) => appendFileSync(l, '{"event":"usage"}'),
-    "ledger row needs Python",
-  ],
-  [
-    "a cooldown",
-    (l) => appendFileSync(l, line({ event: "capacity" })),
-    "a round, cap or cooldown was recorded meanwhile",
-  ],
+  ["a new archive", (l) => writeFileSync(`${l}.archive-0000000000000001`, ""), TAIL_CHANGED],
+  ["a whole row not yet ended", (l) => appendFileSync(l, '{"event":"usage"}'), TAIL_CHANGED],
+  ["a cooldown", (l) => appendFileSync(l, line({ event: "capacity" })), TAIL_CHANGED],
   ...["implementation", "self-review", "complete", "select", "select-receipt"].map(
     (event): (typeof appendedSince)[number] => [
       `identity evidence: ${event}`,
       (l) => appendFileSync(l, line({ event })),
-      "a round, cap or cooldown was recorded meanwhile",
+      TAIL_CHANGED,
     ],
   ),
-  ["a line that is no object", (l) => appendFileSync(l, "123\n"), "ledger row needs Python"],
+  ["a line that is no object", (l) => appendFileSync(l, "123\n"), TAIL_CHANGED],
   ...(
     [
       ["the assets changing", "home/assets.yaml"],
@@ -500,11 +482,7 @@ const appendedSince: readonly [string, (ledger: string) => void, string | undefi
     (l) => changed(join(l, "../..", file)),
     "the host changed meanwhile",
   ]),
-  [
-    "a line of one byte-order mark",
-    (l) => appendFileSync(l, "\ufeff\n"),
-    "ledger row needs Python",
-  ],
+  ["a line of one byte-order mark", (l) => appendFileSync(l, "\ufeff\n"), TAIL_CHANGED],
   ...(
     [
       ["a plan being written", (home) => changed(join(home, "plans/p.md"))],
@@ -537,7 +515,7 @@ await test("record after the host's read: a ledger whose last line was not ended
       recordSelection({ ...BASE, runId: "run-1" }, host, PICK, box.env);
       return handled(0, []);
     });
-    assert.equal(result.kind === "defer" ? result.reason : "handled", "ledger row needs Python");
+    assert.equal(result.kind === "defer" ? result.reason : "handled", TAIL_CHANGED);
     assert.equal(readFileSync(join(box.root, "home/ledger.jsonl"), "utf8"), '{"event":"usage"}');
   } finally {
     rmSync(box.root, { recursive: true, force: true });

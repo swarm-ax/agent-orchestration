@@ -1,15 +1,16 @@
 // The reviewer `select` of one item: Python's order of holds, refusals, ranking and record. Every
-// defer comes before the one write.
+// defer comes before the one write. On a relevant tail or host conflict under the reviews lock,
+// performs at most ONE bounded re-read outside `reviews.lock.sqlite` before deferring fail-closed.
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
 import { recordSelection } from "./record-selection.ts";
 import { runInputs } from "./record-state.ts";
 import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./reviewer-rank.ts";
-import { loadHeldHost } from "./select-early.ts";
+import { loadHeldHost, requirePlainPolicy } from "./select-early.ts";
 import { selectHold } from "./select-holds.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
-import { action, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import { action, handled, isConflict, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 export type ReviewerCall = {
   /** `--role reviewer` was named; Python then prints the report contract. */
@@ -26,7 +27,8 @@ export type ReviewerCall = {
   c6?: CrossFamilyC6Context | undefined;
 };
 
-export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResult {
+function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
+  if (attempt > 0) requirePlainPolicy(env.repoRoot);
   const { host, at } = loadHeldHost(call, env);
   const held = selectHold(call, host, env, at);
   // The cap is the one hold the port answers, and it exits 3.
@@ -58,7 +60,12 @@ export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResu
     followup: pick.followup,
     shadowed: held.shadowed === true,
   };
-  const recorded = recordSelection(call, host, chosen, env);
+  const recorded = recordSelection(call, host, chosen, env, {
+    item: at?.item,
+    tip: at?.tip,
+    observedRuns: held.roundRuns,
+    attempt,
+  });
   saveArchiveCache(host.pending, env.env);
   if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
   const contract = call.explicit ? REPORT_CONTRACT : [];
@@ -69,4 +76,14 @@ export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResu
     ...selection,
     action(recorded.action),
   ]);
+}
+
+export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResult {
+  try {
+    return attemptSelect(call, env, 0);
+  } catch (error) {
+    if (!isConflict(error)) throw error;
+    env.selectHooks?.onReload?.();
+    return attemptSelect(call, env, 1);
+  }
 }

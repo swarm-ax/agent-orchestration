@@ -10,16 +10,67 @@ import type { RecordedCall, RecordedPick } from "./record-rows.ts";
 import { ledgerOf, requireNoPendingGate, runInputs } from "./record-state.ts";
 import { append } from "./record-write.ts";
 import type { SelectHost } from "./select-host.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { selectInvalidates, type SelectTailTarget } from "./select-tail.ts";
+import { deferNow, isConflict, type RoutingEnv } from "./types.ts";
 
 /** `failed`: the ledger write broke off; the action is all Python prints, with exit 1. */
 export type Recorded = { action: string; failed?: true };
+
+export type RecordContext = {
+  readonly item?: SelectTailTarget["item"];
+  readonly tip?: string | undefined;
+  readonly observedRuns?: readonly string[] | undefined;
+  readonly attempt?: number | undefined;
+};
+
+function appendTarget(
+  call: RecordedCall,
+  host: SelectHost,
+  env: RoutingEnv,
+  state: {
+    ledger: string;
+    repo: string;
+    runId: string | undefined;
+    ungated: () => void;
+    context?: RecordContext | undefined;
+  },
+) {
+  const { assets, mark, roots, inputs } = host;
+  const { ledger, repo, runId, ungated, context } = state;
+  const runIds = [...(context?.observedRuns ?? []), ...(runId === undefined ? [] : [runId])];
+  const invalidates = selectInvalidates({
+    repo,
+    rawRepo: call.repo,
+    ref: call.ref,
+    assets,
+    runIds,
+    item: context?.item,
+    tip: context?.tip,
+  });
+  const hooks = env.selectHooks;
+  const beforeLock =
+    hooks?.beforeLock === undefined ? undefined : () => hooks.beforeLock?.(context?.attempt ?? 0);
+  return {
+    ledger,
+    assetsPath: resolve(env.cwd, env.assetsPath),
+    assets,
+    env: env.env,
+    mark,
+    roots,
+    inputs,
+    ungated,
+    invalidates,
+    ...(beforeLock === undefined ? {} : { beforeLock }),
+    ...(hooks?.onLockMs === undefined ? {} : { onLockMs: hooks.onLockMs }),
+  };
+}
 
 function write(
   call: RecordedCall,
   host: SelectHost,
   pick: RecordedPick,
   env: RoutingEnv,
+  context?: RecordContext,
 ): Recorded {
   if (pick.followup !== undefined) deferNow("a follow-up would be written");
   if (call.ref.trim() === "") deferNow("a blank ref");
@@ -39,9 +90,7 @@ function write(
     runId === undefined
       ? floorRow(call, stamp)
       : receiptRow(call, pick, stamp, { run: runId, rubric });
-  const assetsPath = resolve(env.cwd, env.assetsPath);
-  const { assets, mark, roots, inputs } = host;
-  const target = { ledger, assetsPath, assets, env: env.env, mark, roots, inputs, ungated };
+  const target = appendTarget(call, host, env, { ledger, repo, runId, ungated, context });
   if (!append(target, row, runId))
     return { action: "restore ledger access and rerun select", failed: true };
   return { action: runId === undefined ? pick.action : boundAction(pick.action, runId) };
@@ -53,10 +102,12 @@ export function recordSelection(
   host: SelectHost,
   pick: RecordedPick,
   env: RoutingEnv,
+  context?: RecordContext,
 ): Recorded {
   try {
-    return write(call, host, pick, env);
+    return write(call, host, pick, env, context);
   } catch (error) {
+    if (isConflict(error)) throw error;
     return deferNow(error instanceof Error ? error.message : "the record needs Python");
   }
 }
