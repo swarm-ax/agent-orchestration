@@ -545,7 +545,7 @@ export function persistArchiveSummaries(
 
 /** Non-`usage` governance events cached by the `governance-summary` archive profile (design §4.1). */
 export const GOVERNANCE_SUMMARY_EVENTS: readonly string[] =
-  "review-round review-cap implementation self-review merge-review-chain select select-receipt select-floor dispatch-check dispatch dispatch-hold dispatch-exempt escalate retro identity-correction ReviewFindingAdjudicated scope plan".split(
+  "review-round review-cap implementation self-review merge-review-chain select select-receipt select-floor dispatch-check dispatch dispatch-hold dispatch-exempt escalate retro complete filing failure friction identity-correction ReviewFindingAdjudicated scope plan".split(
     " ",
   );
 const GOV_NAMES: ReadonlySet<string> = new Set<string>(GOVERNANCE_SUMMARY_EVENTS);

@@ -14,21 +14,14 @@ import { decodedRun, runKey } from "../shared/run-id.ts";
 export const DEFAULT_TAIL_MAX_BYTES = 262_144;
 const MAX_JSON_DEPTH = 200;
 const ARCHIVE_SUFFIX = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
-const HASH_NUM = pythonRegex(String.raw`#([1-9][0-9]*)`, "g");
-const ITEM_NUM = pythonRegex(
-  String.raw`(?:^|[-/])(?:(?:pull|pulls|issues|merge_requests)[-/]|^(?:pr[-_ #]*|issue[-_ #]*|mr[-_ #]*|item[-_ #]*)?0*)([1-9][0-9]*)(?:[/?#]|\Z)`,
-  "i",
-);
-const DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
+const NUMS = pythonRegex(String.raw`0*([1-9][0-9]*)`, "g");
 const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
 
 export const ALWAYS_IRRELEVANT_EVENTS: ReadonlySet<string> = new Set(
-  "usage quota-sample runtime-evidence gate complete failure stalled-tick report filing retro-upstream capacity capacity-success".split(
-    " ",
-  ),
+  "usage quota-sample runtime-evidence gate stalled-tick board-nudge".split(" "),
 );
 export const SCOPED_GOVERNANCE_EVENTS: ReadonlySet<string> = new Set(
-  "review-round review-cap implementation self-review merge-review-chain select select-receipt select-floor dispatch-check dispatch dispatch-hold dispatch-exempt escalate retro".split(
+  "review-round review-cap implementation self-review merge-review-chain select select-receipt select-floor dispatch-check dispatch dispatch-hold dispatch-exempt escalate retro complete failure filing report retro-upstream friction revert handback-receipt".split(
     " ",
   ),
 );
@@ -49,6 +42,7 @@ export type RelevanceTarget = {
   readonly linkedIssues?: readonly string[];
   readonly targetNums?: readonly (string | number)[];
   readonly targetRunIds?: readonly string[];
+  readonly repoTransfers?: unknown;
 };
 type NormStamp = readonly [bigint, bigint, bigint, bigint, bigint];
 type TailPlan = { offset: number; delta: number; dev: bigint; ino: bigint };
@@ -216,11 +210,7 @@ export function unaffectedTail(
 }
 
 function addNums(raw: string, out: Set<string>): void {
-  const s = pyStrip(raw);
-  if (s === "") return;
-  for (const m of s.matchAll(HASH_NUM)) if (m[1] !== undefined) out.add(m[1]);
-  const m = ITEM_NUM.exec(s);
-  if (m?.[1] !== undefined) out.add(m[1]);
+  for (const m of raw.matchAll(NUMS)) if (m[1] !== undefined) out.add(m[1]);
 }
 
 function addRefKeys(raw: string, local: Set<string>, forge: Set<string>, nums: Set<string>): void {
@@ -238,8 +228,7 @@ function addIdRefs(id: TailRow, local: Set<string>, forge: Set<string>, nums: Se
   const raw = id.item_id;
   const item =
     typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 ? String(raw) : strVal(raw);
-  if (item !== undefined && DIGITS.test(item) && BigInt(item) > 0n)
-    nums.add(BigInt(item).toString());
+  if (item !== undefined) addNums(item, nums);
   const repo =
     strVal(id.authority) !== undefined && strVal(id.path) !== undefined
       ? `${String(id.authority)}/${String(id.path)}`
@@ -248,6 +237,14 @@ function addIdRefs(id: TailRow, local: Set<string>, forge: Set<string>, nums: Se
     forge.add(`${policyForgeRepo(repo, "443")}#${item}`);
   for (const k of ["local_id", "claim", "ref"] as const)
     addRefKeys(strVal(id[k]) ?? "", local, forge, nums);
+}
+
+function hasRepoTransfers(v: unknown): boolean {
+  if (v === undefined || v === null || v === false) return false;
+  if (v instanceof Map) return v.size > 0;
+  if (Array.isArray(v)) return v.length > 0;
+  if (typeof v === "string") return pyStrip(v) !== "";
+  return !isObj(v) || Object.keys(v).length > 0;
 }
 
 const hitRepo = (raw: string, repos: ReadonlySet<string>, aliases?: Aliases): boolean => {
@@ -285,6 +282,7 @@ function extractRowRefs(row: TailRow, ref: string | undefined, id: TailRow | und
 
 /** Builds a 100% fail-closed `invalidates(row)` predicate for design §2.2. */
 export function createInvalidates(target: RelevanceTarget): TailInvalidates {
+  if (hasRepoTransfers(target.repoTransfers)) return () => true;
   const [repos, runs] = [new Set<string>(), new Set<string>()];
   const [local, forge, nums] = mkRefSets();
   for (const r of target.targetRepos) {
@@ -318,7 +316,7 @@ export function createInvalidates(target: RelevanceTarget): TailInvalidates {
     const same =
       hitRepo(repo, repos, target.aliases) ||
       (ns !== undefined && hitRepo(ns, repos, target.aliases));
-    return same && ((ev === "retro" && ref === undefined) || hitSet(rL, local));
+    return same && (ev === "retro" || hitSet(rL, local));
   };
 }
 
