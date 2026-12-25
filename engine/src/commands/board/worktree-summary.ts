@@ -84,20 +84,24 @@ function safeSummaryFile(info: Stats, uid: number): boolean {
   );
 }
 
-function checkUtf8Bytes(bytes: Buffer): string | undefined {
+function checkUtf8Bytes(bytes: Buffer): string {
+  const head = bytes.subarray(0, 4);
   if (
     bytes.length >= 2 &&
-    (bytes[0] === 0 ||
-      bytes[1] === 0 ||
+    (head.includes(0) ||
       (bytes[0] === 0xff && bytes[1] === 0xfe) ||
       (bytes[0] === 0xfe && bytes[1] === 0xff))
   ) {
     deferNow("non-UTF-8 JSON encoding needs Python");
   }
+  const body =
+    bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+      ? bytes.subarray(3)
+      : bytes;
   try {
-    return utf8.decode(bytes);
+    return utf8.decode(body);
   } catch {
-    return undefined;
+    return deferNow("non-UTF-8 JSON bytes need Python");
   }
 }
 
@@ -121,7 +125,7 @@ function readSummaryFile(path: string): LoadedSummary {
       ? { kind: "missing" }
       : { kind: "invalid" };
   }
-  let text: string | undefined;
+  let bytes: Buffer;
   try {
     if (!safeSummaryFile(fstatSync(fd), uid)) return { kind: "invalid" };
     const buffer = Buffer.alloc(SUMMARY_MAX_BYTES + 1);
@@ -129,13 +133,13 @@ function readSummaryFile(path: string): LoadedSummary {
     for (let got = 1; got > 0 && size < buffer.length; size += got)
       got = readSync(fd, buffer, size, buffer.length - size, size);
     if (size > SUMMARY_MAX_BYTES) return { kind: "invalid" };
-    text = checkUtf8Bytes(buffer.subarray(0, size));
+    bytes = buffer.subarray(0, size);
   } catch {
     return { kind: "invalid" };
   } finally {
     closeSync(fd);
   }
-  if (text === undefined) return { kind: "invalid" };
+  const text = checkUtf8Bytes(bytes);
   try {
     return { kind: "data", value: pyJsonLoads(text, false, true) };
   } catch (error) {
@@ -250,8 +254,8 @@ export function readWorktreeAdvisory(input: SummaryInput): string | undefined {
   if (!hasRepo) {
     try {
       if (!readdirSync(assetsDir).some((name) => name.startsWith(SUMMARY_PREFIX))) return undefined;
-    } catch {
-      return undefined;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     }
   }
   if (input.assets !== undefined && preference(input.assets, "worktrees") !== undefined) {

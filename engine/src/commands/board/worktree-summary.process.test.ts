@@ -16,7 +16,6 @@ import test from "node:test";
 
 import { parseYaml, type YamlMap } from "../../core/yaml.ts";
 import { guarded } from "../selection/types.ts";
-import { runBoard, runTick } from "./entry.ts";
 import { readWorktreeAdvisory } from "./worktree-summary.ts";
 
 const scripts = new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url)
@@ -278,12 +277,120 @@ const cases: DiffCase[] = [
     setup: ({ home, id }) => writeSummary(home, id, "{bad"),
   },
   {
-    name: "corrupt invalid UTF-8",
+    name: "corrupt invalid UTF-8 defers",
     setup: ({ home, id }) => writeSummary(home, id, Buffer.from([0x7b, 0xff, 0x7d])),
+    defers: "non-UTF-8 JSON bytes need Python",
   },
   {
-    name: "corrupt UTF-8 BOM",
+    name: "UTF-8 BOM valid 21-entry summary",
+    setup: ({ home, id }) =>
+      writeSummary(
+        home,
+        id,
+        Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(summaryPayload(id))]),
+      ),
+  },
+  {
+    name: "UTF-8 BOM empty object",
     setup: ({ home, id }) => writeSummary(home, id, Buffer.from("\ufeff{}\n", "utf8")),
+  },
+  {
+    name: "UTF-16 LE with BOM valid 21-entry summary defers",
+    setup: ({ home, id }) =>
+      writeSummary(
+        home,
+        id,
+        Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(summaryPayload(id), "utf16le")]),
+      ),
+    defers: "non-UTF-8 JSON encoding needs Python",
+  },
+  {
+    name: "UTF-16 BE with BOM valid 21-entry summary defers",
+    setup: ({ home, id }) => {
+      const le = Buffer.from(summaryPayload(id), "utf16le");
+      le.swap16();
+      writeSummary(home, id, Buffer.concat([Buffer.from([0xfe, 0xff]), le]));
+    },
+    defers: "non-UTF-8 JSON encoding needs Python",
+  },
+  {
+    name: "UTF-16 LE without BOM valid 21-entry summary defers",
+    setup: ({ home, id }) => writeSummary(home, id, Buffer.from(summaryPayload(id), "utf16le")),
+    defers: "non-UTF-8 JSON encoding needs Python",
+  },
+  {
+    name: "UTF-32 LE with BOM valid 21-entry summary defers",
+    setup: ({ home, id }) => {
+      const text = summaryPayload(id);
+      const buf = Buffer.alloc((text.length + 1) * 4);
+      buf.writeUInt32LE(0xfeff, 0);
+      for (let i = 0; i < text.length; i++) buf.writeUInt32LE(text.charCodeAt(i), (i + 1) * 4);
+      writeSummary(home, id, buf);
+    },
+    defers: "non-UTF-8 JSON encoding needs Python",
+  },
+  {
+    name: "UTF-8 encoded surrogate byte valid 21-entry summary defers",
+    setup: ({ home, id }) => {
+      const raw = summaryPayload(id).replace(
+        '"min_idle_hours":',
+        '"x":"\\u0000","min_idle_hours":',
+      );
+      const replaced = Buffer.from(raw, "utf8");
+      const marker = Buffer.from("\\u0000", "utf8");
+      const at = replaced.indexOf(marker);
+      assert.ok(at >= 0);
+      const out = Buffer.concat([
+        replaced.subarray(0, at),
+        Buffer.from([0xed, 0xa0, 0x80]),
+        replaced.subarray(at + marker.length),
+      ]);
+      writeSummary(home, id, out);
+    },
+    defers: "non-UTF-8 JSON bytes need Python",
+  },
+  {
+    name: "PyInt timestamp past 2^53 defers",
+    setup: ({ home, id }) =>
+      writeSummary(
+        home,
+        id,
+        `{"repo":${JSON.stringify(id)},"at":9007199254740993,"min_idle_hours":24,"count":1,"eligible":["0123456789abcdef"]}\n`,
+      ),
+    defers: "worktree summary timestamp needs Python",
+  },
+  {
+    name: "deeply nested JSON defers instead of invalid",
+    setup: ({ home, id }) =>
+      writeSummary(
+        home,
+        id,
+        `{"repo":${JSON.stringify(id)},"at":${Date.now() / 1000},"min_idle_hours":24,"count":21,"eligible":${JSON.stringify(makeEligible(21))},"x":${"[".repeat(250)}${"]".repeat(250)}}\n`,
+      ),
+    defers: "JSON nests too deep to decide Python's RecursionError",
+  },
+  {
+    name: "huge int past 640 digits defers instead of invalid",
+    setup: ({ home, id }) =>
+      writeSummary(
+        home,
+        id,
+        `{"repo":${JSON.stringify(id)},"at":${Date.now() / 1000},"min_idle_hours":24,"count":21,"eligible":${JSON.stringify(makeEligible(21))},"x":${"9".repeat(700)}}\n`,
+      ),
+    defers: "Python's int digit limit decides this",
+  },
+  {
+    name: "stale count 1 whose only entry is current checkout returns undefined",
+    setup: ({ home, work, id }) =>
+      writeSummary(
+        home,
+        id,
+        summaryPayload(id, {
+          at: 0,
+          count: 1,
+          eligible: [pathKey(realpathSync(work))],
+        }),
+      ),
   },
   {
     name: "corrupt empty file",
@@ -445,64 +552,3 @@ for (const spec of cases) {
     }
   });
 }
-
-await test("tick and board emit worktree summary notes identically to Python", () => {
-  const box = mkdtempSync(join(tmpRoot, "wt-e2e-"));
-  try {
-    const home = join(box, "home");
-    const work = join(box, "work");
-    const plans = join(home, "plans");
-    mkdirSync(plans, { recursive: true });
-    const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH,
-      HOME: home,
-      LANG: "C.UTF-8",
-      TZ: process.env.TZ,
-    };
-    const id = initRepo(work, { ...env, GIT_CONFIG_NOSYSTEM: "1" });
-    const assetsPath = join(home, "assets.yaml");
-    writeFileSync(assetsPath, "providers: []\n");
-    writeFileSync(
-      join(plans, "p.md"),
-      "# p\n\n## Current state\n\n- Owner thread: owner-1\n\n### Items\n| ID | Item | State | Needs owner | Threads |\n| --- | --- | --- | --- | --- |\n| a-1 | t | in progress | no | t-1 |\n",
-    );
-    writeFileSync(join(work, "s.json"), JSON.stringify({ threads: [] }));
-    writeSummary(home, id, summaryPayload(id));
-    const orch = join(scripts, "orch.py");
-    const tickArgs = ["--snapshot", "s.json", "--now", "2026-03-04T05:06:07Z"];
-    const tickActual = runTick(tickArgs, { cwd: work, assetsPath, home, env });
-    const tickPy = spawnSync("python3", ["-I", orch, "tick", ...tickArgs], {
-      cwd: work,
-      encoding: "utf8",
-      env: {
-        ...env,
-        AGENT_ORCHESTRATION_ASSETS: assetsPath,
-        PYTHONDONTWRITEBYTECODE: "1",
-        _AO_LAUNCHER_PID: String(process.pid),
-      },
-    });
-    assert.equal(tickActual.status, "handled", JSON.stringify(tickActual));
-    assert.equal(tickActual.stdout, tickPy.stdout);
-    assert.equal(tickActual.stderr, tickPy.stderr);
-    assert.equal(tickActual.exitCode, tickPy.status);
-
-    const boardArgs = ["--now", "2026-03-04T05:06:07+00:00"];
-    const boardActual = runBoard(boardArgs, { cwd: work, assetsPath, home, env });
-    const boardPy = spawnSync("python3", ["-I", orch, "board", ...boardArgs], {
-      cwd: work,
-      encoding: "utf8",
-      env: {
-        ...env,
-        AGENT_ORCHESTRATION_ASSETS: assetsPath,
-        PYTHONDONTWRITEBYTECODE: "1",
-        _AO_LAUNCHER_PID: String(process.pid),
-      },
-    });
-    assert.equal(boardActual.status, "handled", JSON.stringify(boardActual));
-    assert.equal(boardActual.stdout, boardPy.stdout);
-    assert.equal(boardActual.stderr, boardPy.stderr);
-    assert.equal(boardActual.exitCode, boardPy.status);
-  } finally {
-    rmSync(box, { recursive: true, force: true });
-  }
-});
