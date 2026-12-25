@@ -19,15 +19,17 @@ function runWithLauncher(body: string, extraEnv: NodeJS.ProcessEnv = {}) {
     chmodSync(launcher, 0o755);
     const home = join(dir, "home");
     const tmp = join(dir, "tmp");
+    const shared = join(dir, "shared");
     mkdirSync(home, { recursive: true });
     mkdirSync(tmp, { recursive: true });
+    mkdirSync(shared, { recursive: true });
     const result = spawnSync(
       process.execPath,
       [script, "--bundle", bundle, "--launcher", launcher],
       {
         cwd: repoRoot,
         encoding: "utf8",
-        env: { ...process.env, HOME: home, TMPDIR: tmp, ...extraEnv },
+        env: { ...process.env, HOME: home, TMPDIR: tmp, AO_SMOKE_SHARED_ROOTS: shared, ...extraEnv },
       },
     );
     return result;
@@ -60,6 +62,14 @@ await test("F1: rejects overwriting the python3 trap", () => {
   assert.match(`${res.stdout}${res.stderr}`, /trap-bin\/python3|tamper/u);
 });
 
+await test("F2: rejects writes into scratch root ($HOME/..)", () => {
+  const res = runWithLauncher(
+    'echo leak >"$HOME/../scratch-leak.txt"\nprintf "Cannot run Python dispatcher: spawn python3 ENOENT\\n" >&2\nexit 1',
+  );
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /scratch-leak\.txt/u);
+});
+
 await test("F3: rejects xfail row whose real hybrid reason differs", () => {
   const dir = mkdtempSync(join(tmpdir(), "ao-n5-f3-"));
   try {
@@ -75,12 +85,14 @@ await test("F3: rejects xfail row whose real hybrid reason differs", () => {
     );
     const home = join(dir, "home");
     const tmp = join(dir, "tmp");
+    const shared = join(dir, "shared");
     mkdirSync(home, { recursive: true });
     mkdirSync(tmp, { recursive: true });
+    mkdirSync(shared, { recursive: true });
     const res = spawnSync(process.execPath, [script, "--bundle", fakeBundle], {
       cwd: repoRoot,
       encoding: "utf8",
-      env: { ...process.env, HOME: home, TMPDIR: tmp },
+      env: { ...process.env, HOME: home, TMPDIR: tmp, AO_SMOKE_SHARED_ROOTS: shared },
     });
     assert.notEqual(res.status, 0);
     assert.match(`${res.stdout}${res.stderr}`, /xfail reason mismatch/u);
