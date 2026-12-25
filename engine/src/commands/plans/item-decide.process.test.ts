@@ -292,10 +292,8 @@ const cases: Case[] = [
     ["p.md", "a", "--note", "x", "--now", "9999-12-31T23:59:59-01:00"],
     { defers: true },
   ),
-  item("blocked state defers", ["p.md", "a", "--state", "blocked", ...NOW], { defers: true }),
-  item("needs-owner state defers", ["p.md", "a", "--state", "needs owner", ...NOW], {
-    defers: true,
-  }),
+  item("a blocked state outside a checkout", ["p.md", "a", "--state", "blocked", ...NOW]),
+  item("a needs-owner state outside a checkout", ["p.md", "a", "--state", "needs owner", ...NOW]),
   item("an unsettled dispatch receipt defers on done", ["p.md", "a", "--state", "done", ...NOW], {
     defers: true,
     files: {
@@ -311,9 +309,7 @@ const cases: Case[] = [
     files: { "p.md": plan([openRow], { extra: [] }) },
     env: { PATH, T3CODE_THREAD_ID: "t-9" },
   }),
-  item("--needs-owner outside a checkout defers", ["p.md", "a", "--needs-owner", "pick", ...NOW], {
-    defers: true,
-  }),
+  item("--needs-owner outside a checkout", ["p.md", "a", "--needs-owner", "pick", ...NOW]),
   item("--json without a change reads the row", ["p.md", "a", "--json", ...NOW]),
   decide("gate index beside the ledger defers", ["p.md", "b", "yes", "--source", "t-9", ...NOW], {
     defers: true,

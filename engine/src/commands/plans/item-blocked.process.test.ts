@@ -31,6 +31,15 @@ const defers = (name: string, rows: string[], reason: string, extra: Partial<Cas
 const assets = (body: string, rows: string[]): Partial<Case> => ({
   home: { "assets.yaml": body, "ledger.jsonl": ledger(...rows) },
 });
+const ALIASES = "preferences:\n  ledger:\n    repo_aliases:\n      ";
+const WT = "t3-0a1b2c3d";
+const DERIVE = "repository name needs the derivation rules";
+const outside = (name: string, folder: string, extra: Partial<Case> = {}): Case =>
+  blocked(`outside a checkout: ${name}`, [], {
+    inside: folder,
+    files: { "p.md": plan([PENDING]) },
+    ...extra,
+  });
 const withRef = (ref: string, fields = REPO): Partial<Case> => ({
   files: { "p.md": plan([row("pending", ref)], fields) },
 });
@@ -149,7 +158,65 @@ const cases: Case[] = [
   defers("a rolled-up ledger", [], "rotated ledger segments", {
     home: { "assets.yaml": ASSETS, "ledger.jsonl": "", "ledger.jsonl.rollup": "" },
   }),
-  defers("a repository outside a checkout", [], "repository name needs the derivation rules", {
+  // Outside a checkout, with no Repo field: Python names the folder, or no repository at all for
+  // a folder named like a worktree (`--repo unknown`). The shapes are those of real calls.
+  outside("a worktree-like folder names no repository", WT),
+  outside("a worktree-like folder, with a ref", WT, {
+    args: ["p.md", "a", "--ref", "#5", "--state", "blocked", ...NOW],
+  }),
+  outside("a worktree-like folder, with an owner decision and a ref", WT, {
+    args: ["p.md", "a", "--needs-owner", "pick", "--ref", "x1", "--state", "blocked", ...NOW],
+  }),
+  outside("a t3- folder with a short hex part names no repository", "t3-a1b2c3"),
+  outside("a wt- folder names no repository", "wt-feature"),
+  outside("a folder named wt names no repository", "wt"),
+  outside("a folder with a long hex suffix names no repository", "proj-0a1b2c3d"),
+  outside("a worktree-like folder in capitals names no repository", "T3-ABCDEF12"),
+  outside("a folder named unknown names no repository", "unknown"),
+  outside("a folder named UNKNOWN is a repository", "UNKNOWN"),
+  outside("the folder names the repository", "gadget"),
+  outside("the folder names the repository without .git", "gadget.git"),
+  outside("the folder's Repo-name names the repository", WT, {
+    files: { "p.md": plan([PENDING]), "AGENTS.md": "## Orchestration\n\n- Repo-name: gadget\n" },
+  }),
+  outside("an alias names a worktree-like folder", WT, assets(`${ALIASES}${WT}: s\n`, [])),
+  outside("an alias of a plain folder renames it", "gadget", assets(`${ALIASES}gadget: s\n`, [])),
+  outside("quiet after friction for no repository", WT, {
+    home: { "assets.yaml": ASSETS, "ledger.jsonl": ledger(entry("a", { repo: "unknown" })) },
+  }),
+  outside("not quiet after friction for an alias of no repository", WT, {
+    ...assets(`${ALIASES}unknown: s\n`, [entry("a", { repo: "unknown" })]),
+  }),
+  outside("a bare forge ref for no repository", WT, {
+    args: ["p.md", "a", "--ref", "#5", "--state", "blocked", ...NOW],
+    home: { "assets.yaml": ASSETS, "ledger.jsonl": ledger(entry("local/unknown#5")) },
+  }),
+  outside("an empty global git config", WT, { gitconfig: "[user]\n\tname = n\n" }),
+  outside("a worktree-like folder needs no Repo field when the plan has one", WT, {
+    files: { "p.md": plan([PENDING], REPO) },
+  }),
+  defers("a global origin outside a checkout", [], DERIVE, {
+    inside: WT,
+    files: { "p.md": plan([PENDING]) },
+    gitconfig: '[remote "origin"]\n\turl = https://github.com/o/g.git\n',
+  }),
+  defers("a folder inside a git directory", [], DERIVE, {
+    inside: ".git/hooks",
+    files: { "p.md": plan([PENDING]) },
+    git: "",
+  }),
+  // Python keeps the name; the engine cannot tell this alias from none, so it must not answer.
+  defers("an alias to itself of a worktree-like folder", [], "repo alias cycle", {
+    inside: WT,
+    files: { "p.md": plan([PENDING]) },
+    ...assets(`${ALIASES}${WT}: ${WT}\n`, []),
+  }),
+  defers("a folder name with a space", [], DERIVE, {
+    inside: "my repo",
+    files: { "p.md": plan([PENDING]) },
+  }),
+  defers("a folder name that is .git alone", [], DERIVE, {
+    inside: "x/.git",
     files: { "p.md": plan([PENDING]) },
   }),
 ];
