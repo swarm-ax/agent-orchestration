@@ -1,5 +1,4 @@
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { markWrite } from "../../slice-router/wrote.ts";
 import { ledgerAt, ledgerBeside } from "../ledger/common.ts";
 import { logAssets, namedLedger } from "../ledger/log-assets.ts";
 import { repoOf } from "../ledger/log-repo.ts";
@@ -9,17 +8,18 @@ import * as fl from "./failure-ledger.ts";
 import * as fp from "./failure-policy.ts";
 import { handleRefusalFailure } from "./failure-refusal.ts";
 
-const mayWrite = (p: fa.Parsed, env: fa.FailureEnv): [boolean, string | undefined] => {
-  const has =
-    (p.ledger ?? "") !== "" ||
-    (p.assets ?? "") !== "" ||
-    (env.env.AGENT_ORCHESTRATION_ASSETS ?? "") !== "";
-  if (p.dryRun) return [false, undefined];
-  return p.now !== undefined && p.now !== "" && !has
-    ? [false, fp.SKIP_NOW_NOTE]
-    : [true, undefined];
+const skipOf = (p: fa.Parsed, e: fa.FailureEnv): string | undefined =>
+  !p.dryRun &&
+  (p.now ?? "") !== "" &&
+  `${p.ledger ?? ""}${p.assets ?? ""}${e.env.AGENT_ORCHESTRATION_ASSETS ?? ""}` === ""
+    ? fp.SKIP_NOW_NOTE
+    : undefined;
+const checkPaths = (argv: readonly string[]): fa.Parsed => {
+  const p = fa.parseArgs(argv);
+  if ((p.ledger ?? "x").trim() === "" || (p.repo ?? "x").trim() === "")
+    res.deferNow("empty path is an argparse error");
+  return p;
 };
-
 const resolveId = (
   env: fa.FailureEnv,
   repoDir: string,
@@ -48,7 +48,6 @@ const writeRow = (
   skipNote: string | undefined,
 ): res.CommandResult => {
   fl.preflightSeal(env);
-  markWrite(target.real);
   try {
     fl.appendRow(target.real, row, env, target.rotateAt, true);
   } catch (e) {
@@ -58,14 +57,14 @@ const writeRow = (
   return res.handled(0, lines);
 };
 
-const prependSkip = (out: res.CommandResult, skipNote: string | undefined): res.CommandResult =>
-  out.status === "handled" && skipNote !== undefined
-    ? res.handled(out.exitCode, [skipNote, ...out.stdout.split("\n").slice(0, -1)], out.stderr)
+const prependSkip = (out: res.CommandResult, s: string | undefined): res.CommandResult =>
+  out.status === "handled" && s !== undefined
+    ? res.handled(out.exitCode, [s, ...out.stdout.split("\n").slice(0, -1)], out.stderr)
     : out;
 
 export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): res.CommandResult {
   return res.guarded(() => {
-    const p = fa.parseArgs(argv);
+    const p = checkPaths(argv);
     const [now, text, ref] = [
       fa.nowOf(p.now, env),
       p.message.split(fp.WS_RE).filter(Boolean).join(" "),
@@ -78,13 +77,14 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
       p.assets === undefined ? env.assetsPath : fa.resolveFrom(env.cwd, p.assets),
     ];
     const repoDir = fa.resolveRepoDir(env.cwd, p.repo, env.env);
-    const { known, notes, err } = fp.loadPolicyKnown(
+    const loaded = fp.loadPolicyKnown(
       p.known,
       p.repo,
       repoDir,
       fa.resolveRepoDir(repoDir, undefined, env.env),
     );
-    if (err !== undefined) return err;
+    if (!Array.isArray(loaded)) return loaded;
+    const [known, notes] = loaded;
     fa.checkLocalCat(assetsPath);
     const view = logAssets(env.cwd, assetsPath, env.env, false);
     const named = namedLedger(p.ledger ?? "", env.cwd);
@@ -98,7 +98,8 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
     ];
     const id = resolveId(env, repoDir, view.repoKey, capped, p.role);
     if ("status" in id) return id;
-    const [write, skipNote] = mayWrite(p, env);
+    const skipNote = skipOf(p, env);
+    const write = !p.dryRun && skipNote === undefined;
     const bad = fp.unreadableProvider(pool);
     if (
       clsRes.cls === "refusal" ||

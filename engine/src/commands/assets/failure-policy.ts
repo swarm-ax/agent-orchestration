@@ -57,9 +57,14 @@ const rankOf = (v: unknown): number => {
   return i < 0 ? (typeof v === "string" ? 2 : 4) : i;
 };
 
-const provs = (a: YamlMap): unknown[] => {
-  const l = a.get("providers");
-  return Array.isArray(l) ? l : [];
+const provs = (a: YamlMap): unknown[] =>
+  Array.isArray(a.get("providers")) ? (a.get("providers") as unknown[]) : [];
+const badGrp = (g: unknown): boolean => {
+  if (!(g instanceof Map) || (g.has("policy") && typeof g.get("policy") !== "string")) return true;
+  const ms: unknown = g.get("models");
+  return (
+    ms !== undefined && ms !== null && (!Array.isArray(ms) || ms.some((m) => typeof m !== "string"))
+  );
 };
 export const configuredCaps = (a: YamlMap): boolean =>
   provs(a).some(
@@ -80,20 +85,7 @@ export function unreadableProvider(pool: YamlMap | undefined): boolean {
   if (pool === undefined || pool.size === 0) return false;
   if (pool.has("policy") && typeof pool.get("policy") !== "string") return true;
   const raw = pool.get("groups");
-  if (raw === undefined || raw === null) return false;
-  if (!Array.isArray(raw)) return true;
-  for (const g of raw) {
-    if (!(g instanceof Map)) return true;
-    if (g.has("policy") && typeof g.get("policy") !== "string") return true;
-    const ms: unknown = g.get("models");
-    if (
-      ms !== undefined &&
-      ms !== null &&
-      (!Array.isArray(ms) || ms.some((m) => typeof m !== "string"))
-    )
-      return true;
-  }
-  return false;
+  return raw !== undefined && raw !== null && (!Array.isArray(raw) || raw.some(badGrp));
 }
 
 function inferProbeKind(pool: YamlMap | undefined): string | undefined {
@@ -115,37 +107,44 @@ export function loadPolicyKnown(
   repoArg: string | undefined,
   repoDir: string,
   rootDir: string,
-): { known: fc.KnownEntry[]; notes: string[]; err?: res.CommandResult } {
+): [fc.KnownEntry[], string[]] | res.CommandResult {
   const own = openPolicy(repoDir);
   const pol = own.found || rootDir === repoDir ? own : openPolicy(rootDir);
   if (pol.fields.has("Refusal") || pol.fields.has("Ledger"))
     res.deferNow("repo policy override needs Python");
   if (knownArgs.length > 0) {
     try {
-      return { known: fc.parseKnown(knownArgs), notes: [] };
+      return [fc.parseKnown(knownArgs), []];
     } catch (e) {
       if (res.deferralReason(e) !== undefined) throw e;
-      return {
-        known: [],
-        notes: [],
-        err: res.handled(1, [
-          e instanceof Error ? e.message : String(e),
-          "action: fix the --known pattern (REGEX=>ACTION) and rerun failure",
-        ]),
-      };
+      const msg = e instanceof Error ? e.message : String(e);
+      return res.handled(1, [
+        msg,
+        "action: fix the --known pattern (REGEX=>ACTION) and rerun failure",
+      ]);
     }
   }
   if (pol.fields.has("Known failures")) res.deferNow("repo Known failures needs Python");
-  return {
-    known: [],
-    notes: !pol.found && repoArg !== undefined ? [`no repo policy found in ${repoArg}`] : [],
-  };
+  return [[], !pol.found && repoArg !== undefined ? [`no repo policy found in ${repoArg}`] : []];
+}
+
+function checkRefusalOverlay(ctx: Ctx): void {
+  const hs = ctx.view.assets.get("harnesses");
+  const h =
+    hs instanceof Map
+      ? openThread({ cwd: ctx.env.cwd, assetsPath: ctx.view.path, env: ctx.env.env }).harness
+      : undefined;
+  const own = hs instanceof Map && h !== undefined ? hs.get(h) : undefined;
+  const prefs = own instanceof Map ? own.get("preferences") : undefined;
+  if (prefs instanceof Map && prefs.has("refusal"))
+    res.deferNow("harness refusal overlay needs Python");
 }
 
 export function classify(
   ctx: Ctx,
   known: readonly fc.KnownEntry[],
 ): [fc.ClassifyResult, string | undefined] {
+  checkRefusalOverlay(ctx);
   const { env, view, p, pool, now, file, text } = ctx;
   const cat = openCatalog({ cwd: env.cwd, assetsPath: file, env: env.env });
   const fam =
@@ -166,14 +165,17 @@ export function classify(
   return [clsRes, sel.modelFamily ?? sel.family];
 }
 
-const offOf = (t: string) =>
-  t === "Z" ? 0 : (t[0] === "-" ? -1 : 1) * (Number(t.slice(1, 3)) * 60 + Number(t.slice(-2)));
 const resetStr = (text: string, ms: number | null, off: number): string => {
   if (ms === null) return "unknown";
   if (REL_RE.test(text)) return formatIso(ms, off);
-  const iso = ISO_RE.exec(text)?.[1];
-  const zone = ZONE_RE.exec(text)?.[1];
-  return formatIso(ms, iso !== undefined ? offOf(iso) : zone === "UTC" || zone === "GMT" ? 0 : off);
+  const t = ISO_RE.exec(text)?.[1];
+  if (t === "Z") return formatIso(ms, 0);
+  if (t !== undefined)
+    return formatIso(
+      ms,
+      (t[0] === "-" ? -1 : 1) * (Number(t.slice(1, 3)) * 60 + Number(t.slice(-2))),
+    );
+  return formatIso(ms, ["UTC", "GMT"].includes(ZONE_RE.exec(text)?.[1] ?? "") ? 0 : off);
 };
 
 export function frictionRow(
@@ -211,20 +213,16 @@ export function frictionRow(
   return row;
 }
 
-export const refusalOpts = (
-  a: YamlMap,
-): { retries: number; reword: boolean; maxFamilies: number } => {
-  const [r, rw, mf] = [
-    preference(a, "refusal.retries"),
-    preference(a, "refusal.reword_first"),
-    preference(a, "refusal.max_families"),
-  ];
+export function refusalOpts(a: YamlMap): { retries: number; reword: boolean; maxFamilies: number } {
+  const r = preference(a, "refusal.retries");
+  const rw = preference(a, "refusal.reword_first");
+  const mf = preference(a, "refusal.max_families");
   return {
     retries: isInt(r) ? r : 1,
     reword: typeof rw === "boolean" ? rw : true,
     maxFamilies: isInt(mf, 1) ? mf : 2,
   };
-};
+}
 
 const rlAct = (ctx: Ctx, n: number, bad: boolean): string => {
   if (n >= fc.MAX_RETRIES) return stopLine(ctx.ref);
@@ -278,13 +276,10 @@ export function actionLines(
     number,
   ],
 ): string[] {
-  const [repo, role, r0, notes, capped, bad, seen, n] = a;
-  const { cls, knownHit: hit, resetMs } = r0;
-  const [resv, cr, rs] = [
-    capped ? `; ${fc.RESERVE_BEFORE_RETRY}` : "",
-    capped ? `; for any child retry, ${fc.RESERVE_BEFORE_RETRY}` : "",
-    resetStr(ctx.text, resetMs, ctx.now.off),
-  ];
+  const [repo, role, { cls, knownHit: hit, resetMs }, notes, capped, bad, seen, n] = a;
+  const resv = capped ? `; ${fc.RESERVE_BEFORE_RETRY}` : "";
+  const cr = capped ? `; for any child retry, ${fc.RESERVE_BEFORE_RETRY}` : "";
+  const rs = resetStr(ctx.text, resetMs, ctx.now.off);
   const h = (o: string) => hint(o, cls, repo, ctx.ref, role);
   const lines = headLines(ctx, cls, n, notes, bad);
   if (hit !== undefined)
