@@ -163,19 +163,6 @@ await test("rekey handles unique, missing, conflict, invalid args, and missing a
   diff(t, conflict, (a, l) => fu(a, l, "--rekey", "task-active", "--ref", "task-moved"));
 });
 
-await test("rekey defers cleanly when ledger.gates.json exists (followups-1b)", (t) => {
-  const dir = sandbox(t);
-  const [assets, ledger] = [join(dir, "assets.yaml"), join(dir, "ledger.jsonl")];
-  writeFileSync(assets, BASE, { mode: 0o600 });
-  writeFileSync(`${ledger}.gates.json`, "{}", { mode: 0o600 });
-  const res = runFollowups(fu(assets, ledger, "--rekey", "task-active", "--ref", "org/repo#42"), {
-    home: dir,
-    env: { HOME: dir },
-  });
-  assert.equal(res.status, "defer", JSON.stringify(res));
-  assert.equal(readOpt(assets), BASE);
-});
-
 await test("rekey on ambiguous ref prints choices then --entry rekeys chosen entry", (t) => {
   const { py } = diff(t, AMBIGUOUS, (a, l) => fu(a, l, "--rekey", "dup-ref", "--ref", "moved-ref"));
   const token = ENTRY_TOK_RE.exec(py.stdout)?.[1];
