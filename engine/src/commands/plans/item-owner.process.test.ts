@@ -21,6 +21,7 @@ const inTable = (rows: string[], head = ASKS, sep = ASKS_SEP): Partial<Case> => 
   files: { "p.md": plan(rows, FIELDS, head, sep) },
 });
 // Three friction rows make a retro due when a row turns done (see item-retro.process.test.ts).
+// `#99` is no ref of the row (`row` gives it `#1`), so the blocked advisory still fires.
 const friction = (ref: string): string =>
   ["P1", "P2", "P3"]
     .map((severity) => {
@@ -85,14 +86,14 @@ const cases: Case[] = [
   clash("before it", ["--no-needs-owner", "--needs-owner", "pick"]),
   clash("after it with an extra word", ["--needs-owner", "pick", "--no-needs-owner", "extra"]),
   clash("before it with an extra word", ["--no-needs-owner", "--needs-owner", "pick", "extra"]),
-  ask("turning done runs the blocked and the retro advisories", DONE, due("#1")),
+  ask("turning done runs the blocked and the retro advisories", DONE, due("#99")),
   ask("turning done after friction for the row runs the retro advisory", DONE, due("a")),
-  ask("on a new done item runs both advisories", [], { args: NEW_DONE, ...due("#1") }),
-  ask("turning done in a --json page runs both advisories", [...DONE, "--json"], due("#1")),
+  ask("on a new done item runs both advisories", [], { args: NEW_DONE, ...due("#99") }),
+  ask("turning done in a --json page runs both advisories", [...DONE, "--json"], due("#99")),
   ask("turning done in a --json page after friction for the row", [...DONE, "--json"], due("a")),
-  ask("on a new done item in a --json page", [], { args: [...NEW_DONE, "--json"], ...due("#1") }),
+  ask("on a new done item in a --json page", [], { args: [...NEW_DONE, "--json"], ...due("#99") }),
   ask("turning done defers where the retro advisory does", DONE, {
-    ...due("#1"),
+    ...due("#99"),
     files: {
       "p.md": plan([row("a", "First")], FIELDS),
       "AGENTS.md": '## Orchestration\n- Retro: {"min_gap_hours": -1}\n',
