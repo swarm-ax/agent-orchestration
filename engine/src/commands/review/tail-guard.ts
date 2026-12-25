@@ -46,6 +46,7 @@ const RUN_ID_FIELDS = [
 const PARENT_TEXT_FIELDS = ["parent_row_id", "amendment_of", "amends", "parent_digest"] as const;
 const ID_REF_FIELDS = ["local_id", "claim", "ref"] as const;
 const ID_PCT_FIELDS = ["authority", "path", "repo_path", "repo", "namespace"] as const;
+const UNRESOLVED_REPOS: ReadonlySet<string> = new Set(["", ".", "..", "unknown"]);
 
 type StatVal = bigint | number;
 export type SegmentStamp = readonly [StatVal, StatVal, StatVal, StatVal, StatVal];
@@ -249,7 +250,7 @@ function addIdRefs(id: TailRow, local: Set<string>, forge: Set<string>, nums: Se
     typeof id.item_id === "number" && Number.isSafeInteger(id.item_id) && id.item_id > 0
       ? String(id.item_id)
       : strVal(id.item_id);
-  if (item !== undefined) addNums(item, nums);
+  if (item !== undefined) addRefKeys(item, local, forge, nums);
   const [auth, p] = [strVal(id.authority), strVal(id.path) ?? strVal(id.repo_path)];
   const repo = auth !== undefined && p !== undefined ? `${auth}/${p}` : strVal(id.repo);
   if (item !== undefined && repo !== undefined)
@@ -317,22 +318,16 @@ const badRowShape = (row: TailRow): boolean =>
   optBad(row.resolves, isStrList(row.resolves));
 const nonEmptyText = (v: unknown): boolean =>
   v !== undefined && v !== null && v !== false && (typeof v !== "string" || pyStrip(v) !== "");
+const hasConflict = (v: unknown) =>
+  v !== undefined && v !== null && v !== false && v !== 0 && v !== "";
 const hasParentWitness = (row: TailRow): boolean =>
-  PARENT_TEXT_FIELDS.some((k) => nonEmptyText(row[k])) ||
-  (row.parent_conflict !== undefined &&
-    row.parent_conflict !== null &&
-    row.parent_conflict !== false &&
-    row.parent_conflict !== 0 &&
-    row.parent_conflict !== "");
+  PARENT_TEXT_FIELDS.some((k) => nonEmptyText(row[k])) || hasConflict(row.parent_conflict);
 const skipOptionalRow = (ev: string, row: TailRow, ref?: string, id?: TailRow): boolean =>
   REPO_REF_OPTIONAL_EVENTS.has(ev) &&
   ref === undefined &&
   id === undefined &&
   (!Array.isArray(row.linked_issues) || row.linked_issues.length === 0);
-const isResolvedRepo = (k: string): boolean => {
-  const s = pyStrip(k);
-  return s !== "" && s !== "." && s !== ".." && s !== "unknown";
-};
+const isResolvedRepo = (k: string): boolean => !UNRESOLVED_REPOS.has(pyStrip(k));
 function repoForms(raw: string, al?: Aliases): string[] {
   const m = al === undefined ? null : aliasRepo(raw, al);
   return m === null ? [raw, repoKey(raw)] : [raw, repoKey(raw), m, repoKey(m)];
@@ -356,22 +351,26 @@ const matchesRef = (
   );
 };
 
+const targetBlocked = (t: RelevanceTarget, repos: ReadonlySet<string>, refs: readonly string[]) =>
+  hasActiveConfig(t.repoTransfers) ||
+  hasActiveConfig(t.legacyItemRefs) ||
+  repos.size === 0 ||
+  refs.some((r) => r.includes("%"));
+
 /** Builds a 100% fail-closed `invalidates(row)` predicate for design §2.2. */
 export function createInvalidates(target: RelevanceTarget): TailInvalidates {
-  if (hasActiveConfig(target.repoTransfers) || hasActiveConfig(target.legacyItemRefs))
-    return () => true;
   const [repos, runs] = [new Set<string>(), new Set<string>()];
   const [local, forge, nums] = mkRefSets();
-  for (const r of target.targetRepos) {
-    if (strVal(r) === undefined || !isResolvedRepo(repoKey(r))) continue;
-    for (const k of repoForms(r, target.aliases)) if (isResolvedRepo(k)) repos.add(k);
-  }
+  for (const r of target.targetRepos)
+    if (strVal(r) !== undefined && isResolvedRepo(repoKey(r)))
+      for (const k of repoForms(r, target.aliases)) if (isResolvedRepo(k)) repos.add(k);
   const tRefs = target.targetRefs ?? [];
   const allRefs = [...tRefs, ...(target.linkedIssues ?? [])];
-  if (repos.size === 0 || allRefs.some((r) => r.includes("%"))) return () => true;
+  if (targetBlocked(target, repos, allRefs)) return () => true;
   const targetNumeric = tRefs.length > 0 && allRefs.every((r) => isNumericItemRef(r));
   for (const r of allRefs) addRefKeys(r, local, forge, nums);
   for (const n of target.targetNums ?? []) addNums(String(n), nums);
+  if (local.size === 0 && nums.size === 0) return () => true;
   for (const run of target.targetRunIds ?? []) for (const f of runForms(run)) runs.add(f);
   const tRefSets = { nums, forge, local, targetNumeric };
   return (row: TailRow): boolean => {

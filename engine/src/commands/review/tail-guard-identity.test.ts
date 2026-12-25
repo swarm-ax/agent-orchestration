@@ -434,3 +434,53 @@ void test("E1b regression: truly disjoint numeric items across repos stay false"
     false,
   );
 });
+
+void test("E1b R1 F1: target with no ref and no number fails closed", () => {
+  const noRefTargets = [
+    { targetRepos: ["my-repo"] },
+    { targetRepos: ["my-repo"], targetRefs: ["  "] },
+    { targetRepos: ["my-repo"], targetRunIds: ["run-1"] },
+  ];
+  for (const target of noRefTargets) {
+    const inv = createInvalidates(target);
+    assert.equal(inv({ event: "usage", tokens: 1 }), true, JSON.stringify(target));
+    assert.equal(
+      inv({ event: "review-round", repo: "other", ref: "#99" }),
+      true,
+      JSON.stringify(target),
+    );
+  }
+  const numOnly = createInvalidates({ targetRepos: ["my-repo"], targetNums: [42] });
+  assert.equal(numOnly({ event: "review-round", repo: "other", ref: "#99" }), false);
+});
+
+void test("E1b R1 F2: non-numeric ref_identity.item_id matches local ref keys across repos", () => {
+  const localX = createInvalidates({ targetRepos: ["my-repo"], targetRefs: ["feat/x"] });
+  assert.equal(
+    localX({
+      event: "review-round",
+      repo: "other-repo",
+      ref: "other-y",
+      ref_identity: { item_id: "feat/x" },
+    }),
+    true,
+  );
+  assert.equal(
+    localX({
+      event: "review-round",
+      repo: "other-repo",
+      ref: "other-y",
+      ref_identity: { item_id: "feat/x2" },
+    }),
+    true,
+  );
+  assert.equal(
+    PR42({
+      event: "review-round",
+      repo: "other-repo",
+      ref: "other-y",
+      ref_identity: { item_id: "99" },
+    }),
+    false,
+  );
+});
