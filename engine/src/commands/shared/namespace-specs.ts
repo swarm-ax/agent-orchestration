@@ -19,10 +19,10 @@ export type CommandSpec = {
   readonly exclusive: readonly (readonly string[])[];
 };
 
-const ROLES = ["implementer", "reviewer", "orchestrator"] as const;
-const RISKS = ["low", "medium", "high"] as const;
-const MERGE_METHODS = ["squash", "merge", "rebase"] as const;
-const REVIEW_RESULTS = ["clean", "findings", "regression", "design-gap"] as const;
+const ROLES: readonly string[] = ["implementer", "reviewer", "orchestrator"];
+const RISKS: readonly string[] = ["low", "medium", "high"];
+const MERGE_METHODS: readonly string[] = ["squash", "merge", "rebase"];
+const REVIEW_RESULTS: readonly string[] = ["clean", "findings", "regression", "design-gap"];
 const PATH: Extra = { path: true };
 const REQ: Extra = { required: true };
 const INT: Extra = { int: true };

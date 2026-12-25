@@ -138,7 +138,11 @@ const realpath = (path: string): string =>
 type Policy = ReturnType<typeof readPolicy>;
 
 /** `_selected_repo_policy(repo_dir, check_fs=False)`: the policy's directory and the policy. */
-export function selectedPolicy(dir: string, allowUnreadable = false): readonly [string, Policy] {
+export function selectedPolicy(
+  dir: string,
+  allowUnreadable = false,
+  env?: NodeJS.ProcessEnv,
+): readonly [string, Policy] {
   const load = (at: string): Policy => {
     const policy = readPolicy(at, () => [], true);
     if (!allowUnreadable && policy.errors.some((error) => error.startsWith("cannot read ")))
@@ -147,7 +151,7 @@ export function selectedPolicy(dir: string, allowUnreadable = false): readonly [
   };
   const policy = load(dir);
   if (policy.found) return [dir, policy];
-  const root = checkoutRoot(dir);
+  const root = checkoutRoot(dir, env);
   return realpath(root) === realpath(dir) ? [dir, policy] : [root, load(root)];
 }
 
@@ -185,8 +189,8 @@ const older = (left: readonly string[], right: readonly string[]): boolean =>
   left.join(" ") < right.join(" ");
 
 /** `report_compatibility(root, gate=True)`: the hold, else undefined; it prints no warning here. */
-export function compatibility(root: string): string | undefined {
-  const [, policy] = selectedPolicy(root);
+export function compatibility(root: string, env?: NodeJS.ProcessEnv): string | undefined {
+  const [, policy] = selectedPolicy(root, false, env);
   if (!policy.found) return undefined;
   for (const [key, raw] of policy.fields)
     if (Object.hasOwn(PROCESS_MAPS, key) && typed(key, raw)?.[1] === true)

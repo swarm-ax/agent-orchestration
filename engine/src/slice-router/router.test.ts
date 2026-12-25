@@ -5,6 +5,7 @@ import {
   MAP_WARNING,
   PORTED_COMMANDS,
   SLICE_A_COMMANDS,
+  SLICE_B_COMMANDS,
   SLICE_C_COMMANDS,
   overrideWarning,
   pyRepr,
@@ -31,8 +32,11 @@ function ctx(overrides: Partial<RouteContext> = {}): RouteContext {
   };
 }
 
-void test("registry holds the hook probe and the Slice A and C commands", () => {
-  assert.deepEqual([...PORTED_COMMANDS], [HOOK, ...SLICE_A_COMMANDS, ...SLICE_C_COMMANDS]);
+void test("registry holds the hook probe and the Slice A, B and C commands", () => {
+  assert.deepEqual(
+    [...PORTED_COMMANDS],
+    [HOOK, ...SLICE_A_COMMANDS, ...SLICE_B_COMMANDS, ...SLICE_C_COMMANDS],
+  );
 });
 
 void test("precedence table", () => {

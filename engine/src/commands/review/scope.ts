@@ -89,7 +89,7 @@ export function parseNumstat(text: string): Map<string, number> {
 export function untrackedLines(data: Uint8Array): number {
   if (data.includes(0)) return 0;
   const newlines = data.filter((byte) => byte === 0x0a).length;
-  return newlines + (data.length > 0 && data.at(-1) !== 0x0a ? 1 : 0);
+  return newlines + (data.length > 0 && data[data.length - 1] !== 0x0a ? 1 : 0);
 }
 
 function flaggedLine(input: ScopeReportInput, groups: [string, string[]][], over: string[]) {

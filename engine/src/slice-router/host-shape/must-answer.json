@@ -1078,7 +1078,7 @@
   },
   {
     "args": ["scope", "--base", "{base}"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1880,7 +1880,7 @@
       "--expect",
       "src/*"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1901,7 +1901,7 @@
       "--stop",
       "blocked"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: scope --task needs Python",
     "stage": 4
   },
   {
@@ -2090,7 +2090,7 @@
       "--author-role",
       "implementer"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: scope implementation receipt needs Python",
     "stage": 4
   },
   {
