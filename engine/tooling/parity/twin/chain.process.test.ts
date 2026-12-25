@@ -1,9 +1,10 @@
 // #617 twin replay: a call that `--now` would keep from writing its ledger row writes it on both
 // copies, and the rows compare, their random key in its 32-digit form still a difference. On a
 // chain the engine's copy is never made Python's again: Python runs on it on every other call and
-// after each call the engine hands over, so each engine reads what the other wrote, and the keys
-// that copy made read as the ones Python's copy holds in their place. Each call reports the time
-// spent so far by phase, and how many runs were cut.
+// after each call the engine hands over, so each engine reads what the other wrote. An id either
+// side showed or wrote before keeps its value, so an engine that shows its own old id, a constant
+// id or Python's where Python shows a new one differs. Each call reports the time spent so far by
+// phase, and how many runs were cut.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,56 +17,80 @@ import { replay, type Phase, type ReplayOptions } from "./replay.ts";
 
 const ORCH = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const ASSETS = "version: 1\nupdated: 2026-11-20T09:00:00+00:00\npreferences: {}\nproviders: []\n";
-// A Python side that runs only when told it was handed off. It adds a row with a fresh key, or
-// `PINNED` for `pin`, shows the rows, prints the first row's key, before its time for `rand`, at 5
-// decimals and at 6 on the third copy, or the id it is given for `echo`; it hangs for `hang`.
+// A Python side that runs only when told it was handed off. It adds a row, shows the rows, prints
+// its time for `rand`, at 5 decimals and at 6 on the third copy, and hangs for `hang`. It keeps
+// `PINNED` for `pin`, keeps a new id for `note` and `twist`, prints `STEADY` for `steady`, and a
+// new id for the other commands that show one, after the id it is given for `pair`.
 const PINNED = "16fd2706-8baf-433b-82eb-8c7fada847da";
+const CONSTANT = "3b241101-e2bb-4255-8caf-4136c566a962";
+const STEADY = "c56a4180-65aa-42ec-a945-5fd21dec0538";
 const PYTHON = `import json, os, sys, time, uuid
 if os.environ.get("_AO_HANDED_OFF") != "1":
     sys.exit("not handed off")
 command, *rest = sys.argv[1:]
 if rest == ["--now"]:
     sys.exit(f"orch.py {command}: error: unrecognized arguments: --now")
-rows = os.path.expanduser("~/.config/agent-orchestration/rows.jsonl")
-if command in ("add", "later", "skew", "pin"):
-    key = "${PINNED}" if command == "pin" else str(uuid.uuid4())
-    with open(rows, "a") as out:
-        out.write(json.dumps({"n": int(rest[0]), "key": key}, separators=(",", ":")) + "\\n")
+home = os.path.expanduser("~/.config/agent-orchestration/")
+def add(name, row):
+    with open(home + name, "a") as out:
+        out.write(json.dumps(row, separators=(",", ":")) + "\\n")
+fresh = str(uuid.uuid4())
+if command in ("add", "later", "skew"):
+    add("rows.jsonl", {"n": int(rest[0])})
     print("added")
 elif command == "show":
-    print(open(rows).read() if os.path.exists(rows) else "", end="")
-elif command in ("first", "fresh"):
-    print(json.loads(open(rows).readline())["key"])
-elif command == "rand":
+    print(open(home + "rows.jsonl").read() if os.path.exists(home + "rows.jsonl") else "", end="")
+elif command in ("rand", "note"):
+    if command == "note":
+        add("notes.jsonl", {"key": fresh})
     digits = 6 if os.environ["TMPDIR"].endswith("again.tmp") else 5
-    print(json.loads(open(rows).readline())["key"], "%.*f" % (digits, time.time()), sep="\\n")
-elif command == "echo":
-    print(rest[0])
+    print("%.*f" % (digits, time.time()))
 elif command == "hang":
     time.sleep(30)
+elif command in ("pin", "twist"):
+    add("keys.jsonl" if command == "pin" else "notes.jsonl", {"key": "${PINNED}" if command == "pin" else fresh})
+elif command == "pair":
+    print(rest[0], fresh)
+elif command in ("mixed", "const", "last"):
+    print(fresh)
+elif command == "foreign":
+    print("<foreign id>")
+elif command == "steady":
+    print("${STEADY}")
 `;
-// Its engine adds the same rows with its own keys, but one field more for `skew`, hands `later`
-// and `hang` over, shows its own copy's rows, and prints its first row's key, or a fresh one for
-// `fresh`, with its time at 6 decimals for `rand`, or its last row's key for `echo`.
+// Its engine adds the same rows, one field more for `skew` and `twist`, hands `later` and `hang`
+// over, shows its own copy's rows, and prints its time at 6 decimals. For the id Python keeps it
+// keeps a new one; where Python prints a new id it prints its own kept one (in mixed case for
+// `mixed`), Python's `PINNED`, or one constant id, and a new id where Python prints `STEADY`.
 const ENGINE = `import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-const [command, n] = JSON.parse(process.argv[2]);
-const rows = process.env.HOME + "/.config/agent-orchestration/rows.jsonl";
-const key = randomUUID();
+const [command, given] = JSON.parse(process.argv[2]);
+const home = process.env.HOME + "/.config/agent-orchestration/";
+const add = (name, row) => appendFileSync(home + name, JSON.stringify(row) + "\\n");
+const kept = (name) => JSON.parse(readFileSync(home + name, "utf8").trim().split("\\n").at(-1)).key;
 const answer = (stdout) => ({ deferred: false, exit: 0, stdout, stderr: "" });
+const shown = {
+  pair: () => given + " " + kept("keys.jsonl"),
+  mixed: () => kept("keys.jsonl").slice(0, 8).toUpperCase() + kept("keys.jsonl").slice(8),
+  foreign: () => "${PINNED}",
+  const: () => "${CONSTANT}",
+  steady: () => randomUUID(),
+  last: () => kept("notes.jsonl"),
+};
 let out = { deferred: true, exit: null, stdout: "", stderr: "" };
-if (command === "add" || command === "skew" || command === "pin") {
-  const row = command === "skew" ? { n: Number(n), key, skewed: true } : { n: Number(n), key };
-  appendFileSync(rows, JSON.stringify(row) + "\\n");
+if (command === "add" || command === "skew") {
+  add("rows.jsonl", command === "skew" ? { n: Number(given), skewed: true } : { n: Number(given) });
   out = answer("added\\n");
-} else if (command === "show") out = answer(existsSync(rows) ? readFileSync(rows, "utf8") : "");
-else if (command === "first") out = answer(JSON.parse(readFileSync(rows, "utf8").split("\\n")[0]).key + "\\n");
-else if (command === "fresh") out = answer(key + "\\n");
-else if (command === "echo") out = answer(JSON.parse(readFileSync(rows, "utf8").trim().split("\\n").at(-1)).key + "\\n");
-else if (command === "rand") {
-  const first = JSON.parse(readFileSync(rows, "utf8").split("\\n")[0]).key;
-  out = answer(first + "\\n" + (Date.now() / 1000).toFixed(6) + "\\n");
-}
+} else if (command === "show") {
+  const rows = home + "rows.jsonl";
+  out = answer(existsSync(rows) ? readFileSync(rows, "utf8") : "");
+} else if (command === "rand" || command === "note") {
+  if (command === "note") add("notes.jsonl", { key: randomUUID() });
+  out = answer((Date.now() / 1000).toFixed(6) + "\\n");
+} else if (command === "pin" || command === "twist") {
+  add(command === "pin" ? "keys.jsonl" : "notes.jsonl", { key: randomUUID(), twisted: command === "twist" || undefined });
+  out = answer("");
+} else if (command in shown) out = answer(shown[command]() + "\\n");
 process.stdout.write(JSON.stringify(out));
 `;
 
@@ -95,6 +120,22 @@ function inFakeHome(check: (options: ReplayOptions, top: string, work: string) =
   }
 }
 
+/** The verdict of each of `lines`, a call each in `work`, replayed with the fixtures above. */
+function verdicts(
+  options: ReplayOptions,
+  top: string,
+  work: string,
+  lines: string[],
+  chain: boolean,
+) {
+  const [orch, engine] = [join(top, "chain.py"), join(top, "chain.mjs")];
+  writeFileSync(orch, PYTHON);
+  writeFileSync(engine, ENGINE);
+  const calls = lines.map((line) => ({ argv: line.split(" "), cwd: work }));
+  const given = { ...options, orch, engine: [process.execPath, engine], chain };
+  return replay(calls, given).map((row) => `${row.command} ${row.verdict}`);
+}
+
 void test("a ledger row that --now alone would skip is written on both copies and compared", () =>
   inFakeHome((options, _top, work) => {
     const argv = [
@@ -122,61 +163,55 @@ void test("a ledger row that --now alone would skip is written on both copies an
     );
   }));
 
-void test("on a chain each engine reads what the other wrote, its keys standing for Python's", () =>
+void test("on a chain each engine reads what the other wrote, and a skewed row stays", () =>
   inFakeHome((options, top, work) => {
-    const [orch, engine] = [join(top, "chain.py"), join(top, "chain.mjs")];
-    writeFileSync(orch, PYTHON);
-    writeFileSync(engine, ENGINE);
-    const words = ["add 1", "show", "later 2", "show", "first", "show", "fresh", "add 3"];
-    const ends = ["pin 4", "first", `echo ${PINNED}`, "show", "skew 5", "show", "rand"];
-    const calls = [...words, ...ends].map((line) => ({
-      argv: line.split(" "),
-      cwd: work,
-    }));
-    const given = { ...options, orch, engine: [process.execPath, engine] };
-    const verdicts = (chain: boolean) =>
-      replay(calls, { ...given, chain }).map((row) => `${row.command} ${row.verdict}`);
+    const lines = ["add 1", "show", "later 2", "show", "add 3", "show", "skew 4", "show", "rand"];
     // Python adds row 2 on the engine's copy after the engine hands `later` over, and reads the
-    // engine's rows on its turns; the engine reads Python's row and prints its own first key for
-    // Python's, but a fresh key is no key of Python's. The skewed row stays in the engine's copy,
-    // so Python's next turn reads it; without a chain the copy is made Python's again. Where only
-    // a time differs, shown as Python's second run shows it, the engine's first key still reads as
-    // Python's on that run. Given the id Python pinned, the engine must print it, not its own key
-    // that stands for it; without a chain its copy holds that id.
-    assert.deepEqual(verdicts(true), [
+    // engine's rows on its turns. The skewed row stays in the engine's copy, so Python's next turn
+    // reads it; without a chain the copy is made Python's again. Where only a time differs, shown
+    // as Python's second run shows it, the call is not reproducible.
+    assert.deepEqual(verdicts(options, top, work, lines, true), [
       "add answered equal",
       "show equal on Python's turn",
       "later deferred without writing",
       "show equal on Python's turn",
-      "first answered equal",
-      "show equal on Python's turn",
-      "fresh diverged",
-      "add equal on Python's turn",
-      "pin answered equal",
-      "first equal on Python's turn",
-      "echo diverged",
+      "add answered equal",
       "show equal on Python's turn",
       "skew diverged",
       "show diverged",
       "rand not reproducible",
     ]);
-    assert.deepEqual(verdicts(false), [
+    assert.deepEqual(verdicts(options, top, work, lines, false), [
       "add answered equal",
       "show answered equal",
       "later deferred without writing",
       "show answered equal",
-      "first answered equal",
-      "show answered equal",
-      "fresh diverged",
       "add answered equal",
-      "pin answered equal",
-      "first answered equal",
-      "echo answered equal",
       "show answered equal",
       "skew diverged",
       "show answered equal",
       "rand not reproducible",
     ]);
+  }));
+
+void test("on a chain an id either side showed or kept before keeps its value on both", () =>
+  inFakeHome((options, top, work) => {
+    // Every other call is Python's turn, which shows nothing.
+    const first = ["pin 1", `pair ${PINNED}`, "mixed", "foreign", "const", "const", "steady"];
+    const lines = [...first, "steady", "note", "last", "twist", "last"];
+    const calls = lines.flatMap((line) => [line, "noop"]);
+    // Given Python's id, the engine shows it beside its own kept one where Python shows a new one;
+    // its kept id differs in any case, and so does Python's id where Python shows none. A constant
+    // id is new only the first time it shows, on stdout alone, on either side, and a kept id stays
+    // one after a call that is not reproducible or that differs.
+    const rows = ["pin answered equal", "pair diverged", "mixed diverged", "foreign diverged"];
+    const steady = ["const diverged", "steady answered equal", "steady diverged"];
+    const ends = ["note not reproducible", "last diverged", "twist diverged", "last diverged"];
+    const expected = [...rows, "const answered equal", ...steady, ...ends];
+    assert.deepEqual(
+      verdicts(options, top, work, calls.slice(0, -1), true),
+      expected.flatMap((row) => [row, "noop equal on Python's turn"]).slice(0, -1),
+    );
   }));
 
 void test("each call reports how many are done, the time spent so far by phase, and runs cut", () =>
