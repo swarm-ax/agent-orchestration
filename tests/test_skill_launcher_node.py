@@ -352,6 +352,22 @@ class NodeBundleRoute(unittest.TestCase):
                     (self.expected_bundle("x", reason="absent"), b"", 0),
                 )
 
+    def test_released_check_without_ao_engine_suppresses_ask_and_cannot_read_notices(self):
+        self.assets.write_text(RUNTIME + "    engine_install: ask\n", encoding="utf-8")
+        stdout, stderr, code = self.call("check", AO_ENGINE="")
+        self.assertEqual((stdout, stderr, code), (self.expected_bundle("check", reason="blocked"), b"", 0))
+        self.assertFalse((self.entry / ".asked").exists())
+        stdout, stderr, code = self.call("check", AO_ENGINE="ts")
+        self.assertEqual((stdout, code, stderr.count(b"action:")), (self.expected_bundle("check", reason="blocked"), 0, 1))
+        self.assertIn(b"is ask", stderr)
+        self.reset_cache()
+        self.assets.write_text(RUNTIME + '    engine_install: "auto"\n', encoding="utf-8")
+        stdout, stderr, code = self.call("check", AO_ENGINE="")
+        self.assertEqual((stdout, stderr, code), (self.expected_bundle("check", reason="blocked"), b"", 0))
+        stdout, stderr, code = self.call("check", AO_ENGINE="ts")
+        self.assertEqual((stdout, code, stderr.count(b"action:")), (self.expected_bundle("check", reason="blocked"), 0, 1))
+        self.assertIn(b"cannot read", stderr)
+
     def test_each_posix_shell_runs_node_route(self):
         for name, shell in base.SHELLS.items():
             with self.subTest(shell=name):

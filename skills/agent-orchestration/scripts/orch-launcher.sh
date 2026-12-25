@@ -206,10 +206,12 @@ try_node_miss() {
         want_ok=false
       fi
       if ! "$want_ok"; then
-        if [ -n "$what" ]; then
-          [ "${1:-}" != check ] || printf 'action: the launcher cannot read %s, so it downloads no engine. %s and rerun scripts/orch check\n' "$what" "$edit" >&2
-        elif [ "$choice" = ask ] && { asked || [ "${1:-}" = check ]; }; then
-          tell "the pinned engine is not installed and $setting is ask; set it to auto to download it in the background"
+        if [ -n "${AO_ENGINE:-}" ]; then
+          if [ -n "$what" ]; then
+            [ "${1:-}" != check ] || printf 'action: the launcher cannot read %s, so it downloads no engine. %s and rerun scripts/orch check\n' "$what" "$edit" >&2
+          elif [ "$choice" = ask ] && { asked || [ "${1:-}" = check ]; }; then
+            tell "the pinned engine is not installed and $setting is ask; set it to auto to download it in the background"
+          fi
         fi
         node_reason=blocked
       else
