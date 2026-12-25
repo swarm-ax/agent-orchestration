@@ -32,6 +32,12 @@ export function deferStamp(nowFlag: string | undefined, env: RoutingEnv): string
   return nowFlag === undefined ? localStamp(new Date()) : flagStamp(nowFlag);
 }
 
+export function stampNow(stamp: string): { ms: number; offsetMinutes: number } {
+  const zone = stamp.slice(19);
+  const mins = Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4, 6));
+  return { ms: Date.parse(stamp), offsetMinutes: zone.startsWith("-") ? -mins : mins };
+}
+
 function sortJson(v: unknown, allowFloats: boolean): string {
   if (v === null || v === undefined || typeof v === "boolean") return JSON.stringify(v ?? null);
   if (typeof v === "string") return dump(v);

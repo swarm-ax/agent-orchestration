@@ -172,7 +172,10 @@ export function recordGate(ports: GatePorts, gate: Gate, hold: Hold | null): voi
             ["inputs", digest],
             ["grants", gate.grants],
             ["retry_after", gate.retryAfter],
-            ["followups", sortedText((hold.followups ?? []).map(gateFollowup))],
+            [
+              "followups",
+              sortedText((hold.followups ?? []).map(gateFollowup)).map((s): PyJson => s),
+            ],
           ]),
         );
         const before = previous === undefined ? undefined : previousInputs(previous);

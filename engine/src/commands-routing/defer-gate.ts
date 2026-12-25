@@ -7,6 +7,7 @@ import {
   inputDigest,
   requireCoordinatorQuiet,
   requirePlainAssets,
+  stampNow,
 } from "./defer-gate-digest.ts";
 import { loadDeferHost, saveArchiveCache } from "./defer-gate-host.ts";
 import { gateRepo, isSharedDefer, precheckGate, recordDeferRefusal } from "./defer-gate-io.ts";
@@ -48,7 +49,7 @@ function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
     assets: baseAssets,
     catalog,
     resolve: match,
-    now: { ms: Date.now(), offsetMinutes: -new Date().getTimezoneOffset() },
+    now: stampNow(stamp),
     plansDir,
     rows: loaded.rows,
     unranked: [],

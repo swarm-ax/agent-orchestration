@@ -3,19 +3,18 @@ import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { isDict, pyJsonLoads } from "../commands/landing/forge/py-json.ts";
+import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { gateLabel, gateRepoLabel, instant, validEntry } from "../commands/ledger/gate-rows.ts";
 import { itemRepo } from "../commands/ledger/log-repo.ts";
-import { deferralReason, installedVersion } from "../commands/review/node-round-helpers.ts";
-import {
-  aliasRepo,
-  nodeGatePorts,
-  parseStamp,
-  recordGate,
-  repoAliases,
-  reviewWriter,
-  type Gate,
-} from "../commands/review/node-round-io.ts";
+import { deferralReason } from "../commands/review/node-round-helpers.ts";
 import type { YamlMap } from "../core/yaml.ts";
+import {
+  checkDeferWriter,
+  deferGatePorts,
+  parseGateStamp,
+  recordGate,
+  type Gate,
+} from "./defer-gate-ports.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export function gateRepo(assets: YamlMap | null, env: RoutingEnv): string {
@@ -33,7 +32,7 @@ export function precheckGate(
   ref: string,
   repo: string,
 ): void {
-  reviewWriter(ledger, assets, { env: env.env, skillVersion: installedVersion() }).check();
+  checkDeferWriter(ledger, assets, env);
   gateLabel(ref);
   gateRepoLabel(repo);
   const full = resolve(env.cwd, ledger);
@@ -70,8 +69,8 @@ export function recordDeferRefusal(
   digest: string,
   notes: string[],
 ): void {
-  const ports = nodeGatePorts(ledger, assets, env.env, env.cwd, (line) => notes.push(line));
-  const now = parseStamp(stamp);
+  const ports = deferGatePorts(ledger, assets, env, notes);
+  const now = parseGateStamp(stamp);
   const gate = (name: string): Gate => ({
     gate: name,
     label: ref,
