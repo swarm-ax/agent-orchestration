@@ -498,6 +498,77 @@
     "stage": 3
   },
   {
+    "args": [
+      "dispatch-check",
+      "--ref",
+      "item-7",
+      "--selection",
+      "sel-fixture-1",
+      "--provider",
+      "codex",
+      "--model",
+      "gpt-6-2-sol",
+      "--effort",
+      "low",
+      "--service-tier",
+      "default",
+      "--worker-run",
+      "run-1"
+    ],
+    "expect": "deferred: receipt state needs Python",
+    "stage": 3
+  },
+  {
+    "args": [
+      "dispatch-check",
+      "--ref",
+      "item-7",
+      "--selection",
+      "sel-fixture-1",
+      "--role",
+      "implementer",
+      "--provider",
+      "codex",
+      "--model",
+      "gpt-6-2-sol",
+      "--effort",
+      "low",
+      "--service-tier",
+      "default",
+      "--executed-model",
+      "gpt-6-2-sol",
+      "--worker-run",
+      "run-1"
+    ],
+    "expect": "deferred: receipt state needs Python",
+    "stage": 3
+  },
+  {
+    "args": [
+      "dispatch-check",
+      "--ref",
+      "item-7",
+      "--selection",
+      "sel-fixture-1",
+      "--harness",
+      "t3",
+      "--role",
+      "implementer",
+      "--provider",
+      "codex",
+      "--model",
+      "gpt-6-2-sol",
+      "--effort",
+      "low",
+      "--service-tier",
+      "default",
+      "--worker-run",
+      "run-1"
+    ],
+    "expect": "deferred: receipt state needs Python",
+    "stage": 3
+  },
+  {
     "args": ["launch", "--check-brief", "brief.txt", "--brief-role", "implementer"],
     "expect": "handled",
     "stage": 3
