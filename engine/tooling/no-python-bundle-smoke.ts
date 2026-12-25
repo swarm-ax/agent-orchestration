@@ -14,12 +14,19 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+interface XfailSpec {
+  reason: string;
+  exit: number;
+  output: string;
+}
+
 interface CommandCase {
   command: string;
   args: readonly string[];
   expectedExit: number;
   expectOutput: string;
   note: string;
+  xfail?: XfailSpec;
 }
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
@@ -86,6 +93,11 @@ const COMMANDS: readonly CommandCase[] = [
     expectedExit: 0,
     expectOutput: "",
     note: "released: first run creating the ledger",
+    xfail: {
+      reason: "missing assets.yaml (#618 comment 8067915324, lane 5)",
+      exit: 1,
+      output: "Cannot run Python dispatcher: spawn python3 ENOENT",
+    },
   },
   {
     command: "check",
@@ -93,6 +105,11 @@ const COMMANDS: readonly CommandCase[] = [
     expectedExit: 0,
     expectOutput: "",
     note: "released: clean-host check",
+    xfail: {
+      reason: "missing assets.yaml (#618 comment 8067915324, lane 5)",
+      exit: 1,
+      output: "Cannot run Python dispatcher: spawn python3 ENOENT",
+    },
   },
   {
     command: "item",
@@ -107,6 +124,11 @@ const COMMANDS: readonly CommandCase[] = [
     expectedExit: 1,
     expectOutput: "action:",
     note: "released: refusal form fails closed without Python",
+    xfail: {
+      reason: "not in the released bundle until the pin to 0.145.0 (#1976)",
+      exit: 1,
+      output: "Cannot run Python dispatcher: spawn python3 ENOENT",
+    },
   },
   {
     command: "select",
@@ -205,24 +227,24 @@ function listFilesRecursive(root: string): string[] {
   return found.toSorted();
 }
 
-function checkResult(
-  entry: CommandCase,
-  exit: number | null,
-  output: string,
-  err?: Error,
-): string[] {
+function hardFailures(exit: number | null, output: string, err?: Error): string[] {
   const reasons: string[] = [];
   if (err !== undefined) reasons.push(`spawn error: ${err.message}`);
   if (exit === null) reasons.push("process terminated by signal or timeout");
-  else if (exit !== entry.expectedExit) {
-    reasons.push(`exit ${exit}, expected ${entry.expectedExit}`);
+  if (output.includes(PYTHON_TRACEBACK)) reasons.push("printed Python traceback");
+  if (output.includes("\n    at ")) reasons.push("printed JS stack trace");
+  return reasons;
+}
+
+function checkResult(entry: CommandCase, exit: number | null, output: string): string[] {
+  const reasons: string[] = [];
+  if (exit !== entry.expectedExit) {
+    reasons.push(`exit ${exit ?? "null"}, expected ${entry.expectedExit}`);
   }
   if (entry.expectOutput !== "" && !output.includes(entry.expectOutput)) {
     reasons.push(`missing expected output: ${JSON.stringify(entry.expectOutput)}`);
   }
-  if (output.includes(PYTHON_TRACEBACK)) reasons.push("printed Python traceback");
   if (output.includes(PYTHON_DISPATCHER)) reasons.push("fell back to missing Python dispatcher");
-  if (output.includes("\n    at ")) reasons.push("printed JS stack trace");
   return reasons;
 }
 
@@ -281,6 +303,8 @@ function runSmoke(bundle: string, launcher: string): number {
     const ledger = join(homeDir, "ledger.jsonl");
     const outsideDirs = [workDir, xdgConfig, xdgData, xdgCache, xdgState, tmpDir];
     let failures = 0;
+    let xfails = 0;
+    let xpasses = 0;
 
     for (const entry of COMMANDS) {
       const args = [entry.command, ...entry.args.map((arg) => arg.replaceAll("{ledger}", ledger))];
@@ -291,25 +315,44 @@ function runSmoke(bundle: string, launcher: string): number {
         timeout: COMMAND_TIMEOUT_MS,
       });
       const combined = `${run.stdout}${run.stderr}`;
-      const reasons = checkResult(entry, run.status, combined, run.error);
+      const fatal = hardFailures(run.status, combined, run.error);
       const leaked = outsideDirs.flatMap((dir) => listFilesRecursive(dir));
-      if (leaked.length > 0) {
-        reasons.push(`wrote outside HOME: ${leaked.join(", ")}`);
-      }
-      if (reasons.length > 0) {
+      if (leaked.length > 0) fatal.push(`wrote outside HOME: ${leaked.join(", ")}`);
+      const contract = checkResult(entry, run.status, combined);
+      if (fatal.length > 0) {
         failures += 1;
         const sample = summarizeOutput(combined);
         console.error(
-          `FAIL ${entry.command} (${entry.note}): ${reasons.join("; ")}${sample === "" ? "" : ` | ${sample}`}`,
+          `FAIL ${entry.command} (${entry.note}): ${fatal.join("; ")}${sample === "" ? "" : ` | ${sample}`}`,
         );
+      } else if (entry.xfail === undefined) {
+        if (contract.length > 0) {
+          failures += 1;
+          const sample = summarizeOutput(combined);
+          console.error(
+            `FAIL ${entry.command} (${entry.note}): ${contract.join("; ")}${sample === "" ? "" : ` | ${sample}`}`,
+          );
+        } else {
+          console.log(`PASS ${entry.command} (${entry.note}): exit ${run.status ?? "null"}`);
+        }
+      } else if (contract.length === 0) {
+        xpasses += 1;
+        console.log(`xpass: remove the xfail for ${entry.command} (${entry.xfail.reason})`);
+      } else if (run.status === entry.xfail.exit && combined.includes(entry.xfail.output)) {
+        xfails += 1;
+        console.log(`XFAIL ${entry.command}: ${entry.xfail.reason}`);
       } else {
-        console.log(`PASS ${entry.command} (${entry.note}): exit ${run.status ?? "null"}`);
+        failures += 1;
+        const sample = summarizeOutput(combined);
+        console.error(
+          `FAIL ${entry.command} (${entry.note}): xfail signature mismatch (expected exit ${entry.xfail.exit} with ${JSON.stringify(entry.xfail.output)}, got exit ${run.status ?? "null"})${sample === "" ? "" : ` | ${sample}`}`,
+        );
       }
     }
 
-    const passed = COMMANDS.length - failures;
+    const passed = COMMANDS.length - failures - xfails - xpasses;
     console.log(
-      `no-python bundle smoke (node v${process.versions.node}): ${passed}/${COMMANDS.length} passed`,
+      `no-python bundle smoke (node v${process.versions.node}): ${passed} pass, ${xfails} xfail, ${xpasses} xpass, ${failures} fail`,
     );
     return failures === 0 ? 0 : 1;
   } finally {

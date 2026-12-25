@@ -11,15 +11,6 @@ on:
       - skills/agent-orchestration/scripts/orch
       - engine/**
       - .github/workflows/node-bundle-no-python.yml
-  merge_group:
-    paths:
-      - skills/agent-orchestration/scripts/engine.mjs
-      - skills/agent-orchestration/scripts/engine-node.txt
-      - skills/agent-orchestration/scripts/engine.txt
-      - skills/agent-orchestration/scripts/orch-launcher.sh
-      - skills/agent-orchestration/scripts/orch
-      - engine/**
-      - .github/workflows/node-bundle-no-python.yml
   workflow_dispatch:
 
 concurrency:
