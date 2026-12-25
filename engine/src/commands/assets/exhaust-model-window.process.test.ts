@@ -437,3 +437,27 @@ await test("exhaust window:/windows: differential parity (scalar, list, lag=0, a
     ["codex", "resets in 2h", "--model", "gpt-6-3-astra", "--run-id", "w8", "--repo", "demo"],
   );
 });
+
+await test("F2: space-separated flag values starting with '-' defer before lock K", () => {
+  for (const flagArgs of [
+    ["--model", "--ref"],
+    ["--model", "-x"],
+    ["--group", "-x"],
+  ]) {
+    const sb = makeSb(UNGROUPED);
+    try {
+      const argv = ["claude", "resets in 2h", ...flagArgs, "--assets", sb.assets, "--now", NOW];
+      const before = [...argv];
+      resetWrite();
+      const res = runExhaust(argv, sb.env);
+      assert.equal(res.status, "defer", flagArgs.join(" "));
+      assert.deepEqual(argv, before, flagArgs.join(" "));
+      assert.equal(writeGuard(["exhaust"]), undefined, flagArgs.join(" "));
+      assert.equal(existsSync(assetsLockPath(sb.assets)), false, flagArgs.join(" "));
+      assert.equal(existsSync(sb.ledger), false, flagArgs.join(" "));
+      assert.equal(readFileSync(sb.assets, "utf8"), UNGROUPED, flagArgs.join(" "));
+    } finally {
+      sb.cleanup();
+    }
+  }
+});

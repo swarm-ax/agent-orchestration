@@ -93,10 +93,13 @@ export function confirmScopeWin(
       if (entry !== undefined) entry.set("status", "exhausted");
       return { until: m.ts };
     }
-    const copy = rawWins.map((w) => toFv(w) as FvMap);
-    const entry = copy[m.idx];
-    if (entry !== undefined) entry.set("status", "exhausted");
-    return { until: m.ts, windows: copy };
+    const windows: P.YamlFieldValue[] = [];
+    for (const [i, rw] of rawWins.entries()) {
+      const entry = toFv(rw) as FvMap;
+      if (i === m.idx) entry.set("status", "exhausted");
+      windows.push(entry);
+    }
+    return { until: m.ts, windows };
   }
   const m = truthy(orig.get("window")) ? R.matchWindow([orig], hit, now, lagPref) : undefined;
   return { until: m?.ts ?? until };

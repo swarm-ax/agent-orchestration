@@ -67,8 +67,8 @@ function parseFlag(
   if (DF.has(k)) deferNow(`arg ${k}`);
   if (!VF.has(k)) return t.startsWith("-") ? deferNow(`flag ${t}`) : -1;
   const v = eq >= 0 ? t.slice(eq + 1) : argv[i + 1];
-  if (v === undefined || v.includes("\ufffd") || vals.has(k) || (v === "" && BAD_EMPTY.has(k)))
-    deferNow(`flag ${k}`);
+  const bad = v === undefined || (eq < 0 && v.startsWith("-")) || v.includes("\ufffd");
+  if (bad || vals.has(k) || (v === "" && BAD_EMPTY.has(k))) deferNow(`flag ${k}`);
   vals.set(k, v);
   return eq >= 0 ? i : i + 1;
 }
@@ -203,8 +203,12 @@ function planGroup(g: GroupArgs): Plan {
   }
   if (ex.some((e) => R.nonIso(str(e.get("exhausted_until") ?? e.get("resets_at")))))
     deferNow("non-offset reset");
-  const cm = ex.map((m) => toFv(m) as M.FvMap);
-  const cf: P.YamlFieldValue[] = [...cm];
+  const [cm, cf]: [M.FvMap[], P.YamlFieldValue[]] = [[], []];
+  for (const m of ex) {
+    const c = toFv(m) as M.FvMap;
+    cm.push(c);
+    cf.push(c);
+  }
   const picked = selectGroupTarget(ex, g.p, cm, cf, g.ga, g.ma, g.cat, info, g.indiv);
   if (picked === undefined)
     return {
@@ -272,6 +276,7 @@ function buildPlan(assets: YamlMap, args: Parsed, now: R.Now, cat: M.Catalog): P
   const untilIn = hit?.ts ?? R.fmtOff(now.ms + 3_600_000, now.off);
   const [note, unp] = [fmtNote(args.m), hit === undefined ? " (unparsed, +1h default)" : ""];
   const lagPref = preference(assets, "relative_reset_lag_minutes");
+  const indiv = ma !== undefined && ga === undefined && R.INDIV_RE.test(args.m);
   if (ga !== undefined || ma !== undefined)
     return planGroup({
       p,
@@ -279,7 +284,7 @@ function buildPlan(assets: YamlMap, args: Parsed, now: R.Now, cat: M.Catalog): P
       ga,
       ma,
       cat,
-      indiv: ma !== undefined && ga === undefined && R.INDIV_RE.test(args.m),
+      indiv,
       hit,
       now,
       lagPref,
