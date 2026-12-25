@@ -44,6 +44,8 @@ export interface Row {
   readonly pinned: boolean;
   /** How many paths Python's run touched in its copy. */
   readonly wrote: number;
+  /** Python ran the call a second time, from the same start. */
+  readonly reran: boolean;
   readonly differences: readonly Difference[];
 }
 
@@ -160,7 +162,13 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
     const rows: Row[] = [];
     for (const { argv: words, cwd } of calls) {
       const command = words[0] ?? "";
-      const unreached = { command, verdict: "no working folder", pinned: false, wrote: 0 } as const;
+      const unreached = {
+        command,
+        verdict: "no working folder",
+        pinned: false,
+        wrote: 0,
+        reran: false,
+      } as const;
       if (!existsSync(cwd)) {
         rows.push({ ...unreached, differences: [] });
         continue;
@@ -213,7 +221,8 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       );
       let again: string[] = [];
       // A first run cut tells nothing about what Python repeats, so its divergence stands.
-      if (result.verdict === "diverged" && output?.deferred === false && ran.started) {
+      const reran = result.verdict === "diverged" && output?.deferred === false && ran.started;
+      if (reran) {
         const rerun = onPython(argv, work.again);
         const after = snapshot(work.again.root);
         again = touched(python, after);
@@ -229,7 +238,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       ]);
       resync(work.python.root, work.again.root, [...new Set([...wrote, ...again])]);
       addIds(ids, work.python.root, pythonAfter, wrote);
-      rows.push({ command, ...result, pinned, wrote: wrote.length });
+      rows.push({ command, ...result, pinned, wrote: wrote.length, reran });
       python = pythonAfter;
       engine = snapshot(work.engine.root, engineAfter);
     }

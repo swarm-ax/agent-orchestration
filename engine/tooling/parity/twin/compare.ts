@@ -2,11 +2,12 @@
 // its own copy that started equal. Both must give the same exit code, stdout and stderr, and touch
 // the same paths. A touched lock or SQLite catalog is compared by existence and mode, UTF-8 text
 // (JSONL rows among it, a BOM kept) by its parts once normalized, and anything else by its hash. A
-// difference names no value. Given Python's second run of the call, from the same start, a mark is
-// excused where Python's two runs show it otherwise and all three runs hold a mark of that unit
-// there; nothing else is, so an exit, a literal, a path or an entry Python's two runs leave
-// otherwise still differs. Python's second run is normalized with its own, later window, and the
-// first runs with theirs.
+// difference names no value. Given Python's second run of the call, from the same start, and alike
+// to its first run but for how its marks show (the same exit, paths and entries, and each text with
+// the same literals and marks of the same units), a mark is excused where Python's two runs show it
+// otherwise and all three runs hold a mark of that unit there; nothing else is, and a second run
+// unlike the first excuses nothing. Python's second run is normalized with its own, later window,
+// and the first runs with theirs.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -49,11 +50,12 @@ const show = (part: string | Mark | undefined): string =>
   isMark(part) ? part.shown : (part ?? "");
 
 /** The first line, counted from 1, where the engine's text differs from Python's once normalized:
- *  part by part, a literal to the byte, a mark by how it shows; 0 when there is none. A mark the
- *  engine shows otherwise is excused where `steady`, Python's second run, shows it otherwise too
- *  and all three hold a mark of one unit. Each side's normalizer reads its text even when the
- *  texts match, so the ids each side mints stay numbered in step across its streams and files. */
-function firstLine(left: Shown, right: Shown, steady?: Shown): number {
+ *  part by part, a literal to the byte, a mark by how it shows or, `loose`, by its unit alone; 0
+ *  when there is none. A mark the engine shows otherwise is excused where `steady`, Python's second
+ *  run, shows it otherwise too and all three hold a mark of one unit. Each side's normalizer reads
+ *  its text even when the texts match, so the ids each side mints stay numbered in step across its
+ *  streams and files. */
+function firstLine(left: Shown, right: Shown, steady?: Shown, loose = false): number {
   const parts = ({ raw, normalizer }: Shown) => normalizer.parts(raw);
   const [one, two] = [parts(left), parts(right)];
   const three = steady === undefined ? one : parts(steady);
@@ -63,7 +65,8 @@ function firstLine(left: Shown, right: Shown, steady?: Shown): number {
     const units = [mine, theirs, kept].map((part) => (isMark(part) ? part.unit : undefined));
     const excused = units[0] !== undefined && units.every((unit) => unit === units[0]);
     const [ours, other] = [show(mine), show(theirs)];
-    if (ours !== other && !(excused && show(kept) !== ours)) {
+    const alike = loose && units[0] !== undefined ? units[0] === units[1] : ours === other;
+    if (!alike && !(excused && show(kept) !== ours)) {
       let same = 0;
       while (same < ours.length && ours[same] === other[same]) same++;
       return (before + ours.slice(0, same)).split("\n").length;
@@ -87,7 +90,13 @@ type Sides = readonly [Side, Normalizer, Side, Normalizer, Side | undefined, Nor
 
 /** How the entries of one path both sides touched and kept differ; Python's second run's file at
  *  that path, as text, may excuse only a mark. */
-function entryDifferences(path: string, left: Entry, right: Entry, sides: Sides): Difference[] {
+function entryDifferences(
+  path: string,
+  left: Entry,
+  right: Entry,
+  sides: Sides,
+  loose: boolean,
+): Difference[] {
   if (left.kind !== right.kind) return [{ where: "tree", path, what: "kind" }];
   const found: Difference[] = [];
   if (left.mode !== right.mode) found.push({ where: "tree", path, what: "mode" });
@@ -103,34 +112,24 @@ function entryDifferences(path: string, left: Entry, right: Entry, sides: Sides)
     if (left.digest !== right.digest) found.push({ where: "tree", path, what: "content" });
     return found;
   }
-  const filed = again?.after.get(path)?.kind === "file";
-  const three = again !== undefined && filed ? text(again.root, path) : undefined;
+  const three = again && text(again.root, path);
   const kept = three === undefined ? undefined : { raw: three, normalizer: reText };
-  const line = firstLine({ raw: one, normalizer: pyText }, { raw: two, normalizer: tsText }, kept);
+  const mine = { raw: one, normalizer: pyText };
+  const line = firstLine(mine, { raw: two, normalizer: tsText }, kept, loose);
   if (line > 0) found.push({ where: "tree", path, what: "content", line });
   return found;
 }
 
-/** The differences of one call; `window` is null when both sides ran with the same `--now`, and
- *  `ids` holds the UUIDs the call found, as `uuids` gives them from the copy and the arguments.
- *  With `again`, Python's second run, a mark its two runs show otherwise is excused; its
- *  `againWindow` normalizes only that run. */
-export function compareCall(
-  python: Side,
-  engine: Side,
-  window: Window | null,
-  ids: ReadonlySet<string>,
-  again?: Side,
-  againWindow: Window | null = window,
-): Difference[] {
-  const normalizer = (span = window) => new Normalizer(span, ids);
-  const sides: Sides = [python, normalizer(), engine, normalizer(), again, normalizer(againWindow)];
+/** How the third of `sides` differs from the first, the fifth excusing a mark; `loose`, a mark
+ *  matches any of its unit. */
+function differences(sides: Sides, loose = false): Difference[] {
+  const [python, pyText, engine, tsText, again, reText] = sides;
   const found: Difference[] = [];
   if (python.exit !== engine.exit) found.push({ where: "exit" });
   for (const where of ["stdout", "stderr"] as const) {
-    const kept = again && { raw: again[where], normalizer: sides[5] };
-    const mine = { raw: python[where], normalizer: sides[1] };
-    const line = firstLine(mine, { raw: engine[where], normalizer: sides[3] }, kept);
+    const kept = again && { raw: again[where], normalizer: reText };
+    const mine = { raw: python[where], normalizer: pyText };
+    const line = firstLine(mine, { raw: engine[where], normalizer: tsText }, kept, loose);
     if (line > 0) found.push({ where, line });
   }
   const ours = new Set(touched(python.before, python.after));
@@ -141,7 +140,30 @@ export function compareCall(
     if (!ours.has(path) || !theirs.has(path) || (left === undefined) !== (right === undefined))
       found.push({ where: "tree", path, what: "touched" });
     else if (left !== undefined && right !== undefined)
-      found.push(...entryDifferences(path, left, right, sides));
+      found.push(...entryDifferences(path, left, right, sides, loose));
   }
   return found;
+}
+
+/** The differences of one call; `window` is null when both sides ran with the same `--now`, and
+ *  `ids` holds the UUIDs the call found, as `uuids` gives them from the copy and the arguments.
+ *  With `again`, Python's second run, alike to its first but for how its marks show, a mark its
+ *  two runs show otherwise is excused; its `againWindow` normalizes only that run. */
+export function compareCall(
+  python: Side,
+  engine: Side,
+  window: Window | null,
+  ids: ReadonlySet<string>,
+  again?: Side,
+  againWindow: Window | null = window,
+): Difference[] {
+  const normalizer = (span = window) => new Normalizer(span, ids);
+  // How Python's second run differs from its first other than in how a mark shows.
+  const unlike = (run: Side) =>
+    differences(
+      [python, normalizer(), run, normalizer(againWindow), undefined, normalizer()],
+      true,
+    );
+  const steady = again !== undefined && unlike(again).length === 0 ? again : undefined;
+  return differences([python, normalizer(), engine, normalizer(), steady, normalizer(againWindow)]);
 }

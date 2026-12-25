@@ -18,6 +18,7 @@ const row = (command: string, verdict: Verdict): Row => ({
   verdict,
   pinned: false,
   wrote: 0,
+  reran: false,
   differences: [],
 });
 const KNOWN = new Set([

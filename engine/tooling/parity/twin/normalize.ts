@@ -2,7 +2,7 @@
 // A time counts only inside the call's window, and only for a form that takes no `--now`; it becomes
 // `<now:shape>`, which keeps its precision, zone and unit. A UUID the call found (in the copy or its
 // arguments) keeps its value; one it made becomes `<id#k>` in the order one side first shows it. A
-// JSON `pid` number becomes `<pid>`. Each rule reads only the text the rules before it left, and
+// JSON `pid` integer becomes `<pid>`. Each rule reads only the text the rules before it left, and
 // what it rewrites becomes a mark that keeps its unit.
 
 /** The call's run, in milliseconds since the epoch, from the first side's start to the last's end. */
@@ -15,7 +15,7 @@ const SLACK = 1000;
 const ISO = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})?/gu;
 const EPOCH = /\b1\d{9}(\d{3})?(\.\d{1,9})?\b/gu;
 const UUID = /\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/giu;
-const PID = /(?<="pid"\s*:\s*)\d+/gu;
+const PID = /(?<="pid"\s*:\s*)(?:0|[1-9]\d*)(?![.\deE])/gu;
 
 /** A value the normalizer rewrote, by its unit (`s`, `ms`, `iso` and its zone, `id` or `pid`), and
  *  as it shows it. */
