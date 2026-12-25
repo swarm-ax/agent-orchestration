@@ -7,7 +7,7 @@ import { REPORT_CONTRACT } from "./rank.ts";
 import { recordSelection } from "./record-selection.ts";
 import { runInputs } from "./record-state.ts";
 import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./reviewer-rank.ts";
-import { loadHeldHost, requirePlainPolicy } from "./select-early.ts";
+import { loadHeldHost } from "./select-early.ts";
 import { selectHold } from "./select-holds.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
 import { action, handled, isConflict, type RoutingEnv, type RoutingResult } from "./types.ts";
@@ -16,6 +16,7 @@ export type ReviewerCall = {
   /** `--role reviewer` was named; Python then prints the report contract. */
   explicit: boolean;
   available: readonly string[];
+  availableRaw?: string | undefined;
   implementer: string;
   complexity: string;
   risk: string;
@@ -28,7 +29,6 @@ export type ReviewerCall = {
 };
 
 function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
-  if (attempt > 0) requirePlainPolicy(env.repoRoot);
   const { host, at } = loadHeldHost(call, env);
   const held = selectHold(call, host, env, at);
   // The cap is the one hold the port answers, and it exits 3.
@@ -64,6 +64,8 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
     item: at?.item,
     tip: at?.tip,
     observedRuns: held.roundRuns,
+    linkedIssues: held.linkedIssues,
+    cooldowns: pick.cooldowns,
     attempt,
   });
   saveArchiveCache(host.pending, env.env);
@@ -78,12 +80,19 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
   ]);
 }
 
-export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResult {
+export function selectReviewer(
+  call: ReviewerCall,
+  env: RoutingEnv,
+  refresh?: () => { call: ReviewerCall } | { done: RoutingResult },
+): RoutingResult {
   try {
     return attemptSelect(call, env, 0);
   } catch (error) {
     if (!isConflict(error)) throw error;
     env.selectHooks?.onReload?.();
-    return attemptSelect(call, env, 1);
+    const next = refresh?.();
+    return next !== undefined && "done" in next
+      ? next.done
+      : attemptSelect(next?.call ?? call, env, 1);
   }
 }

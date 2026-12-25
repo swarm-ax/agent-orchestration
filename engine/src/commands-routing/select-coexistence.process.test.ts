@@ -92,6 +92,41 @@ await test("selectInvalidates fails closed on legacy_item_refs, repo_transfers, 
     selectInvalidates({ repo: "", ref: "#101", assets: new Map(), runIds: [] })(disjoint),
     true,
   );
+  // F5 direct predicate checks: linkedIssues, parent_row_id/amendment_of, resolves, 64-char prefix
+  const withLink = selectInvalidates({
+    repo: "orchard",
+    ref: PULL,
+    assets: new Map(),
+    runIds: ["obs-1"],
+    linkedIssues: ["github.com/acme/tracker#77"],
+  });
+  assert.equal(withLink({ event: "review-cap", repo: "tracker", ref: "#77" }), true);
+  assert.equal(withLink({ event: "review-cap", repo: "tracker", ref: "#88" }), false);
+  assert.equal(
+    withLink({ event: "review-round", repo: "other", ref: "#99", parent_row_id: "p1" }),
+    true,
+  );
+  assert.equal(
+    withLink({ event: "review-round", repo: "other", ref: "#99", amendment_of: "a1" }),
+    true,
+  );
+  assert.equal(
+    withLink({ event: "review-round", repo: "other", ref: "#99", resolves: ["obs-1"] }),
+    true,
+  );
+  assert.equal(
+    withLink({ event: "review-round", repo: "other", ref: "#99", resolves: ["other-run"] }),
+    false,
+  );
+  const p64 = "a".repeat(64);
+  assert.equal(
+    selectInvalidates({ repo: "orchard", ref: p64, assets: new Map(), runIds: [] })({
+      event: "review-round",
+      repo: "other",
+      ref: `${p64}z`,
+    }),
+    true,
+  );
 });
 
 await test("bounded re-read: two consecutive under-lock conflicts reload once then defer cleanly", () => {

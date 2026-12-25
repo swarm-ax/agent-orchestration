@@ -1,18 +1,10 @@
 // Concurrency and tail-guard tests for E3-select (issue #618).
 // Spawns real child processes against a temp sandbox (HOME/XDG_STATE_HOME/XDG_CACHE_HOME)
-// and uses a deterministic reviews.lock.sqlite holder to control the race window between the
-// outside-lock read and the under-lock tail check.
+// and uses the `beforeLock` hook signal plus a deterministic `reviews.lock.sqlite` holder to
+// control the race window between the outside-lock read and the under-lock tail check.
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import {
-  appendFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -96,8 +88,6 @@ function readLedgerRows(ledger: string): Record<string, unknown>[] {
   if (text === "") return [];
   return text.split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
 }
-
-const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 type LockHolder = {
   child: ChildProcess;
@@ -194,43 +184,85 @@ async function holdReviewsLock(ledger: string): Promise<LockHolder> {
 
 type SelectChild = {
   child: ChildProcess;
-  ready: Promise<void>;
+  waitBeforeLock: (attempt?: number) => Promise<void>;
+  proceed: () => void;
   result: Promise<RoutingResult>;
   kill: () => void;
 };
 
 /**
- * Spawns a child Node process that calls `runSelect(argv, env)` and reports
- * `"READY\n"` before calling `runSelect` and the JSON `RoutingResult` on completion.
+ * Spawns a child Node process that calls `runSelect(argv, env)` with a `beforeLock` hook emitting
+ * `BEFORE_LOCK:<attempt>\n` right after its outside-lock read and before acquiring `reviews.lock.sqlite`.
+ * When `gate` is true, each `beforeLock` call pauses until `proceed()` sends a byte on stdin.
  */
-function spawnSelect(argv: readonly string[], routingEnv: RoutingEnv): SelectChild {
+function spawnSelect(
+  argv: readonly string[],
+  routingEnv: RoutingEnv,
+  options?: { gate?: boolean },
+): SelectChild {
+  const gate = options?.gate === true;
   const script = `
+    import { Buffer } from "node:buffer";
+    import { readSync } from "node:fs";
     import { runSelect } from ${JSON.stringify(ENTRY_URL)};
     const argv = ${JSON.stringify(argv)};
-    const routingEnv = ${JSON.stringify(routingEnv)};
-    process.stdout.write("READY\\n");
+    const gate = ${JSON.stringify(gate)};
+    const routingEnv = {
+      ...${JSON.stringify(routingEnv)},
+      selectHooks: {
+        beforeLock: (attempt) => {
+          process.stdout.write("BEFORE_LOCK:" + attempt + "\\n");
+          if (gate) {
+            const b = Buffer.allocUnsafe(1);
+            for (;;) {
+              try {
+                if (readSync(0, b, 0, 1, null) > 0) break;
+              } catch (err) {
+                if (err && err.code === "EAGAIN") continue;
+                throw err;
+              }
+            }
+          }
+        },
+      },
+    };
     const res = runSelect(argv, routingEnv);
     process.stdout.write("RESULT:" + JSON.stringify(res) + "\\n");
   `;
   const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
     cwd: routingEnv.cwd,
     env: routingEnv.env,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [gate ? "pipe" : "ignore", "pipe", "pipe"],
   });
 
-  let resolveReady!: () => void;
-  const ready = new Promise<void>((resolve) => {
-    resolveReady = resolve;
-  });
+  const seenAttempts = new Set<number>();
+  const attemptWaiters = new Map<number, Array<() => void>>();
 
   const result = new Promise<RoutingResult>((resolve, reject) => {
     let out = "";
+    let buf = "";
     let err = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      out += chunk.toString("utf8");
-      if (out.includes("READY\n")) resolveReady();
+    child.stdout?.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      out += text;
+      buf += text;
+      for (;;) {
+        const idx = buf.indexOf("\n");
+        if (idx === -1) break;
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        if (line.startsWith("BEFORE_LOCK:")) {
+          const attempt = Number(line.slice("BEFORE_LOCK:".length));
+          seenAttempts.add(attempt);
+          const list = attemptWaiters.get(attempt);
+          if (list !== undefined) {
+            attemptWaiters.delete(attempt);
+            for (const wake of list) wake();
+          }
+        }
+      }
     });
-    child.stderr.on("data", (chunk: Buffer) => {
+    child.stderr?.on("data", (chunk: Buffer) => {
       err += chunk.toString("utf8");
     });
     child.once("error", reject);
@@ -250,7 +282,21 @@ function spawnSelect(argv: readonly string[], routingEnv: RoutingEnv): SelectChi
 
   return {
     child,
-    ready,
+    waitBeforeLock(attempt = 0) {
+      if (seenAttempts.has(attempt)) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        const list = attemptWaiters.get(attempt) ?? [];
+        list.push(resolve);
+        attemptWaiters.set(attempt, list);
+        child.once("close", (code) => {
+          if (!seenAttempts.has(attempt))
+            reject(new Error(`child exited (${code}) before BEFORE_LOCK:${attempt}`));
+        });
+      });
+    },
+    proceed() {
+      child.stdin?.write("G");
+    },
     result,
     kill() {
       if (child.exitCode === null && !child.killed) child.kill("SIGKILL");
@@ -267,9 +313,7 @@ await test("6 concurrent select --run-id auto on distinct PRs are all answered b
     for (const ref of refs) {
       children.push(spawnSelect([...BASE_ARGS, "--ref", ref, "--run-id", "auto"], box.env));
     }
-    await Promise.all(children.map((c) => c.ready));
-    // Give all 6 children time to complete their outside-lock read and queue on reviews.lock.sqlite.
-    await delay(300);
+    await Promise.all(children.map((c) => c.waitBeforeLock(0)));
     await holder.release();
 
     const results = await Promise.all(children.map((c) => c.result));
@@ -303,8 +347,7 @@ await test("same explicit --run-id twice concurrently fails closed with one row 
   try {
     const args = [...BASE_ARGS, "--ref", "#101", "--run-id", "fixed-run-42"];
     children.push(spawnSelect(args, box.env), spawnSelect(args, box.env));
-    await Promise.all(children.map((c) => c.ready));
-    await delay(300);
+    await Promise.all(children.map((c) => c.waitBeforeLock(0)));
     await holder.release();
 
     const results = await Promise.all(children.map((c) => c.result));
@@ -348,8 +391,7 @@ await test("relevant review-cap row for the same PR appended between outside-loc
   let child: SelectChild | undefined;
   try {
     child = spawnSelect([...BASE_ARGS, "--ref", "#101", "--run-id", "auto"], box.env);
-    await child.ready;
-    await delay(300);
+    await child.waitBeforeLock(0);
 
     // Append a review-cap row for the same PR (#101 in orchard) while holding reviews.lock.sqlite.
     await holder.append({
@@ -382,8 +424,7 @@ await test("unrelated PR and unrelated repo rows appended between outside-lock r
   let child: SelectChild | undefined;
   try {
     child = spawnSelect([...BASE_ARGS, "--ref", "#101", "--run-id", "auto"], box.env);
-    await child.ready;
-    await delay(300);
+    await child.waitBeforeLock(0);
 
     // Append unrelated PR in same repo AND unrelated repo while holding reviews.lock.sqlite.
     await holder.append({
@@ -423,44 +464,42 @@ await test("unrelated PR and unrelated repo rows appended between outside-lock r
 await test("conflict on the re-read is bounded (at most one re-read) and defers printing and writing nothing", async () => {
   const box = createSandbox();
   const holder = await holdReviewsLock(box.ledger);
+  let holder2: LockHolder | undefined;
   let child: SelectChild | undefined;
-  const state = { stopWriter: false };
+  const pull = "github.com/acme/orchard#7";
+  const round = (n: number) => ({
+    event: "review-round",
+    ts: `2026-12-25T10:0${n}:00+00:00`,
+    repo: "orchard",
+    ref: pull,
+    run_id: `race-${n}`,
+    ref_identity: {
+      version: 1,
+      authority: "github.com",
+      repo_path: "acme/orchard",
+      kind: "pr",
+      item_id: "7",
+      proof: { fetch: "github.com/acme/orchard" },
+    },
+    round: n + 1,
+    outcome: "findings",
+  });
   try {
-    child = spawnSelect([...BASE_ARGS, "--ref", "#101", "--run-id", "auto"], box.env);
-    await child.ready;
-    await delay(300);
-
-    // First conflict: relevant row for #101 while holding reviews.lock.sqlite.
-    await holder.append({
-      event: "complete",
-      repo: "orchard",
-      ref: "#101",
-      recorded_at: "2026-12-25T10:00:00+00:00",
-    });
+    child = spawnSelect([...BASE_ARGS, "--ref", pull, "--run-id", "auto"], box.env, { gate: true });
+    await child.waitBeforeLock(0);
+    // First conflict before attempt 0 acquires lock.
+    await holder.append(round(0));
     await holder.release();
+    child.proceed();
 
-    // Keep appending relevant rows for #101 so any bounded re-read also sees a conflict.
-    const writer = (async () => {
-      let i = 1;
-      while (!state.stopWriter && i < 200) {
-        appendFileSync(
-          box.ledger,
-          `${JSON.stringify({
-            event: "complete",
-            repo: "orchard",
-            ref: "#101",
-            recorded_at: `2026-12-25T10:00:${String(i % 60).padStart(2, "0")}+00:00`,
-          })}\n`,
-        );
-        i += 1;
-        await delay(10);
-      }
-    })();
+    // Child reloads once and signals BEFORE_LOCK:1 before acquiring lock on attempt 1.
+    await child.waitBeforeLock(1);
+    holder2 = await holdReviewsLock(box.ledger);
+    await holder2.append(round(1));
+    await holder2.release();
+    child.proceed();
 
     const res = await child.result;
-    state.stopWriter = true;
-    await writer;
-
     assert.equal(
       res.kind,
       "defer",
@@ -469,8 +508,8 @@ await test("conflict on the re-read is bounded (at most one re-read) and defers 
     const receipts = readLedgerRows(box.ledger).filter((r) => r["event"] === "select-receipt");
     assert.equal(receipts.length, 0, "deferred select must write no select-receipt");
   } finally {
-    state.stopWriter = true;
     holder.kill();
+    holder2?.kill();
     child?.kill();
     box.cleanup();
   }

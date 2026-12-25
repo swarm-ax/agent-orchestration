@@ -54,6 +54,7 @@ export type Pick = {
   followup?: { needs: string };
   notes: string[];
   action: string;
+  cooldowns?: { readonly providers: ReadonlySet<string>; readonly models: ReadonlySet<string> };
 };
 
 const QUOTABLE = pythonRegex(String.raw`^[A-Za-z0-9_-]{1,40}\Z`);
@@ -240,12 +241,39 @@ function sameFamily(stage: 1 | 2 | 3, native: boolean, rt: string): string[] {
   ];
 }
 
+function activeCooldowns(assets: YamlMap, given: YamlMap, resolve: models.Resolve) {
+  if (assets === given) return undefined;
+  const [providers, modelSet] = [new Set<string>(), new Set<string>()];
+  const add = (v: unknown): void => {
+    if (typeof v === "string" && v.trim() !== "") providers.add(models.norm(v));
+    else if (Array.isArray(v)) v.forEach(add);
+    else if (v instanceof Map) for (const x of v.values()) add(x);
+  };
+  for (const pool of Array.isArray(assets.get("providers"))
+    ? (assets.get("providers") as YamlMap[])
+    : []) {
+    const groups = pool instanceof Map ? pool.get("groups") : undefined;
+    if (!(pool instanceof Map) || !Array.isArray(groups)) continue;
+    let paused = false;
+    for (const g of groups) {
+      const locked = g instanceof Map ? g.get("_capacity_models") : undefined;
+      if (!(locked instanceof Map) || locked.size === 0) continue;
+      paused = true;
+      for (const k of locked.keys())
+        for (const m of models.modelKeys(k, resolve(k, true, true)[0])) modelSet.add(m);
+    }
+    if (paused) [pool.get("id"), pool.get("aliases")].forEach(add);
+  }
+  return modelSet.size === 0 ? undefined : { providers, models: modelSet };
+}
+
 function rank(call: RankCall, host: SelectHost): Pick {
   const { catalog, resolve, now } = host;
   const { assets: given, shared, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
   const grants = requireDefaults(given, catalog, call);
   const assets = cooled(given, rows, resolve, now);
+  const cooldowns = activeCooldowns(assets, given, resolve);
   const author = models.resolveImplementer(catalog, call.implementer);
   if (author === undefined) return deferNow("unknown implementer");
   const bump = call.risk === "high" ? 1 : 0;
@@ -309,6 +337,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
       quotaReasonMask: mask,
       notes: [...spareAdvisory(scan), ...sameFamily(stage, native, rt), ...scan.granted],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
+      ...(cooldowns === undefined ? {} : { cooldowns }),
     };
   }
   return deferNow("no reviewer meets the tier");

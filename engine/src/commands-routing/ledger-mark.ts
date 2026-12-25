@@ -1,19 +1,8 @@
 // Where the select host's read of the ledger ended, and fail-closed verification of what changed
-// since. A `select` reads the whole ledger once outside the lock; under the reviews lock it verifies
-// only the appended tail via `tail-guard.ts`. Read only.
+// since. A `select` reads the whole ledger once outside the lock; under the reviews lock it
+// verifies only the appended tail via `tail-guard.ts`. Read only.
 import { Buffer } from "node:buffer";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import * as fs from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { git } from "../commands/ledger/log-repo.ts";
@@ -24,6 +13,7 @@ import {
   type LedgerRevision,
   type TailInvalidates,
 } from "../commands/review/tail-guard.ts";
+import { detectDiscoveryHarness, discoveryCachePath } from "../host/discovery.ts";
 
 const POLICIES = ["AGENTS.md", ".agents/orchestration.md"];
 const GIT_STATE: ReadonlyArray<readonly string[]> = [
@@ -32,15 +22,31 @@ const GIT_STATE: ReadonlyArray<readonly string[]> = [
   ["for-each-ref", "--format=%(refname) %(objectname) %(symref)"],
   ["config", "--list"],
 ];
-const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants;
+const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
+type EnvMap = Readonly<Record<string, string | undefined>>;
+type Tuple = readonly [number, number, number, number, number, number];
+type RefTree = { dirs: [string, Tuple, ReadonlySet<string>][]; nodes: [string, Tuple | string][] };
+
+const hasStr = (v: string | undefined): v is string => v !== undefined && v !== "";
+const statOpt = (p: string) => fs.statSync(p, { throwIfNoEntry: false });
+const lstatOpt = (p: string) => fs.lstatSync(p, { throwIfNoEntry: false });
+const statTuple = (s: fs.Stats): Tuple => [s.mode, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs];
+const sameTuple = (s: fs.Stats | undefined, e: Tuple): boolean =>
+  s !== undefined &&
+  !s.isSymbolicLink() &&
+  s.mode === e[0] &&
+  s.dev === e[1] &&
+  s.ino === e[2] &&
+  s.size === e[3] &&
+  s.mtimeMs === e[4] &&
+  s.ctimeMs === e[5];
 
 /** A file's bytes; else what stands at `path`, so that one kind turning into another shows. */
 function textOf(path: string): string {
   try {
-    const entry = lstatSync(path, { throwIfNoEntry: false });
+    const entry = lstatOpt(path);
     if (entry === undefined) return "absent";
-    const plain = statSync(path, { throwIfNoEntry: false })?.isFile() === true;
-    if (plain) return `file ${readFileSync(path).toString("latin1")}`;
+    if (statOpt(path)?.isFile() === true) return `file ${fs.readFileSync(path).toString("latin1")}`;
     return entry.isSymbolicLink() ? "link" : "not a file";
   } catch {
     return "unreadable";
@@ -50,129 +56,222 @@ function textOf(path: string): string {
 /** Every plan by name and text: a pause is written into one. */
 function plansOf(folder: string): string[] {
   try {
-    const names = readdirSync(folder).filter((name) => name.endsWith(".md"));
+    const names = fs.readdirSync(folder).filter((name) => name.endsWith(".md"));
     return names.sort().map((name) => `${name} ${textOf(join(folder, name))}`);
   } catch {
     return [textOf(folder)];
   }
 }
 
-function gitDirs(root: string): { gitDir: string; commonDir: string } | undefined {
-  const dot = join(root, ".git");
+function nodeVal(path: string): Tuple | string {
   try {
-    const info = lstatSync(dot, { throwIfNoEntry: false });
-    if (info === undefined) return undefined;
-    if (info.isDirectory()) return { gitDir: dot, commonDir: dot };
-    if (!info.isFile()) return undefined;
-    const raw = readFileSync(dot, "utf8").trim();
+    const l = lstatOpt(path);
+    if (l === undefined) return "absent";
+    if (!l.isSymbolicLink()) return statTuple(l);
+    const t = statOpt(path);
+    return `link:${statTuple(l).join(":")}->${t === undefined ? "absent" : statTuple(t).join(":")}`;
+  } catch {
+    return "unreadable";
+  }
+}
+
+function captureTree(dir: string, tree: RefTree): void {
+  try {
+    const ds = lstatOpt(dir);
+    if (ds?.isDirectory() !== true) return void tree.nodes.push([dir, nodeVal(dir)]);
+    const names = new Set<string>();
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      names.add(e.name);
+      const full = join(dir, e.name);
+      if (e.isDirectory()) captureTree(full, tree);
+      else tree.nodes.push([full, nodeVal(full)]);
+    }
+    tree.dirs.push([dir, statTuple(ds), names]);
+  } catch {
+    tree.nodes.push([dir, "unreadable"]);
+  }
+}
+
+function sameDir([d, exp, names]: RefTree["dirs"][number]): boolean {
+  const s = lstatOpt(d);
+  if (s?.isDirectory() !== true || !sameTuple(s, exp)) return false;
+  const cur = fs.readdirSync(d);
+  return cur.length === names.size && cur.every((n) => names.has(n));
+}
+
+function sameTree(tree: RefTree): boolean {
+  try {
+    return (
+      tree.dirs.every(sameDir) &&
+      tree.nodes.every(([p, exp]) =>
+        typeof exp === "string" ? nodeVal(p) === exp : sameTuple(lstatOpt(p), exp),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function gitDirs(root: string): { gitDir: string; commonDir: string } | undefined {
+  try {
+    const dot = join(root, ".git");
+    const info = lstatOpt(dot);
+    if (info?.isDirectory() === true) return { gitDir: dot, commonDir: dot };
+    if (info?.isFile() !== true) return undefined;
+    const raw = fs.readFileSync(dot, "utf8").trim();
     if (!raw.startsWith("gitdir:")) return undefined;
-    const gitDir = resolve(root, raw.slice("gitdir:".length).trim());
-    const commonFile = join(gitDir, "commondir");
-    const hasCommon = statSync(commonFile, { throwIfNoEntry: false })?.isFile() === true;
-    const commonDir = hasCommon ? resolve(gitDir, readFileSync(commonFile, "utf8").trim()) : gitDir;
-    return { gitDir, commonDir };
+    const gitDir = resolve(root, raw.slice(7).trim());
+    const cf = join(gitDir, "commondir");
+    return {
+      gitDir,
+      commonDir:
+        statOpt(cf)?.isFile() === true
+          ? resolve(gitDir, fs.readFileSync(cf, "utf8").trim())
+          : gitDir,
+    };
   } catch {
     return undefined;
   }
 }
 
-function walkTree(dir: string, prefix = ""): string[] {
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [textOf(dir)];
+function addGlobalConfig(paths: Set<string>, root: string, env: EnvMap): void {
+  const [g, s] = [env.GIT_CONFIG_GLOBAL, env.GIT_CONFIG_SYSTEM];
+  if (g !== undefined) {
+    if (g !== "") paths.add(resolve(root, g));
+  } else {
+    if (hasStr(env.XDG_CONFIG_HOME)) paths.add(join(env.XDG_CONFIG_HOME, "git", "config"));
+    if (hasStr(env.HOME))
+      paths.add(join(env.HOME, ".config", "git", "config")).add(join(env.HOME, ".gitconfig"));
   }
-  const out: string[] = [];
-  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  for (const entry of entries) {
-    const full = join(dir, entry.name);
-    const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
-    if (entry.isDirectory()) out.push(...walkTree(full, rel));
-    else out.push(`${rel} ${textOf(full)}`);
-  }
-  return out;
+  if (!["1", "true", "yes"].includes((env.GIT_CONFIG_NOSYSTEM ?? "").toLowerCase()) && s !== "")
+    paths.add(s !== undefined ? resolve(root, s) : "/etc/gitconfig");
 }
 
-function gitSnapshot(root: string, env: Readonly<Record<string, string | undefined>>): string[] {
+function addOriginPaths(paths: Set<string>, root: string, stdout: string, env: EnvMap): void {
+  const parts = stdout.split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const origin = parts[i] ?? "";
+    if (!origin.startsWith("file:")) continue;
+    const file = resolve(root, origin.slice(5));
+    paths.add(file);
+    const [rawKey = "", ...rest] = (parts[i + 1] ?? "").split("\n");
+    const [key, val] = [rawKey.toLowerCase(), rest.join("\n")];
+    const inc = key === "include.path" || (key.startsWith("includeif.") && key.endsWith(".path"));
+    if (inc && val !== "")
+      paths.add(
+        val.startsWith("~/") && hasStr(env.HOME)
+          ? join(env.HOME, val.slice(2))
+          : resolve(dirname(file), val),
+      );
+  }
+}
+
+type GitPlan = { gitDir: string; commonDir: string; cfgs: readonly string[] } | undefined;
+
+function gitPlanFor(root: string, env: EnvMap): GitPlan {
+  if (hasStr(env.GIT_DIR) || hasStr(env.GIT_WORK_TREE) || hasStr(env.GIT_COMMON_DIR))
+    return undefined;
   const dirs = gitDirs(root);
-  if (
-    dirs === undefined ||
-    statSync(join(dirs.commonDir, "reftable"), { throwIfNoEntry: false }) !== undefined
-  )
-    return GIT_STATE.map((args) => git({ cwd: root, env }, [...args]).stdout);
+  if (dirs === undefined || statOpt(join(dirs.commonDir, "reftable")) !== undefined)
+    return undefined;
+  const listed = git({ cwd: root, env }, ["config", "--list", "--show-origin", "--null"]);
+  if (listed.code !== 0) return undefined;
   const { gitDir, commonDir } = dirs;
-  const head = textOf(join(gitDir, "HEAD"));
-  const seen = [head, textOf(join(commonDir, "config")), textOf(join(commonDir, "packed-refs"))];
-  if (gitDir !== commonDir)
-    seen.push(textOf(join(gitDir, "config")), textOf(join(gitDir, "config.worktree")));
-  const lineEnd = head.indexOf("\n");
-  const firstLine = (lineEnd === -1 ? head : head.slice(0, lineEnd)).replaceAll("\r", "");
-  const ref = firstLine.startsWith("file ref: ")
-    ? firstLine.slice("file ref: ".length).trim()
-    : undefined;
-  if (ref !== undefined && !ref.includes("..")) {
-    seen.push(textOf(join(commonDir, ref)));
-    if (gitDir !== commonDir) seen.push(textOf(join(gitDir, ref)));
-  }
-  seen.push(...walkTree(join(commonDir, "refs/remotes")));
-  if (gitDir !== commonDir) seen.push(...walkTree(join(gitDir, "refs/remotes")));
-  return seen;
+  const paths = new Set([join(commonDir, "config"), join(gitDir, "config.worktree")]);
+  if (gitDir !== commonDir) paths.add(join(gitDir, "config"));
+  addGlobalConfig(paths, root, env);
+  addOriginPaths(paths, root, listed.stdout, env);
+  return { gitDir, commonDir, cfgs: [...paths].sort() };
 }
 
-/** What a `select` read besides the ledger: the assets, the local catalog and plans beside them, and
- * each checkout's policy and git state. */
-export function inputsOf(
+function cacheFile(env: EnvMap, cwd: string): string[] {
+  const h = detectDiscoveryHarness(env);
+  if (h === undefined && (env.AO_DISCOVERY_FILE ?? "").trim() === "") return [];
+  try {
+    return [
+      discoveryCachePath({
+        harness: h ?? "harness",
+        environmentId: env.T3_ENVIRONMENT_ID,
+        env,
+        cwd,
+      }),
+    ];
+  } catch {
+    return [];
+  }
+}
+
+export function captureInputs(
   assetsPath: string,
   roots: readonly string[],
-  env: Readonly<Record<string, string | undefined>>,
-): string {
-  const home = dirname(assetsPath);
-  const seen = [textOf(assetsPath), textOf(join(home, "catalog.local.yaml"))];
-  seen.push(...plansOf(join(home, "plans")));
-  for (const root of roots) {
-    for (const name of POLICIES) seen.push(textOf(join(root, name)));
-    seen.push(...gitSnapshot(root, env));
+  env: EnvMap,
+  cwd: string,
+  extra: readonly string[] = [],
+): { snapshot: string; unchanged: () => boolean } {
+  const plans = roots.map((r) => gitPlanFor(r, env));
+  const tree: RefTree = { dirs: [], nodes: [] };
+  for (const plan of plans) {
+    if (plan === undefined) continue;
+    const dirs = plan.gitDir === plan.commonDir ? [plan.commonDir] : [plan.commonDir, plan.gitDir];
+    for (const dir of dirs) {
+      tree.nodes.push([join(dir, "packed-refs"), nodeVal(join(dir, "packed-refs"))]);
+      captureTree(join(dir, "refs"), tree);
+    }
   }
-  return JSON.stringify(seen);
+  const files = [...cacheFile(env, cwd), ...extra];
+  const home = dirname(assetsPath);
+  const snap = (): string => {
+    const seen = [
+      textOf(assetsPath),
+      textOf(join(home, "catalog.local.yaml")),
+      ...files.map(textOf),
+      ...plansOf(join(home, "plans")),
+    ];
+    for (const [i, root] of roots.entries()) {
+      for (const name of POLICIES) seen.push(textOf(join(root, name)));
+      const plan = plans[i];
+      if (plan === undefined || statOpt(join(plan.commonDir, "reftable")) !== undefined)
+        for (const args of GIT_STATE) seen.push(git({ cwd: root, env }, [...args]).stdout);
+      else seen.push(textOf(join(plan.gitDir, "HEAD")), ...plan.cfgs.map(textOf));
+    }
+    return JSON.stringify(seen);
+  };
+  const snapshot = snap();
+  return { snapshot, unchanged: () => snap() === snapshot && sameTree(tree) };
 }
 
-export type Mark = {
-  readonly activePath: string;
-  readonly revision: LedgerRevision;
-};
+export const inputsOf = (assetsPath: string, roots: readonly string[], env: EnvMap): string =>
+  captureInputs(assetsPath, roots, env, dirname(assetsPath)).snapshot;
 
-/** Canonical path of the active ledger file, even before it is created on disk. */
+export type Mark = { readonly activePath: string; readonly revision: LedgerRevision };
+
 export function activeLedgerPath(ledger: string): string {
   try {
-    return realpathSync.native(ledger);
+    return fs.realpathSync.native(ledger);
   } catch {
     try {
-      return join(realpathSync.native(dirname(ledger)), basename(ledger));
+      return join(fs.realpathSync.native(dirname(ledger)), basename(ledger));
     } catch {
       return ledger;
     }
   }
 }
 
-/** Taken before the read, so that a row appended during it is checked again, never missed. */
-export function markOf(ledger: string): Mark {
+export const markOf = (ledger: string): Mark => {
   const activePath = activeLedgerPath(ledger);
   return { activePath, revision: captureLedgerRevision(activePath) };
-}
+};
 
-/** Ensures a non-empty active ledger ends with `\n` even when no bytes arrived since `mark`. */
 function hasTrailingNewline(activePath: string, rev: LedgerRevision): boolean {
-  const entry = rev.find(([name]) => name === activePath);
-  const stamp = entry?.[1];
+  const stamp = rev.find(([name]) => name === activePath)?.[1];
   if (stamp === null || stamp === undefined) return true;
-  const size = typeof stamp[2] === "bigint" ? stamp[2] : BigInt(stamp[2]);
+  const size = BigInt(stamp[2]);
   if (size === 0n) return true;
   if (size > BigInt(Number.MAX_SAFE_INTEGER)) return false;
   let fd: number | undefined;
   try {
-    fd = openSync(activePath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    const st = fstatSync(fd, { bigint: true });
+    fd = fs.openSync(activePath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const st = fs.fstatSync(fd, { bigint: true });
     if (
       !st.isFile() ||
       st.dev !== BigInt(stamp[0]) ||
@@ -181,18 +280,17 @@ function hasTrailingNewline(activePath: string, rev: LedgerRevision): boolean {
     )
       return false;
     const last = Buffer.allocUnsafe(1);
-    return readSync(fd, last, 0, 1, Number(size) - 1) === 1 && last[0] === 0x0a;
+    return fs.readSync(fd, last, 0, 1, Number(size) - 1) === 1 && last[0] === 0x0a;
   } catch {
     return false;
   } finally {
-    if (fd !== undefined) closeSync(fd);
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
 const defaultInvalidates: TailInvalidates = (row) =>
   typeof row.event !== "string" || !ALWAYS_IRRELEVANT_EVENTS.has(row.event);
 
-/** Fail-closed tail check under the reviews lock using `tail-guard.ts`. */
 export function tailUnaffected(
   ledger: string,
   mark: Mark,

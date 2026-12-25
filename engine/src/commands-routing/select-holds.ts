@@ -20,8 +20,8 @@ export type SelectHold = {
   advisories: string[];
   /** The rows of the pick carry the advisory's mark. */
   shadowed?: true | undefined;
-  /** Observed `run_id`s from the item's matched rounds, for `moved_review` tail checks. */
   roundRuns?: readonly string[];
+  linkedIssues?: readonly string[];
 };
 
 const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
@@ -90,6 +90,14 @@ export function heldItem(
   return { root, repo, item, tip, where, own };
 }
 
+function itemLinkedIssues(rows: readonly SelectHost["rows"][number][], item: Item): string[] {
+  const out = new Set<string>();
+  for (const r of rows)
+    if (Array.isArray(r["linked_issues"]) && typeof r["ref"] === "string" && item.names(r["ref"]))
+      for (const x of r["linked_issues"]) if (typeof x === "string") out.add(x);
+  return [...out];
+}
+
 function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): SelectHold {
   const { ref } = call;
   const inside = (call.repoDir ?? "") !== "";
@@ -107,10 +115,10 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
   // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
   if (hold === undefined && external === "unverified") requireUnmarked(rounds.length);
   const roundRuns = rounds
-    .map((entry) => entry.get("run_id"))
+    .map((e) => e.get("run_id"))
     .filter((id): id is string => typeof id === "string" && id !== "");
-  // One literal with every key: natively a spread copies the object.
-  return { hold, advisories, shadowed, roundRuns };
+  const linkedIssues = itemLinkedIssues([...host.rows, ...host.unranked], item);
+  return { hold, advisories, shadowed, roundRuns, linkedIssues };
 }
 
 export function selectHold(

@@ -1,5 +1,5 @@
-// Fail-closed tail-guard predicate for reviewer `select`: delegates to `tail-guard.ts` and adds
-// `selectHold`'s own plan-transfer, percent-escape, local-ref, and pure shorthand receipt checks.
+// Fail-closed tail-guard predicate for reviewer `select`: wraps `tail-guard.ts` with `selectHold`
+// checks and the isolated F4 select-only outcome/capability predicate.
 import { repoAliases } from "../commands/landing/identity.ts";
 import {
   ALWAYS_IRRELEVANT_EVENTS,
@@ -7,110 +7,141 @@ import {
   type TailInvalidates,
   type TailRow,
 } from "../commands/review/tail-guard.ts";
+import { decodedRun, runKey } from "../commands/shared/run-id.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import type { Item } from "./select-subject.ts";
 
-const SHORTHAND_RECEIPT_EVENTS: ReadonlySet<string> = new Set([
-  "select",
-  "select-receipt",
-  "select-floor",
-]);
+const SHORTHAND: ReadonlySet<string> = new Set(["select", "select-receipt", "select-floor"]);
+const PARENTS = ["parent_row_id", "amendment_of", "amends", "parent_digest"] as const;
+const CAP_KEYS = ["field", "capability_field", "mismatches", "missing"] as const;
+const CAP_ENDED: ReadonlySet<unknown> = new Set(["ok", "rework"]);
+const POS_INT = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 
-export type SelectTailTarget = {
-  readonly repo: string;
-  readonly rawRepo?: string | undefined;
-  readonly ref: string;
-  readonly assets: YamlMap;
-  readonly runIds: readonly string[];
-  readonly item?: Item | undefined;
-  readonly tip?: string | undefined;
+type ActiveCooldowns = { providers: ReadonlySet<string>; models: ReadonlySet<string> };
+export type SelectTailContext = {
+  item?: Item | undefined;
+  tip?: string | undefined;
+  observedRuns?: readonly string[] | undefined;
+  linkedIssues?: readonly string[] | undefined;
+  cooldowns?: ActiveCooldowns | undefined;
+  attempt?: number | undefined;
+};
+export type SelectTailTarget = SelectTailContext & {
+  repo: string;
+  rawRepo?: string | undefined;
+  ref: string;
+  assets: YamlMap;
+  runIds: readonly string[];
 };
 
-function isConfigured(value: unknown): boolean {
-  if (value === undefined || value === null || value === false) return false;
-  if (value instanceof Map) return value.size > 0;
-  if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === "string") return value.trim() !== "";
-  return typeof value !== "object" || Object.keys(value).length > 0;
-}
+const present = (v: unknown): boolean =>
+  typeof v === "string" ? v.trim() !== "" : v !== undefined && v !== null && v !== false;
+const nonEmpty = (v: unknown): boolean =>
+  Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null;
+const configured = (v: unknown): boolean =>
+  v instanceof Map
+    ? v.size > 0
+    : Array.isArray(v)
+      ? v.length > 0
+      : present(v) && (typeof v !== "object" || Object.keys(v as object).length > 0);
+const rowStrings = (v: unknown): string[] =>
+  typeof v === "string"
+    ? [v]
+    : typeof v === "object" && v !== null
+      ? Object.values(v).flatMap(rowStrings)
+      : [];
 
-function rowStrings(value: unknown): string[] {
-  if (typeof value === "string") return [value];
-  if (typeof value !== "object" || value === null) return [];
-  return Object.values(value).flatMap(rowStrings);
-}
-
-function isPositiveDigits(text: string): boolean {
-  if (text.length === 0 || text.charCodeAt(0) < 0x31 || text.charCodeAt(0) > 0x39) return false;
-  for (let i = 1; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c < 0x30 || c > 0x39) return false;
-  }
-  return true;
-}
-
-/** True iff `id` is the exact unverified shorthand identity `refIdentity(_, "#N")` with no claim. */
-function isPureShorthandIdentity(ref: unknown, id: unknown): boolean {
-  if (typeof ref !== "string" || !ref.startsWith("#")) return false;
-  const digits = ref.slice(1);
-  if (!isPositiveDigits(digits) || typeof id !== "object" || id === null || Array.isArray(id))
+function isPureShorthand(ref: unknown, id: unknown): boolean {
+  if (typeof ref !== "string" || typeof id !== "object" || id === null || Array.isArray(id))
     return false;
-  const obj = id as Record<string, unknown>;
+  const o = id as Record<string, unknown>;
+  const d = typeof o.item_id === "string" ? o.item_id : "";
+  const ok = ref === `#${d}` && POS_INT.test(d) && o.version === 1 && o.kind === "unverified";
+  return ok && o.item_kind === "unknown" && o.claim === "" && Object.keys(o).length === 5;
+}
+
+const runForms = (raw: string): string[] => {
+  const s = raw.trim();
+  const k = s === "" ? undefined : runKey(s);
+  return s === "" ? [] : k === undefined ? [s] : [s, k, decodedRun(k)];
+};
+const hitRun = (v: unknown, runs: ReadonlySet<string>): boolean =>
+  v !== undefined && v !== null && (typeof v !== "string" || runForms(v).some((f) => runs.has(f)));
+
+function namesPaused(row: TailRow, cd: ActiveCooldowns): boolean {
+  const { provider, model } = row;
+  if (typeof provider !== "string" || typeof model !== "string") return false;
+  if (!cd.providers.has(provider.trim().toLowerCase())) return false;
+  const head = model.includes(":") ? model.slice(model.indexOf(":") + 1) : model;
+  return head
+    .split("/")
+    .some((_, i, p) => cd.models.has(p.slice(i).join("/").trim().toLowerCase()));
+}
+
+/** Isolated F4 predicate: select-only invalidation for cooldown-clearing `complete` rows and
+ * capability-evidence `failure`/`friction`/`dispatch-check` rows. */
+function selectOutcomeInvalidates(row: TailRow, cd?: ActiveCooldowns): boolean {
+  const ev = row.event;
+  if (ev === "complete")
+    return cd !== undefined && CAP_ENDED.has(row.outcome) && namesPaused(row, cd);
+  if (ev === "failure" || ev === "friction") return CAP_KEYS.some((k) => Object.hasOwn(row, k));
+  return ev === "dispatch-check" && (nonEmpty(row.mismatches) || nonEmpty(row.missing));
+}
+
+function selectSpecificInvalidates(row: TailRow, t: SelectTailTarget, runs: ReadonlySet<string>) {
+  const ev = row.event;
+  if (typeof ev !== "string" || ALWAYS_IRRELEVANT_EVENTS.has(ev)) return false;
+  if (PARENTS.some((k) => present(row[k])) || Boolean(row.parent_conflict)) return true;
+  if (hitRun(row.review_run, runs)) return true;
+  const res = row.resolves;
+  if (
+    res !== undefined &&
+    res !== null &&
+    (!Array.isArray(res) || res.some((r) => hitRun(r, runs)))
+  )
+    return true;
+  if (t.tip !== undefined && ev === "implementation" && row.base === t.tip) return true;
+  const labels = [...rowStrings(row.ref), ...rowStrings(row.ref_identity)];
+  const low = t.ref.toLowerCase();
   return (
-    Object.keys(obj).length === 5 &&
-    obj.version === 1 &&
-    obj.kind === "unverified" &&
-    obj.item_kind === "unknown" &&
-    obj.item_id === digits &&
-    obj.claim === ""
+    labels.some((l) => l.includes("%")) ||
+    (t.item === undefined
+      ? labels.some((l) => l !== "" && l.toLowerCase().includes(low))
+      : labels.some(t.item.names) ||
+        (t.item.number === undefined &&
+          labels.some((l) => l !== "" && low.includes(l.toLowerCase()))))
   );
 }
 
-function selectSpecificInvalidates(row: TailRow, target: SelectTailTarget): boolean {
-  const ev = row.event;
-  if (typeof ev !== "string" || ALWAYS_IRRELEVANT_EVENTS.has(ev)) return false;
-  if (target.tip !== undefined && ev === "implementation" && row.base === target.tip) return true;
-  const labels = [...rowStrings(row.ref), ...rowStrings(row.ref_identity)];
-  if (labels.some((label) => label.includes("%"))) return true;
-  if (target.item !== undefined) {
-    if (labels.some(target.item.names)) return true;
-    if (target.item.number === undefined) {
-      const targetLow = target.ref.toLowerCase();
-      if (labels.some((label) => label !== "" && targetLow.includes(label.toLowerCase())))
-        return true;
-    }
-    return false;
-  }
-  const targetLow = target.ref.toLowerCase();
-  return labels.some((label) => label !== "" && label.toLowerCase().includes(targetLow));
-}
-
-/** Fail-closed tail predicate for `select`: delegates to `tail-guard.ts` plus `selectHold` checks. */
-export function selectInvalidates(target: SelectTailTarget): TailInvalidates {
-  const targetRepos = [...new Set([target.repo, target.rawRepo ?? ""].filter((r) => r !== ""))];
+export function selectInvalidates(t: SelectTailTarget): TailInvalidates {
+  const targetRepos = [...new Set([t.repo, t.rawRepo ?? ""].filter((r) => r !== ""))];
   if (targetRepos.length === 0) return () => true;
-  const transfers = preference(target.assets, "review.repo_transfers");
-  const legacy = preference(target.assets, "review.legacy_item_refs");
-  const repoTransfers = isConfigured(transfers)
-    ? transfers
-    : isConfigured(legacy)
-      ? legacy
-      : undefined;
+  const repoTransfers = [
+    preference(t.assets, "review.repo_transfers"),
+    preference(t.assets, "review.legacy_item_refs"),
+  ].find(configured);
+  const runs = new Set(t.runIds.flatMap(runForms));
   const base = createInvalidates({
     targetRepos,
-    aliases: repoAliases(target.assets),
-    targetRefs: [target.ref],
-    targetNums: target.item?.number === undefined ? [] : [target.item.number],
-    targetRunIds: target.runIds,
+    aliases: repoAliases(t.assets),
+    targetRefs: [t.ref],
+    ...(t.linkedIssues !== undefined && t.linkedIssues.length > 0
+      ? { linkedIssues: t.linkedIssues }
+      : {}),
+    targetNums: t.item?.number === undefined ? [] : [t.item.number],
+    targetRunIds: t.runIds,
     repoTransfers,
   });
   return (row: TailRow): boolean => {
-    const normalized =
+    const clean =
       typeof row.event === "string" &&
-      SHORTHAND_RECEIPT_EVENTS.has(row.event) &&
-      isPureShorthandIdentity(row.ref, row.ref_identity)
-        ? { ...row, ref_identity: undefined }
-        : row;
-    return base(normalized) || selectSpecificInvalidates(row, target);
+      SHORTHAND.has(row.event) &&
+      isPureShorthand(row.ref, row.ref_identity);
+    return (
+      base(clean ? { ...row, ref_identity: undefined } : row) ||
+      selectOutcomeInvalidates(row, t.cooldowns) ||
+      selectSpecificInvalidates(row, t, runs)
+    );
   };
 }

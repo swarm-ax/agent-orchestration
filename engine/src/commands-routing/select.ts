@@ -19,6 +19,7 @@ import {
   deferNow,
   guarded,
   handled,
+  isFinished,
   type RoutingEnv,
   type RoutingResult,
 } from "./types.ts";
@@ -93,6 +94,7 @@ function reviewerCall(flags: Flags, pairs: readonly string[]): ReviewerCall | un
   const call = {
     explicit: role !== "",
     available: pairs,
+    availableRaw: flags.has("--available") ? text(flags, "--available") : undefined,
     implementer: text(flags, "--implementer"),
     complexity: text(flags, "--complexity"),
     risk: text(flags, "--risk"),
@@ -126,17 +128,30 @@ function requirePlainPolicy(root: string): void {
 function selectItem(
   name: string,
   flags: Flags,
-  pairs: readonly string[],
+  argv: readonly string[],
+  resolved: { pairs: string[]; offlineNote: string; c6?: CrossFamilyC6Context | undefined },
   env: RoutingEnv,
-  c6?: CrossFamilyC6Context,
 ): RoutingResult {
-  const call = reviewerCall(flags, pairs);
+  const call = reviewerCall(flags, resolved.pairs);
   if (call === undefined || !assetsPresent(env) || env.repoRoot === "")
     return deferNow(`${name} needs Python`);
   requirePlainPolicy(env.repoRoot);
+  let note = resolved.offlineNote;
+  const refresh = (): { call: ReviewerCall } | { done: RoutingResult } => {
+    const next = resolveSelectOffers(flags, argv, env);
+    if ("held" in next) return { done: next.held };
+    note = next.offlineNote;
+    const nextCall = reviewerCall(flags, next.pairs);
+    if (nextCall === undefined || !assetsPresent(env) || env.repoRoot === "")
+      return { done: deferNow(`${name} needs Python`) };
+    requirePlainPolicy(env.repoRoot);
+    return { call: next.c6 !== undefined ? { ...nextCall, c6: next.c6 } : nextCall };
+  };
   try {
-    return selectReviewer(c6 !== undefined ? { ...call, c6 } : call, env);
+    const initial = resolved.c6 !== undefined ? { ...call, c6: resolved.c6 } : call;
+    return withOfflineNote(selectReviewer(initial, env, refresh), note);
   } catch (error) {
+    if (isFinished(error)) throw error;
     // The plan and ledger readers end a call with another deferral than `guarded` catches.
     return deferNow(error instanceof Error ? error.message : "the call needs Python");
   }
@@ -203,12 +218,11 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
     const flags = parseFlags(SELECT, argv);
     const resolved = resolveSelectOffers(flags, argv, env);
     if ("held" in resolved) return resolved.held;
-    const { pairs, offlineNote, c6 } = resolved;
+    const { pairs, offlineNote } = resolved;
     const phased = flags.has("--phase") || flags.has("--current");
     if (flags.has("--ui")) deferNow("--ui needs Python");
     const item = ITEM.find((name) => flags.has(name));
-    if (item !== undefined)
-      return withOfflineNote(selectItem(item, flags, pairs, env, c6), offlineNote);
+    if (item !== undefined) return selectItem(item, flags, argv, resolved, env);
     // Python reads the rubric before any of these, and refuses a bad one first.
     if (flags.has("--rubric")) deferNow("a rubric needs Python");
     // With an assets.yaml Python validates it and the host around it before any of these.

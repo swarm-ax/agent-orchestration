@@ -10,7 +10,7 @@ import { underReviewsLock } from "../commands/review/reviews-lock.ts";
 import type { TailInvalidates } from "../commands/review/tail-guard.ts";
 import { activeLedgerPath, inputsOf, tailUnaffected, type Mark } from "./ledger-mark.ts";
 import type { SelectHost } from "./select-host.ts";
-import { conflictDefer } from "./types.ts";
+import { conflictDefer, type RoutingEnv } from "./types.ts";
 
 export type Target = {
   ledger: string;
@@ -21,14 +21,12 @@ export type Target = {
   /** `inputsOf` the checkouts, as the host read them. */
   roots: readonly string[];
   inputs: string;
+  inputsUnchanged?: () => boolean;
   /** Python holds the lock for the whole call, so no gate appears there between check and row. */
   ungated: () => void;
-  /** Fail-closed tail predicate; defaults to rejecting any non-irrelevant row. */
-  readonly invalidates?: TailInvalidates;
-  /** Optional hook invoked right before acquiring `reviews.lock.sqlite`. */
-  readonly beforeLock?: () => void;
-  /** Optional hook reporting milliseconds spent holding `reviews.lock.sqlite`. */
-  readonly onLockMs?: (ms: number) => void;
+  invalidates?: TailInvalidates;
+  hooks?: RoutingEnv["selectHooks"];
+  attempt?: number | undefined;
 };
 
 /** Why not to append; returned, as the writer words anything its check throws as its own. */
@@ -41,30 +39,32 @@ export function append(target: Target, row: Row, run: string | undefined): boole
   const { ledger, assetsPath, env } = target;
   const assets = { map: target.assets, text: readFileSync(assetsPath, "utf8") };
   const unchanged = (): void => {
-    if (inputsOf(assetsPath, target.roots, env) !== target.inputs)
-      conflictDefer("the host changed meanwhile");
+    const ok =
+      target.inputsUnchanged !== undefined
+        ? target.inputsUnchanged()
+        : inputsOf(assetsPath, target.roots, env) === target.inputs;
+    if (!ok) conflictDefer("the host changed meanwhile");
   };
   const writer = reviewWriter(ledger, assets, { env, skillVersion: skillVersion() });
   writer.check();
+  const checkAndWrite = () => {
+    unchanged();
+    return writer(row, () => late(target));
+  };
   try {
-    if (run === undefined) {
-      target.beforeLock?.();
-      unchanged();
-      const held = writer(row, () => late(target));
-      if (held !== undefined) conflictDefer(held);
-      return true;
-    }
-    target.beforeLock?.();
-    const held = underReviewsLock(activeLedgerPath(ledger), undefined, () => {
-      const start = target.onLockMs === undefined ? 0 : globalThis.performance.now();
-      try {
-        target.ungated();
-        unchanged();
-        return writer(row, () => late(target));
-      } finally {
-        target.onLockMs?.(globalThis.performance.now() - start);
-      }
-    });
+    target.hooks?.beforeLock?.(target.attempt ?? 0);
+    const held =
+      run === undefined
+        ? checkAndWrite()
+        : underReviewsLock(activeLedgerPath(ledger), undefined, () => {
+            const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
+            try {
+              target.ungated();
+              return checkAndWrite();
+            } finally {
+              target.hooks?.onLockMs?.(globalThis.performance.now() - start);
+            }
+          });
     if (held !== undefined) conflictDefer(held);
     return true;
   } catch (error) {

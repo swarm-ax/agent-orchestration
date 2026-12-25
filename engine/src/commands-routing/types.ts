@@ -1,10 +1,7 @@
 type SelectHooks = {
-  /** Invoked after each outside-lock read, before acquiring `reviews.lock.sqlite`. */
-  readonly beforeLock?: (attempt: number) => void;
-  /** Invoked when a conflict triggers the one bounded re-read outside `reviews.lock.sqlite`. */
-  readonly onReload?: () => void;
-  /** Invoked with the milliseconds spent holding `reviews.lock.sqlite`. */
-  readonly onLockMs?: (ms: number) => void;
+  beforeLock?: (attempt: number) => void;
+  onReload?: () => void;
+  onLockMs?: (ms: number) => void;
 };
 
 /** Inputs the caller resolves once; nothing here reads the process environment. */
@@ -16,8 +13,8 @@ export type RoutingEnv = {
   repoRoot: string;
   /** The caller's environment; names the harness a provider alias belongs to. */
   env: Readonly<Record<string, string | undefined>>;
-  /** Optional lifecycle hooks for deterministic concurrency tests and lock measurements. */
-  readonly selectHooks?: SelectHooks;
+  /** Optional lifecycle hooks for concurrency tests and lock measurements. */
+  selectHooks?: SelectHooks;
 };
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
@@ -41,12 +38,12 @@ export function deferNow(reason: string): never {
   throw new Deferral(reason);
 }
 
-/** A conflict under lock that the caller may resolve with one bounded re-read outside the lock. */
+/** Conflict under lock that may trigger one bounded re-read outside the lock. */
 export function conflictDefer(reason: string): never {
   throw new ConflictDeferral(reason);
 }
-
 export const isConflict = (error: unknown): boolean => error instanceof ConflictDeferral;
+export const isFinished = (error: unknown): boolean => error instanceof Finished;
 
 /** Ends the command with a decided result from anywhere below `guarded`. */
 export function finish(result: RoutingResult): never {
