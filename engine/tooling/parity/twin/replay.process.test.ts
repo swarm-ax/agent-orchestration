@@ -90,13 +90,16 @@ exec python3 -I "$AO_PYTHON_CLI" "$@"
 // prints the time or a fresh id, fails alike, defers the write, and dials alike; it prints its own
 // token, after the wrong last line for `badtoken`, keeps its own, answers `drop`, `slow`, `late`
 // and `bump` otherwise without writing, lists one file too many, answers `cutfirst` as the third
-// copy does, and prints a time three seconds ahead for `ahead`.
+// copy does, and prints a time three seconds ahead for `ahead`. For `summary`, Python writes its
+// time in seconds into a worktrees summary, at 5 decimals and at 6 on the third copy, and the engine
+// writes it in milliseconds.
 const STAMPS = `import datetime, os, secrets, socket, sys, time, uuid
 command, *rest = sys.argv[1:]
 if rest == ["--now"]:
     pinned = "argument --now: expected one argument"
     sys.exit(f"orch.py {command}: error: " + (pinned if command == "pinned" else "unrecognized arguments: --now"))
 config = os.path.expanduser("~/.config/agent-orchestration")
+state = os.path.expanduser("~/.local/state/agent-orchestration")
 now = datetime.datetime.now(datetime.timezone.utc)
 if command == "stamp":
     print(now.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
@@ -151,6 +154,10 @@ elif command == "ahead":
     print(stamp.replace("+00:00", "Z"))
 elif command == "list":
     print("\\n".join(sorted(os.listdir(os.path.join(config, "drops")))))
+elif command == "summary":
+    digits = 6 if os.environ["TMPDIR"].endswith("again.tmp") else 5
+    with open(os.path.join(state, ".worktrees-ab.json"), "w") as out:
+        out.write('{"repo": "ab", "at": %.*f}\\n' % (digits, time.time()))
 else:
     with open(os.path.join(config, rest[0])) as given:
         print(given.read())
@@ -179,6 +186,8 @@ answers.bump = [0, "0\\n"];
 answers.cutfirst = [0, "x\\n"];
 answers.ahead = [0, new Date(Date.now() + 3000).toISOString() + "\\n"];
 if (command === "keep") (writeFileSync(config + "/kept", token), (answers.keep = [0, ""]));
+const summary = process.env.HOME + "/.local/state/agent-orchestration/.worktrees-ab.json";
+if (command === "summary") (writeFileSync(summary, \`{"repo": "ab", "at": \${Date.now()}}\\n\`), (answers.summary = [0, ""]));
 if (command === "list") answers.list = [0, [...readdirSync(config + "/drops").sort(), "extra"].join("\\n") + "\\n"];
 const [exit, stdout] = answers[command] ?? [0, randomUUID() + "\\n"];
 const answer = { deferred: false, exit, stdout, stderr: "" };
@@ -436,6 +445,7 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
       ["late"],
       ["bump"],
       ["ahead"],
+      ["summary"],
     ].map((argv) => ({ argv, cwd: fixture.work }));
     const options = { ...fixture.options, orch, engine: [process.execPath, engine] };
     const rows = replayed(fixture, calls, options);
@@ -444,7 +454,8 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
     // Python dropped, not the one its second run dropped. The dropped file's name is random. The
     // second run of `late` prints its time after the first window, still hidden, and the second run
     // of `bump` starts from the count the first one did. The engine's time three seconds ahead is
-    // outside the first window, so the later window of Python's second run does not hide it.
+    // outside the first window, so the later window of Python's second run does not hide it. The
+    // engine's time in milliseconds is not one of Python's times in seconds.
     const where = (differences: Row["differences"]) =>
       differences.map((at) => ("line" in at ? `${at.where} ${at.line}` : `${at.where}`));
     assert.deepEqual(
@@ -459,6 +470,7 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
         ["late", "diverged", ["stdout 1"]],
         ["bump", "diverged", ["tree"]],
         ["ahead", "diverged", ["stdout 1"]],
+        ["summary", "diverged", ["tree 1"]],
       ],
     );
   }));
