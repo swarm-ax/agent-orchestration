@@ -15,10 +15,29 @@ const credentialKeys = new Set([
   "x-amz-security-token",
 ]);
 
+// Of the letters Python's casefold turns into ASCII, toLowerCase leaves these (it lowers `ẞ` to `ß`).
+// Every other non-ASCII letter stays non-ASCII on both sides, so it never names a credential field.
+const FOLDS: Readonly<Record<string, string>> = {
+  "\u00df": "ss",
+  "\u017f": "s",
+  "\ufb00": "ff",
+  "\ufb01": "fi",
+  "\ufb02": "fl",
+  "\ufb03": "ffi",
+  "\ufb04": "ffl",
+  "\ufb05": "st",
+  "\ufb06": "st",
+};
+const unfolded = pythonRegex("[\u00df\u017f\ufb00-\ufb06]", "g");
+/** `str.casefold` wherever it yields ASCII, which is all a credential key match needs. */
+const casefold = (text: string): string =>
+  text.toLowerCase().replace(unfolded, (letter) => FOLDS[letter] ?? letter);
+
+/** `unquote_plus(key).casefold()`; a key that fails to decode holds `%` or U+FFFD there. */
 function queryKey(key: string): string {
   const plus = key.replaceAll("+", " ");
   try {
-    return decodeURIComponent(plus).toLowerCase();
+    return casefold(decodeURIComponent(plus));
   } catch {
     return plus.toLowerCase();
   }
