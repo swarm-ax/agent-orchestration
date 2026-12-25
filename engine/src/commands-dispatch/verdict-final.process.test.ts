@@ -117,6 +117,7 @@ const cases: Case[] = [
     ),
   }),
   made({ name: "a never preference", files: { "assets.yaml": preferred("never") } }),
+  held("an empty preference", { files: { "assets.yaml": preferred("null") } }),
   held("the once preference", { files: { "assets.yaml": preferred("once") } }),
   held("a once policy not committed", {
     policy: 'Review-options: {"post_cap_fix_review": "once"}',

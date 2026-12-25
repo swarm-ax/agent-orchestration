@@ -14,8 +14,9 @@ const UNMODELLED = ["post_cap_fix_review", "skill-version"];
 /** Defers unless neither the preferences nor any policy the target could be read from turn the
  * correction cycle on. Python reads the target's policy from a fetched ref, or asks the remote. */
 export function requireNoCorrection(assets: YamlMap, env: DispatchEnv): void {
-  if ((preference(assets, "review.post_cap_fix_review") ?? "never") !== "never")
-    deferNow("the correction cycle needs Python");
+  // An explicit null is not "never": Python refuses it.
+  const mode = preference(assets, "review.post_cap_fix_review");
+  if (mode !== undefined && mode !== "never") deferNow("the correction cycle needs Python");
   const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
   const remotes = git(where, ["remote"]).stdout.split("\n").filter(Boolean);
   const unknown = (name: string): boolean =>
