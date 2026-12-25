@@ -16,7 +16,12 @@ const SKILL_MD = new URL("../../../../skills/agent-orchestration/SKILL.md", impo
   .pathname;
 const LOCK_MOD = new URL("./lock.ts", import.meta.url).href;
 const ENTRY_MOD = new URL("./entry-k5.ts", import.meta.url).href;
-const SKILL_VERSION = /^  version:\s*"([^"]+)"/m.exec(readFileSync(SKILL_MD, "utf8"))?.[1] ?? "";
+const TX_MOD = new URL("./transaction.ts", import.meta.url).href;
+const SKILL_VERSION =
+  readFileSync(SKILL_MD, "utf8")
+    .split("\n")
+    .find((l) => l.startsWith("  version: "))
+    ?.split('"')[1] ?? "";
 const NOW = "2026-12-25T10:00:00+00:00";
 const HOST_ID = "0123456789abcdef0123456789abcdef";
 
@@ -227,9 +232,23 @@ withAssetsLock(process.argv[1], () => {
         "--input-type=module",
         "-e",
         `import { runExhaust } from ${JSON.stringify(ENTRY_MOD)};
+import { nodeAssetsFileOps } from ${JSON.stringify(TX_MOD)};
+const baseOps = nodeAssetsFileOps();
+let signaled = false;
+const ops = {
+  ...baseOps,
+  lstat: (path) => {
+    if (!signaled && path === process.argv[1]) {
+      signaled = true;
+      process.stderr.write("WAITING\\n");
+    }
+    return baseOps.lstat(path);
+  },
+};
 const res = runExhaust(
   ["claude", "resets in 2h", "--run-id", "lk1", "--repo", "demo", "--assets", process.argv[1], "--now", ${JSON.stringify(NOW)}],
   ${JSON.stringify(sb.env)},
+  { ops },
 );
 process.stdout.write(JSON.stringify(res));`,
         sb.assets,
@@ -240,8 +259,8 @@ process.stdout.write(JSON.stringify(res));`,
     contender.stdout.on("data", (c: Buffer) => {
       out += c.toString("utf8");
     });
-    // Let contender enter lock K wait, then mutate assets.yaml to a deferred shape and release lock K.
-    await new Promise((r) => setTimeout(r, 150));
+    // Wait until preflight has passed and the contender is entering lock K wait.
+    await waitLine(contender.stderr, "WAITING\n");
     writeFileSync(sb.assets, mutated, "utf8");
     holder.stdin.write("release\n");
     holder.stdin.end();

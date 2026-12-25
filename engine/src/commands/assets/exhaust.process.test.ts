@@ -27,7 +27,11 @@ const SKILL_MD = new URL("../../../../skills/agent-orchestration/SKILL.md", impo
   .pathname;
 const NOW = "2026-12-25T10:00:00+00:00";
 const HOST_ID = "0123456789abcdef0123456789abcdef";
-const SKILL_VERSION = /^  version:\s*"([^"]+)"/m.exec(readFileSync(SKILL_MD, "utf8"))?.[1] ?? "";
+const SKILL_VERSION =
+  readFileSync(SKILL_MD, "utf8")
+    .split("\n")
+    .find((l) => l.startsWith("  version: "))
+    ?.split('"')[1] ?? "";
 
 function runInWriteScope<T>(fn: () => T): { result: T; guard: string | undefined } {
   resetWrite();
