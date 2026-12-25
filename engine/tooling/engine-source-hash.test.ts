@@ -4,9 +4,11 @@ import { resolve } from "node:path";
 import test from "node:test";
 
 import {
+  RELEASE_PINS,
   SOURCE_HASH_INPUTS,
   computeSourceHash,
   extractRelativeImports,
+  extractWorkflowPins,
   type RepoSnapshot,
   type SourceHashInput,
 } from "./engine-source-hash.ts";
@@ -536,4 +538,17 @@ void test("RELEASE_PINS tracks build-node-bundle.ts regardless of command prefix
     lookalikeHash,
     "lookalike filename must not match build-node-bundle-cmd",
   );
+});
+
+void test("real engine-release.yml yields non-empty values for every RELEASE_PINS command rule", () => {
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  const rel = ".github/workflows/engine-release.yml";
+  const releaseText = readFileSync(resolve(repoRoot, rel), "utf8");
+  const cmdPins = extractWorkflowPins(rel, releaseText, RELEASE_PINS)
+    .map((entry) => entry.split("\0"))
+    .filter((parts) => (parts[2] ?? "").endsWith("-cmd"));
+  assert.ok(cmdPins.length >= 2, "expected native-build-cmd and build-node-bundle-cmd rules");
+  for (const [, , name = "", value = ""] of cmdPins) {
+    assert.ok(value.length > 0, `expected non-empty ${name} pin in ${rel}`);
+  }
 });
