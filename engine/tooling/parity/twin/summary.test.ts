@@ -1,6 +1,7 @@
 // #617 twin replay T3a: the report by form (command and subcommand). Real distinct calls, real
 // calls in all and generated calls are counted apart and judged apart: a form passes with at least
-// the minimum of distinct compared calls, none diverged and none deferred but wrote. Skipped calls
+// the minimum of distinct calls answered equal, none diverged and none deferred but wrote; a call
+// deferred without writing never counts toward it. Skipped calls
 // are counted by form and reason. A command `orch.py` does not name is the form `other`. The report
 // holds only counts and fixed words, names the engine that ran, and says what the boxes leave out.
 // A call Python does not repeat is neither compared nor failed, and the report says where it differs;
@@ -92,7 +93,7 @@ void test("real distinct, real total, skipped and generated calls are counted by
   assert.deepEqual(forms.get("other")?.skipped, { variable: 0, pattern: 0, unparsed: 5 });
 });
 
-void test("each source of a form is judged apart, and too few compared calls never pass", () => {
+void test("each source of a form is judged apart, and too few calls answered equal never pass", () => {
   const forms = tally(
     {
       real: [
@@ -109,17 +110,17 @@ void test("each source of a form is judged apart, and too few compared calls nev
     KNOWN,
   );
   assert.deepEqual(report(forms, 2, "node", { unreadable: 3, probes: 0 }), [
-    "twin replay: a form passes with at least 2 distinct compared calls, 0 diverged and 0 deferred but wrote; real and generated calls are judged apart",
+    "twin replay: a form passes with at least 2 distinct calls answered equal, 0 diverged and 0 deferred but wrote; calls deferred without writing, not reproducible or without a working folder never count toward it; real and generated calls are judged apart",
     "engine: node",
     "unreadable transcripts: 3",
     "excluded calls: 0 of --self-check, the native binary's probe, not an orch.py call",
     "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace, with only the paths the call names under /tmp and an empty runtime folder, so what needs the daemon or a live lock holder is not compared",
     "board: real 1 distinct of 4 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-    "classify: real 2 distinct of 4 calls (1 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 1 distinct; real pass, generated fail",
+    "classify: real 2 distinct of 4 calls (1 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 1 distinct; real too few calls, generated fail",
     "item handoff: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 1 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real fail, generated too few calls",
     "item ready: real 2 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 1 diverged, 0 no working folder, 0 not reproducible); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real fail, generated too few calls",
     "policy: real 0 distinct of 0 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-    "real: 1 pass, 2 fail, 2 too few calls; generated: 0 pass, 1 fail, 4 too few calls",
+    "real: 0 pass, 2 fail, 3 too few calls; generated: 0 pass, 1 fail, 4 too few calls",
   ]);
   assert.match(
     report(forms, 1, "node", { unreadable: 0, probes: 0 })[5] ?? "",
@@ -147,7 +148,19 @@ void test("each source of a form is judged apart, and too few compared calls nev
   assert.equal(exitCode(generated, 1), 0, "generated calls never fail the real report");
   const other = (verdict: Verdict) =>
     tally({ real: [real("no-such", 1, verdict)], generated: [], skipped: [] }, KNOWN);
-  assert.equal(exitCode(other("deferred without writing"), 1), 1, "other alone never passes");
+  assert.equal(exitCode(other("answered equal"), 1), 1, "other alone never passes");
+  const only = (...verdicts: Verdict[]) =>
+    tally(
+      {
+        real: verdicts.map((verdict, at) => real(`policy ${at}`, 1, verdict)),
+        generated: [],
+        skipped: [],
+      },
+      KNOWN,
+    );
+  assert.equal(exitCode(only("deferred without writing", "deferred without writing"), 1), 1);
+  assert.equal(exitCode(only("answered equal", "deferred without writing"), 2), 1);
+  assert.equal(exitCode(only("answered equal", "deferred without writing"), 1), 0);
   const both = new Map([...policy, ...other("diverged")]);
   assert.equal(exitCode(both, 1), 1, "other still fails the report");
 });

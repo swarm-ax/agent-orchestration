@@ -9,8 +9,9 @@
 // compared like Node's, and a run cut at its time limit is no answer. A call the engine answers
 // otherwise runs on Python again from the same start: where Python's two runs differ is not
 // compared, so a random value makes a call not reproducible, while a line Python repeats still
-// counts, and the third copy keeps Python's state for the next call. Without a working bwrap the
-// replay refuses before it copies anything.
+// counts, and the third copy keeps Python's state for the next call. A first or second Python run
+// cut at its time limit tells nothing, and the second run's later window hides no time of the first
+// runs. Without a working bwrap the replay refuses before it copies anything.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -84,10 +85,12 @@ exec python3 -I "$AO_PYTHON_CLI" "$@"
 // from its environment, or a fresh id, fails with exit 3, writes a fresh id into its copy, and
 // dials the daemon unless told not to. It also prints a random token between two fixed lines, keeps
 // one in a file, drops a file with a random name, lists the dropped files, prints its time later on
-// the third copy, counts its calls in its copy, and stalls on the third copy. Its engine prints the
-// time or a fresh id, fails alike, defers the write, and dials alike; it prints its own token,
-// after the wrong last line for `badtoken`, keeps its own, answers `drop`, `slow`, `late` and
-// `bump` otherwise without writing, and lists one file too many.
+// the third copy, counts its calls in its copy, stalls on the third copy, stalls on its own copy for
+// `cutfirst`, and prints its time only after a pause on the third copy for `ahead`. Its engine
+// prints the time or a fresh id, fails alike, defers the write, and dials alike; it prints its own
+// token, after the wrong last line for `badtoken`, keeps its own, answers `drop`, `slow`, `late`
+// and `bump` otherwise without writing, lists one file too many, answers `cutfirst` as the third
+// copy does, and prints a time three seconds ahead for `ahead`.
 const STAMPS = `import datetime, os, secrets, socket, sys, time, uuid
 command, *rest = sys.argv[1:]
 if rest == ["--now"]:
@@ -137,6 +140,15 @@ elif command == "slow":
     if os.environ["TMPDIR"].endswith("again.tmp"):
         time.sleep(30)
     print("x")
+elif command == "cutfirst":
+    if os.environ["TMPDIR"].endswith("python.tmp"):
+        time.sleep(30)
+    print("x")
+elif command == "ahead":
+    if os.environ["TMPDIR"].endswith("again.tmp"):
+        time.sleep(3.5)
+    stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
+    print(stamp.replace("+00:00", "Z"))
 elif command == "list":
     print("\\n".join(sorted(os.listdir(os.path.join(config, "drops")))))
 else:
@@ -164,6 +176,8 @@ answers.drop = [0, "not dropped\\n"];
 answers.slow = [0, "y\\n"];
 answers.late = [0, "never\\n"];
 answers.bump = [0, "0\\n"];
+answers.cutfirst = [0, "x\\n"];
+answers.ahead = [0, new Date(Date.now() + 3000).toISOString() + "\\n"];
 if (command === "keep") (writeFileSync(config + "/kept", token), (answers.keep = [0, ""]));
 if (command === "list") answers.list = [0, [...readdirSync(config + "/drops").sort(), "extra"].join("\\n") + "\\n"];
 const [exit, stdout] = answers[command] ?? [0, randomUUID() + "\\n"];
@@ -421,6 +435,7 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
       ["list"],
       ["late"],
       ["bump"],
+      ["ahead"],
     ].map((argv) => ({ argv, cwd: fixture.work }));
     const options = { ...fixture.options, orch, engine: [process.execPath, engine] };
     const rows = replayed(fixture, calls, options);
@@ -428,7 +443,8 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
     // `read` reads Python's token, not the one Python's second run kept, and `list` lists the file
     // Python dropped, not the one its second run dropped. The dropped file's name is random. The
     // second run of `late` prints its time after the first window, still hidden, and the second run
-    // of `bump` starts from the count the first one did.
+    // of `bump` starts from the count the first one did. The engine's time three seconds ahead is
+    // outside the first window, so the later window of Python's second run does not hide it.
     const where = (differences: Row["differences"]) =>
       differences.map((at) => ("line" in at ? `${at.where} ${at.line}` : `${at.where}`));
     assert.deepEqual(
@@ -442,11 +458,12 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
         ["list", "diverged", ["stdout 3"]],
         ["late", "diverged", ["stdout 1"]],
         ["bump", "diverged", ["tree"]],
+        ["ahead", "diverged", ["stdout 1"]],
       ],
     );
   }));
 
-void test("a second Python run cut at its time limit leaves the call diverged", () =>
+void test("a first or second Python run cut at its time limit leaves the call diverged", () =>
   inFakeHome((fixture) => {
     const [orch, engine] = [join(fixture.top, "stamps.py"), join(fixture.top, "stamps.mjs")];
     writeFileSync(orch, STAMPS);
@@ -457,11 +474,15 @@ void test("a second Python run cut at its time limit leaves the call diverged", 
       engine: [process.execPath, engine],
       timeoutMs: 5000,
     };
-    const rows = replayed(fixture, [{ argv: ["slow"], cwd: fixture.work }], options);
+    const calls = [["slow"], ["cutfirst"]].map((argv) => ({ argv, cwd: fixture.work }));
+    const rows = replayed(fixture, calls, options);
     if (rows !== undefined)
       assert.deepEqual(
         rows.map((row) => [row.verdict, row.differences]),
-        [["diverged", [{ where: "stdout", line: 1 }]]],
+        [
+          ["diverged", [{ where: "stdout", line: 1 }]],
+          ["diverged", [{ where: "exit" }, { where: "stdout", line: 1 }]],
+        ],
       );
   }));
 
