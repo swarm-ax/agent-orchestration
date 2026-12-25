@@ -40,12 +40,21 @@ function deferred(
   return [out, readFileSync(ledger, "utf8"), existsSync(`${ledger}.reviews.lock.sqlite`)];
 }
 
-void test("a self-review on a host without an identity defers before the round's lines: Python makes the identity, then writes (b4i-r1 F2)", () => {
+void test("a self-review on a host without an identity creates host-id and records the row", () => {
   const { cwd, base, head, keys } = pr("e2e-no-host");
   const [ns] = namespaces(cwd, [["--ref", "main", "--run-id", "s1", "--self"]]) as [Row];
   const home = homeOf(String(ns.ledger), "e2e-no-host-home");
   const state = { ...stateOf(keys.repo, "main"), warning: "drift" };
-  assert.deepEqual(deferred(ns, state, { cwd, base, head }, { HOME: home }), [[], "", false]);
+  const got = run(ns, state, { cwd, base, head }, undefined, null, undefined, [], { HOME: home });
+  assert.equal(got.rc, 0);
+  const created = readFileSync(
+    join(home, ".local/state/agent-orchestration/host-id"),
+    "utf8",
+  ).trim();
+  assert.equal(created.length, 32);
+  const entry = got.ledger.at(-1);
+  assert.ok(entry !== undefined);
+  assert.equal(entry.host_id, created);
 });
 
 void test("an ordered ledger and ledger preferences the append does not mirror defer before the reviews lock", () => {

@@ -52,7 +52,14 @@ export type Dispatch = (
 export type Follow = (
   argv: readonly string[],
   ctx: { env: Env; cwd: string; read: ReadBytes; stderr: (text: string) => void },
+  py?: readonly string[],
 ) => Promise<number | undefined>;
+type BridgeHook = (
+  argv: readonly string[],
+  ctx: Pick<WireOptions, "stdout" | "stderr"> & { env: Env; cwd: string; read: ReadBytes },
+) =>
+  | { status: "exit"; code: number }
+  | { status: "run"; argv: string[]; pythonPrefix?: readonly string[] | undefined };
 
 export interface WireOptions extends Hosting {
   /** Loads the handlers once the settings opt in; the default engine never calls it. */
@@ -63,8 +70,8 @@ export interface WireOptions extends Hosting {
   cwd?: string;
   /** Reads the assets file: bytes, `undefined` when it does not exist, a throw when unreadable. */
   read?: ReadBytes;
-  stdout?: (text: string) => void;
-  stderr?: (text: string) => void;
+  stdout?: ((text: string) => void) | undefined;
+  stderr?: ((text: string) => void) | undefined;
   /** Runs Python for a comparison; defaults to the bridge. */
   python?: (argv: readonly string[]) => Captured | undefined;
   /** Picks the sampled calls; defaults to `Math.random`. */
@@ -73,6 +80,7 @@ export interface WireOptions extends Hosting {
   proven?: ReadonlySet<string>;
   /** Release exclusions: commands whose native build has a compiler gap. Defaults to `NODE_SLICES`. */
   nodeSlices?: readonly string[];
+  beforeRun?: BridgeHook;
 }
 
 const ported = new Set<string>(PORTED_COMMANDS);
@@ -188,6 +196,7 @@ interface Call {
   /** Why the call is Python's when the engine may not answer it. */
   held: string;
   record: (outcome: Outcome) => void;
+  py?: readonly string[] | undefined;
 }
 
 /** Runs the handler; `undefined` when a form that is only compared failed to load or run. */
@@ -213,19 +222,21 @@ function shadowCall(
   argv: readonly string[],
   options: WireOptions,
   run: Pick<Comparison, "env" | "cwd" | "engine">,
+  prefix?: readonly string[],
 ) {
+  const pyArgv = prefix !== undefined ? [...prefix, ...argv] : argv;
   const bridge = options.python ?? ((all) => captureDispatch(all, options.native));
   return compare({
     ...run,
     argv,
-    python: () => bridge(argv),
+    python: () => bridge(pyArgv),
     // Python's piped stderr is written as it goes, its stdout at exit.
     print: (stdout, stderr) => {
       write(options.stderr, process.stderr, stderr);
       if (options.stdout !== undefined) write(options.stdout, process.stdout, stdout);
       if (options.stdout !== undefined || delivered(stdout)) return undefined;
       // Python, with the same stdout, fails as it would alone.
-      const again = captureDispatch(argv, options.native, "inherit");
+      const again = captureDispatch(pyArgv, options.native, "inherit");
       if (again === undefined) return undefined;
       write(options.stderr, process.stderr, again.stderr.subarray(stderr.length));
       return again.code;
@@ -289,7 +300,7 @@ async function answer(
     }
     if (call.shadow) {
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
-      const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } });
+      const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } }, call.py);
       if (done !== undefined) {
         record({ exit: done.exit, ms, shadow: done.verdict });
         return done.exit;
@@ -374,6 +385,12 @@ export async function runPorted(
     record({ defer: held });
     return undefined;
   }
+  const bridged =
+    options.beforeRun !== undefined && command !== "check" && (command !== "select" || shadow)
+      ? options.beforeRun(argv, { env, cwd, read, stdout: options.stdout, stderr: options.stderr })
+      : { status: "run" as const, argv, pythonPrefix: undefined };
+  if (bridged.status === "exit") return bridged.code;
+  const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
     const route: RouteContext = {
       assets: loaded.assets,
@@ -382,11 +399,10 @@ export async function runPorted(
       nodeAvailable: options.node,
       nodeSlices: options.nodeSlices ?? NODE_SLICES,
     };
-    const handled = await answer(argv, options, { route, env, cwd, ...call });
+    const handled = await answer(runArgv, options, { route, env, cwd, py, ...call });
     if (handled !== undefined) return handled;
   }
-  if (follow !== undefined) {
-    return follow(argv.slice(1), { env, cwd, read, stderr: options.stderr ?? note });
-  }
+  if (follow !== undefined)
+    return follow(runArgv.slice(1), { env, cwd, read, stderr: options.stderr ?? note }, py);
   return undefined;
 }

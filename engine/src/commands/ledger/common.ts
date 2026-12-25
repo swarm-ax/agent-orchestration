@@ -8,7 +8,14 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
 import { flagStamp, localStamp } from "./clock.ts";
 import type { LogAssets } from "./log-assets.ts";
-import { AppendFailed, appendLine, hostId, ledgerPath, rolledUp } from "./store.ts";
+import {
+  AppendFailed,
+  appendLine,
+  hostLine,
+  ledgerPath,
+  prepareHostId,
+  rolledUp,
+} from "./store.ts";
 
 export type LedgerMutationEnv = LedgerEnv & {
   /** The caller's environment: HOME, XDG_STATE_HOME, AO_HOST_ID, the assets variable, GIT_*. */
@@ -54,14 +61,14 @@ export function ledgerAt(assets: LogAssets, ledger: string): Target {
   return { ledger, real, rotateAt: assets.rotateAt, check };
 }
 
-/**
- * One append under the lock, after `check` ran again there: the layout may have changed while this
- * writer waited. A full ledger rotates there first. Once the first byte may be written a failure is loud, never a defer.
- */
-export function write(target: Target, line: string, env: LedgerMutationEnv): void {
+export function writeWithHost(
+  target: Target,
+  makeLine: (host: string) => string,
+  env: LedgerMutationEnv,
+): void {
   try {
-    const { real, check, rotateAt } = target;
-    appendLine(real, line, env.durable !== false, check, undefined, rotateAt);
+    const line = hostLine(env.env, makeLine);
+    appendLine(target.real, line, env.durable !== false, target.check, undefined, target.rotateAt);
   } catch (error) {
     if (!(error instanceof AppendFailed)) throw error;
     const action = `action: inspect ${target.ledger} before any rerun`;
@@ -69,13 +76,8 @@ export function write(target: Target, line: string, env: LedgerMutationEnv): voi
   }
 }
 
-/** The keys the store adds to every row: host, a fresh idempotency key and the skill version. */
-export function sealed(env: LedgerMutationEnv): Record<string, string> {
-  const host = hostId(env.env);
+export function sealParts(env: LedgerMutationEnv): { key: string; version: string } {
+  prepareHostId(env.env);
   if (!VERSION.test(env.skillVersion)) deferNow("skill version needs Python");
-  return {
-    host_id: host,
-    idempotency_key: randomUUID().replaceAll("-", ""),
-    skill_version: env.skillVersion,
-  };
+  return { key: randomUUID().replaceAll("-", ""), version: env.skillVersion };
 }

@@ -1,7 +1,13 @@
 import { refuse } from "../../commands-ledger/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { ledgerBeside, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
+import {
+  ledgerBeside,
+  sealParts,
+  stampOf,
+  writeWithHost,
+  type LedgerMutationEnv,
+} from "./common.ts";
 import { logFriction, logRevert } from "./friction.ts";
 import { logAssets, providerInstance, type LogAssets } from "./log-assets.ts";
 import {
@@ -329,10 +335,20 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
       quota_multiplier: receipt.multiplier,
       ...failure.inferred,
       ...(ref !== "" && prior === undefined ? { ref_identity: item.own } : {}),
-      ...sealed(env),
     };
+    const seal = sealParts(env);
     const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, item.ref, role) : [];
-    write(target, rowOf(flags, ts, event, repo, item, prior, tail), env);
+    writeWithHost(
+      target,
+      (host) =>
+        rowOf(flags, ts, event, repo, item, prior, {
+          ...tail,
+          host_id: host,
+          idempotency_key: seal.key,
+          skill_version: seal.version,
+        }),
+      env,
+    );
     const logged = `logged ${event} (${repo}) -> ${target.ledger}`;
     return handled(0, [...failure.warnings, ...warnings, ...failure.notes, logged]);
   });

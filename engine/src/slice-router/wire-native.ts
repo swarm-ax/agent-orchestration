@@ -1,3 +1,4 @@
+import { applyDiscoveryBridge } from "./bridge-discovery.ts";
 import { NODE_SLICES } from "./router.ts";
 import { runPorted, type Dispatch } from "./wire.ts";
 
@@ -19,4 +20,10 @@ async function load(): Promise<Dispatch> {
 }
 
 export const runNativePorted = (argv: readonly string[]): Promise<number | undefined> =>
-  runPorted(argv, { native: true, node: false, nodeSlices: NODE_SLICES, load });
+  runPorted(argv, {
+    native: true,
+    node: false,
+    nodeSlices: NODE_SLICES,
+    load,
+    beforeRun: applyDiscoveryBridge,
+  });

@@ -82,9 +82,7 @@ const deferred: Case[] = [
   no("a lock that is a directory", U(), files({ [`${LOCK}/x`]: "" })),
   no("/dev/zero as the ledger", U("--ledger", "/dev/zero")),
   no("a ledger below a file", U("--ledger", "f/l.jsonl"), files({ "work/f": "x" })),
-  no("a ledger directory that is missing", U("--ledger", "nowhere/l.jsonl")),
   ...each(["..", "."], (name) => no(`a ledger named ${name}`, U("--ledger", name))),
-  no("no host identity yet", U(), { bare: true }),
   no("a host identity with spaces", U(), files({ [`${STATE}host-id`]: "a b\n" })),
   no("an empty host identity", U(), files({ [`${STATE}host-id`]: "\n" })),
   ...each([".order", ".usage.jsonl", ".archive-0000000000000001", ".rollup", ".x"], (tail) =>
