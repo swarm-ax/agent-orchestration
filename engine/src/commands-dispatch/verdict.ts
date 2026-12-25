@@ -1,6 +1,7 @@
 // The `ok` verdict of a worker dispatch checked against its receipt: all heavy ledger reading runs
 // outside the lock on a single governance view, with fail-closed tail checks under the lock.
 import { preference } from "../core/entry.ts";
+import type { GitQuery } from "./dispatch-ledger.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import {
   deferNow,
@@ -19,13 +20,11 @@ import { record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write
 
 type Args = ReturnType<typeof readArgs>;
 
-const GIT_ENV = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CONFIG"];
-
 function decide(args: Args, accepted: Accepted, env: DispatchEnv): ReadyAttempt {
   const vars = env.env ?? deferNow("no environment");
-  if (GIT_ENV.some((k) => vars[k] !== undefined)) deferNow("git environment needs Python");
   if (args.flags.has("--observed") || args.flags.has("--resumed")) deferNow("observed or resumed");
-  const checked = requireWorker(args, accepted, env);
+  const gitQueries: GitQuery[] = [];
+  const checked = requireWorker(args, accepted, env, gitQueries);
   const { assets, assetsPath, row, ledger, view } = accepted;
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
   const observed = {
@@ -37,12 +36,12 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): ReadyAttempt 
   };
   const settings = verified(row, observed, assets, assetsPath);
   const budget = budgetOptions(assets, env);
-  const slot = finalSlot(args, checked.run, assets, env);
+  const slot = finalSlot(args, checked.run, assets, env, gitQueries);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   requireNoHold(ledger, checked.subject);
   const { now, harness } = stampAndHarness(args, vars, env.cwd, assetsPath);
   if (view.malformed !== 0) deferNow("ledger line needs Python");
-  const { shadowed, rounds, foreign, claim } = shadowOf(
+  const { shadowed, rounds, claim } = shadowOf(
     view.entries.map(({ row: r, text }) => ({ row: r, text })),
     row.run_id,
     checked.subject,
@@ -51,11 +50,6 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): ReadyAttempt 
     now,
     checked.bound,
   );
-  if (
-    accepted.side.defer === "all" ||
-    (accepted.side.defer === "refs" && (slot !== undefined || foreign))
-  )
-    deferNow("git state needs Python");
   if (checked.bound !== undefined && shadowed) deferNow("receipt shadow needs Python");
   if (checked.role === "implementer")
     checkRetroEntries(view.entries, ledger, checked.subject.repo, checked.subject.ref, assets);
@@ -86,7 +80,7 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): ReadyAttempt 
     [row.run_id, checked.run, checked.bound?.workerRun],
     rounds,
   );
-  return { plan, accepted, invalidates };
+  return { plan, accepted, invalidates, gitQueries };
 }
 
 export function runVerdict(

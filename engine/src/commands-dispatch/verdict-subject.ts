@@ -8,7 +8,7 @@ import {
   parseGithubRemote,
   sameIdentity,
 } from "../host/other-identity.ts";
-import { otherItems } from "../host/other-items.ts";
+import { otherItems, type GitQuery } from "../host/other-items.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
@@ -45,7 +45,13 @@ export function numbered(number: string): (label: string) => boolean {
   return (label) => spelled.test(label);
 }
 
-export function subjectOf(ref: string, repo: string, assets: YamlMap, env: DispatchEnv): Subject {
+export function subjectOf(
+  ref: string,
+  repo: string,
+  assets: YamlMap,
+  env: DispatchEnv,
+  queries?: GitQuery[],
+): Subject {
   const [, path = "", number = ""] = PULL.exec(ref) ?? deferNow("ref form needs the claim rules");
   const where = { cwd: env.cwd, env: env.env ?? deferNow("no environment") };
   const aliases = repoAliases(assets);
@@ -70,7 +76,7 @@ export function subjectOf(ref: string, repo: string, assets: YamlMap, env: Dispa
   const remotes = parsedRemotes.every((item): item is string => item !== undefined)
     ? new Set(parsedRemotes)
     : undefined;
-  const elsewhere = otherItems({ repo, number, alias, where, ref, path, remotes });
+  const elsewhere = otherItems({ repo, number, alias, where, ref, path, remotes, queries });
   const sameRow = (row: Record<string, unknown>): boolean =>
     classifyOwnRow(row, { repo, ref, path, number });
   const unverifiedReceipt = (row: Record<string, unknown>): boolean =>

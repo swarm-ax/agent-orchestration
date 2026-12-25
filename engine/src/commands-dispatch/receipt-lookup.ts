@@ -10,7 +10,6 @@ import {
   loadDispatchLedger,
   type DispatchLedgerView,
   type LedgerEntry,
-  type SideStamps,
 } from "./dispatch-ledger.ts";
 import { requireNoPause } from "./pause-check.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
@@ -192,7 +191,7 @@ export type Accepted = {
   ledger: string;
   plansDir: string;
   view: DispatchLedgerView;
-  side: SideStamps;
+  side: string;
   /** The existing `select` row carrying `worker_run`, when unique. */
   bound?: BoundSelect;
   /** Total `select` rows sharing `run_id` with this receipt. */

@@ -125,7 +125,10 @@ process.stdout.write(runDispatchCheck(...${JSON.stringify(call)}).status);`;
     const pySide = side.python(args);
     const pyOracle = oracle.python(args);
     assert.equal(pyOracle.status, 3, `expected Python hold review (rc 3): ${pyOracle.stdout}`);
-    assert.deepEqual([pySide.status, pySide.stdout], [pyOracle.status, pyOracle.stdout]);
+    assert.deepEqual(
+      [pySide.status, pySide.stdout.replaceAll(side.home, "<HOME>")],
+      [pyOracle.status, pyOracle.stdout.replaceAll(oracle.home, "<HOME>")],
+    );
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }

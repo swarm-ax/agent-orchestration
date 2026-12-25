@@ -231,15 +231,6 @@ await test("F2: catalog.local.yaml appearing next to assets.yaml between preload
   );
 });
 
-await test("F3: git remote URL changed in .git/config between preload and lock is caught", () => {
-  runDiff(
-    { name: "f3-remote", ledger: lines(receipt()), env: handedOff },
-    flags(),
-    "beforeLock",
-    (b) => b.repo.git("remote", "set-url", "origin", "https://github.com/o/other.git"),
-  );
-});
-
 await test("F3: final-review policy commit on another branch (without touching HEAD) and refs/remotes/*/HEAD are caught", () => {
   runDiff(
     { name: "f3-branch", ledger: "", env: handedOff },
@@ -275,27 +266,42 @@ await test("F3: final-review policy commit on another branch (without touching H
   );
 });
 
-await test("F3: linked worktree commondir remote and branch ref changes are caught", () => {
+await test("F3: linked worktree final-review remote HEAD deletion is caught via git query replay", () => {
   const base = realpathSync(mkdtempSync("/tmp/dispatch-e3-wt-"));
   try {
     mkdirSync(join(base, "fast"));
     mkdirSync(join(base, "fresh"));
     const makeWt = (dir: string) => {
-      const box = sandbox({ name: "wt", ledger: lines(receipt()), env: handedOff }, dir);
-      box.repo.commit("seed.txt", "1");
+      let range = { base: "", head: "" };
+      const box = sandbox(
+        {
+          name: "wt",
+          ledger: "",
+          env: handedOff,
+          prepare: (repo) => {
+            range = setupFinalRepo(repo);
+          },
+        },
+        dir,
+      );
+      writeFileSync(join(box.home, "ledger.jsonl"), makeFinalContent(range));
       const wtPath = join(dir, "linked-wt");
       box.repo.git("worktree", "add", "-q", "-b", "wt-branch", wtPath);
-      return { box, wtPath };
+      return { box, wtPath, range };
     };
     const fast = makeWt(join(base, "fast"));
     const fresh = makeWt(join(base, "fresh"));
-    const mutate = (box: Sandbox) =>
-      box.repo.git("remote", "set-url", "origin", "https://github.com/o/other.git");
+    const mutate = (box: Sandbox) => box.repo.git("symbolic-ref", "-d", "refs/remotes/origin/HEAD");
     mutate(fresh.box);
     const st = { injected: false, reloads: 0 };
-    const args = flags();
+    const argsOf = (r: { base: string; head: string }) => [
+      ...flags({ "--base": r.base, "--head": r.head }),
+      "--final-review",
+    ];
+    const fastArgs = argsOf(fast.range);
+    const freshArgs = argsOf(fresh.range);
     const fastRes = runDispatchCheck(
-      args,
+      fastArgs,
       {
         cwd: fast.wtPath,
         assetsPath: fast.box.env.AGENT_ORCHESTRATION_ASSETS,
@@ -313,64 +319,24 @@ await test("F3: linked worktree commondir remote and branch ref changes are caug
         },
       },
     );
-    const freshRes = runDispatchCheck(args, {
+    const freshRes = runDispatchCheck(freshArgs, {
       cwd: fresh.wtPath,
       assetsPath: fresh.box.env.AGENT_ORCHESTRATION_ASSETS,
       repoRoot: fresh.wtPath,
       env: fresh.box.env,
     });
     assert.equal(st.injected, true);
-    assert.ok(st.reloads >= 1, "commondir config change must trigger reload");
+    assert.ok(st.reloads >= 1, "linked worktree remote HEAD deletion must trigger reload");
     assert.equal(fastRes.status, freshRes.status);
     assert.equal(fastRes.status, "defer");
-    const runPy = (wt: { box: Sandbox; wtPath: string }) =>
-      spawnSync("python3", [ORCH, "dispatch-check", ...args], {
+    const runPy = (wt: { box: Sandbox; wtPath: string }, a: string[]) =>
+      spawnSync("python3", [ORCH, "dispatch-check", ...a], {
         cwd: wt.wtPath,
         encoding: "utf8",
         env: wt.box.env,
       });
-    const [pyFast, pyFresh] = [runPy(fast), runPy(fresh)];
+    const [pyFast, pyFresh] = [runPy(fast, fastArgs), runPy(fresh, freshArgs)];
     assert.deepEqual([pyFast.status, pyFast.stdout], [pyFresh.status, pyFresh.stdout]);
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
-});
-
-await test("F3: >128 loose refs defers fail-closed on final-review and GIT_DIR defers", () => {
-  const base = realpathSync(mkdtempSync("/tmp/dispatch-e3-refs-"));
-  try {
-    let range = { base: "", head: "" };
-    const box = sandbox(
-      {
-        name: "many-refs",
-        ledger: "",
-        env: handedOff,
-        prepare: (repo) => {
-          range = setupFinalRepo(repo);
-          const head = repo.git("rev-parse", "HEAD");
-          const refsDir = join(repo.work, ".git/refs/heads/bulk");
-          mkdirSync(refsDir, { recursive: true });
-          for (let i = 0; i < 135; i++) writeFileSync(join(refsDir, `r${i}`), `${head}\n`);
-        },
-      },
-      base,
-    );
-    writeFileSync(join(box.home, "ledger.jsonl"), makeFinalContent(range));
-    const finalArgs = [...flags({ "--base": range.base, "--head": range.head }), "--final-review"];
-    const res = runDispatchCheck(finalArgs, {
-      cwd: box.cwd,
-      assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS,
-      repoRoot: box.work,
-      env: box.env,
-    });
-    assert.equal(res.status, "defer", "final-review with >128 loose refs must defer fail-closed");
-    const envDefer = runDispatchCheck(flags(), {
-      cwd: box.cwd,
-      assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS,
-      repoRoot: box.work,
-      env: { ...box.env, GIT_DIR: join(box.work, ".git") },
-    });
-    assert.equal(envDefer.status, "defer", "GIT_DIR must defer fail-closed");
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

@@ -10,6 +10,7 @@ import { underReviewsLock } from "../commands/review/reviews-lock.ts";
 import {
   checkDispatchTail,
   saveGovernanceCache,
+  type GitQuery,
   type LedgerRevision,
   type TailInvalidates,
 } from "./dispatch-ledger.ts";
@@ -27,7 +28,12 @@ import { underRetroLock } from "./verdict-state.ts";
 const MAX_ATTEMPTS = 3;
 const RETRY_HOLD = "__tail_changed__";
 
-export type ReadyAttempt = { plan: Plan; accepted: Accepted; invalidates: TailInvalidates };
+export type ReadyAttempt = {
+  plan: Plan;
+  accepted: Accepted;
+  invalidates: TailInvalidates;
+  gitQueries: readonly GitQuery[];
+};
 export type PreparedAttempt = ReadyAttempt | DispatchResult;
 type LoopOutcome = DispatchResult | { status: "done"; current: ReadyAttempt; write: ReviewWrite };
 
@@ -50,12 +56,17 @@ function makeWriter({ ledger, assets, assetsPath }: Accepted, env: DispatchEnv):
   return write;
 }
 
-const verifyTail = (real: string, { accepted, invalidates }: ReadyAttempt, env: DispatchEnv) =>
+const verifyTail = (
+  real: string,
+  { accepted, invalidates, gitQueries }: ReadyAttempt,
+  env: DispatchEnv,
+) =>
   checkDispatchTail(real, accepted.view.rev, invalidates, {
     before: accepted.side,
     assetsPath: accepted.assetsPath,
     repoRoot: env.repoRoot,
     plansDir: accepted.plansDir,
+    gitQueries,
   });
 
 const appendBound = (w: ReviewWrite, cur: ReadyAttempt, real: string, rev: LedgerRevision) =>

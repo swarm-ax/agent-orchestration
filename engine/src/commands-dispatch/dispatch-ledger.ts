@@ -26,11 +26,11 @@ import {
 } from "../commands/review/entry-e1.ts";
 import { parseJson } from "../commands/selection/io.ts";
 import { RETAINED, retention, type Row } from "../host/ledger.ts";
+import { replayGitQueries, type GitQuery } from "../host/other-items.ts";
 import { pyStrip } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
 
-export type { LedgerRevision, TailInvalidates };
-export type SideStamps = { readonly stamp: string; readonly defer?: "all" | "refs" };
+export type { GitQuery, LedgerRevision, TailInvalidates };
 export type LedgerEntry = { pos: number; row: Row; text: string | undefined };
 /** `malformed`: 0 = clean, 1 = skipped syntax/non-object, 2 = engine-unparseable (defer before refusal). */
 export type DispatchLedgerView = {
@@ -42,14 +42,12 @@ export type DispatchLedgerView = {
   pending: GovernanceArchiveBatch["pending"];
 };
 
-const MAX_LOOSE_REFS = 128;
 const DROPPED: ReadonlySet<unknown> = new Set<unknown>(GOVERNANCE_DROPPED_EVENTS);
 const fail = (_k: ReadFailure, r: string): never => deferNow(r);
 const isObj = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
 const isIdx = (k: string) => k === String(Number(k) >>> 0) && k !== "4294967295";
 const isSafe = (n: unknown): n is number =>
   typeof n === "number" && Number.isFinite(n) && !Object.is(n, -0);
-const hasInclude = (s: string) => s.toLowerCase().includes("[include");
 const BAD_SIDE = (s: string) => s === ".order" || s === ".usage.jsonl" || s.startsWith(".rollup");
 
 /** Loads governance archives + live file with `seen = { pos: batch.lineCount }`, no locks or cache writes. */
@@ -152,21 +150,6 @@ function fp(path: string): string {
   }
 }
 
-function walkRefs(dir: string, out: string[], left: { n: number }): boolean {
-  try {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      const p = join(dir, e.name);
-      if (e.isDirectory()) {
-        if (!walkRefs(p, out, left)) return false;
-      } else if (--left.n < 0) return false;
-      else out.push(`${p}=${fp(p)}`);
-    }
-  } catch {
-    return true;
-  }
-  return true;
-}
-
 function listDir(dir: string, keep: (n: string) => boolean): string {
   try {
     const names = readdirSync(dir).sort().filter(keep);
@@ -176,43 +159,12 @@ function listDir(dir: string, keep: (n: string) => boolean): string {
   }
 }
 
-function gitFp(root: string): SideStamps {
-  let [dir, raw] = [root, fp(join(root, ".git"))];
-  while (raw === "absent" && dirname(dir) !== dir) raw = fp(join((dir = dirname(dir)), ".git"));
-  const gitDir = raw.startsWith("d:gitdir:")
-    ? resolve(dir, raw.slice(9).trim())
-    : raw.startsWith("s:")
-      ? join(dir, ".git")
-      : undefined;
-  if (gitDir === undefined) return { stamp: "nogit" };
-  const cRaw = fp(join(gitDir, "commondir"));
-  const common = cRaw.startsWith("d:") ? resolve(gitDir, cRaw.slice(2).trim()) : gitDir;
-  const f = (b: string, p: string) => fp(join(b, p));
-  const [cfg, wt] = [f(common, "config"), f(gitDir, "config.worktree")];
-  const parts = ["packed-refs", "reftable/tables.list", "objects/info/alternates"].map((p) =>
-    f(common, p),
-  );
-  parts.push(
-    f(gitDir, "HEAD"),
-    cfg,
-    wt,
-    listDir(join(common, "objects/pack"), () => true),
-  );
-  const [refs, left] = [[] as string[], { n: MAX_LOOSE_REFS }];
-  let ok = walkRefs(join(common, "refs"), refs, left);
-  if (ok && gitDir !== common) ok = walkRefs(join(gitDir, "refs"), refs, left);
-  if (ok) parts.push(refs.sort().join("|"));
-  const defer = hasInclude(cfg) || hasInclude(wt) ? "all" : ok ? undefined : "refs";
-  return defer === undefined ? { stamp: parts.join("|") } : { stamp: parts.join("|"), defer };
-}
-
 export function captureSideStamps(
   assetsPath: string,
   repoRoot: string,
   ledger: string,
   plansDir: string,
-): SideStamps {
-  const git = gitFp(repoRoot);
+): string {
   let real = ledger;
   try {
     real = realpathSync.native(ledger);
@@ -226,29 +178,33 @@ export function captureSideStamps(
     join(repoRoot, ".agents/orchestration.md"),
     `${real}.gates.json`,
   ].map(fp);
-  vals.push(
-    git.stamp,
-    listDir(plansDir, (n) => n.endsWith(".md") || n.endsWith(".threads.json")),
-  );
-  const stamp = vals.join("\x1e");
-  return git.defer === undefined ? { stamp } : { stamp, defer: git.defer };
+  vals.push(listDir(plansDir, (n) => n.endsWith(".md") || n.endsWith(".threads.json")));
+  return vals.join("\x1e");
 }
 
 export function checkDispatchTail(
   real: string,
   beforeRev: LedgerRevision,
   invalidates: TailInvalidates,
-  side?: { before: SideStamps; assetsPath: string; repoRoot: string; plansDir: string },
+  side?: {
+    before: string;
+    assetsPath: string;
+    repoRoot: string;
+    plansDir: string;
+    gitQueries: readonly GitQuery[];
+  },
 ): LedgerRevision | null {
   try {
     if (suffixesOf(real).some(BAD_SIDE)) return null;
   } catch {
     return null;
   }
-  if (side !== undefined) {
-    const now = captureSideStamps(side.assetsPath, side.repoRoot, real, side.plansDir);
-    if (now.defer !== side.before.defer || now.stamp !== side.before.stamp) return null;
-  }
+  if (
+    side !== undefined &&
+    (captureSideStamps(side.assetsPath, side.repoRoot, real, side.plansDir) !== side.before ||
+      !replayGitQueries(side.gitQueries))
+  )
+    return null;
   const rev = captureLedgerRevision(real);
   return unaffectedTail(beforeRev, rev, real, invalidates) ? rev : null;
 }

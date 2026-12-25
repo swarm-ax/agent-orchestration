@@ -197,7 +197,8 @@ const forgeTarget: TargetAxis = {
         ),
     },
     {
-      name: "concurrent edit of checkout HEAD",
+      name: "concurrent unrelated commit on checkout HEAD (disjoint)",
+      disjoint: true,
       apply: (box) => box.repo.commit("extra.txt", "changed"),
     },
     {

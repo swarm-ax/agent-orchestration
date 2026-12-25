@@ -7,7 +7,7 @@ import type { Row } from "../commands/review/projection.ts";
 import { sameRun } from "../commands/review/resolutions.ts";
 import type { YamlMap } from "../core/entry.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
-import { requireNoCorrection } from "./verdict-correction.ts";
+import { requireNoCorrection, type GitQuery } from "./verdict-correction.ts";
 import { type BudgetOptions, capped } from "./verdict-holds.ts";
 import { finalRange, type Slot } from "./verdict-range.ts";
 import { markShadow } from "./verdict-rows.ts";
@@ -32,9 +32,9 @@ function claimSlot(
   budget: BudgetOptions,
   slot: Slot,
   now: string,
-): { claim: Row; shadowed: boolean; rounds: PyObject[]; foreign: boolean } {
+): { claim: Row; shadowed: boolean; rounds: PyObject[] } {
   const caps: PyObject[] = [];
-  const { rounds, round, foreign } = scanItem(entries, run, subject, caps, true);
+  const { rounds, round } = scanItem(entries, run, subject, caps, true);
   // Python validates the rounds whatever their count; the decision, not the count, admits.
   capped(rounds, { repo: subject.repo, ref: subject.ref }, budget);
   const used = (row: PyObject): boolean => {
@@ -63,7 +63,7 @@ function claimSlot(
   };
   for (const [key, value] of Object.entries(bound)) claim.set(key, value);
   if (round) markShadow(claim);
-  return { claim: claim as unknown as Row, shadowed: round, rounds, foreign };
+  return { claim: claim as unknown as Row, shadowed: round, rounds };
 }
 
 /** The final review a dispatch of `run` would claim, once the correction cycle is ruled out. */
@@ -72,10 +72,11 @@ export function finalSlot(
   run: string,
   assets: YamlMap,
   env: DispatchEnv,
+  queries?: GitQuery[],
 ): Slot | undefined {
   const range = finalRange(args);
   if (range === undefined) return undefined;
-  requireNoCorrection(assets, env);
+  requireNoCorrection(assets, env, queries);
   return { ...range, run, selection: flagValue(args, "--selection") ?? "" };
 }
 
@@ -89,8 +90,8 @@ export function shadowOf(
   slot: Slot | undefined,
   now: string,
   bound?: BoundGuard,
-): { shadowed: boolean; rounds: PyObject[]; foreign: boolean; claim?: Row } {
+): { shadowed: boolean; rounds: PyObject[]; claim?: Row } {
   if (slot !== undefined) return claimSlot(entries, run, subject, budget, slot, now);
-  const { rounds, round, foreign } = requireFreshPull(entries, run, subject, budget, bound);
-  return { shadowed: round, rounds, foreign };
+  const { rounds, round } = requireFreshPull(entries, run, subject, budget, bound);
+  return { shadowed: round, rounds };
 }
