@@ -188,5 +188,9 @@ await test("repository ships a verified engine.mjs and engine-node.txt wired int
     /^          node engine\/tooling\/parity\/node-pin-check\.ts "\$\{pin_args\[@\]\}"$/mu,
   );
   assert.doesNotMatch(afterFi, /node-pin-check\.ts.*\|\|/u);
+  assert.match(
+    afterFi,
+    /^          pin_base="\$\{PR_BASE:-\$\{MERGE_GROUP_BASE:-\$\{BASE_REF:\+origin\/\$BASE_REF\}\}\}"$/mu,
+  );
   assert.match(afterFi, /pin_args=\(--base "\$pin_base"\)/u);
 });

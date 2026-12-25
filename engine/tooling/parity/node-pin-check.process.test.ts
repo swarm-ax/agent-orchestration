@@ -63,9 +63,13 @@ function setupGitFixture(t: TestContext) {
 
   const scripts = join(repo, "skills", "agent-orchestration", "scripts");
   mkdirSync(scripts, { recursive: true });
+  writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.7"));
+  runGit(repo, ["add", "-A"], gitEnv);
+  runGit(repo, ["commit", "-q", "-m", "pre-pin"], gitEnv);
+  const prePinCommit = runGit(repo, ["rev-parse", "HEAD"], gitEnv);
+
   const v1Body = "export const release = '0.144.7';\n";
   const v1Sha = sha256(v1Body);
-  writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.7"));
   writeFileSync(join(scripts, "engine.mjs"), v1Body);
   writeFileSync(join(scripts, "engine-node.txt"), `0.144.7 node ${v1Sha}\n`);
   runGit(repo, ["add", "-A"], gitEnv);
@@ -78,7 +82,18 @@ function setupGitFixture(t: TestContext) {
     gitEnv,
   );
   runGit(repo, ["branch", "-M", "main"], gitEnv);
-  return { scratch, bare, repo, scripts, fakeBin, gitEnv, baseCommit, v1Body, v1Sha };
+  return {
+    scratch,
+    bare,
+    repo,
+    scripts,
+    fakeBin,
+    gitEnv,
+    prePinCommit,
+    baseCommit,
+    v1Body,
+    v1Sha,
+  };
 }
 
 function writeFakeGh(binDir: string, logPath: string, releaseAssetPath: string, attestExit = 0) {
@@ -223,4 +238,62 @@ await test("release binding skips gh when pin is unchanged and fails/passes when
     missingGh.stderr,
     /error: node-pin-check:.*gh CLI is missing.*action: install and authenticate gh CLI/u,
   );
+});
+
+await test("release binding fails closed on pre-pin base, unknown base sha, and row-only re-label", (t) => {
+  const { scratch, repo, scripts, fakeBin, gitEnv, prePinCommit, baseCommit, v1Body, v1Sha } =
+    setupGitFixture(t);
+  const ghLog = join(scratch, "gh.log");
+  const releaseAsset = join(scratch, "release-asset.mjs");
+  writeFileSync(releaseAsset, "export const release = '0.144.8-official';\n");
+  writeFakeGh(fakeBin, ghLog, releaseAsset, 0);
+  const envWithGh: NodeJS.ProcessEnv = {
+    ...gitEnv,
+    PATH: `${fakeBin}:${dirname(process.execPath)}:/usr/bin:/bin`,
+    GITHUB_REPOSITORY: "acme/widgets",
+  };
+
+  const v2TagCommit = runGit(repo, ["rev-parse", "HEAD"], gitEnv);
+  runGit(repo, ["tag", "-a", "engine-v0.144.8", "-m", "engine-v0.144.8", v2TagCommit], gitEnv);
+  runGit(repo, ["push", "-q", "origin", "refs/tags/engine-v0.144.8"], gitEnv);
+
+  const forgedBody = "export const release = '0.144.8-forged-pre-pin';\n";
+  writeFileSync(join(scripts, "engine.mjs"), forgedBody);
+  writeFileSync(join(scripts, "engine-node.txt"), `0.144.8 node ${sha256(forgedBody)}\n`);
+  const prePin = spawnSync(
+    process.execPath,
+    [scriptPath, "--root", repo, "--base", prePinCommit, "--wait-seconds", "5"],
+    { encoding: "utf8", env: envWithGh },
+  );
+  assert.equal(prePin.status, 1, "forged bundle added after a pre-pin base must fail");
+  assert.match(prePin.stderr, /error: node-pin-check:.*differs from.*action:/u);
+  assert.equal(existsSync(ghLog), true, "pre-pin base must invoke gh release download");
+
+  const badBase = spawnSync(
+    process.execPath,
+    [
+      scriptPath,
+      "--root",
+      repo,
+      "--base",
+      "000000000000000000000000000000000000dead",
+      "--wait-seconds",
+      "5",
+    ],
+    { encoding: "utf8", env: envWithGh },
+  );
+  assert.equal(badBase.status, 1, "nonexistent --base sha must fail closed");
+  assert.match(badBase.stderr, /error: node-pin-check:.*cannot resolve merge-base/u);
+
+  rmSync(ghLog, { force: true });
+  writeFileSync(join(scripts, "engine.mjs"), v1Body);
+  writeFileSync(join(scripts, "engine-node.txt"), `0.144.8 node ${v1Sha}\n`);
+  const relabeled = spawnSync(
+    process.execPath,
+    [scriptPath, "--root", repo, "--base", baseCommit, "--wait-seconds", "5"],
+    { encoding: "utf8", env: envWithGh },
+  );
+  assert.equal(relabeled.status, 1, "re-labeling row to another tag must trigger release binding");
+  assert.equal(existsSync(ghLog), true, "row-only re-label must invoke gh");
+  assert.match(readFileSync(ghLog, "utf8"), /release download engine-v0\.144\.8 /u);
 });
