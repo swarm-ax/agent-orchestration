@@ -353,6 +353,33 @@ await test("CRLF line endings with BOM and underscore match Python", () => {
   compare("STATUS: ESCALATE\r\n", [], { reportName: "my_report.md", assets: REAL_ASSETS });
 });
 
+await test("missing report action uses Python repr for quotes and backslashes", () => {
+  const box = sandbox("STATUS: DONE\n");
+  try {
+    for (const report of ["it's.md", "a'\"b", "q\\b.md", "both'\"q.md"]) {
+      const args = ["--ref", "task-1", "--report", report];
+      const actual = runLedgerCommand("handback", args, box.paths);
+      const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
+        cwd: box.work,
+        env: box.env,
+        encoding: "utf8",
+      });
+      assert.equal(actual.status, "handled", report);
+      assert.deepEqual(
+        [actual.exitCode, actual.stdout, actual.stderr],
+        [expected.status, expected.stdout, expected.stderr],
+        report,
+      );
+    }
+    for (const report of ["bad\x01.md", "café.md"]) {
+      const res = runLedgerCommand("handback", ["--ref", "task-1", "--report", report], box.paths);
+      assert.equal(res.status, "defer", JSON.stringify(report));
+    }
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
 const deferred: Array<[string, string | Buffer, string[], string?, string?]> = [
   ["no status line with --expect-pr", "text\n", ["--expect-pr"]],
   ["blocked", "STATUS: BLOCKED\n", []],
