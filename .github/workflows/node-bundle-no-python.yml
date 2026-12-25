@@ -10,6 +10,7 @@ on:
       - skills/agent-orchestration/scripts/orch-launcher.sh
       - skills/agent-orchestration/scripts/orch
       - engine/**
+      - .nvmrc
       - .github/workflows/node-bundle-no-python.yml
   workflow_dispatch:
 

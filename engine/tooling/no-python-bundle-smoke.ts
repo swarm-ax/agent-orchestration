@@ -1,23 +1,30 @@
 import { spawnSync } from "node:child_process";
 import {
   accessSync,
+  chmodSync,
   constants,
+  copyFileSync,
+  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 interface XfailSpec {
   reason: string;
   exit: number;
-  output: string;
+  stdout: string;
+  stderr: string;
 }
 
 interface CommandCase {
@@ -26,6 +33,10 @@ interface CommandCase {
   expectedExit: number;
   expectOutput: string;
   note: string;
+  env?: Readonly<Record<string, string>>;
+  stdin?: string;
+  cwd?: string;
+  expectHomeFiles?: readonly string[];
   xfail?: XfailSpec;
 }
 
@@ -34,44 +45,24 @@ const defaultLauncher = join(repoRoot, "skills/agent-orchestration/scripts/orch"
 const defaultBundle = join(repoRoot, "skills/agent-orchestration/scripts/engine.mjs");
 const USAGE =
   "Usage: node engine/tooling/no-python-bundle-smoke.ts [--bundle <path>] [--launcher <path>]";
+const MIN_TOOLS =
+  "sh bash git dirname readlink uname stat cat grep sed awk cut tr wc mktemp mv rm mkdir rmdir chmod cp ln touch date find env id busybox sha256sum shasum sleep head tail".split(
+    " ",
+  );
+const DISPATCH_XFAIL = {
+  exit: 1,
+  stdout: "",
+  stderr: "Cannot run Python dispatcher: spawn python3 ENOENT\n",
+};
+const AO_HOME_SUBDIRS = [
+  ".config/agent-orchestration",
+  ".cache/agent-orchestration",
+  ".local/share/agent-orchestration",
+  ".local/state/agent-orchestration",
+  "Library/Caches/agent-orchestration",
+];
 
-const MIN_TOOLS = [
-  "sh",
-  "bash",
-  "git",
-  "dirname",
-  "readlink",
-  "uname",
-  "stat",
-  "cat",
-  "grep",
-  "sed",
-  "awk",
-  "cut",
-  "tr",
-  "wc",
-  "mktemp",
-  "mv",
-  "rm",
-  "mkdir",
-  "rmdir",
-  "chmod",
-  "cp",
-  "ln",
-  "touch",
-  "date",
-  "find",
-  "env",
-  "id",
-  "busybox",
-  "sha256sum",
-  "shasum",
-  "sleep",
-  "head",
-  "tail",
-] as const;
-
-// Keep every command check in one table so extending the pre-5b list is a one-line change.
+// Single table so extending the pre-5b list is a one-line change.
 const COMMANDS: readonly CommandCase[] = [
   {
     command: "log",
@@ -93,11 +84,8 @@ const COMMANDS: readonly CommandCase[] = [
     expectedExit: 0,
     expectOutput: "",
     note: "released: first run creating the ledger",
-    xfail: {
-      reason: "missing assets.yaml (#618 comment 8067915324, lane 5)",
-      exit: 1,
-      output: "Cannot run Python dispatcher: spawn python3 ENOENT",
-    },
+    expectHomeFiles: ["ledger.jsonl"],
+    xfail: { reason: "missing assets.yaml (#618 comment 8067915324, lane 5)", ...DISPATCH_XFAIL },
   },
   {
     command: "check",
@@ -105,11 +93,7 @@ const COMMANDS: readonly CommandCase[] = [
     expectedExit: 0,
     expectOutput: "",
     note: "released: clean-host check",
-    xfail: {
-      reason: "missing assets.yaml (#618 comment 8067915324, lane 5)",
-      exit: 1,
-      output: "Cannot run Python dispatcher: spawn python3 ENOENT",
-    },
+    xfail: { reason: "missing assets.yaml (#618 comment 8067915324, lane 5)", ...DISPATCH_XFAIL },
   },
   {
     command: "item",
@@ -126,227 +110,265 @@ const COMMANDS: readonly CommandCase[] = [
     note: "released: refusal form fails closed without Python",
     xfail: {
       reason: "not in the released bundle until the pin to 0.145.0 (#1976)",
-      exit: 1,
-      output: "Cannot run Python dispatcher: spawn python3 ENOENT",
+      ...DISPATCH_XFAIL,
     },
   },
   {
     command: "select",
     args: [],
-    expectedExit: 1,
-    expectOutput: "action:",
-    note: "non-released: hands off with actionable no-Python message",
+    expectedExit: 2,
+    expectOutput: "orch.py select: error: the following arguments are required:",
+    note: "bundle check: executes select in engine.mjs without Python",
+    env: { AO_ENGINE: "ts", AO_NATIVE: "0" },
   },
-  // pending: gap owner lane N (#618 comment 8067915324)
-  // { command: "probe", args: ["--init"], expectedExit: 0, expectOutput: "", note: "pre-5b smoke" },
-  // pending: gap owner lane N (#618 comment 8067915324)
-  // { command: "select", args: ["--available", "provider:model@medium"], expectedExit: 0, expectOutput: "", note: "pre-5b smoke" },
-  // pending: gap owner lane N (#618 comment 8067915324)
-  // { command: "tick", args: [], expectedExit: 0, expectOutput: "", note: "pre-5b smoke" },
-  // pending: gap owner lane N (#618 comment 8067915324)
-  // { command: "review-round", args: ["--help"], expectedExit: 0, expectOutput: "", note: "pre-5b smoke" },
-  // pending: gap owner lane N (#618 comment 8067915324)
-  // { command: "land-check", args: ["--help"], expectedExit: 0, expectOutput: "", note: "pre-5b smoke" },
+  // pending: gap owner lane N (#618 comment 8067915324) — probe --init, tick, review-round --help, land-check --help
 ];
 
-const COMMAND_TIMEOUT_MS = 20_000;
-const PYTHON_TRACEBACK = "Traceback (most recent call last):";
-const PYTHON_DISPATCHER = "Cannot run Python dispatcher:";
+const TIMEOUT_MS = 20_000;
+const PY_TB = "Traceback (most recent call last):";
+const PY_DISP = "Cannot run Python dispatcher:";
 
 function parseArgs(argv: readonly string[]): { bundle: string; launcher: string; help: boolean } {
   let bundle = defaultBundle;
   let launcher = defaultLauncher;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--help" || arg === "-h") {
-      return { bundle, launcher, help: true };
-    }
-    if (arg === "--bundle" || arg === "--launcher") {
-      const value = argv[i + 1];
-      if (value === undefined || value === "") {
-        throw new Error(`Missing value for ${arg}\n${USAGE}`);
-      }
-      if (arg === "--bundle") bundle = resolve(value);
-      else launcher = resolve(value);
-      i += 1;
-    } else {
-      throw new Error(`Unknown argument: ${arg ?? ""}\n${USAGE}`);
-    }
+    if (arg === "--help" || arg === "-h") return { bundle, launcher, help: true };
+    if (arg !== "--bundle" && arg !== "--launcher")
+      throw new Error(`Unknown arg: ${arg ?? ""}\n${USAGE}`);
+    const val = argv[i + 1];
+    if (val === undefined || val === "") throw new Error(`Missing value for ${arg}\n${USAGE}`);
+    if (arg === "--bundle") bundle = resolve(val);
+    else launcher = resolve(val);
+    i += 1;
   }
   return { bundle, launcher, help: false };
 }
 
-function assertNode26(): void {
-  const major = Number(process.versions.node.split(".")[0]);
-  if (!Number.isInteger(major) || major < 26) {
-    throw new Error(`Node 26+ is required (found: v${process.versions.node})`);
-  }
-}
-
-function assertFileNonEmpty(path: string, label: string): void {
+function assertFile(path: string, label: string): void {
   accessSync(path, constants.R_OK);
   const info = statSync(path);
-  if (!info.isFile() || info.size === 0) {
-    throw new Error(`${label} is missing or empty: ${path}`);
-  }
+  if (!info.isFile() || info.size === 0) throw new Error(`${label} is missing or empty: ${path}`);
 }
 
-function findExecutable(name: string, pathEnv: string): string | undefined {
-  for (const dir of pathEnv.split(":")) {
-    if (dir === "") continue;
-    const candidate = join(dir, name);
-    try {
-      accessSync(candidate, constants.X_OK);
-      if (statSync(candidate).isFile()) return candidate;
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
-}
-
-function buildSandboxBin(binDir: string): void {
+function buildBin(binDir: string, trapDir: string, marker: string): void {
   mkdirSync(binDir, { recursive: true });
+  mkdirSync(trapDir, { recursive: true });
   symlinkSync(process.execPath, join(binDir, "node"));
-  const hostPath = process.env.PATH ?? "/usr/bin:/bin";
+  const dirs = (process.env.PATH ?? "/usr/bin:/bin").split(":").filter((d) => d !== "");
   for (const tool of MIN_TOOLS) {
-    const target = findExecutable(tool, hostPath);
-    if (target !== undefined) {
-      symlinkSync(target, join(binDir, tool));
-    }
+    const target = dirs
+      .map((d) => join(d, tool))
+      .find((c) => {
+        try {
+          accessSync(c, constants.X_OK);
+          return statSync(c).isFile();
+        } catch {
+          return false;
+        }
+      });
+    if (target !== undefined) symlinkSync(target, join(binDir, tool));
+  }
+  const trap = `#!/bin/sh\nprintf '%s %s\\n' "$0" "$*" >>"${marker}"\nprintf 'python trap\\n' >&2\nexit 127\n`;
+  for (const name of ["python3", "python"]) {
+    const p = join(trapDir, name);
+    writeFileSync(p, trap);
+    chmodSync(p, 0o755);
   }
 }
 
-function listFilesRecursive(root: string): string[] {
-  const found: string[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    const full = join(root, entry.name);
-    if (entry.isDirectory()) found.push(...listFilesRecursive(full));
-    else found.push(full);
+function stageSkill(scratch: string, bundle: string, launcher: string): string {
+  const skillDir = join(scratch, "stage", "skills", "agent-orchestration");
+  const scriptsDir = join(skillDir, "scripts");
+  mkdirSync(scriptsDir, { recursive: true });
+  const srcScripts = dirname(launcher);
+  const staged = join(scriptsDir, "orch");
+  copyFileSync(launcher, staged);
+  chmodSync(staged, 0o755);
+  for (const name of ["orch-launcher.sh", "engine.txt", "engine-node.txt"]) {
+    const src = join(srcScripts, name);
+    if (existsSync(src)) copyFileSync(src, join(scriptsDir, name));
   }
-  return found.toSorted();
+  copyFileSync(bundle, join(scriptsDir, "engine.mjs"));
+  for (const name of ["catalog.yaml", "assets", "references"]) {
+    const src = join(dirname(srcScripts), name);
+    if (existsSync(src)) symlinkSync(src, join(skillDir, name));
+  }
+  return staged;
 }
 
-function hardFailures(exit: number | null, output: string, err?: Error): string[] {
-  const reasons: string[] = [];
-  if (err !== undefined) reasons.push(`spawn error: ${err.message}`);
-  if (exit === null) reasons.push("process terminated by signal or timeout");
-  if (output.includes(PYTHON_TRACEBACK)) reasons.push("printed Python traceback");
-  if (output.includes("\n    at ")) reasons.push("printed JS stack trace");
-  return reasons;
+function snap(
+  root: string,
+  skip: ReadonlySet<string>,
+  maxDepth: number,
+  out: Map<string, string>,
+  depth = 0,
+): void {
+  if (skip.has(root) || !existsSync(root)) return;
+  let info;
+  try {
+    info = lstatSync(root);
+  } catch {
+    return;
+  }
+  out.set(
+    root,
+    `${info.isDirectory() ? "d" : info.isSymbolicLink() ? "l" : "f"}:${info.size}:${info.mtimeMs}`,
+  );
+  if (!info.isDirectory() || depth >= maxDepth) return;
+  let entries;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of entries) {
+    if (e.name === "node_modules" || e.name === ".git") continue;
+    snap(join(root, e.name), skip, maxDepth, out, depth + 1);
+  }
 }
 
-function checkResult(entry: CommandCase, exit: number | null, output: string): string[] {
-  const reasons: string[] = [];
-  if (exit !== entry.expectedExit) {
-    reasons.push(`exit ${exit ?? "null"}, expected ${entry.expectedExit}`);
+function snapshotAll(
+  fullRoots: readonly string[],
+  shallowRoots: readonly string[],
+  realHome: string | undefined,
+  skip: ReadonlySet<string>,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const r of fullRoots) snap(r, skip, 6, out);
+  for (const r of shallowRoots) snap(r, skip, 1, out);
+  if (realHome !== undefined && realHome !== "") {
+    snap(realHome, skip, 1, out);
+    for (const sub of AO_HOME_SUBDIRS) snap(join(realHome, sub), skip, 6, out);
   }
-  if (entry.expectOutput !== "" && !output.includes(entry.expectOutput)) {
-    reasons.push(`missing expected output: ${JSON.stringify(entry.expectOutput)}`);
-  }
-  if (output.includes(PYTHON_DISPATCHER)) reasons.push("fell back to missing Python dispatcher");
-  return reasons;
+  return out;
 }
 
-function summarizeOutput(output: string): string {
-  const line = output
-    .split(/\r?\n/u)
-    .map((part) => part.trim())
-    .find((part) => part !== "");
-  return line === undefined ? "" : line.slice(0, 140);
+function diffMaps(a: Map<string, string>, b: Map<string, string>): string[] {
+  const out: string[] = [];
+  for (const [k, v] of b) if (a.get(k) !== v) out.push(k);
+  for (const k of a.keys()) if (!b.has(k)) out.push(k);
+  return out.toSorted();
 }
+
+const firstLine = (s: string): string =>
+  (
+    s
+      .split(/\r?\n/u)
+      .map((p) => p.trim())
+      .find((p) => p !== "") ?? ""
+  ).slice(0, 140);
 
 function runSmoke(bundle: string, launcher: string): number {
-  assertNode26();
-  assertFileNonEmpty(bundle, "bundle");
-  assertFileNonEmpty(launcher, "launcher");
-
+  const major = Number(process.versions.node.split(".")[0]);
+  if (!Number.isInteger(major) || major < 26)
+    throw new Error(`Node 26+ required (v${process.versions.node})`);
+  assertFile(bundle, "bundle");
+  assertFile(launcher, "launcher");
+  const realHome = process.env.HOME;
   const scratch = mkdtempSync(join(tmpdir(), "ao-no-python-"));
+  const cleanup = () => rmSync(scratch, { recursive: true, force: true });
+  const onSignal = () => {
+    cleanup();
+    process.exitCode = 130;
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
   try {
     const binDir = join(scratch, "bin");
+    const trapDir = join(scratch, "trap-bin");
+    const marker = join(scratch, "python-called.log");
     const homeDir = join(scratch, "home");
-    const xdgConfig = join(scratch, "xdg", "config");
-    const xdgData = join(scratch, "xdg", "data");
-    const xdgCache = join(scratch, "xdg", "cache");
-    const xdgState = join(scratch, "xdg", "state");
     const tmpDir = join(scratch, "tmp");
     const workDir = join(scratch, "work");
-    for (const dir of [homeDir, xdgConfig, xdgData, xdgCache, xdgState, tmpDir, workDir]) {
-      mkdirSync(dir, { recursive: true });
-    }
-    buildSandboxBin(binDir);
-
-    const env: NodeJS.ProcessEnv = {
+    for (const d of [homeDir, tmpDir, workDir]) mkdirSync(d, { recursive: true });
+    buildBin(binDir, trapDir, marker);
+    const staged = stageSkill(scratch, bundle, launcher);
+    const baseEnv: NodeJS.ProcessEnv = {
       PATH: binDir,
       HOME: homeDir,
-      XDG_CONFIG_HOME: xdgConfig,
-      XDG_DATA_HOME: xdgData,
-      XDG_CACHE_HOME: xdgCache,
-      XDG_STATE_HOME: xdgState,
       TMPDIR: tmpDir,
       AO_OFFLINE: "1",
       LC_ALL: "C",
     };
-
-    const pythonProbe = spawnSync("sh", ["-c", "command -v python3 || command -v python"], {
+    const probe = spawnSync("sh", ["-c", "command -v python3 || command -v python"], {
       cwd: workDir,
-      env,
+      env: baseEnv,
       encoding: "utf8",
-      timeout: COMMAND_TIMEOUT_MS,
+      timeout: TIMEOUT_MS,
     });
-    if (pythonProbe.status === 0) {
-      const found = `${pythonProbe.stdout}${pythonProbe.stderr}`.trim();
-      console.error(`FAIL sandbox: Python must not be on PATH (found: ${found})`);
+    if (probe.status === 0) {
+      console.error(`FAIL sandbox: Python must not be on PATH (found: ${probe.stdout.trim()})`);
       return 1;
     }
 
     const ledger = join(homeDir, "ledger.jsonl");
-    const outsideDirs = [workDir, xdgConfig, xdgData, xdgCache, xdgState, tmpDir];
+    const fullRoots = [repoRoot, workDir, tmpDir];
+    const shallowRoots = [...new Set([tmpdir(), "/dev/shm"])];
+    const skip = new Set<string>([scratch, homeDir, marker]);
     let failures = 0;
     let xfails = 0;
     let xpasses = 0;
 
     for (const entry of COMMANDS) {
-      const args = [entry.command, ...entry.args.map((arg) => arg.replaceAll("{ledger}", ledger))];
-      const run = spawnSync("sh", [launcher, ...args], {
-        cwd: workDir,
-        env,
+      const before = snapshotAll(fullRoots, shallowRoots, realHome, skip);
+      const args = [entry.command, ...entry.args.map((a) => a.replaceAll("{ledger}", ledger))];
+      const runEnv: NodeJS.ProcessEnv = {
+        ...baseEnv,
+        ...entry.env,
+        PATH: entry.xfail === undefined ? `${binDir}:${trapDir}` : binDir,
+      };
+      const run = spawnSync("sh", [staged, ...args], {
+        cwd: entry.cwd ?? workDir,
+        env: runEnv,
+        input: entry.stdin,
         encoding: "utf8",
-        timeout: COMMAND_TIMEOUT_MS,
+        timeout: TIMEOUT_MS,
       });
       const combined = `${run.stdout}${run.stderr}`;
-      const fatal = hardFailures(run.status, combined, run.error);
-      const leaked = outsideDirs.flatMap((dir) => listFilesRecursive(dir));
-      if (leaked.length > 0) fatal.push(`wrote outside HOME: ${leaked.join(", ")}`);
-      const contract = checkResult(entry, run.status, combined);
+      const fatal: string[] = [];
+      if (run.error !== undefined) fatal.push(`spawn error: ${run.error.message}`);
+      if (run.status === null) fatal.push("process terminated by signal or timeout");
+      if (combined.includes(PY_TB)) fatal.push("printed Python traceback");
+      if (combined.includes("\n    at ")) fatal.push("printed JS stack trace");
+      if (existsSync(marker) && readFileSync(marker, "utf8").trim() !== "") {
+        fatal.push(`attempted to run Python: ${readFileSync(marker, "utf8").trim()}`);
+      }
+      const leaks = diffMaps(before, snapshotAll(fullRoots, shallowRoots, realHome, skip));
+      if (leaks.length > 0) fatal.push(`wrote outside HOME: ${leaks.slice(0, 5).join(", ")}`);
+
+      const contract: string[] = [];
+      if (run.status !== entry.expectedExit)
+        contract.push(`exit ${run.status ?? "null"}, expected ${entry.expectedExit}`);
+      if (entry.expectOutput !== "" && !combined.includes(entry.expectOutput)) {
+        contract.push(`missing output: ${JSON.stringify(entry.expectOutput)}`);
+      }
+      if (combined.includes(PY_DISP)) contract.push("fell back to missing Python dispatcher");
+      for (const rel of entry.expectHomeFiles ?? []) {
+        if (!existsSync(join(homeDir, rel))) contract.push(`missing HOME file: ${rel}`);
+      }
+
       if (fatal.length > 0) {
         failures += 1;
-        const sample = summarizeOutput(combined);
-        console.error(
-          `FAIL ${entry.command} (${entry.note}): ${fatal.join("; ")}${sample === "" ? "" : ` | ${sample}`}`,
-        );
+        console.error(`FAIL ${entry.command}: ${fatal.join("; ")} | ${firstLine(combined)}`);
       } else if (entry.xfail === undefined) {
         if (contract.length > 0) {
           failures += 1;
-          const sample = summarizeOutput(combined);
-          console.error(
-            `FAIL ${entry.command} (${entry.note}): ${contract.join("; ")}${sample === "" ? "" : ` | ${sample}`}`,
-          );
-        } else {
-          console.log(`PASS ${entry.command} (${entry.note}): exit ${run.status ?? "null"}`);
-        }
+          console.error(`FAIL ${entry.command}: ${contract.join("; ")} | ${firstLine(combined)}`);
+        } else console.log(`PASS ${entry.command}: exit ${run.status}`);
       } else if (contract.length === 0) {
         xpasses += 1;
         console.log(`xpass: remove the xfail for ${entry.command} (${entry.xfail.reason})`);
-      } else if (run.status === entry.xfail.exit && combined.includes(entry.xfail.output)) {
+      } else if (
+        run.status === entry.xfail.exit &&
+        run.stdout === entry.xfail.stdout &&
+        run.stderr === entry.xfail.stderr
+      ) {
         xfails += 1;
         console.log(`XFAIL ${entry.command}: ${entry.xfail.reason}`);
       } else {
         failures += 1;
-        const sample = summarizeOutput(combined);
-        console.error(
-          `FAIL ${entry.command} (${entry.note}): xfail signature mismatch (expected exit ${entry.xfail.exit} with ${JSON.stringify(entry.xfail.output)}, got exit ${run.status ?? "null"})${sample === "" ? "" : ` | ${sample}`}`,
-        );
+        console.error(`FAIL ${entry.command}: xfail signature mismatch | ${firstLine(combined)}`);
       }
     }
 
@@ -356,18 +378,17 @@ function runSmoke(bundle: string, launcher: string): number {
     );
     return failures === 0 ? 0 : 1;
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    cleanup();
   }
 }
 
 if (import.meta.main) {
   try {
     const { bundle, launcher, help } = parseArgs(process.argv.slice(2));
-    if (help) {
-      console.log(USAGE);
-    } else {
-      process.exitCode = runSmoke(bundle, launcher);
-    }
+    if (help) console.log(USAGE);
+    else process.exitCode = runSmoke(bundle, launcher);
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
