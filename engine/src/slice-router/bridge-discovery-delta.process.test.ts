@@ -1,0 +1,297 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+import { parseYaml, type YamlMap } from "../core/yaml.ts";
+import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "../host/discovery.ts";
+import { applyDiscoveryBridge, prepareBridgeArgv } from "./bridge-discovery.ts";
+import { runPorted } from "./wire.ts";
+
+const ENGINE_ROOT = resolve(import.meta.dirname, "../..");
+const ASSETS_YAML = `preferences:
+  runtime:
+    engine: hybrid
+providers:
+  - id: claude
+    type: subscription
+    models: [claude-opus-5-5]
+  - id: codex
+    type: subscription
+    models: [gpt-6-2-sol]
+harnesses:
+  t3:
+    providers:
+      claude: [claude-opus-5-5]
+      codex: [gpt-6-2-sol]
+  codex:
+    providers:
+      codex: [gpt-6-2-sol]
+`;
+
+async function withTemp(
+  fn: (dir: string, assets: string, assetsMap: YamlMap) => Promise<void> | void,
+) {
+  const dir = mkdtempSync(join(tmpdir(), "ao-b2-delta-"));
+  try {
+    const assets = join(dir, "assets.yaml");
+    writeFileSync(assets, ASSETS_YAML, "utf8");
+    const assetsMap = parseYaml(ASSETS_YAML) as YamlMap;
+    await fn(dir, assets, assetsMap);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+void test("R5: wire.ts follow and answer keep real command and pass --harness only to Python", async () => {
+  await withTemp(async (dir, assets, assetsMap) => {
+    const env = {
+      HOME: dir,
+      XDG_STATE_HOME: join(dir, "state"),
+      AGENT_ORCHESTRATION_ASSETS: assets,
+      CODEX_THREAD_ID: "c-delta-1",
+      AO_ENGINE: "hybrid",
+    };
+    const cache = discoveryCachePath({ harness: "codex", env });
+    writeDiscoveryCache(
+      cache,
+      buildDiscoveryCache({
+        harness: "codex",
+        source: "file",
+        assets: assetsMap,
+        providers: [{ id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] }],
+      }),
+    );
+
+    let followArgv: readonly string[] | undefined;
+    let followPrefix: readonly string[] | undefined;
+    const rcFollow = await runPorted(["review-round", "--ref", "item-1"], {
+      native: false,
+      node: true,
+      env: { ...env, AO_ENGINE: "ts" },
+      cwd: dir,
+      load: () => Promise.resolve(() => ({ status: "defer", reason: "unused" })),
+      beforeRun: applyDiscoveryBridge,
+      follow: new Map([
+        [
+          "review-round",
+          (argv, _ctx, py) => {
+            followArgv = argv;
+            followPrefix = py;
+            return Promise.resolve(0);
+          },
+        ],
+      ]),
+    });
+    assert.equal(rcFollow, 0);
+    assert.deepEqual(followArgv, ["--ref", "item-1", "--available", `@${cache}`]);
+    assert.deepEqual(followPrefix, ["--harness", "codex"]);
+
+    let dispatchedCmd: string | undefined;
+    let dispatchedArgv: readonly string[] | undefined;
+    let shadowPyArgv: readonly string[] | undefined;
+    const rcAnswer = await runPorted(["board"], {
+      native: false,
+      node: true,
+      env: { ...env, AO_ENGINE: "ts" },
+      cwd: dir,
+      beforeRun: applyDiscoveryBridge,
+      stdout: () => {},
+      stderr: () => {},
+      load: () =>
+        Promise.resolve((cmd, argv) => {
+          dispatchedCmd = cmd;
+          dispatchedArgv = argv;
+          return { status: "handled", exitCode: 0, stdout: "ok\n", stderr: "" };
+        }),
+    });
+    assert.equal(rcAnswer, 0);
+    assert.equal(dispatchedCmd, "board");
+    assert.deepEqual(dispatchedArgv, ["--available", `@${cache}`]);
+
+    const rcShadow = await runPorted(["classify"], {
+      native: false,
+      node: true,
+      env: { ...env, AO_ENGINE_SHADOW: "1" },
+      cwd: dir,
+      proven: new Set(["classify"]),
+      random: () => 0,
+      beforeRun: (argv) => ({
+        status: "run",
+        argv: [...argv, "--available", `@${cache}`],
+        pythonPrefix: ["--harness", "codex"],
+      }),
+      stdout: () => {},
+      stderr: () => {},
+      load: () =>
+        Promise.resolve((cmd, argv) => {
+          dispatchedCmd = cmd;
+          dispatchedArgv = argv;
+          return { status: "handled", exitCode: 0, stdout: "ok\n", stderr: "" };
+        }),
+      python: (argv) => {
+        shadowPyArgv = argv;
+        return { code: 0, stdout: Buffer.from("ok\n"), stderr: Buffer.alloc(0), ms: 1 };
+      },
+    });
+    assert.equal(rcShadow, 0);
+    assert.equal(dispatchedCmd, "classify");
+    assert.deepEqual(dispatchedArgv, ["--available", `@${cache}`]);
+    assert.deepEqual(shadowPyArgv, ["--harness", "codex", "classify", "--available", `@${cache}`]);
+  });
+});
+
+void test("R6: bridge does not inject cache when launch boolean flags precede spec with available:", async () => {
+  await withTemp((dir, assets, assetsMap) => {
+    const t3Env = {
+      HOME: dir,
+      XDG_STATE_HOME: join(dir, "state"),
+      AGENT_ORCHESTRATION_ASSETS: assets,
+      T3_THREAD_ID: "t-delta-1",
+      AO_ENGINE: "hybrid",
+    };
+    const t3Cache = discoveryCachePath({ harness: "t3", env: t3Env });
+    writeDiscoveryCache(
+      t3Cache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        assets: assetsMap,
+        providers: [
+          { id: "claude", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
+    );
+    const specAvail = join(dir, "avail.launch.yaml");
+    writeFileSync(specAvail, "available: claude:claude-opus-5-5,codex:gpt-6-2-sol\n", "utf8");
+    const argvAvail = [
+      "launch",
+      "--no-probe",
+      "--print-brief",
+      "--full",
+      "--doc-review",
+      "--no-doc-review",
+      specAvail,
+    ];
+    assert.deepEqual(prepareBridgeArgv(argvAvail, { env: t3Env, cwd: dir }), {
+      status: "run",
+      argv: argvAvail,
+    });
+
+    const specCross = join(dir, "cross.launch.yaml");
+    writeFileSync(specCross, "harness: codex\n", "utf8");
+    const argvCross = ["launch", "--no-probe", specCross];
+    assert.deepEqual(prepareBridgeArgv(argvCross, { env: t3Env, cwd: dir }), {
+      status: "run",
+      argv: argvCross,
+    });
+  });
+});
+
+void test("R7: native entrypoint handles discover without falling through to Python", async () => {
+  await withTemp((dir, assets) => {
+    const caps = join(dir, "caps.json");
+    writeFileSync(
+      caps,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "claude", canRunChildTask: true, models: ["claude-opus-5-5"] },
+          { providerInstanceId: "codex", canRunChildTask: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
+      "utf8",
+    );
+    const r = spawnSync(
+      process.execPath,
+      [join(ENGINE_ROOT, "src/native.ts"), "discover", "--harness", "t3", "--from", caps],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: dir,
+          XDG_STATE_HOME: join(dir, "state"),
+          AGENT_ORCHESTRATION_ASSETS: assets,
+        },
+      },
+    );
+    assert.equal(r.status, 0, `stdout=${r.stdout} stderr=${r.stderr}`);
+    assert.ok(r.stdout.includes("ok: saved t3 discovery"), r.stdout);
+    assert.ok(!r.stderr.includes("invalid choice"), r.stderr);
+  });
+});
+
+void test("B2a §5.5: bridge probe advisory save never holds and RELEASED check skips beforeRun", async () => {
+  await withTemp(async (dir, assets) => {
+    const t3Env = {
+      HOME: dir,
+      XDG_STATE_HOME: join(dir, "state"),
+      AGENT_ORCHESTRATION_ASSETS: assets,
+      T3CODE_THREAD_ID: "t-b2a-1",
+      AO_ENGINE: "hybrid",
+    };
+    const badCaps = join(dir, "bad-caps.json");
+    writeFileSync(
+      badCaps,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "claude", canRunChildTask: true, models: ["claude-opus-5-5"] },
+        ],
+      }),
+      "utf8",
+    );
+    const cache = discoveryCachePath({ harness: "t3", env: t3Env });
+    writeDiscoveryCache(
+      cache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        providers: [
+          { id: "claude", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
+    );
+    let errText = "";
+    const probeRes = prepareBridgeArgv(["probe", "--available", `@${badCaps}`], {
+      env: t3Env,
+      cwd: dir,
+      stderr: (t) => {
+        errText += t;
+      },
+    });
+    assert.equal(probeRes.status, "run");
+    assert.ok(errText.startsWith("note:"), errText);
+    assert.ok(!errText.includes("scripts/orch discover"), errText);
+
+    let beforeRunCalled = false;
+    let outText = "";
+    const rcCheck = await runPorted(["check", "--available", `@${badCaps}`], {
+      native: false,
+      node: true,
+      env: { ...t3Env, AO_ENGINE: undefined, _AO_RELEASED: "1" },
+      cwd: dir,
+      beforeRun: (argv, ctx) => {
+        beforeRunCalled = true;
+        return applyDiscoveryBridge(argv, ctx);
+      },
+      stdout: (t) => {
+        outText += t;
+      },
+      stderr: () => {},
+      load: () =>
+        Promise.resolve(() => ({
+          status: "handled",
+          exitCode: 0,
+          stdout: "ok: check\n",
+          stderr: "",
+        })),
+    });
+    assert.equal(rcCheck, 0);
+    assert.equal(beforeRunCalled, false);
+    assert.ok(!outText.includes("discover"), outText);
+  });
+});

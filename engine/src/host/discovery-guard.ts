@@ -110,7 +110,7 @@ function issueAction(
   if (i.code === "subset_omission") {
     if (fromSpec === true)
       return crossPath !== undefined
-        ? `update available: in the launch spec to include omitted (${om}) or @${crossPath}, or pass --exclude-provider <id> to narrow`
+        ? `add omitted (${om}) to available: in the launch spec, pass --available @${crossPath} on the command line, or pass --exclude-provider <id> to narrow`
         : `remove or complete available: in the launch spec (omitted: ${om}), or pass --exclude-provider <id> to narrow`;
     if (crossPath !== undefined)
       return `pass --available @${crossPath} (or include omitted: ${om}), or pass --exclude-provider <id> to narrow`;
@@ -118,7 +118,7 @@ function issueAction(
       return `rerun ${cmd} without --available to use full discovery (omitted: ${om})`;
   } else if (i.code === "sibling_omission") {
     if (fromSpec === true)
-      return `include sibling account(s) (${om}) in the launch spec available:, remove available:, or pass --exclude-provider <id>`;
+      return `include sibling account(s) (${om}) in the launch spec available:${crossPath !== undefined ? "" : ", remove available:"}, or pass --exclude-provider <id>`;
     if (cmd !== undefined && !EXCLUDE_OK.has(cmd))
       return `include sibling account(s) (${om}) or refresh discovery and rerun ${cmd}`;
   }
@@ -276,6 +276,11 @@ function runIntegrity(
     ...opts,
   });
   if (res.ok) return undefined;
+  if (!GUARDED.has(cmd))
+    return admitWith("admit_file", {
+      pairs: [...(opts.offeredPairs ?? opts.candidate?.pairs ?? [])],
+      offlineNote: `note: skipped saving discovery cache (${res.issues.map((i) => i.message).join("; ")})\n`,
+    });
   const c = res.issues[0]?.code;
   const ev: HeldEvent =
     c === "subset_omission"
@@ -339,6 +344,16 @@ function admitOmitted(cmd: string, argv: readonly string[], ctx: Ctx): Discovery
       : PASS)
   );
 }
+function trySaveCache(path: string, cand: disc.DiscoveryCache | undefined): string | undefined {
+  if (cand === undefined)
+    return "note: skipped saving discovery cache (input has no providers[])\n";
+  try {
+    disc.writeDiscoveryCache(path, cand);
+    return undefined;
+  } catch (err) {
+    return `note: could not save discovery cache to ${path} (${err instanceof Error ? err.message : String(err)}); continuing\n`;
+  }
+}
 function admitFile(
   cmd: string,
   rawFile: string,
@@ -369,13 +384,7 @@ function admitFile(
       : { offeredPairs: parsed.pairs }),
   });
   if (held !== undefined) return held;
-  let offlineNote: string | undefined;
-  if (cand !== undefined && autoSave && ctx.path !== undefined)
-    try {
-      disc.writeDiscoveryCache(ctx.path, cand);
-    } catch (err) {
-      offlineNote = `note: could not save discovery cache to ${ctx.path} (${err instanceof Error ? err.message : String(err)}); continuing\n`;
-    }
+  const offlineNote = autoSave && ctx.path !== undefined ? trySaveCache(ctx.path, cand) : undefined;
   return admitWith("admit_file", { pairs: parsed.pairs, offlineNote });
 }
 function makeCtx(opts: {
@@ -411,7 +420,12 @@ function makeCtx(opts: {
 }
 export function admitDiscovery(opts: Parameters<typeof makeCtx>[0]): DiscoveryAdmission {
   const { command: cmd, argv } = opts;
-  if (hasHelpFlag(argv) || (!BRIDGE.has(cmd) && cmd !== "check")) return PASS;
+  if (
+    hasHelpFlag(argv) ||
+    (!BRIDGE.has(cmd) && cmd !== "check") ||
+    (cmd === "check" && hasFlag(argv, "--previous-discovery"))
+  )
+    return PASS;
   const av = extractFlag(argv, "--available");
   if (
     (av === undefined && !BRIDGE.has(cmd)) ||

@@ -232,7 +232,7 @@ providers:
       }),
       "utf8",
     );
-    const held = admitDiscovery({
+    const skipped = admitDiscovery({
       command: "probe",
       argv: ["--available", `@${badCap}`],
       env,
@@ -240,8 +240,8 @@ providers:
       assets,
       now: NOW,
     });
-    assert.equal(held.kind, "held");
-    assert.equal(held.event, "hold_sibling_omission");
+    assert.equal(skipped.kind, "admitted");
+    assert.ok((skipped.offlineNote ?? "").startsWith("note:"));
     assert.equal(readDiscoveryCache(cachePath), undefined);
 
     const goodCap = join(dir, "good.json");
