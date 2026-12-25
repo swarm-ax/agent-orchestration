@@ -1,4 +1,4 @@
-// Reset parsing and capacity check for K5 `exhaust` (#618).
+// Reset parsing, capacity check, and N2-N4 guards for K5 `exhaust` (#618).
 import { resolve } from "node:path";
 
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
@@ -12,15 +12,12 @@ export { flagStamp, localStamp, openThread, resolve };
 export type Now = { ts: string; ms: number; off: number };
 
 const re = (p: string, f?: string) => pythonRegex(p, f);
-const CAP_W = "at capacity|overloaded|temporarily unavailable|service unavailable|high load".split(
-  "|",
-);
 const Q_RE = re(
   String.raw`(?<![A-Za-z0-9])(?:usage[ _-]+limits?|weekly[ _-]+limits?|quotas?|rate[ _-]?limits?|\d+[ -]hour[ -]+limits?)(?![A-Za-z0-9])`,
   "i",
 );
 const CAP_RE = re(
-  String.raw`^\s*(?:503|529)(?:\s+service\s+unavailable)?\s*\Z|\b(?:(?:http(?:/\d(?:\.\d)?)?|status|error)(?:[ _:-]*code)?[ _:=/-]*(?:503|529)|(?:503|529)[ _:=/-]*(?:http|status|error))\b`,
+  String.raw`^\s*(?:503|529)(?:\s+service\s+unavailable)?\s*\Z|\b(?:(?:http(?:/\d(?:\.\d)?)?|status|error)(?:[ _:-]*code)?[ _:=/-]*(?:503|529)|(?:503|529)[ _:=/-]*(?:http|status|error))\b|at capacity|overloaded|temporarily unavailable|service unavailable|high load`,
   "i",
 );
 const REL_RE = re(
@@ -42,29 +39,43 @@ const TIME_RE = re(String.raw`\b(?:resets?|try again)\s+(?:at\s+)?\d`, "i");
 const TOK_NON = re(String.raw`[^a-z0-9._/-]+`, "g");
 const TOK_EDGE = re(String.raw`^[-./_]+|[-./_]+\Z`, "g");
 const OFF_RE = re(String.raw`^(Z|[+-]\d{2}:?\d{2})\Z`);
+const ISO_OFF_RE = re(String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})\Z`);
+const BAD_CTRL = re(String.raw`[^\x20-\x7e]`);
+const BAD_TID = re(String.raw`[\s,|]|[^\x20-\x7e]`);
 const UNI_DIG = re(String.raw`\p{Nd}`);
 export const SPLIT_RE: RegExp = re(String.raw`\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]`, "g");
 export const nk = (s: string): string => casefold(s).trim();
 const p2 = (n: number) => String(n).padStart(2, "0");
+export const nonIso = (r: string): boolean => r !== "" && !ISO_OFF_RE.test(r);
 export const sigTok = (v: string): string =>
   nk(v).replace(TOK_NON, "-").replace(TOK_EDGE, "").slice(0, 160) || "unknown";
-
+export const badTid = (s: string, lim: unknown): boolean =>
+  s !== "" && (s.length > (typeof lim === "number" && lim > 0 ? lim : 200) || BAD_TID.test(s));
+export const badModels = (a: YamlMap): boolean => {
+  const m = preference(a, "models");
+  if (m === undefined) return false;
+  if (!(m instanceof Map) || m.size > +m.has("avoid")) return true;
+  const v = m.get("avoid");
+  return (
+    v !== undefined &&
+    (!Array.isArray(v) ||
+      v.some((x) => typeof x !== "string" || x.trim() === "" || BAD_CTRL.test(x)))
+  );
+};
 export const offMin = (raw: string): number => {
   if (raw === "Z") return 0;
   const c = raw.replace(":", "");
   const [hh, mm] = [+c.slice(1, 3), +c.slice(3, 5)];
-  if (hh > 23 || mm > 59) deferNow("invalid timezone offset");
-  return (c.startsWith("-") ? -1 : 1) * (hh * 60 + mm);
+  return hh > 23 || mm > 59
+    ? deferNow("invalid offset")
+    : (c.startsWith("-") ? -1 : 1) * (hh * 60 + mm);
 };
-
-export const fmtOff = (utcMs: number, off: number): string => {
-  const [d, a] = [new Date(utcMs + off * 60_000), Math.abs(off)];
+export const fmtOff = (ms: number, off: number): string => {
+  const [d, a] = [new Date(ms + off * 60_000), Math.abs(off)];
   const y = d.getUTCFullYear();
-  if (!Number.isFinite(utcMs) || y < 1 || y > 9999) deferNow("reset time out of range");
-  const z = `${off < 0 ? "-" : "+"}${p2(Math.trunc(a / 60))}:${p2(a % 60)}`;
-  return `${String(y).padStart(4, "0")}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}T${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}${z}`;
+  if (!Number.isFinite(ms) || y < 1 || y > 9999) deferNow("reset out of range");
+  return `${String(y).padStart(4, "0")}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}T${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}${off < 0 ? "-" : "+"}${p2(Math.trunc(a / 60))}:${p2(a % 60)}`;
 };
-
 function parseRel(msg: string, now: Now): string | undefined {
   const rel = REL_RE.exec(msg);
   if (rel === null) return undefined;
@@ -77,25 +88,24 @@ function parseRel(msg: string, now: Now): string | undefined {
   }
   return sec > 0 ? fmtOff(now.ms + sec * 1_000, now.off) : undefined;
 }
-
 function parseIso(msg: string, tzUtc: boolean, nowOff: number): string | undefined {
   const iso = ISO_RE.exec(msg);
   if (iso === null) return undefined;
   const [y = 0, mo = 0, d = 0] = (iso[1] ?? "").split("-").map(Number);
-  const [ht, z] = [iso[2] !== undefined, iso[5] ?? ""];
-  const [h, mi, s] = ht ? [+(iso[2] ?? 0), +(iso[3] ?? 0), +(iso[4] ?? 0)] : [23, 59, 59];
+  const [h, mi, s] =
+    iso[2] !== undefined ? [+iso[2], +(iso[3] ?? 0), +(iso[4] ?? 0)] : [23, 59, 59];
+  const z = iso[5] ?? "";
   const to = z !== "" && OFF_RE.test(z) ? offMin(z) : tzUtc ? 0 : nowOff;
   const p = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
-  const ok =
-    h <= 23 &&
+  return h <= 23 &&
     mi <= 59 &&
     s <= 59 &&
     p.getUTCFullYear() === y &&
     p.getUTCMonth() === mo - 1 &&
-    p.getUTCDate() === d;
-  return ok ? fmtOff(p.getTime() - to * 60_000, to) : deferNow("invalid reset date");
+    p.getUTCDate() === d
+    ? fmtOff(p.getTime() - to * 60_000, to)
+    : deferNow("invalid reset date");
 }
-
 export function parseReset(msg: string, now: Now, qtz: YamlValue | undefined): string | undefined {
   for (let i = 0; i < msg.length; i += 1)
     if (msg.charCodeAt(i) > 127 && UNI_DIG.test(msg[i] ?? "")) deferNow("non-ASCII digits");
@@ -105,17 +115,15 @@ export function parseReset(msg: string, now: Now, qtz: YamlValue | undefined): s
   if (tzm !== null && tzm[1] !== "UTC" && tzm[1] !== "GMT") deferNow("non-UTC timezone");
   const iso = parseIso(msg, tzm !== null, now.off);
   if (iso !== undefined) return iso;
-  if (MON_RE.test(msg)) deferNow("named-month reset needs Python");
-  if ((tzm !== null || (typeof qtz === "string" && qtz !== "")) && TIME_RE.test(msg))
-    deferNow("time-only reset needs Python");
+  if (
+    MON_RE.test(msg) ||
+    ((tzm !== null || (typeof qtz === "string" && qtz !== "")) && TIME_RE.test(msg))
+  )
+    deferNow("reset format needs Python");
   return undefined;
 }
-
-export function isCap(assets: YamlMap, msg: string): boolean {
-  if (Q_RE.test(msg)) return false;
-  const ex = preference(assets, "capacity.patterns");
-  const ws = Array.isArray(ex)
-    ? [...CAP_W, ...ex.filter((x): x is string => typeof x === "string" && x.trim() !== "")]
-    : CAP_W;
-  return CAP_RE.test(msg) || ws.some((w) => casefold(msg).includes(casefold(w)));
-}
+export const isCap = (a: YamlMap, m: string): boolean =>
+  !Q_RE.test(m) &&
+  (preference(a, "capacity.patterns") !== undefined
+    ? deferNow("custom capacity patterns")
+    : CAP_RE.test(m));
