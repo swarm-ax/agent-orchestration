@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "parity/no-unguarded-write",
+    "off",
+    [
+      "src/commands/ops/turn-files.ts"
+    ],
+    []
+  ],
+  "reason": "The operator-turn files module is a shared write helper: it calls markWrite before its rename, append and unlink."
+}

@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "parity/no-unguarded-write",
+    "off",
+    [
+      "src/commands/landing/forge/state-files.ts"
+    ],
+    []
+  ],
+  "reason": "nodeStateFiles is a shared write helper: it calls markWrite before its rename and unlink."
+}
