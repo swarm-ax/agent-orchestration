@@ -3,6 +3,8 @@ import { type Case, NOW, plan, row, runCases } from "./item-harness.process.test
 // Differential parity for the `item` arguments argparse refuses, and for a plan that does not exist
 // (see item-harness.process.test.ts).
 const base = plan([row("a", "First"), row("b", "Second")]);
+/** A plan whose `~`-relative path is longer than the 100 characters the refusal shows. */
+const DEEP = `${"d".repeat(110)}/p.md`;
 const on = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
   name,
   args,
@@ -21,6 +23,11 @@ const cases: Case[] = [
     cwd: "home",
     files: {},
     home: { "assets.yaml": "providers: []\n", "p.md": base },
+  }),
+  on("a missing ID names a plan path past 100 characters cut", [DEEP, "zz", ...NOW], {
+    cwd: "home",
+    files: {},
+    home: { "assets.yaml": "providers: []\n", [DEEP]: base },
   }),
   on("a missing title Python adds without --new defers", ["p.md", "Brand new", "--note", "x"], {
     defers: true,

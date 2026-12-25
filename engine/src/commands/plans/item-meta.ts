@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isAbsolute, resolve } from "node:path";
 
 import { pyStrip } from "../../commands-plans/types.ts";
 import { opaqueArgument, pyPrintable } from "../../host/text.ts";
@@ -11,6 +12,7 @@ import { unescape, type Layout, type Row } from "./table.ts";
 export const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const GENERATED_ID = pythonRegex(String.raw`^i-[0-9a-f]{8}(?:-\d+)?\Z`, "i");
 export const PLAN_LINE_MAX = 350;
+const SLASHES = pythonRegex("/+$");
 const HEADING = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*\Z`);
 const FIELD = pythonRegex(
   String.raw`^\s*(?:[-*]\s+)?(?:\*\*)?([a-z][a-z /_-]*?)(?:\*\*)?\s*:\s*(?:\*\*)?(.*)\Z`,
@@ -155,15 +157,42 @@ const fresh = (
   return { row, title, created: true };
 };
 
+/** `core._safe_path`: `~`-relative under the home folder, else the last segment. */
+export function safePath(path: string, home: string): string {
+  const base = home.replace(SLASHES, "");
+  const full = isAbsolute(path) ? resolve(path) : path;
+  if (full === base || full.startsWith(`${base}/`)) return `~${full.slice(base.length)}`;
+  const name = full.replace(SLASHES, "").split("/").pop() ?? "";
+  return name === "" ? "?" : name;
+}
+
 /**
- * `_item_target`: the one row whose ID, else whose title, is `sel`, or "ambiguous". A missing row
- * is a new one in state `pending` when that is given.
+ * `_item_target`'s refusal of a row `path` does not hold. A title is a row Python adds, unless
+ * `title` refuses it (the `--json` read). `_shown` counts code points, which match UTF-16 units
+ * only without astral letters.
+ */
+export function missingItem(sel: string, path: string, home: string, title?: string): string {
+  const hint = GENERATED_ID.test(sel)
+    ? "use the correct ID or an explicit title for a new item"
+    : ITEM_ID.test(sel)
+      ? "pass --new to orch.py item to create it"
+      : undefined;
+  if (hint === undefined) return title ?? deferNow("missing item needs Python");
+  const where = safePath(path, home);
+  if (home === "" || Array.from(where).length !== where.length)
+    deferNow("missing item needs Python");
+  return `action: no item ${shown(sel, 60)} in ${shown(where, 100)}; ${hint}`;
+}
+
+/**
+ * `_item_target`: the one row whose ID, else whose title, is `sel`, "ambiguous", or "missing". A
+ * missing row is a new one in state `pending` when that is given.
  */
 export function findMatch(
   layout: Layout,
   sel: string,
   pending: string | undefined,
-): { row: Row; title: string; created: boolean } | "ambiguous" {
+): { row: Row; title: string; created: boolean } | "ambiguous" | "missing" {
   const counts = new Map<string, number>();
   for (const r of layout.rows) counts.set(r.id, (counts.get(r.id) ?? 0) + 1);
   const infos = layout.rows.map((row) => {
@@ -185,7 +214,7 @@ export function findMatch(
   // A new object of the declared shape: the native build copies on any conversion to another.
   if (found !== undefined) return { row: found.row, title: found.title, created: false };
   if (pending !== undefined && !GENERATED_ID.test(sel)) return fresh(layout, sel, pending);
-  return deferNow("missing item needs Python");
+  return "missing";
 }
 
 /** An Items row as the dependency checks see it. */

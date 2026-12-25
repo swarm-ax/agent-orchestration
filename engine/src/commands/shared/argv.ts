@@ -10,6 +10,8 @@ export type Spec = {
   required: readonly string[];
   /** Flag sets argparse rejects together; a clash defers because the message names the pair. */
   exclusive?: readonly (readonly string[])[];
+  /** Flags whose value may be a lone `-`, which argparse reads as a value, not an option. */
+  dash?: readonly string[];
 };
 
 export type Flags = ReadonlyMap<string, string | true>;
@@ -21,10 +23,16 @@ export type Rules = { token: (token: string) => void; value: (value: string) => 
 export const usageError = (command: string, tail: string, problem: string): string =>
   `usage: orch.py ${command} [options]${tail}\norch.py ${command}: error: ${problem}\n`;
 
+/** A token argparse reads as `name`'s value: one without a leading `-`, or a lone `-` (`dash`). */
+const isValue = (spec: Spec, name: string, value: string | undefined): value is string =>
+  value !== undefined &&
+  (!value.startsWith("-") || (value === "-" && (spec.dash?.includes(name) ?? false)));
+
 /**
  * Strict `--flag value` / `--flag=value` reader. Everything argparse treats specially defers:
  * text outside `rules`, abbreviations, `--help`, positionals, unknown or repeated flags,
- * exclusive-group clashes, and values that start with `-` or fall outside the choices.
+ * exclusive-group clashes, and values that start with `-` (but a lone `-` for `dash` flags) or
+ * fall outside the choices.
  */
 export function parseFlagsWith(rules: Rules, spec: Spec, argv: readonly string[]): Flags {
   const found = new Map<string, string | true>();
@@ -40,8 +48,7 @@ export function parseFlagsWith(rules: Rules, spec: Spec, argv: readonly string[]
     }
     if (!Object.hasOwn(spec.valued, name)) deferNow("flag needs argparse");
     const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-    if (value === undefined || value.startsWith("-") || !rules.value(value))
-      deferNow("flag value needs argparse");
+    if (!isValue(spec, name, value) || !rules.value(value)) deferNow("flag value needs argparse");
     const choices = spec.valued[name] ?? null;
     if (choices !== null && !choices.includes(value)) deferNow("invalid choice");
     found.set(name, value);

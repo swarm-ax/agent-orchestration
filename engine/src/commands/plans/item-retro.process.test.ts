@@ -28,6 +28,7 @@ const DECIDED = plan(
   `${SEP} --- |`,
 );
 const renamed = (repo: string): string[] => THREE.map((r) => r.replace('"r"', `"${repo}"`));
+const UNNAMED = THREE.map((r) => r.replace('"repo":"r",', ""));
 const policy = (retroOptions: string): string => `## Orchestration\n- Retro: ${retroOptions}\n`;
 
 const WT = "t3-0a1b2c3d";
@@ -207,6 +208,8 @@ const cases: Case[] = [
   outside("a worktree-like folder, with a ref and an owner decision", WT, renamed("unknown"), {
     args: ["p.md", "a", "--state", "done", "--ref", "x1", "--needs-owner", "pick", ...NOW],
   }),
+  // No repository is no advisory, even with friction rows that name none either.
+  outside("a worktree-like folder beside rows without a repository", WT, UNNAMED),
   outside("the folder names the repository", "gadget", renamed("gadget")),
   outside("the folder names the repository without .git", "gadget.git", renamed("gadget")),
   outside("a folder named UNKNOWN is a repository", "UNKNOWN", renamed("UNKNOWN")),
