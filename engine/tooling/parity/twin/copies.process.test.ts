@@ -1,8 +1,9 @@
 // #617 twin replay T2: the private work folder with one copy of the config and state folders per
 // engine, and a third for Python's second run. All copies start byte for byte as the real folders,
 // the real folders stay as they were, a resync makes the engine's copy match Python's on the paths
-// a call touched without reaching through a link, and a signal that stops the process takes the
-// work folder with it. The watcher ends with its folder.
+// a call touched without reaching through a link, and a signal or an end at any moment of making
+// the work folder takes the folder with it. The watcher ends with its folder, starts before it and
+// never takes a folder it did not make.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
@@ -46,19 +47,48 @@ async function folders(
   }
 }
 
-/** Sends `signal` to each process in the group `leader` leads, as a terminal does on Ctrl-C. */
-function signalled(leader: number, signal: NodeJS.Signals): void {
-  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/u.test(name))) {
-    let stat = "";
-    try {
-      stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    } catch {
-      continue;
-    }
-    // After the command's name: state, parent, group.
-    const group = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
-    if (group === leader) process.kill(Number(pid), signal);
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** How a process may end: by a signal to its group, as a terminal sends Ctrl-C, or on its own. */
+const ENDS = ["SIGINT", "SIGTERM", "SIGHUP", "SIGKILL", "exit"] as const;
+
+/** A module that imports `workdir`, runs `body` and then exits 3. */
+const script = (body: string) => `import childProcess from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { workdir } from ${JSON.stringify(join(import.meta.dirname, "copies.ts"))};
+${body}
+process.exit(3);`;
+
+/** A body that makes a work folder, and ends the process by `end` at the `at`-th moment: just
+ *  before or just after a call that makes a folder or a file or starts a process. A signal leaves
+ *  the process waiting for it; `exit` exits 4. */
+const endingAt = (at: number, end: (typeof ENDS)[number], real: object, scratch: string) => `
+let moments = 0;
+const moment = () => {
+  if (moments++ !== ${at}) return;
+  if (${JSON.stringify(end)} === "exit") process.exit(4);
+  process.kill(-process.pid, ${JSON.stringify(end)});
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+  process.exit(5);
+};
+const calls = [[fs, ["mkdirSync", "mkdtempSync", "writeFileSync", "cpSync"]], [childProcess, ["spawn", "spawnSync"]]];
+for (const [module, names] of calls)
+  for (const name of names) {
+    const real = module[name];
+    module[name] = (...args) => { moment(); const done = real(...args); moment(); return done; };
   }
+syncBuiltinESMExports();
+workdir(${JSON.stringify(real)}, ${JSON.stringify(scratch)});`;
+
+/** Runs `module` in a new process that leads its own group; resolves to its exit code or signal. */
+function ended(module: string): Promise<number | string | null> {
+  const child = spawn(process.execPath, ["--input-type=module", "-e", module], {
+    stdio: "ignore",
+    detached: true,
+  });
+  return new Promise((resolve) => child.on("exit", (code, signal) => resolve(signal ?? code)));
 }
 
 /** The processes whose command line names `path`: the watchers of the work folders under it. */
@@ -90,6 +120,9 @@ void test("each copy starts as the real folders, in a private folder", () =>
   folders(async (real, scratch) => {
     const before = both(real.config, real.state);
     const work = workdir(real, scratch);
+    const other = workdir(real, scratch);
+    assert.notEqual(other.root, work.root, "another work folder");
+    removeWorkdir(other);
     assert.equal(statSync(work.root).mode & 0o777, 0o700);
     for (const copy of [work.python, work.engine, work.again]) {
       const tree = both(join(copy.root, "config"), join(copy.root, "state"));
@@ -167,33 +200,66 @@ void test("a resync never reaches through a link into another tree", () =>
     removeWorkdir(work);
   }));
 
-void test("a work folder goes when its process ends, by a signal to its group or untidily", () =>
+/** Whether `scratch` is empty, and no process names it, within a few seconds. */
+async function cleared(scratch: string): Promise<boolean> {
+  for (let tries = 0; tries < 50 && readdirSync(scratch).length > 0; tries++) await wait(100);
+  return readdirSync(scratch).length === 0 && (await unwatched(scratch));
+}
+
+void test("a work folder goes however its process ends, at any moment of making it", () =>
   folders(async (real, scratch) => {
-    const copies = join(import.meta.dirname, "copies.ts");
-    const made = `import { workdir } from ${JSON.stringify(copies)};
-workdir(${JSON.stringify(real)}, ${JSON.stringify(scratch)});`;
-    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-    for (const signal of ["SIGTERM", "SIGINT", undefined] as const) {
-      // A signal goes to the whole process group, as a terminal sends Ctrl-C; without one the
-      // process ends on its own without removing the folder.
-      const script = signal === undefined ? made : `${made}\nsetInterval(() => {}, 1000);`;
-      const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
-        stdio: "ignore",
-        detached: true,
-      });
-      const exited = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
-      if (signal !== undefined) {
-        for (let tries = 0; tries < 100 && readdirSync(scratch).length === 0; tries++)
-          await wait(100);
-        assert.equal(readdirSync(scratch).length, 1, "the work folder was made");
-        signalled(child.pid ?? 0, signal);
+    // Each run ends at a later moment; the run past the last moment ends on its own, without
+    // removing the folder. A signal goes to the whole process group, as a terminal sends Ctrl-C.
+    let at = 0;
+    for (let last = false; !last; at++) {
+      assert.ok(at < 100, "the runs reach their end");
+      const runs = await Promise.all(
+        ENDS.map(async (end) => {
+          const own = join(scratch, `at-${at}-${end}`);
+          mkdirSync(own);
+          const how = await ended(script(endingAt(at, end, real, own)));
+          return { end, how, gone: await cleared(own) };
+        }),
+      );
+      last = runs.every(({ how }) => how === 3);
+      for (const { end, how, gone } of runs) {
+        assert.equal(how, last ? 3 : end === "exit" ? 4 : end, `${end} at moment ${at}`);
+        assert.equal(gone, true, `${end} at moment ${at}`);
       }
-      const ended = await Promise.race([exited, wait(10_000).then(() => "still running")]);
-      if (ended === "still running") child.kill("SIGKILL");
-      assert.equal(ended, signal === undefined ? 0 : null, "the process ended");
-      for (let tries = 0; tries < 50 && readdirSync(scratch).length > 0; tries++) await wait(100);
-      assert.deepEqual(readdirSync(scratch), [], signal ?? "an untidy end");
     }
+    assert.ok(at > 10, "each call that makes something was wrapped");
+  }));
+
+void test("a work folder is made only once its watcher runs", () =>
+  folders(async (real, scratch) => {
+    // The watcher's shell cannot start, as when the system has no process left to give.
+    const failing = `const spawn = childProcess.spawn;
+childProcess.spawn = (_, ...rest) => spawn(${JSON.stringify(join(scratch, "..", "absent"))}, ...rest);
+syncBuiltinESMExports();
+try {
+  workdir(${JSON.stringify(real)}, ${JSON.stringify(scratch)});
+} catch (error) {
+  process.exit(error.message === "the twin replay could not start its watcher" ? 6 : 7);
+}`;
+    assert.equal(await ended(script(failing)), 6);
+    assert.deepEqual(readdirSync(scratch), []);
+  }));
+
+void test("a work folder never takes a folder of its name that it did not make", () =>
+  folders(async (real, scratch) => {
+    const other = join(scratch, `ao-twin-${"00".repeat(16)}`);
+    mkdirSync(other);
+    writeFileSync(join(other, "kept"), "");
+    const taken = `crypto.randomBytes = (size) => Buffer.alloc(size);
+syncBuiltinESMExports();
+try {
+  workdir(${JSON.stringify(real)}, ${JSON.stringify(scratch)});
+} catch (error) {
+  process.exit(error.message === "the twin replay could not make its work folder" ? 6 : 7);
+}`;
+    assert.equal(await ended(script(taken)), 6);
+    assert.equal(await unwatched(scratch), true, "the watcher ends");
+    assert.equal(existsSync(join(other, "kept")), true, "the folder of that name stays");
   }));
 
 void test("a work folder refuses real folders that do not exist", () =>
