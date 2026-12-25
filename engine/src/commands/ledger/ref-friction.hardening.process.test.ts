@@ -22,7 +22,7 @@ import test, { mock } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import type { CommandResult } from "../shared/result.ts";
-import { runLedgerMutation } from "./entry.ts";
+import { guardedMutation as runLedgerMutation } from "./harness.process.test.ts";
 
 // The hardening of #1501/#1522 for the routes `log --event friction` and `log --event complete
 // --ref`: the open never follows a link, a failure after the first byte is loud and final, `TZ`

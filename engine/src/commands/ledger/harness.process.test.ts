@@ -21,6 +21,9 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { comparable, putFile } from "../shared/lock-files.process.test.ts";
 import { runLedgerMutation, type LedgerMutationEnv } from "./entry.ts";
 
+export const guardedMutation: typeof runLedgerMutation = (command, argv, input) =>
+  guardDefer([command, ...argv], () => runLedgerMutation(command, argv, input));
+
 export const rx = (source: TemplateStringsArray): RegExp => pythonRegex(source.raw.join(""));
 
 // Differential parity: every handled case replays the same sandbox twice at the same path, once
