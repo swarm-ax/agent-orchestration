@@ -20,10 +20,13 @@ const ASSETS = "version: 1\nupdated: 2026-11-20T09:00:00+00:00\npreferences: {}\
 // A Python side that runs only when told it was handed off. It adds a row, shows the rows, prints
 // its time for `rand`, at 5 decimals and at 6 on the third copy, and hangs for `hang`. It keeps
 // `PINNED` for `pin`, keeps a new id for `note` and `twist`, prints `STEADY` for `steady`, and a
-// new id for the other commands that show one, after the id it is given for `pair`.
+// new id for the other commands that show one, after the id it is given for `pair`. It names a
+// file or a folder by a new id, or aims a link at one, for `flag`, `dir` and `lnk`, aims a link at
+// the path it is given for `out`, and shows those names or that target.
 const PINNED = "16fd2706-8baf-433b-82eb-8c7fada847da";
 const CONSTANT = "3b241101-e2bb-4255-8caf-4136c566a962";
 const STEADY = "c56a4180-65aa-42ec-a945-5fd21dec0538";
+const OUTSIDE = "9a2f3c4d-1e5b-4a6c-9d7e-8f0a1b2c3d4e";
 const PYTHON = `import json, os, sys, time, uuid
 if os.environ.get("_AO_HANDED_OFF") != "1":
     sys.exit("not handed off")
@@ -57,13 +60,28 @@ elif command == "foreign":
     print("<foreign id>")
 elif command == "steady":
     print("${STEADY}")
+elif command == "flag":
+    open(home + fresh + ".flag", "w").close()
+elif command == "dir":
+    os.mkdir(home + "d-" + fresh)
+elif command in ("lnk", "out"):
+    os.symlink(fresh if command == "lnk" else rest[0], home + command + ".lnk")
+elif command == "flags":
+    print(*[name for name in os.listdir(home) if name.endswith(".flag")])
+elif command == "dirs":
+    print(*[name for name in os.listdir(home) if name.startswith("d-")])
+elif command == "target":
+    print(os.readlink(home + "lnk.lnk"))
+elif command == "outside":
+    print(fresh)
 `;
 // Its engine adds the same rows, one field more for `skew` and `twist`, hands `later` and `hang`
 // over, shows its own copy's rows, and prints its time at 6 decimals. For the id Python keeps it
 // keeps a new one; where Python prints a new id it prints its own kept one (in mixed case for
-// `mixed`), Python's `PINNED`, or one constant id, and a new id where Python prints `STEADY`.
+// `mixed`), Python's `PINNED`, or one constant id, and a new id where Python prints `STEADY`. It
+// names and aims its own by its own new ids, and shows `OUTSIDE` for `outside`.
 const ENGINE = `import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 const [command, given] = JSON.parse(process.argv[2]);
 const home = process.env.HOME + "/.config/agent-orchestration/";
 const add = (name, row) => appendFileSync(home + name, JSON.stringify(row) + "\\n");
@@ -76,6 +94,10 @@ const shown = {
   const: () => "${CONSTANT}",
   steady: () => randomUUID(),
   last: () => kept("notes.jsonl"),
+  flags: () => readdirSync(home).filter((name) => name.endsWith(".flag")).join(" "),
+  dirs: () => readdirSync(home).filter((name) => name.startsWith("d-")).join(" "),
+  target: () => readlinkSync(home + "lnk.lnk"),
+  outside: () => "${OUTSIDE}",
 };
 let out = { deferred: true, exit: null, stdout: "", stderr: "" };
 if (command === "add" || command === "skew") {
@@ -89,6 +111,12 @@ if (command === "add" || command === "skew") {
   out = answer((Date.now() / 1000).toFixed(6) + "\\n");
 } else if (command === "pin" || command === "twist") {
   add(command === "pin" ? "keys.jsonl" : "notes.jsonl", { key: randomUUID(), twisted: command === "twist" || undefined });
+  out = answer("");
+} else if (["flag", "dir", "lnk", "out"].includes(command)) {
+  const id = randomUUID();
+  if (command === "flag") writeFileSync(home + id + ".flag", "");
+  else if (command === "dir") mkdirSync(home + "d-" + id);
+  else symlinkSync(command === "lnk" ? id : given, home + command + ".lnk");
   out = answer("");
 } else if (command in shown) out = answer(shown[command]() + "\\n");
 process.stdout.write(JSON.stringify(out));
@@ -210,6 +238,28 @@ void test("on a chain an id either side showed or kept before keeps its value on
     const expected = [...rows, "const answered equal", ...steady, ...ends];
     assert.deepEqual(
       verdicts(options, top, work, calls.slice(0, -1), true),
+      expected.flatMap((row) => [row, "noop equal on Python's turn"]).slice(0, -1),
+    );
+  }));
+
+void test("on a chain an id in a name or a link's target is found, and no link is followed", () =>
+  inFakeHome((options, top, work) => {
+    // The link out of the copies leads to a file that holds an id: only following it finds that id.
+    const outside = join(top, "outside.txt");
+    writeFileSync(outside, `${OUTSIDE}\n`);
+    const lines = [`out ${outside}`, "outside", "flag", "flags", "dir", "dirs", "lnk", "target"];
+    const calls = lines.flatMap((line) => [line, "noop"]).slice(0, -1);
+    // Each side names a file or a folder, or aims a link, by its own new id, so the call differs,
+    // and so does a later call that shows that name or target.
+    const rows = [
+      "out answered equal",
+      "outside answered equal",
+      "flag diverged",
+      "flags diverged",
+    ];
+    const expected = [...rows, "dir diverged", "dirs diverged", "lnk diverged", "target diverged"];
+    assert.deepEqual(
+      verdicts(options, top, work, calls, true),
       expected.flatMap((row) => [row, "noop equal on Python's turn"]).slice(0, -1),
     );
   }));

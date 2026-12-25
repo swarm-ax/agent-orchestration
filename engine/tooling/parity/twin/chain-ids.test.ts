@@ -1,10 +1,11 @@
 // #617 twin replay T3a: on a chain no copy is made the other's again, so an id either side showed
-// or wrote in an earlier call, on any stream or in a file, is one a later call finds: it keeps its
-// value on both sides, and only an id neither side showed before reads as made. Over random short
-// chains, the comparison says equal just where both sides' ids, so read, line up. Minted ids are
+// or wrote in an earlier call, on any stream, in a file, in a name or as a link's target, is one a
+// later call finds: it keeps its value on both sides, and only an id neither side showed before
+// reads as made. Over random short chains, the comparison says equal just where both sides' ids,
+// so read, line up, and in a name or a link's target just where they are the same. Minted ids are
 // excused only as the whole run of them Python's second run showed.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -26,8 +27,8 @@ function seeded(seed: number): () => number {
 }
 
 type Random = () => number;
-type Place = "stdout" | "stderr" | "file";
-const PLACES: readonly Place[] = ["stdout", "stderr", "file"];
+type Place = "stdout" | "stderr" | "file" | "name" | "link";
+const PLACES: readonly Place[] = ["stdout", "stderr", "file", "name", "link"];
 // Python shows a new id, one it showed before, or one it showed earlier in the call; the engine
 // also its own from before, one constant id, the id the call was given, or Python's at that place.
 const OURS = ["fresh", "old", "again"] as const;
@@ -74,10 +75,13 @@ function engineIds(
   return shown;
 }
 
-/** One side's run of call `call` that shows `shown` on one stream, or in a new file. */
+/** One side's run of call `call` that shows `shown` on one stream, in a new file, in a new file's
+ *  name, or as a new link's target. */
 function sideOf(root: string, before: Tree, shown: readonly string[], place: Place, call: number) {
   const line = `${shown.join(" ")}\n`;
   if (place === "file") writeFileSync(join(root, `call-${call}.txt`), line);
+  if (place === "name") writeFileSync(join(root, `call-${call}-${shown.join("+")}`), "");
+  if (place === "link") symlinkSync(`to-${shown.join("+")}`, join(root, `call-${call}.lnk`));
   const [stdout, stderr] = [place === "stdout" ? line : "", place === "stderr" ? line : ""];
   return { root, before, after: snapshot(root, before), stdout, stderr, exit: 0 };
 }
@@ -94,10 +98,19 @@ function shape(shown: readonly string[], seen: ReadonlySet<string>): (string | n
 }
 
 /** What a call tests: sides apart, alike with Python's id found or made, and, apart or not, the
- *  engine showing an id seen before where Python shows as many new ones. */
-function kinds(python: readonly string[], engine: readonly string[], seen: ReadonlySet<string>) {
+ *  engine showing an id seen before where Python shows as many new ones. A path is compared as
+ *  written, so in a name or a link's target the ids are alike only when they are the same. */
+function kinds(
+  python: readonly string[],
+  engine: readonly string[],
+  seen: ReadonlySet<string>,
+  place: Place,
+) {
   const fresh = python.every((id) => !seen.has(id));
-  const alike = isDeepStrictEqual(shape(python, seen), shape(engine, seen));
+  const named = place === "name" || place === "link";
+  const alike = named
+    ? isDeepStrictEqual(python, engine)
+    : isDeepStrictEqual(shape(python, seen), shape(engine, seen));
   const stale = fresh && python.length === engine.length && engine.some((id) => seen.has(id));
   const main = !alike ? "apart" : !fresh ? "found" : python.length > 0 ? "made" : undefined;
   return { alike, told: [main, stale ? "stale" : undefined] };
@@ -109,7 +122,7 @@ void test("over random chains, the comparison says equal just where both sides' 
   const failed: string[] = [];
   const told = new Map<string | undefined, number>();
   try {
-    for (let chain = 0; chain < 300; chain++) {
+    for (let chain = 0; chain < 400; chain++) {
       const sets = () => new Set<string>();
       const [ids, seen, ours, theirs] = [sets(), sets(), sets(), sets()];
       const constant = [mint(random)];
@@ -128,7 +141,7 @@ void test("over random chains, the comparison says equal just where both sides' 
           sideOf(roots[side] ?? top, trees[side] ?? new Map(), shown, place, call),
         ) as [Side, Side];
         const equal = compareCall(py, ts, null, ids).length === 0;
-        const { alike, told: each } = kinds(python, engine, seen);
+        const { alike, told: each } = kinds(python, engine, seen, place);
         if (equal !== alike) failed.push(`chain ${chain} call ${call} on ${place}: ${equal}`);
         for (const kind of each) told.set(kind, (told.get(kind) ?? 0) + 1);
         remember(ids, [py, ts]);
