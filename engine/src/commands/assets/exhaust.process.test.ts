@@ -526,10 +526,10 @@ await test("defer-before-lock (F3, F4, F6, F8, layout, selection, host-id)", () 
       argv: ["claude", "resets at 3am (America/New_York)", "--repo", "demo"],
     },
     {
-      name: "missing host-id",
+      name: "invalid host-id",
       yaml: BASIC,
       argv: ["claude", "resets in 1h", "--repo", "demo"],
-      hostId: "",
+      hostId: "bad host id",
     },
   ];
   for (const tc of cases) {
@@ -537,7 +537,7 @@ await test("defer-before-lock (F3, F4, F6, F8, layout, selection, host-id)", () 
     try {
       const argv = [...tc.argv, "--assets", sb.assets, "--now", NOW];
       const before = [...argv];
-      const extra = tc.hostId === "" ? { AO_HOST_ID: undefined } : {};
+      const extra = tc.hostId === "bad host id" ? { AO_HOST_ID: undefined } : {};
       const { result, guard } = runInWriteScope(() => runExhaust(argv, makeEnv(sb, extra)));
       assert.equal(result.status, "defer", `${tc.name}: got ${result.status}`);
       assert.deepEqual(argv, before, tc.name);

@@ -168,7 +168,6 @@ const cases: Case[] = [
   c("a friction note without a ref", [["log", "--event", "friction", "--note", "x"]]),
   c("a missing checkout", [["log", "--repo-dir", "no/such"]]),
   // fail closed: host identity
-  d("no host identity yet", [sel()], { state: false }),
   d("a host identity with a space", [sel()], { state: "two words\n" }),
   d("an empty host identity", [sel()], { state: "" }),
   d("two lines of host identity", [sel()], { state: "abc\ndef\n" }),
@@ -251,10 +250,6 @@ const cases: Case[] = [
   }),
   d("an order file", [sel()], { home: { "ledger.jsonl.order": "M" } }),
   d("a usage stream", [sel()], { home: { "ledger.jsonl.usage.jsonl": "" } }),
-  d("the assets directory is missing", [sel()], {
-    setup: (box) => rmSync(box.home, { recursive: true, force: true }),
-    state: false,
-  }),
   d("GIT_OBJECT_DIRECTORY would be dropped", [args({})], {
     env: () => ({ GIT_OBJECT_DIRECTORY: "/nonexistent" }),
   }),

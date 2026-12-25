@@ -4,7 +4,13 @@ import { basename, dirname, join } from "node:path";
 import { pythonRegex } from "../../parity/regex.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
-import { hostId, LEDGER_LOCK, withLedgerLock } from "../ledger/store.ts";
+import {
+  LEDGER_LOCK,
+  prepareHostId,
+  prepareLedgerDir,
+  resolveLedgerDir,
+  withLedgerLock,
+} from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { skillFile, textOf } from "./files.ts";
@@ -147,13 +153,21 @@ function scan(path: string, key: string): { found: boolean; fresh: boolean } | u
 }
 
 /** The ledger path Python's store uses (`realpath`), when the directory holds no other layout. */
-function resolveLedger(ledger: string): { real: string; locked: boolean } {
+function resolveLedger(ledger: string): { real: string; locked: boolean; missing: boolean } {
   const name = basename(ledger);
   if (name === "" || name === "." || name === "..") return deferNow("ledger name needs Python");
   let folder = "";
+  let missing = false;
+  try {
+    const found = resolveLedgerDir(dirname(ledger));
+    folder = found.realDir;
+    missing = found.missing;
+  } catch {
+    return deferNow("the ledger directory is missing or unreadable");
+  }
+  if (missing) return { real: join(folder, name), locked: false, missing: true };
   let names: string[] = [];
   try {
-    folder = fs.realpathSync(dirname(ledger));
     names = fs.readdirSync(folder);
   } catch {
     return deferNow("the ledger directory is missing or unreadable");
@@ -166,7 +180,7 @@ function resolveLedger(ledger: string): { real: string; locked: boolean } {
   );
   if (names.some((entry) => entry.startsWith(`${name}.`) && !own.includes(entry)))
     return deferNow("split, ordered or rotated ledger");
-  return { real: join(folder, name), locked: names.includes(name + LEDGER_LOCK) };
+  return { real: join(folder, name), locked: names.includes(name + LEDGER_LOCK), missing: false };
 }
 
 function writeAll(fd: number, text: string): void {
@@ -179,12 +193,12 @@ function writeAll(fd: number, text: string): void {
 }
 
 /** The row goes in with one append; from the first write on every failure is final and loud. */
-function appendRow(path: string, line: string, fresh: boolean): void {
+function appendRow(path: string, makeLine: () => string, fresh: boolean): void {
   const fd =
     openPlain(path, O_WRONLY | O_APPEND | O_CREAT, 0o666) ?? deferNow("directory vanished");
   try {
     markWrite(path);
-    writeAll(fd, line);
+    writeAll(fd, makeLine());
     fs.fsyncSync(fd);
     if (fresh) {
       const folder = fs.openSync(dirname(path), O_RDONLY | O_DIRECTORY);
@@ -212,18 +226,21 @@ export function appendUsage(
   key: string,
   makeLine: (host: string) => string,
 ): boolean {
-  const { real } = resolveLedger(ledger);
-  const host = hostId(env);
-  const line = makeLine(host);
+  const { real, missing } = resolveLedger(ledger);
+  const host = prepareHostId(env);
+  makeLine(host.value ?? "0".repeat(32));
   // A writer makes the lock before it appends, so a partial row beside a lock may be one in progress.
-  if (scan(real, key) === undefined && !resolveLedger(ledger).locked) deferNow(PARTIAL);
-  const writable = openPlain(real, O_WRONLY | O_APPEND);
-  if (writable !== undefined) closeQuietly(writable);
+  if (!missing && scan(real, key) === undefined && !resolveLedger(ledger).locked) deferNow(PARTIAL);
+  if (!missing) {
+    const writable = openPlain(real, O_WRONLY | O_APPEND);
+    if (writable !== undefined) closeQuietly(writable);
+  }
+  if (missing) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
     resolveLedger(real); // the layout may have changed while this writer waited
     const seen = scan(real, key) ?? deferNow(PARTIAL);
     if (seen.found) return false;
-    appendRow(real, line, seen.fresh);
+    appendRow(real, () => makeLine(host.ensure()), seen.fresh);
     return true;
   });
 }
@@ -270,15 +287,21 @@ export function appendBulk(
   rows: readonly BulkRow[],
   limit: number,
 ): number {
-  const { real } = resolveLedger(ledger);
-  const host = hostId(env);
-  batch(real, rows, host, limit); // everything that defers does so before the lock exists
-  const writable = openPlain(real, O_WRONLY | O_APPEND);
-  if (writable !== undefined) closeQuietly(writable);
+  const { real, missing } = resolveLedger(ledger);
+  const host = prepareHostId(env);
+  const probe = host.value ?? "0".repeat(32);
+  const preview = batch(real, rows, probe, limit); // everything that defers does so before the lock exists
+  if (!missing) {
+    const writable = openPlain(real, O_WRONLY | O_APPEND);
+    if (writable !== undefined) closeQuietly(writable);
+  }
+  if (missing && preview.added.length === 0) return 0;
+  if (missing) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
     resolveLedger(real);
-    const { added, fresh } = batch(real, rows, host, limit);
-    if (added.length > 0) appendRow(real, added.join(""), fresh);
+    const { added, fresh } = batch(real, rows, probe, limit);
+    if (added.length > 0)
+      appendRow(real, () => batch(real, rows, host.ensure(), limit).added.join(""), fresh);
     return added.length;
   });
 }

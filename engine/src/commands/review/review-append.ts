@@ -8,7 +8,7 @@ import { lstatSync } from "node:fs";
 import { pythonRegex } from "../../parity/regex.ts";
 import { safeRef } from "../ledger/attempt.ts";
 import { parsedLine } from "../ledger/gate-state.ts";
-import { AppendFailed, appendLine, hostId, ledgerPath, rolledUp } from "../ledger/store.ts";
+import { AppendFailed, appendLine, ledgerPath, prepareHostId, rolledUp } from "../ledger/store.ts";
 import { isMap, put, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
@@ -167,7 +167,7 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
     try {
       const rotateAt = rotation();
       if (!VERSION.test(env.skillVersion)) throw new Defer("the skill version needs Python");
-      hostId(env.env);
+      prepareHostId(env.env);
       unlocked(ledgerPath(path, true), rotateAt); // only the realpath of its folder fails with ENOENT
     } catch (error) {
       if (!missing(error)) throw deferral(error);
@@ -183,13 +183,16 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
     try {
       const rotateAt = rotation();
       const real = ledgerPath(path, true);
-      const host = hostId(env.env);
-      const sealed = (event: Row) => {
+      const host = prepareHostId(env.env);
+      const sealed = (id: string, event: Row) => {
         const key = env.key?.() ?? randomUUID().replaceAll("-", "");
-        const seal = { host, key, version: env.skillVersion };
+        const seal = { host: id, key, version: env.skillVersion };
         return event instanceof Map ? parsedLine(event, seal) : reviewLine(event, seal);
       };
-      const line = sealed(row) + (companion === undefined ? "" : sealed(companion));
+      const makeLine = () => {
+        const id = host.ensure();
+        return sealed(id, row) + (companion === undefined ? "" : sealed(id, companion));
+      };
       unlocked(real, rotateAt);
       const admitted = () => {
         const held = admit();
@@ -201,7 +204,7 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
         store.begun = true;
         ready?.();
       };
-      appendLine(real, line, env.durable !== false, admitted, begin, rotateAt);
+      appendLine(real, makeLine, env.durable !== false, admitted, begin, rotateAt);
       return undefined;
     } catch (error) {
       if (error instanceof Held) return error.message;

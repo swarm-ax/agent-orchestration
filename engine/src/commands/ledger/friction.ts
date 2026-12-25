@@ -5,9 +5,9 @@ import { refIdentity, safeNote } from "./attempt.ts";
 import {
   ledgerAt,
   ledgerBeside,
-  sealed,
+  sealParts,
   stampOf,
-  write,
+  writeWithHost,
   type LedgerMutationEnv,
 } from "./common.ts";
 import { cleanLabel, fetchedRepositories, forgeIdentity, type ForgeRef } from "./forge-ref.ts";
@@ -45,7 +45,18 @@ function append(
 ): void {
   const ts = stampOf(flags, env);
   const target = ledger === undefined ? ledgerBeside(assets, plain) : ledgerAt(assets, ledger);
-  write(target, rowLine({ ...row(ts), ...sealed(env) }), env);
+  const seal = sealParts(env);
+  writeWithHost(
+    target,
+    (host) =>
+      rowLine({
+        ...row(ts),
+        host_id: host,
+        idempotency_key: seal.key,
+        skill_version: seal.version,
+      }),
+    env,
+  );
 }
 
 const REDACTED =
