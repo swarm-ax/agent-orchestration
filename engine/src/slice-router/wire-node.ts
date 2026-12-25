@@ -1,5 +1,6 @@
 import { dispatchAndWait } from "../dispatcher.ts";
 import { applyDiscoveryBridge } from "./bridge-discovery.ts";
+import { NODE_SLICES } from "./router.ts";
 import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
 /** Node source: Slice A, Slice B and Slice C. The handlers load only after the settings opt in. */
@@ -16,7 +17,7 @@ async function load(): Promise<Dispatch> {
   };
 }
 
-/** `review-round` stays Python's; the lineage bridge follows it (#617). Node only: it needs SQLite. */
+/** Fallback lineage bridge when `review-round` defers to Python (#617). Node only: it needs SQLite. */
 const round: Follow = async (argv, ctx, py) => {
   const { followRound } = await import("../commands/review/follow-round.ts");
   return followRound(argv, ctx, (all) => dispatchAndWait([...(py ?? []), ...all]));
@@ -31,6 +32,7 @@ export const runNodePorted = (
   runPorted(argv, {
     native: false,
     node: true,
+    nodeSlices: NODE_SLICES,
     load,
     follow,
     beforeRun: applyDiscoveryBridge,

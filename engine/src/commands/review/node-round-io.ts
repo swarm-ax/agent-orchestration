@@ -2,15 +2,15 @@
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { aliasRepo, gatherTarget, repoAliases, type Aliases } from "../landing/entry.ts";
 import * as forge from "../landing/forge/entry.ts";
-import { portedRef, refIdentity } from "../ledger/attempt.ts";
+import { plainLabel, portedRef, refIdentity } from "../ledger/attempt.ts";
 import { instant } from "../ledger/gate-rows.ts";
 import { recordGate, type Gate, type GatePorts } from "../ledger/gate-state.ts";
 import { AppendFailed } from "../ledger/store.ts";
 import * as h from "./node-round-helpers.ts";
-import { reviewWriter } from "./review-append.ts";
+import { reviewLine, reviewWriter } from "./review-append.ts";
 import type { RoundTarget } from "./round-inputs.ts";
 
-export { aliasRepo, checkoutGit, forge, recordGate, repoAliases, reviewWriter };
+export { aliasRepo, checkoutGit, forge, recordGate, repoAliases, reviewLine, reviewWriter };
 export type { Aliases, Gate };
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const sleep = (s: number): void => void Atomics.wait(pause, 0, 0, Math.max(0, s * 1000));
@@ -83,7 +83,12 @@ export function nodeTarget(
     tip: t.tip ?? undefined,
   };
 }
-export function decorateLocal(row: h.Row): h.Row {
+export function portedLocalRef(rawRef: unknown, clean: string): string | undefined {
+  const raw = h.isStr(rawRef) ? rawRef : clean;
+  if (raw !== "" && !h.CTRL.test(raw) && (portedRef(raw) || plainLabel(raw, clean))) return raw;
+  return undefined;
+}
+export function decorateLocal(row: h.Row, rawRef?: unknown): h.Row {
   const [label, repo] = [row.ref, row.repo];
   if (
     row.event === "gate" ||
@@ -92,7 +97,8 @@ export function decorateLocal(row: h.Row): h.Row {
   )
     return row;
   if (!h.isStr(label) || !h.isStr(repo)) return row;
-  return portedRef(label)
-    ? { ...row, ref_identity: refIdentity(repo, label) }
+  const id = portedLocalRef(rawRef, label);
+  return id !== undefined
+    ? { ...row, ref_identity: refIdentity(repo, id) }
     : h.defer("non-local ref_identity needs Python");
 }

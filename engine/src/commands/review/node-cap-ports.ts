@@ -1,14 +1,18 @@
 // #617 B7a P5: real RoundPorts / DecideHooks / CapHooks wiring --cap, --resolves (#1117), and linked port.
 import { randomUUID } from "node:crypto";
 
-import { portedRef } from "../ledger/attempt.ts";
-import { nodeRecordPorts, nodeRoundPorts, type NodeRoundOptions } from "./entry-p4c.ts";
-import * as rev from "./entry.ts";
 import { nodeCapHooks } from "./node-cap-hooks.ts";
 import * as st from "./node-cap-step.ts";
 import * as lk from "./node-linked-port.ts";
+import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
-import type { Gate } from "./node-round-io.ts";
+import { decorateLocal, forge, portedLocalRef, reviewLine, type Gate } from "./node-round-io.ts";
+import {
+  nodeRecordPorts,
+  nodeRoundPorts,
+  runNodeRecord,
+  type NodeRoundOptions,
+} from "./node-round-ports.ts";
 
 export {
   evaluateNodeCapRecovery,
@@ -42,7 +46,8 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo): void {
   const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al);
   const ref = rev.recordedRef(seen.rounds, seen.decision, t.ref);
   if (typeof ref !== "string") return h.defer("the recorded ref is not a string");
-  if (!rev.truthy(seen.decision) && !portedRef(ref)) h.defer("non-local ref_identity needs Python");
+  if (!rev.truthy(seen.decision) && portedLocalRef(t.a.ref, ref) === undefined)
+    h.defer("non-local ref_identity needs Python");
   if (rev.truthy(seen.decision)) rev.inheritedRef(seen.decision);
   if (rev.truthy(t.a.close_and_redesign)) return;
   const { decision: d, final: f } = seen;
@@ -59,8 +64,52 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo): void {
 export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   const hc = { a: t.a, root: t.root, repo: t.repo, env: o.env, conf: o.conflictConfined };
   const io = st.capIo(t, o.cwd, o.env);
+  let dry = false;
+  const closed: { row: rev.Row; rounds: readonly rev.Row[] }[] = [];
+  const runDry = <T>(w: () => T) => {
+    dry = true;
+    try {
+      w();
+    } catch (e) {
+      if (e instanceof h.Defer || h.deferralReason(e) !== undefined) throw e;
+    } finally {
+      dry = false;
+    }
+  };
+  const checkLine = (r: rev.Row) =>
+    void reviewLine(decorateLocal(r, t.a.ref), {
+      host: "dry",
+      key: "0".repeat(32),
+      version: h.installedVersion(),
+    });
   return {
-    lock: (w) => (precheckDecide(t, hc, io), st.runCapLock(t.path, io.rp, w)),
+    lock: (w) => {
+      precheckDecide(t, hc, io);
+      runDry(w);
+      closed.length = 0;
+      let out;
+      try {
+        out = st.runCapLock(t.path, io.rp, w);
+      } catch (error) {
+        const why = error instanceof h.Defer ? error.message : h.deferralReason(error);
+        if (why !== undefined) {
+          throw new forge.PyValueError(
+            `review ledger state changed under lock (${why}); inspect ${t.path} and rerun review-round`,
+          );
+        }
+        throw error;
+      }
+      const hit = closed[0];
+      if (hit !== undefined) {
+        const { row, rounds } = hit;
+        const repo = h.isStr(row.repo) ? row.repo : t.repo;
+        const prRef = h.isStr(row.ref) ? row.ref : t.ref;
+        const lin = rev.roundLineage(o.env, () => Date.now(), o.warn ?? (() => undefined))(t.root);
+        const note = rev.closeForRedesign({ repo, prRef, row, rows: [...rounds, row] }, lin.close);
+        if (note !== undefined) lin.warn(note);
+      }
+      return out;
+    },
     refreshScope: () => undefined,
     history: () => st.nodeCapHistory(t.path, t.repo, t.ref, io.al),
     correctionPolicy: (x) => x,
@@ -73,7 +122,12 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     pinRange: (ref, dec) => st.pinRange(t, ref, dec, o.env),
     redesignRounds: (ref) => st.nodeCapHistory(t.path, t.repo, ref, io.al).rounds,
     cycleId: () => randomUUID().replaceAll("-", ""),
-    append: io.append,
+    append: (row, ready) => {
+      if (dry) return checkLine(row);
+      io.append(row, ready);
+      if (rev.closingRow(row))
+        closed.push({ row, rounds: st.nodeCapHistory(t.path, t.repo, t.ref, io.al).rounds });
+    },
   };
 }
 
@@ -119,7 +173,8 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   ];
   if (prev !== undefined && rev.truthy(prev.cap_cycle)) once();
   if (prev === undefined) {
-    if (h.isStr(r.ref) && !portedRef(r.ref)) h.defer("non-local ref_identity needs Python");
+    if (h.isStr(r.ref) && portedLocalRef(hc.a.ref, r.ref) === undefined)
+      h.defer("non-local ref_identity needs Python");
     precheckPatch(r, seen, options);
     const fin = seen.final;
     if (fin.cap_decision === "land" && st.patchHold(hc, ref, fin, r.base, r.head) === undefined)
@@ -173,11 +228,12 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
           ? checkLinked(inp, eff, ex, o, ctx.retry, names)
           : br.tail.evidence(eff, t, v);
       };
-      return rev.recordReview(inp, {
+      const cap = capFlow(hc, inp, ctx.retry, names);
+      return runNodeRecord(inp, {
         ...br,
         checkoutIdentity: (id) => track(br.checkoutIdentity(id)),
         refRows: (ns) => (track(ns), track(br.refRows(ns))),
-        cap: capFlow(hc, inp, ctx.retry, names),
+        cap: ctx.lineageStart === undefined ? cap : { ...cap, lineageStart: ctx.lineageStart },
         redesignRounds: () => st.nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases).rounds,
         tail: { ...br.tail, evidence },
       });

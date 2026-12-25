@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import * as rec from "../landing/cap-recovery.ts";
 import * as rep from "../landing/cap-replacement.ts";
 import * as land from "../landing/entry.ts";
-import * as rev from "./entry.ts";
+import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
 import { underReviewsLock } from "./reviews-lock.ts";
@@ -150,7 +150,7 @@ export function capIo(t: rev.CapTurn, cwd: string, env: h.Env): CapIo {
   const [al, f] = [io.repoAliases(t.assets.map), io.forge.nodeStateFiles(cwd)];
   const w = io.reviewWriter(t.path, t.assets, { env, skillVersion: h.installedVersion() });
   const append = (row: rev.Row, ready: () => void): void => {
-    const held = w(io.decorateLocal(row), () => undefined, ready);
+    const held = w(io.decorateLocal(row, t.a.ref), () => undefined, ready);
     if (held !== undefined) throw new io.forge.PyValueError(held);
   };
   return { al, check: w.check, rp: (p) => f.realpath(p), append };

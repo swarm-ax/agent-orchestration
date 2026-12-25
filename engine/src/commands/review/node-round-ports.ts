@@ -3,13 +3,13 @@ import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { assetsPath } from "../../core/entry.ts";
-import { nodeRecordPorts, recordReview } from "./node-record-ports.ts";
+import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
 
 export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
-export { nodeRecordPorts };
+export { nodeRecordPorts, runNodeRecord };
 export { nowIso, reportStorePossible } from "./node-round-helpers.ts";
 export interface NodeRoundOptions {
   readonly env: h.Env;
@@ -40,7 +40,43 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         ad.repoOf(typeof a.repo === "string" ? a.repo : "", { cwd: root, env }, alias(s)),
       ),
     checkoutRepo: (root, s) => h.wrapDefer(() => ad.repoOf("", { cwd: root, env }, alias(s))),
-    admissionHold: () => undefined,
+    admissionHold: (repo, path) => {
+      const raw = h.isStr(a.ref) ? a.ref : "";
+      if (raw.trim() === "") return undefined;
+      const clean = ad.cleanRef(raw.trim());
+      const repoOf = alias(last);
+      try {
+        for (const [, row] of ad.reviewEntries(path, {
+          events: [
+            "review-round",
+            "self-review",
+            "review-cap",
+            "select",
+            "complete",
+            "scope",
+            "escalate",
+          ],
+          strict: true,
+          validate: true,
+        })) {
+          if (clean === null || row.get("ref") !== clean) continue;
+          const rRepo = row.get("repo");
+          if (!h.isStr(rRepo) || repoOf(rRepo) !== repo)
+            h.defer("cross-project ref requires Python admission");
+          const id = row.get("ref_identity");
+          if (id instanceof Map) {
+            if (id.get("kind") === "local" && id.get("local_id") !== raw)
+              h.defer("ref_identity collision needs Python");
+          } else if (raw !== clean) h.defer("legacy ref collision needs Python");
+        }
+        return undefined;
+      } catch (error) {
+        if (error instanceof ad.MalformedRowError) return `hold review; ${error.message}`;
+        if (error instanceof ad.LedgerAccessError)
+          return "hold review; restore access to the review ledger and repeat the command";
+        throw error;
+      }
+    },
     now: () => h.nowIso(a.now),
     gate: (repo, now) => ({
       gate: "review-round",
@@ -59,18 +95,21 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     fixCommand: (spec) => ad.reviewFixCommand(a, spec),
     record: (input, ctx) => {
       const repo = typeof input.record.repo === "string" ? input.record.repo : "";
-      return recordReview(
+      const rp = nodeRecordPorts(input, {
+        a,
+        repoDir: ctx.repoDir,
+        repo,
+        assets: ctx.assets,
+        env,
+        cwd,
+        print,
+        retry: ctx.retry,
+      });
+      return runNodeRecord(
         input,
-        nodeRecordPorts(input, {
-          a,
-          repoDir: ctx.repoDir,
-          repo,
-          assets: ctx.assets,
-          env,
-          cwd,
-          print,
-          retry: ctx.retry,
-        }),
+        ctx.lineageStart === undefined
+          ? rp
+          : { ...rp, cap: { ...rp.cap, lineageStart: ctx.lineageStart } },
       );
     },
     reportStore: (s) => h.reportStorePossible(s, env),
@@ -97,7 +136,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     selection: () => ({
       ap: ap(),
       ledger: ledger(),
-      assets: () => last.map,
+      assets: () => (last = h.readAssetsFile(ap())).map,
       now: () => io.parseStamp(h.nowIso(a.now)).micros,
       identity: () => false,
     }),

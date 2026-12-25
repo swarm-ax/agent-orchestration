@@ -117,10 +117,14 @@ void test("a SIGINT while Python runs reaches Python, and the CLI exits with its
   const home = join(temp, "l3-sigint-home");
   mkdirSync(home);
   const interrupted = async (env: Record<string, string>) => {
-    const child = spawn(process.execPath, [cli, "review-round", "--ref", "v1", "--run-id", "r1"], {
-      cwd,
-      env: { ...env, PATH: `${shims}:${env.PATH ?? ""}` },
-    });
+    const child = spawn(
+      process.execPath,
+      [cli, "review-round", "--ref", "v1", "--run-id", "r1", "--land"],
+      {
+        cwd,
+        env: { ...env, PATH: `${shims}:${env.PATH ?? ""}` },
+      },
+    );
     let [stdout, stderr] = ["", ""];
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
     const status = new Promise<number | null>((resolve) => child.once("close", resolve));

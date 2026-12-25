@@ -15,8 +15,7 @@ import { after, test } from "node:test";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 import { parseReviewRound } from "../shared/namespace.ts";
-import { nodeRoundPorts } from "./entry-p4c.ts";
-import { runReviewRound, type Row } from "./entry.ts";
+import { nodeRoundPorts, runReviewRound, type Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
@@ -88,7 +87,7 @@ const ASSETS = [
   "preferences:\n  review:\n    max_rounds: 2\n    max_self_passes: 1\n    block_followups_before_cap: true\n",
   "preferences:\n  escalation:\n    findings: 2\n  review:\n    counterexample_advisory: off\n",
 ];
-const REFS = ["PR-1", "PR-2", "PR-10", "feat-x", "issue-42"];
+const REFS = ["PR-1", "PR-2", "PR-10", "feat-x", "issue-42", "feat/x", "fix login"];
 const RESULTS = ["clean", "findings", "regression", "design-gap"];
 const CLASSES = [
   [],
