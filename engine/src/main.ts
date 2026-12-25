@@ -8,15 +8,29 @@ import { reviewStream } from "./reviews.ts";
 
 const hookUsage = "usage: python3 -S orch.py hook probe < event.json";
 const probeLimit = 16_384;
+const probeWaitMs = 5_000;
 
 function probe(): number {
   // UTF-8 uses at most four bytes per code point. Read one extra character
   // so that input past the Python probe's limit cannot be accepted.
   const input = Buffer.alloc(4 * (probeLimit + 1));
   let length = 0;
+  let pause: Int32Array | undefined;
+  let deadline: number | undefined;
   try {
     while (length < input.length) {
-      const count = readSync(0, input, length, input.length - length, null);
+      let count: number;
+      try {
+        count = readSync(0, input, length, input.length - length, null);
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "EAGAIN")) return 1;
+        // A non-blocking fd 0 (opened by the node:process ESM facade) raises EAGAIN until bytes arrive.
+        deadline ??= performance.now() + probeWaitMs;
+        if (performance.now() >= deadline) return 1;
+        pause ??= new Int32Array(new SharedArrayBuffer(4));
+        Atomics.wait(pause, 0, 0, 2);
+        continue;
+      }
       if (count === 0) break;
       length += count;
     }

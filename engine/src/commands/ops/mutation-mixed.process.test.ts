@@ -38,11 +38,21 @@ type Done = { exitCode: number; stdout: string; stderr: string };
 
 // Each child loads everything, says it is ready, and waits for one byte, so every acquire starts at once.
 const PORT_CHILD = `
-import { readSync } from "node:fs";
 const [entry, cwd, home, ...args] = process.argv.slice(1);
 const { runOpsCommand } = await import(entry);
 process.stdout.write("ready\\n");
-readSync(0, Buffer.alloc(1));
+// Wait via the stream API so a non-blocking fd 0 (left by any transitive node:process import) cannot EAGAIN.
+await new Promise((resolve) => {
+  const done = () => {
+    process.stdin.off("data", done);
+    process.stdin.off("end", done);
+    process.stdin.pause();
+    process.stdin.unref();
+    resolve();
+  };
+  process.stdin.once("data", done);
+  process.stdin.once("end", done);
+});
 const out = runOpsCommand("operator-turn", args, { cwd, env: { HOME: home, PATH: process.env.PATH, TZ: process.env.TZ } });
 process.stdout.write(JSON.stringify(out));
 `;
