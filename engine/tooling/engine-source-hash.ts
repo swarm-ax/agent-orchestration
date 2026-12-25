@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, posix } from "node:path";
 
-type PinRule = readonly [string, RegExp, boolean?];
+type PinRule = readonly [string, RegExp, boolean?, boolean?];
 export type SourceHashInput =
   | { kind: "closure"; entry: string }
   | { kind: "file"; path: string }
@@ -18,12 +18,18 @@ const WORKFLOW_PINS: readonly PinRule[] = [
   ["node-version-file", /^\s*node-version-file:\s*["']?([^"'\s#]+)["']?/gmu],
   ["runs-on", /^\s*runs-on:\s*["']?([^"'\n#]+?)["']?\s*$/gmu],
 ];
-const RELEASE_PINS: readonly PinRule[] = [
+export const RELEASE_PINS: readonly PinRule[] = [
   ...WORKFLOW_PINS,
   ["build-targets", /\bfor\s+target\s+in\s+([^;\n]+)/gu],
   [
     "native-build-cmd",
     /^\s*(node\s+tooling\/native-build\.ts(?:[^\n\\]|\\(?!\n))*(?:\\\n(?:[^\n\\]|\\(?!\n))*)*)/gmu,
+  ],
+  [
+    "build-node-bundle-cmd",
+    /^[ \t]*([^\n]*\bbuild-node-bundle\.ts(?![\w.-])[^\n]*)/gmu,
+    false,
+    true,
   ],
   [
     "compiler-env",
@@ -106,10 +112,16 @@ export function extractRelativeImports(source: string, filename = "file.ts"): st
   return specs;
 }
 
-function extractWorkflowPins(path: string, src: string, rules: readonly PinRule[]): string[] {
+export function extractWorkflowPins(
+  path: string,
+  src: string,
+  rules: readonly PinRule[],
+): string[] {
   const cleaned = src.replaceAll("\r\n", "\n").replaceAll(/(?:^|[ \t])#[^\n]*/gmu, "");
-  return rules.map(([name, pattern, noDynamic]) => {
-    const matches = [...cleaned.matchAll(new RegExp(pattern.source, pattern.flags))];
+  const logical = cleaned.replaceAll(/\\\n[ \t]*/gu, " ");
+  return rules.map(([name, pattern, noDynamic, foldContinuations]) => {
+    const input = foldContinuations === true ? logical : cleaned;
+    const matches = [...input.matchAll(new RegExp(pattern.source, pattern.flags))];
     const vals = [
       ...new Set(
         matches.map((m) => (m[1] ?? "").replaceAll(/\\\n\s*/gu, " ").trim()).filter(Boolean),

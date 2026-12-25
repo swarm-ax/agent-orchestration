@@ -54,69 +54,67 @@ class ValidateRouting(unittest.TestCase):
             concurrency,
             "  group: ${{ github.workflow }}-${{ github.event_name }}-"
             "${{ github.event.pull_request.number || github.ref }}-"
-            "${{ github.event.action == 'edited' && github.event.changes.base == null && 'metadata' || 'code' }}\n"
+            "${{ ((github.event.action == 'edited' && github.event.changes.base == null) || "
+            "github.event.action == 'ready_for_review') && 'metadata' || 'code' }}\n"
             "  cancel-in-progress: true",
         )
+        selection = text.split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
+        self.assertIn("id: workflow-hash\n", selection)
+        self.assertIn("sha256sum .github/workflows/validate.yml", selection)
+        self.assertIn("name: Workflow hash ${{ steps.workflow-hash.outputs.sha256 }} "
+                      "base ${{ steps.diff-base.outputs.sha }} "
+                      "tree ${{ steps.workflow-hash.outputs.tree }}\n", selection)
         metadata = text.split("\n  edited-metadata:\n", 1)[1].split("\n  repo-rules-check:", 1)[0]
-        self.assertIn("github.event.action == 'edited' && github.event.changes.base == null", metadata)
+        self.assertIn("((github.event.action == 'edited' && github.event.changes.base == null) || "
+                      "github.event.action == 'ready_for_review')", metadata)
+        self.assertIn("timeout-minutes: 2\n", metadata)
+        self.assertIn("actions: read\n      contents: read\n", metadata)
+        self.assertNotIn("pull-requests:", metadata)
+        self.assertNotIn("write", metadata)
+        self.assertIn("fetch-depth: 2", metadata)
+        self.assertIn("persist-credentials: false", metadata)
+        self.assertIn("/.github/workflows/validate.yml\n", metadata)
+        self.assertIn("/engine/tooling/ci-edit-reuse.ts\n", metadata)
+        self.assertIn("run: node engine/tooling/ci-edit-reuse.ts\n", metadata)
+        self.assertIn("rules_verified: ${{ steps.prior.outputs.rules_verified }}", metadata)
         rules = text.split("\n  repo-rules-check:\n")[1].split("\n  gate-fuzz:")[0]
+        self.assertIn("needs.edited-metadata.outputs.verified == 'true' && "
+                      "needs.edited-metadata.outputs.rules_verified == 'true'", rules)
         before = rules.split("python3 -I tools/repo.py check-pr --base")[0]
         self.assertNotEqual(before, rules)
         self.assertIn("      - run: pip install ruff==0.15.6\n      - name: Check required sections", before)
         self.assertNotIn("if: env.METADATA_ONLY", before)
+        aggregate = text.split("\n  validate:\n", 1)[1]
+        self.assertIn("AO_METADATA: ${{ ((github.event.action == 'edited' && "
+                      "github.event.changes.base == null) || github.event.action == 'ready_for_review') && "
+                      "needs.edited-metadata.result == 'success' && "
+                      "needs.edited-metadata.outputs.verified == 'true' }}", aggregate)
 
 
-@unittest.skipUnless(shutil.which("jq") and shutil.which("timeout"), "requires Actions runner utilities")
+@unittest.skipUnless(shutil.which("sha256sum") and shutil.which("awk"), "requires Actions runner utilities")
 class Reuse(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        for command, script in {
-            "gh": 'case "$2" in */runs/42/attempts/1/jobs*) cat jobs;; *) cat runs;; esac\nexit "$API_STATUS"',
-            "git": 'echo "$GITHUB_SHA"',
-        }.items():
-            path = self.root / command
-            path.write_text("#!/bin/bash\n" + script)
-            path.chmod(0o755)
-        self.pr = dict(number=7, head=dict(sha=SHA),
-                       base=dict(sha="b" * 40, ref="main", repo=dict(id=1, full_name=REPO)))
-        self.run_data = dict(id=42, run_attempt=1, status="completed", conclusion="success",
-                             head_sha=SHA, repository=dict(full_name=REPO), head_branch="gh-readonly-queue/main/pr-7")
-        self.changes = {"body": {"from": "before"}}
+    def test_unit_selection_workflow_hash_step_matches_file_sha256(self):
+        import hashlib
 
-    def verified(self, jobs, status=0, **overrides):
-        block = workflow("validate").split("id: prior\n", 1)[1].split("        run: |\n", 1)[1]
-        script = dedent(block.split("\n      - ", 1)[0].split("\n  repo-rules-check:", 1)[0])
-        run = dict(self.run_data, path=".github/workflows/validate.yml", event="pull_request", pull_requests=[self.pr])
-        run.update(overrides)
-        for path, data in [("runs", dict(workflow_runs=[run])), ("jobs", dict(jobs=jobs)),
-                           ("event", dict(changes=self.changes, pull_request=self.pr))]:
-            (self.root / path).write_text(json.dumps(data))
-        output = self.root / "output"
-        output.write_text("")
-        result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=self.root,
-                                env=dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", API_STATUS=str(status),
-                                         GITHUB_EVENT_PATH="event", GITHUB_SHA=SHA, GITHUB_REPOSITORY=REPO,
-                                         GITHUB_OUTPUT="output"), text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return output.read_text() == "verified=true\n"
-
-    def test_edit_requires_full_run_for_same_revision(self):
-        jobs = [dict(name=name, conclusion="success") for name in
-                ("validate", "Gate fuzz", "Select unit shards", "Repository rules check", "unit (1/1)")]
-        self.assertTrue(self.verified(jobs))
-        self.assertTrue(self.verified(jobs[:-1] + [dict(name="unit", conclusion="skipped")]))
-        for missing in jobs[:-1]:
-            self.assertFalse(self.verified([job for job in jobs if job != missing]))
-        for change in (dict(number=8), dict(head=dict(sha="c" * 40)),
-                       dict(base=dict(self.pr["base"], sha="d" * 40))):
-            self.assertFalse(self.verified(jobs, pull_requests=[dict(self.pr, **change)]))
-        for override in (dict(status=1), dict(conclusion="failure"), dict(repository=dict(full_name="fork/repo")),
-                         dict(event="push"), dict(head_sha="c" * 40), dict(pull_requests=[])):
-            self.assertFalse(self.verified(jobs, **override))
-        for self.changes in ({}, {"base": {}}, {"body": {}, "unknown": {}}):
-            self.assertFalse(self.verified(jobs))
+        selection = workflow("validate").split("\n  unit_selection:\n", 1)[1].split("\n  unit:\n", 1)[0]
+        step = selection.split("id: workflow-hash\n", 1)[1].split("\n      - name:", 1)[0]
+        command = re.search(r"(?m)^        run: (.+)$", step)[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            output.write_text("", encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", command],
+                cwd=ROOT.parents[1],
+                env=dict(os.environ, GITHUB_OUTPUT=str(output)),
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = hashlib.sha256((ROOT / "validate.yml").read_bytes()).hexdigest()
+            tree = subprocess.check_output(
+                ["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT.parents[1], text=True,
+            ).strip()
+            self.assertEqual(output.read_text(encoding="utf-8"), f"sha256={expected}\ntree={tree}\n")
 
 
 def cancel_job():
@@ -127,8 +125,9 @@ class CancelOlderHeadsRouting(unittest.TestCase):
     def test_only_code_runs_of_same_repo_heads_hold_the_write_token_without_pr_code(self):
         text, job = workflow("validate"), cancel_job()
         self.assertIn(
-            "    if: github.event_name == 'pull_request' && !(github.event.action == 'edited' && "
-            "github.event.changes.base == null) && github.event.pull_request.head.repo.full_name == github.repository\n",
+            "    if: github.event_name == 'pull_request' && !((github.event.action == 'edited' && "
+            "github.event.changes.base == null) || github.event.action == 'ready_for_review') && "
+            "github.event.pull_request.head.repo.full_name == github.repository\n",
             job)
         self.assertIn("    continue-on-error: true\n    permissions:\n      actions: write\n      pull-requests: read\n"
                       "    steps:\n", job)

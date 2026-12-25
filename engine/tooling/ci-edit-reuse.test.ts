@@ -1,0 +1,499 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+
+import { decideEditReuse, hashWorkflowContent, type ReuseDeps } from "./ci-edit-reuse.ts";
+
+const REPO = "example/repo";
+const HEAD = "a".repeat(40);
+const BASE = "b".repeat(40);
+const DIFF_BASE = "c".repeat(40);
+const MERGE_SHA = "d".repeat(40);
+const TREE_SHA = "1".repeat(40);
+const OTHER_SHA = "e".repeat(40);
+const WORKFLOW_TEXT = "name: validate\n# sample workflow\n";
+const WORKFLOW_HASH = createHash("sha256").update(WORKFLOW_TEXT, "utf8").digest("hex");
+const STAMP_NAME = `Workflow hash ${WORKFLOW_HASH} base ${DIFF_BASE} tree ${TREE_SHA}`;
+
+type JobFixture = {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  head_sha: string;
+  steps?: { name: string; status: string; conclusion: string | null }[];
+};
+
+type RunFixture = {
+  id: number;
+  event: string;
+  path: string;
+  status: string;
+  conclusion: string | null;
+  run_attempt: number;
+  head_sha: string;
+  repository: { full_name: string };
+  head_repository: { id: number };
+  pull_requests: {
+    number: number;
+    head: { sha: string; repo: { id: number } };
+    base: { sha: string; ref: string; repo: { id: number } };
+  }[];
+};
+
+const prMeta = () => ({
+  number: 7,
+  head: { sha: HEAD, repo: { id: 101 } },
+  base: { sha: BASE, ref: "main", repo: { id: 101, full_name: REPO } },
+});
+
+const makePrEntry = (overrides: Partial<RunFixture["pull_requests"][number]> = {}) => ({
+  number: 7,
+  head: { sha: HEAD, repo: { id: 101 } },
+  base: { sha: BASE, ref: "main", repo: { id: 101 } },
+  ...overrides,
+});
+
+const makeRun = (overrides: Partial<RunFixture> = {}): RunFixture => ({
+  id: 42,
+  event: "pull_request",
+  path: ".github/workflows/validate.yml",
+  status: "completed",
+  conclusion: "success",
+  run_attempt: 1,
+  head_sha: HEAD,
+  repository: { full_name: REPO },
+  head_repository: { id: 101 },
+  pull_requests: [makePrEntry()],
+  ...overrides,
+});
+
+const job = (
+  name: string,
+  conclusion: string | null = "success",
+  extra: Partial<JobFixture> = {},
+): JobFixture => ({ name, status: "completed", conclusion, head_sha: HEAD, ...extra });
+
+const makeGreenJobs = (stampName = STAMP_NAME): JobFixture[] => [
+  job("Select unit shards", "success", {
+    steps: [{ name: stampName, status: "completed", conclusion: "success" }],
+  }),
+  job("Gate fuzz"),
+  job("Repository rules check"),
+  job("unit (1/2)"),
+  job("unit (2/2)"),
+  job("validate"),
+  job("edited-metadata", "skipped"),
+  job("Python 3.10 compatibility", "skipped"),
+  job("Cancel runs of older heads"),
+];
+
+const withRulesFailed = (jobs: JobFixture[]) =>
+  jobs.map((j) =>
+    j.name === "Repository rules check" || j.name === "validate"
+      ? { ...j, conclusion: "failure" }
+      : j,
+  );
+
+type JobsPageSpec =
+  | JobFixture[]
+  | { total_count: number; pages: JobFixture[][] }
+  | { total_count: number; jobs: JobFixture[] };
+
+function makeHarness(options?: {
+  event?: Record<string, unknown>;
+  env?: Record<string, string | undefined>;
+  runs?: RunFixture[];
+  runsResponse?: unknown;
+  jobsByRun?: Record<number, JobsPageSpec>;
+  workflowText?: string;
+  parents?: string[];
+  tree?: string;
+  ghApi?: (endpoint: string) => unknown;
+}) {
+  const eventPayload = options?.event ?? {
+    action: "edited",
+    changes: { body: { from: "before" } },
+    pull_request: prMeta(),
+  };
+  const env: Record<string, string | undefined> = {
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_REPOSITORY: REPO,
+    GITHUB_RUN_ID: "99",
+    GITHUB_SHA: MERGE_SHA,
+    GITHUB_EVENT_PATH: "/fake/event.json",
+    ...options?.env,
+  };
+  const jobsByRun = options?.jobsByRun ?? { 42: makeGreenJobs() };
+  const deps: ReuseDeps = {
+    readFile(filePath: string): string {
+      if (filePath === "/fake/event.json") return JSON.stringify(eventPayload);
+      if (filePath === ".github/workflows/validate.yml")
+        return options?.workflowText ?? WORKFLOW_TEXT;
+      throw new Error(`unexpected file read: ${filePath}`);
+    },
+    gitParents: () => options?.parents ?? [MERGE_SHA, DIFF_BASE, HEAD],
+    gitTree: () => options?.tree ?? TREE_SHA,
+    ghApi(endpoint: string): unknown {
+      if (options?.ghApi !== undefined) return options.ghApi(endpoint);
+      if (endpoint.startsWith(`repos/${REPO}/actions/workflows/validate.yml/runs?`)) {
+        if (options?.runsResponse !== undefined) return options.runsResponse;
+        const list = options?.runs ?? [makeRun()];
+        return { total_count: list.length, workflow_runs: list };
+      }
+      const m =
+        /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/attempts\/1\/jobs\?per_page=100(?:&page=(\d+))?$/u.exec(
+          endpoint,
+        );
+      if (m !== null) {
+        const entry = jobsByRun[Number(m[1])];
+        if (entry === undefined) throw new Error(`missing jobs for run ${m[1]}`);
+        const page = m[2] !== undefined ? Number(m[2]) : 1;
+        if (Array.isArray(entry)) {
+          return { total_count: entry.length, jobs: page === 1 ? entry : [] };
+        }
+        if ("pages" in entry) {
+          return { total_count: entry.total_count, jobs: entry.pages[page - 1] ?? [] };
+        }
+        return { total_count: entry.total_count, jobs: page === 1 ? entry.jobs : [] };
+      }
+      throw new Error(`unexpected endpoint: ${endpoint}`);
+    },
+  };
+  return { env, deps };
+}
+
+await test("hashWorkflowContent matches sha256 hex digest", () => {
+  assert.equal(hashWorkflowContent(WORKFLOW_TEXT), WORKFLOW_HASH);
+  assert.notEqual(hashWorkflowContent(WORKFLOW_TEXT + " "), WORKFLOW_HASH);
+});
+
+await test("reuses green full run on body/title edit, ready_for_review, and when own run is in_progress", () => {
+  for (const event of [
+    { action: "edited", changes: { body: { from: "a" } }, pull_request: prMeta() },
+    { action: "edited", changes: { title: { from: "a" } }, pull_request: prMeta() },
+    {
+      action: "edited",
+      changes: { title: { from: "a" }, body: { from: "b" } },
+      pull_request: prMeta(),
+    },
+    { action: "ready_for_review", pull_request: prMeta() },
+  ]) {
+    const h = makeHarness({
+      event,
+      runs: [makeRun({ id: 99, status: "in_progress", conclusion: null }), makeRun({ id: 42 })],
+    });
+    const res = decideEditReuse(h.env, h.deps);
+    assert.deepEqual(
+      { v: res.verified, r: res.rulesVerified, id: res.matchedRunId },
+      { v: true, r: true, id: 42 },
+    );
+  }
+  const advisoryFail = makeGreenJobs().map((j) =>
+    j.name === "Cancel runs of older heads" ? { ...j, conclusion: "failure" } : j,
+  );
+  const h = makeHarness({ jobsByRun: { 42: advisoryFail } });
+  assert.equal(decideEditReuse(h.env, h.deps).verified, true);
+});
+
+await test("reuses empty-matrix docs PR only when validate succeeded and unit was skipped", () => {
+  const emptyJobs = [
+    ...makeGreenJobs().filter((j) => !j.name.startsWith("unit (")),
+    job("unit (${{ matrix.shard }})", "skipped"),
+  ];
+  const ok = makeHarness({ jobsByRun: { 42: emptyJobs } });
+  assert.equal(decideEditReuse(ok.env, ok.deps).verified, true);
+
+  for (const [conclusion, jobs] of [
+    ["failure", withRulesFailed(emptyJobs)],
+    [
+      "success",
+      emptyJobs.map((j) => (j.name.startsWith("unit (") ? { ...j, conclusion: "failure" } : j)),
+    ],
+    [
+      "success",
+      emptyJobs.map((j) => (j.name === "validate" ? { ...j, conclusion: "failure" } : j)),
+    ],
+  ] as [string, JobFixture[]][]) {
+    const h = makeHarness({ runs: [makeRun({ conclusion })], jobsByRun: { 42: jobs } });
+    assert.equal(decideEditReuse(h.env, h.deps).verified, false);
+  }
+});
+
+await test("reuses green shards after Repository rules check failure and rejects inconsistent failure runs", () => {
+  const h = makeHarness({
+    runs: [makeRun({ conclusion: "failure" })],
+    jobsByRun: { 42: withRulesFailed(makeGreenJobs()) },
+  });
+  const res = decideEditReuse(h.env, h.deps);
+  assert.equal(res.verified, true);
+  assert.equal(res.rulesVerified, false);
+  assert.equal(res.matchedRunId, 42);
+
+  const inconsistent = makeHarness({
+    runs: [makeRun({ conclusion: "failure" })],
+    jobsByRun: { 42: makeGreenJobs() },
+  });
+  const incRes = decideEditReuse(inconsistent.env, inconsistent.deps);
+  assert.equal(incRes.verified, false);
+  assert.equal(incRes.reason, "run conclusion inconsistent with jobs");
+
+  const badVal = makeHarness({
+    runs: [makeRun({ conclusion: "success" })],
+    jobsByRun: {
+      42: makeGreenJobs().map((j) => (j.name === "validate" ? { ...j, conclusion: "failure" } : j)),
+    },
+  });
+  assert.equal(decideEditReuse(badVal.env, badVal.deps).verified, false);
+});
+
+await test("rejects failed/malformed shards, Gate fuzz, selection, or extra job even when rules also failed", () => {
+  const mapJob = (name: string, patch: Partial<JobFixture>) =>
+    withRulesFailed(makeGreenJobs()).map((j) => (j.name === name ? { ...j, ...patch } : j));
+  const cases: [JobFixture[], string][] = [
+    [mapJob("unit (1/2)", { conclusion: "failure" }), "unit shards did not all succeed"],
+    [mapJob("unit (2/2)", { conclusion: "cancelled" }), "unit shards did not all succeed"],
+    [mapJob("unit (2/2)", { conclusion: "skipped" }), "unit shards did not all succeed"],
+    [
+      mapJob("unit (2/2)", { status: "in_progress", conclusion: null }),
+      "unit shards did not all succeed",
+    ],
+    [[...withRulesFailed(makeGreenJobs()), job("unit (1/2)")], "unit shards did not all succeed"],
+    [mapJob("unit (2/2)", { name: "unit (2/3)" }), "unit shards did not all succeed"],
+    [mapJob("unit (2/2)", { name: "unit (3/2)" }), "unit shards did not all succeed"],
+    [
+      withRulesFailed(makeGreenJobs()).map((j) =>
+        j.name.startsWith("unit (") ? { ...j, name: j.name.replace("/2)", "/257)") } : j,
+      ),
+      "unit shards did not all succeed",
+    ],
+    [
+      [...withRulesFailed(makeGreenJobs()), job("unit", "skipped")],
+      "unit shards did not all succeed",
+    ],
+    [mapJob("Gate fuzz", { conclusion: "failure" }), "Gate fuzz did not succeed"],
+    [
+      withRulesFailed(makeGreenJobs()).filter((j) => j.name !== "Gate fuzz"),
+      "Gate fuzz did not succeed",
+    ],
+    [mapJob("Select unit shards", { conclusion: "failure" }), "selection did not succeed"],
+    [
+      withRulesFailed(makeGreenJobs()).filter((j) => j.name !== "Select unit shards"),
+      "missing Select unit shards",
+    ],
+    [
+      [...withRulesFailed(makeGreenJobs()), job("extra-check", "failure")],
+      "unexpected job failure",
+    ],
+    [
+      mapJob("Repository rules check", { status: "in_progress", conclusion: null }),
+      "Repository rules check incomplete",
+    ],
+  ];
+  for (const [broken, expectedReason] of cases) {
+    const h = makeHarness({
+      runs: [makeRun({ conclusion: "failure" })],
+      jobsByRun: { 42: broken },
+    });
+    const res = decideEditReuse(h.env, h.deps);
+    assert.equal(res.verified, false);
+    assert.equal(res.rulesVerified, false);
+    assert.equal(res.reason, expectedReason);
+  }
+
+  const failedShardWithRules = withRulesFailed(makeGreenJobs()).map((j) =>
+    j.name === "unit (1/2)" ? { ...j, conclusion: "failure" } : j,
+  );
+  const disagree = makeHarness({
+    runs: [makeRun({ id: 43 }), makeRun({ id: 42, conclusion: "failure" })],
+    jobsByRun: { 43: makeGreenJobs(), 42: failedShardWithRules },
+  });
+  const dRes = decideEditReuse(disagree.env, disagree.deps);
+  assert.equal(dRes.verified, false);
+  assert.equal(dRes.reason, "unit shards did not all succeed");
+});
+
+await test("rejects workflow hash, diff-base, tree drift, and bad stamps; stale prior run does not poison newer match", () => {
+  const unstamped = makeGreenJobs().map((j) =>
+    j.name === "Select unit shards" ? { ...j, steps: [] } : j,
+  );
+  const failedStamp = makeGreenJobs().map((j) =>
+    j.name === "Select unit shards"
+      ? { ...j, steps: [{ name: STAMP_NAME, status: "completed", conclusion: "failure" }] }
+      : j,
+  );
+  const dupStamp = makeGreenJobs().map((j) =>
+    j.name === "Select unit shards"
+      ? {
+          ...j,
+          steps: [
+            { name: STAMP_NAME, status: "completed", conclusion: "success" },
+            { name: STAMP_NAME, status: "completed", conclusion: "success" },
+          ],
+        }
+      : j,
+  );
+  for (const h of [
+    makeHarness({ workflowText: WORKFLOW_TEXT + "\n# changed\n" }),
+    makeHarness({ parents: [MERGE_SHA, OTHER_SHA, HEAD] }),
+    makeHarness({ tree: OTHER_SHA }),
+    makeHarness({ jobsByRun: { 42: unstamped } }),
+    makeHarness({ jobsByRun: { 42: failedStamp } }),
+    makeHarness({ jobsByRun: { 42: dupStamp } }),
+    makeHarness({
+      event: {
+        action: "edited",
+        changes: { base: { ref: { from: "old" } } },
+        pull_request: prMeta(),
+      },
+    }),
+    makeHarness({ event: { action: "edited", changes: {}, pull_request: prMeta() } }),
+    makeHarness({
+      event: { action: "edited", changes: { body: {}, extra: {} }, pull_request: prMeta() },
+    }),
+  ]) {
+    assert.equal(decideEditReuse(h.env, h.deps).verified, false);
+  }
+  const stale = makeHarness({
+    runs: [makeRun({ id: 50 }), makeRun({ id: 41 })],
+    jobsByRun: {
+      50: makeGreenJobs(STAMP_NAME),
+      41: makeGreenJobs(`Workflow hash ${WORKFLOW_HASH} base ${OTHER_SHA} tree ${OTHER_SHA}`),
+    },
+  });
+  const res = decideEditReuse(stale.env, stale.deps);
+  assert.equal(res.verified, true);
+  assert.equal(res.matchedRunId, 50);
+});
+
+await test("rejects active runs immediately without waiting, plus merge_group, foreign runs, and bad env/checkout", () => {
+  for (const runs of [
+    [makeRun({ id: 43, status: "in_progress", conclusion: null })],
+    [makeRun({ id: 43, status: "queued", conclusion: null }), makeRun({ id: 42 })],
+  ]) {
+    const h = makeHarness({ runs });
+    const res = decideEditReuse(h.env, h.deps);
+    assert.equal(res.verified, false);
+    assert.equal(res.reason, "active run in progress");
+  }
+  for (const env of [
+    { GITHUB_EVENT_NAME: "merge_group" },
+    { GITHUB_EVENT_NAME: "push" },
+    { GITHUB_EVENT_NAME: "workflow_dispatch" },
+    { GITHUB_REPOSITORY: "invalid repo" },
+    { GITHUB_RUN_ID: "0" },
+    { GITHUB_RUN_ID: "99x" },
+    { GITHUB_SHA: "short" },
+    { GITHUB_EVENT_PATH: "" },
+  ]) {
+    const h = makeHarness({ env });
+    assert.equal(decideEditReuse(h.env, h.deps).verified, false);
+  }
+  for (const action of ["opened", "synchronize", "reopened", "labeled"]) {
+    const h = makeHarness({ event: { action, pull_request: prMeta() } });
+    assert.equal(decideEditReuse(h.env, h.deps).verified, false);
+  }
+  for (const badRun of [
+    makeRun({ id: 99 }),
+    makeRun({ event: "push" }),
+    makeRun({ path: ".github/workflows/other.yml" }),
+    makeRun({ repository: { full_name: "fork/repo" } }),
+    makeRun({ head_sha: OTHER_SHA }),
+    makeRun({ head_repository: { id: 202 } }),
+    makeRun({ run_attempt: 2 }),
+    makeRun({ status: "unknown_status" }),
+    makeRun({ conclusion: "timed_out" }),
+    makeRun({ pull_requests: [] }),
+    makeRun({ pull_requests: [makePrEntry({ number: 8 })] }),
+    makeRun({ pull_requests: [makePrEntry({ head: { sha: OTHER_SHA, repo: { id: 101 } } })] }),
+    makeRun({ pull_requests: [makePrEntry({ head: { sha: HEAD, repo: { id: 202 } } })] }),
+    makeRun({
+      pull_requests: [makePrEntry({ base: { sha: BASE, ref: "release", repo: { id: 101 } } })],
+    }),
+    makeRun({
+      pull_requests: [makePrEntry({ base: { sha: BASE, ref: "main", repo: { id: 999 } } })],
+    }),
+  ]) {
+    const h = makeHarness({ runs: [badRun] });
+    assert.equal(decideEditReuse(h.env, h.deps).verified, false);
+  }
+  for (const parents of [
+    [MERGE_SHA],
+    [MERGE_SHA, DIFF_BASE],
+    [MERGE_SHA, DIFF_BASE, HEAD, OTHER_SHA],
+    [OTHER_SHA, DIFF_BASE, HEAD],
+    [MERGE_SHA, DIFF_BASE, OTHER_SHA],
+  ]) {
+    const h = makeHarness({ parents });
+    assert.equal(decideEditReuse(h.env, h.deps).verified, false);
+  }
+  const truncRuns = makeHarness({ runsResponse: { total_count: 2, workflow_runs: [makeRun()] } });
+  assert.equal(decideEditReuse(truncRuns.env, truncRuns.deps).verified, false);
+});
+
+await test("handles pagination, missing shard across pages, cancelled runs, metadata-only runs, and API errors", () => {
+  const all = makeGreenJobs();
+  const paged = makeHarness({
+    jobsByRun: { 42: { total_count: all.length, pages: [all.slice(0, 5), all.slice(5)] } },
+  });
+  assert.equal(decideEditReuse(paged.env, paged.deps).verified, true);
+
+  const missingShard = makeHarness({
+    jobsByRun: { 42: { total_count: all.length + 1, pages: [all, []] } },
+  });
+  assert.equal(decideEditReuse(missingShard.env, missingShard.deps).verified, false);
+
+  const wrongHead = makeGreenJobs().map((j) =>
+    j.name === "unit (1/2)" ? { ...j, head_sha: OTHER_SHA } : j,
+  );
+  assert.equal(
+    decideEditReuse(
+      makeHarness({ jobsByRun: { 42: wrongHead } }).env,
+      makeHarness({ jobsByRun: { 42: wrongHead } }).deps,
+    ).verified,
+    false,
+  );
+
+  const withCancelled = makeHarness({
+    runs: [makeRun({ id: 44, conclusion: "cancelled" }), makeRun({ id: 42 })],
+  });
+  assert.equal(decideEditReuse(withCancelled.env, withCancelled.deps).verified, true);
+  const onlyCancelled = makeHarness({
+    runs: [makeRun({ id: 44, conclusion: "cancelled" })],
+    jobsByRun: {},
+  });
+  assert.equal(decideEditReuse(onlyCancelled.env, onlyCancelled.deps).verified, false);
+
+  const metaJobs = [
+    job("edited-metadata"),
+    job("Select unit shards", "skipped"),
+    job("Gate fuzz", "skipped"),
+    job("Repository rules check"),
+    job("validate"),
+  ];
+  const onlyMeta = makeHarness({ runs: [makeRun({ id: 45 })], jobsByRun: { 45: metaJobs } });
+  assert.equal(decideEditReuse(onlyMeta.env, onlyMeta.deps).verified, false);
+
+  const failedMeta = makeHarness({
+    runs: [makeRun({ id: 45, conclusion: "failure" }), makeRun({ id: 42 })],
+    jobsByRun: { 45: withRulesFailed(metaJobs), 42: makeGreenJobs() },
+  });
+  const fmRes = decideEditReuse(failedMeta.env, failedMeta.deps);
+  assert.equal(fmRes.verified, true);
+  assert.equal(fmRes.rulesVerified, false);
+
+  const badSkip = metaJobs.map((j) =>
+    j.name === "Gate fuzz" ? { ...j, conclusion: "failure" } : j,
+  );
+  const bsHarness = makeHarness({
+    runs: [makeRun({ id: 45, conclusion: "failure" })],
+    jobsByRun: { 45: badSkip },
+  });
+  assert.equal(decideEditReuse(bsHarness.env, bsHarness.deps).verified, false);
+
+  const apiErr = makeHarness({
+    ghApi() {
+      throw new Error("API 500");
+    },
+  });
+  assert.equal(decideEditReuse(apiErr.env, apiErr.deps).verified, false);
+});
