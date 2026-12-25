@@ -252,10 +252,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
       - run: pip install ruff==0.15.6
+      - name: Find the diff base
+        id: diff-base
+        if: github.event_name == 'pull_request'
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I tools/ci_diff_base.py
       - name: Check required sections in skill PR bodies
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
+          PR_BASE: ${{ steps.diff-base.outputs.sha }}
         run: |
           body_file=$(mktemp)
           trap 'rm -f "$body_file"' EXIT
@@ -268,7 +275,7 @@ jobs:
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
           Path(sys.argv[1]).write_text(event["pull_request"]["body"] or "", encoding="utf-8")
           PY
-          python3 -I tools/repo.py check-pr --base "origin/$BASE_REF" --body-file "$body_file"
+          python3 -I tools/repo.py check-pr --base "${PR_BASE:-origin/$BASE_REF}" --body-file "$body_file"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: env.METADATA_ONLY != 'true'
         with: { node-version: "22" } # skills needs Node.js 22.20+
@@ -295,12 +302,6 @@ jobs:
           _AO_HANDED_OFF: "1"
       - run: python3 -I tools/repo.py check --self-test
         if: env.METADATA_ONLY != 'true'
-      - name: Find the diff base
-        id: diff-base
-        if: env.METADATA_ONLY != 'true' && github.event_name == 'pull_request'
-        env:
-          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 -I tools/ci_diff_base.py
       - name: Check repo rules (PRs also require a fragment for guarded changes)
         id: rules
         if: env.METADATA_ONLY != 'true'

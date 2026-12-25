@@ -21,6 +21,7 @@ PR_OR_MG = "github.event.merge_group.base_sha || github.event.pull_request.base.
 PR_ONLY = "github.event.pull_request.base.sha"
 PLACES = (
     ("validate", "unit_selection", "selection", "AO_BASE", PR_OR_MG),
+    ("validate", "repo-rules-check", "Check required sections in skill PR bodies", "PR_BASE", PR_ONLY),
     ("validate", "repo-rules-check", "rules", "PR_BASE", PR_ONLY),
     ("validate", "validate", "Require the checks for this event", "AO_BASE", PR_OR_MG),
     ("typescript", "ts-selection", "changes", "CANDIDATE_BASE", FULL),
@@ -134,6 +135,21 @@ class MergeRefBase(unittest.TestCase):
                 with self.subTest(event=event, workflow=name, job=job_name, step=step):
                     self.assertEqual(workflow.place(name, job_name, step, variable),
                                      original.resolve(name, job_name, expression))
+
+    def test_check_pr_uses_diff_base_computed_before_it(self):
+        text = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
+        body = re.split(r"\n  [\w-]+:\n", text.split("\n  repo-rules-check:\n", 1)[1], maxsplit=1)[0]
+        diff_pos = body.index("      - name: Find the diff base\n")
+        check_pr_pos = body.index("      - name: Check required sections in skill PR bodies\n")
+        self.assertLess(diff_pos, check_pr_pos)
+        steps, _ = job("validate", "repo-rules-check")
+        diff_step = steps["diff-base"]
+        self.assertIn("if: github.event_name == 'pull_request'\n", diff_step)
+        self.assertNotIn("METADATA_ONLY", diff_step)
+        check_pr_step = steps["Check required sections in skill PR bodies"]
+        self.assertEqual(step_env(check_pr_step).get("PR_BASE"), "steps.diff-base.outputs.sha")
+        self.assertIn('python3 -I tools/repo.py check-pr --base "${PR_BASE:-origin/$BASE_REF}" --body-file "$body_file"',
+                      check_pr_step)
 
     def test_fragment_rule_counts_only_the_pull_requests_fragments(self):
         for fragments, landed, error in (
