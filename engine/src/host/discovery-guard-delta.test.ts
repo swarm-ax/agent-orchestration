@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { parseYaml, type YamlMap } from "../core/yaml.ts";
+import {
+  admitDiscovery,
+  buildDiscoveryCache,
+  discoveryCachePath,
+  writeDiscoveryCache,
+} from "./entry.ts";
+
+const yaml = (src: string): YamlMap => parseYaml(src) as YamlMap;
+const NOW = new Date("2026-12-25T10:00:00.000Z");
+
+function withTempDir(run: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "disc-delta-"));
+  try {
+    run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+void test("R1-R4: launch boolean flags, cross-harness spec guard, non-discover --replace, spec hold wording", () => {
+  withTempDir((dir) => {
+    const env = { XDG_STATE_HOME: dir, T3CODE_THREAD_ID: "t-1" };
+    const assets = yaml(`version: 1
+providers:
+  - id: pool_alpha_1
+    status: ok
+    probe: { kind: alpha }
+  - id: pool_beta_1
+    status: ok
+    probe: { kind: beta }
+  - id: pool_gamma_1
+    status: ok
+    probe: { kind: gamma }
+`);
+    const t3Cache = discoveryCachePath({ harness: "t3", env });
+    writeDiscoveryCache(
+      t3Cache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        providers: [
+          { id: "pool_alpha_1", can_run_child: true, models: ["m1"] },
+          { id: "pool_beta_1", can_run_child: true, models: ["m2"] },
+        ],
+        assets,
+        now: NOW,
+      }),
+    );
+    const codexCache = discoveryCachePath({ harness: "codex", env });
+    writeDiscoveryCache(
+      codexCache,
+      buildDiscoveryCache({
+        harness: "codex",
+        source: "file",
+        providers: [
+          { id: "pool_beta_1", can_run_child: true, models: ["m2"] },
+          { id: "pool_gamma_1", can_run_child: true, models: ["m3"] },
+        ],
+        assets,
+        now: NOW,
+      }),
+    );
+
+    const fullSpec = join(dir, "full.launch.yaml");
+    writeFileSync(fullSpec, "available: pool_alpha_1:m1,pool_beta_1:m2\n", "utf8");
+    for (const flag of [
+      "--no-probe",
+      "--print-brief",
+      "--full",
+      "--doc-review",
+      "--no-doc-review",
+    ]) {
+      const res = admitDiscovery({
+        command: "launch",
+        argv: [flag, fullSpec],
+        env,
+        cwd: dir,
+        assets,
+        now: NOW,
+      });
+      assert.equal(res.kind, "admitted", flag);
+      assert.equal(res.event, "admit_inline", flag);
+      assert.equal(res.cachePath, undefined, flag);
+    }
+
+    const crossSpec = join(dir, "cross.launch.yaml");
+    writeFileSync(crossSpec, "harness: codex\navailable: pool_beta_1:m2\n", "utf8");
+    const r2 = admitDiscovery({
+      command: "launch",
+      argv: [crossSpec],
+      env,
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.equal(r2.kind, "held");
+    assert.ok(r2.stdout.includes("pool_gamma_1"));
+    assert.ok(!r2.stdout.includes("rerun without --available"));
+    assert.ok(r2.stdout.includes("available:"));
+
+    const dropFile = join(dir, "drop.json");
+    writeFileSync(
+      dropFile,
+      JSON.stringify({
+        providers: [{ providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] }],
+      }),
+      "utf8",
+    );
+    const r3 = admitDiscovery({
+      command: "check",
+      argv: ["--available", `@${dropFile}`],
+      env,
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.equal(r3.kind, "held");
+    assert.ok(r3.stdout.includes("scripts/orch discover --from <file> --replace"));
+    assert.ok(!r3.stdout.includes("or pass --replace to overwrite"));
+
+    const partialSpec = join(dir, "partial.launch.yaml");
+    writeFileSync(partialSpec, "available: pool_alpha_1:m1\n", "utf8");
+    const r4 = admitDiscovery({
+      command: "launch",
+      argv: [partialSpec],
+      env,
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.equal(r4.kind, "held");
+    assert.ok(!r4.stdout.includes("rerun without --available"));
+    assert.ok(r4.stdout.includes("available:"));
+  });
+});
