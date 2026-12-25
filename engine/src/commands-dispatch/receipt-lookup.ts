@@ -214,17 +214,31 @@ export type Selection = {
   now: string | undefined;
 };
 
-export function readReceipt(input: Selection, env: DispatchEnv): string | Accepted {
+export function prepareReceiptInput(
+  input: Selection,
+  env: DispatchEnv,
+): { assetsPath: string; home: string; ledger: string; now: number } {
   const assetsPath = literal(env.cwd, env.assetsPath);
   const home = dirname(assetsPath);
+  const ledger = literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`);
+  if (!isAscii(input.ref)) deferNow("non-ASCII ref");
+  const now = input.now === undefined ? Date.now() : stampTime(input.now, true);
+  if (!(pyStrip(input.ref) === "" || !isPrintable(input.ref)) && !isAscii(input.selection))
+    deferNow("non-ASCII run ID");
+  return { assetsPath, home, ledger, now };
+}
+
+export function readReceipt(
+  input: Selection,
+  env: DispatchEnv,
+  prepared = prepareReceiptInput(input, env),
+): string | Accepted {
+  const { assetsPath, home, ledger, now } = prepared;
   requireQuietPolicy(env.repoRoot);
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
   requireNoPause(`${home}/plans`, input.ref);
-  const now = input.now === undefined ? Date.now() : stampTime(input.now, true);
-  const ledger = literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`);
   const entries = receiptEntries(ledger);
-  if (!isAscii(input.ref)) deferNow("non-ASCII ref");
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
   const found = lookup(entries, input.selection, () => ttlHours(assets, assetsPath), now);
   return typeof found === "string" ? found : { ...found, assets, assetsPath, ledger };

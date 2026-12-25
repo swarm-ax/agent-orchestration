@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { helpText } from "../commands/shared/help.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
-import { readReceipt } from "./receipt-lookup.ts";
+import { prepareReceiptInput, readReceipt } from "./receipt-lookup.ts";
 import {
   action,
   deferNow,
@@ -77,20 +77,22 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   if (observation.some((name) => flagValue(args, name) === "")) deferNow("empty value");
   const role = flagValue(args, "--role");
   if (role !== undefined && !roles.includes(role)) deferNow("argparse choice");
-  const checkout = finalCheckout(args, env);
   const input = {
     ref,
     selection,
     ledger: flagValue(args, "--ledger"),
     now: flagValue(args, "--now"),
   };
+  const prepared = prepareReceiptInput(input, env);
+  const checkout = finalCheckout(args, env);
   let found: ReturnType<typeof readReceipt>;
   try {
-    found = readReceipt(input, checkout);
+    found = readReceipt(input, checkout, prepared);
   } catch {
     return deferNow("receipt state needs Python");
   }
   if (typeof found === "string") return handled(1, [action(found)]);
+  if (found.row.role === "orchestrator") deferNow("orchestrator receipt");
   if (!args.flags.has("--final-review")) {
     const scoped = shorthandScope(ref, found, checkout);
     if (scoped.status === "defer") deferNow(scoped.reason);

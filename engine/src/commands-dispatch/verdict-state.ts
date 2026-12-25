@@ -46,18 +46,18 @@ export function requireWorker(
   requireRange(role, row, range);
   const ref = flagValue(args, "--ref") ?? "";
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
+  if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
+  const run = flagValue(args, "--worker-run") ?? "";
+  // A final review with no turn is refused after every other check, as Python does.
+  if (!isRunId(run) && (range === undefined || args.flags.has("--worker-run")))
+    deferNow("worker run");
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
   const subject =
     PULL.exec(ref) !== null
       ? subjectOf(ref, repo, accepted.assets, where)
       : localSubjectOf(ref, repo, accepted.assets, where);
-  if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
   const receipt = pyJsonLoads(accepted.line) as PyObject;
-  const run = flagValue(args, "--worker-run") ?? "";
-  // A final review with no turn is refused after every other check, as Python does.
-  if (!isRunId(run) && (range === undefined || args.flags.has("--worker-run")))
-    deferNow("worker run");
   return { role, subject, receipt, run };
 }
 
