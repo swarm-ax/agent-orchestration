@@ -1,4 +1,3 @@
-import { otherItems } from "../commands-dispatch/verdict-elsewhere.ts";
 // The item a reviewer `select` is for, as the holds see it: the rows that could name it, and the
 // local plans that could move their rounds to it.
 import { numbered, PULL, subjectOf, type Subject } from "../commands-dispatch/verdict-subject.ts";
@@ -7,6 +6,7 @@ import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
 import { git } from "../commands/ledger/log-repo.ts";
 import { preference } from "../core/entry.ts";
 import type { YamlMap } from "../core/yaml.ts";
+import { otherItems } from "../host/other-items.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";

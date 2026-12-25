@@ -341,6 +341,24 @@ const handledCases: Case[] = [
     ),
     env: handedOff,
   },
+  ...[
+    "12",
+    "pr-12",
+    "r#12",
+    "https:-github.com-o-r-pull-12",
+    "https:-github.com-o-r-pull-12-files",
+  ].map((label): Case => ({
+    name: `same-repo plain unverified select-receipt labelled ${label}`,
+    ledger: lines(
+      imp(),
+      entry("select-receipt", {
+        ref: label,
+        role: "implementer",
+        ref_identity: unverifiedId("12", ""),
+      }),
+    ),
+    env: handedOff,
+  })),
 ];
 
 await runCases(handledCases);

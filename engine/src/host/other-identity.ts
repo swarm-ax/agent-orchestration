@@ -1,6 +1,6 @@
+import { isAscii, isPrintable } from "../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import { isAscii, isPrintable } from "./pycompat.ts";
 
 const ROUTE_SEG = pythonRegex(
   String.raw`(?:/(?:pull-requests|pulls?|merge_requests|issues)/|-(?:pull-requests|pulls?|merge_requests|issues)-)`,
@@ -16,6 +16,10 @@ const DIGITS = pythonRegex(String.raw`^0*([1-9][0-9]*)\Z`);
 const LEAD_DOT_SLASH = pythonRegex(String.raw`^[./]+`);
 const GH_REMOTE = pythonRegex(
   String.raw`^(?:https?://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?\Z`,
+);
+const PLAIN_LABEL = pythonRegex(String.raw`^(?:pr-|[^#@?/\s]*#)?([1-9][0-9]*)\Z`);
+const PULL_LABEL = pythonRegex(
+  String.raw`^[^#@?/\s]*-pull-([1-9][0-9]*)(?:-(?:files|commits(?:-[a-fA-F0-9]+)?|changes|diffs|checks))?\Z`,
 );
 const GH_SLASH = pythonRegex(
   String.raw`^github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]{0,8})\Z`,
@@ -163,6 +167,8 @@ export function isPlainUnverifiedReceipt(
   if (row.event !== "select-receipt" || row.repo !== subject.repo) return false;
   if (hasParentLink(row) || CONTROLS.some((f) => Boolean(row[f]))) return false;
   if (!safeShortLabel(row.ref) || subject.ref.length >= 64) return false;
+  const named = PLAIN_LABEL.exec(row.ref) ?? PULL_LABEL.exec(row.ref);
+  if (named?.[1] !== subject.number) return false;
   const fact = row.ref_identity;
   if (!isRecord(fact) || !Object.keys(fact).every((k) => UNVERIFIED_KEYS.has(k))) return false;
   return (

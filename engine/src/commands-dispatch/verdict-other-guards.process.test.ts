@@ -277,6 +277,25 @@ const deferGuards: Case[] = [
     defers: true,
     env: handedOff,
   },
+  ...[
+    "https:-github.com-o-r-pull-12-conflicts",
+    "https:-github.com-o-r-pull-12-files-abc..def",
+    "https:-github.com-o-r-pull-12-foo",
+    "https:-github.com-o-other-pull-12-conflicts",
+    "013",
+  ].map((label): Case => ({
+    name: `same-repo unverified select-receipt labelled ${label} defers`,
+    ledger: lines(
+      imp(),
+      entry("select-receipt", {
+        ref: label,
+        role: "implementer",
+        ref_identity: unverifiedId("12", ""),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  })),
 ];
 
 await runCases(deferGuards);

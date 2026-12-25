@@ -2,16 +2,16 @@ import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { git, repoOf } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/entry.ts";
-import { pythonRegex } from "../parity/regex.ts";
-import { cleanRef } from "../projection/clean-ref.ts";
-import { deferNow, type DispatchEnv } from "./result.ts";
-import { otherItems } from "./verdict-elsewhere.ts";
 import {
   classifyOwnRow,
   isPlainUnverifiedReceipt,
   parseGithubRemote,
   sameIdentity,
-} from "./verdict-identity.ts";
+} from "../host/other-identity.ts";
+import { otherItems } from "../host/other-items.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { cleanRef } from "../projection/clean-ref.ts";
+import { deferNow, type DispatchEnv } from "./result.ts";
 
 export { sameIdentity };
 

@@ -5,8 +5,8 @@ import { join } from "node:path";
 
 import { git } from "../commands/ledger/log-repo.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
+import { policyLines, policyVersions } from "../host/other-items.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
-import { policyLines, policyVersions } from "./verdict-elsewhere.ts";
 
 // What the target's policy could say that this pass does not model.
 const UNMODELLED = ["post_cap_fix_review", "skill-version"];

@@ -1,11 +1,11 @@
+import { deferNow } from "../commands-dispatch/result.ts";
 // Which rows under the pull request's number are another repository's own items. Anything that could
 // make Python count one for this pull request (a name the checkout declared before, commits it
 // holds, an advisory other than the round's) leaves the row to Python.
 import type { git } from "../commands/ledger/log-repo.ts";
 import { runGit, spawnTextExec } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { deferNow } from "./result.ts";
-import { classifyOtherItem } from "./verdict-identity.ts";
+import { classifyOtherItem } from "./other-identity.ts";
 
 // The labels that name no repository by themselves, as `_claim` reads them: `N`, `pr N`, `#N`,
 // `name#N`, and the suffixed forms it claims nothing from.
