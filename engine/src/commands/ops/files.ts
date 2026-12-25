@@ -4,6 +4,7 @@ import { ASSETS_ENV, assetsPath } from "../../core/entry.ts";
 import { deferNow } from "../selection/types.ts";
 import type { OpsContext } from "./result.ts";
 
+export { admitDiscovery } from "../../host/discovery-guard.ts";
 export { skillFile } from "../../skill-dir.ts";
 
 export type Read = Buffer | "directory" | "special" | "error";

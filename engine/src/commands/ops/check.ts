@@ -6,7 +6,7 @@ import { localCatalog, type LocalCatalog } from "./check-local.ts";
 import { plainCatalog, preferenceWarnings } from "./check-notes.ts";
 import { runtimeNotes } from "./check-runtime.ts";
 import { mapping, pinned } from "./check-yaml.ts";
-import { assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
+import { admitDiscovery, assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 
 const SPEC: Spec = {
@@ -75,6 +75,15 @@ export function runCheck(argv: readonly string[], ctx: OpsContext): OpsCommandRe
     const garbled = typeof read !== "string" && read.length <= MAX_LIST;
     if (unreadable || (garbled && textOf(read, MAX_LIST) === undefined))
       return rejected("--available", path);
+    const admitted = admitDiscovery({
+      command: "check",
+      argv,
+      env: ctx.env,
+      cwd: ctx.cwd,
+      now: ctx.now === undefined ? undefined : new Date(ctx.now()),
+    });
+    if (admitted.kind === "held")
+      return { kind: "handled", exitCode: 1, stdout: admitted.stdout, stderr: admitted.stderr };
     return deferNow("a readable discovery file continues into the full check");
   });
 }

@@ -70,6 +70,16 @@ export interface WireOptions extends Hosting {
   random?: () => number;
   /** For tests of the engine's own answer; defaults to the constant list in `stages.ts`. */
   proven?: ReadonlySet<string>;
+  beforeRun?: (
+    argv: readonly string[],
+    ctx: {
+      env: Env;
+      cwd: string;
+      read: ReadBytes;
+      stdout?: (t: string) => void;
+      stderr?: (t: string) => void;
+    },
+  ) => { status: "exit"; code: number } | { status: "run"; argv: string[] };
 }
 
 const ported = new Set<string>(PORTED_COMMANDS);
@@ -371,14 +381,19 @@ export async function runPorted(
     record({ defer: held });
     return undefined;
   }
-  if (follow !== undefined) {
-    return follow(argv.slice(1), { env, cwd, read, stderr: options.stderr ?? note });
-  }
+  const bridged =
+    options.beforeRun !== undefined && (command !== "select" || shadow)
+      ? options.beforeRun(argv, { env, cwd, read, ...options })
+      : { status: "run" as const, argv };
+  if (bridged.status === "exit") return bridged.code;
+  const runArgv = bridged.argv;
+  if (follow !== undefined)
+    return follow(runArgv.slice(1), { env, cwd, read, stderr: options.stderr ?? note });
   const route: RouteContext = {
     assets: loaded.assets,
     env,
     nativeAvailable: options.native,
     nodeAvailable: options.node,
   };
-  return answer(argv, options, { route, env, cwd, ...call });
+  return answer(runArgv, options, { route, env, cwd, ...call });
 }

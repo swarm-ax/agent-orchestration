@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+import { discoveryCachePath, readDiscoveryCache } from "../../host/entry.ts";
+import { runDiscover } from "./entry.ts";
+
+const CLI = resolve(import.meta.dirname, "../../cli.ts");
+const NOW = new Date("2026-12-25T10:00:00.000Z");
+
+function withTemp(run: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "discover-proc-"));
+  try {
+    run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+void test("discover CLI --from file and --from - through cli.ts under hybrid and ts", () => {
+  withTemp((dir) => {
+    const assetsFile = join(dir, "assets.yaml");
+    writeFileSync(
+      assetsFile,
+      `version: 1
+providers:
+  - id: pool_alpha_1
+    status: ok
+    probe: { kind: alpha }
+  - id: pool_alpha_2
+    status: ok
+    probe: { kind: alpha }
+`,
+      "utf8",
+    );
+    const capFile = join(dir, "cap.json");
+    writeFileSync(
+      capFile,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1", "m2"] },
+          { providerInstanceId: "pool_alpha_2", canRunChildTask: false, models: ["m1"] },
+        ],
+      }),
+      "utf8",
+    );
+    const baseEnv = {
+      ...process.env,
+      HOME: dir,
+      XDG_STATE_HOME: join(dir, "state"),
+      AGENT_ORCHESTRATION_ASSETS: assetsFile,
+      T3CODE_THREAD_ID: "t-1",
+    };
+
+    const resFile = spawnSync(process.execPath, [CLI, "discover", "--from", capFile], {
+      cwd: dir,
+      env: { ...baseEnv, AO_ENGINE: "hybrid" },
+      encoding: "utf8",
+    });
+    assert.equal(resFile.status, 0, resFile.stderr);
+    assert.ok(resFile.stdout.startsWith("ok: saved t3 discovery (2 providers, 2 pairs)"));
+
+    const cachePath = discoveryCachePath({ harness: "t3", env: baseEnv });
+    assert.equal(statSync(cachePath).mode & 0o777, 0o600);
+    const saved = readDiscoveryCache(cachePath);
+    assert.ok(saved !== undefined);
+    assert.equal(saved.source, "file");
+    assert.equal(saved.verified, true);
+    assert.deepEqual(saved.pairs, ["pool_alpha_1:m1", "pool_alpha_1:m2"]);
+
+    const resManual = spawnSync(process.execPath, [CLI, "discover", "--from", "-", "--replace"], {
+      cwd: dir,
+      env: { ...baseEnv, AO_ENGINE: "ts" },
+      input: JSON.stringify({
+        providers: [
+          { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] },
+          { providerInstanceId: "pool_alpha_2", canRunChildTask: false, models: ["m1"] },
+        ],
+      }),
+      encoding: "utf8",
+    });
+    assert.equal(resManual.status, 1);
+    assert.ok(resManual.stdout.includes("unverified manual discovery cannot overwrite"));
+    assert.ok(resManual.stdout.includes("action:"));
+
+    const resHook = spawnSync(
+      process.execPath,
+      [CLI, "discover", "--from", "-", "--source", "hook"],
+      {
+        cwd: dir,
+        env: { ...baseEnv, AO_ENGINE: "ts" },
+        input: JSON.stringify({
+          providers: [
+            { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] },
+            { providerInstanceId: "pool_alpha_2", canRunChildTask: true, models: ["m2"] },
+          ],
+        }),
+        encoding: "utf8",
+      },
+    );
+    assert.equal(resHook.status, 0, resHook.stderr);
+    assert.deepEqual(readDiscoveryCache(cachePath)?.pairs, ["pool_alpha_1:m1", "pool_alpha_2:m2"]);
+  });
+});
+
+void test("discover rejects plain pairs, sibling omission, and pool regression without --replace", () => {
+  withTemp((dir) => {
+    const assetsFile = join(dir, "assets.yaml");
+    writeFileSync(
+      assetsFile,
+      `version: 1
+providers:
+  - id: pool_alpha_1
+    status: ok
+    probe: { kind: alpha }
+  - id: pool_alpha_2
+    status: ok
+    probe: { kind: alpha }
+`,
+      "utf8",
+    );
+    const env = {
+      HOME: dir,
+      XDG_STATE_HOME: join(dir, "state"),
+      AGENT_ORCHESTRATION_ASSETS: assetsFile,
+      T3CODE_THREAD_ID: "t-1",
+    };
+
+    const plain = join(dir, "pairs.txt");
+    writeFileSync(plain, "pool_alpha_1:m1,pool_alpha_2:m2\n", "utf8");
+    const rPlain = runDiscover(["--from", plain], { env, cwd: dir, now: NOW });
+    assert.equal(rPlain.exitCode, 1);
+    assert.ok(rPlain.stdout.includes("plain pair lists without providers[]"));
+    assert.ok(rPlain.stdout.includes("action:"));
+
+    const partial = join(dir, "partial.json");
+    writeFileSync(
+      partial,
+      JSON.stringify({
+        providers: [{ providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] }],
+      }),
+      "utf8",
+    );
+    const rSib = runDiscover(["--from", partial], { env, cwd: dir, now: NOW });
+    assert.equal(rSib.exitCode, 1);
+    assert.ok(rSib.stdout.includes("pool_alpha_2"));
+
+    const full = join(dir, "full.json");
+    writeFileSync(
+      full,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] },
+          { providerInstanceId: "pool_alpha_2", canRunChildTask: true, models: ["m2"] },
+        ],
+      }),
+      "utf8",
+    );
+    assert.equal(runDiscover(["--from", full], { env, cwd: dir, now: NOW }).exitCode, 0);
+
+    const dropPool = join(dir, "drop.json");
+    writeFileSync(
+      dropPool,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] },
+          { providerInstanceId: "pool_alpha_2", canRunChildTask: false, models: ["m2"] },
+        ],
+      }),
+      "utf8",
+    );
+    const fullWithBeta = join(dir, "full-beta.json");
+    writeFileSync(
+      fullWithBeta,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] },
+          { providerInstanceId: "pool_alpha_2", canRunChildTask: true, models: ["m2"] },
+          { providerInstanceId: "pool_beta_1", canRunChildTask: true, models: ["m3"] },
+        ],
+      }),
+      "utf8",
+    );
+    assert.equal(runDiscover(["--from", fullWithBeta], { env, cwd: dir, now: NOW }).exitCode, 0);
+    const rDrop = runDiscover(["--from", dropPool], { env, cwd: dir, now: NOW });
+    assert.equal(rDrop.exitCode, 1);
+    assert.ok(rDrop.stdout.includes("pool_beta_1"));
+    const rReplace = runDiscover(["--from", dropPool, "--replace"], { env, cwd: dir, now: NOW });
+    assert.equal(rReplace.exitCode, 0);
+  });
+});

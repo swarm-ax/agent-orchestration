@@ -20,7 +20,7 @@ export type Spec = {
 export type Flags = ReadonlyMap<string, string | true>;
 
 /** The argparse error exit: usage and message on stderr, status 2. */
-export function usageError(spec: Spec, message: string): never {
+function usageError(spec: Spec, message: string): never {
   return finish(handled(2, [], `${spec.usage}\norch.py ${spec.command}: error: ${message}\n`));
 }
 
