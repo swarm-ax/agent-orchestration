@@ -178,11 +178,6 @@ const refused: Case[] = [
     ledger: [],
   },
   {
-    name: "a ref mismatch with dispatch verify off",
-    ref: "#6",
-    assets: "preferences:\n  dispatch:\n    verify: off\n",
-  },
-  {
     name: "a ref mismatch with an invalid worker run flag",
     ref: "#6",
     extra: ["--worker-run", "bad id"],
@@ -269,6 +264,11 @@ const deferred: Case[] = [
     notScoped: true,
   },
   { name: "any git variable", vars: { GIT_CONFIG_NOSYSTEM: "1" }, notScoped: true },
+  {
+    name: "a ref mismatch with dispatch verify off",
+    ref: "#6",
+    assets: "preferences:\n  dispatch:\n    verify: off\n",
+  },
   {
     name: "an invalid review.repo_transfers",
     ref: "#6",

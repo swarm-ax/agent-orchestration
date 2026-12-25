@@ -16,6 +16,8 @@ export type DispatchResult =
 
 class Deferral extends Error {}
 
+export const isDeferral = (error: unknown): boolean => error instanceof Deferral;
+
 export function deferNow(reason: string): never {
   throw new Deferral(reason);
 }

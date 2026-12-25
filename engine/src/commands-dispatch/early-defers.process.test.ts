@@ -242,6 +242,78 @@ const earlyDefers: EarlyCase[] = [
     git: true,
     remote: "https://github.com/o/other.git",
   },
+  {
+    name: "--observed file defers before reading a split ledger",
+    args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--observed", "seen.json"],
+    reason: "observed or resumed",
+    home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
+  },
+  {
+    name: "--resumed defers before reading a split ledger",
+    args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--resumed"],
+    reason: "observed or resumed",
+    home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
+  },
+  {
+    name: "non-ASCII --model defers before reading a split ledger",
+    args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--model", "m\u00e9"],
+    reason: "observed value",
+    home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
+  },
+  {
+    name: "non-default --service-tier defers before reading a split ledger",
+    args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--service-tier", "fast"],
+    reason: "a service tier other than default",
+    home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
+  },
+  {
+    name: "review.repo_transfers defers before reading a split ledger",
+    args: ["--ref", ref, "--selection", "sel-1", "--now", NOW],
+    reason: "repository transfers",
+    home: {
+      "assets.yaml": assets.replace("never", "never\n  review:\n    repo_transfers: 5"),
+      "ledger.jsonl": "",
+      "ledger.jsonl.order": "",
+    },
+  },
+  {
+    name: "dispatch.verify off defers before reading a split ledger",
+    args: ["--ref", ref, "--selection", "sel-1", "--now", NOW],
+    reason: "dispatch verification is not check",
+    home: {
+      "assets.yaml": assets.replace("never", "never\n  dispatch:\n    verify: off"),
+      "ledger.jsonl": "",
+      "ledger.jsonl.order": "",
+    },
+  },
+  {
+    name: "stale receipt with --observed and --resumed defers before reading ledger",
+    args: [
+      "--ref",
+      ref,
+      "--selection",
+      "sel-1",
+      "--now",
+      NOW,
+      "--observed",
+      "missing.json",
+      "--resumed",
+    ],
+    reason: "observed or resumed",
+    home: { "ledger.jsonl": lines(receipt(stale)) },
+  },
+  {
+    name: "exact_shorthand mismatch with --observed defers before reading ledger or git",
+    args: ["--ref", "#6", "--selection", "sel-1", "--now", NOW, "--observed", "missing.json"],
+    reason: "observed or resumed",
+    home: {
+      "ledger.jsonl": lines(
+        receipt({ exact_shorthand: true, ref: "#5", role: "implementer", ref_identity: undefined }),
+      ),
+    },
+    git: true,
+    remote: "https://github.com/o/r.git",
+  },
 ];
 
 for (const spec of earlyDefers) {
@@ -278,32 +350,6 @@ const preservedRefusals: HandledCase[] = [
     name: "blank ref with non-ASCII selection still refuses as Python does",
     args: ["--ref", " ", "--selection", "s\u00e9l", "--now", NOW],
     home: { "ledger.jsonl": lines(receipt(stale)) },
-  },
-  {
-    name: "stale receipt with --observed and --resumed still refuses as Python does",
-    args: [
-      "--ref",
-      ref,
-      "--selection",
-      "sel-1",
-      "--now",
-      NOW,
-      "--observed",
-      "missing.json",
-      "--resumed",
-    ],
-    home: { "ledger.jsonl": lines(receipt(stale)) },
-  },
-  {
-    name: "exact_shorthand mismatch with --observed still refuses as Python does",
-    args: ["--ref", "#6", "--selection", "sel-1", "--now", NOW, "--observed", "missing.json"],
-    home: {
-      "ledger.jsonl": lines(
-        receipt({ exact_shorthand: true, ref: "#5", role: "implementer", ref_identity: undefined }),
-      ),
-    },
-    git: true,
-    remote: "https://github.com/o/r.git",
   },
 ];
 
