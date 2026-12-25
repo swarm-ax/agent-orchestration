@@ -280,6 +280,7 @@ jobs:
           else
             python3 -I tools/repo.py check
           fi
+          node engine/tooling/parity/node-pin-check.ts
       - name: Only agent-orchestration is installable
         if: env.METADATA_ONLY != 'true'
         run: |

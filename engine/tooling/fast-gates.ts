@@ -8,6 +8,7 @@ const defaultGates = new Map([
   ["knip", "pnpm run knip"],
   ["forge-call-guard", "node tooling/forge-call-guard.ts"],
   ["clone-guard", "node tooling/clone-guard.ts"],
+  ["node-pin-check", "node tooling/parity/node-pin-check.ts"],
   ["engine:marker", "node tooling/engine-marker.ts --check"],
 ]);
 const defaultWarningGates = new Set(["engine:marker"]);
