@@ -51,6 +51,7 @@ const SPEC: Spec = {
   },
   switches: ["--no-needs-owner", "--new", "--json"],
   required: [],
+  exclusive: [["--needs-owner", "--no-needs-owner"]],
 };
 
 function ownerAction(plan: Plan, env: PlansEnv, decision: string): string {
@@ -130,6 +131,10 @@ function validateItem(
   return { found, nextState: state ?? found.row.state, nextKind, retro, blocked, reopens };
 }
 
+/** `"; ".join(filter(None, (blocked, retro)))`: the blocked advisory, then the retro advisory. */
+const joined = (...lines: (string | undefined)[]): string | undefined =>
+  lines.filter((line) => line !== undefined && line !== "").join("; ") || undefined;
+
 /** The columns the changed row needs and the table lacks, in the order the oracle appends them. */
 const addedColumns = (extra: ReadonlyMap<string, number>, changes: Map<string, string>): string[] =>
   ["threads", "thread_harnesses", "asked_at", "rejected_decisions"].filter(
@@ -181,7 +186,7 @@ function applyItem(
       unblocks: host.unblocks,
     });
     const at = [plan, layout, c.found.row, ref] as const;
-    const advisory = c.blocked ? warn(at) : c.retro ? advise(plan) : undefined;
+    const advisory = joined(c.blocked ? warn(at) : undefined, c.retro ? advise(plan) : undefined);
     const answer = answerOf(env, plan, c, threads, decisions, json, advisory);
     return { result: answer, lines };
   };

@@ -2,7 +2,6 @@
 // `--needs-owner` asks and the stamp `_record_question_revision` writes beside it.
 import { pyStrip } from "../../commands-plans/types.ts";
 import type { Flags } from "../shared/argv.ts";
-import { deferNow } from "../shared/result.ts";
 import { cellOf, pyPrintable } from "./item-meta.ts";
 import { badThreads, threadsCell, type ThreadFlags } from "./item-threads.ts";
 import { OWNER, type Row } from "./table.ts";
@@ -25,8 +24,6 @@ export function changesOf(
   if (ids !== undefined) changes.set("threads", threadsCell(ids));
   const question = flags.get("--needs-owner");
   if (typeof question === "string") {
-    if (flags.has("--no-needs-owner"))
-      deferNow("--needs-owner with --no-needs-owner needs argparse");
     changes.set("owner", ASKED + pyStrip(question));
     changes.set("asked_at", local).set("rejected_decisions", "");
   } else if (flags.has("--no-needs-owner")) changes.set("owner", "no");
