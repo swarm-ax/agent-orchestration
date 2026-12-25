@@ -40,7 +40,10 @@ export function expandUser(path: string, home: string | undefined): string {
   return `${user}${path.slice(1)}` || "/";
 }
 
-const bump = (c: string, st: { p: number; b: number; t: boolean }): void => {
+type Split = { buf: string; p: number; b: number; t: boolean; rx: boolean; s: boolean };
+
+// The whole state type: a narrower parameter is a copy in a native build.
+const bump = (c: string, st: Split): void => {
   if (c === "`") st.t = true;
   else if (c === "(") st.p += 1;
   else if (c === "[") st.b += 1;
@@ -50,7 +53,7 @@ const bump = (c: string, st: { p: number; b: number; t: boolean }): void => {
 
 function splitPolicyItems(text: string): string[] {
   const out: string[] = [];
-  const st = { buf: "", p: 0, b: 0, t: false, rx: false, s: true };
+  const st: Split = { buf: "", p: 0, b: 0, t: false, rx: false, s: true };
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i] ?? "";
     if (st.rx) {
@@ -106,7 +109,7 @@ function parseKnownItem(item: string, rerun: string): KnownEntry | "free" | "err
   try {
     return { pattern: re(rx, "i"), regexText: rx, action: cmd };
   } catch {
-    return "err";
+    return deferNow("repo Known failures regex needs Python");
   }
 }
 
@@ -238,12 +241,9 @@ export function activeRole(
   ref: string,
 ): string | undefined {
   const active = new Map<string, unknown>();
-  try {
-    for (const { text } of ledgerLines(real))
-      if (text.trim() !== "") applyRow(active, parseJson(text), rk, now);
-  } catch {
-    return undefined;
-  }
+  // No catch: Python reads rows this engine defers on (`NaN`), so a failure here is never "no role".
+  for (const { text } of ledgerLines(real))
+    if (text.trim() !== "") applyRow(active, parseJson(text), rk, now);
   const pfx = `${JSON.stringify([repo, ref]).slice(0, -1)},`;
   const roles = [...active.entries()].filter(([k]) => k.startsWith(pfx)).map(([, v]) => v);
   return roles.length === 1 && typeof roles[0] === "string" && ROLES.has(roles[0])

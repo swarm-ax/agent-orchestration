@@ -1,13 +1,14 @@
 import { parseAbsoluteReset, parseRelativeReset } from "../../circuit/quota-status.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { deferNow } from "../shared/result.ts";
 
 export type ResetStamp = { readonly ms: number; readonly off: number };
 type Wall = readonly [number, number, number, number, number, number];
 
 const ZONE_NAME_RE = pythonRegex(String.raw`^[A-Za-z_][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*\Z`);
-const ZONE_PAREN_RE = pythonRegex(
-  String.raw`\((UTC|GMT|[A-Za-z_][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+)\)`,
-);
+const ZONE_PAREN = String.raw`\((UTC|GMT|[A-Za-z_][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+)\)`;
+const ZONE_PAREN_RE = pythonRegex(ZONE_PAREN);
+const ZONE_PARENS_RE = pythonRegex(ZONE_PAREN, "g");
 const ISO_OFF_RE = pythonRegex(
   String.raw`\d{4}-\d{2}-\d{2}[T\s]\d{1,2}:\d{2}(?::\d{2})?(Z|[+-]\d{2}:?\d{2})`,
 );
@@ -92,20 +93,20 @@ function parseTimeOnly(
   return null;
 }
 
-const absStamp = (
-  abs: number,
-  nowOff: number,
-  isoOff: string | undefined,
-  tzm: string | undefined,
-  ez: string | undefined,
-): ResetStamp => {
-  if (isoOff !== undefined) return { ms: abs, off: offOfTok(isoOff) };
-  if (ez !== undefined && tzm !== "UTC" && tzm !== "GMT") {
-    const ms = validInstants(wallOf(abs), ez)[0] ?? abs - tzOff(abs, ez) * 60_000;
-    return { ms, off: tzOff(ms, ez) };
-  }
-  return { ms: abs, off: tzm === "UTC" || tzm === "GMT" ? 0 : nowOff };
-};
+// Python's fold=0 is the first instant; a wall time in a gap has none.
+const instantOf = (w: Wall, tz: string): number =>
+  validInstants(w, tz)[0] ?? deferNow("reset wall time falls in a DST gap");
+
+/** A wall time in an explicit zone. Python infers a missing year from `now`, not from the zone. */
+function zonedReset(msg: string, nowMs: number, nowOff: number, tz: string): number | null {
+  const year = wallOf(nowMs + nowOff * 60_000)[0];
+  const abs = parseAbsoluteReset(msg, Date.UTC(year, 0, 1));
+  if (abs === null) return null;
+  const inferred = parseAbsoluteReset(msg, Date.UTC(year + 4, 0, 1)) !== abs;
+  const [y, mo, d, h, mi, s] = wallOf(abs);
+  const ms = instantOf([inferred ? year : y, mo, d, h, mi, s], tz);
+  return inferred && ms <= nowMs ? instantOf([year + 1, mo, d, h, mi, s], tz) : ms;
+}
 
 export function parseResetZoned(
   msg: string,
@@ -117,13 +118,16 @@ export function parseResetZoned(
   if (rel !== null) return { ms: rel, off: nowOff };
   const tzm = ZONE_PAREN_RE.exec(msg)?.[1];
   const ez = tzm !== undefined && isValidZone(tzm) ? tzm : undefined;
-  const absNow = ez !== undefined ? nowMs + tzOff(nowMs, ez) * 60_000 : nowMs;
-  const abs = parseAbsoluteReset(
-    ez !== undefined ? msg.replace(`(${tzm})`, "(UTC)") : msg,
-    absNow,
-    ez !== undefined ? 0 : nowOff,
-  );
-  if (abs !== null) return absStamp(abs, nowOff, ISO_OFF_RE.exec(msg)?.[1], tzm, ez);
+  // A parenthetical that is no zone leaves the wall time in the zone of `now`, as in Python.
+  const clean = msg.replace(ZONE_PARENS_RE, "(?)");
+  const isoOff = ISO_OFF_RE.exec(msg)?.[1];
+  if (ez !== undefined && isoOff === undefined) {
+    const ms = zonedReset(clean, nowMs, nowOff, ez);
+    if (ms !== null) return { ms, off: tzOff(ms, ez) };
+  } else {
+    const abs = parseAbsoluteReset(clean, nowMs, nowOff);
+    if (abs !== null) return { ms: abs, off: isoOff === undefined ? nowOff : offOfTok(isoOff) };
+  }
   const timeTz =
     tzm !== undefined ? ez : timeZone !== undefined && isValidZone(timeZone) ? timeZone : undefined;
   return timeTz === undefined ? null : parseTimeOnly(msg, nowMs, timeTz, tzm !== undefined);

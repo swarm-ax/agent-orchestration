@@ -557,3 +557,42 @@ await test("instance-limit active_role resolves unique active role and handles a
   assert.equal(tsRes.exitCode, pyRes.code);
   assert.equal(tsRes.stdout, pyRes.stdout);
 });
+
+const RESET_FLAGS = "--ref r1 --role implementer --provider claude --dry-run --now".split(" ");
+const resetArgv = (message: string, now: string) => [message, ...RESET_FLAGS, now];
+
+function assertDefers(t: TestContext, argv: string[], opts?: BoxOpts, ledger?: string) {
+  const box = makeBox(t, opts);
+  if (ledger !== undefined) writeFileSync(box.ledger, ledger);
+  resetWrite();
+  const res = runFailureCommand([...argv, "--ledger", box.ledger, "--repo", box.repo], box.env);
+  assert.equal(res.status, "defer", res.status === "handled" ? res.stdout : "");
+}
+
+await test("a Known failures regex the engine cannot compile, or a wall time in a DST gap, defers", (t) => {
+  assertDefers(t, resetArgv("foo", NOW), {
+    policy: "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /(?i)foo/ => rerun\n",
+  });
+  for (const when of [
+    "2026-03-08 02:30 (America/New_York)",
+    "Oct 4 at 2:15am (Australia/Lord_Howe)",
+  ])
+    assertDefers(t, resetArgv(`quota exceeded; resets ${when}`, NOW));
+});
+
+await test("a NaN ledger row defers instead of asking for --role", (t) => {
+  const row =
+    '{"ts":"2026-06-15T10:00:00Z","event":"select","repo":"sample-repo","ref":"cap-8","role":"reviewer","x":NaN}\n';
+  assertDefers(t, ["boom", "--ref", "cap-8", "--now", NOW], { assets: CAP_ASSETS }, row);
+});
+
+await test("reset zones and years follow Python: no-zone parentheses, inferred year, fold", (t) => {
+  assertMatchesPy(t, resetArgv("quota exceeded (openai/gpt); resets 2026-12-01 08:30", NOW));
+  for (const [when, now] of [
+    ["Jan 1 at 2am (Europe/London)", "2026-12-31T23:30:00-08:00"],
+    ["Nov 1 at 1:30 (America/New_York)", "2026-12-31T23:30:00-08:00"],
+    ["Nov 1 at 1:30 (America/New_York)", "2026-11-01T01:10:00-05:00"],
+    ["Nov 1 at 1:30 (America/New_York)", NOW],
+  ] as const)
+    assertMatchesPy(t, resetArgv(`quota exceeded; resets ${when}`, now));
+});
