@@ -24,7 +24,7 @@ const bodies: Record<string, string> = {
 };
 const flagSets = [[], ["--expect-pr"], ["--design-block"], ["--expect-pr", "--run-id", "R1"]];
 
-function sandbox(report: string | Buffer) {
+function sandbox(report: string | Buffer, opts?: { reportName?: string; assets?: string }) {
   const dir = mkdtempSync(join(tmpdir(), "handback-report-"));
   const home = join(dir, "home");
   const work = join(dir, "work");
@@ -42,15 +42,21 @@ function sandbox(report: string | Buffer) {
     ["remote", "add", "origin", "git@github.com:o/proj.git"],
   ])
     spawnSync("git", args, { cwd: work, env });
-  writeFileSync(join(work, "r.md"), report);
+  const reportName = opts?.reportName ?? "r.md";
+  writeFileSync(join(work, reportName), report);
+  if (opts?.assets !== undefined) writeFileSync(env.AGENT_ORCHESTRATION_ASSETS, opts.assets);
   const paths = { cwd: work, assetsPath: env.AGENT_ORCHESTRATION_ASSETS, env };
-  return { dir, home, work, env, paths };
+  return { dir, home, work, env, paths, reportName };
 }
 
-function compare(report: string, flags: string[]): void {
-  const box = sandbox(report);
+function compare(
+  report: string,
+  flags: string[],
+  opts?: { reportName?: string; assets?: string },
+): void {
+  const box = sandbox(report, opts);
   try {
-    const args = ["--ref", "task-1", "--report", "r.md", ...flags];
+    const args = ["--ref", "task-1", "--report", box.reportName, ...flags];
     const actual = runLedgerCommand("handback", args, box.paths);
     const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
       cwd: box.work,
@@ -62,7 +68,7 @@ function compare(report: string, flags: string[]): void {
       [actual.exitCode, actual.stdout, actual.stderr],
       [expected.status, expected.stdout, expected.stderr],
     );
-    assert.deepEqual(readdirSync(box.home), []);
+    assert.deepEqual(readdirSync(box.home), opts?.assets === undefined ? [] : ["assets.yaml"]);
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
@@ -209,23 +215,84 @@ await test("a missing receipt sidecar is refused like Python", () => {
   compare("STATUS: DONE\n", ["--receipt", "none.json"]);
 });
 
-const deferred: Array<[string, string | Buffer, string[]]> = [
-  ["no status line", "text\n", []],
+const REAL_ASSETS =
+  "providers:\n  - id: openai\npreferences:\n  ledger:\n    repo_aliases:\n      legacy: proj\n";
+
+await test("real host with assets.yaml present handles DONE and ESCALATE reports", () => {
+  for (const status of ["STATUS: DONE", "STATUS: ESCALATE"]) {
+    for (const flags of flagSets) {
+      compare(`${status}\n${bodies.delivery}`, flags, { assets: REAL_ASSETS });
+    }
+  }
+  compare("STATUS: DONE\n", ["--expect-pr"], { assets: REAL_ASSETS });
+});
+
+await test("report path needing shell quoting is handled and matches shlex.quote", () => {
+  for (const reportName of ["my report.md", "it's.md"]) {
+    compare(`STATUS: DONE\n${bodies.delivery}`, [], { reportName, assets: REAL_ASSETS });
+    compare(`STATUS: DONE\n${bodies.delivery}`, ["--design-block"], {
+      reportName,
+      assets: REAL_ASSETS,
+    });
+  }
+});
+
+await test("no status line without --expect-pr or with detected delivery is handled", () => {
+  compare("no status here\n", [], { assets: REAL_ASSETS });
+  compare("no status here\n", ["--design-block"], { assets: REAL_ASSETS });
+  compare(bodies.delivery, [], { assets: REAL_ASSETS });
+  compare(bodies.delivery, ["--expect-pr"], { assets: REAL_ASSETS });
+  compare(bodies.delivery, ["--design-block"], { assets: REAL_ASSETS });
+  compare("head 0123abc\n", ["--expect-pr"], { assets: REAL_ASSETS });
+});
+
+await test("run-id validation matches Python for percent-encoded and invalid values", () => {
+  compare(`STATUS: DONE\n${bodies.delivery}`, ["--run-id", "run%3A1"], { assets: REAL_ASSETS });
+  compare(`STATUS: DONE\n${bodies.delivery}`, ["--run-id", "ns/run:1"], { assets: REAL_ASSETS });
+  compare("STATUS: DONE\n", ["--run-id", "a b"], { assets: REAL_ASSETS });
+});
+
+await test("missing remotes with --expect-pr fall back to checkout Repo-name policy", () => {
+  const box = sandbox(`STATUS: DONE\nPR ${URL_A}, head 0123abc\n`, { assets: REAL_ASSETS });
+  try {
+    spawnSync("git", ["remote", "remove", "origin"], { cwd: box.work, env: box.env });
+    writeFileSync(join(box.work, "AGENTS.md"), "# AGENTS.md\n\n- Repo-name: proj\n");
+    const args = ["--ref", "task-1", "--report", "r.md", "--expect-pr"];
+    const actual = runLedgerCommand("handback", args, box.paths);
+    const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
+      cwd: box.work,
+      env: box.env,
+      encoding: "utf8",
+    });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    assert.ok(actual.stdout.includes("handback: done |"), actual.stdout);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+const deferred: Array<[string, string | Buffer, string[], string?, string?]> = [
+  ["no status line with --expect-pr", "text\n", ["--expect-pr"]],
   ["blocked", "STATUS: BLOCKED\n", []],
   ["incomplete", "STATUS: INCOMPLETE\n", []],
   ["receipt block", "STATUS: DONE\n```orch-receipt\n{}\n```\n", []],
   ["present sidecar", "STATUS: DONE\n", ["--receipt", "r.md"]],
   ["not UTF-8", Buffer.from([0x53, 0xff]), []],
   ["huge", `STATUS: DONE\n${"x".repeat(300_000)}`, []],
-  ["run id to validate", "STATUS: DONE\n", ["--run-id", "a b"]],
   ["non-ASCII url", "STATUS: DONE\nhttps://github.com/ñ/proj/pull/3\n", []],
+  ["invalid assets.yaml", "STATUS: DONE\n", [], "not: [valid: yaml\n"],
 ];
-for (const [name, report, flags] of deferred) {
+for (const [name, report, flags, assets] of deferred) {
   await test(`defers: ${name}`, () => {
-    const box = sandbox(report);
+    const box = sandbox(report, assets === undefined ? undefined : { assets });
     try {
       const args = ["--ref", "task-1", "--report", "r.md", ...flags];
-      assert.equal(runLedgerCommand("handback", args, box.paths).status, "defer");
+      const result = runLedgerCommand("handback", args, box.paths);
+      assert.equal(result.status, "defer");
     } finally {
       rmSync(box.dir, { recursive: true, force: true });
     }
