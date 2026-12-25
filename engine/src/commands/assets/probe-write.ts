@@ -15,6 +15,7 @@ import {
   nodeAssetsFileOps,
   resolveAssetsTarget,
   type AssetsFileOps,
+  type AssetsTransactionOptions,
 } from "./transaction.ts";
 
 export type ProbeCommandOptions = StatusCommandOptions;
@@ -67,13 +68,15 @@ function assertNoFastTierConfig(
   const claudeHome = aRaw !== undefined && aRaw !== "" ? aRaw : `${home}/.claude`;
   if (codexHome.startsWith("~") || claudeHome.startsWith("~"))
     deferNow("fast-tier config path needs expansion");
+  let defer = false;
   for (const cfg of [`${codexHome}/config.toml`, `${claudeHome}/settings.json`]) {
     try {
-      if (ops.lstat(cfg) !== undefined) deferNow("fast-tier config check defers to Python");
+      defer = defer || ops.lstat(cfg) !== undefined;
     } catch {
-      deferNow("fast-tier config unreadable");
+      defer = true;
     }
   }
+  if (defer) deferNow("fast-tier config check defers to Python");
 }
 
 function parseProbeNow(
@@ -165,17 +168,17 @@ function hasReadyFollowup(assets: YamlMap, providers: readonly YamlMap[]): boole
   });
 }
 
-const hasDate = (e: YamlMap): boolean =>
+const hasFollowupDate = (e: YamlMap): boolean =>
   ["recorded_at", "after", "seen_at"].some(
-    (k) => typeof e.get(k) === "string" && strip(e.get(k) as string) !== "",
+    (k) => has(strOf(e, k)) && strip(strOf(e, k) ?? "") !== "",
   );
 
 function stampFollowups(text: string, assets: YamlMap, nowIso: string): string {
   const raw = assets.get("followups");
-  if (!Array.isArray(raw) || !raw.some((e) => isMap(e) && !hasDate(e))) return text;
+  if (!Array.isArray(raw) || !raw.some((e) => isMap(e) && !hasFollowupDate(e))) return text;
   const res = editFollowups(text, nowIso, (_a, items) => {
     items.forEach((e, i) => {
-      if (!isMap(e) || hasDate(e)) return;
+      if (!isMap(e) || hasFollowupDate(e)) return;
       const copy = cloneMap(e);
       copy.set("seen_at", nowIso);
       items[i] = copy;
@@ -184,18 +187,19 @@ function stampFollowups(text: string, assets: YamlMap, nowIso: string): string {
   return res.status === "ok" ? (res.changed ? res.text : text) : deferNow("followups defer");
 }
 
-function hasApprovals(assets: YamlMap): boolean {
-  const prefs = assets.get("preferences");
-  return (
-    isMap(prefs) &&
-    ["approved_emergency", "approved_fast"].some((k) => {
-      const v = prefs.get(k);
-      return Array.isArray(v) && v.length > 0;
-    })
-  );
-}
+const hasApprovals = (assets: YamlMap): boolean =>
+  isMap(assets.get("preferences")) &&
+  ["approved_emergency", "approved_fast"].some((k) => {
+    const v = (assets.get("preferences") as YamlMap).get(k);
+    return Array.isArray(v) && v.length > 0;
+  });
+
+const isProbeHome = (p: YamlMap): boolean =>
+  isMap(p.get("probe")) &&
+  ((p.get("probe") as YamlMap).has("config_dir") || (p.get("probe") as YamlMap).has("codex_home"));
 
 function checkTargets(assets: YamlMap, providers: readonly YamlMap[], parsed: ParsedProbe): void {
+  if (providers.some(isProbeHome)) deferNow("pool probe home defers to Python");
   const tid = parsed.provider === undefined ? undefined : resolvePoolId(assets, parsed.provider);
   const targets = providers.filter((p) => tid === undefined || strOf(p, "id") === tid);
   if (parsed.provider !== undefined && targets.length === 0)
@@ -254,19 +258,17 @@ function buildTxOptions(
   durability: boolean,
   ops: AssetsFileOps,
   o: ProbeCommandOptions | undefined,
-): Parameters<typeof editAssetsTransaction>[2] {
-  const base: NonNullable<Parameters<typeof editAssetsTransaction>[2]> = {
+): AssetsTransactionOptions {
+  const out: { -readonly [K in keyof AssetsTransactionOptions]: AssetsTransactionOptions[K] } = {
     argv: o?.rerunArgv ?? ["orch.py", "probe", ...argv],
     create: false,
     durability,
-    ops,
+    ops: { ...ops },
   };
-  return {
-    ...base,
-    ...(o?.wait === undefined ? {} : { wait: o.wait }),
-    ...(o?.nowMs === undefined ? {} : { nowMs: o.nowMs }),
-    ...(o?.hooks === undefined ? {} : { hooks: o.hooks }),
-  };
+  if (o?.wait !== undefined) out.wait = o.wait;
+  if (o?.nowMs !== undefined) out.nowMs = o.nowMs;
+  if (o?.hooks !== undefined) out.hooks = o.hooks;
+  return out;
 }
 
 /** Run native `probe` write path under lock K with preflight defer-before-lock. */

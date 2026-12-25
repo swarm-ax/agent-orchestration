@@ -38,24 +38,20 @@ const isCarrier = (g: YamlMap): boolean => {
   return isMap(locks) && locks.size > 0 && !CARRIER.some((k) => g.has(k));
 };
 
+const hasUnparsed = (m: YamlMap): boolean =>
+  m.get("unparsed") === true || has(strOf(m, "unparsed"));
+
 const isErrEx = (e: YamlMap): boolean => {
   const u = strOf(e, "exhausted_until");
   return (
     strOf(e, "status") === "exhausted" &&
     has(u) &&
-    (has(strOf(e, "status_note")) ||
-      e.get("unparsed") === true ||
-      has(strOf(e, "unparsed")) ||
-      u !== strOf(e, "resets_at"))
+    (has(strOf(e, "status_note")) || hasUnparsed(e) || u !== strOf(e, "resets_at"))
   );
 };
 
 const shouldReport = (p: YamlMap, pExp: boolean, clearedCount: number): boolean =>
-  pExp &&
-  (clearedCount === 0 ||
-    has(strOf(p, "status_note")) ||
-    p.get("unparsed") === true ||
-    has(strOf(p, "unparsed")));
+  pExp && (clearedCount === 0 || has(strOf(p, "status_note")) || hasUnparsed(p));
 
 const emitAll = (emits: string[], pid: string, names: readonly string[], msg: string): void => {
   for (const n of names) emits.push(`${pid} (${n}): ${msg}`);
@@ -130,12 +126,13 @@ function clearPart(
   const dropR = tsOf(p.get("resets_at"), ctx.now) <= ctx.now.ms ? ["resets_at"] : [];
   const best = summarize(groups, ctx.now);
   const keepErr = isErrEx(p) && !pExp;
-  const stAfter = keepErr ? "exhausted" : (strOf(best, "status") ?? strOf(p, "status") ?? "ok");
-  const fields: Record<string, YamlFieldValue> = { groups: groups.map(toField), status: stAfter };
+  const stAfter = keepErr ? "exhausted" : (strOf(best.size > 0 ? best : p, "status") ?? "ok");
+  const fields: Record<string, YamlFieldValue> = { groups: groups.map(toField) };
   const clear = keepErr ? dropR : [...dropR, "status_note", "unparsed"];
   const until = strOf(best, "exhausted_until") ?? strOf(best, "resets_at");
   if (!keepErr && stAfter === "exhausted" && has(until)) fields.exhausted_until = until;
   else if (!keepErr) clear.push("exhausted_until");
+  fields.status = stAfter;
   if (reportP) ctx.emits.push(`${pid}: expired lockout cleared -> ${stAfter}`);
   emitAll(ctx.emits, pid, clearedNames, "expired lockout cleared -> ok");
   return editProviderLines(lines, pid, fields, ctx.nowIso, clear);

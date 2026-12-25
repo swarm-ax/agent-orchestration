@@ -207,6 +207,42 @@ await test("differential: --provider and --full flags match Python", (t) => {
   );
 });
 
+await test("N1 regression: expired provider with statusless partitioned group becomes ok", (t) => {
+  const content = [
+    "version: 1",
+    "updated: 2026-12-24T00:00:00+00:00",
+    "providers:",
+    "  - id: manual-part",
+    "    status: exhausted",
+    "    exhausted_until: 2026-12-25T10:00:00+00:00",
+    "    groups:",
+    "      - name: a",
+    "        models: [m1]",
+    "        window: weekly",
+    "",
+  ].join("\n");
+  assertMatchesPython(t, content, (f) => ["--assets", f, "--now", NOW], { label: "n1-statusless" });
+});
+
+await test("N2 regression: expired provider with still-exhausted group matches key order", (t) => {
+  const content = [
+    "version: 1",
+    "updated: 2026-12-24T00:00:00+00:00",
+    "providers:",
+    "  - id: manual-part",
+    "    status: exhausted",
+    "    exhausted_until: 2026-12-25T10:00:00+00:00",
+    "    groups:",
+    "      - name: a",
+    "        models: [m1]",
+    "        window: weekly",
+    "        status: exhausted",
+    "        exhausted_until: 2026-12-26T10:00:00+00:00",
+    "",
+  ].join("\n");
+  assertMatchesPython(t, content, (f) => ["--assets", f, "--now", NOW], { label: "n2-key-order" });
+});
+
 await test("F5 regression: expired lockout output caps at 10 lines matching Python", (t) => {
   assertMatchesPython(t, TWELVE_EXPIRED_ASSETS, (f) => ["--assets", f, "--now", NOW], {
     label: "f5-capped",
@@ -320,6 +356,32 @@ await test("F1-F4 and F6 regressions: defer before lock K without creating lockf
         mkdirSync(dir, { recursive: true });
         writeFileSync(join(dir, "settings.json"), '{"fastMode": true}\n', "utf8");
       },
+    },
+    {
+      label: "F3 pool probe.config_dir",
+      content: [
+        "version: 1",
+        "providers:",
+        "  - id: manual-alpha",
+        "    policy: avoid",
+        "    probe:",
+        "      config_dir: /tmp/custom-claude",
+        "",
+      ].join("\n"),
+      argv: (f) => ["--assets", f, "--now", NOW],
+    },
+    {
+      label: "F3 pool probe.codex_home",
+      content: [
+        "version: 1",
+        "providers:",
+        "  - id: manual-alpha",
+        "    policy: avoid",
+        "    probe:",
+        "      codex_home: /tmp/custom-codex",
+        "",
+      ].join("\n"),
+      argv: (f) => ["--assets", f, "--now", NOW],
     },
     {
       label: "F4 potentially ready followup",
