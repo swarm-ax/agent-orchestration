@@ -4,9 +4,11 @@ import { cleanRef } from "../projection/clean-ref.ts";
 import type { BudgetOptions } from "./verdict-holds.ts";
 import type { Slot } from "./verdict-range.ts";
 import type { verified } from "./verdict-settings.ts";
+import type { WorkerRole } from "./verdict-state.ts";
 import type { Subject } from "./verdict-subject.ts";
 
 export type Plan = {
+  role: WorkerRole;
   now: string;
   subject: Subject;
   receipt: PyObject;
