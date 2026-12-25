@@ -36,21 +36,23 @@ const hasFu = (as: Assets, u = as.get("followups")) =>
 const g = (m: unknown, k: string): unknown => (m instanceof Map ? m.get(k) : undefined);
 const chainAdv = (m: Assets) => g(g(g(m, "preferences"), "review"), "chain_plan") === "advisory";
 const hasStore = (e?: Env) => ((e ?? process.env)["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "";
-const dig = (c: string) => c >= "0" && c <= "9";
-const okC = (c: string) => dig(c) || (c >= "a" && c <= "z");
-const seg = (s: string) => s.trim().toLowerCase().split("/").filter(Boolean).at(-1) ?? "";
-const stem = (s: string) => Array.from(seg(s)).filter(okC).join("");
-function trailNum(s: string): string {
-  const t = seg(s);
-  let i = t.length;
-  while (i > 0 && dig(t.charAt(i - 1))) i -= 1;
-  return i === t.length ? "" : String(BigInt(t.slice(i)));
+function prNum(v: unknown): Str {
+  if (typeof v !== "string") return null;
+  const t = v.slice(v.startsWith("PR-") || v.startsWith("pr-") ? 3 : v.startsWith("#") ? 1 : 0);
+  for (let i = 0; i < t.length; i += 1)
+    if (t.charCodeAt(i) < 48 || t.charCodeAt(i) > 57) return null;
+  let z = 0;
+  while (z < t.length - 1 && t.charCodeAt(z) === 48) z += 1;
+  return t.length === 0 ? null : t.slice(z);
 }
-const sameLoose = (a: string, b: string) =>
-  (trailNum(a) !== "" && trailNum(a) === trailNum(b)) || (stem(a) !== "" && stem(a) === stem(b));
-const badRef = (a: Ns, ref: string, raw = ld.optStr(a, "ref"), lr = ref.toLowerCase()) =>
-  (raw !== undefined && (raw !== ref || raw.includes("://"))) ||
-  ["http:-", "https:-"].some((x) => lr.startsWith(x));
+const badCh = (c: number) => c <= 32 || c === 35 || c === 47 || c === 58;
+function isPlainRef(v: unknown): boolean {
+  if (typeof v !== "string" || v.length === 0 || ledgerRefKey(v) !== v) return false;
+  for (let i = 0; i < v.length; i += 1) if (badCh(v.charCodeAt(i))) return false;
+  return true;
+}
+const isAllowedRef = (v: unknown) => prNum(v) !== null || isPlainRef(v);
+const badRef = (a: Ns, ref: string) => !isAllowedRef(ref) || (ld.optStr(a, "ref") ?? ref) !== ref;
 export function stopHold(a: Ns, gt: GateLike, s: ld.LandingStop, fb: string, em?: Emit): number {
   if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
   return gt.hold(s.lastReason ?? fb, s.action, s.recorded !== null, em);
@@ -124,8 +126,24 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
   if (r.base !== b || h === undefined || r.head !== h) defer("cross-range");
 }
 
+function checkEntry(r: Row, p: LP, pNum: Str, bArg: string, hSha?: string): void {
+  if (r.ref === undefined || r.ref === null) return;
+  const [n, sC] = [prNum(r.ref), rev.capRefKey(r.ref) === rev.capRefKey(p.ref)];
+  const [ok, sN] = [n !== null || isPlainRef(r.ref), pNum !== null && n === pNum];
+  const same = r.ref === p.ref || sC || sN || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
+  const repo = ld.aliasRepo(r.repo, p.aliases);
+  if (repo === null) {
+    if (same || !ok) defer("missing repo");
+    return;
+  }
+  if (same && p.fixedRepo && p.repo !== null && repo !== p.repo) defer("foreign repo");
+  if (!p.names.has(repo)) return;
+  if (!ok) defer("complex ref");
+  if (same) checkRow(r, p.ref, sC, bArg, hSha);
+}
+
 export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): void {
-  const [bArg, hSha] = precheckPolicy(a, p, git, env, cl);
+  const [bArg, hSha, pNum] = [...precheckPolicy(a, p, git, env, cl), prNum(p.ref)];
   let entries: readonly rev.Entry[];
   try {
     entries = rev.ledgerEntries(l, { strict: false, validate: true });
@@ -133,18 +151,7 @@ export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?
     if (e instanceof rev.MalformedRowError) return defer("malformed ledger row");
     throw e;
   }
-  for (const [, raw] of entries) {
-    const r = rev.reviewRow(raw);
-    if (r.ref === undefined || r.ref === null) continue;
-    const sameRef = ledgerRefKey(r.ref) === ledgerRefKey(p.ref) || r.ref === p.ref;
-    const sameCap = rev.capRefKey(r.ref) === rev.capRefKey(p.ref);
-    const rs = typeof r.ref === "string" ? r.ref : typeof r.ref === "number" ? String(r.ref) : "";
-    if (!sameRef && !sameCap && !sameLoose(rs, p.ref)) continue;
-    const repo = ld.aliasRepo(r.repo, p.aliases);
-    if (repo === null) return defer("missing repo");
-    if (p.fixedRepo && p.repo !== null && repo !== p.repo) defer("foreign repo");
-    if (p.names.has(repo)) checkRow(r, p.ref, sameCap, bArg, hSha);
-  }
+  for (const [, raw] of entries) checkEntry(rev.reviewRow(raw), p, pNum, bArg, hSha);
 }
 
 export const readLedger = (p: string): readonly rev.Entry[] =>
@@ -258,17 +265,10 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     followupInputs: (catalog) => (badFu ? defer("landing followups") : { catalog, ...FU0 }),
     checkTarget: (head, capRecovery, capFinal) => {
       if (li.targetTip === null) return undefined;
-      const t1 = {
-        a,
-        replay,
-        repoDir,
-        tip: li.targetTip,
-        localRemote: li.localRemote,
-        head,
-        clock,
-      };
+      const t1 = { a, replay, repoDir, tip: li.targetTip, localRemote: li.localRemote, head };
       const t2 = { ...t1, queue: p.queue, targetPolicy: parsed, ref: p.ref, assets, git: rc.git };
-      return ld.checkLandingTarget({ ...t2, capRecovery, capFinal, mergedResult: mr, defer: df });
+      const t3 = { ...t2, capRecovery, capFinal, clock, mergedResult: mr, defer: df };
+      return ld.checkLandingTarget(t3);
     },
     finishLanding: (c) => {
       const pf = pre.landingPreflight ?? defer("missing landingPreflight");

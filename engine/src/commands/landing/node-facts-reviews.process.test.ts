@@ -4,13 +4,13 @@
 // on real git repositories (missing-review hold, findings hold, clean pass, and P8b F1/F2).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { parseAssets } from "../../core/entry.ts";
-import type { NodeLandingEnv } from "./entry-p9a.ts";
+import { Defer } from "../review/report-text.ts";
 import {
   nodeApprovedLanding,
   nodeCheckoutGit,
@@ -26,6 +26,8 @@ import {
   type RC,
 } from "./entry-p9b1.ts";
 import * as ld from "./entry.ts";
+
+type NodeLandingEnv = RC["o"];
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
 const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
@@ -302,6 +304,157 @@ void test("differential: P9b1 facts + review stages match orch.py on missing rev
     assert.equal(tsPass.exitCode, 0);
     assert.equal(tsPass.exitCode, pyPass.exitCode);
     assert.equal(tsPass.stdout, pyPass.stdout);
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true });
+  }
+});
+
+void test("R3 F1 end-to-end (runP9b1Local): PR subpage findings + clean PR-7 holds in Python and Defers pre-lock in TS", () => {
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+  try {
+    const seedDir = join(fx.dir, "seed-f1");
+    const pyF1Dir = join(fx.dir, "py-r3-f1");
+    const tsF1Dir = join(fx.dir, "ts-r3-f1");
+    for (const d of [seedDir, pyF1Dir, tsF1Dir]) mkdirSync(d);
+    const seedLedger = join(seedDir, "ledger.jsonl");
+    const rr = spawnSync(
+      "python3",
+      [
+        ORCH,
+        "review-round",
+        "--repo",
+        "demo",
+        "--repo-dir",
+        fx.repo,
+        "--ref",
+        "https://github.com/org/demo/pull/7/files",
+        "--run-id",
+        "rev-subpage",
+        "--base",
+        fx.base,
+        "--head",
+        fx.head,
+        "--result",
+        "findings",
+        "--finding-class",
+        "other=1",
+        "--evidence",
+        "diff-ok",
+        "--assets",
+        fx.assets,
+        "--ledger",
+        seedLedger,
+      ],
+      { cwd: fx.repo, encoding: "utf8", env: { ...fx.env, AO_ENGINE: "python" } },
+    );
+    assert.equal(rr.status, 0, `review-round failed: ${rr.stdout}\n${rr.stderr}`);
+    const cleanPr7 = {
+      event: "review-round",
+      repo: "demo",
+      ref: "PR-7",
+      base: fx.base,
+      head: fx.head,
+      result: "clean",
+      dirty: false,
+      run_id: "rev-pr7-clean",
+      evidence: ["diff-ok"],
+      ts: "2026-12-25T10:05:00Z",
+    };
+    const f1Ledger = readFileSync(seedLedger, "utf8") + JSON.stringify(cleanPr7) + "\n";
+    const [pyF1L, tsF1L] = [join(pyF1Dir, "ledger.jsonl"), join(tsF1Dir, "ledger.jsonl")];
+    writeFileSync(pyF1L, f1Ledger);
+    writeFileSync(tsF1L, f1Ledger);
+
+    const pyF1 = runPy(
+      [
+        "--ref",
+        "PR-7",
+        "--risk",
+        "low",
+        "--repo-dir",
+        fx.repo,
+        "--base",
+        fx.base,
+        "--head",
+        fx.head,
+        "--assets",
+        fx.assets,
+        "--ledger",
+        pyF1L,
+      ],
+      fx.repo,
+      fx.env,
+    );
+    assert.equal(
+      pyF1.exitCode,
+      3,
+      `R3 F1 Python expected rc=3, got ${pyF1.exitCode}: ${pyF1.stdout}`,
+    );
+    assert.throws(
+      () => runP9b1Local(fx, tsF1L, { ref: "PR-7" }),
+      Defer,
+      "R3 F1: TS runP9b1Local must Defer pre-lock instead of false-pass land now",
+    );
+    assert.deepEqual(readdirSync(tsF1Dir), ["ledger.jsonl"]);
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true });
+  }
+});
+
+void test("R3 F2 end-to-end (runP9b1Local): --ref #item-1 with clean #item-1 holds in Python and Defers pre-lock in TS", () => {
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+  try {
+    const pyF2Dir = join(fx.dir, "py-r3-f2");
+    const tsF2Dir = join(fx.dir, "ts-r3-f2");
+    mkdirSync(pyF2Dir);
+    mkdirSync(tsF2Dir);
+    const cleanHashItem = {
+      event: "review-round",
+      repo: "demo",
+      ref: "#item-1",
+      base: fx.base,
+      head: fx.head,
+      result: "clean",
+      dirty: false,
+      run_id: "rev-hash-clean",
+      evidence: ["diff-ok"],
+      ts: "2026-12-25T10:05:00Z",
+    };
+    const [pyF2L, tsF2L] = [join(pyF2Dir, "ledger.jsonl"), join(tsF2Dir, "ledger.jsonl")];
+    writeFileSync(pyF2L, JSON.stringify(cleanHashItem) + "\n");
+    writeFileSync(tsF2L, JSON.stringify(cleanHashItem) + "\n");
+
+    const pyF2 = runPy(
+      [
+        "--ref",
+        "#item-1",
+        "--risk",
+        "low",
+        "--repo-dir",
+        fx.repo,
+        "--base",
+        fx.base,
+        "--head",
+        fx.head,
+        "--assets",
+        fx.assets,
+        "--ledger",
+        pyF2L,
+      ],
+      fx.repo,
+      fx.env,
+    );
+    assert.equal(
+      pyF2.exitCode,
+      3,
+      `R3 F2 Python expected rc=3, got ${pyF2.exitCode}: ${pyF2.stdout}`,
+    );
+    assert.throws(
+      () => runP9b1Local(fx, tsF2L, { ref: "#item-1" }),
+      Defer,
+      "R3 F2: TS runP9b1Local must Defer pre-lock instead of false-pass land now",
+    );
+    assert.deepEqual(readdirSync(tsF2Dir), ["ledger.jsonl"]);
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }
