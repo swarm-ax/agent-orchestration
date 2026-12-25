@@ -3,7 +3,7 @@ import { ledgerAt, ledgerBeside, sealParts, type LedgerMutationEnv } from "../le
 import { logAssets, namedLedger } from "../ledger/log-assets.ts";
 import { rowLine } from "../ledger/note.ts";
 import { ledgerLines } from "../ledger/reader.ts";
-import { appendLine, hostLine, prepareHostId } from "../ledger/store.ts";
+import { appendLine, appendPreflight, hostLine, prepareHostId } from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
@@ -181,7 +181,10 @@ export function openTarget(
   return { real: target.real, limit: target.rotateAt };
 }
 
-export const preflightSeal = (env: LedgerMutationEnv): void => void sealParts(env);
+export function preflightAppend(real: string, env: LedgerMutationEnv): void {
+  sealParts(env);
+  appendPreflight(real);
+}
 
 export function appendRow(
   real: string,

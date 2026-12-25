@@ -189,6 +189,15 @@ export function ledgerPath(ledger: string, rotates = false): string {
   return real;
 }
 
+/** Every check of an append that can defer, for a writer that creates the ledger folder next. */
+export function appendPreflight(real: string): void {
+  // SQLite needs room for `-journal` after the write lock's path and file name.
+  const lock = real + LEDGER_LOCK;
+  if (Buffer.byteLength(lock) > 504 || Buffer.byteLength(basename(lock)) > 247)
+    deferNow("ledger name is too long for its write lock");
+  ledgerPath(real, true);
+}
+
 /** Opens `path` once and keeps it only if that very descriptor is a regular file. */
 function openPlain(path: string): number {
   let fd = -1;

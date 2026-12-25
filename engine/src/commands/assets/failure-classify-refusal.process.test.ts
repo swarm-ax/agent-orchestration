@@ -15,7 +15,6 @@ import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { holdLockDb } from "../shared/lock-db.ts";
 import { deferralReason } from "../shared/result.ts";
 import {
   capabilityFailure,
@@ -598,22 +597,22 @@ await test("handleRefusalFailure defers before it creates a ledger folder or a l
   assert.equal(existsSync(refusalsLockPath(box.ledger)), false, "refusals lock created");
 });
 
-await test("handleRefusalFailure answers a ledger that changed under its lock with a rerun action", (t) => {
+await test("handleRefusalFailure answers a defer found under its lock with a rerun action", (t) => {
   const box = sandbox(t);
-  const res = handleRefusalFailure({
-    ...refusalInput(box, box.ledger),
-    lockOpts: {
-      hold: (path, wait) => {
-        writeFileSync(box.ledger, "{bad json\n");
-        return holdLockDb(path, wait);
-      },
+  let reads = 0;
+  // The preflight reads a good version; the append under the lock reads a bad one.
+  const env = {
+    ...box.env,
+    get skillVersion() {
+      return reads++ === 0 ? box.env.skillVersion : "not a version!";
     },
-  });
+  };
+  const res = handleRefusalFailure({ ...refusalInput(box, box.ledger), env });
   assert.equal(res.status, "handled", JSON.stringify(res));
   assert.equal(res.exitCode, 1);
   assert.equal(
     res.stdout,
     `action: ledger changed during write; check ${box.ledger} and rerun orch.py failure --ref item-1\n`,
   );
-  assert.equal(readFileSync(box.ledger, "utf8"), "{bad json\n");
+  assert.equal(existsSync(box.ledger), false);
 });

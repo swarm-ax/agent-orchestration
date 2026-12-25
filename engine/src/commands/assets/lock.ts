@@ -14,7 +14,7 @@ type AssetsLockOptions = {
   readonly tryHold?: typeof tryLockDb;
 };
 
-function quoteSingleLine(value: string): string {
+export function quoteSingleLine(value: string): string {
   let hasControl = false;
   let out = "";
   for (let i = 0; i < value.length; i++) {
