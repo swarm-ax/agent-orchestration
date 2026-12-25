@@ -59,6 +59,7 @@ const SPEC: Spec = {
   switches: ["--no-needs-owner", "--new", "--json"],
   required: [],
   exclusive: [["--needs-owner", "--no-needs-owner"]],
+  dash: ["--ref"],
 };
 
 function ownerAction(plan: Plan, env: PlansEnv, decision: string): string {
@@ -113,10 +114,12 @@ function validateItem(
   creates: boolean,
   threads: ThreadFlags,
   columns: ReadonlyMap<string, number>,
+  home: string,
 ) {
   const pending = creates ? (host.prefixes.pending?.[0] ?? "pending") : undefined;
   const found = m.findMatch(layout, sel, pending);
   if (found === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
+  if (found === "missing") return { result: handled(1, [m.missingItem(sel, plan.path, home)]) };
   const state = changes.get("state");
   if (state !== undefined && stateKind(state, host.folded) === undefined)
     return { result: handled(1, ["action: use a state from preferences.board.state_prefixes"]) };
@@ -172,7 +175,7 @@ function applyItem(
     // Each attempt (unlocked, then locked) starts from the flags: the thread steps rewrite them.
     const fields = new Map(changes);
     const columns = new Map([...layout.columns, ...extra]);
-    const c = validateItem(host, plan, layout, sel, fields, creates, given, columns);
+    const c = validateItem(host, plan, layout, sel, fields, creates, given, columns, env.home);
     if (c.result !== undefined) return { result: c.result };
     reviseQuestion(c.found.row, extra, fields, c.reopens, local);
     const ref = fields.get("ref") ?? m.cellOf(c.found.row, layout.columns, "ref");
@@ -263,6 +266,10 @@ function readItem(host: m.Host, plan: Plan, env: PlansEnv, sel: string): Command
   const extra = m.extraColumns(layout);
   const found = m.findMatch(layout, sel, undefined);
   if (found === "ambiguous") return handled(1, ["action: use a unique item ID"]);
+  if (found === "missing") {
+    const title = "action: use a readable item row or pass --new to create it";
+    return handled(1, [m.missingItem(sel, plan.path, env.home, title)]);
+  }
   if (!m.ITEM_ID.test(found.row.id)) deferNow("item ID needs Python");
   const threads = m.afterIds(m.cellOf(found.row, extra, "threads"));
   const tags = storedTags(m.cellOf(found.row, extra, "thread_harnesses"), threads);

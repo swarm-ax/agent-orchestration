@@ -238,11 +238,11 @@ const specs: Spec[] = [
     work: { "p.md": wide(OPEN) },
     wrote: "Brand new thing",
   }),
-  dfr(
+  // Python refuses a generated ID even with --new, once it holds the plan's lock database.
+  mut(
     "item --new with a generated-looking ID",
-    "missing item needs Python",
     [["item", "p.md", "i-0123abcd", "--new", ...ITEM_NOW]],
-    { work: { "p.md": wide(OPEN) } },
+    { work: { "p.md": wide(OPEN) }, wrote: "lock database" },
   ),
   mut(
     "item --ref with a URL",

@@ -1,8 +1,7 @@
-import { isAbsolute, resolve } from "node:path";
-
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, type CommandResult } from "../shared/result.ts";
 import { handoffText, withoutPem } from "./handoff-text.ts";
+import { safePath } from "./item-meta.ts";
 import { readQueue } from "./item-ready.ts";
 import { planFields } from "./plan-fields.ts";
 import type { PlansEnv } from "./plan-file.ts";
@@ -27,16 +26,6 @@ const FIELDS = new Map([
 ]);
 const COMMIT = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 const TICKS = pythonRegex("^`+|`+$", "g");
-const SLASHES = pythonRegex("/+$");
-
-/** `core._safe_path`: `~`-relative under the home folder, else the last segment. */
-function safePath(path: string, home: string): string {
-  const base = home.replace(SLASHES, "");
-  const full = isAbsolute(path) ? resolve(path) : path;
-  if (full === base || full.startsWith(`${base}/`)) return `~${full.slice(base.length)}`;
-  const name = full.replace(SLASHES, "").split("/").pop() ?? "";
-  return name === "" ? "?" : name;
-}
 
 const capped = (items: readonly string[]): string[] =>
   items.length <= CAP

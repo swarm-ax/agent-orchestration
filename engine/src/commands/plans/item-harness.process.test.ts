@@ -127,7 +127,8 @@ const envOf = (box: Box, c: Case): PlansEnv => ({
   cwd: placeOf(c, box),
   assetsPath: join(box.home, "assets.yaml"),
   home: c.noHome === true ? "" : box.home,
-  repoRoot: box.work,
+  // Outside a checkout the router's repository root is the working folder.
+  repoRoot: c.inside !== undefined && c.git === undefined ? placeOf(c, box) : box.work,
   env: { PATH, ...(c.gitconfig !== undefined && { HOME: box.home }), ...c.env },
 });
 
