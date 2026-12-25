@@ -13,6 +13,7 @@ export const LEDGER_SUMMARY_FORMAT = 1;
 const ANCHOR_BYTES = 4096;
 const CHUNK_BYTES = 256 * 1024;
 const MAX_CACHE_BYTES = 128 * 1024 * 1024;
+const RACY_STAT_NS = 2_000_000_000n;
 const EVENT_KEY = Buffer.from('"event"');
 const GAP: ReadonlySet<number> = new Set([0x20, 0x09, 0x3a]);
 const { O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
@@ -20,6 +21,7 @@ let writeSeq = 0;
 
 type Env = Readonly<Record<string, string | undefined>>;
 export type LedgerSummarySpec = {
+  readonly strict: true;
   readonly keptEvents: readonly string[];
   readonly unrankedEvents: readonly string[];
 };
@@ -60,6 +62,7 @@ export type LoadOptions = {
   readonly stopOnInvalid?: boolean;
   readonly maxRetainedChars?: number;
   readonly afterRead?: () => void;
+  readonly nowNs?: () => bigint;
 };
 
 const isObj = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -79,7 +82,15 @@ const hasNegZero = (v: unknown): boolean =>
   Object.is(v, -0) ||
   (Array.isArray(v) ? v.some(hasNegZero) : isObj(v) && Object.values(v).some(hasNegZero));
 
+const defaultNowNs = (): bigint => BigInt(Date.now()) * 1_000_000n;
+const isRacyNs = (mtimeNs: bigint, ctimeNs: bigint, nowNs: bigint): boolean =>
+  nowNs - (mtimeNs > ctimeNs ? mtimeNs : ctimeNs) <= RACY_STAT_NS;
+const requireStrict = (spec: LedgerSummarySpec): void => {
+  if (!Object.is(spec.strict, true)) throw new Error("ledger summary cache requires strict: true");
+};
+
 export function summaryVersion(spec: LedgerSummarySpec): string {
+  requireStrict(spec);
   const s = (e: readonly string[]) => [...new Set(e)].sort();
   return sha256(
     JSON.stringify([LEDGER_SUMMARY_FORMAT, s(spec.keptEvents), s(spec.unrankedEvents)]),
@@ -287,7 +298,11 @@ export function loadArchiveSummary(
       format: LEDGER_SUMMARY_FORMAT,
       anchorHash: computeAnchor(fd, Number(before.size)),
     };
-    const cacheFile = enabled ? cachePathForArchive(archivePath, env) : undefined;
+    const nowNs = options.nowNs ?? defaultNowNs;
+    const cacheFile =
+      enabled && !isRacyNs(before.mtimeNs, before.ctimeNs, nowNs())
+        ? cachePathForArchive(archivePath, env)
+        : undefined;
     if (cacheFile !== undefined) {
       const cached = parseCachedEntry(cacheFile, key, version, kept, unranked);
       if (cached !== undefined) return { archivePath, summary: cached, hit: true };
@@ -295,12 +310,14 @@ export function loadArchiveSummary(
     const f: FilterSets = { kept, unranked, all: allNames };
     const summary: ArchiveSummary = { key, version, ...summarizeFd(fd, f) };
     options.afterRead?.();
+    const after = fs.fstatSync(fd, { bigint: true });
     const stable =
       enabled &&
       cacheFile !== undefined &&
+      !isRacyNs(after.mtimeNs, after.ctimeNs, nowNs()) &&
       !hasNegZero(summary.rows) &&
       !hasNegZero(summary.unranked) &&
-      statStamp(before) === statStamp(fs.fstatSync(fd, { bigint: true }));
+      statStamp(before) === statStamp(after);
     return {
       archivePath,
       summary,
@@ -318,6 +335,7 @@ export function loadArchiveSummaries(
   env: Env = process.env,
   options: LoadOptions = {},
 ): ArchiveBatch {
+  requireStrict(spec);
   const pending: PendingArchiveWrite[] = [];
   const acc = mkAcc();
   let hits = 0;
@@ -382,6 +400,7 @@ function writeOneSummary(dir: string, target: string, summary: ArchiveSummary): 
 export function persistArchiveSummaries(
   pending: readonly PendingArchiveWrite[],
   env: Env = process.env,
+  options: Pick<LoadOptions, "nowNs"> = {},
 ): number {
   if (pending.length === 0 || env.AO_LEDGER_CACHE === "0") return 0;
   const dir = ledgerCacheDir(env);
@@ -391,8 +410,11 @@ export function persistArchiveSummaries(
   } catch {
     return 0;
   }
+  const now = (options.nowNs ?? defaultNowNs)();
   let written = 0;
   for (const item of pending) {
+    const { mtimeNs, ctimeNs } = item.summary.key;
+    if (isRacyNs(BigInt(mtimeNs), BigInt(ctimeNs), now)) continue;
     const target = cachePathForArchive(item.archivePath, env);
     if (target !== undefined && writeOneSummary(dir, target, item.summary)) written++;
   }
