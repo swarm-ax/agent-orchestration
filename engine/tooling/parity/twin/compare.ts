@@ -5,7 +5,9 @@
 // difference names no value. Given Python's second run of the call, from the same start, only what
 // Python's two runs agree on is compared: an exit, line, path or entry they leave otherwise is not.
 // A line that is JSON in both of Python's runs is compared field by field, through objects and
-// arrays, where they agree. A file both of Python's runs leave as text, or both as other bytes,
+// arrays, where they agree: it is parsed as written, then its keys, strings and numbers are
+// normalized one by one. A key both of Python's runs hold, and a kind of value both keep, must stay
+// in the engine's. A file both of Python's runs leave as text, or both as other bytes,
 // differs when the engine leaves it the other way. Python's second run is normalized with its own,
 // later window, and the first runs with theirs.
 import { readFileSync } from "node:fs";
@@ -54,39 +56,76 @@ function parsed(line: string | undefined): unknown {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** A JSON value's kind: `null`, `array`, or what `typeof` gives; `symbol` for a line not JSON. */
+const kindOf = (value: unknown): string =>
+  value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+
 /** Whether `theirs` differs from `ours` where `steady` agrees with `ours`: a field or item both
- *  hold alike, or one neither holds. Values the two differ on are left out. */
+ *  hold alike, a key both hold, a kind of value both keep, or a key neither holds. Values of one
+ *  kind the two differ on are left out, and so is a key one of them lacks. */
 function differsWhereSteady(ours: unknown, theirs: unknown, steady: unknown): boolean {
   if (isDeepStrictEqual(ours, steady)) return !isDeepStrictEqual(ours, theirs);
-  if (isRecord(ours) && isRecord(steady)) {
-    if (!isRecord(theirs)) return true;
+  const kind = kindOf(ours);
+  if (kind !== kindOf(steady)) return false;
+  if (kindOf(theirs) !== kind) return true;
+  if (isRecord(ours) && isRecord(theirs) && isRecord(steady)) {
     const keys = new Set([...Object.keys(ours), ...Object.keys(steady), ...Object.keys(theirs)]);
-    return [...keys].some((key) =>
-      key in ours !== key in steady
-        ? false
-        : key in ours
-          ? differsWhereSteady(ours[key], theirs[key], steady[key])
-          : true,
-    );
+    return [...keys].some((key) => {
+      const has = (side: Record<string, unknown>) => Object.hasOwn(side, key);
+      const [mine, other, kept] = [has(ours), has(theirs), has(steady)];
+      if (mine !== kept) return false;
+      return !mine || !other || differsWhereSteady(ours[key], theirs[key], steady[key]);
+    });
   }
-  if (!Array.isArray(ours) || !Array.isArray(steady) || ours.length !== steady.length) return false;
-  if (!Array.isArray(theirs) || theirs.length !== ours.length) return true;
+  if (!Array.isArray(ours) || !Array.isArray(theirs) || !Array.isArray(steady)) return false;
+  if (ours.length !== steady.length) return false;
+  if (theirs.length !== ours.length) return true;
   return ours.some((item, at) => differsWhereSteady(item, theirs[at], steady[at]));
 }
 
-/** The first line, counted from 1, where the texts differ and `steady` agrees with `left`, or, for
- *  a line JSON in both, agrees on what differs; 0 when there is none. */
-function firstLine(left: string, right: string, steady = left): number {
-  if (left === right) return 0;
-  const one = left.split("\n");
-  const two = right.split("\n");
-  const three = steady.split("\n");
+/** One side's text of a stream or file, and that side's normalizer. */
+interface Shown {
+  readonly raw: string;
+  readonly normalizer: Normalizer;
+}
+
+/** A parsed JSON value as the normalizer would show it: keys and strings normalized as text, and a
+ *  number it would rewrite (a time in the window, a JSON `pid`) a mark apart from any string. */
+function shownJson(value: unknown, normalizer: Normalizer, key = ""): unknown {
+  if (typeof value === "string") return normalizer.text(value);
+  if (typeof value === "number") {
+    const written = String(value);
+    const shown = key === "pid" ? "<pid>" : normalizer.text(written);
+    return shown === written ? value : `<number ${shown}>`;
+  }
+  if (Array.isArray(value)) return value.map((item) => shownJson(item, normalizer));
+  if (!isRecord(value)) return value;
+  const entries = Object.entries(value);
+  return Object.fromEntries(
+    entries.map(([name, item]) => [normalizer.text(name), shownJson(item, normalizer, name)]),
+  );
+}
+
+/** The first line, counted from 1, where the texts differ once normalized and `steady` agrees with
+ *  `left`, or, for a line JSON as written in both, agrees on what differs; 0 when there is none. */
+function firstLine(left: Shown, right: Shown, steady = left): number {
+  const shown = ({ raw, normalizer }: Shown) => normalizer.text(raw);
+  const [ours, theirs] = [shown(left), shown(right)];
+  if (ours === theirs) return 0;
+  const one = ours.split("\n");
+  const two = theirs.split("\n");
+  const three = steady === left ? one : shown(steady).split("\n");
+  const raw = [left, right, steady].map((side) => side.raw.split("\n"));
+  const json = (at: number, index: number, side: Shown) => {
+    const value = parsed(raw[at]?.[index]);
+    return value === NOT_JSON ? value : shownJson(value, side.normalizer);
+  };
   for (let index = 0; index < Math.max(one.length, two.length); index++) {
     if (one[index] === two[index]) continue;
     if (one[index] === three[index]) return index + 1;
-    const [ours, theirs, kept] = [one[index], two[index], three[index]].map(parsed);
+    const [mine, other, kept] = [left, right, steady].map((side, at) => json(at, index, side));
     // A second run's line that is not JSON matches no field of the first's, so it masks the line.
-    if (ours !== NOT_JSON && differsWhereSteady(ours, theirs, kept)) return index + 1;
+    if (mine !== NOT_JSON && differsWhereSteady(mine, other, kept)) return index + 1;
   }
   return 0;
 }
@@ -129,8 +168,9 @@ function entryDifferences(
     if (differs || kind) found.push({ where: "tree", path, what: "content" });
     return found;
   }
-  const shown = pyText.text(one);
-  const line = firstLine(shown, tsText.text(two), again === undefined ? shown : reText.text(three));
+  const ours = { raw: one, normalizer: pyText };
+  const kept = again === undefined ? ours : { raw: three, normalizer: reText };
+  const line = firstLine(ours, { raw: two, normalizer: tsText }, kept);
   if (line > 0) found.push({ where: "tree", path, what: "content", line });
   return found;
 }
@@ -173,9 +213,9 @@ export function compareCall(
   const found: Difference[] = [];
   if (python.exit !== engine.exit && python.exit === steady.exit) found.push({ where: "exit" });
   for (const where of ["stdout", "stderr"] as const) {
-    const shown = sides[1].text(python[where]);
-    const other = again === undefined ? shown : sides[5].text(again[where]);
-    const line = firstLine(shown, sides[3].text(engine[where]), other);
+    const ours = { raw: python[where], normalizer: sides[1] };
+    const kept = again === undefined ? ours : { raw: again[where], normalizer: sides[5] };
+    const line = firstLine(ours, { raw: engine[where], normalizer: sides[3] }, kept);
     if (line > 0) found.push({ where, line });
   }
   return [...found, ...treeDifferences(sides, steady)];
