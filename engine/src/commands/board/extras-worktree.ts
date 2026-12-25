@@ -1,8 +1,31 @@
+import { readFileSync } from "node:fs";
+
 import { openPolicy } from "../../host/policy.ts";
 import type { AssetsView } from "../../host/types.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { checkoutRoot } from "../selection/io.ts";
+import { deferNow } from "../selection/types.ts";
 import type { BoardEnv } from "./sandbox.ts";
 import { readWorktreeAdvisory } from "./worktree-summary.ts";
+
+const MAX_INT32 = 2_147_483_647;
+const REMINDER_FLOAT = pythonRegex(
+  String.raw`owner_question_reminder_hours["']?\s*:\s*[+-]?[0-9_]*(?:\.[0-9_]*|[eE][+-]?[0-9_]+)`,
+  "i",
+);
+
+export function checkPriorityPolicy(env: BoardEnv): void {
+  const policy = openPolicy(checkoutRoot(env.cwd, env.env));
+  if (policy.fields.has("Priority") || policy.invalidFields.has("Priority"))
+    deferNow("repository policy overrides Priority options");
+}
+
+export function validReminderHours(assetsFile: string, hrs: unknown): number {
+  const valid = typeof hrs === "number" && Number.isInteger(hrs) && hrs > 0 && hrs <= MAX_INT32;
+  if (valid && REMINDER_FLOAT.test(readFileSync(assetsFile, "utf8")))
+    deferNow("owner_question_reminder_hours needs Python");
+  return valid ? hrs : 24;
+}
 
 export function worktreeSummary(env: BoardEnv, assets: AssetsView): string | undefined {
   return readWorktreeAdvisory({
