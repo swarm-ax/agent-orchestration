@@ -98,6 +98,8 @@ export type {
   SelectionRollupRow,
 } from "./rollups.ts";
 export { openExistingStore } from "./existing-store.ts";
+export * from "./open-default.ts";
+export * from "./path.ts";
 export {
   STATE_STORE_META_DDL,
   STATE_STORE_SCHEMA_DDL,

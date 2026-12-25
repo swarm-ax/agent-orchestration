@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 
 import { STATE_STORE_SCHEMA_VERSION } from "./schema.ts";
 import {
+  assertBusyTimeoutMs,
   assertSqliteVersion,
   DEFAULT_BUSY_TIMEOUT_MS,
   readSchemaVersion,
@@ -34,14 +35,18 @@ function assertStore(db: DatabaseSync, path: string, opened: string): void {
 }
 
 /** Throws unless `path` exists and is in WAL mode at the running schema; nothing is written first. */
-export function openExistingStore(path: string): StateStore {
+export function openExistingStore(
+  path: string,
+  options: { readonly busyTimeoutMs?: number } = {},
+): StateStore {
+  const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
   const opened = identity(path);
   const url = pathToFileURL(path);
   url.searchParams.set("mode", "rw");
   const db = new DatabaseSync(url);
   try {
+    db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
     assertSqliteVersion(db);
-    db.exec(`PRAGMA busy_timeout=${DEFAULT_BUSY_TIMEOUT_MS}`);
     assertStore(db, path, opened);
     db.exec("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
   } catch (error) {
