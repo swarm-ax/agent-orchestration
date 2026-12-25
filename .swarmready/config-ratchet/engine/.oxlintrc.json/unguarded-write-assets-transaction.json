@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "parity/no-unguarded-write",
+    "off",
+    [
+      "src/commands/assets/transaction.ts"
+    ],
+    []
+  ],
+  "reason": "editAssetsTransaction is the shared assets.yaml atomic write helper: it calls markWrite immediately before renaming the staged file."
+}
