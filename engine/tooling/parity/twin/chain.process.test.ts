@@ -1,9 +1,9 @@
 // #617 twin replay: a call that `--now` would keep from writing its ledger row writes it on both
-// copies, and the rows compare with their random keys aside. On a chain the engine's copy is never
-// made Python's again: Python runs on it on every other call and after each call the engine hands
-// over, so each engine reads what the other wrote, and the keys that copy made read as the ones
-// Python's copy holds in their place. Each call reports the time spent so far by phase, and how
-// many runs were cut.
+// copies, and the rows compare, their random key in its 32-digit form still a difference. On a
+// chain the engine's copy is never made Python's again: Python runs on it on every other call and
+// after each call the engine hands over, so each engine reads what the other wrote, and the keys
+// that copy made read as the ones Python's copy holds in their place. Each call reports the time
+// spent so far by phase, and how many runs were cut.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,9 +16,10 @@ import { replay, type Phase, type ReplayOptions } from "./replay.ts";
 
 const ORCH = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const ASSETS = "version: 1\nupdated: 2026-11-20T09:00:00+00:00\npreferences: {}\nproviders: []\n";
-// A Python side that runs only when told it was handed off. It adds a row with a fresh key, shows
-// the rows, or prints the first row's key, before its time for `rand`, at 5 decimals and at 6 on
-// the third copy; it hangs for `hang`.
+// A Python side that runs only when told it was handed off. It adds a row with a fresh key, or
+// `PINNED` for `pin`, shows the rows, prints the first row's key, before its time for `rand`, at 5
+// decimals and at 6 on the third copy, or the id it is given for `echo`; it hangs for `hang`.
+const PINNED = "16fd2706-8baf-433b-82eb-8c7fada847da";
 const PYTHON = `import json, os, sys, time, uuid
 if os.environ.get("_AO_HANDED_OFF") != "1":
     sys.exit("not handed off")
@@ -26,9 +27,10 @@ command, *rest = sys.argv[1:]
 if rest == ["--now"]:
     sys.exit(f"orch.py {command}: error: unrecognized arguments: --now")
 rows = os.path.expanduser("~/.config/agent-orchestration/rows.jsonl")
-if command in ("add", "later", "skew"):
+if command in ("add", "later", "skew", "pin"):
+    key = "${PINNED}" if command == "pin" else str(uuid.uuid4())
     with open(rows, "a") as out:
-        out.write(json.dumps({"n": int(rest[0]), "key": uuid.uuid4().hex}, separators=(",", ":")) + "\\n")
+        out.write(json.dumps({"n": int(rest[0]), "key": key}, separators=(",", ":")) + "\\n")
     print("added")
 elif command == "show":
     print(open(rows).read() if os.path.exists(rows) else "", end="")
@@ -37,26 +39,29 @@ elif command in ("first", "fresh"):
 elif command == "rand":
     digits = 6 if os.environ["TMPDIR"].endswith("again.tmp") else 5
     print(json.loads(open(rows).readline())["key"], "%.*f" % (digits, time.time()), sep="\\n")
+elif command == "echo":
+    print(rest[0])
 elif command == "hang":
     time.sleep(30)
 `;
 // Its engine adds the same rows with its own keys, but one field more for `skew`, hands `later`
 // and `hang` over, shows its own copy's rows, and prints its first row's key, or a fresh one for
-// `fresh`, with its time at 6 decimals for `rand`.
+// `fresh`, with its time at 6 decimals for `rand`, or its last row's key for `echo`.
 const ENGINE = `import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const [command, n] = JSON.parse(process.argv[2]);
 const rows = process.env.HOME + "/.config/agent-orchestration/rows.jsonl";
-const key = randomUUID().replaceAll("-", "");
+const key = randomUUID();
 const answer = (stdout) => ({ deferred: false, exit: 0, stdout, stderr: "" });
 let out = { deferred: true, exit: null, stdout: "", stderr: "" };
-if (command === "add" || command === "skew") {
+if (command === "add" || command === "skew" || command === "pin") {
   const row = command === "skew" ? { n: Number(n), key, skewed: true } : { n: Number(n), key };
   appendFileSync(rows, JSON.stringify(row) + "\\n");
   out = answer("added\\n");
 } else if (command === "show") out = answer(existsSync(rows) ? readFileSync(rows, "utf8") : "");
 else if (command === "first") out = answer(JSON.parse(readFileSync(rows, "utf8").split("\\n")[0]).key + "\\n");
 else if (command === "fresh") out = answer(key + "\\n");
+else if (command === "echo") out = answer(JSON.parse(readFileSync(rows, "utf8").trim().split("\\n").at(-1)).key + "\\n");
 else if (command === "rand") {
   const first = JSON.parse(readFileSync(rows, "utf8").split("\\n")[0]).key;
   out = answer(first + "\\n" + (Date.now() / 1000).toFixed(6) + "\\n");
@@ -105,14 +110,14 @@ void test("a ledger row that --now alone would skip is written on both copies an
     ];
     writeFileSync(join(options.real.config, "ledger.jsonl"), "");
     // The engine hands the first row over, so Python writes it on both copies, and answers the
-    // second, which repeats the first but for its random key.
+    // second, which repeats the first but for its random key: a 32-digit value is no id.
     const call = { argv: [...argv, "--outcome", "ok"], cwd: work };
     const rows = replay([call, call], options);
     assert.deepEqual(
       rows.map((row) => [row.command, row.verdict, row.pinned, row.wrote > 0]),
       [
         ["log", "deferred without writing", true, true],
-        ["log", "answered equal", true, true],
+        ["log", "diverged", true, true],
       ],
     );
   }));
@@ -123,7 +128,8 @@ void test("on a chain each engine reads what the other wrote, its keys standing 
     writeFileSync(orch, PYTHON);
     writeFileSync(engine, ENGINE);
     const words = ["add 1", "show", "later 2", "show", "first", "show", "fresh", "add 3"];
-    const calls = [...words, "skew 4", "show", "rand"].map((line) => ({
+    const ends = ["pin 4", "first", `echo ${PINNED}`, "show", "skew 5", "show", "rand"];
+    const calls = [...words, ...ends].map((line) => ({
       argv: line.split(" "),
       cwd: work,
     }));
@@ -135,7 +141,8 @@ void test("on a chain each engine reads what the other wrote, its keys standing 
     // Python's, but a fresh key is no key of Python's. The skewed row stays in the engine's copy,
     // so Python's next turn reads it; without a chain the copy is made Python's again. Where only
     // a time differs, shown as Python's second run shows it, the engine's first key still reads as
-    // Python's on that run.
+    // Python's on that run. Given the id Python pinned, the engine must print it, not its own key
+    // that stands for it; without a chain its copy holds that id.
     assert.deepEqual(verdicts(true), [
       "add answered equal",
       "show equal on Python's turn",
@@ -145,6 +152,10 @@ void test("on a chain each engine reads what the other wrote, its keys standing 
       "show equal on Python's turn",
       "fresh diverged",
       "add equal on Python's turn",
+      "pin answered equal",
+      "first equal on Python's turn",
+      "echo diverged",
+      "show equal on Python's turn",
       "skew diverged",
       "show diverged",
       "rand not reproducible",
@@ -158,6 +169,10 @@ void test("on a chain each engine reads what the other wrote, its keys standing 
       "show answered equal",
       "fresh diverged",
       "add answered equal",
+      "pin answered equal",
+      "first answered equal",
+      "echo answered equal",
+      "show answered equal",
       "skew diverged",
       "show answered equal",
       "rand not reproducible",

@@ -1,7 +1,9 @@
 // #617 twin replay T1: each normalizing rule hides only its own kind of value; a value just outside
-// it, of another shape, or one the call found rather than made, still differs. A random key in its
-// 32-digit form counts as a UUID, and an alias reads as the id it stands for.
+// it, of another shape, or one the call found rather than made, still differs. A 32-digit value is
+// no UUID, even in a version 4 UUID's shape. An alias reads as the id it stands for, and an id
+// another stands for as none.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import { Normalizer, uuids } from "./normalize.ts";
@@ -75,6 +77,7 @@ void test("UUIDs the call made become <id#k> in the order a side first shows the
       [u, "<id#2>"],
     ],
   );
+  assert.equal(other.text("0f8fad5bd9cb469fa16570867728950e"), "0f8fad5bd9cb469fa16570867728950e");
   assert.equal(
     other.text("0f8fad5b-d9cb-469f-a165-70867728950"),
     "0f8fad5b-d9cb-469f-a165-70867728950",
@@ -84,30 +87,32 @@ void test("UUIDs the call made become <id#k> in the order a side first shows the
   assert.equal(other.text(longer), longer, "one more hex digit");
 });
 
-void test("a random key in its 32-digit form is a UUID, but not another 32-digit value", () => {
-  const key = "0f8fad5bd9cb469fa16570867728950e";
+void test("a 32-digit value is no UUID, even in a version 4 UUID's shape", () => {
+  // Truncated SHA-256 digests, as a file's stem may hold one; 1 in 64 takes that shape.
+  const digests = Array.from({ length: 200 }, (_, n) =>
+    createHash("sha256").update(String(n)).digest("hex").slice(0, 32),
+  );
+  const shaped = digests.filter((digest) => /^[\da-f]{12}4[\da-f]{3}[89ab]/u.test(digest));
+  assert.ok(shaped.length >= 2, "some take the shape");
   const text = new Normalizer(null, NONE).text;
-  assert.equal(text(`{"idempotency_key": "${key}"}`), `{"idempotency_key": "<id#1>"}`);
-  assert.equal(text(key.toUpperCase()), "<id#1>");
-  assert.deepEqual(uuids(`k=${key}`), [key]);
-  for (const other of [
-    "0f8fad5bd9cb569fa16570867728950e",
-    "0f8fad5bd9cb469f716570867728950e",
-    "0f8fad5bd9cb469fa16570867728950",
-    "0f8fad5bd9cb469fa16570867728950e1",
-    `a${key}`,
-  ])
-    assert.equal(text(other), other);
-  assert.equal(new Normalizer(null, new Set([key])).text(key), key, "a key the call found");
+  for (const digest of digests)
+    assert.equal(text(`/state/${digest}.json`), `/state/${digest}.json`, digest);
+  assert.deepEqual(uuids(shaped.join(" ")), []);
 });
 
-void test("an id with an alias reads as the one it stands for, found or made", () => {
-  const [ours, theirs] = ["0f8fad5bd9cb469fa16570867728950e", "7c9e6679742540de944be07fc1f90ae7"];
+void test("an id with an alias reads as the one it stands for, and one another stands for as none", () => {
+  const [ours, theirs] = [
+    "0f8fad5b-d9cb-469f-a165-70867728950e",
+    "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  ];
   const aliases = new Map([[theirs, ours]]);
   const found = new Normalizer(null, new Set([ours]), aliases);
   assert.equal(found.text(`${theirs} ${theirs.toUpperCase()}`), `${ours} ${ours.toUpperCase()}`);
+  const mixed = `${theirs.slice(0, 8).toUpperCase()}${theirs.slice(8)}`;
+  assert.equal(found.text(mixed), "<id#1>", "an id in mixed case is itself");
+  assert.equal(found.text(ours), "<foreign id>", "an id only Python's copy holds");
   const made = new Normalizer(null, NONE, aliases);
-  assert.equal(made.text(`${theirs} ${ours}`), "<id#1> <id#1>");
+  assert.equal(made.text(`${theirs} ${theirs}`), "<id#1> <id#1>");
   assert.deepEqual([...made.made], [[ours, "<id#1>"]]);
 });
 
