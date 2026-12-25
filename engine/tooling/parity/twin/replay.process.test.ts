@@ -7,9 +7,9 @@
 // folders behind links replay alike. A call whose folder the boxes cannot reach is not compared. A
 // native binary's call that it hands to Python, printing nothing, counts as deferred, its answer is
 // compared like Node's, and a run cut at its time limit is no answer. A call the engine answers
-// otherwise runs on Python again from the same start: where Python's two runs differ is not
-// compared, so a random value makes a call not reproducible, while a line Python repeats still
-// counts, and the third copy keeps Python's state for the next call. A first or second Python run
+// otherwise runs on Python again from the same start: only a time Python's two runs show at other
+// precisions is excused, so such a time makes a call not reproducible, while a random value still
+// diverges, and the third copy keeps Python's state for the next call. A first or second Python run
 // cut at its time limit tells nothing, and the second run's later window hides no time of the first
 // runs. Without a working bwrap the replay refuses before it copies anything.
 import assert from "node:assert/strict";
@@ -92,8 +92,10 @@ exec python3 -I "$AO_PYTHON_CLI" "$@"
 // and `bump` otherwise without writing, lists one file too many, answers `cutfirst` as the third
 // copy does, and prints a time three seconds ahead for `ahead`. For `summary`, Python writes its
 // time in seconds into a worktrees summary, at 5 decimals and at 6 on the third copy, and the engine
-// writes it in milliseconds. For `handed` and `marked`, Python prints the hand-off marker it was
-// given above a random token, and the engine a wrong first line, or the marker, above its own.
+// writes it in milliseconds. For `emptied`, Python keeps a token and the engine an empty file.
+// Python prints its time in seconds: for `handed` at 6 decimals when told it was handed off and at 1
+// otherwise, and for `marked`, when told so, at 5 decimals and at 6 after a pause on the third
+// copy; the engine prints its own at 1 decimal.
 const STAMPS = `import datetime, os, secrets, socket, sys, time, uuid
 command, *rest = sys.argv[1:]
 if rest == ["--now"]:
@@ -124,7 +126,7 @@ elif command == "mint":
         out.write(str(uuid.uuid4()))
 elif command in ("token", "badtoken"):
     print("held", secrets.token_hex(16), "end", sep="\\n")
-elif command == "keep":
+elif command in ("keep", "emptied"):
     with open(os.path.join(config, "kept"), "w") as out:
         out.write(secrets.token_hex(16))
 elif command == "drop":
@@ -155,8 +157,13 @@ elif command == "ahead":
     print(stamp.replace("+00:00", "Z"))
 elif command == "list":
     print("\\n".join(sorted(os.listdir(os.path.join(config, "drops")))))
-elif command in ("handed", "marked"):
-    print(os.environ.get("_AO_HANDED_OFF"), secrets.token_hex(16), sep="\\n")
+elif command == "handed":
+    print("%.*f" % (6 if os.environ.get("_AO_HANDED_OFF") == "1" else 1, time.time()))
+elif command == "marked":
+    digits = 6 if os.environ["TMPDIR"].endswith("again.tmp") else 5
+    if digits == 6:
+        time.sleep(1.5)
+    print("%.*f" % (digits, time.time()) if os.environ.get("_AO_HANDED_OFF") == "1" else "unmarked")
 elif command == "summary":
     digits = 6 if os.environ["TMPDIR"].endswith("again.tmp") else 5
     with open(os.path.join(state, ".worktrees-ab.json"), "w") as out:
@@ -182,8 +189,7 @@ const config = process.env.HOME + "/.config/agent-orchestration";
 const token = randomBytes(16).toString("hex");
 answers.token = [0, "held\\n" + token + "\\nend\\n"];
 answers.badtoken = [0, "held\\n" + token + "\\nother\\n"];
-answers.handed = [0, "x\\n" + token + "\\n"];
-answers.marked = [0, "1\\n" + token + "\\n"];
+answers.handed = answers.marked = [0, (Date.now() / 1000).toFixed(1) + "\\n"];
 answers.drop = [0, "not dropped\\n"];
 answers.slow = [0, "y\\n"];
 answers.late = [0, "never\\n"];
@@ -191,6 +197,7 @@ answers.bump = [0, "0\\n"];
 answers.cutfirst = [0, "x\\n"];
 answers.ahead = [0, new Date(Date.now() + 3000).toISOString() + "\\n"];
 if (command === "keep") (writeFileSync(config + "/kept", token), (answers.keep = [0, ""]));
+if (command === "emptied") (writeFileSync(config + "/kept", ""), (answers.emptied = [0, ""]));
 const summary = process.env.HOME + "/.local/state/agent-orchestration/.worktrees-ab.json";
 if (command === "summary") (writeFileSync(summary, \`{"repo": "ab", "at": \${Date.now()}}\\n\`), (answers.summary = [0, ""]));
 if (command === "list") answers.list = [0, [...readdirSync(config + "/drops").sort(), "extra"].join("\\n") + "\\n"];
@@ -433,7 +440,7 @@ void test("an id the calls found keeps its value, and a time is pinned or hidden
     );
   }));
 
-void test("a call Python does not repeat is not reproducible; one it repeats still diverges", () =>
+void test("a time Python does not repeat is not reproducible; a random value still diverges", () =>
   inFakeHome((fixture) => {
     const [orch, engine] = [join(fixture.top, "stamps.py"), join(fixture.top, "stamps.mjs")];
     writeFileSync(orch, STAMPS);
@@ -445,6 +452,7 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
       ["badtoken"],
       ["keep"],
       ["read", "kept"],
+      ["emptied"],
       ["drop"],
       ["list"],
       ["late"],
@@ -462,17 +470,21 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
     // second run of `late` prints its time after the first window, still hidden, and the second run
     // of `bump` starts from the count the first one did. The engine's time three seconds ahead is
     // outside the first window, so the later window of Python's second run does not hide it. The
-    // engine's time in milliseconds is not one of Python's times in seconds. Both of Python's runs
-    // are told they were handed off, so neither goes to the engine.
+    // engine's time in milliseconds is not one of Python's times in seconds. A random token Python
+    // prints or keeps is no mark, so it diverges, as an emptied file does. Both of Python's runs are
+    // told they were handed off, so neither prints the engine's precision; `marked` is not
+    // reproducible because Python's two runs print its time at two precisions, the second after the
+    // first window, where only the second run's own window reads it as a time.
     const where = (differences: Row["differences"]) =>
       differences.map((at) => ("line" in at ? `${at.where} ${at.line}` : `${at.where}`));
     assert.deepEqual(
       rows.map((row) => [row.command, row.verdict, where(row.differences)]),
       [
-        ["token", "not reproducible", ["stdout 2"]],
+        ["token", "diverged", ["stdout 2"]],
         ["badtoken", "diverged", ["stdout 2"]],
-        ["keep", "not reproducible", ["tree 1"]],
+        ["keep", "diverged", ["tree 1"]],
         ["read", "diverged", ["stdout 1"]],
+        ["emptied", "diverged", ["tree 1"]],
         ["drop", "diverged", ["stdout 1", "tree"]],
         ["list", "diverged", ["stdout 3"]],
         ["late", "diverged", ["stdout 1"]],
@@ -480,7 +492,7 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
         ["ahead", "diverged", ["stdout 1"]],
         ["summary", "diverged", ["tree 1"]],
         ["handed", "diverged", ["stdout 1"]],
-        ["marked", "not reproducible", ["stdout 2"]],
+        ["marked", "not reproducible", ["stdout 1"]],
       ],
     );
   }));

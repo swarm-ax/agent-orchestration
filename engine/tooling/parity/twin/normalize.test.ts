@@ -93,4 +93,6 @@ void test("only a JSON pid number becomes <pid>", () => {
   assert.equal(text(`{"pids": [1], "spid": 2, "ppid": 3}`), `{"pids": [1], "spid": 2, "ppid": 3}`);
   assert.equal(text(`{"pid": "4242"}`), `{"pid": "4242"}`);
   assert.equal(text("pid 4242"), "pid 4242");
+  const timed = new Normalizer(WINDOW, NONE).text;
+  assert.equal(timed(`{"pid": ${START + 500}}`), `{"pid": <now:ms0>}`, "a time is read first");
 });

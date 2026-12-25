@@ -1,8 +1,8 @@
 // #617 twin replay T1: the comparison of one call's Python and engine runs, each over its own copy
-// that started equal: exit code, stdout and stderr by line, and every path either side touched.
-// Given Python's second run, only what Python's two runs agree on is compared: a JSON line field
-// by field, read before the normalizer rewrites it, where a key or a kind of value both of Python's
-// runs keep must stay; and a file's kind of bytes.
+// that started equal: exit code, stdout and stderr, and every path either side touched, each text
+// as the normalizer reads it. Given Python's second run, only a mark is excused, where Python's two
+// runs show it otherwise and all three runs hold one of the same unit; anything else Python's two
+// runs leave otherwise still differs, a final newline, an empty text and a line end included.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -238,107 +238,42 @@ void test("folders both sides added match; links match by their target", () => {
   ]);
 });
 
-void test("with Python's second run, what Python's two runs leave otherwise is not compared", () => {
-  const twice = (python: Run, engine: Run, again: Run) =>
-    compare(python, engine, WINDOW, new Set(), again);
-  const token = (value: string, last = "end") => ({ stdout: `held\n${value}\n${last}\n` });
-  assert.deepEqual(twice(token("a"), token("b"), token("c")), [], "a line Python does not repeat");
-  assert.deepEqual(
-    twice(token("a"), token("b", "other"), token("c")),
-    [{ where: "stdout", line: 3 }],
-    "a later line Python repeats still counts",
-  );
-  assert.deepEqual(twice(token("a"), token("b"), token("a")), [{ where: "stdout", line: 2 }]);
-  assert.deepEqual(twice({ stderr: "a\n" }, { stderr: "b\n" }, { stderr: "c\n" }), []);
-  assert.deepEqual(
-    twice({ exit: 0 }, { exit: 1 }, { exit: 1 }),
-    [],
-    "an exit Python does not repeat",
-  );
-  assert.deepEqual(twice({ exit: 0 }, { exit: 1 }, { exit: 0 }), [{ where: "exit" }]);
-  const kept = (text: string) => ({ write: put("plans/kept", text) });
-  assert.deepEqual(twice(kept("a\n"), kept("b\n"), kept("c\n")), [], "a line of a file");
-  assert.deepEqual(twice(kept("a\nx\n"), kept("b\ny\n"), kept("c\nx\n")), [
-    { where: "tree", path: "plans/kept", what: "content", line: 2 },
-  ]);
-  const bytes = (last: number) => ({ write: put("plans/kept", new Uint8Array([0xff, last])) });
-  assert.deepEqual(twice(bytes(1), bytes(2), bytes(3)), [], "bytes Python does not repeat");
-  assert.deepEqual(twice(bytes(1), bytes(2), bytes(1)), [
-    { where: "tree", path: "plans/kept", what: "content" },
-  ]);
-  const moded = (mode: number) => ({ write: put("plans/kept", "a\n", mode) });
-  assert.deepEqual(twice(moded(0o600), moded(0o644), moded(0o640)), [], "a mode");
-  assert.deepEqual(twice(moded(0o600), moded(0o644), moded(0o600)), [
-    { where: "tree", path: "plans/kept", what: "mode" },
-  ]);
-  const dir = {
-    write: (root: string) => {
-      mkdirSync(join(root, "plans", "kept"));
-    },
-  };
-  assert.deepEqual(twice(kept(""), dir, dir), [], "a kind");
-  assert.deepEqual(twice(kept(""), dir, kept("")), [
-    { where: "tree", path: "plans/kept", what: "kind" },
-  ]);
-  assert.deepEqual(twice(kept(""), {}, {}), [], "a path only one of Python's runs touched");
-  assert.deepEqual(twice(kept(""), {}, kept("")), [
-    { where: "tree", path: "plans/kept", what: "touched" },
-  ]);
-  const edit = { write: put("plans/p.md", "# Q\n") };
-  assert.deepEqual(twice(edit, {}, {}), [], "a file only one of Python's runs changed");
-  assert.deepEqual(twice(edit, {}, edit), [{ where: "tree", path: "plans/p.md", what: "touched" }]);
-  const drop = {
-    write: (root: string) => {
-      rmSync(join(root, "plans", "p.md"));
-    },
-  };
-  assert.deepEqual(
-    twice(drop, {}, { write: put("plans/p.md", "# Q\n") }),
-    [],
-    "a path one of Python's runs removed and the other kept",
-  );
-  assert.deepEqual(twice(drop, {}, drop), [{ where: "tree", path: "plans/p.md", what: "touched" }]);
-});
+/** `compare` with Python's second run, `again`. */
+const twice = (python: Run, engine: Run, again: Run, window = WINDOW as typeof WINDOW | null) =>
+  compare(python, engine, window, new Set(), again);
+const line = (text: string): Run => ({ stdout: `${text}\n` });
+const STDOUT = [{ where: "stdout", line: 1 }];
 
-void test("with Python's second run, a JSON line is compared field by field where they agree", () => {
-  const lease = (token: string) => `{"owner":"t-1","state":"held","token":"${token}"}\n`;
-  const at = "plans/lease.json";
-  const kept = (token: string) => ({ write: put(at, lease(token)), stdout: lease(token) });
-  const broken = { write: put(at, '{"broken":true}\n'), stdout: '{"broken":true}\n' };
-  const tree = { where: "tree", path: at, what: "content", line: 1 } as const;
-  const [first, steady] = [kept("aa"), kept("bb")];
-  assert.deepEqual(compare(first, broken, null, new Set(), steady), [
-    { where: "stdout", line: 1 },
-    tree,
-  ]);
-  assert.deepEqual(compare(first, kept("cc"), null, new Set(), steady), [], "only the token");
-  const extra = (line: string) => ({ stdout: `${line}\n` });
-  const json = (one: string, two: string, three: string) =>
-    compare(extra(one), extra(two), null, new Set(), extra(three));
-  assert.deepEqual(
-    json('{"a":{"n":1,"t":"x"}}', '{"a":{"n":2,"t":"z"}}', '{"a":{"n":1,"t":"y"}}'),
-    [{ where: "stdout", line: 1 }],
-  );
-  assert.deepEqual(json('{"n":1,"t":"x"}', '{"n":1,"t":"z","more":1}', '{"n":1,"t":"y"}'), [
-    { where: "stdout", line: 1 },
-  ]);
-  assert.deepEqual(
-    json('{"n":1,"t":"x"}', '{"n":1,"t":"z"}', '{"n":1}'),
-    [],
-    "a key one run lacks",
-  );
-  assert.deepEqual(json('[1,"x"]', '[2,"z"]', '[1,"y"]'), [{ where: "stdout", line: 1 }]);
-  assert.deepEqual(json('[1,"x"]', '[1,"z",3]', '[1,"y"]'), [{ where: "stdout", line: 1 }]);
-  assert.deepEqual(json('[1,"x"]', "[2]", '[1,"y",3]'), [], "arrays of another length");
-  assert.deepEqual(json('{"n":1,"t":"x"}', "[1]", '{"n":1,"t":"y"}'), [
-    { where: "stdout", line: 1 },
-  ]);
-  assert.deepEqual(json("tok aa", "broken", "tok bb"), [], "a line that is not JSON");
-  assert.deepEqual(json("tok aa", '{"a":1}', "tok bb"), [], "JSON only from the engine");
-  assert.deepEqual(json('"aa"', '"cc"', '"bb"'), [], "a JSON scalar the two runs differ on");
-  assert.deepEqual(json('"aa"', "broken", '"bb"'), [{ where: "stdout", line: 1 }], "not JSON");
-  assert.deepEqual(json('{"n":1}', '{"n":1,"t":"z"}', '{"n":1,"t":"y"}'), [], "a key one run has");
-  assert.deepEqual(json('[1,"x"]', '"ab"', '[1,"y"]'), [{ where: "stdout", line: 1 }], "no array");
+void test("with Python's second run, what its two runs leave otherwise still differs", () => {
+  const token = (value: string) => ({ stdout: `held\n${value}\nend\n` });
+  const kept = (text: string) => ({ write: put("plans/kept", text) });
+  const bytes = (last: number) => ({ write: put("plans/kept", new Uint8Array([0xff, last])) });
+  const moded = (mode: number) => ({ write: put("plans/kept", "a\n", mode) });
+  const dir: Write = (root) => {
+    mkdirSync(join(root, "plans", "kept"));
+  };
+  const edit = { write: put("plans/p.md", "# Q\n") };
+  const drop: Write = (root) => {
+    rmSync(join(root, "plans", "p.md"));
+  };
+  const rows: [string, Run, Run, Run][] = [
+    ["a line", token("a"), token("b"), token("c")],
+    ["a line of stderr", { stderr: "a\n" }, { stderr: "b\n" }, { stderr: "c\n" }],
+    ["an exit", { exit: 0 }, { exit: 1 }, { exit: 1 }],
+    ["a line of a file", kept("a\n"), kept("b\n"), kept("c\n")],
+    ["bytes", bytes(1), bytes(2), bytes(3)],
+    ["a mode", moded(0o600), moded(0o644), moded(0o640)],
+    ["a kind", kept(""), { write: dir }, { write: dir }],
+    ["a path only one of Python's runs touched", kept(""), {}, {}],
+    ["a file only one of Python's runs changed", edit, {}, {}],
+    ["a path one of Python's runs removed", { write: drop }, {}, edit],
+    ["a file the second run left a folder", kept("a\n"), kept("b\n"), { write: dir }],
+  ];
+  for (const [what, python, engine, again] of rows) {
+    const alone = compare(python, engine);
+    assert.notDeepEqual(alone, [], what);
+    assert.deepEqual(twice(python, engine, again), alone, what);
+  }
 });
 
 /** Python's `json.dumps` of a flat object with its default separators. */
@@ -347,173 +282,153 @@ const pyJson = (value: Record<string, unknown>): string =>
     .map(([key, item]) => `${JSON.stringify(key)}: ${JSON.stringify(item)}`)
     .join(", ")}}\n`;
 
-void test("with Python's second run, a key or a kind of value both its runs keep must stay", () => {
-  const times = { acquired_at: NOW, expires_at: "2026-12-24T11:00:00+00:00" };
-  const at = "operator-turn.json";
-  const file = (digest?: string | null) => ({
-    write: put(
-      at,
-      pyJson({
-        ...times,
-        fingerprint: "f1",
-        operation: "deploy",
-        owner: "t-1",
-        ...(digest === undefined ? {} : { token_sha256: digest }),
-      }),
-    ),
+void test("with Python's second run, a JSON field, key or kind its two runs leave otherwise differs", () => {
+  const lease = (token: string) => `{"owner":"t-1","state":"held","token":"${token}"}\n`;
+  const at = "plans/lease.json";
+  const kept = (token: string) => ({ write: put(at, lease(token)), stdout: lease(token) });
+  assert.deepEqual(twice(kept("aa"), kept("cc"), kept("bb"), null), [
+    ...STDOUT,
+    { where: "tree", path: at, what: "content", line: 1 },
+  ]);
+  const times = { acquired_at: NOW, expires_at: "2026-12-24T11:00:00+00:00", owner: "t-1" };
+  const turn = "operator-turn.json";
+  const file = (digest: string) => ({
+    write: put(turn, pyJson({ ...times, token_sha256: digest })),
   });
-  const [aa, bb, cc] = ["a", "b", "c"].map((digit) => digit.repeat(64));
-  const content = [{ where: "tree", path: at, what: "content", line: 1 }];
-  assert.deepEqual(compare(file(aa), file(), WINDOW, new Set(), file(bb)), content, "no digest");
-  assert.deepEqual(compare(file(aa), file(null), WINDOW, new Set(), file(bb)), content, "null");
-  assert.deepEqual(compare(file(aa), file(cc), WINDOW, new Set(), file(bb)), [], "another digest");
-  const view = (token?: string, acquired = NOW) => ({
-    stdout: pyJson({
-      ...times,
-      acquired_at: acquired,
-      decision: "action: run work",
-      owner: "t-1",
-      state: "held",
-      ...(token === undefined ? {} : { token }),
-    }),
-  });
-  assert.deepEqual(compare(view("aa"), view(), WINDOW, new Set(), view("bb")), [
-    { where: "stdout", line: 1 },
+  assert.deepEqual(twice(file("a".repeat(64)), file("c".repeat(64)), file("b".repeat(64))), [
+    { where: "tree", path: turn, what: "content", line: 1 },
   ]);
   const later = new Date(START + 700).toISOString();
-  assert.deepEqual(compare(view("aa"), view("cc", later), WINDOW, new Set(), view("bb")), []);
-  const line = (text: string) => ({ stdout: `${text}\n` });
-  const json = (one: string, two: string, three: string) =>
-    compare(line(one), line(two), null, new Set(), line(three));
-  assert.deepEqual(
-    json('{"toString":"a","n":1}', '{"n":1}', '{"toString":"b","n":1}'),
-    [{ where: "stdout", line: 1 }],
-    "a key named as one every object inherits",
-  );
-  for (const other of ["0", "{}", "[]", "null", "true"])
-    assert.deepEqual(
-      json('{"t":"x"}', `{"t":${other}}`, '{"t":"y"}'),
-      [{ where: "stdout", line: 1 }],
-      `a value of another kind: ${other}`,
-    );
-  assert.deepEqual(json('{"t":"x"}', '{"t":"z"}', '{"t":"y"}'), [], "a value of the same kind");
-  assert.deepEqual(json('{"t":"x"}', '{"t":0}', '{"t":null}'), [], "Python's runs differ in kind");
-  assert.deepEqual(
-    json('{"t":"x","n":1}', '{"n":1}', '{"t":null,"n":1}'),
-    [{ where: "stdout", line: 1 }],
-    "a key both of Python's runs hold, in two kinds",
-  );
-  assert.deepEqual(
-    json('{"__proto__":{"x":1},"t":"a"}', '{"t":"c"}', '{"__proto__":{"y":1},"t":"b"}'),
-    [{ where: "stdout", line: 1 }],
-    "a key every object inherits, held by both of Python's runs",
-  );
-  assert.deepEqual(json('{"t":{"a":1}}', '{"t":null}', '{"t":{"a":2}}'), [
-    { where: "stdout", line: 1 },
-  ]);
+  const view = (token: string, acquired = NOW) => ({
+    stdout: pyJson({ ...times, acquired_at: acquired, state: "held", token }),
+  });
+  assert.deepEqual(twice(view("aa"), view("cc", later), view("bb")), STDOUT, "a token");
+  const rows = [
+    ['{"n":1,"t":"x"}', '{"n":1,"t":"z"}', '{"n":1}'],
+    ['[1,"x"]', "[2]", '[1,"y",3]'],
+    ["tok aa", "broken", "tok bb"],
+    ["tok aa", '{"a":1}', "tok bb"],
+    ['"aa"', '"cc"', '"bb"'],
+    ['{"n":1}', '{"n":1,"t":"z"}', '{"n":1,"t":"y"}'],
+    ['{"t":"x"}', '{"t":"z"}', '{"t":"y"}'],
+    ['{"t":"x"}', '{"t":0}', '{"t":null}'],
+    [`{"${U1}":1,"t":"aa"}`, `{"${U3}":1,"t":"cc"}`, `{"${U2}":1,"t":"bb"}`],
+  ] as const;
+  for (const [one, two, three] of rows)
+    assert.deepEqual(twice(line(one), line(two), line(three), null), STDOUT, `${one} ${two}`);
 });
 
-void test("with Python's second run, a JSON line the normalizer rewrites is compared by field", () => {
+void test("with Python's second run, only a mark its two runs show otherwise is excused", () => {
   const at = ".worktrees-ab.json";
   const summary = (time: string) => ({
     write: put(at, `{"repo":"ab","at":${time},"min_idle_hours":24,"count":0,"eligible":[]}\n`),
   });
-  const seconds = (fraction: string) => summary(`${START / 1000}.${fraction}`);
+  const s = START / 1000;
+  const seconds = (fraction: string) => summary(`${s}.${fraction}`);
   const [first, steady] = [seconds("12345"), seconds("234567")];
   const content = [{ where: "tree", path: at, what: "content", line: 1 }];
   const broken = { write: put(at, '{"broken":true}\n') };
-  assert.deepEqual(compare(first, broken, WINDOW, new Set(), steady), content, "broken");
-  assert.deepEqual(compare(first, summary("5"), WINDOW, new Set(), steady), content, "a time out");
-  assert.deepEqual(compare(first, seconds("5"), WINDOW, new Set(), steady), [], "its own time");
-  const others = [`"${NOW}"`, `"${START / 1000}.34567"`, '"broken"', '{"shown":"x"}'];
-  for (const text of [...others, String(START + 500), `-${START / 1000}.5`])
-    assert.deepEqual(compare(first, summary(text), WINDOW, new Set(), steady), content, text);
+  assert.deepEqual(twice(first, broken, steady), content, "broken");
+  const others = ["5", `"${NOW}"`, `"${s}.34567"`, '"broken"', '{"shown":"x"}'];
+  for (const text of [...others, String(START + 500), `-${s}.5`])
+    assert.deepEqual(twice(first, summary(text), steady), content, text);
+  assert.deepEqual(twice(first, seconds("5"), steady), [], "its own time");
   const [early, later] = [summary(`${START + 100}.5`), summary(`${START + 300}.25`)];
-  assert.deepEqual(compare(early, seconds("5"), WINDOW, new Set(), later), content, "seconds");
-  assert.deepEqual(compare(early, summary("5"), WINDOW, new Set(), later), content, "out of it");
-  const millis = summary(`${START + 500}.75`);
-  assert.deepEqual(compare(early, millis, WINDOW, new Set(), later), [], "its own milliseconds");
-  const lease = (pid: number, state: string, token: string) => ({
-    stdout: `{"pid":${pid},"state":"${state}","token":"${token}"}\n`,
-  });
-  const [ours, kept] = [lease(1001, "held", "aa"), lease(1003, "held", "bb")];
-  assert.deepEqual(compare(ours, lease(1002, "BROKEN", "cc"), null, new Set(), kept), [
-    { where: "stdout", line: 1 },
-  ]);
-  assert.deepEqual(compare(ours, lease(1002, "held", "cc"), null, new Set(), kept), [], "pid");
-  const same = lease(1001, "held", "bb");
-  assert.deepEqual(compare(ours, lease(1002, "held", "cc"), null, new Set(), same), [], "one pid");
-  for (const pid of [-1, 1.5])
-    assert.deepEqual(
-      compare(ours, lease(pid, "held", "cc"), null, new Set(), kept),
-      [{ where: "stdout", line: 1 }],
-      `a pid of ${pid}`,
-    );
-  const line = (text: string) => ({ stdout: `${text}\n` });
+  assert.deepEqual(twice(early, seconds("5"), later), content, "seconds");
+  assert.deepEqual(twice(early, summary("5"), later), content, "out of it");
+  assert.deepEqual(twice(early, summary(`${START + 500}.75`), later), [], "its own milliseconds");
   const json = (one: string, two: string, three: string) =>
-    compare(line(one), line(two), WINDOW, new Set(), line(three));
-  const s = START / 1000;
-  assert.deepEqual(
-    json(
-      `{"at":${s}.12345,"t":"aa"}`,
-      `{"at":"${s}.34567","t":"cc"}`,
-      `{"at":${s}.23456,"t":"bb"}`,
-    ),
-    [{ where: "stdout", line: 1 }],
-    "a time written as a string",
-  );
-  assert.deepEqual(
-    json(`{"at":[${s}.12345],"t":"aa"}`, '{"at":[5],"t":"cc"}', `{"at":[${s}.23456],"t":"bb"}`),
-    [{ where: "stdout", line: 1 }],
-    "a time out of the window in an array",
-  );
-  assert.deepEqual(
-    json(`{"at":"${s}.12345","t":"aa"}`, `{"at":${s}.5,"t":"cc"}`, `{"at":"${s}.234567","t":"bb"}`),
-    [{ where: "stdout", line: 1 }],
-    "a number where Python writes a time as a string",
-  );
-  assert.deepEqual(
-    json(
-      `{"at":${s}.12345,"t":"aa"}`,
-      '{"at":"<number <now:s5>>","t":"cc"}',
-      `{"at":${s}.23456,"t":"bb"}`,
-    ),
-    [{ where: "stdout", line: 1 }],
-    "a string that reads as a rewritten number",
-  );
-  assert.deepEqual(
-    json(`{"${U1}":1,"t":"aa"}`, `{"${U3}":1,"t":"cc"}`, `{"${U2}":1,"t":"bb"}`),
-    [],
-    "keys the call made",
-  );
+    twice(line(one), line(two), line(three));
+  const iso = (fraction: string, zone = "+00:00") => `at 2026-12-24T10:00:00${fraction}${zone}`;
+  const differ = [
+    ["a time as a string", `{"at":${s}.12345}`, `{"at":"${s}.34567"}`, `{"at":${s}.234567}`],
+    ["a time out of the window", `{"at":[${s}.12345]}`, '{"at":[5]}', `{"at":[${s}.234567]}`],
+    ["a number for a string", `{"at":"${s}.12345"}`, `{"at":${s}.5}`, `{"at":"${s}.234567"}`],
+    ["the mark's own text", `{"at":${s}.12345}`, '{"at":<now:s1>}', `{"at":${s}.234567}`],
+    [
+      "one precision",
+      `{"at":${s}.123456,"t":"a"}`,
+      `{"at":${s}.5,"t":"a"}`,
+      `{"at":${s}.234567,"t":"b"}`,
+    ],
+    [
+      "one precision, as found",
+      `{"at":${s}.123456,"t":"a"}`,
+      `{"at":${s}.5,"t":"c"}`,
+      `{"at":${s}.234567,"t":"b"}`,
+    ],
+    [
+      "a pid as a time",
+      `{"pid":1001,"t":"a"}`,
+      `{"pid":${START + 500},"t":"a"}`,
+      `{"pid":1002,"t":"b"}`,
+    ],
+    [
+      "a pid as a time, as found",
+      `{"pid":1001,"t":"a"}`,
+      `{"pid":${START + 500},"t":"c"}`,
+      `{"pid":1002,"t":"b"}`,
+    ],
+    ["a pid of -1", '{"pid":1001}', '{"pid":-1}', '{"pid":1002}'],
+    ["a pid of 1.5", '{"pid":1001}', '{"pid":1.5}', '{"pid":1002}'],
+    ["a mark the second run lacks", `at ${s}.12345`, `at ${s}.5`, "at noon"],
+    ["an ISO time in another zone", iso(".123456"), iso(".200", "Z"), iso("")],
+  ] as const;
+  for (const [what, one, two, three] of differ)
+    assert.deepEqual(json(one, two, three), STDOUT, what);
+  const excused = [
+    ["a time at its own precision", `at ${s}.12345`, `at ${s}.5`, `at ${s}.234567`],
+    ["an ISO time at its own precision", iso(".123456"), iso(".200"), iso("")],
+    ["ids numbered otherwise", `${U1} ${U2}`, `${U3} ${U3}`, `${U4} ${U4}`],
+    ["pids", '{"pid":1001,"t":"a"}', '{"pid":1002,"t":"a"}', '{"pid":1003,"t":"a"}'],
+    ["keys the call made", `{"${U1}":1}`, `{"${U3}":1}`, `{"${U2}":1}`],
+  ] as const;
+  for (const [what, one, two, three] of excused) assert.deepEqual(json(one, two, three), [], what);
+  const found = compare(line(`a=${U1}`), line(`a=${U2}`), null, new Set([U1, U2]), line(`a=${U2}`));
+  assert.deepEqual(found, STDOUT, "ids the call found");
 });
 
-void test("with Python's second run, a line both of Python's runs hold must stay", () => {
+void test("with Python's second run, a final newline, an empty text and a line end still count", () => {
   const out = (stdout: string) => ({ stdout });
-  const lines = (one: string, two: string, three: string) =>
-    compare(out(one), out(two), null, new Set(), out(three));
-  assert.deepEqual(lines("held\ntok-aa", "held", "held\ntok-bb"), [{ where: "stdout", line: 2 }]);
+  const rows = [
+    ["held\ntok-aa", "held", "held\ntok-bb", 1],
+    ["held\ntok-aa\n", "held\n", "held\ntok-bb\n", 2],
+    ["held\ntok-aa", "held", "held", 1],
+    ["held\ntok-aa", "held\n", "held\ntok-bb", 2],
+    ["held\r\ntok-aa", "held\r\n", "held\r\ntok-bb", 2],
+    ["a\nb\ntok-aa", "a\nb\n", "a\nb\ntok-bb", 3],
+    ["tok-aa", "", "tok-bb", 1],
+    ["held\ntok-aa\n", "held\n\n", "held\ntok-bb\n", 2],
+    ["held\n", "held", "held\n", 1],
+    ["tok-aa\n", "tok-cc", "tok-bb\n", 1],
+    ["held\r\n", "held\n", "held\r\n", 1],
+    [`held\n${U1}\ntok-aa`, `held\n${U2}\ntok-cc`, `held\n${U3}\ntok-bb`, 3],
+    ["held\n", `held\n${U2}`, "held\n", 2],
+    [`held\n${U1}`, "held\n", `held\n${U3}`, 2],
+  ] as const;
+  for (const [one, two, three, at] of rows)
+    assert.deepEqual(
+      twice(out(one), out(two), out(three), null),
+      [{ where: "stdout", line: at }],
+      JSON.stringify([one, two]),
+    );
+  const kept = (text: string) => ({ write: put("plans/kept", text) });
   assert.deepEqual(
-    lines("held\ntok-aa\n", "held\n", "held\ntok-bb\n"),
-    [{ where: "stdout", line: 3 }],
-    "with a final newline",
+    twice(kept("tok-aa"), kept(""), kept("tok-bb"), null),
+    [{ where: "tree", path: "plans/kept", what: "content", line: 1 }],
+    "an empty file",
   );
-  assert.deepEqual(lines("held\ntok-aa", "held", "held"), [], "a line one of Python's runs lacks");
 });
 
 void test("with Python's second run, the engine's file of another kind of bytes differs", () => {
   const at = "plans/p.state";
   const stamped = (ms: number) => ({ write: put(at, `t ${new Date(START + ms).toISOString()}\n`) });
   const bytes = { write: put(at, new Uint8Array([0xff, 0xfe])) };
-  const content = [{ where: "tree", path: at, what: "content" }];
-  assert.deepEqual(compare(stamped(100), bytes, WINDOW, new Set(), stamped(300)), content);
   const other = { write: put(at, new Uint8Array([0xff, 0xfd])) };
-  assert.deepEqual(compare(bytes, stamped(100), WINDOW, new Set(), other), content);
-  assert.deepEqual(
-    compare(stamped(100), bytes, WINDOW, new Set(), other),
-    [],
-    "Python's runs disagree",
-  );
+  const content = [{ where: "tree", path: at, what: "content" }];
+  assert.deepEqual(twice(stamped(100), bytes, stamped(300)), content);
+  assert.deepEqual(twice(bytes, stamped(100), other), content);
+  assert.deepEqual(twice(stamped(100), bytes, other), content, "Python's runs differ in kind");
 });
 
 void test("with Python's second run, each side numbers its ids in step across what it shows", () => {
