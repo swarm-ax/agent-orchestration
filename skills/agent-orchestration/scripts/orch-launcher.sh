@@ -257,6 +257,7 @@ asked() {
 # one call that removes .told reports the failure; `check` also reports what
 # wanted() refused.
 background() {
+  bg_started=false
   [ -z "${AO_OFFLINE:-}" ] && { command -v curl || command -v wget; } >/dev/null || return 0
   clean_cache || return 0
   dir=$entry
@@ -279,15 +280,20 @@ background() {
   fi
   "$ready" || return 0
   # A live install holds the lock: a later miss starts nothing until it is old.
-  if [ -e "$entry/.install" ] && ! stale "$entry/.install"; then return 0; fi
+  if [ -e "$entry/.install" ] && ! stale "$entry/.install"; then bg_started=true; return 0; fi
   probe=true
   safe_cache 2>/dev/null || return 0
+  bg_started=true
   # Python closes every inherited descriptor above 2 (sh can name only 0-9) and
   # starts a session of its own, so no harness pipe or wrapper's flock waits for
   # the download.
-  python3 -I -S -c 'import subprocess as s, sys
+  if has_python; then
+    python3 -I -S -c 'import subprocess as s, sys
 s.Popen(["sh", sys.argv[1], "install", "--background"], stdin=s.DEVNULL, stdout=s.DEVNULL,
         stderr=s.DEVNULL, start_new_session=True)' "$scripts/orch" 2>/dev/null || :
+  else
+    spawn_install
+  fi
 }
 
 has_python() {
@@ -592,6 +598,24 @@ install_pin() {
 
 # Commands the engine answers for everyone; delete one here to give it back to Python.
 RELEASED='check item log dispatch-check'
+# Commands only the engine has: never handed to Python.
+ENGINE_ONLY='discover'
+
+engine_only_fail() {
+  case $1 in
+    pin)
+      if [ -n "${what:-}" ]; then
+        printf 'note: discover requires the TypeScript engine (cannot read %s)\naction: %s and rerun, or pass --available @<discovery.json> (or full provider:model pairs) to select\n' "$what" "$edit" >&2
+      else
+        printf 'note: discover requires the TypeScript engine (disabled by python pin)\naction: pass --available @<discovery.json> (or full provider:model pairs) to select while pinned to Python, or remove the python pin\n' >&2
+      fi ;;
+    disabled) printf 'note: discover requires the native engine or Node 26 bundle (disabled by AO_NATIVE=0)\naction: pass --available @<discovery.json> (or full provider:model pairs) to select, or unset AO_NATIVE\n' >&2 ;;
+    miss)
+      if [ "${bg_started:-false}" = true ]; then note='installing in background'; else note='not installed'; fi
+      printf 'note: discover requires the TypeScript engine (%s)\naction: pass --available @<discovery.json> (or full provider:model pairs) to select until installed, or run sh "%s/orch" install\n' "$note" "$scripts" >&2 ;;
+  esac
+  exit 1
+}
 
 skill_main() {
   # exec keeps $$: orch.py is this process or the engine's child, never asked to hand off again.
@@ -601,6 +625,16 @@ skill_main() {
   background=false
   probe=false
   node_need=
+  engine_only=false
+  bg_started=false
+  if [ -n "${1:-}" ] && [ -n "$ENGINE_ONLY" ]; then
+    case $1 in *' '*) ;; *) case " $ENGINE_ONLY " in *" $1 "*) engine_only=true ;; esac ;; esac
+  fi
+  if "$engine_only"; then
+    unset _AO_RELEASED
+    what=
+    if [ "${AO_ENGINE:-}" = python ] || python_pinned; then engine_only_fail pin; fi
+  fi
   arch=${platform#* }
   case "$os-$arch" in
     Linux-x86_64) host=linux-x64-musl ;;
@@ -610,6 +644,14 @@ skill_main() {
       if [ "${1:-}" = install ]; then
         printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
         exit 0
+      fi
+      if "$engine_only"; then
+        [ "${AO_NATIVE:-}" != require ] || manual 'AO_NATIVE=require needs a verified engine'
+        if node_ok; then
+          [ "${AO_NATIVE:-}" != 0 ] || run_node_exec disabled "$@"
+          run_node_exec unsupported "$@"
+        fi
+        engine_only_fail disabled
       fi
       unset _AO_RELEASED
       if [ -z "${AO_ENGINE:-}" ] && [ -n "${1:-}" ] && [ -n "$RELEASED" ] && [ "${AO_NATIVE:-}" != 0 ]; then
@@ -634,10 +676,14 @@ skill_main() {
     command -v curl >/dev/null || command -v wget >/dev/null || manual 'install curl or wget'
   else
     unset _AO_RELEASED
-    if [ -z "${AO_ENGINE:-}" ] && [ -n "${1:-}" ] && [ -n "$RELEASED" ] && [ "${AO_NATIVE:-}" != 0 ]; then
+    if "$engine_only" && [ "${AO_NATIVE:-}" = 0 ]; then
+      node_ok && run_node_exec disabled "$@"
+      engine_only_fail disabled
+    fi
+    "$engine_only" || if [ -z "${AO_ENGINE:-}" ] && [ -n "${1:-}" ] && [ -n "$RELEASED" ] && [ "${AO_NATIVE:-}" != 0 ]; then
       case $1 in *' '*) ;; *) case " $RELEASED " in *" $1 "*) export _AO_RELEASED=1 ;; esac ;; esac
     fi
-    case ${AO_ENGINE:-${_AO_RELEASED:-python}}:${AO_NATIVE:-} in
+    "$engine_only" || case ${AO_ENGINE:-${_AO_RELEASED:-python}}:${AO_NATIVE:-} in
       ts:0)
         if node_ok; then run_node_exec disabled "$@"; fi
         python_cli "$@" ;;
@@ -665,13 +711,21 @@ skill_main() {
       verified 2>/dev/null && run_native "$native" "$@" 3<&-
       if [ -e "$native" ] || [ -h "$native" ]; then
         if [ "$required" = true ]; then manual 'invalid engine marker'; fi
+        if "$engine_only"; then
+          node_ok && run_node_exec blocked "$@" 3<&-
+          manual 'invalid engine marker'
+        fi
         if ! has_python; then
           if has_bundle && ! python_pinned && node_ok; then run_node_exec blocked "$@" 3<&-; fi
           manual 'invalid engine marker'
         fi
         printf 'action: run sh "%s/orch" install to repair the engine cache\n' "$scripts" >&2
       elif [ "$required" = false ]; then
-        if has_python; then
+        if "$engine_only"; then
+          try_node_miss "$@" 3<&- || :
+          background "${1:-}"
+          engine_only_fail miss
+        elif has_python; then
           background "${1:-}"
         else
           try_node_miss "$@" 3<&- || wait_install "$@" 3<&-
@@ -682,6 +736,10 @@ skill_main() {
   fi
   [ "$install" = false ] || manual 'no engine pin for this host'
   [ "$required" = false ] || manual 'AO_NATIVE=require needs a verified engine'
+  if "$engine_only"; then
+    node_ok && run_node_exec absent "$@"
+    engine_only_fail miss
+  fi
   if ! has_python && has_bundle && ! python_pinned && node_ok; then
     run_node_exec absent "$@"
   fi
