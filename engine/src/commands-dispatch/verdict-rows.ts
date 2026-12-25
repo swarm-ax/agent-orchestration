@@ -4,7 +4,7 @@ import { cleanRef } from "../projection/clean-ref.ts";
 import type { BudgetOptions } from "./verdict-holds.ts";
 import type { Slot } from "./verdict-range.ts";
 import type { verified } from "./verdict-settings.ts";
-import type { WorkerRole } from "./verdict-state.ts";
+import type { BoundGuard, WorkerRole } from "./verdict-state.ts";
 import type { Subject } from "./verdict-subject.ts";
 
 export type Plan = {
@@ -20,6 +20,10 @@ export type Plan = {
   slot: Slot | undefined;
   /** Another repository's round shares the number: Python says so and marks both rows. */
   shadowed: boolean;
+  /** Set when replaying a receipt already bound to this turn. */
+  bound?: BoundGuard;
+  /** The `t3` observation advisory for an `unverified` verdict. */
+  advisory?: string;
 };
 
 const SHADOW = { reader: "cap", current: "distinct", shadow: "unresolved" };
@@ -36,13 +40,14 @@ export function markShadow(row: Map<string, PyJson>): void {
 
 /** Built on the parsed receipt, so that its floats stay floats. */
 export function boundRow({ receipt, now, settings, run, shadowed }: Plan): Row {
-  const { provider, model, effort, executed } = settings;
+  const { provider, model, effort, executed, missing } = settings;
+  const isOk = missing.length === 0;
   const row = new Map(
     [...receipt].filter(
       ([key]) => !["idempotency_key", "task_shape", "quota_reason_mask"].includes(key),
     ),
   );
-  const bound = {
+  const bound: Record<string, unknown> = {
     event: "select",
     ts: now,
     ref: cleanRef(receipt.get("ref") as string),
@@ -52,11 +57,16 @@ export function boundRow({ receipt, now, settings, run, shadowed }: Plan): Row {
     provider,
     model,
     effort,
-    verified: true,
-    provider_instance: provider,
+    verified: isOk,
+    provider_instance: isOk
+      ? provider
+      : receipt.has("provider_instance")
+        ? receipt.get("provider_instance")
+        : provider,
     ref_identity: receipt.get("ref_identity"),
-    effective: `${provider}:${model}@${effort}`,
-    effective_service_tier: "default",
+    ...(isOk
+      ? { effective: `${provider}:${model}@${effort}`, effective_service_tier: "default" }
+      : {}),
     ...(executed === null ? {} : { executed_model: executed }),
   };
   for (const [key, item] of Object.entries(bound)) row.set(key, item as PyJson);
@@ -67,19 +77,24 @@ export function boundRow({ receipt, now, settings, run, shadowed }: Plan): Row {
 
 export function checkRow(plan: Plan): Row {
   const { subject, settings, now, run, harness, shadowed } = plan;
-  const { provider, model, effort, executed } = settings;
+  const { provider, model, effort, executed, missing } = settings;
+  const isOk = missing.length === 0;
   return {
     event: "dispatch-check",
     ts: now,
     repo: subject.repo,
     ref: cleanRef(subject.ref),
-    result: "ok",
+    result: isOk ? "ok" : "unverified",
     mismatches: [],
-    missing: [],
-    run_id: run,
-    effective: `${provider}:${model}@${effort}`,
-    exact_run: true,
-    ...(executed === null ? {} : { executed_model: executed }),
+    missing: [...missing],
+    ...(isOk
+      ? {
+          run_id: run,
+          effective: `${provider}:${model}@${effort}`,
+          exact_run: true,
+          ...(executed === null ? {} : { executed_model: executed }),
+        }
+      : {}),
     ...(["unknown", "unverified"].includes(harness.toLowerCase()) ? {} : { harness }),
     provider,
     provider_instance: provider,

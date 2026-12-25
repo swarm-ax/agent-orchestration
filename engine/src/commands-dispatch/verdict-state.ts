@@ -4,7 +4,7 @@ import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import { parseJson } from "../commands/selection/io.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import { type Accepted, isRunId } from "./receipt-lookup.ts";
+import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
@@ -13,6 +13,25 @@ import { localSubjectOf, PULL, sameIdentity, subjectOf, type Subject } from "./v
 
 export { checkRetro, underRetroLock };
 export type WorkerRole = "reviewer" | "implementer";
+export type BoundGuard = { workerRun: string };
+
+function boundCandidate(
+  accepted: Accepted,
+  ref: string,
+  isFinal: boolean,
+): BoundSelect | undefined {
+  if (accepted.selectCount === 0) return undefined;
+  if (accepted.selectCount > 1) deferNow("receipt bound");
+  const bound = accepted.bound ?? deferNow("receipt bound");
+  if (isFinal) deferNow("bound final review");
+  if (bound.row.exact_run !== true) deferNow("legacy binding");
+  if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))
+    deferNow("legacy binding");
+  if (bound.row.ref_shadow !== undefined) deferNow("receipt shadow needs Python");
+  if (bound.row.ref !== cleanRef(ref) || bound.row.repo !== accepted.row.repo)
+    deferNow("receipt already bound");
+  return bound;
+}
 
 function requireRange(
   role: WorkerRole,
@@ -28,12 +47,35 @@ function requireRange(
   }
 }
 
+function checkedRun(
+  prior: BoundSelect | undefined,
+  supplied: string | undefined,
+  range: ReturnType<typeof finalRange>,
+): string {
+  const run = supplied ?? (typeof prior?.row.worker_run === "string" ? prior.row.worker_run : "");
+  // A final review with no turn is refused after every other check, as Python does.
+  if (!isRunId(run) && (range === undefined || supplied !== undefined)) deferNow("worker run");
+  if (prior !== undefined && prior.row.worker_run !== run)
+    deferNow("worker run conflicts with bound receipt");
+  return run;
+}
+
+function unverifiedIdentity(row: Accepted["row"]): boolean {
+  const id = row.ref_identity;
+  return (
+    typeof id === "object" &&
+    id !== null &&
+    !Array.isArray(id) &&
+    (id as Record<string, unknown>).kind === "unverified"
+  );
+}
+
 /** The receipt, ref and run a plain reviewer of a range-less receipt has. */
 export function requireWorker(
   args: ReturnType<typeof readArgs>,
   accepted: Accepted,
   env: DispatchEnv,
-): { role: WorkerRole; subject: Subject; receipt: PyObject; run: string } {
+): { role: WorkerRole; subject: Subject; receipt: PyObject; run: string; bound?: BoundGuard } {
   const { row } = accepted;
   const role = row.role;
   if (
@@ -47,25 +89,20 @@ export function requireWorker(
   const ref = flagValue(args, "--ref") ?? "";
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
-  if (
-    typeof row.ref_identity === "object" &&
-    row.ref_identity !== null &&
-    !Array.isArray(row.ref_identity) &&
-    (row.ref_identity as Record<string, unknown>).kind === "unverified"
-  )
-    deferNow("unverified receipt");
-  const run = flagValue(args, "--worker-run") ?? "";
-  // A final review with no turn is refused after every other check, as Python does.
-  if (!isRunId(run) && (range === undefined || args.flags.has("--worker-run")))
-    deferNow("worker run");
+  if (unverifiedIdentity(row)) deferNow("unverified receipt");
+  const prior = boundCandidate(accepted, ref, range !== undefined);
+  const run = checkedRun(prior, flagValue(args, "--worker-run"), range);
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
   const subject =
     PULL.exec(ref) !== null
       ? subjectOf(ref, repo, accepted.assets, where)
       : localSubjectOf(ref, repo, accepted.assets, where);
+  if (prior !== undefined && !sameIdentity(prior.row.ref_identity, subject.identity))
+    deferNow("receipt already bound");
   const receipt = pyJsonLoads(accepted.line) as PyObject;
-  return { role, subject, receipt, run };
+  const bound = prior === undefined ? undefined : { workerRun: prior.row.worker_run as string };
+  return { role, subject, receipt, run, ...(bound === undefined ? {} : { bound }) };
 }
 
 // A gate's record and the skill's own friction signal: no reader of this verdict admits by them.
@@ -143,6 +180,34 @@ function parsedRow({ row, text }: Source): PyObject {
   return pyJsonLoads(written) as PyObject;
 }
 
+function validBoundRow(
+  row: Record<string, unknown>,
+  subject: Subject,
+  bound: BoundGuard | undefined,
+): boolean {
+  return (
+    bound !== undefined &&
+    row.exact_run === true &&
+    row.worker_run === bound.workerRun &&
+    row.ref_shadow === undefined &&
+    row.repo === subject.repo &&
+    row.ref === cleanRef(subject.ref) &&
+    sameIdentity(row.ref_identity, subject.identity)
+  );
+}
+
+function checkBoundSeen(
+  row: Record<string, unknown>,
+  run: unknown,
+  subject: Subject,
+  bound: BoundGuard | undefined,
+  seen: number,
+): number {
+  if (row.event !== "select" || row.run_id !== run) return seen;
+  if (!validBoundRow(row, subject, bound) || seen >= 1) deferNow("receipt bound");
+  return seen + 1;
+}
+
 /** Python answers for a bad line, a binding, a cap decision, a capped history, another ref or
  * identity of the number, and another repository's row that could stand for this one. A `run`
  * no row can hold, such as `false`, looks for no binding. */
@@ -152,17 +217,19 @@ export function scanItem(
   subject: Subject,
   caps?: PyObject[],
   allowSameOther = false,
+  bound?: BoundGuard,
 ): Scan {
   const rounds: PyObject[] = [];
   // An identity correction can make another repository's row stand for this pull request.
   let [corrected, skipped, unverifiedReceipt] = [false, false, false];
+  let boundSeen = 0;
   // The events of the rows passed over that Python prints an advisory about.
   const passed = new Set<unknown>();
   for (const source of rows) {
     const row = source.row as Record<string, unknown> | null;
     if (typeof row !== "object" || row === null || Array.isArray(row))
       return deferNow("ledger line needs Python");
-    if (row.event === "select" && row.run_id === run) deferNow("receipt bound");
+    boundSeen = checkBoundSeen(row, run, subject, bound, boundSeen);
     corrected ||= row.event === "identity-correction";
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
@@ -175,6 +242,7 @@ export function scanItem(
     const plain = keep(row, source, subject, rounds, caps, allowSameOther);
     unverifiedReceipt ||= plain;
   }
+  if (bound !== undefined && boundSeen !== 1) deferNow("receipt bound");
   if (unverifiedReceipt && rounds.length > 0) deferNow("other rows name the pull request");
   if (corrected && skipped) deferNow("identity corrections need Python");
   const round = passed.has("review-round");
@@ -188,8 +256,9 @@ export function requireFreshPull(
   subject: Subject,
   budget?: BudgetOptions,
   only: { events?: readonly string[] } = {},
+  bound?: BoundGuard,
 ): boolean {
-  const { rounds, round } = scanItem(fileRows(ledger, only), run, subject, undefined, true);
+  const { rounds, round } = scanItem(fileRows(ledger, only), run, subject, undefined, true, bound);
   // A copy: natively an outcome item shares the two-key shape, and a narrowed subject would be one.
   if (budget !== undefined)
     requireUnderCap(rounds, { repo: subject.repo, ref: subject.ref }, budget);

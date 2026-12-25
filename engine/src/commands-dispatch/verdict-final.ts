@@ -11,7 +11,7 @@ import { requireNoCorrection } from "./verdict-correction.ts";
 import { type BudgetOptions, capped } from "./verdict-holds.ts";
 import { finalRange, type Slot } from "./verdict-range.ts";
 import { markShadow } from "./verdict-rows.ts";
-import { fileRows, requireFreshPull, scanItem } from "./verdict-state.ts";
+import { fileRows, requireFreshPull, scanItem, type BoundGuard } from "./verdict-state.ts";
 
 type Subject = Parameters<typeof scanItem>[2];
 
@@ -87,7 +87,8 @@ export function shadowOf(
   budget: BudgetOptions,
   slot: Slot | undefined,
   now: string,
+  bound?: BoundGuard,
 ): boolean {
-  if (slot === undefined) return requireFreshPull(ledger, run, subject, budget);
+  if (slot === undefined) return requireFreshPull(ledger, run, subject, budget, {}, bound);
   return claimSlot(ledger, run, subject, budget, slot, now).shadowed;
 }
