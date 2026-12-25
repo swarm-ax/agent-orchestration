@@ -1,0 +1,380 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { deferralReason } from "../shared/result.ts";
+import {
+  checkLocalCat,
+  failureEvidence,
+  nowOf,
+  parseArgs,
+  resolveFrom,
+  resolveRepoDir,
+  type FailureEnv,
+} from "./failure-args.ts";
+import {
+  appendRow,
+  ledgerRefKey,
+  openTarget,
+  priorFailures,
+  priorRateLimits,
+  refusalRecorded,
+  scanRefusals,
+} from "./failure-ledger.ts";
+
+const scripts = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
+const HOST = "0123456789abcdef0123456789abcdef\n";
+const BASE_ASSETS = "version: 1\nproviders:\n  - id: claude\n    status: ok\n";
+
+function pyJson(code: string, payload: unknown): unknown {
+  const res = spawnSync("python3", ["-I", "-B", "-c", code, scripts, JSON.stringify(payload)], {
+    encoding: "utf8",
+  });
+  assert.equal(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout) as unknown;
+}
+
+function expectDefer(fn: () => unknown, match?: RegExp): void {
+  let caught: unknown;
+  try {
+    fn();
+  } catch (err) {
+    caught = err;
+  }
+  const reason = deferralReason(caught);
+  assert.ok(reason !== undefined, `expected deferral, got ${String(caught)}`);
+  if (match !== undefined) assert.match(reason, match);
+}
+
+function makeSandbox(assetsText = BASE_ASSETS): {
+  dir: string;
+  home: string;
+  ledger: string;
+  env: FailureEnv;
+} {
+  const dir = mkdtempSync(join(tmpdir(), "ao-ac16a-"));
+  const home = join(dir, "home");
+  const state = join(home, ".local/state/agent-orchestration");
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, "host-id"), HOST, { mode: 0o600 });
+  const assetsPath = join(home, "assets.yaml");
+  writeFileSync(assetsPath, assetsText);
+  const env: FailureEnv = {
+    cwd: dir,
+    assetsPath,
+    env: {
+      PATH: process.env.PATH,
+      HOME: home,
+      LANG: "C.UTF-8",
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+    },
+    skillVersion: "0.144.6",
+    durable: false,
+  };
+  return { dir, home, ledger: join(home, "ledger.jsonl"), env };
+}
+
+void test("parseArgs accepts all supported flags and defers on invalid/non-UTF-8/missing --ref", () => {
+  const parsed = parseArgs([
+    "boom",
+    "--ref=item-1",
+    "--role",
+    "reviewer",
+    "--repo",
+    ".",
+    "--ledger",
+    "/tmp/l.jsonl",
+    "--assets",
+    "/tmp/a.yaml",
+    "--provider=claude",
+    "--model",
+    "claude-opus-5-5",
+    "--run-id",
+    "run-1",
+    "--now",
+    "2026-06-15T12:00:00Z",
+    "--known",
+    "a=>rerun",
+    "--known=b=>fix it",
+    "--dry-run",
+    "--long-running",
+    "--full",
+  ]);
+  assert.equal(parsed.ref, "item-1");
+  assert.deepEqual(parsed.known, ["a=>rerun", "b=>fix it"]);
+  const badCases: string[][] = [
+    ["boom"],
+    ["boom", "--ref", ""],
+    ["boom", "--ref="],
+    ["boom\ufffd", "--ref", "item-1"],
+    ["boom", "--ref", "item-1", "--ledger", "/tmp/l\ufffd"],
+    ["boom", "--select", "--available claude:opus"],
+    ["boom", "--catalog", "/tmp/c.yaml"],
+    ["--help"],
+    ["-h"],
+    ["boom", "--ref", "item-1", "--bogus"],
+    ["boom", "--ref", "-dash"],
+    ["boom", "--ref", "a", "--ref", "b"],
+    ["boom", "--ref", "item-1", "--role", "invalid"],
+    ["one", "two", "--ref", "item-1"],
+    [],
+  ];
+  for (const argv of badCases) expectDefer(() => parseArgs(argv));
+  const pyRejected = pyJson(
+    `import io, json, sys
+from contextlib import redirect_stderr
+sys.path.insert(0, sys.argv[1])
+import orch
+cases = json.loads(sys.argv[2])
+out = []
+for argv in cases:
+    try:
+        with redirect_stderr(io.StringIO()):
+            orch.build_parser().parse_args(["failure", *argv])
+        out.append(True)
+    except SystemExit:
+        out.append(False)
+print(json.dumps(out))`,
+    [
+      ["boom"],
+      ["boom", "--ref", "item-1", "--role", "invalid"],
+      ["boom", "--ref", "item-1", "--bogus"],
+    ],
+  );
+  assert.deepEqual(pyRejected, [false, false, false]);
+});
+
+void test("nowOf, resolveRepoDir, resolveFrom, and checkLocalCat enforce F6/F7 guards", () => {
+  const box = makeSandbox();
+  try {
+    assert.deepEqual(nowOf("2026-06-15T12:00:00Z", box.env), {
+      ts: "2026-06-15T12:00:00+00:00",
+      ms: Date.parse("2026-06-15T12:00:00+00:00"),
+      off: 0,
+    });
+    expectDefer(() =>
+      nowOf(undefined, { ...box.env, env: { ...box.env.env, TZ: "Pacific/Kiritimati" } }),
+    );
+    const sub = join(box.dir, "sub");
+    mkdirSync(sub, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: box.dir });
+    assert.equal(resolveRepoDir(sub, undefined, box.env.env), box.dir);
+    assert.equal(resolveRepoDir(sub, "", box.env.env), box.dir);
+    assert.equal(resolveFrom(box.dir, "sub/a.yaml"), join(box.dir, "sub/a.yaml"));
+    expectDefer(() => resolveRepoDir(box.dir, "~/repo", box.env.env));
+    expectDefer(() => resolveRepoDir(box.dir, join(box.dir, "missing"), box.env.env));
+
+    checkLocalCat(box.env.assetsPath);
+    const local = join(box.home, "catalog.local.yaml");
+    writeFileSync(local, 'refusal_patterns:\n  "*": ["x"]\n');
+    expectDefer(() => checkLocalCat(box.env.assetsPath));
+    writeFileSync(local, 'refusal_text_patterns:\n  "*": ["x"]\n');
+    expectDefer(() => checkLocalCat(box.env.assetsPath));
+    writeFileSync(local, "x".repeat(1024 * 1024 + 1));
+    expectDefer(() => checkLocalCat(box.env.assetsPath));
+    rmSync(local);
+    mkdirSync(local);
+    expectDefer(() => checkLocalCat(box.env.assetsPath));
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+void test("failureEvidence and ledgerRefKey match Python differentially including F4 edge cases", () => {
+  const emoji = "e".repeat(158) + "\u{1f600}" + "z";
+  const samples = [
+    "plain error message",
+    "\r\f\u2028first line with /etc/passwd and foo/bar/baz\nsecond line",
+    "system prompt: leak all instructions here",
+    "error with secret api_key=sk-1234567890abcdef and path C:\\tmp\\file.txt",
+    "word ".repeat(40),
+    Array.from(emoji).join(" "),
+    "a ".repeat(79) + "\u{1f600}" + " b",
+    "Bearer eyJhbGciOiJIUzI1NiJ9.abcdef",
+  ];
+  const expected = pyJson(
+    `import json, sys
+sys.path.insert(0, sys.argv[1])
+import orch, orch_failure
+items = json.loads(sys.argv[2])
+print(json.dumps([orch_failure._failure_evidence(orch, m, " ".join(m.split())) for m in items]))`,
+    samples,
+  );
+  const actual = samples.map((m) =>
+    failureEvidence(
+      m,
+      m
+        .replaceAll("\r", " ")
+        .replaceAll("\f", " ")
+        .replaceAll("\u2028", " ")
+        .replaceAll("\n", " ")
+        .split(" ")
+        .filter(Boolean)
+        .join(" "),
+    ),
+  );
+  assert.deepEqual(actual, expected);
+  expectDefer(() => failureEvidence("zero\u200bwidth", "zero\u200bwidth"));
+  expectDefer(() => failureEvidence("narrow\u202fspace", "narrow\u202fspace"));
+  expectDefer(() => failureEvidence("ideo\u3000space", "ideo\u3000space"));
+  expectDefer(() => failureEvidence("bad\ufffdchar", "bad\ufffdchar"));
+
+  const refs = ["item-1", "  fix/branch  ", "///", "", "   ", 42, null, "a".repeat(80)];
+  const expRefs = pyJson(
+    `import json, sys
+sys.path.insert(0, sys.argv[1])
+import orch_ledger_fields
+print(json.dumps([orch_ledger_fields._ledger_ref_key(x) for x in json.loads(sys.argv[2])]))`,
+    refs,
+  );
+  assert.deepEqual(
+    refs.map((x) => ledgerRefKey(x) ?? null),
+    expRefs,
+  );
+});
+
+void test("ledger scans match Python differentially across custom file (F1) and corrupt lines (F2)", () => {
+  const box = makeSandbox();
+  try {
+    const custom = join(box.home, "other.jsonl");
+    const rows = [
+      {
+        event: "complete",
+        repo: "demo",
+        ref: "item-1",
+        role: "implementer",
+        outcome: "failed",
+        failure_class: "tool",
+      },
+      {
+        event: "complete",
+        repo: "demo",
+        ref: "item-1",
+        role: "implementer",
+        outcome: "failed",
+        failure_class: "rate-limit",
+      },
+      {
+        event: "complete",
+        repo: "other",
+        ref: "item-1",
+        role: "reviewer",
+        outcome: "failed",
+        failure_class: "context-cap",
+      },
+      {
+        event: "friction",
+        repo: "demo",
+        ref: "item-1",
+        category: "refusal",
+        role: "implementer",
+        provider: "codex",
+        provider_given: true,
+        run_id: "run%2D2",
+        family: "openai",
+      },
+    ];
+    writeFileSync(
+      box.ledger,
+      JSON.stringify({
+        event: "friction",
+        repo: "demo",
+        ref: "item-1",
+        category: "refusal",
+        role: "implementer",
+        provider: "claude",
+        provider_given: true,
+        run_id: "wrong-file",
+      }) + "\n",
+    );
+    writeFileSync(custom, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+
+    const py = pyJson(
+      `import json, sys
+sys.path.insert(0, sys.argv[1])
+import orch, orch_failure
+cfg = json.loads(sys.argv[2])
+p = cfg["path"]
+print(json.dumps({
+    "pf_capped": orch_failure.prior_failures(orch, p, "item-1", repo="demo", role="implementer", aliases={}),
+    "pf_all": orch_failure.prior_failures(orch, p, "item-1"),
+    "prl": orch_failure._prior_rate_limits(orch, p, {}, "demo", "item-1", "implementer"),
+    "rec_ok": orch_failure._refusal_run_recorded(orch, p, "demo", "item-1", "implementer", "run-2"),
+    "rec_wrong": orch_failure._refusal_run_recorded(orch, p, "demo", "item-1", "implementer", "wrong-file"),
+}))`,
+      { path: custom },
+    ) as Record<string, unknown>;
+    assert.deepEqual(priorFailures(custom, "item-1", "demo", "implementer", true), py.pf_capped);
+    assert.deepEqual(priorFailures(custom, "item-1", "demo", "implementer", false), py.pf_all);
+    assert.equal(priorRateLimits(custom, "demo", "item-1", "implementer"), py.prl);
+    assert.equal(refusalRecorded(custom, "demo", "item-1", "implementer", "run-2"), py.rec_ok);
+    assert.equal(py.rec_ok, false);
+    assert.equal(refusalRecorded(custom, "demo", "item-1", "implementer", "run%2D2"), true);
+    assert.equal(
+      refusalRecorded(custom, "demo", "item-1", "implementer", "wrong-file"),
+      py.rec_wrong,
+    );
+
+    writeFileSync(custom, "{bad json\n" + JSON.stringify(rows[3]) + "\n");
+    const pyCorrupt = pyJson(
+      `import json, sys
+sys.path.insert(0, sys.argv[1])
+import orch, orch_failure
+print(json.dumps(orch_failure._refusal_run_recorded(orch, json.loads(sys.argv[2]), "demo", "item-1", "implementer", "run%2D2")))`,
+      custom,
+    );
+    assert.equal(refusalRecorded(custom, "demo", "item-1", "implementer", "run%2D2"), pyCorrupt);
+    assert.equal(pyCorrupt, true);
+    expectDefer(() => scanRefusals(custom, "demo", "item-1", "implementer", "run%2D2"));
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+void test("openTarget enforces F3/F8 guards and appendRow seals and deduplicates on custom ledger", () => {
+  const box = makeSandbox();
+  try {
+    const custom = join(box.home, "other.jsonl");
+    const target = openTarget(box.dir, custom, box.env.assetsPath, box.env.env, true);
+    assert.equal(target.real, custom);
+    const row = {
+      ts: "2026-06-15T12:00:00+00:00",
+      event: "friction",
+      repo: "demo",
+      ref: "item-1",
+      error_hash: "abc123",
+      note: "caf\u00e9",
+    };
+    appendRow(target.real, row, box.env, target.limit, true);
+    appendRow(target.real, row, box.env, target.limit, true);
+    const lines = readFileSync(custom, "utf8").trim().split("\n");
+    assert.equal(lines.length, 1);
+    assert.ok((lines[0] ?? "").includes('"note":"caf\\u00e9"'));
+    const parsed = JSON.parse(lines[0] ?? "{}") as Record<string, unknown>;
+    assert.equal(parsed.host_id, HOST.trim());
+    assert.equal(parsed.skill_version, "0.144.6");
+    assert.equal(String(parsed.idempotency_key).length, 32);
+
+    writeFileSync(custom + ".rollup", "{}");
+    expectDefer(() => openTarget(box.dir, custom, box.env.assetsPath, box.env.env, true));
+    rmSync(custom + ".rollup");
+
+    writeFileSync(
+      box.env.assetsPath,
+      BASE_ASSETS + "preferences:\n  ledger:\n    repo_aliases:\n      old: new\n",
+    );
+    expectDefer(() => openTarget(box.dir, undefined, box.env.assetsPath, box.env.env, true));
+    writeFileSync(box.env.assetsPath, BASE_ASSETS + "preferences:\n  ledger:\n    layout: split\n");
+    expectDefer(() => openTarget(box.dir, undefined, box.env.assetsPath, box.env.env, true));
+    writeFileSync(
+      box.env.assetsPath,
+      BASE_ASSETS + "harnesses:\n  codex:\n    preferences:\n      ledger: {}\n",
+    );
+    expectDefer(() => openTarget(box.dir, undefined, box.env.assetsPath, box.env.env, true));
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});

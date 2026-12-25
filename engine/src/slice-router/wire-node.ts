@@ -1,15 +1,18 @@
 import { dispatchAndWait } from "../dispatcher.ts";
 import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
-/** Node source: Slice A and Slice C. The handlers load only after the settings opt in. */
+/** Node source: Slice A, Slice B and Slice C. The handlers load only after the settings opt in. */
 async function load(): Promise<Dispatch> {
   const a = await import("./slice-a.ts");
+  const b = await import("./slice-b.ts");
   const c = await import("./slice-c.ts");
   const first = new Set<string>(a.SLICE_A_COMMANDS);
-  return (command, argv, ctx) =>
-    first.has(command)
-      ? a.dispatchSliceA(command, argv, ctx)
+  return (command, argv, ctx) => {
+    if (first.has(command)) return a.dispatchSliceA(command, argv, ctx);
+    return b.isSliceB(command)
+      ? b.dispatchSliceB(command, argv, ctx)
       : c.dispatchSliceC(command, argv, ctx);
+  };
 }
 
 /** `review-round` stays Python's; the lineage bridge follows it (#617). Node only: it needs SQLite. */

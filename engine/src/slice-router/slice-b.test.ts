@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+
+import { readRecords, recordCall } from "./record.ts";
+import { PORTED_COMMANDS, type RouteContext } from "./router.ts";
+import { due } from "./shadow.ts";
+import { SLICE_B_COMMANDS, dispatchSliceB, isSliceB, type SliceBContext } from "./slice-b.ts";
+
+const box = mkdtempSync(join(tmpdir(), "ao-slice-b-unit-"));
+after(() => rmSync(box, { recursive: true, force: true }));
+
+function makeRepo(): { dir: string; base: string } {
+  const dir = join(box, "repo");
+  mkdirSync(dir, { recursive: true });
+  const env = {
+    PATH: process.env.PATH ?? "",
+    HOME: box,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.invalid",
+    GIT_AUTHOR_DATE: "2026-12-01T00:00:00Z",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.invalid",
+    GIT_COMMITTER_DATE: "2026-12-01T00:00:00Z",
+  };
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main", "--template=");
+  writeFileSync(join(dir, "a.txt"), "hello\n");
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  return { dir, base: git("rev-parse", "HEAD") };
+}
+
+const repo = makeRepo();
+
+function ctx(route: Partial<RouteContext> = {}, more: Partial<SliceBContext> = {}): SliceBContext {
+  return {
+    cwd: repo.dir,
+    home: box,
+    route: {
+      assets: { preferences: { runtime: { engine: "ts" } } },
+      env: { PATH: process.env.PATH ?? "", HOME: box },
+      nativeAvailable: true,
+      nodeAvailable: true,
+      ...route,
+    },
+    ...more,
+  };
+}
+
+void test("SLICE_B_COMMANDS contains only scope and PORTED_COMMANDS includes it", () => {
+  assert.deepEqual([...SLICE_B_COMMANDS], ["scope"]);
+  assert.equal(isSliceB("scope"), true);
+  assert.equal(isSliceB("select"), false);
+  assert.equal(isSliceB("history"), false);
+  assert.ok(PORTED_COMMANDS.includes("scope"));
+});
+
+void test("dispatcher respects router engine, overrides, and command membership", () => {
+  assert.deepEqual(dispatchSliceB("scope", ["--base", repo.base], ctx({ assets: {} })), {
+    status: "defer",
+    reason: "runtime engine python",
+  });
+  assert.deepEqual(
+    dispatchSliceB(
+      "scope",
+      ["--base", repo.base],
+      ctx({
+        assets: {
+          preferences: { runtime: { engine: "ts", slice_overrides: { scope: "python" } } },
+        },
+      }),
+    ),
+    { status: "defer", reason: "explicit override" },
+  );
+  assert.deepEqual(dispatchSliceB("select", [], ctx()), {
+    status: "defer",
+    reason: "not a Slice B command",
+  });
+});
+
+void test("dispatcher runs scope, preserves silent defers, and catches thrown errors", () => {
+  const ok = dispatchSliceB("scope", ["--base", repo.base], ctx());
+  assert.deepEqual(ok, { status: "handled", exitCode: 0, stdout: "action: ok\n", stderr: "" });
+
+  const deferred = dispatchSliceB(
+    "scope",
+    ["--base", repo.base, "--task", "implementation"],
+    ctx(),
+  );
+  assert.deepEqual(deferred, { status: "defer", reason: "scope --task needs Python" });
+
+  const execThrows = dispatchSliceB(
+    "scope",
+    ["--base", repo.base],
+    ctx(
+      {},
+      {
+        exec: () => {
+          throw new Error("boom");
+        },
+      },
+    ),
+  );
+  assert.deepEqual(execThrows, { status: "defer", reason: "scope diff needs Python" });
+
+  const badCtx = ctx();
+  Object.defineProperty(badCtx, "home", {
+    get: () => {
+      throw new Error("boom");
+    },
+  });
+  const boom = dispatchSliceB("scope", ["--base", repo.base], badCtx);
+  assert.deepEqual(boom, { status: "defer", reason: "handler failed: boom" });
+});
+
+void test("record.ts REASONS buckets all fixed scope defer reasons", () => {
+  const state = join(box, "state");
+  const env = { HOME: box, XDG_STATE_HOME: state };
+  const reasons = [
+    "not a Slice B command",
+    "scope --idempotency-key needs Python",
+    "scope --task needs Python",
+    "scope criss-cross history needs Python",
+    "scope implementation receipt needs Python",
+    "scope compatibility warning needs Python",
+    "scope unsafe base needs Python",
+    "scope invalid --expect glob needs Python",
+    "scope diff needs Python",
+  ];
+  for (const reason of reasons) {
+    recordCall(env, ["scope", "--base", "main"], Date.now(), { defer: reason });
+  }
+  const { records, skipped } = readRecords(env);
+  assert.equal(skipped, 0);
+  assert.deepEqual(
+    records.map((row) => row.defer),
+    reasons,
+  );
+});
+
+void test("shadow FORMS accepts only read-only scope forms", () => {
+  const env = { HOME: box, XDG_STATE_HOME: join(box, "shadow-state"), AO_ENGINE_SHADOW: "1" };
+  const allowed = [
+    ["scope", "--base", "main"],
+    ["scope", "--base=main", "--full"],
+    ["scope", "--base", "main", "--head", "a".repeat(40), "--max-files", "5", "--max-lines", "100"],
+    ["scope", "--base", "main", "--expect", "src/**", "docs/", "--repo", repo.dir],
+    ["scope", "--base", "main", "--repo-dir", repo.dir],
+  ];
+  const rejected = [
+    ["scope", "--base", "main", "--author", "claude:claude-opus-5-5"],
+    ["scope", "--base", "main", "--author-role", "implementer"],
+    ["scope", "--base", "main", "--ref", "item-7"],
+    ["scope", "--base", "main", "--task", "implementation"],
+    ["scope", "--base", "main", "--au=claude:claude-opus-5-5"],
+    ["scope", "--base", "main", "--re=item-7"],
+    ["scope", "--base", "main", "--ledger", "ledger.jsonl"],
+    ["scope", "--base", "main", "--"],
+    ["scope", "--base", "main", "-h"],
+    ["scope", "--base", "--author"],
+  ];
+  for (const argv of allowed) {
+    assert.equal(
+      due(env, argv, repo.dir, () => 0),
+      "compare",
+      argv.join(" "),
+    );
+  }
+  for (const argv of rejected) {
+    assert.equal(
+      due(env, argv, repo.dir, () => 0),
+      undefined,
+      argv.join(" "),
+    );
+  }
+});
