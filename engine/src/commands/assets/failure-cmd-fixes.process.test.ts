@@ -105,7 +105,7 @@ await test("F1: busy ledger.jsonl.write.lock.sqlite defers cleanly without trigg
   assert.equal(readFileSync(box.ledger, "utf8"), initial);
 });
 
-await test("F2: active harness refusal overlay defers silently before any write", (t) => {
+await test("F2: active harness refusal overlay handles refusal matching Python", (t) => {
   const assets = [
     "version: 1",
     "providers:",
@@ -140,14 +140,9 @@ await test("F2: active harness refusal overlay defers silently before any write"
     ],
     box.env,
   );
-  assert.equal(res.status, "defer", `expected defer, got ${JSON.stringify(res)}`);
-  assert.ok(res.reason.includes("harness refusal overlay"), res.reason);
-  assert.equal(writeGuard(["failure"]), undefined);
-  assert.equal(readFileSync(box.ledger, "utf8"), initial);
-  assert.deepEqual(
-    readdirSync(box.home).filter((n) => n.includes(".lock")),
-    [],
-  );
+  assert.equal(res.status, "handled", res.status === "defer" ? res.reason : "");
+  assert.equal(res.exitCode, 0);
+  assert.ok(res.stdout.includes("--failure-class refusal"), res.stdout);
 });
 
 await test("F3: empty --ledger and --repo defer cleanly before any write", (t) => {

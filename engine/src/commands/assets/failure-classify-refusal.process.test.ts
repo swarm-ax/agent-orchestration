@@ -212,9 +212,10 @@ print(json.dumps(out))`,
     assert.equal(capabilityFailure(actual.cls, text) ?? null, expected.cap, `case ${i} cap`);
   }
 
-  expectDefer(() =>
-    classifyFailure("quota exceeded, resets at 3pm", NOW_MS, { timeZone: "America/New_York" }),
-  );
+  const z = classifyFailure("quota exceeded, resets at 3pm", NOW_MS, {
+    timeZone: "America/New_York",
+  });
+  assert.equal(z.resetOff, -240);
   assert.ok(REFUSAL_FIELD_RE instanceof RegExp);
 });
 

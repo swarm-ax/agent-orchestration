@@ -507,27 +507,6 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
       argv: ["boom", "--ref", "d3", "--role", "implementer", "--now", "yesterday"],
     },
     {
-      name: "repo-known",
-      argv: ["boom", "--ref", "d4", "--role", "implementer"],
-      policy: "# O\n\n- Repo-name: sample-repo\n- Known failures: foo=>rerun\n",
-    },
-    {
-      name: "repo-refusal",
-      argv: ["boom", "--ref", "d5", "--role", "implementer"],
-      policy: "# O\n\n- Repo-name: sample-repo\n- Refusal: retries=2\n",
-    },
-    {
-      name: "repo-ledger",
-      argv: ["boom", "--ref", "d6", "--role", "implementer"],
-      policy: "# O\n\n- Repo-name: sample-repo\n- Ledger: friction_default_severity=P2\n",
-    },
-    { name: "capped-no-role", argv: ["boom", "--ref", "d7"], assets: CAP_ASSETS },
-    {
-      name: "quota-tz",
-      argv: ["quota exceeded; resets in 1 hour", "--ref", "d8", "--role", "implementer"],
-      assets: "version: 1\npreferences:\n  quota_reset_timezone: UTC\nproviders:\n  - id: claude\n",
-    },
-    {
       name: "corrupt-refusal-ledger",
       argv: [
         "finish_reason=policy_block",

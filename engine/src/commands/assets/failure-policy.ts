@@ -20,12 +20,6 @@ const DELAY_RE = re(
   "i",
 );
 const REQ_RE = re(String.raw`\brequested[:=]?\s+(\d{1,18}(?:,\d{3})*)\b`, "i");
-const REL_RE = re(String.raw`(?:resets?|try again)\s+in\s+`, "i");
-const ISO_RE = re(String.raw`\d{4}-\d{2}-\d{2}[T\s]\d{1,2}:\d{2}(?::\d{2})?(Z|[+-]\d{2}:?\d{2})`);
-const ZONE_RE = re(String.raw`\((UTC|GMT|[A-Za-z_][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+)\)`);
-const RETRO_RE = re(
-  String.raw`^(?:navigation|automated-checks|coding-standards|agents-md|tool-economy|no-ops|information-access|refusal|unknown)\Z`,
-);
 const POL_ORDER = ["ending", "spend-first", "normal", "preserve", "avoid"];
 export const WS_RE = re(String.raw`\s+`, "g");
 export const WRITE_FAIL_NOTE =
@@ -107,14 +101,16 @@ export function loadPolicyKnown(
   repoArg: string | undefined,
   repoDir: string,
   rootDir: string,
-): [fc.KnownEntry[], string[]] | res.CommandResult {
+):
+  | [fc.KnownEntry[], string[], Record<string, unknown>, { category?: string; severity?: string }]
+  | res.CommandResult {
   const own = openPolicy(repoDir);
   const pol = own.found || rootDir === repoDir ? own : openPolicy(rootDir);
-  if (pol.fields.has("Refusal") || pol.fields.has("Ledger"))
-    res.deferNow("repo policy override needs Python");
+  const refusal = fc.cfg.parsePolicyRefusal(pol.fields.get("Refusal"));
+  const ledger = fc.cfg.parsePolicyLedger(pol.fields.get("Ledger"));
   if (knownArgs.length > 0) {
     try {
-      return [fc.parseKnown(knownArgs), []];
+      return [fc.parseKnown(knownArgs), [], refusal, ledger];
     } catch (e) {
       if (res.deferralReason(e) !== undefined) throw e;
       const msg = e instanceof Error ? e.message : String(e);
@@ -124,28 +120,24 @@ export function loadPolicyKnown(
       ]);
     }
   }
-  if (pol.fields.has("Known failures")) res.deferNow("repo Known failures needs Python");
-  return [[], !pol.found && repoArg !== undefined ? [`no repo policy found in ${repoArg}`] : []];
-}
-
-function checkRefusalOverlay(ctx: Ctx): void {
-  const hs = ctx.view.assets.get("harnesses");
-  const h =
-    hs instanceof Map
-      ? openThread({ cwd: ctx.env.cwd, assetsPath: ctx.view.path, env: ctx.env.env }).harness
-      : undefined;
-  const own = hs instanceof Map && h !== undefined ? hs.get(h) : undefined;
-  const prefs = own instanceof Map ? own.get("preferences") : undefined;
-  if (prefs instanceof Map && prefs.has("refusal"))
-    res.deferNow("harness refusal overlay needs Python");
+  const kf = pol.fields.get("Known failures");
+  if (kf !== undefined && kf !== "") {
+    const parsed = fc.cfg.parsePolicyKnownFailures(kf, fc.RERUN_ACTION_TEXT);
+    return [parsed.known, parsed.notes, refusal, ledger];
+  }
+  return [
+    [],
+    !pol.found && repoArg !== undefined ? [`no repo policy found in ${repoArg}`] : [],
+    refusal,
+    ledger,
+  ];
 }
 
 export function classify(
   ctx: Ctx,
   known: readonly fc.KnownEntry[],
 ): [fc.ClassifyResult, string | undefined] {
-  checkRefusalOverlay(ctx);
-  const { env, view, p, pool, now, file, text } = ctx;
+  const { env, view, p, pool, now, file } = ctx;
   const cat = openCatalog({ cwd: env.cwd, assetsPath: file, env: env.env });
   const fam =
     p.model !== undefined && p.model !== ""
@@ -160,36 +152,29 @@ export function classify(
     refusals: fc.compileRefusalPatterns(cat, view.assets, sel, false),
     refusalText: fc.compileRefusalPatterns(cat, view.assets, sel, true),
   });
-  if (clsRes.cls === "quota" && clsRes.resetMs === null && !REL_RE.test(text) && ZONE_RE.test(text))
-    res.deferNow("quota reset timezone needs Python");
   return [clsRes, sel.modelFamily ?? sel.family];
 }
 
-const resetStr = (text: string, ms: number | null, off: number): string => {
-  if (ms === null) return "unknown";
-  if (REL_RE.test(text)) return formatIso(ms, off);
-  const t = ISO_RE.exec(text)?.[1];
-  if (t === "Z") return formatIso(ms, 0);
-  if (t !== undefined)
-    return formatIso(
-      ms,
-      (t[0] === "-" ? -1 : 1) * (Number(t.slice(1, 3)) * 60 + Number(t.slice(-2))),
-    );
-  return formatIso(ms, ["UTC", "GMT"].includes(ZONE_RE.exec(text)?.[1] ?? "") ? 0 : off);
-};
+const resetStr = (ms: number | null, off: number, explicitOff?: number): string =>
+  ms === null ? "unknown" : formatIso(ms, explicitOff ?? off);
 
 export function frictionRow(
   ctx: Ctx,
   repo: string,
   cls: string,
   ev: { error_excerpt: string; error_hash: string },
+  ledgerOverride?: { category?: string; severity?: string },
 ): Record<string, unknown> {
   const { env, view, p, now, ref, text } = ctx;
   const rc = str(preference(view.assets, "ledger.friction_default_category"));
   const rs = str(preference(view.assets, "ledger.friction_default_severity"));
   const cat =
-    fc.FAILURE_CATEGORIES[cls] ?? (rc !== undefined && RETRO_RE.test(rc) ? rc : "unknown");
-  const sev = rs !== undefined && ["P0", "P1", "P2", "P3"].includes(rs) ? rs : "P3";
+    fc.FAILURE_CATEGORIES[cls] ??
+    ledgerOverride?.category ??
+    (rc !== undefined && fc.cfg.RETRO_RE.test(rc) ? rc : "unknown");
+  const sev =
+    ledgerOverride?.severity ??
+    (rs !== undefined && ["P0", "P1", "P2", "P3"].includes(rs) ? rs : "P3");
   const row: Record<string, unknown> = {
     ts: now.ts,
     event: "friction",
@@ -213,14 +198,33 @@ export function frictionRow(
   return row;
 }
 
-export function refusalOpts(a: YamlMap): { retries: number; reword: boolean; maxFamilies: number } {
+export const withHarnessPrefs = (
+  env: { cwd: string; env: Readonly<Record<string, string | undefined>> },
+  view: { assets: YamlMap; path: string },
+): YamlMap =>
+  fc.cfg.mergeHarnessPrefs(
+    view.assets,
+    openThread({ cwd: env.cwd, assetsPath: view.path, env: env.env }).harness,
+  );
+export const activeRole = fc.cfg.activeRole;
+
+export function refusalOpts(
+  a: YamlMap,
+  override?: Record<string, unknown>,
+): { retries: number; reword: boolean; maxFamilies: number } {
   const r = preference(a, "refusal.retries");
   const rw = preference(a, "refusal.reword_first");
   const mf = preference(a, "refusal.max_families");
   return {
-    retries: isInt(r) ? r : 1,
-    reword: typeof rw === "boolean" ? rw : true,
-    maxFamilies: isInt(mf, 1) ? mf : 2,
+    retries: typeof override?.retries === "number" ? override.retries : isInt(r) ? r : 1,
+    reword:
+      typeof override?.reword_first === "boolean"
+        ? override.reword_first
+        : typeof rw === "boolean"
+          ? rw
+          : true,
+    maxFamilies:
+      typeof override?.max_families === "number" ? override.max_families : isInt(mf, 1) ? mf : 2,
   };
 }
 
@@ -276,10 +280,10 @@ export function actionLines(
     number,
   ],
 ): string[] {
-  const [repo, role, { cls, knownHit: hit, resetMs }, notes, capped, bad, seen, n] = a;
+  const [repo, role, { cls, knownHit: hit, resetMs, resetOff }, notes, capped, bad, seen, n] = a;
   const resv = capped ? `; ${fc.RESERVE_BEFORE_RETRY}` : "";
   const cr = capped ? `; for any child retry, ${fc.RESERVE_BEFORE_RETRY}` : "";
-  const rs = resetStr(ctx.text, resetMs, ctx.now.off);
+  const rs = resetStr(resetMs, ctx.now.off, resetOff);
   const h = (o: string) => hint(o, cls, repo, ctx.ref, role);
   const lines = headLines(ctx, cls, n, notes, bad);
   if (hit !== undefined)

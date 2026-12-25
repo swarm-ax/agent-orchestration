@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
-import { lstatSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { parseYaml } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { toplevel } from "../ledger/log-repo.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { handoffText } from "../plans/handoff-text.ts";
 import { deferNow } from "../shared/result.ts";
+import { expandUser } from "./failure-config.ts";
 
 export type FailureEnv = {
   cwd: string;
@@ -147,15 +147,11 @@ export function nowOf(
 
 export function checkLocalCat(assetsPath: string): void {
   const path = join(dirname(assetsPath), "catalog.local.yaml");
-  if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return;
-  const raw = textOf(readBounded(path, 1024 * 1024), 1024 * 1024);
-  if (raw === undefined) deferNow("catalog.local.yaml needs Python");
-  const parsed = parseYaml(raw);
-  if (
-    parsed instanceof Map &&
-    (parsed.has("refusal_text_patterns") || parsed.has("refusal_patterns"))
-  )
-    deferNow("catalog.local.yaml refusal patterns need Python");
+  const info = statSync(path, { throwIfNoEntry: false });
+  if (info === undefined) return;
+  if (!info.isFile() || info.size > 1024 * 1024) deferNow("catalog.local.yaml needs Python");
+  if (textOf(readBounded(path, 1024 * 1024), 1024 * 1024) === undefined)
+    deferNow("catalog.local.yaml needs Python");
 }
 
 export function resolveRepoDir(
@@ -164,8 +160,7 @@ export function resolveRepoDir(
   env: Readonly<Record<string, string | undefined>>,
 ): string {
   if (repo === undefined || repo === "") return toplevel({ cwd, env }) ?? cwd;
-  if (repo.startsWith("~")) deferNow("~ in --repo needs Python");
-  const dir = resolve(cwd, repo);
+  const dir = resolve(cwd, expandUser(repo, env.HOME));
   let isDir = false;
   try {
     isDir = statSync(dir).isDirectory();
