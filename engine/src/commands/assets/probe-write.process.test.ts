@@ -243,6 +243,25 @@ await test("N2 regression: expired provider with still-exhausted group matches k
   assertMatchesPython(t, content, (f) => ["--assets", f, "--now", NOW], { label: "n2-key-order" });
 });
 
+await test("F1 regression: expired provider with only unprobed group matches Python", (t) => {
+  const content = [
+    "version: 1",
+    "updated: 2026-12-24T00:00:00+00:00",
+    "providers:",
+    "  - id: manual-part",
+    "    status: exhausted",
+    "    exhausted_until: 2026-12-25T10:00:00+00:00",
+    "    groups:",
+    "      - name: g0",
+    "        models: [m0]",
+    "        window: weekly",
+    "        policy: avoid",
+    "        unprobed: true",
+    "",
+  ].join("\n");
+  assertMatchesPython(t, content, (f) => ["--assets", f, "--now", NOW], { label: "f1-unprobed" });
+});
+
 await test("F5 regression: expired lockout output caps at 10 lines matching Python", (t) => {
   assertMatchesPython(t, TWELVE_EXPIRED_ASSETS, (f) => ["--assets", f, "--now", NOW], {
     label: "f5-capped",

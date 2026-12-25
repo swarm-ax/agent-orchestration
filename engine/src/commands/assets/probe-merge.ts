@@ -124,9 +124,10 @@ function clearPart(
 ): string[] {
   if (clearedNames.length === 0 && !pExp) return lines;
   const dropR = tsOf(p.get("resets_at"), ctx.now) <= ctx.now.ms ? ["resets_at"] : [];
-  const best = summarize(groups, ctx.now);
+  const sum = summarize(groups, ctx.now);
+  const best = sum.size > 0 ? sum : p;
   const keepErr = isErrEx(p) && !pExp;
-  const stAfter = keepErr ? "exhausted" : (strOf(best.size > 0 ? best : p, "status") ?? "ok");
+  const stAfter = keepErr ? "exhausted" : (strOf(best, "status") ?? "ok");
   const fields: Record<string, YamlFieldValue> = { groups: groups.map(toField) };
   const clear = keepErr ? dropR : [...dropR, "status_note", "unparsed"];
   const until = strOf(best, "exhausted_until") ?? strOf(best, "resets_at");
