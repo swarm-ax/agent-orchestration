@@ -96,18 +96,23 @@ void test("case 1: python3 by name in PATH fails with ENOENT", () => {
   }
 });
 
-void test("case 2: absolute path to absent python3 fails with ENOENT", () => {
+void test("case 2: absolute path python3 is caught by self-check even when not on PATH", () => {
   const dir = makeTmp("ao-c2-");
-  const absent = join(dir, "usr/bin/python3");
+  const absPy = join(dir, "usr/bin/python3");
+  fs.mkdirSync(join(dir, "usr/bin"), { recursive: true });
+  fs.writeFileSync(absPy, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const launcher = makeFakeLauncher(
     dir,
-    `if [ "$1" = "select" ]; then "${absent}" -c "print(1)"; exit $?; fi\nexec sh "${defaultLauncher}" "$@"`,
+    `if [ "$1" = "select" ]; then "${absPy}" -c "print(1)"; exit $?; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
-  const ctx = runSmoke({ launcher });
+  const ctx = runSmoke({
+    launcher,
+    env: { AO_SMOKE_SELF_CHECK_ROOT: dir },
+  });
   try {
     assert.equal(ctx.res.status, 1, ctx.out);
-    assert.match(ctx.out, /FAIL select:/u);
-    assert.match(ctx.out, /exit 127/u);
+    assert.match(ctx.out, /FAIL self-check:/u);
+    assert.ok(ctx.out.includes(absPy), `expected ${absPy} in:\n${ctx.out}`);
   } finally {
     cleanup(ctx.root);
     cleanup(dir);
@@ -398,6 +403,87 @@ void test("contract: kills TERM-ignoring hung launcher promptly with SIGKILL", (
   } finally {
     cleanup(ctx.root);
     cleanup(dir);
+  }
+});
+
+void test("F2: self-check fails closed when find exits non-zero (exit 2)", () => {
+  const bin = makeTmp("ao-f2-find-");
+  fs.writeFileSync(join(bin, "find"), "#!/bin/sh\necho 'permission denied' >&2\nexit 2\n", {
+    mode: 0o755,
+  });
+  const ctx = runSmoke({
+    env: { PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` },
+  });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /FAIL self-check:/u);
+    assert.match(ctx.out, /find exited 2/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(bin);
+  }
+});
+
+void test("F2: self-check fails closed when sh exits non-zero", () => {
+  const bin = makeTmp("ao-f2-sh-");
+  const badSh = join(bin, "sh");
+  fs.writeFileSync(badSh, "#!/bin/sh\necho 'shell error' >&2\nexit 3\n", { mode: 0o755 });
+  const ctx = runSmoke({ env: { AO_SMOKE_SELF_CHECK_SH: badSh } });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /FAIL self-check:/u);
+    assert.match(ctx.out, /command -v exited 3/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(bin);
+  }
+});
+
+void test("F4: verifyHybrid kills TERM-ignoring hung bundle with SIGKILL", () => {
+  const dir = makeTmp("ao-f4-hyb-");
+  const bundle = makeFakeBundle(
+    dir,
+    `import process from "node:process";
+if (process.env.AO_ENGINE === "hybrid") {
+  process.on("SIGTERM", () => {});
+  setTimeout(() => {}, 60_000);
+} else if (process.argv[2] === "select") {
+  process.stderr.write("orch.py select: error: the following arguments are required:\\n");
+  process.exit(2);
+} else {
+  process.stderr.write("Cannot run Python dispatcher: spawn python3 ENOENT\\n");
+  process.exit(1);
+}`,
+  );
+  const start = Date.now();
+  const ctx = runSmoke({ bundle, timeout: 40_000 });
+  const elapsed = Date.now() - start;
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /hybrid process terminated by signal or timeout/u);
+    assert.ok(elapsed < 30_000, `expected <30s SIGKILL, took ${elapsed}ms`);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+void test("F4: self-check kills TERM-ignoring hung find with SIGKILL", () => {
+  const bin = makeTmp("ao-f4-find-");
+  fs.writeFileSync(join(bin, "find"), "#!/bin/sh\ntrap '' TERM\nsleep 60\n", { mode: 0o755 });
+  const start = Date.now();
+  const ctx = runSmoke({
+    env: { PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` },
+    timeout: 40_000,
+  });
+  const elapsed = Date.now() - start;
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /FAIL self-check:/u);
+    assert.ok(elapsed < 30_000, `expected <30s SIGKILL, took ${elapsed}ms`);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(bin);
   }
 });
 
