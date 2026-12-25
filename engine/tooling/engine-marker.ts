@@ -183,10 +183,8 @@ export function runEngineMarker(root: string, options: MarkerOptions = {}): Mark
       (options.headRef ?? "HEAD") === "HEAD" &&
       inputs.length > 0 &&
       runGit(root, ["diff", "--name-only", "-z", "HEAD", "--", ...inputs]) !== "";
-    return {
-      exitCode: 0,
-      output: dirty ? "commit first, then run pnpm -C engine engine:marker again" : "",
-    };
+    const msg = dirty ? "commit first, then run pnpm -C engine engine:marker again" : "";
+    return { exitCode: 0, output: msg };
   }
   if (res.status !== "missing") return { exitCode: 0, output: "" };
   if (options.check === true) return { exitCode: 1, output: res.message ?? "" };
@@ -195,9 +193,10 @@ export function runEngineMarker(root: string, options: MarkerOptions = {}): Mark
   const fullPath = join(root, res.markerPath);
   const st = lstatOpt(fullPath);
   if (st !== undefined) {
-    return isMarkerStat(st)
-      ? { exitCode: 0, output: res.markerPath }
-      : { exitCode: 2, output: `remove ${res.markerPath}: not an empty regular file` };
+    const msg = isMarkerStat(st)
+      ? `marker ${res.headHash} already exists in the base: remove a superseded marker or add a change that gives a new S`
+      : `remove ${res.markerPath}: not an empty regular file`;
+    return { exitCode: 2, output: msg };
   }
   fs.mkdirSync(join(root, MARKER_DIR), { recursive: true });
   fs.closeSync(fs.openSync(fullPath, CREATE_FLAGS, 0o644));
@@ -215,13 +214,9 @@ if (import.meta.main) {
   });
   const root = v.root !== undefined ? resolve(v.root) : resolve(import.meta.dirname, "../..");
   try {
-    const { exitCode, output } = runEngineMarker(root, {
-      check: v.check,
-      baseRef: v.base,
-      headRef: v.head,
-    });
-    if (output !== "") (exitCode === 2 ? console.error : console.log)(output);
-    process.exitCode = exitCode;
+    const r = runEngineMarker(root, { check: v.check, baseRef: v.base, headRef: v.head });
+    if (r.output !== "") (r.exitCode === 2 ? console.error : console.log)(r.output);
+    process.exitCode = r.exitCode;
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
     process.exitCode = 2;

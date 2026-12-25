@@ -250,7 +250,8 @@ void test("editing native.ts imports, reachable files, build chain, or workflow 
     ".nvmrc",
   ];
   for (const path of buildChainPaths) {
-    const mutated = { ...original, [path]: `${original[path] ?? ""}# bump\n` };
+    const suffix = path.endsWith(".ts") ? "// bump\n" : "# bump\n";
+    const mutated = { ...original, [path]: `${original[path] ?? ""}${suffix}` };
     assert.notEqual(
       computeSourceHash(snapshotOf(mutated)).hash,
       baseHash.hash,

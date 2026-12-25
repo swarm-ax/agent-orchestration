@@ -21,7 +21,10 @@ const WORKFLOW_PINS: readonly PinRule[] = [
 const RELEASE_PINS: readonly PinRule[] = [
   ...WORKFLOW_PINS,
   ["build-targets", /\bfor\s+target\s+in\s+([^;\n]+)/gu],
-  ["native-build-cmd", /^\s*(node\s+tooling\/native-build\.ts[^\n]*(?:\\\n[^\n]*)*)/gmu],
+  [
+    "native-build-cmd",
+    /^\s*(node\s+tooling\/native-build\.ts(?:[^\n\\]|\\(?!\n))*(?:\\\n(?:[^\n\\]|\\(?!\n))*)*)/gmu,
+  ],
   [
     "compiler-env",
     /^\s*(?:export\s+)?((?:AO_BUILD_|ZIG_|SCRIPTC_|CC|CXX|CFLAGS|LDFLAGS)\w*=[^\n]+)/gmu,
@@ -47,6 +50,7 @@ export const SOURCE_HASH_INPUTS: readonly SourceHashInput[] = [
 type AstNode = { type: string; [key: string]: unknown };
 type OxcResult = {
   program: AstNode;
+  errors: readonly { message: string }[];
   module: {
     staticImports: readonly { moduleRequest: { value: string } }[];
     staticExports: readonly { entries: readonly { moduleRequest: { value: string } | null }[] }[];
@@ -89,7 +93,8 @@ function walkDynamic(v: unknown, specs: string[]): void {
 }
 
 export function extractRelativeImports(source: string, filename = "file.ts"): string[] {
-  const { program, module: mod } = parseSync(filename, source);
+  const { program, module: mod, errors } = parseSync(filename, source);
+  if (errors.length > 0) throw new Error(`parse error in ${filename}: ${errors[0]?.message ?? ""}`);
   const specs: string[] = [];
   for (const imp of mod.staticImports)
     if (isRel(imp.moduleRequest.value)) specs.push(imp.moduleRequest.value);
