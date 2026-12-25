@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -29,13 +37,16 @@ function initFixtureRepo(t: test.TestContext): string {
   git(root, "config", "user.name", "Test");
   writeFiles(root, {
     ".nvmrc": "26.15.0\n",
-    ".github/workflows/native-engine.yml": "      - run: pip install ziglang==0.16.0\n          node-version-file: .nvmrc\n",
-    ".github/workflows/engine-release.yml": "      - run: pip install ziglang==0.16.0\n          node-version-file: .nvmrc\n",
+    ".github/workflows/native-engine.yml":
+      "      - run: pip install ziglang==0.16.0\n          node-version-file: .nvmrc\n",
+    ".github/workflows/engine-release.yml":
+      "      - run: pip install ziglang==0.16.0\n          node-version-file: .nvmrc\n",
     "engine/package.json": '{"name":"agent-orchestration-engine"}\n',
     "engine/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
     "engine/pnpm-workspace.yaml": "engineStrict: true\n",
     "engine/tsconfig.json": '{"compilerOptions":{"strict":true}}\n',
-    "engine/tooling/native-build.ts": 'import { scratchRoot } from "./scratch-root.ts";\nexport const r = scratchRoot();\n',
+    "engine/tooling/native-build.ts":
+      'import { scratchRoot } from "./scratch-root.ts";\nexport const r = scratchRoot();\n',
     "engine/tooling/scratch-root.ts": 'export const scratchRoot = () => "/tmp";\n',
     "engine/tooling/cross/package.json": "{}\n",
     "engine/tooling/cross/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
@@ -64,9 +75,10 @@ void test("write mode creates an empty hex marker idempotently and --check enfor
   assert.equal(missing.status, 1, missing.stderr);
   const lines = missing.stdout.trim().split("\n");
   assert.equal(lines.length, 1);
-  const match = /^add (skills\/agent-orchestration\/engine-changes\/([0-9a-f]{12,64})): run pnpm -C engine engine:marker$/u.exec(
-    lines[0] ?? "",
-  );
+  const match =
+    /^add (skills\/agent-orchestration\/engine-changes\/([0-9a-f]{12,64})): run pnpm -C engine engine:marker$/u.exec(
+      lines[0] ?? "",
+    );
   assert.ok(match, `unexpected check line: ${lines[0] ?? ""}`);
   const markerRel = match[1] ?? "";
   assert.equal(existsSync(join(root, markerRel)), false);
@@ -150,7 +162,11 @@ void test("merge_group and stale PRs behind main do not fail for other people's 
   const forkPoint = git(root, "rev-parse", "HEAD");
 
   git(root, "checkout", "-qb", "pr/other", forkPoint);
-  writeFiles(root, { "engine/src/other.ts": "export const other = 1;\n", "engine/src/native.ts": 'import { main } from "./main.ts";\nimport { other } from "./other.ts";\nvoid main(); void other;\n' });
+  writeFiles(root, {
+    "engine/src/other.ts": "export const other = 1;\n",
+    "engine/src/native.ts":
+      'import { main } from "./main.ts";\nimport { other } from "./other.ts";\nvoid main(); void other;\n',
+  });
   git(root, "add", ".");
   git(root, "commit", "-qm", "other engine PR");
   assert.equal(runEngineMarker(root, { check: false, baseRef: "origin/main" }).exitCode, 0);
@@ -160,7 +176,9 @@ void test("merge_group and stale PRs behind main do not fail for other people's 
   git(root, "update-ref", "refs/remotes/origin/main", newMain);
 
   git(root, "checkout", "-qb", "pr/docs-behind", forkPoint);
-  writeFiles(root, { "skills/agent-orchestration/SKILL.md": "---\nname: agent-orchestration\n---\ndoc edit\n" });
+  writeFiles(root, {
+    "skills/agent-orchestration/SKILL.md": "---\nname: agent-orchestration\n---\ndoc edit\n",
+  });
   git(root, "add", ".");
   git(root, "commit", "-qm", "doc only behind main");
   assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "unchanged");
@@ -182,6 +200,42 @@ void test("merge_group and stale PRs behind main do not fail for other people's 
   const queued = evaluateMarker(root, { baseRef: newMain });
   assert.equal(queued.status, "ok");
   assert.notEqual(queued.headHash, queued.baseHash);
+
+  const viaEnv = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root], {
+    encoding: "utf8",
+    env: { ...process.env, CANDIDATE_BASE: newMain },
+  });
+  assert.equal(viaEnv.status, 0, viaEnv.stderr);
+});
+
+void test("non-empty marker files and non-revert marker deletions do not satisfy --check", (t) => {
+  const root = initFixtureRepo(t);
+  git(root, "checkout", "-qb", "feat/first");
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v2";\n' });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "first change");
+  const firstRun = runEngineMarker(root, { check: false, baseRef: "origin/main" });
+  assert.equal(firstRun.exitCode, 0);
+  const firstMarker = firstRun.output;
+  git(root, "add", ".");
+  git(root, "commit", "--amend", "--no-edit", "-q");
+  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+
+  git(root, "checkout", "-qb", "feat/nonempty", "origin/main");
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v3";\n' });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "third change");
+  const thirdEval = evaluateMarker(root, { baseRef: "origin/main" });
+  assert.equal(thirdEval.status, "missing");
+  writeFiles(root, { [thirdEval.markerPath]: "not-empty\n" });
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
+
+  git(root, "checkout", "-qb", "feat/delete-mismatch", "origin/main");
+  rmSync(join(root, firstMarker));
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v4-not-revert";\n' });
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "delete old marker with new binary");
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
 });
 
 void test("fast-gates wires engine:marker as warning-only with a would-hold counter", () => {

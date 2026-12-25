@@ -41,13 +41,16 @@ function baseRepo(): Record<string, string> {
       "          node-version-file: .nvmrc",
       "      - run: python -m pip install ziglang==0.16.0",
     ].join("\n"),
-    "engine/package.json": '{"name":"agent-orchestration-engine","devDependencies":{"scriptc":"0.5.2"}}\n',
+    "engine/package.json":
+      '{"name":"agent-orchestration-engine","devDependencies":{"scriptc":"0.5.2"}}\n',
     "engine/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
     "engine/pnpm-workspace.yaml": "engineStrict: true\n",
     "engine/tsconfig.json": '{"compilerOptions":{"strict":true}}\n',
-    "engine/tooling/native-build.ts": 'import { scratchRoot } from "./scratch-root.ts";\nexport const r = scratchRoot();\n',
+    "engine/tooling/native-build.ts":
+      'import { scratchRoot } from "./scratch-root.ts";\nexport const r = scratchRoot();\n',
     "engine/tooling/scratch-root.ts": 'export const scratchRoot = () => "/tmp";\n',
-    "engine/tooling/cross/package.json": '{"devDependencies":{"@scriptc/runtime-linux-x64-gnu":"0.5.2"}}\n',
+    "engine/tooling/cross/package.json":
+      '{"devDependencies":{"@scriptc/runtime-linux-x64-gnu":"0.5.2"}}\n',
     "engine/tooling/cross/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
     "engine/tooling/cross/pnpm-workspace.yaml": "engineStrict: true\n",
     "engine/src/native.ts": 'import { main } from "./main.ts";\nvoid main();\n',
@@ -59,7 +62,7 @@ function baseRepo(): Record<string, string> {
       "}",
     ].join("\n"),
     "engine/src/helper.ts": [
-      "export const tpl = (xs: string[]) => `[${xs.map((x) => `{\"v\":${x}}`).join(\",\")}]`;",
+      'export const tpl = (xs: string[]) => `[${xs.map((x) => `{"v":${x}}`).join(",")}]`;',
       'export { leaf } from "./leaf.ts";',
       "export const helper = () => tpl([]);",
     ].join("\n"),
@@ -104,8 +107,8 @@ void test("extractRelativeImports follows static, dynamic, and re-exports while 
   const source = [
     '// import { ghost } from "./ghost-line.ts";',
     '/* export { ghost2 } from "./ghost-block.ts"; */',
-    'const text = "import x from \'./ghost-str.ts\'";',
-    'const re = /from "\\.\/ghost-re\\.ts"/u;',
+    "const text = \"import x from './ghost-str.ts'\";",
+    'const re = /from "\\.\\/ghost-re\\.ts"/u;',
     'import { a } from "./alpha.ts";',
     'import "./side-effect.ts";',
     'const nested = `${[1].map((n) => `v:${n}`).join(",")}`;',
@@ -145,13 +148,16 @@ void test("editing native.ts imports, reachable files, build chain, or workflow 
 
   const editedImport = {
     ...original,
-    "engine/src/native.ts": 'import { main } from "./main.ts";\nimport "./unused.ts";\nvoid main();\n',
+    "engine/src/native.ts":
+      'import { main } from "./main.ts";\nimport "./unused.ts";\nvoid main();\n',
   };
   const editedImportHash = computeSourceHash(snapshotOf(editedImport));
   assert.notEqual(editedImportHash.hash, baseHash.hash);
   assert.ok(editedImportHash.files.includes("engine/src/unused.ts"));
 
-  const revertedHash = computeSourceHash(snapshotOf({ ...editedImport, "engine/src/native.ts": original["engine/src/native.ts"] ?? "" }));
+  const revertedHash = computeSourceHash(
+    snapshotOf({ ...editedImport, "engine/src/native.ts": original["engine/src/native.ts"] ?? "" }),
+  );
   assert.equal(revertedHash.fullHash, baseHash.fullHash);
 
   const reachableComment = {
@@ -183,19 +189,17 @@ void test("editing native.ts imports, reachable files, build chain, or workflow 
 
   const zigBump = {
     ...original,
-    ".github/workflows/native-engine.yml": (original[".github/workflows/native-engine.yml"] ?? "").replace(
-      "ziglang==0.16.0",
-      "ziglang==0.16.1",
-    ),
+    ".github/workflows/native-engine.yml": (
+      original[".github/workflows/native-engine.yml"] ?? ""
+    ).replace("ziglang==0.16.0", "ziglang==0.16.1"),
   };
   assert.notEqual(computeSourceHash(snapshotOf(zigBump)).hash, baseHash.hash);
 
   const releaseZigBump = {
     ...original,
-    ".github/workflows/engine-release.yml": (original[".github/workflows/engine-release.yml"] ?? "").replace(
-      "ziglang==0.16.0",
-      "ziglang==0.16.1",
-    ),
+    ".github/workflows/engine-release.yml": (
+      original[".github/workflows/engine-release.yml"] ?? ""
+    ).replace("ziglang==0.16.0", "ziglang==0.16.1"),
   };
   assert.notEqual(computeSourceHash(snapshotOf(releaseZigBump)).hash, baseHash.hash);
 });
@@ -222,14 +226,20 @@ void test("tests, docs, unreachable code, and unrelated workflow edits do not ch
 });
 
 void test("input table extends to a future bundle input with one row", () => {
-  const original = { ...baseRepo(), "engine/tooling/bundle.config.ts": "export default { minify: false };\n" };
+  const original = {
+    ...baseRepo(),
+    "engine/tooling/bundle.config.ts": "export default { minify: false };\n",
+  };
   const extendedInputs: readonly SourceHashInput[] = [
     ...SOURCE_HASH_INPUTS,
     { kind: "file", path: "engine/tooling/bundle.config.ts" },
   ];
   const before = computeSourceHash(snapshotOf(original), extendedInputs);
   const after = computeSourceHash(
-    snapshotOf({ ...original, "engine/tooling/bundle.config.ts": "export default { minify: true };\n" }),
+    snapshotOf({
+      ...original,
+      "engine/tooling/bundle.config.ts": "export default { minify: true };\n",
+    }),
     extendedInputs,
   );
   assert.notEqual(after.hash, before.hash);
