@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 import { ASSETS_ENV, assetsPath, loadAssets, type ReadBytes } from "../core/entry.ts";
 import { parseYaml, type YamlMap } from "../core/yaml.ts";
@@ -202,13 +202,24 @@ export function tryLoadAssetsMap(
 ): YamlMap | undefined {
   try {
     const exp = nonEmpty(explicitPath);
-    const t =
-      exp !== undefined
+    const rd = read ?? readRegular;
+    if (exp !== undefined) {
+      const home = exp.startsWith("~/") ? nonEmpty(env.HOME) : undefined;
+      const t = !exp.startsWith("~")
         ? resolve(cwd, exp)
-        : (env.HOME ?? "") !== "" || nonEmpty(env[ASSETS_ENV]) !== undefined
-          ? assetsPath(env, env.HOME ?? "")
+        : home !== undefined
+          ? resolve(cwd, join(home, exp.slice(2)))
           : undefined;
-    const loaded = t === undefined ? undefined : loadAssets(t, read ?? readRegular);
+      const bytes = t !== undefined ? rd(t) : undefined;
+      const loaded =
+        t !== undefined && bytes !== undefined ? loadAssets(t, () => bytes) : undefined;
+      return loaded?.ok === true ? loaded.assets : undefined;
+    }
+    const t =
+      (env.HOME ?? "") !== "" || nonEmpty(env[ASSETS_ENV]) !== undefined
+        ? assetsPath(env, env.HOME ?? "")
+        : undefined;
+    const loaded = t === undefined ? undefined : loadAssets(t, rd);
     return loaded?.ok === true ? loaded.assets : undefined;
   } catch {
     return undefined;
