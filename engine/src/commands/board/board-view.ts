@@ -114,6 +114,7 @@ export function planBoard(
   names: readonly string[],
   folded: StatePrefixes | undefined,
   read: () => readonly Plan[],
+  advisory?: string,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -130,7 +131,7 @@ export function planBoard(
   if (views.some((view) => view.stale && view.plan.owner !== null))
     deferNow("nudge offers need Python");
   noAlerts(pdir);
-  return report(ctx, all, views);
+  return report(ctx, all, views, advisory);
 }
 
 type Counts = { due: number; reuse: boolean };
@@ -163,7 +164,12 @@ function decision(ctx: Ctx, views: readonly Status[], lines: readonly Line[], co
     : `ok: ${lines.length} item(s) across ${views.length} plan(s); none needs the owner`;
 }
 
-function report(ctx: Ctx, all: readonly Plan[], views: readonly Status[]): SelectionResult {
+function report(
+  ctx: Ctx,
+  all: readonly Plan[],
+  views: readonly Status[],
+  advisory?: string,
+): SelectionResult {
   const rows = views.flatMap((view) =>
     view.rows.map((row): Line => ({ view, row, held: view.plan.held.has(row.id) })),
   );
@@ -199,6 +205,7 @@ function report(ctx: Ctx, all: readonly Plan[], views: readonly Status[]): Selec
     ...capped(ctx, earlier),
     ...capped(ctx, lines),
     ...capped(ctx, plans),
+    ...(advisory === undefined ? [] : ["note: " + advisory]),
     decision(ctx, views, rows, { due, reuse: commands.size > 0 }),
   ]);
 }

@@ -8,7 +8,7 @@ import { deferNow } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import { BATCH, seconds } from "./board-plans.ts";
 import { quietLedger } from "./extras-ledger.ts";
-import { noWorktreeSummary } from "./extras-worktree.ts";
+import { worktreeSummary } from "./extras-worktree.ts";
 import { absent, type BoardEnv } from "./sandbox.ts";
 import { clock } from "./state.ts";
 
@@ -21,7 +21,11 @@ const BOARD_SETTINGS: readonly (readonly [string, readonly unknown[]])[] = [
   ["forge_batch_size", [BATCH]],
 ];
 
-export function requirePortedSections(env: BoardEnv, args: Parsed, assets: AssetsView): void {
+export function requirePortedSections(
+  env: BoardEnv,
+  args: Parsed,
+  assets: AssetsView,
+): string | undefined {
   // Owner questions, version notes and child health; nudge claims write.
   if (args.flags.has("--mine")) deferNow("owner view needs Python");
   if (args.flags.has("--nudge")) deferNow("nudge claims need Python");
@@ -33,7 +37,8 @@ export function requirePortedSections(env: BoardEnv, args: Parsed, assets: Asset
   const dir = dirname(resolve(env.cwd, env.assetsPath));
   // Issue flow, filed priorities and open signals come from the forge cache.
   if (!absent(join(dir, ".forge-states.json"))) deferNow("forge cache needs Python");
-  noWorktreeSummary(env, dir);
+  const advisory = worktreeSummary(env, assets);
   const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
   quietLedger(assets.raw, join(dir, "ledger.jsonl"), now);
+  return advisory;
 }

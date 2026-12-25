@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -82,6 +83,24 @@ function summaryName(work: string): string {
   return `.worktrees-${createHash("sha256").update(common).digest("hex")}.json`;
 }
 
+function writeHomeEntry(home: string, work: string, name: string, text: string): void {
+  const isSummary = name === "SUMMARY";
+  const target = join(home, isSummary ? summaryName(work) : name);
+  const body =
+    isSummary && text.includes('"placeholder"')
+      ? text.replace(
+          '"placeholder"',
+          JSON.stringify(
+            createHash("sha256")
+              .update(realpathSync(join(work, ".git")))
+              .digest("hex"),
+          ),
+        )
+      : text;
+  write(target, body);
+  if (isSummary) chmodSync(target, 0o600);
+}
+
 export function check(spec: Spec): void {
   const box = mkdtempSync(join(tmpdir(), "board-host-"));
   try {
@@ -108,7 +127,7 @@ export function check(spec: Spec): void {
     for (const [name, target] of Object.entries(spec.links ?? {}))
       symlinkSync(target, join(home, "plans", name));
     for (const [name, text] of Object.entries(spec.home ?? {}))
-      write(join(home, name === "SUMMARY" ? summaryName(work) : name), text);
+      writeHomeEntry(home, work, name, text);
     for (const [name, text] of Object.entries(spec.work ?? {})) write(join(work, name), text);
     const args = (spec.args ?? []).map((arg) => arg.replace("HOME", home));
     args.push("--now", spec.now ?? NOW);

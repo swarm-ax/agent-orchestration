@@ -151,7 +151,7 @@ class LaunchBriefTests(unittest.TestCase):
 
     def test_skill_install_has_a_manual_route_without_the_engine(self):
         skill = self.cwd / "installed" / "skill"
-        shutil.copytree(ORCH.parents[1], skill)
+        shutil.copytree(ORCH.parents[1], skill, ignore=shutil.ignore_patterns("__pycache__"))
         installed = skill / "scripts/orch.py"
         for args in (("launch", "dispatch.launch.yaml", "--no-probe", "--assets", "pools.yaml",
                       "--catalog", "catalog.yaml"), ("launch", "--check-brief", "inputs.md")):

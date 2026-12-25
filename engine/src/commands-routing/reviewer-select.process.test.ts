@@ -346,10 +346,10 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     reason: "a plan that names this ref needs Python",
   },
   {
-    name: "an issue link, whatever the plan asks",
+    name: "an issue link the plan spells by number",
     args: [...ROLE, "--ref", "https://github.com/acme/orchard/issues/7"],
     plan: planOf("yes: ship it?", "pending"),
-    reason: "ref form needs the claim rules",
+    reason: owner,
   },
   {
     name: "a label the plan spells",
@@ -388,26 +388,23 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     reason: "escaped NUL in JSON",
   },
   {
+    name: "an owner question before the ledger is read",
+    plan: planOf("yes: ship it?", "pending"),
+    damaged: { line: '{"event":"usage", broken' },
+    reason: owner,
+  },
+  {
     name: "a claim-rules ref before the ledger is read",
     args: [...ROLE, "--ref", "r#7"],
     damaged: { line: '{"event":"usage", broken' },
     reason: "ref form needs the claim rules",
   },
   ...[false, true].map((archive) => ({
-    name: `a local plan that could move here, before the ledger is read whole${archive ? ", from an archive" : ""}`,
+    name: `a local plan that could move here${archive ? ", from an archive" : ""}`,
     moved: true,
-    damaged: {
-      line: '{"event":"implementation","repo":"orchard","base":"$TIP"}\n{"event":"usage", broken',
-      archive,
-    },
+    damaged: { line: '{"event":"implementation","repo":"orchard","base":"$TIP"}', archive },
     reason: "a local plan may move its rounds here",
   })),
-  {
-    name: "a torn line that quotes the remote tip",
-    moved: true,
-    damaged: { line: '{"event":"implementation","base":"$TIP"' },
-    reason: "ledger row needs Python",
-  },
   {
     name: "an owner question over a range",
     plan: planOf("yes: ship it?", "pending").replace("#7", "#1-#2 and #5-#9"),

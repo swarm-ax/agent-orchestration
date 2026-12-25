@@ -173,7 +173,7 @@ void test("parseQueueResponse handles mixed entries, empty, pagination, and erro
               nodes: [
                 { headCommit: { oid: SHA_OWN } },
                 { headCommit: { oid: SHA_IN_QUEUE } },
-                { headCommit: null },
+                { state: "QUEUED", headCommit: null },
               ],
             },
           },
@@ -237,6 +237,55 @@ void test("parseQueueResponse handles mixed entries, empty, pagination, and erro
     ).status,
     "error",
   );
+});
+
+void test("parseQueueResponse allows null headCommit only in QUEUED state", () => {
+  const queueOf = (nodes: readonly unknown[]) =>
+    parseQueueResponse(
+      {
+        data: {
+          repository: {
+            mergeQueue: {
+              entries: { totalCount: nodes.length, pageInfo: { hasNextPage: false }, nodes },
+            },
+          },
+        },
+      },
+      "main",
+      NOW,
+    );
+
+  assert.deepEqual(queueOf([{ state: "QUEUED", headCommit: null }]), {
+    status: "ok",
+    readStartedAtMs: NOW,
+    baseBranch: "main",
+    complete: true,
+    totalCount: 1,
+    headShas: [],
+  });
+
+  for (const node of [
+    { state: "AWAITING_CHECKS", headCommit: null },
+    { state: "MERGEABLE", headCommit: null },
+    { state: "LOCKED", headCommit: null },
+    { state: "UNMERGEABLE", headCommit: null },
+    { state: "FUTURE_STATE", headCommit: null },
+    { state: null, headCommit: null },
+    { headCommit: null },
+    { state: "AWAITING_CHECKS" },
+  ]) {
+    const parsed = queueOf([{ state: "AWAITING_CHECKS", headCommit: { oid: SHA_OWN } }, node]);
+    assert.equal(parsed.status, "error", `expected error for ${JSON.stringify(node)}`);
+    assert.deepEqual(
+      planObsoleteMergeGroupCancellations({
+        queue: parsed,
+        runs: [makeRun(101, SHA_OLD_A, 600_000)],
+        ownRunId: 200,
+        ownHeadSha: SHA_OWN,
+      }).cancelIds,
+      [],
+    );
+  }
 });
 
 void test("parseWorkflowRunsResponse filters malformed items and keeps valid runs", () => {
@@ -327,8 +376,9 @@ void test("runCancelObsoleteMergeGroups cancels obsolete runs and tolerates erro
       events.push("now");
       return clockTicks[tick++] ?? NOW + 30_000;
     },
-    ghGraphql: () => {
+    ghGraphql: (query) => {
       events.push("graphql");
+      assert.match(query, /\bstate\b/u);
       return {
         data: {
           repository: {
@@ -336,7 +386,10 @@ void test("runCancelObsoleteMergeGroups cancels obsolete runs and tolerates erro
               entries: {
                 totalCount: 2,
                 pageInfo: { hasNextPage: false },
-                nodes: [{ headCommit: { oid: SHA_OWN } }, { headCommit: { oid: SHA_IN_QUEUE } }],
+                nodes: [
+                  { state: "AWAITING_CHECKS", headCommit: { oid: SHA_OWN } },
+                  { state: "AWAITING_CHECKS", headCommit: { oid: SHA_IN_QUEUE } },
+                ],
               },
             },
           },
@@ -398,4 +451,31 @@ void test("runCancelObsoleteMergeGroups cancels obsolete runs and tolerates erro
   });
   assert.deepEqual(failed.cancelIds, []);
   assert.equal(restCalled, false);
+
+  let restCalledOnNull = false;
+  const nullAwaiting = runCancelObsoleteMergeGroups(env, {
+    ...deps,
+    ghGraphql: () => ({
+      data: {
+        repository: {
+          mergeQueue: {
+            entries: {
+              totalCount: 2,
+              pageInfo: { hasNextPage: false },
+              nodes: [
+                { state: "AWAITING_CHECKS", headCommit: { oid: SHA_OWN } },
+                { state: "AWAITING_CHECKS", headCommit: null },
+              ],
+            },
+          },
+        },
+      },
+    }),
+    ghRest: () => {
+      restCalledOnNull = true;
+      return {};
+    },
+  });
+  assert.deepEqual(nullAwaiting.cancelIds, []);
+  assert.equal(restCalledOnNull, false);
 });

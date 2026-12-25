@@ -1,11 +1,23 @@
 // Archive reader/writer and value helpers for native `followups` (#618 K4).
 import * as fs from "node:fs";
+import { dirname } from "node:path";
 
-import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { markWrite } from "../../slice-router/wrote.ts";
+import {
+  floatRepr,
+  isDict,
+  isList,
+  PyFloat,
+  PyInt,
+  pyJsonLoads,
+  type PyJson,
+  type PyObject,
+} from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
 import { pyJsonDumps } from "./approvals-edit.ts";
-import { editAssetsTransaction, resolveAssetsTarget } from "./transaction.ts";
+import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
 
 const ARCHIVE_NAME = "followups-archive.jsonl";
 const ISO_RE = pythonRegex(
@@ -100,9 +112,41 @@ export function dateMs(e: YamlMap): number | undefined {
   }
   return best;
 }
-function checkArchiveTarget(path: string): void {
-  if (fs.lstatSync(path, { throwIfNoEntry: false }) !== undefined)
-    deferNow("existing or symlinked followup archive");
+/** Python `json.dumps(value, ensure_ascii=False)` over a parsed row; `sorted` gives dedup keys. */
+function rowJson(v: PyJson, sorted: boolean): string {
+  if (v instanceof PyFloat) {
+    if (Number.isNaN(v.value)) return "NaN";
+    if (!Number.isFinite(v.value)) return v.value > 0 ? "Infinity" : "-Infinity";
+    return floatRepr(v.value);
+  }
+  if (v instanceof PyInt) return v.toString();
+  if (typeof v === "string") return pyJsonDumps(v);
+  if (isList(v)) return `[${v.map((x) => rowJson(x, sorted)).join(", ")}]`;
+  if (!isDict(v)) return String(v);
+  const keys = sorted ? [...v.keys()].sort() : [...v.keys()];
+  return `{${keys.map((k) => `${pyJsonDumps(k)}: ${rowJson(v.get(k) ?? null, sorted)}`).join(", ")}}`;
+}
+/** Port of Python `_read_followup_archive`; anything it rejects or we cannot model defers. */
+function readArchiveRows(path: string): PyObject[] {
+  const info = fs.lstatSync(path, { throwIfNoEntry: false });
+  if (info === undefined) return [];
+  if (!info.isFile()) deferNow("symlinked or non-regular followup archive");
+  let rows: PyJson[];
+  try {
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    rows = decoder
+      .decode(fs.readFileSync(path))
+      .replaceAll("\r\n", "\n")
+      .replaceAll("\r", "\n")
+      .split("\n")
+      .filter((line) => strip(line) !== "")
+      .map((line) => pyJsonLoads(line, false, true));
+  } catch {
+    deferNow("unreadable or corrupt followup archive");
+  }
+  return rows.map((row) =>
+    isDict(row) && isDict(row.get("followup")) ? row : deferNow("invalid followup archive row"),
+  );
 }
 export function buildArchiveBody(
   path: string,
@@ -110,9 +154,9 @@ export function buildArchiveBody(
   nowIso: string,
 ): string | undefined {
   if (stale.length === 0) return undefined;
-  checkArchiveTarget(path);
-  const seen = new Set<string>();
-  const lines: string[] = [];
+  const rows = readArchiveRows(path);
+  const seen = new Set(rows.map((row) => rowJson(row.get("followup") ?? null, true)));
+  const lines = rows.map((row) => `${rowJson(row, false)}\n`);
   for (const fu of stale) {
     const k = canonJson(fu);
     if (seen.has(k)) continue;
@@ -124,6 +168,24 @@ export function buildArchiveBody(
   }
   return lines.join("");
 }
-export function writeArchiveBody(path: string, body: string, argv: readonly string[]): void {
-  editAssetsTransaction(path, () => Buffer.from(body, "utf8"), { create: true, argv });
+/** Replace the archive atomically. The caller holds the assets lock, as Python does. */
+export function writeArchive(
+  path: string,
+  body: string,
+  ops: AssetsFileOps,
+  durability: boolean,
+): void {
+  markWrite(path);
+  const staged = ops.writeStaged(dirname(path), Buffer.from(body, "utf8"), durability);
+  try {
+    ops.rename(staged, path);
+  } catch (error) {
+    try {
+      ops.unlink(staged);
+    } catch {
+      // The rename error is the one to report.
+    }
+    throw error;
+  }
+  if (durability) ops.fsyncDir(dirname(path));
 }

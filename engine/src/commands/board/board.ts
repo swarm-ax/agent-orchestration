@@ -53,22 +53,33 @@ function decide(argv: readonly string[], env: BoardEnv): SelectionResult {
   const refused = refusal(parsed, flag, pdir);
   if (refused !== undefined) return refused;
   // Every section Python would add to the report is absent here, or this defers.
-  if (assets !== undefined) {
-    requirePortedSections(env, parsed, assets);
-    noAlerts(pdir);
-  }
+  const advisory = assets !== undefined ? requirePortedSections(env, parsed, assets) : undefined;
+  if (assets !== undefined) noAlerts(pdir);
   if (parsed.flags.has("--ack-version")) deferNow("version acknowledgement needs Python");
   if (parsed.flags.has("--publish")) deferNow("board publish writes a file");
   const names = plansEntries(pdir);
   const summary = "board: 0 plan(s), 0 item(s), 0 need the owner";
+  const note = advisory === undefined ? [] : ["note: " + advisory];
   if (names === undefined)
-    return handled(0, [summary, `ok: no plans folder at ${safePath(env, pdir)}; pass --plans-dir`]);
+    return handled(0, [
+      summary,
+      ...note,
+      `ok: no plans folder at ${safePath(env, pdir)}; pass --plans-dir`,
+    ]);
   if (parsed.flags.has("--mine")) return deferNow("owner locks and version file need Python");
   if (lexical.test(flag ?? "")) return deferNow("path form needs Python");
   if (names.some((name) => planFile(name) || legacySnapshot(name) || name === CONVERSATIONS))
-    return planBoard(env, parsed, pdir, names, assets?.board.folded, () => {
-      const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
-      return openPlans(input, assets, pdir).plans ?? [];
-    });
-  return handled(0, [summary, "ok: 0 item(s) across 0 plan(s); none needs the owner"]);
+    return planBoard(
+      env,
+      parsed,
+      pdir,
+      names,
+      assets?.board.folded,
+      () => {
+        const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
+        return openPlans(input, assets, pdir).plans ?? [];
+      },
+      advisory,
+    );
+  return handled(0, [summary, ...note, "ok: 0 item(s) across 0 plan(s); none needs the owner"]);
 }
