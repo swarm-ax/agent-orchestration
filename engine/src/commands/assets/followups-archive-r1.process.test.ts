@@ -8,10 +8,8 @@ import { test, type TestContext } from "node:test";
 
 import { runFollowups } from "./entry.ts";
 
-const ORCH_PY = new URL(
-  "../../../../skills/agent-orchestration/scripts/orch.py",
-  import.meta.url,
-).pathname;
+const ORCH_PY = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+  .pathname;
 const NOW = "2026-12-25T10:20:30+00:00";
 const ASSETS = [
   "version: 1",
@@ -64,5 +62,8 @@ await test("followups --expire archives a follow-up nested 205 levels like Pytho
   assert.equal(en.exitCode, 0, en.stdout);
   assert.equal(en.stdout, py.stdout);
   for (const name of ["assets.yaml", "followups-archive.jsonl"])
-    assert.equal(readFileSync(join(enHome, name), "utf8"), readFileSync(join(pyHome, name), "utf8"));
+    assert.equal(
+      readFileSync(join(enHome, name), "utf8"),
+      readFileSync(join(pyHome, name), "utf8"),
+    );
 });

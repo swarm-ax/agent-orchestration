@@ -158,7 +158,7 @@ export function buildArchiveBody(
   const seen = new Set(rows.map((row) => rowJson(row.get("followup") ?? null, true)));
   const lines = rows.map((row) => `${rowJson(row, false)}\n`);
   for (const fu of stale) {
-    const k = rowJson(pyJsonLoads(pyJsonDumps(fu), false, true), true);
+    const k = canonJson(fu);
     if (seen.has(k)) continue;
     seen.add(k);
     const o: YamlMap = new Map();
@@ -180,7 +180,11 @@ export function writeArchive(
   try {
     ops.rename(staged, path);
   } catch (error) {
-    ops.unlink(staged);
+    try {
+      ops.unlink(staged);
+    } catch {
+      // The rename error is the one to report.
+    }
     throw error;
   }
   if (durability) ops.fsyncDir(dirname(path));
