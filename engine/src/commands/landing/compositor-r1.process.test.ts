@@ -64,15 +64,18 @@ def op_f1(c):
         snap_m.ledger_snapshot, snap_m.invalidate_active, snap_m.active_for,
     )
     class Snap:
+        _loaded = False
+        _revision = None
         def refresh_if_changed(self, _s): return False
+        def advance_if_unaffected(self, _s, _inv=None): return True
         def invalidate(self): pass
-        def ensure_loaded(self, _s): pass
+        def ensure_loaded(self, _s): self._revision = base_mod.ledger_revision(_s)
     @contextlib.contextmanager
     def noop_ctx(*_a, **_k): yield Snap()
     def fake_inputs(_c, ns):
         return argparse.Namespace(gate=gate, prepared=None, replay=ns, clearing=False, item=None)
     def fake_policy(_c, _ns, _pre):
-        return argparse.Namespace(assets={}, repo="github.com/o/r", ledger_path="/tmp/l.jsonl")
+        return argparse.Namespace(assets={}, raw_assets={}, repo="github.com/o/r", ref="github.com/o/r#12", ledger_path="/tmp/l.jsonl", names=set(), trusted_names=set(), aliases={}, legacy_item=None, attestation=None)
     def fake_ev(_c, _ns, pre, _pol):
         if state["changed"] and c["kind"] == "finding":
             print("finding: F99 blocking")
@@ -97,7 +100,7 @@ def op_f1(c):
         lc._review_evidence_with_cap, lc._landing_review_approval, lc._approved_landing = fake_ev, fake_app, fake_approved
         base_mod.reviews_lock, base_mod.bounded_file_lock = noop_ctx, noop_ctx
         base_mod.ledger_revision = lambda _s: state["rev"]
-        cap_m.refresh_locked_scope = lambda _c: False
+        cap_m.refresh_locked_scope = lambda _c, _inv=None: False
         rtr.admission_hold = lambda *_a, **_k: ("hold landing; identity drift" if state["changed"] and c["kind"] == "admission" else None)
         rtr.observe_landing_gate = lambda _c, _a, _p, _pol, rc: rc
         rtr._active_state = lambda _c: None

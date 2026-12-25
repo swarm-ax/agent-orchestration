@@ -704,6 +704,16 @@
           {"orch": ["land-check", "--repo", "checkout", "--ref", "forge.example/test/checkout#41", "--risk", "high", "--available", "pool-a:engine-a,pool-b:engine-b", "--ledger", "usage-interleaved-malformed.jsonl", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--adapter", "./landing-adapter", "--target", "forge.example/test/checkout#41", "--write-receipt", "usage-landing-bad.json"], "rc": 3, "response": "action: hold landing; repair malformed review ledger row in usage-interleaved-malformed.jsonl line 4 and rerun land-check"}
         ]
       }
+    },
+    {
+      "git": true,
+      "context": {"base": "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "head": "8b2baffcf985433d537d542586eebc51d4c7d637"},
+      "checkout_default_branch": true,
+      "steps": {
+        "land-check-unaffected-tail": [
+          {"orch": ["land-check", "--repo", "checkout", "--risk", "low", "--available", "pool-a:engine-a,pool-b:engine-b", "--ref", "EX-2019", "--ledger", "unaffected-tail.jsonl", "--catalog", "catalog.yaml"], "response": "action: land now"}
+        ]
+      }
     }
   ]
 }

@@ -427,35 +427,45 @@ def ledger_revision(store):
     return store.revision(paths)
 
 
+def landing_invalidates(core, a, preflight, policy, snap):
+    state = core._sibling_module("orch_identity_shadow_router")._active_state(core)
+    refs = [r for r in (policy.ref, (policy.legacy_item or {}).get("ref"), *vars(a).get("_linked_issues", ()), *(preflight.prepared.state.get("linked_issues", ()) if preflight.prepared else ()), *(state.context.get("linked_issue_live_links") or () if state else ())) if isinstance(r, str) and r]
+    nums = {m for r in refs for m in re.findall(r"\d+", r)}
+    runs = [(policy.attestation or {}).get("run_id"), *(it.entry.run_id for it in (state.bundle.snapshot.candidates if state and state.bundle else ()))]
+    if snap and snap._loaded and nums:
+        runs.extend(row.get(k) for _, row in snap._entries if any(m in nums for m in re.findall(r"\d+", str(row.get("ref") or ""))) for k in ("run_id", "worker_run", "selection", "review_run"))
+    return core._sibling_module("orch_identity_admission").tail_invalidates(core, repos=(policy.repo, *policy.names, *policy.trusted_names, (policy.legacy_item or {}).get("repo")), refs=refs, nums=nums, aliases=policy.aliases, assets=policy.raw_assets, runs=runs)
+
+
 def recheck_ledger_before_execution(core, a, ledger_path, *, deadline=None, on_stable=None):
     """Verify under a brief reviews lock that ledger evidence has not changed; loop on concurrent writes."""
     if vars(a).get("_landing_evidence_revision") is None or vars(a).get("_revalidate_ledger_decision") is None:
         if on_stable is not None:
             on_stable()
         return None
-    store = core._ledger.backend(ledger_path)
-    lock_path = reviews_lock_path(ledger_path)
+    store, lock_path, snap_mod = core._ledger.backend(ledger_path), reviews_lock_path(ledger_path), core._sibling_module("orch_ledger_snapshot")
     for _ in range(8):
         with bounded_file_lock(core, lock_path, deadline=deadline):
-            current_rev = ledger_revision(store)
-            if current_rev == vars(a).get("_landing_evidence_revision"):
+            current_rev, old_rev, inv = ledger_revision(store), vars(a).get("_landing_evidence_revision"), vars(a).get("_landing_invalidates")
+            if current_rev == old_rev or (store._unaffected(old_rev, current_rev, store.path, inv, validate=True) and not core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv)):
+                if current_rev != old_rev and (snap := snap_mod.active_for(ledger_path)) and (snap._loaded or snap._decisions_loaded):
+                    snap._revision = current_rev
+                a._landing_evidence_revision = current_rev
                 if on_stable is not None:
                     on_stable()
                 return None
-            snap_mod = core._sibling_module("orch_ledger_snapshot")
-            snap_mod.invalidate_active(ledger_path)
-            core._sibling_module("orch_review_cap").refresh_locked_scope(core)
-            router = core._sibling_module("orch_identity_shadow_router")
-            if state := router._active_state(core):
-                state.context.pop("shadow_rows", None)
-                if change := core._refs.current_change():
-                    change.source_requests.clear()
-                router.configure_context(core, force_refresh=True)
-            if snap := snap_mod.active_for(ledger_path):
-                snap.ensure_loaded(store)
-            a._landing_evidence_revision = current_rev
-        hold_rc = a._revalidate_ledger_decision()
-        if hold_rc:
+        snap_mod.invalidate_active(ledger_path)
+        router = core._sibling_module("orch_identity_shadow_router")
+        if state := router._active_state(core):
+            state.context.pop("shadow_rows", None)
+            core._refs.current_change().source_requests.clear()
+            router.configure_context(core, force_refresh=True)
+        if snap := snap_mod.active_for(ledger_path):
+            snap.ensure_loaded(store)
+        a._landing_evidence_revision = snap._revision if snap else current_rev
+        if refresh_inv := vars(a).get("_refresh_landing_invalidates"):
+            a._landing_invalidates = refresh_inv()
+        if hold_rc := a._revalidate_ledger_decision():
             return hold_rc
     core._action("hold landing; review ledger changed continuously during verification; rerun land-check")
     return 3

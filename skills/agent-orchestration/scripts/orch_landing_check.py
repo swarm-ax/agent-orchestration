@@ -105,18 +105,21 @@ def _check_landing(core, a):
                 return rc
             landing_base = core._sibling_module("orch_landing_base")
             try:
-                path = os.path.realpath(policy.ledger_path)
+                path, store = os.path.realpath(policy.ledger_path), core._ledger.backend(policy.ledger_path)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
+                snap.ensure_loaded(store)
+                a._refresh_landing_invalidates = partial(landing_base.landing_invalidates, core, a, preflight, policy, snap)
+                a._landing_invalidates = inv = a._refresh_landing_invalidates()
                 with landing_base.reviews_lock(core, path, vars(a).get("_wait_checks_deadline")):
-                    store = core._ledger.backend(policy.ledger_path)
-                    refreshed = core._sibling_module("orch_review_cap").refresh_locked_scope(core)
-                    if refreshed or snap.refresh_if_changed(store):
+                    if core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv) or not snap.advance_if_unaffected(store, inv):
                         snap.invalidate()
+                        router.configure_context(core, force_refresh=True)
                         if hold := router.admission_hold(core, repo=policy.repo, path=policy.ledger_path, reader="landing_repo_identity"):
                             a._last_hold_reason = "review-identity"
                             return core._sibling_module("orch_projection_reporting").stop(core, hold)
-                    snap.ensure_loaded(store)
-                    a._landing_evidence_revision = landing_base.ledger_revision(store)
+                        snap.ensure_loaded(store)
+                        a._landing_invalidates = a._refresh_landing_invalidates()
+                    a._landing_evidence_revision = snap._revision
             except TimeoutError:
                 a._last_hold_reason = "checks-pending"
                 return preflight.gate.hold("checks-pending", "hold landing; wait-checks budget expired")

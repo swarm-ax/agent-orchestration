@@ -54,6 +54,12 @@ class LedgerSnapshot:
             return True
         return False
 
+    def advance_if_unaffected(self, store, invalidates) -> bool:
+        if (self._loaded or self._decisions_loaded) and self._malformed is None and not self._read_error and not self._decisions_error and store._unaffected(self._revision, cur := self._current_revision(store), store.path, invalidates, validate=True):
+            self._revision = cur
+            return True
+        return False
+
     def ensure_loaded(self, store):
         if self._loaded:
             return

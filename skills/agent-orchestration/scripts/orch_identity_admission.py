@@ -321,3 +321,33 @@ def validate_effect(core, *, live=None):
             or evidence(before.snapshot) != evidence(updated.snapshot)
             or before.transfers != updated.transfers or before.fetch_remotes != updated.fetch_remotes):
         raise ValueError("identity evidence changed before admission; repeat the original command")
+
+
+_TAIL_IRRELEVANT = frozenset(("usage", "gate", "quota-sample"))
+_TAIL_REPO_REF_OPTIONAL = frozenset(("stalled-tick", "board-nudge", "runtime-evidence"))
+_TAIL_SCOPED = frozenset(("review-round", "review-cap", "implementation", "self-review", "merge-review-chain", "select", "select-receipt", "select-floor", "dispatch-check", "dispatch", "dispatch-hold", "dispatch-exempt", "escalate", "retro", "complete", "friction", "failure", "filing", "report", "retro-upstream", "revert", "handback-receipt")) | _TAIL_REPO_REF_OPTIONAL
+def tail_invalidates(core, *, repos, refs, nums, aliases, assets, runs=()):
+    import re
+    num_re = re.compile(r"^(?:(?:#|(?:pr|pull|issue|mr|gh)[-_ #]?)?\d+|[^/\s]+(?:/[^/\s]+)*#\d+|https?://\S+/(?:pulls?|pull-requests|issues|merge_requests)/\d+(?:[/?#].*)?)$", re.I)
+    aliases = aliases or {}
+    t_repos = {core._alias_repo(r, aliases) for r in repos if isinstance(r, str) and r}
+    t_refs = {k for r in refs if isinstance(r, str) and r for x in (r.strip(), core._clean_ref(r), core._ledger_ref_key(r)) if isinstance(x, str) and x for k in (x, x.lower())}
+    t_nums, t_runs = {str(n).lstrip("0") or "0" for n in nums if str(n).isdigit()}, {k for r in runs if (k := core._runs.key(r))}
+    t_strict_num = bool(t_nums) and all(isinstance(r, str) and bool(num_re.match(r.strip())) for r in refs if r)
+    fail_all = bool(assets and (core._preference(assets, "review.repo_transfers") or core._preference(assets, "review.legacy_item_refs"))) or not t_repos or not (t_refs or t_nums) or any("%" in r for r in refs if isinstance(r, str))
+    def invalidates(row):
+        ev, repo, ref, ri, li = row.get("event"), row.get("repo"), row.get("ref"), row.get("ref_identity"), row.get("linked_issues")
+        if isinstance(ev, str) and ev in _TAIL_IRRELEVANT:
+            return False
+        if fail_all or not isinstance(ev, str) or ev not in _TAIL_SCOPED or (ref is not None and not isinstance(ref, str)) or (ri is not None and not isinstance(ri, dict)) or (li is not None and not isinstance(li, (list, tuple))) or any(row.get(k) for k in ("parent_row_id", "amendment_of", "amends", "parent_digest", "parent_conflict")) or any(core._runs.key(v) in t_runs for v in (*(row.get(k) for k in ("run_id", "worker_run", "selection", "selection_run_id", "review_run")), *(row["resolves"] if isinstance(row.get("resolves"), list) else ()))):
+            return True
+        ref_s = ref.strip() if isinstance(ref, str) else ""
+        if ev in _TAIL_REPO_REF_OPTIONAL and not ref_s and ri is None and not li:
+            return False
+        if not isinstance(repo, str) or not repo.strip() or (not ref_s and ev not in ("select-receipt", "select", "retro") and ev not in _TAIL_REPO_REF_OPTIONAL):
+            return True
+        vals = [v for v in (ref_s, *(str(ri[k]) for k in ("item_id", "local_id", "claim", "ref") if isinstance(ri, dict) and ((isinstance(ri.get(k), str) and ri[k]) or (k == "item_id" and type(ri.get(k)) is int))), *(li or ())) if isinstance(v, str) and v]
+        row_keys = {k for v in vals for x in (v.strip(), core._clean_ref(v), core._ledger_ref_key(v)) if isinstance(x, str) and x for k in (x, x.lower())}
+        same_repo = core._alias_repo(repo, aliases) in t_repos or (isinstance(ri, dict) and isinstance(ri.get("namespace"), str) and core._alias_repo(ri["namespace"], aliases) in t_repos)
+        return any("%" in v for v in vals) or (bool(t_nums) and any((m.lstrip("0") or "0") in t_nums for v in vals for m in re.findall(r"\d+", v))) or bool(row_keys & t_refs) or (not t_strict_num and any(a in b or b in a for a in row_keys for b in t_refs)) or (same_repo and (ev == "retro" or not t_strict_num or not num_re.match(ref_s) or (isinstance(ri, dict) and ri.get("kind") in ("local", "unverified"))))
+    return invalidates
