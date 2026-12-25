@@ -76,11 +76,16 @@ export type SelectHost = {
   inputs: string;
 };
 
-function ledgerRows(folder: string): Pick<SelectHost, "rows" | "unranked"> {
+function ledgerRows(folder: string, env: RoutingEnv["env"]): Pick<SelectHost, "rows" | "unranked"> {
   const hold = retention();
   const [rows, unranked]: [Row[], Row[]] = [[], []];
   // Every line is parsed: one Python cannot read holds the call.
-  for (const [, row, chars] of entriesOf(folder, undefined, true)) {
+  // Under another integer limit Python may refuse a row `JSON.parse` takes: read every row whole.
+  const keeps =
+    env["PYTHONINTMAXSTRDIGITS"] === undefined
+      ? (event: unknown): boolean => KEPT.has(event) || ASIDE.has(event)
+      : undefined;
+  for (const [, row, chars] of entriesOf(folder, undefined, true, keeps)) {
     const event = row["event"];
     if (!KEPT.has(event) && !ASIDE.has(event)) continue;
     hold(chars);
@@ -108,7 +113,10 @@ function requireReadable(roots: readonly string[]): void {
   }
 }
 
-function read(env: RoutingEnv, repoDir: string): SelectHost {
+/** A stop the call can decide before the ledger is read, which costs most of the load. */
+export type Early = (host: Pick<SelectHost, "assets" | "plansDir">, ledger: string) => void;
+
+function read(env: RoutingEnv, repoDir: string, early: Early | undefined): SelectHost {
   const given = env.assetsPath;
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
   if (given.endsWith("/") || `${env.cwd}/${given}`.split("/").includes(".."))
@@ -127,14 +135,16 @@ function read(env: RoutingEnv, repoDir: string): SelectHost {
   const catalog =
     local?.catalog ?? models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined);
   const folder = dirname(path);
-  const mark = markOf(join(folder, "ledger.jsonl"));
-  const ledger = ledgerRows(folder);
+  const [plansDir, active] = [join(folder, "plans"), join(folder, "ledger.jsonl")];
+  early?.({ assets, plansDir }, active);
+  const mark = markOf(active);
+  const ledger = ledgerRows(folder, env.env);
   return {
     assets,
     catalog,
     resolve: models.resolver(catalog),
     now: { ms: Date.now(), offsetMinutes: -new Date().getTimezoneOffset() },
-    plansDir: join(folder, "plans"),
+    plansDir,
     rows: ledger.rows,
     unranked: ledger.unranked,
     mark,
@@ -143,9 +153,9 @@ function read(env: RoutingEnv, repoDir: string): SelectHost {
   };
 }
 
-export function loadSelectHost(env: RoutingEnv, repoDir = ""): SelectHost {
+export function loadSelectHost(env: RoutingEnv, repoDir = "", early?: Early): SelectHost {
   try {
-    return read(env, repoDir);
+    return read(env, repoDir, early);
   } catch (error) {
     // The readers throw their own defers, and a failed read is Python's to report.
     return deferNow(error instanceof Error ? error.message : "state Python cannot read");

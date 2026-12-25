@@ -77,6 +77,10 @@ type Case = {
   locked?: boolean;
   /** A checkout at `../other` whose `AGENTS.md` cannot be read. */
   broken?: "mode" | "directory" | "dangling";
+  /** A remote `HEAD` the checkout has moved past; `$TIP` in a row or line is its commit. */
+  moved?: boolean;
+  /** More of the call's environment, for both sides. */
+  env?: Record<string, string>;
   /** Files under the home, beside the assets. */
   home?: Record<string, string | Uint8Array>;
 };
@@ -130,16 +134,18 @@ function sandbox(spec: Case): Sandbox {
   const [home, work] = [join(root, "home"), join(root, "work")];
   for (const folder of [work, join(home, "plans")]) mkdirSync(folder, { recursive: true });
   writeFileSync(join(home, "assets.yaml"), spec.assets ?? ASSETS);
-  const rows = (spec.rows ?? []).map((row) => `${JSON.stringify(row)}\n`);
-  const damaged = spec.damaged === undefined ? "" : `${spec.damaged.line}\n`;
+  const env = environment(home);
+  spawnSync("git", ["init", "-q"], { cwd: work, env });
+  const tip = spec.moved === true ? movedPast(work, env) : "";
+  const tipped = (text: string): string => text.replaceAll("$TIP", tip);
+  const rows = (spec.rows ?? []).map((row) => tipped(`${JSON.stringify(row)}\n`));
+  const damaged = spec.damaged === undefined ? "" : tipped(`${spec.damaged.line}\n`);
   const archived = spec.damaged?.archive === true;
   writeFileSync(join(home, "ledger.jsonl"), rows.join("") + (archived ? "" : damaged));
   if (archived) writeFileSync(join(home, "ledger.jsonl.archive-0000000000000001"), damaged);
   if (spec.plan !== undefined) writeFileSync(join(home, "plans/p.md"), spec.plan);
   for (const [name, content] of Object.entries(spec.home ?? {}))
     writeFileSync(join(home, name), content);
-  const env = environment(home);
-  spawnSync("git", ["init", "-q"], { cwd: work, env });
   spawnSync("git", ["remote", "add", "origin", "https://github.com/acme/orchard.git"], {
     cwd: work,
     env,
@@ -152,7 +158,23 @@ function sandbox(spec: Case): Sandbox {
     writeFileSync(join(other, "AGENTS.md"), "## Orchestration\n\n- Repo-name: orchard\n");
   }
   if (spec.broken !== undefined) breakPolicy(join(root, "other"), spec.broken, env);
-  return { root, env: routing(root, env) };
+  return { root, env: routing(root, { ...env, ...spec.env }) };
+}
+
+/** The commit `origin/HEAD` names, left one behind the checkout's own `HEAD`. */
+function movedPast(cwd: string, env: Record<string, string | undefined>): string {
+  const git = (...args: string[]): string =>
+    spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], {
+      cwd,
+      env,
+      encoding: "utf8",
+    }).stdout.trim();
+  git("commit", "-q", "--allow-empty", "-m", "base");
+  const tip = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", tip);
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  git("commit", "-q", "--allow-empty", "-m", "work");
+  return tip;
 }
 
 function breakPolicy(
@@ -199,7 +221,8 @@ function both(spec: Case) {
   const root = `${box.root}-port`;
   try {
     cpSync(box.root, root, { recursive: true });
-    const port: Sandbox = { root, env: routing(root, environment(join(root, "home"))) };
+    const env = { ...environment(join(root, "home")), ...spec.env };
+    const port: Sandbox = { root, env: routing(root, env) };
     const at = REVIEW.indexOf(spec.without ?? "");
     const review = at < 0 ? REVIEW : REVIEW.toSpliced(at, 2);
     const args = [...review, ...(spec.args ?? [...ROLE, "--ref", "#7"])];
@@ -278,6 +301,18 @@ export const answered: readonly Case[] = [
     assets:
       "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n    model_efforts:\n      gpt-6.2-sol: [high]\n",
   },
+  {
+    name: "usage and gate rows it drops unread",
+    rows: [
+      { event: "usage", ts: "2026-03-01T10:00:00+00:00", cost: 1.5e-3, run_key: "a\\b" },
+      { event: "gate", ts: "2026-03-01T10:00:00+00:00", name: "x" },
+    ],
+  },
+  {
+    name: "a checkout moved past a tip no plan is based on",
+    moved: true,
+    rows: [{ event: "implementation", repo: "orchard", base: "a".repeat(40) }],
+  },
 ];
 
 for (const spec of answered)
@@ -311,10 +346,10 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     reason: "a plan that names this ref needs Python",
   },
   {
-    name: "an issue link the plan spells by number",
+    name: "an issue link, whatever the plan asks",
     args: [...ROLE, "--ref", "https://github.com/acme/orchard/issues/7"],
     plan: planOf("yes: ship it?", "pending"),
-    reason: owner,
+    reason: "ref form needs the claim rules",
   },
   {
     name: "a label the plan spells",
@@ -334,6 +369,43 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
   {
     name: "a line that is no object in an archive",
     damaged: { line: "123", archive: true },
+    reason: "ledger row needs Python",
+  },
+  {
+    name: "a usage row with a number past Python's digit limit",
+    damaged: { line: `{"event":"usage","n":1${"0".repeat(4300)}}` },
+    reason: "non-finite JSON number",
+  },
+  {
+    name: "a usage row past a digit limit the environment lowers",
+    env: { PYTHONINTMAXSTRDIGITS: "640" },
+    damaged: { line: `{"event":"usage","n":1${"0".repeat(699)}}` },
+    reason: "non-finite JSON number",
+  },
+  {
+    name: "a usage row with an escaped NUL",
+    damaged: { line: '{"event":"usage","k":"\\u0000"}' },
+    reason: "escaped NUL in JSON",
+  },
+  {
+    name: "a claim-rules ref before the ledger is read",
+    args: [...ROLE, "--ref", "r#7"],
+    damaged: { line: '{"event":"usage", broken' },
+    reason: "ref form needs the claim rules",
+  },
+  ...[false, true].map((archive) => ({
+    name: `a local plan that could move here, before the ledger is read whole${archive ? ", from an archive" : ""}`,
+    moved: true,
+    damaged: {
+      line: '{"event":"implementation","repo":"orchard","base":"$TIP"}\n{"event":"usage", broken',
+      archive,
+    },
+    reason: "a local plan may move its rounds here",
+  })),
+  {
+    name: "a torn line that quotes the remote tip",
+    moved: true,
+    damaged: { line: '{"event":"implementation","base":"$TIP"' },
     reason: "ledger row needs Python",
   },
   {

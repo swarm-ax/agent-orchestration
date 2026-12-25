@@ -22,6 +22,25 @@ export function retention(): (chars: number) => void {
   };
 }
 
+/** Python's integer limit: a longer line takes the whole reader, which refuses what Python does. */
+const INT_DIGITS = 4300;
+
+/**
+ * Whether `line` is a sound object the caller drops, told by `JSON.parse` alone: most of a ledger is
+ * usage rows, and marking their floats costs more than reading them. Anything else is read whole.
+ */
+function skipped(line: string, keeps: (event: unknown) => boolean): boolean {
+  if (line.length >= INT_DIGITS || line.includes("\\u0000")) return false;
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return false;
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  return !keeps((value as Row)["event"]);
+}
+
 /**
  * `iter_entries`: each object row of the archives and the active file with its position among all
  * their lines and the length of its own. A split, rolled-up, linked or damaged ledger defers. With
@@ -32,12 +51,14 @@ export function* entriesOf(
   folder: string,
   events?: ReadRequest["events"],
   strict = false,
+  keeps?: (event: unknown) => boolean,
 ): Generator<[pos: number, row: Row, chars: number]> {
   if (isAbsent(folder)) return;
   for (const { pos, text: line } of ledgerLines(
     join(folder, "ledger.jsonl"),
     events ? { events } : {},
   )) {
+    if (keeps !== undefined && skipped(line, keeps)) continue;
     if (pyStrip(line) === "") continue;
     const value = parseJson(line);
     if (value === undefined) deferNow("ledger row needs Python");

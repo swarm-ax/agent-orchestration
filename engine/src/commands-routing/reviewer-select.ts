@@ -7,8 +7,8 @@ import { REPORT_CONTRACT } from "./rank.ts";
 import { recordSelection } from "./record-selection.ts";
 import { runInputs } from "./record-state.ts";
 import { rankReviewer } from "./reviewer-rank.ts";
+import { loadHeldHost } from "./select-early.ts";
 import { selectHold } from "./select-holds.ts";
-import { loadSelectHost } from "./select-host.ts";
 import { action, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 export type ReviewerCall = {
@@ -26,9 +26,9 @@ export type ReviewerCall = {
 };
 
 export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResult {
-  const host = loadSelectHost(env, call.repoDir);
+  const { host, at } = loadHeldHost(call, env);
   requireNoOwnerDecision(host, call.ref);
-  const held = selectHold(call, host, env);
+  const held = selectHold(call, host, env, at);
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) return handled(3, [...held.advisories, action(held.hold)]);
   runInputs(call, host);

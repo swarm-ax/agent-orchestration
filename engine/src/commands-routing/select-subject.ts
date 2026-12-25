@@ -54,19 +54,32 @@ export function itemOf(
   return { ref, repo, number, identity, elsewhere, names };
 }
 
+export const PLAN_MOVES = "a local plan may move its rounds here";
+
 /** `evaluate_plan_refsw` moves a local plan's rounds to the change its commits became. It takes a
- * plan based on the one tip the remote's `HEAD` names, under a checkout that has moved past it. */
-export function requireNoPlanTransfer(rows: readonly Row[], where: Where): void {
+ * plan based on the one tip the remote's `HEAD` names, under a checkout that has moved past it:
+ * that tip, or `undefined` when no plan can move. */
+export function transferTip(where: Where): string | undefined {
   const format = "--format=%(refname) %(objectname)";
   const listed = git(where, ["for-each-ref", format, "refs/remotes"]);
-  if (listed.code !== 0) return;
+  if (listed.code !== 0) return undefined;
   const tips = new Set<string>();
   for (const line of listed.stdout.split("\n")) {
     const [name = "", tip = ""] = line.split(" ");
     if (name.endsWith("/HEAD")) tips.add(tip);
   }
   const [tip] = [...tips];
-  if (tips.size !== 1 || tip === git(where, ["rev-parse", "HEAD"]).stdout.trim()) return;
-  if (rows.some((row) => row["event"] === "implementation" && row["base"] === tip))
-    deferNow("a local plan may move its rounds here");
+  if (tips.size !== 1 || tip === git(where, ["rev-parse", "HEAD"]).stdout.trim()) return undefined;
+  return tip;
+}
+
+export const movesFrom = (row: Row, tip: string): boolean =>
+  row["event"] === "implementation" && row["base"] === tip;
+
+export function deferPlanTransfer(rows: readonly Row[], tip: string | undefined): void {
+  if (tip !== undefined && rows.some((row) => movesFrom(row, tip))) deferNow(PLAN_MOVES);
+}
+
+export function requireNoPlanTransfer(rows: readonly Row[], where: Where): void {
+  deferPlanTransfer(rows, transferTip(where));
 }
