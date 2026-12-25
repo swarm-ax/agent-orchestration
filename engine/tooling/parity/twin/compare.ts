@@ -4,15 +4,18 @@
 // (JSONL rows among it, a BOM kept) by its parts once normalized, and anything else by its hash. A
 // difference names no value. Given Python's second run of the call, from the same start, and alike
 // to its first run but for how its marks show (the same exit, paths and entries, and each text with
-// the same literals and marks of the same units), a mark is excused where Python's two runs show it
-// otherwise and all three runs hold a mark of that unit there; nothing else is, and a second run
-// unlike the first excuses nothing. Python's second run is normalized with its own, later window,
-// and the first runs with theirs.
+// the same literals and marks of the same units), a mark is excused where the engine shows it as
+// that run does, the first run otherwise, and all three runs hold a mark of that unit there. A
+// minted id is excused only when the engine's ids, across the call's streams and files, are the
+// whole run of them that Python's second run showed. Nothing else is, and a second run unlike the
+// first excuses nothing. Python's second run is normalized with its own, later window, and the
+// first runs with theirs.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { Normalizer } from "./normalize.ts";
-import type { Mark, Window } from "./normalize.ts";
+import type { Mark, Parts, Window } from "./normalize.ts";
 import { touched } from "./tree.ts";
 import type { Entry, Tree } from "./tree.ts";
 
@@ -39,11 +42,15 @@ export type Difference =
 const LOCK = /\.(?:lock(?:\.sqlite)?|catalog\.sqlite)(?:-wal|-shm|-journal)?$/u;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** One side's text of a stream or file, and that side's normalizer. */
-interface Shown {
-  readonly raw: string;
-  readonly normalizer: Normalizer;
+/** One text of the call as each side's normalizer read it, Python's second run's last when there is
+ *  one, and the difference a line of it makes. */
+interface Read {
+  readonly parts: readonly [Parts, Parts, Parts | undefined];
+  readonly at: (line: number) => Difference;
 }
+
+/** A difference, or a text to compare once the ids each side minted are known. */
+type Found = Difference | Read;
 
 const isMark = (part: string | Mark | undefined): part is Mark => typeof part === "object";
 const show = (part: string | Mark | undefined): string =>
@@ -51,22 +58,19 @@ const show = (part: string | Mark | undefined): string =>
 
 /** The first line, counted from 1, where the engine's text differs from Python's once normalized:
  *  part by part, a literal to the byte, a mark by how it shows or, `loose`, by its unit alone; 0
- *  when there is none. A mark the engine shows otherwise is excused where `steady`, Python's second
- *  run, shows it otherwise too and all three hold a mark of one unit. Each side's normalizer reads
- *  its text even when the texts match, so the ids each side mints stay numbered in step across its
- *  streams and files. */
-function firstLine(left: Shown, right: Shown, steady?: Shown, loose = false): number {
-  const parts = ({ raw, normalizer }: Shown) => normalizer.parts(raw);
-  const [one, two] = [parts(left), parts(right)];
-  const three = steady === undefined ? one : parts(steady);
+ *  when there is none. A mark the engine shows otherwise is excused where Python's second run shows
+ *  it as the engine does and all three hold a mark of one unit; a minted id only with `ids`. */
+function firstLine([one, two, steady]: Read["parts"], loose: boolean, ids: boolean): number {
+  const three = steady ?? one;
   let before = "";
   for (let at = 0; at < Math.max(one.length, two.length); at++) {
     const [mine, theirs, kept] = [one[at], two[at], three[at]];
     const units = [mine, theirs, kept].map((part) => (isMark(part) ? part.unit : undefined));
-    const excused = units[0] !== undefined && units.every((unit) => unit === units[0]);
+    const unit = units.every((each) => each === units[0]) ? units[0] : undefined;
     const [ours, other] = [show(mine), show(theirs)];
     const alike = loose && units[0] !== undefined ? units[0] === units[1] : ours === other;
-    if (!alike && !(excused && show(kept) !== ours)) {
+    const excused = unit !== undefined && (unit !== "id" || ids) && show(kept) === other;
+    if (!alike && !excused) {
       let same = 0;
       while (same < ours.length && ours[same] === other[same]) same++;
       return (before + ours.slice(0, same)).split("\n").length;
@@ -88,17 +92,11 @@ function text(root: string, path: string): string | undefined {
 
 type Sides = readonly [Side, Normalizer, Side, Normalizer, Side | undefined, Normalizer];
 
-/** How the entries of one path both sides touched and kept differ; Python's second run's file at
- *  that path, as text, may excuse only a mark. */
-function entryDifferences(
-  path: string,
-  left: Entry,
-  right: Entry,
-  sides: Sides,
-  loose: boolean,
-): Difference[] {
+/** How the entries of one path both sides touched and kept differ, a text read to compare later;
+ *  Python's second run's file at that path, as text, may excuse only a mark. */
+function entryDifferences(path: string, left: Entry, right: Entry, sides: Sides): Found[] {
   if (left.kind !== right.kind) return [{ where: "tree", path, what: "kind" }];
-  const found: Difference[] = [];
+  const found: Found[] = [];
   if (left.mode !== right.mode) found.push({ where: "tree", path, what: "mode" });
   if (left.kind !== "file" || LOCK.test(path)) {
     if (left.digest !== right.digest && !LOCK.test(path))
@@ -113,24 +111,22 @@ function entryDifferences(
     return found;
   }
   const three = again && text(again.root, path);
-  const kept = three === undefined ? undefined : { raw: three, normalizer: reText };
-  const mine = { raw: one, normalizer: pyText };
-  const line = firstLine(mine, { raw: two, normalizer: tsText }, kept, loose);
-  if (line > 0) found.push({ where: "tree", path, what: "content", line });
-  return found;
+  const kept = three === undefined ? undefined : reText.parts(three);
+  const at = (line: number): Difference => ({ where: "tree", path, what: "content", line });
+  return [...found, { parts: [pyText.parts(one), tsText.parts(two), kept], at }];
 }
 
 /** How the third of `sides` differs from the first, the fifth excusing a mark; `loose`, a mark
- *  matches any of its unit. */
+ *  matches any of its unit. Each side's normalizer reads every text, even where the texts match, so
+ *  the ids each side mints stay numbered in step across its streams and files. */
 function differences(sides: Sides, loose = false): Difference[] {
   const [python, pyText, engine, tsText, again, reText] = sides;
-  const found: Difference[] = [];
+  const found: Found[] = [];
   if (python.exit !== engine.exit) found.push({ where: "exit" });
   for (const where of ["stdout", "stderr"] as const) {
-    const kept = again && { raw: again[where], normalizer: reText };
-    const mine = { raw: python[where], normalizer: pyText };
-    const line = firstLine(mine, { raw: engine[where], normalizer: tsText }, kept, loose);
-    if (line > 0) found.push({ where, line });
+    const kept = again && reText.parts(again[where]);
+    const parts = [pyText.parts(python[where]), tsText.parts(engine[where]), kept] as const;
+    found.push({ parts, at: (line) => ({ where, line }) });
   }
   const ours = new Set(touched(python.before, python.after));
   const theirs = new Set(touched(engine.before, engine.after));
@@ -140,15 +136,24 @@ function differences(sides: Sides, loose = false): Difference[] {
     if (!ours.has(path) || !theirs.has(path) || (left === undefined) !== (right === undefined))
       found.push({ where: "tree", path, what: "touched" });
     else if (left !== undefined && right !== undefined)
-      found.push(...entryDifferences(path, left, right, sides, loose));
+      found.push(...entryDifferences(path, left, right, sides));
   }
-  return found;
+  const reads = found.filter((item) => "parts" in item);
+  const id = (part: string | Mark) => (isMark(part) && part.unit === "id" ? [part.shown] : []);
+  const minted = (side: 1 | 2) => reads.flatMap(({ parts }) => (parts[side] ?? []).flatMap(id));
+  // The engine's minted ids are excused only as the whole run of them Python's second run showed.
+  const ids = isDeepStrictEqual(minted(1), minted(2));
+  return found.flatMap((item) => {
+    if (!("parts" in item)) return [item];
+    const line = firstLine(item.parts, loose, ids);
+    return line > 0 ? [item.at(line)] : [];
+  });
 }
 
 /** The differences of one call; `window` is null when both sides ran with the same `--now`, and
  *  `ids` holds the UUIDs the call found, as `uuids` gives them from the copy and the arguments.
- *  With `again`, Python's second run, alike to its first but for how its marks show, a mark its
- *  two runs show otherwise is excused; its `againWindow` normalizes only that run. */
+ *  With `again`, Python's second run, alike to its first but for how its marks show, a mark the
+ *  engine shows as that run does is excused; its `againWindow` normalizes only that run. */
 export function compareCall(
   python: Side,
   engine: Side,
