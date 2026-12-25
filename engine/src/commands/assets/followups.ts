@@ -1,6 +1,7 @@
 // Native `followups` writer using K2a lock K and K2c line-editing primitives (#618 K4).
 import * as fs from "node:fs";
 
+import { preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
@@ -14,12 +15,20 @@ import { resolvePoolId } from "./admit.ts";
 import * as fa from "./followups-archive.ts";
 import { editFollowups } from "./followups-edit.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
-import { editAssetsTransaction, resolveAssetsTarget } from "./transaction.ts";
+import {
+  editAssetsTransaction,
+  nodeAssetsFileOps,
+  resolveAssetsTarget,
+  type AssetsFileOps,
+  type AssetsHooks,
+} from "./transaction.ts";
 
 export type FollowupsOptions = {
   readonly home?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly nowIso?: () => string;
+  readonly ops?: Partial<AssetsFileOps>;
+  readonly hooks?: AssetsHooks;
 };
 type Op = "add" | "done" | "expire" | "entry-only";
 type Args = { vals: Map<string, string>; flags: Set<string>; op: Op };
@@ -28,6 +37,7 @@ type RunState = {
   scheduled: boolean;
   affected: YamlMap[];
   archiveBody: string | undefined;
+  durability: boolean;
 };
 type Ctx = {
   args: Args;
@@ -55,6 +65,7 @@ const newState = (): RunState => ({
   scheduled: false,
   affected: [],
   archiveBody: undefined,
+  durability: false,
 });
 const expandHome = (p: string, home: string) =>
   p === "~" ? home : p.startsWith("~/") ? joinPath(home, p.slice(2)) : p;
@@ -174,6 +185,10 @@ function runTransform(ctx: Ctx, text: string) {
   const st = newState();
   const res = editFollowups(text, nowIso, (assets, fus) => {
     if (assets.has("harnesses")) deferNow("harnesses overlay");
+    const durability = preference(assets, "daemon.durability");
+    if (durability !== undefined && durability !== "off" && durability !== "on")
+      deferNow("unmodeled daemon.durability");
+    st.durability = durability === "on";
     if (args.op === "add") {
       mutateAdd(args, assets, fus, nowIso, st);
       return;
@@ -257,10 +272,25 @@ function readCtxPaths(args: Args, options?: FollowupsOptions) {
     throw err;
   }
 }
-function commitFollowups(ctx: Ctx, exists: boolean): CommandResult {
+function commitFollowups(
+  ctx: Ctx,
+  exists: boolean,
+  durability: boolean,
+  options?: FollowupsOptions,
+): CommandResult {
   const { args, argv, realPath, archivePath } = ctx;
+  const ops: AssetsFileOps = { ...nodeAssetsFileOps(), ...options?.ops };
   try {
     let st = newState();
+    // The archive is written once the assets snapshot is verified, so a retried attempt wrote nothing.
+    const hooks: AssetsHooks = {
+      ...options?.hooks,
+      afterCheck: (check) => {
+        options?.hooks?.afterCheck?.(check);
+        if (st.archiveBody !== undefined)
+          fa.writeArchive(archivePath, st.archiveBody, ops, durability);
+      },
+    };
     if (exists || args.op === "add")
       editAssetsTransaction(
         realPath,
@@ -268,12 +298,10 @@ function commitFollowups(ctx: Ctx, exists: boolean): CommandResult {
           const run = runTransform(ctx, bytes.toString("utf8"));
           if (run.res.status === "defer") deferNow(run.res.reason);
           if (run.res.status === "error") throw new FollowupEditError(run.res.message);
-          if (run.st.archiveBody !== undefined)
-            fa.writeArchiveBody(archivePath, run.st.archiveBody, argv);
           st = run.st;
           return run.res.changed ? Buffer.from(run.res.text, "utf8") : undefined;
         },
-        { create: args.op === "add", argv },
+        { create: args.op === "add", argv, durability, ops, hooks },
       );
     return formatResult(args, st);
   } catch (err) {
@@ -306,6 +334,7 @@ function execFollowups(argv: readonly string[], options?: FollowupsOptions): Com
     nowMs: fa.parseMs(nowIso) ?? Date.now(),
   };
   let text: string | undefined;
+  let durability = false;
   try {
     text = fs.readFileSync(realPath, "utf8");
   } catch (err) {
@@ -316,12 +345,13 @@ function execFollowups(argv: readonly string[], options?: FollowupsOptions): Com
     try {
       const dry = runTransform(ctx, text);
       if (dry.res.status === "defer") deferNow(dry.res.reason);
+      durability = dry.st.durability;
     } catch (err) {
       if (deferralReason(err) !== undefined) throw err;
       return formatErr(err);
     }
   }
-  return commitFollowups(ctx, text !== undefined);
+  return commitFollowups(ctx, text !== undefined, durability, options);
 }
 export function runFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {
   return guarded(() => execFollowups(argv, options));

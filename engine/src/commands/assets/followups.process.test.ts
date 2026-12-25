@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
+  appendFileSync,
   existsSync,
   mkdtempSync,
   readdirSync,
@@ -16,6 +17,8 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { followupArchivePath, runFollowups } from "./entry.ts";
+import type { FollowupsOptions } from "./followups.ts";
+import { nodeAssetsFileOps } from "./transaction.ts";
 
 const REPO_ROOT = new URL("../../../../", import.meta.url).pathname;
 const ORCH_PY = join(REPO_ROOT, "skills/agent-orchestration/scripts/orch.py");
@@ -657,18 +660,6 @@ await test("defer-before-lock covers F2, F4, F5, F8, F9, F10 and unported ops", 
   ]);
   assertDefersCleanly(
     t,
-    "F8-existing-archive-noncanon",
-    BASE_ASSETS,
-    (a) => ["followups", "--expire", "--assets", a, "--now", NOW],
-    (dir) =>
-      writeFileSync(
-        join(dir, "followups-archive.jsonl"),
-        '{"archived_at":"2026-12-20T00:00:00+00:00","note":"keep","followup":{"10":1,"n":1.0}}\n',
-        { mode: 0o600 },
-      ),
-  );
-  assertDefersCleanly(
-    t,
     "F9-symlinked-ledger-gates",
     BASE_ASSETS,
     (a, dir) => [
@@ -767,5 +758,128 @@ await test("defer-before-lock covers F2, F4, F5, F8, F9, F10 and unported ops", 
     ["restore", BASE_ASSETS, (a: string) => ["followups", "--restore", "task-old", "--assets", a]],
   ] as const) {
     assertDefersCleanly(t, label, content, args);
+  }
+});
+
+const expireArgs = (a: string, l: string) => [
+  "followups",
+  "--expire",
+  "--assets",
+  a,
+  "--ledger",
+  l,
+  "--now",
+  NOW,
+];
+const staleRow =
+  '{"archived_at": "2026-12-02T00:00:00+00:00", "followup": {"recorded_at": "2026-12-01T00:00:00+00:00", "on_recovery": true, "needs": "any", "ref": "task-old", "kind": "resume"}}';
+const run = (dir: string, options?: Omit<FollowupsOptions, "home" | "env">) =>
+  runFollowups(expireArgs(join(dir, "assets.yaml"), join(dir, "ledger.jsonl")), {
+    ...options,
+    home: dir,
+    env: { HOME: dir },
+  });
+
+await test("followups --expire takes only the assets lock (no nested archive lock)", (t) => {
+  const dir = makeSandbox(t);
+  writeFileSync(join(dir, "assets.yaml"), BASE_ASSETS, { mode: 0o600 });
+  const res = run(dir);
+  assert.equal(res.status, "handled");
+  assert.deepEqual(
+    readdirSync(dir).filter((n) => n.startsWith("followups-archive.jsonl.lock")),
+    [],
+  );
+});
+
+await test("followups --expire survives an outer transaction retry with both files consistent", (t) => {
+  const dir = makeSandbox(t);
+  const assets = join(dir, "assets.yaml");
+  writeFileSync(assets, BASE_ASSETS, { mode: 0o600 });
+  const attempts: number[] = [];
+  const res = run(dir, {
+    hooks: {
+      afterStage: ({ attempt }) => {
+        attempts.push(attempt);
+        if (attempt === 1) appendFileSync(assets, "# external edit\n");
+      },
+    },
+  });
+  assert.deepEqual(attempts, [1, 2]);
+  assert.equal(res.status, "handled", JSON.stringify(res));
+  assert.equal(res.exitCode, 0, JSON.stringify(res));
+  const after = readFileSync(assets, "utf8");
+  assert.ok(after.includes("# external edit"), after);
+  assert.ok(!after.includes("ref: task-old"), after);
+  const archive = readFileSync(join(dir, "followups-archive.jsonl"), "utf8");
+  assert.equal(archive.split("\n").filter(Boolean).length, 1, archive);
+});
+
+await test("followups --expire appends to an existing archive like Python", (t) => {
+  for (const archiveSeed of [
+    "",
+    '{"archived_at": "2026-12-02T00:00:00+00:00", "followup": {"kind": "ui-review", "ref": "older"}}\n',
+    `${staleRow}\n`,
+    [
+      '{"note": "kept é \\u2028", "archived_at": "x", "followup": {"10": 1, "n": 1.0, "big": 12345678901234567890, "e": 1e300, "f": NaN, "a": [1, -0.0, null, true]}}',
+      "",
+      "   ",
+      `${staleRow}\r`,
+      '{"followup":{"ref":"dup","ref":"last"},"followup":{"x":""}}',
+    ].join("\n"),
+  ])
+    assertMatchesPython(t, BASE_ASSETS, expireArgs, { archiveSeed, checkMode: true });
+});
+
+await test("followups --expire defers on a corrupt archive before lock K", (t) => {
+  for (const [label, seed] of [
+    ["invalid-json", "{nope\n"],
+    ["non-dict-row", "[1]\n"],
+    ["non-dict-followup", '{"followup": 1}\n'],
+    ["missing-followup", '{"archived_at": "x"}\n'],
+    ["bom", `\ufeff${staleRow}\n`],
+    ["invalid-utf8", Buffer.from([0x7b, 0xff, 0x7d, 0x0a])],
+    ["lone-surrogate", '{"followup": {"ref": "\\ud800"}}\n'],
+  ] as const) {
+    assertDefersCleanly(
+      t,
+      label,
+      BASE_ASSETS,
+      (a, dir) => expireArgs(a, join(dir, "ledger.jsonl")),
+      (dir) => writeFileSync(join(dir, "followups-archive.jsonl"), seed, { mode: 0o600 }),
+    );
+  }
+});
+
+await test("followups writes respect preferences.daemon.durability", (t) => {
+  for (const [pref, expected] of [
+    ["on", true],
+    ["off", false],
+  ] as const) {
+    const dir = makeSandbox(t);
+    const assets = join(dir, "assets.yaml");
+    writeFileSync(assets, `${BASE_ASSETS}preferences:\n  daemon:\n    durability: ${pref}\n`, {
+      mode: 0o600,
+    });
+    const real = nodeAssetsFileOps();
+    const seen: boolean[] = [];
+    const res = run(dir, {
+      ops: {
+        writeStaged: (d, bytes, durability) => {
+          seen.push(durability);
+          return real.writeStaged(d, bytes, durability);
+        },
+      },
+    });
+    assert.equal(res.status, "handled", JSON.stringify(res));
+    assert.deepEqual(seen, [expected, expected], pref);
+  }
+});
+
+await test("followups defers an unmodeled durability preference before lock K", (t) => {
+  for (const pref of ["maybe", "true", "1"]) {
+    const content = `${BASE_ASSETS}preferences:\n  daemon:\n    durability: ${pref}\n`;
+    assertDefersCleanly(t, `durability-${pref}`, content, (a, dir) =>
+      expireArgs(a, join(dir, "ledger.jsonl")),
+    );
   }
 });
