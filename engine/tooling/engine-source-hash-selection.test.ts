@@ -160,7 +160,6 @@ void test("selection coverage fails when an S input is missing from ts-selection
     () => assertSelectionCoverage(sInputs, covered, sInputs, fullSpecs, fullSpecs, shrunkBuild),
     /missing from native_build/u,
   );
-  // Omitting engine/src/ or engine/tooling/guard/ from ts-selection or native-selection must still fail.
   for (const drop of ["engine/src/", "engine/tooling/guard/"]) {
     const shrunk = fullSpecs.filter((s) => s !== drop);
     assert.throws(
