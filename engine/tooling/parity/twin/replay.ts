@@ -34,7 +34,7 @@ import { bwrapWorks, inBox, REFUSAL, type Copy, type Ran, type Real } from "./bo
 import { compareCall, type Difference, type Side } from "./compare.ts";
 import { removeWorkdir, resync, workdir, type Workdir } from "./copies.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
-import { uuids, type Window } from "./normalize.ts";
+import type { Window } from "./normalize.ts";
 import { same, snapshot, touched, type Tree } from "./tree.ts";
 
 export interface Call {
@@ -165,6 +165,12 @@ export function verdictOf(
 const since = (window: Window | null, start: number): Window | null =>
   window && { start, end: Date.now() };
 
+const FOUND = /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}/giu;
+/** The UUIDs in `text`, in lower case, by a pattern with no boundary: in a name, a link's target or
+ *  a binary file an id may sit next to `_`, a letter or a hex digit, where the normalizer's word
+ *  boundaries see none. A found id only keeps its value, so finding more only makes calls differ. */
+const found = (text: string): string[] => [...text.matchAll(FOUND)].map(([id]) => id.toLowerCase());
+
 /** Adds the UUIDs in `paths` of `tree`, in their files and in their links' targets to `ids`: the
  *  ones a later call finds. A link is read, never followed. */
 function addIds(ids: Set<string>, root: string, tree: Tree, paths: Iterable<string>): void {
@@ -172,7 +178,7 @@ function addIds(ids: Set<string>, root: string, tree: Tree, paths: Iterable<stri
     const [kind, full] = [tree.get(path)?.kind, join(root, path)];
     const link = () => (kind === "link" ? readlinkSync(full) : "");
     const held = kind === "file" ? readFileSync(full, "latin1") : link();
-    for (const id of uuids(`${path}\n${held}`)) ids.add(id);
+    for (const id of found(`${path}\n${held}`)) ids.add(id);
   }
 }
 
@@ -181,7 +187,7 @@ function addIds(ids: Set<string>, root: string, tree: Tree, paths: Iterable<stri
 export function remember(ids: Set<string>, sides: readonly Side[]): void {
   for (const { root, before, after, stdout, stderr } of sides) {
     addIds(ids, root, after, touched(before, after));
-    for (const id of uuids(`${stdout}\n${stderr}`)) ids.add(id);
+    for (const id of found(`${stdout}\n${stderr}`)) ids.add(id);
   }
 }
 
@@ -296,7 +302,7 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     state.takes.set(command, pinned);
   }
   const argv = pinNow(words, pinned, options.now);
-  for (const id of uuids(argv.join("\n"))) ids.add(id);
+  for (const id of found([cwd, ...argv].join("\n"))) ids.add(id);
   const start = Date.now();
   const ran = timed(state, "python", () => onPython(work.python, argv));
   // A box that never started Python (its folder is not in the box) leaves nothing to compare.
@@ -361,7 +367,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       env,
       limit: options.timeoutMs ?? 60_000,
       stub,
-      ids: new Set(uuids(Object.values(env).join("\n"))),
+      ids: new Set(found(Object.values(env).join("\n"))),
       takes: new Map(),
       chain: options.chain === true,
       spent: { python: 0, engine: 0, again: 0, rest: 0 },
