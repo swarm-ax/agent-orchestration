@@ -16,6 +16,7 @@ import { checkDiscoveryIntegrity } from "../../host/discovery-integrity.ts";
 import * as disc from "../../host/discovery.ts";
 
 const MAX_STDIN_BYTES = 1024 * 1024;
+const STDIN_WAIT_MS = 5_000;
 const SOURCES: ReadonlySet<string> = new Set("cli hook file declared manual".split(" "));
 const USAGE =
   "usage: orch discover --from <path|-> [--harness ID] [--environment-id ID] [--source cli|hook|file|declared|manual] [--replace] [--assets PATH]\n";
@@ -24,10 +25,24 @@ function readStdinBounded(): string | undefined {
   const chunks: Buffer[] = [];
   let total = 0;
   const buf = Buffer.alloc(65536);
+  let pause: Int32Array | undefined;
+  let deadline: number | undefined;
   try {
     for (;;) {
-      const got = readSync(0, buf, 0, buf.length, null);
+      let got: number;
+      try {
+        got = readSync(0, buf, 0, buf.length, null);
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "EAGAIN"))
+          return undefined;
+        deadline ??= performance.now() + STDIN_WAIT_MS;
+        if (performance.now() >= deadline) return undefined;
+        pause ??= new Int32Array(new SharedArrayBuffer(4));
+        Atomics.wait(pause, 0, 0, 2);
+        continue;
+      }
       if (got === 0) break;
+      deadline = undefined;
       total += got;
       if (total > MAX_STDIN_BYTES) return undefined;
       chunks.push(Buffer.from(buf.subarray(0, got)));

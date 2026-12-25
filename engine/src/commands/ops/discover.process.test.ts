@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,6 +9,7 @@ import { discoveryCachePath, readDiscoveryCache } from "../../host/entry.ts";
 import { runDiscover } from "./entry.ts";
 
 const CLI = resolve(import.meta.dirname, "../../cli.ts");
+const NATIVE = resolve(import.meta.dirname, "../../native.ts");
 const NOW = new Date("2026-12-25T10:00:00.000Z");
 
 function withTemp(run: (dir: string) => void): void {
@@ -225,4 +226,64 @@ void test("F5 & F6: discover rejects unknown flags and formats write errors with
       chmodSync(roState, 0o700);
     }
   });
+});
+
+void test("discover --from - handles delayed and partial piped stdin writes through cli.ts and native.ts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "discover-stdin-"));
+  try {
+    const payload = JSON.stringify({
+      providers: [
+        { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] },
+        { providerInstanceId: "pool_alpha_2", canRunChildTask: true, models: ["m2"] },
+      ],
+    });
+    const mid = Math.floor(payload.length / 2);
+    const env = {
+      ...process.env,
+      HOME: dir,
+      XDG_STATE_HOME: join(dir, "state"),
+      T3CODE_THREAD_ID: "t-delayed",
+    };
+
+    for (const [label, entry] of [
+      ["cli.ts", CLI],
+      ["native.ts", NATIVE],
+    ] as const) {
+      const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+        (resolveDone, rejectDone) => {
+          const child = spawn(
+            process.execPath,
+            [entry, "discover", "--harness", "t3", "--from", "-"],
+            {
+              cwd: dir,
+              env,
+              stdio: ["pipe", "pipe", "pipe"],
+            },
+          );
+          let stdout = "";
+          let stderr = "";
+          child.stdout.on("data", (chunk: Buffer) => {
+            stdout += chunk.toString("utf8");
+          });
+          child.stderr.on("data", (chunk: Buffer) => {
+            stderr += chunk.toString("utf8");
+          });
+          child.on("error", rejectDone);
+          child.on("close", (code) => resolveDone({ code, stdout, stderr }));
+          setTimeout(() => {
+            child.stdin.write(payload.slice(0, mid));
+            setTimeout(() => {
+              child.stdin.end(payload.slice(mid));
+            }, 150);
+          }, 180);
+        },
+      );
+      assert.equal(result.code, 0, `${label}: stdout=${result.stdout} stderr=${result.stderr}`);
+      assert.ok(result.stdout.includes("ok: saved t3 discovery"), `${label}: ${result.stdout}`);
+    }
+    const cache = readDiscoveryCache(discoveryCachePath({ harness: "t3", env }));
+    assert.deepEqual(cache?.pairs, ["pool_alpha_1:m1", "pool_alpha_2:m2"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
