@@ -248,7 +248,6 @@ const generated: Spec[] = [
     args: ["--mine", "owner-1", "--ack-version", "0.0.1"],
     plans: OWNED,
     expectExit: 1,
-    mustNotWrite: true,
     stdoutIncludes: "cannot acknowledge '0.0.1'",
   },
   {

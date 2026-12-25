@@ -215,6 +215,8 @@ function ownerSection(
     .map((l) => ({ slug: l.view.plan.slug, row: l.row, held: l.held }));
   const cap = ctx.full ? undefined : CAP;
   const del = prepareDelivery(pdir, pending, ctx.now, ctx.nowIso, owner, cap);
+  const verErr = ver.commit();
+  if (verErr !== undefined) return { exit: handled(1, ["action: " + verErr]) };
   if (del.kind === "exit") return { exit: del.result };
   const hint = "acknowledge: rerun board with --full to show the acknowledgement command";
   const ack = ver.ack === undefined ? undefined : "acknowledge: " + ver.ack;
@@ -270,8 +272,6 @@ function report(
     ([day, count]) => `note: earlier decision ${day} may apply (${count} item(s))`,
   );
   const closing = views.filter((view) => closeDue(ctx, view)).map((view) => view.plan.slug);
-  const verErr = ov?.ver.commit();
-  if (verErr !== undefined) return handled(1, ["action: " + verErr]);
   const out = handled(0, [
     `board: ${views.length} plan(s), ${rows.length} item(s), ${nOwner} need the owner`,
     ...capped(ctx, ov?.ver.notes ?? []).map((note) => "note: " + note),
