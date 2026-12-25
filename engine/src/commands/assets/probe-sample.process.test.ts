@@ -178,24 +178,50 @@ void test("differential: probeWindowStatuses, summarizeGroups, recovery, quotaSa
   ];
   assert.deepEqual(summarizeGroups(groups, NOW), pyCall({ op: "summarize_groups", groups }));
 
-  const prev = { status: "exhausted", exhausted_until: "2026-12-25T18:00:00Z", resets_at: "2026-12-25T12:00:00Z", used_percent: 60, window: "5h" };
+  const prev = {
+    status: "exhausted",
+    exhausted_until: "2026-12-25T18:00:00Z",
+    resets_at: "2026-12-25T12:00:00Z",
+    used_percent: 60,
+    window: "5h",
+  };
   for (const c of [
     { status: "ok", pct: 0, window: "5h", resetsAt: null },
     { status: "low", pct: 65, window: "5h", resetsAt: "2026-12-25T14:00:00Z" },
     { status: "low", pct: 65, window: "5h", resetsAt: "2026-12-25T11:00:00Z" },
     { status: "exhausted", pct: 0, window: "reset", resetsAt: null },
   ]) {
-    assert.equal(scopeRecoveredInProbe(prev, c.status, c.pct, c.window, c.resetsAt, NOW), pyCall({ op: "scope_recovered", prev, ...c }));
-    assert.equal(keepErrorExhaustion(prev, c.status, c.pct, c.window, c.resetsAt, NOW), pyCall({ op: "keep_error", prev, ...c }));
+    assert.equal(
+      scopeRecoveredInProbe(prev, c.status, c.pct, c.window, c.resetsAt, NOW),
+      pyCall({ op: "scope_recovered", prev, ...c }),
+    );
+    assert.equal(
+      keepErrorExhaustion(prev, c.status, c.pct, c.window, c.resetsAt, NOW),
+      pyCall({ op: "keep_error", prev, ...c }),
+    );
   }
 
   const qResult = {
     groups: [
-      { name: "G1", windows: [{ window: "5h", used_percent: 12.5, resets_at: "2026-12-25T11:00:00Z", informational: true }, { window: "skip", used_percent: -1 }] },
+      {
+        name: "G1",
+        windows: [
+          {
+            window: "5h",
+            used_percent: 12.5,
+            resets_at: "2026-12-25T11:00:00Z",
+            informational: true,
+          },
+          { window: "skip", used_percent: -1 },
+        ],
+      },
       { name: "G2", window: "7d", used_percent: 45, resets_at: null },
     ],
   };
-  assert.deepEqual(quotaSamples("ag", qResult), pyCall({ op: "quota_samples", provider: "ag", result: qResult }));
+  assert.deepEqual(
+    quotaSamples("ag", qResult),
+    pyCall({ op: "quota_samples", provider: "ag", result: qResult }),
+  );
 });
 
 void test("differential: keepUnprobedPolicies, matchSampleGroups, preserveProviderLock", () => {
@@ -209,17 +235,36 @@ void test("differential: keepUnprobedPolicies, matchSampleGroups, preserveProvid
   const gotUnp = keepUnprobedPolicies(existing, persisted, (n, o, nw, s) =>
     noticePolicyChange("/tmp/assets.yaml", "ag", (e) => emits.push(e), n, o, nw, s),
   );
-  const expUnp = pyCall({ op: "keep_unprobed", existing, persisted }) as { persisted: unknown; emits: ProbeEmit[] };
+  const expUnp = pyCall({ op: "keep_unprobed", existing, persisted }) as {
+    persisted: unknown;
+    emits: ProbeEmit[];
+  };
   assert.deepEqual(gotUnp, expUnp.persisted);
-  assert.deepEqual(emits.map((e) => e.text), expUnp.emits.map((e) => e.text));
+  assert.deepEqual(
+    emits.map((e) => e.text),
+    expUnp.emits.map((e) => e.text),
+  );
 
   const mExisting: ProbeGroup[] = [
-    { name: "Pool 1", models: ["m1"], status: "exhausted", exhausted_until: "2026-12-25T16:00:00Z", status_note: "quota hit", policy: "preserve" },
+    {
+      name: "Pool 1",
+      models: ["m1"],
+      status: "exhausted",
+      exhausted_until: "2026-12-25T16:00:00Z",
+      status_note: "quota hit",
+      policy: "preserve",
+    },
     { name: "Policy Only", models: ["m2"], policy: "avoid" },
   ];
   const mResult = {
     groups: [
-      { name: "Pool 1", models: ["m1"], used_percent: 50, window: "5h", resets_at: "2026-12-25T12:00:00Z" },
+      {
+        name: "Pool 1",
+        models: ["m1"],
+        used_percent: 50,
+        window: "5h",
+        resets_at: "2026-12-25T12:00:00Z",
+      },
       { name: "Pool 2", models: ["m2"], used_percent: 100, window: "5h" },
     ],
   };
@@ -230,21 +275,64 @@ void test("differential: keepUnprobedPolicies, matchSampleGroups, preserveProvid
     manualReset: true,
     now: NOW,
     policyGroups: mExisting,
-    notice: (n, o, nw, s) => noticePolicyChange("/tmp/assets.yaml", "ag", (e) => mEmits.push(e), n, o, nw, s),
+    notice: (n, o, nw, s) =>
+      noticePolicyChange("/tmp/assets.yaml", "ag", (e) => mEmits.push(e), n, o, nw, s),
   });
-  const expMatch = pyCall({ op: "match_groups", existing: mExisting, result: mResult, threshold: 80, exhaustedThreshold: 100, manualReset: true, policyGroups: mExisting }) as { matchedIds: number[]; persistedGroups: unknown; emits: ProbeEmit[] };
-  assert.deepEqual(gotMatch, { matchedIds: expMatch.matchedIds, persistedGroups: expMatch.persistedGroups });
-  assert.deepEqual(mEmits.map((e) => e.text), expMatch.emits.map((e) => e.text));
+  const expMatch = pyCall({
+    op: "match_groups",
+    existing: mExisting,
+    result: mResult,
+    threshold: 80,
+    exhaustedThreshold: 100,
+    manualReset: true,
+    policyGroups: mExisting,
+  }) as { matchedIds: number[]; persistedGroups: unknown; emits: ProbeEmit[] };
+  assert.deepEqual(gotMatch, {
+    matchedIds: expMatch.matchedIds,
+    persistedGroups: expMatch.persistedGroups,
+  });
+  assert.deepEqual(
+    mEmits.map((e) => e.text),
+    expMatch.emits.map((e) => e.text),
+  );
 
-  const pLock = { status: "exhausted", exhausted_until: "2026-12-25T20:00:00Z", status_note: "err" };
+  const pLock = {
+    status: "exhausted",
+    exhausted_until: "2026-12-25T20:00:00Z",
+    status_note: "err",
+  };
   for (const cand of [
-    { existing: [{ name: "G", status: "exhausted", used_percent: null }], persisted: [{ name: "G", status: "ok", used_percent: 40 }], manualReset: false, st: "ok" },
-    { existing: [{ name: "G", status: "exhausted", used_percent: 80 }], persisted: [{ name: "G", status: "low", used_percent: 100 }], manualReset: true, st: "low" },
-    { existing: [{ name: "G", status: "exhausted", used_percent: 80 }], persisted: [{ name: "G", status: "ok", window: "reset", used_percent: 10 }], manualReset: false, st: "ok" },
-    { existing: [{ name: "G", status: "exhausted", used_percent: 50 }], persisted: [{ name: "G", status: "low", used_percent: 85 }], manualReset: false, st: "low" },
+    {
+      existing: [{ name: "G", status: "exhausted", used_percent: null }],
+      persisted: [{ name: "G", status: "ok", used_percent: 40 }],
+      manualReset: false,
+      st: "ok",
+    },
+    {
+      existing: [{ name: "G", status: "exhausted", used_percent: 80 }],
+      persisted: [{ name: "G", status: "low", used_percent: 100 }],
+      manualReset: true,
+      st: "low",
+    },
+    {
+      existing: [{ name: "G", status: "exhausted", used_percent: 80 }],
+      persisted: [{ name: "G", status: "ok", window: "reset", used_percent: 10 }],
+      manualReset: false,
+      st: "ok",
+    },
+    {
+      existing: [{ name: "G", status: "exhausted", used_percent: 50 }],
+      persisted: [{ name: "G", status: "low", used_percent: 85 }],
+      manualReset: false,
+      st: "low",
+    },
   ]) {
     assert.deepEqual(
-      preserveProviderLock(pLock, cand.existing, cand.persisted, cand.st, { manualReset: cand.manualReset, exhaustedThreshold: 100, now: NOW }),
+      preserveProviderLock(pLock, cand.existing, cand.persisted, cand.st, {
+        manualReset: cand.manualReset,
+        exhaustedThreshold: 100,
+        now: NOW,
+      }),
       pyCall({ op: "preserve_lock", p: pLock, ...cand, exhaustedThreshold: 100 }),
     );
   }
@@ -257,16 +345,45 @@ void test("differential: mergeGroupSample and mergeAccountSample match orch_prob
     exhausted_until: "2026-12-25T20:00:00Z",
     status_note: "provider cap",
     groups: [
-      { name: "G1", models: ["m1"], status: "ok", policy: "preserve", exhausted_models: { m1: "2026-12-26T00:00:00Z", stale: "2026-12-24T00:00:00Z" } },
+      {
+        name: "G1",
+        models: ["m1"],
+        status: "ok",
+        policy: "preserve",
+        exhausted_models: { m1: "2026-12-26T00:00:00Z", stale: "2026-12-24T00:00:00Z" },
+      },
       { name: "G2", models: ["m2"], status: "low", used_percent: 85, window: "5h" },
-      { name: "Unp", models: ["m3"], policy: "avoid", exhausted_models: { m3: "2026-12-26T01:00:00Z" } },
+      {
+        name: "Unp",
+        models: ["m3"],
+        policy: "avoid",
+        exhausted_models: { m3: "2026-12-26T01:00:00Z" },
+      },
     ],
   };
   const gResult = {
-    groups: [{ name: "G1", models: ["m1"], used_percent: 90, window: "5h", resets_at: "2026-12-25T15:00:00Z", windows: [{ window: "5h", used_percent: 90, resets_at: "2026-12-25T15:00:00Z" }] }],
+    groups: [
+      {
+        name: "G1",
+        models: ["m1"],
+        used_percent: 90,
+        window: "5h",
+        resets_at: "2026-12-25T15:00:00Z",
+        windows: [{ window: "5h", used_percent: 90, resets_at: "2026-12-25T15:00:00Z" }],
+      },
+    ],
     unmatched: ["mystery-model"],
   };
-  const gOpts = { cfg: { group: "G1" }, assetsPath: "/tmp/assets.yaml", pid: "ag", now: NOW, threshold: 80, exhaustedThreshold: 100, manualReset: false, worst: 2 };
+  const gOpts = {
+    cfg: { group: "G1" },
+    assetsPath: "/tmp/assets.yaml",
+    pid: "ag",
+    now: NOW,
+    threshold: 80,
+    exhaustedThreshold: 100,
+    manualReset: false,
+    worst: 2,
+  };
   assert.deepEqual(
     mergeGroupSample(gp, gResult, gOpts),
     pyCall({ op: "merge_group", p: gp, result: gResult, ...gOpts, now: NOW_ISO }),
@@ -274,13 +391,35 @@ void test("differential: mergeGroupSample and mergeAccountSample match orch_prob
 
   for (const acc of [
     {
-      p: { id: "claude", resets_day: 12, status: "exhausted", exhausted_until: "2026-12-25T19:00:00Z", resets_at: "2026-12-25T14:00:00Z", used_percent: 50, window: "5h" },
-      result: { used_percent: 100, window: "5h", spend_observed: true, status_note: "$12 spent", windows: [{ window: "5h", used_percent: 100, resets_at: "2026-12-25T14:00:00Z" }, { window: "7d", used_percent: 20, informational: true }] },
+      p: {
+        id: "claude",
+        resets_day: 12,
+        status: "exhausted",
+        exhausted_until: "2026-12-25T19:00:00Z",
+        resets_at: "2026-12-25T14:00:00Z",
+        used_percent: 50,
+        window: "5h",
+      },
+      result: {
+        used_percent: 100,
+        window: "5h",
+        spend_observed: true,
+        status_note: "$12 spent",
+        windows: [
+          { window: "5h", used_percent: 100, resets_at: "2026-12-25T14:00:00Z" },
+          { window: "7d", used_percent: 20, informational: true },
+        ],
+      },
       manualReset: true,
     },
     {
       p: { id: "codex", status: "ok" },
-      result: { used_percent: 100, window: "5h", resets_at: "2026-12-25T14:00:00Z", spend_observed: false },
+      result: {
+        used_percent: 100,
+        window: "5h",
+        resets_at: "2026-12-25T14:00:00Z",
+        spend_observed: false,
+      },
       manualReset: false,
     },
     {
@@ -289,7 +428,15 @@ void test("differential: mergeGroupSample and mergeAccountSample match orch_prob
       manualReset: false,
     },
   ]) {
-    const aOpts = { assetsPath: "/tmp/assets.yaml", pid: acc.p.id, now: NOW, threshold: 80, exhaustedThreshold: 100, manualReset: acc.manualReset, worst: 0 };
+    const aOpts = {
+      assetsPath: "/tmp/assets.yaml",
+      pid: acc.p.id,
+      now: NOW,
+      threshold: 80,
+      exhaustedThreshold: 100,
+      manualReset: acc.manualReset,
+      worst: 0,
+    };
     assert.deepEqual(
       mergeAccountSample(acc.p, acc.result, aOpts),
       pyCall({ op: "merge_account", p: acc.p, result: acc.result, ...aOpts, now: NOW_ISO }),
