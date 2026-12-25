@@ -12,14 +12,14 @@ import { conversation } from "./listing.ts";
 import { legacySnapshot, planFile, type BoardEnv } from "./sandbox.ts";
 import type { TickHost, Time } from "./state.ts";
 import { recoveryLines, requireRecoverable } from "./tick-recovery.ts";
-import { requireNoTierActions, worktreeSummary } from "./tick-tiers.ts";
+import { itemLabel, requireNoTierActions, worktreeSummary } from "./tick-tiers.ts";
 
 const STALL_MINUTES = 60;
 // `_batch_tick`: a thread in these classes is no longer at work.
 const DONE = new Set(["finished-unreported", "not open", "cancelled"]);
 
 /** `_conversation_observations`' plans: the board's reader in tick use, as Python reads both. */
-function tickPlans(env: BoardEnv, pdir: string): PlanInput[] {
+function tickPlans(env: BoardEnv, pdir: string, labels: Map<string, string>): PlanInput[] {
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
   return (openPlans(input, undefined, pdir, "tick").plans ?? []).map((plan): PlanInput => ({
     slug: plan.slug,
@@ -29,6 +29,7 @@ function tickPlans(env: BoardEnv, pdir: string): PlanInput[] {
       // Python names an empty ID in its refresh decision; the shared evaluator drops it.
       if (row.needs === false && row.threads.includes(""))
         deferNow("an empty thread ID needs Python");
+      if (!plan.held.has(row.id)) labels.set(`${plan.slug}\0${row.id}`, itemLabel(row.id, row.ref));
       return {
         id: row.id,
         state: row.state,
@@ -55,13 +56,15 @@ export function report(
   input: Rows,
   when: Time,
   host: TickHost,
+  beforeTierActions?: (hasStalled: boolean) => void,
+  itemLabels: Map<string, string> = new Map(),
 ): string[] {
   const { threads, notes } = conversation(input.rows());
   const listing = notes.length > 0 && input.listing.coverage === "open" ? {} : input.listing;
   const planned = names.some(planFile);
   if (planned && (parsed.flags.has("--mine") || names.some(legacySnapshot)))
     deferNow("child health and legacy owners need Python");
-  const plans = planned ? tickPlans(env, pdir) : [];
+  const plans = planned ? tickPlans(env, pdir, itemLabels) : [];
   const ids = new Set(threads.map((row) => (row as { id: string }).id));
   const lines: string[] = [];
   let advisory: string | undefined;
@@ -103,12 +106,13 @@ export function report(
           : [],
       ),
     );
-    return { days: found.days, alerts: found.alerts, stalled, active };
+    return { days: found.days, alerts: found.alerts, stalled, active, selected: found.selected };
   };
   // Every alert, claimed or not, must be one the blocks can print, and the tier actions must have
   // nothing to say: decided before the lock.
   const first = when.claim({});
   requireRecoverable(first.alerts, pdir);
+  beforeTierActions?.(first.alerts.some((alert) => alert.classification === "stalled"));
   requireNoTierActions(env, host, first.active);
   advisory = worktreeSummary(env, host);
   return lines;

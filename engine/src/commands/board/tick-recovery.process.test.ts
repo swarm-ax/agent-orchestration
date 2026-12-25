@@ -310,9 +310,8 @@ await test("a claim another tick makes while this one waits for the lock is not 
   }
 });
 
-await test("a reset while waiting for the lock defers instead of dropping quality rows", async () => {
+await test("a reset while waiting for the lock records quality rows instead of dropping them", async () => {
   const { existsSync } = await import("node:fs");
-  const { guardDefer } = await import("../../../tooling/parity/write-guard.ts");
   const { tryLockDb } = await import("../shared/lock-db.ts");
   const dir = mkdtempSync(join(tmpdir(), "tick-quality-race-"));
   const home = join(dir, "home");
@@ -350,13 +349,13 @@ await test("a reset while waiting for the lock defers instead of dropping qualit
   try {
     await new Promise((done) => holder.stdout.once("data", done));
     const tickArgs = ["--snapshot", "s.json", ...NOW];
-    const result = guardDefer(["tick", ...tickArgs], () => runTick(tickArgs, env));
-    assert.deepEqual(result, {
-      status: "defer",
-      reason: "stalled claims with the usage ledger on need Python",
-    });
-    assert.equal(readFileSync(state, "utf8"), '{"days": {}}\n');
-    assert.equal(existsSync(join(home, "ledger.jsonl")), false);
+    const result = runTick(tickArgs, env);
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 0);
+    assert.equal(existsSync(join(home, "ledger.jsonl")), true);
+    const lines = readFileSync(join(home, "ledger.jsonl"), "utf8").trim().split("\n");
+    assert.equal(lines.length, 1);
+    assert.equal((JSON.parse(lines[0] ?? "{}") as { event?: string }).event, "stalled-tick");
     const reacquired = tryLockDb(lock);
     assert.ok(reacquired !== undefined);
     reacquired.release();

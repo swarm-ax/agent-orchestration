@@ -91,8 +91,6 @@ export function runTickCommand(argv: readonly string[], env: BoardEnv): Selectio
   if (from === "codex" && !parsed.flags.has("--snapshot") && parsed.positionals.length > 0)
     return deferNow("input adapter needs Python");
   const batched = parsed.flags.has("--from") || parsed.flags.has("--snapshot");
-  const host = batched ? tickHost(env, parsed) : undefined;
-  if (host === undefined) requireQuietHost(env);
   const mine = parsed.flags.get("--mine");
   if (typeof from === "string" && !HARNESSES.includes(from))
     return deferNow("harness choice needs argparse");
@@ -102,6 +100,8 @@ export function runTickCommand(argv: readonly string[], env: BoardEnv): Selectio
     snapshot: pathFlag(parsed, "--snapshot"),
   };
   const refused = refusal(parsed, ask);
+  const host = batched ? tickHost(env, parsed) : undefined;
+  if (host === undefined) requireQuietHost(env);
   if (refused !== undefined) return refused;
   if (host !== undefined) {
     const pendingCache: PendingReducedWrite[] = [];

@@ -1,7 +1,7 @@
 import type { PendingReducedWrite } from "../../host/ledger-cache.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import type { Observation } from "../../supervision/entry.ts";
+import type { Observation, SelectedBlock } from "../../supervision/entry.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, pathFlag, type Parsed } from "./args.ts";
@@ -27,6 +27,8 @@ type Claim = (claimed: Days) => {
   stalled: boolean;
   /** `_batch_tick`'s `active`: the snapshot's threads still at work. */
   active: ReadonlySet<string>;
+  /** Selected blocks from `_claim_conversations`, for quality-claim telemetry. */
+  selected: readonly SelectedBlock[];
 };
 /** What `tickHost` read of the host for the batch tick. */
 export type TickHost = {
@@ -86,7 +88,10 @@ export function clock(parsed: Parsed, vars: NodeJS.ProcessEnv): Time {
 }
 
 /** `_read_nudge_days` and the rewrite of `_claim_conversations`: today's claims and the alerts. */
-export function nextState(path: string, when: Time): { text: string; stalled: boolean } {
+export function nextState(
+  path: string,
+  when: Time,
+): { text: string; stalled: boolean; selected: readonly SelectedBlock[] } {
   const state = readJson(path, '{"days": {}}');
   const days = isMap(state) ? own(state, "days") : undefined;
   if (!isMap(days)) throw new Error("invalid days");
@@ -101,5 +106,5 @@ export function nextState(path: string, when: Time): { text: string; stalled: bo
   // JSON.stringify escapes a lone surrogate, which Python cannot write: look at the raw keys too.
   if (Object.keys(next.days).some((key) => NON_ASCII.test(key))) throw new Error("non-ASCII key");
   if (NON_ASCII.test(text)) throw new Error("non-ASCII state");
-  return { text, stalled: next.stalled };
+  return { text, stalled: next.stalled, selected: next.selected };
 }

@@ -206,11 +206,6 @@ const cases: Case[] = [
     "a ledger archive and a thread at work",
     host({ "ledger.jsonl.archive-0000000000000001": LEDGER }),
   ),
-  defers(
-    "a stalled block the usage ledger records",
-    host({ "assets.yaml": USAGE_ON }, [STALLED]),
-    "stalled claims with the usage ledger on need Python",
-  ),
   ...["Tick", "Board", "Usage", "Ledger", "Worktrees"].map((field) =>
     defers(
       `a policy that overrides ${field}`,

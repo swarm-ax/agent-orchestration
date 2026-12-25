@@ -342,3 +342,46 @@ export function appendLine(
     release(fd);
   }
 }
+
+/**
+ * Best-effort batch append under the writers' lock matching `_write_rows(..., paired=False)` and
+ * `_append_quality_claims`: re-checks rotation between rows when `rotateAt > 0` and returns false
+ * on any failure (including partial writes / `EFBIG` / `ENOSPC` / `EDQUOT`) so the caller prints
+ * its warning note, keeps its recovery output, and exits 0 without deferring.
+ */
+export function appendBestEffort(real: string, linesOf: () => string[], rotateAt: number): boolean {
+  let held: ReturnType<typeof holdLockDb> | undefined;
+  let fd: number | undefined;
+  try {
+    held = holdLockDb(real + LEDGER_LOCK);
+    const lines = linesOf();
+    if (lines.length === 0) return true;
+    if (rotateAt <= 0) {
+      fd = openLedger(real, false, 0);
+      writeRow(fd, lines.join(""), real);
+      return true;
+    }
+    for (let at = 0; at < lines.length; at++) {
+      fd = openLedger(real, false, rotateAt);
+      writeRow(fd, lines[at] ?? "", real);
+      let size = fstatSync(fd).size;
+      while (size < rotateAt && at + 1 < lines.length) {
+        const next = lines[++at] ?? "";
+        writeRow(fd, next, real);
+        size += Buffer.byteLength(next, "utf8");
+      }
+      release(fd);
+      fd = undefined;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) release(fd);
+    try {
+      held?.release();
+    } catch {
+      // closing the connection dropped the lock
+    }
+  }
+}
