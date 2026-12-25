@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   lutimesSync,
   mkdirSync,
@@ -17,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { same, sha256, snapshot, touched } from "./tree.ts";
+import { capped, same, sha256, snapshot, touched } from "./tree.ts";
 
 /** A snapshot time long after every ctime here, so that no file is fresh. */
 const LATER = Date.now() + 3_600_000;
@@ -222,4 +223,11 @@ void test("touched and same see bytes that changed under the same times", () => 
     assert.deepEqual(touched(before, after), ["d/b.jsonl"]);
     assert.equal(same(before, after), false);
   });
+});
+
+void test("a file read short of the size it shows gives no bytes, as one cut while read", () => {
+  // A sysfs file shows 4096 bytes and holds a few.
+  const short = "/sys/devices/system/cpu/online";
+  if (existsSync(short)) assert.equal(capped(short), undefined);
+  scratch((root) => assert.deepEqual(capped(join(root, "a.json")), Buffer.from("{}\n")));
 });
