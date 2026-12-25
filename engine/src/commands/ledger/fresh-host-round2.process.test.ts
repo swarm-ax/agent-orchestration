@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -19,7 +20,13 @@ import { runLogMutation } from "./log.ts";
 
 const root = join(import.meta.dirname, "../../../..");
 const bridge = join(root, "engine/bridge.py");
-const skillVersion = "0.145.0";
+const skillVersion =
+  readFileSync(join(root, "skills/agent-orchestration/SKILL.md"), "utf8")
+    .split("\n")
+    .find((line) => line.startsWith('  version: "'))
+    ?.slice('  version: "'.length)
+    .replace('"', "") ?? "";
+if (skillVersion === "") throw new Error("metadata.version not found in SKILL.md");
 const WHEN = ["--now", "2026-01-01T00:00:00+00:00"];
 const USAGE_ASSETS = "preferences:\n  ledger:\n    usage_enabled: true\n";
 const SEL = [

@@ -237,6 +237,30 @@ def check_skill_version_policy(root, report):
             break
 
 
+def check_test_skill_version(root, version, report):
+    """Refuse literals of the current SKILL.md version in engine/src/**/*.test.ts."""
+    tests_dir = Path(root) / "engine/src"
+    if not version or not tests_dir.is_dir():
+        return
+    pattern = re.compile(rf"""(["']){re.escape(version)}\1""")
+    for path in sorted(tests_dir.rglob("*.test.ts")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            report.error("read", f"{rel}: {exc}; action: restore read access and valid UTF-8")
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if pattern.search(line):
+                report.error(
+                    "test-skill-version",
+                    f"{rel}:{lineno}: hardcoded current skill version {version!r}; "
+                    "action: read metadata.version from skills/agent-orchestration/SKILL.md instead",
+                )
+
+
 def check_launcher(root, report):
     source = Path(root) / ORCH_SCRIPTS / "orch"
     checkout = Path(root) / "bin/orch"
@@ -290,7 +314,8 @@ def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
         return report
     check_gate_imports(gate_sources, report, feature_version=PYTHON_FLOOR)
     check_python_floor_declarations(root, texts, cli_description, report)
-    check_versions(root, report)
+    _, current_version = check_versions(root, report)
+    check_test_skill_version(root, current_version, report)
     check_skill_version_policy(root, report)
     if base:
         check_base(root, report, base, run, merge_group=merge_group)

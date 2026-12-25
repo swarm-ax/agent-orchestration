@@ -23,7 +23,13 @@ import { prepareHostId, prepareLedgerDir } from "./store.ts";
 
 const root = join(import.meta.dirname, "../../../..");
 const bridge = join(root, "engine/bridge.py");
-const skillVersion = "0.145.0";
+const skillVersion =
+  readFileSync(join(root, "skills/agent-orchestration/SKILL.md"), "utf8")
+    .split("\n")
+    .find((line) => line.startsWith('  version: "'))
+    ?.slice('  version: "'.length)
+    .replace('"', "") ?? "";
+if (skillVersion === "") throw new Error("metadata.version not found in SKILL.md");
 const enc = new TextEncoder();
 const tsAssets = () => enc.encode("preferences:\n  runtime:\n    engine: ts\n");
 

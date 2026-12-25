@@ -170,6 +170,9 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_native_coverage_workflow.py", "tooling/native-build.ts"),
             ("tests/test_validation_key.py", "src/changed.ts"),
             ("tests/test_slice3b2_lineage_ratchet.py", "src"),
+            ("tools/repo_checks.py", "src"),
+            ("tools/repo_self_test.py", "src/sample.process.test.ts"),
+            ("tools/repo_self_test.py", "src/sample.test.ts"),
         }
         missing = set()
         for path in unit_shards.git_paths(ROOT, "ls-files", "--cached", "--others", "--exclude-standard",

@@ -25,7 +25,13 @@ import { prepareHostId } from "./store.ts";
 const root = join(import.meta.dirname, "../../../..");
 const scripts = join(root, "skills/agent-orchestration/scripts");
 const bridge = join(root, "engine/bridge.py");
-const skillVersion = "0.145.0";
+const skillVersion =
+  readFileSync(join(root, "skills/agent-orchestration/SKILL.md"), "utf8")
+    .split("\n")
+    .find((line) => line.startsWith('  version: "'))
+    ?.slice('  version: "'.length)
+    .replace('"', "") ?? "";
+if (skillVersion === "") throw new Error("metadata.version not found in SKILL.md");
 const HEX32 = pythonRegex(String.raw`^[0-9a-f]{32}\Z`);
 const root0 = typeof process.getuid === "function" && process.getuid() === 0;
 const WHEN = ["--now", "2026-01-01T00:00:00+00:00"];
