@@ -1,11 +1,9 @@
 // Native K5 `exhaust` assets writer and friction-signal ledger append (#618).
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
-import { openCatalog } from "../../host/catalog.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { admitAssetsMapping, resolvePoolId } from "./admit.ts";
-import { freshRunId, prepareLedger, readAssetsPre, writeLedgerNote } from "./exhaust-ledger.ts";
+import { freshRunId, prepareLedger, readPre, writeLedgerNote } from "./exhaust-ledger.ts";
 import {
-  INDIV_RE,
   SPLIT_RE,
   flagStamp,
   fmtOff,
@@ -43,283 +41,185 @@ type Plan =
   | { ok: false; lines: string[] }
   | { ok: true; fields: ProviderFields; clear: string[]; out: string; scope: string };
 
-const ACTION =
+const ACT =
   "action: run select (or defer) with the exhausted model removed and follow its action: line";
-const VF = new Set(
-  "--run-id --ledger --repo --assets --group --model --ref --now --catalog".split(" "),
-);
+const VF = new Set("--run-id --ledger --repo --assets --group --ref --now".split(" "));
 const DF = new Set(
-  "--idempotency-key --self --schedule --coordination --complexity --risk --available --role --implementer --ui --below-tier --full --help -h".split(
+  "--idempotency-key --model --catalog --self --schedule --coordination --complexity --risk --available --role --implementer --ui --below-tier --full --help -h".split(
     " ",
   ),
 );
+const LOCK_K = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
 const str = (v: unknown) => (typeof v === "string" ? v : "");
-const maps = (v: unknown): YamlMap[] => (Array.isArray(v) ? v.filter((x) => x instanceof Map) : []);
-const okPlan = (fields: ProviderFields, clear: string[], out: string, scope: string): Plan => ({
+const truthy = (v: unknown) => v !== undefined && v !== null && v !== false && v !== 0 && v !== "";
+const okP = (fields: ProviderFields, clear: string[], out: string, scope: string): Plan => ({
   ok: true,
   fields,
   clear,
   out,
   scope,
 });
-const errPlan = (msg: string, action: string): Plan => ({ ok: false, lines: [msg, action] });
-const notUnprobed = (g: Map<string, unknown>) => {
-  const u = g.get("unprobed");
-  return u === undefined || u === null || u === false || u === 0 || u === "";
+const maps = (v: YamlValue | undefined): YamlMap[] => {
+  const out: YamlMap[] = [];
+  if (Array.isArray(v)) for (const x of v) if (x instanceof Map) out.push(x);
+  return out;
+};
+const hasWin = (m: YamlMap) => truthy(m.get("window")) || maps(m.get("windows")).length > 0;
+const isCarrier = (g: Map<string, Fv>) =>
+  g.get("exhausted_models") instanceof Map &&
+  (g.get("exhausted_models") as Map<string, Fv>).size > 0 &&
+  LOCK_K.every((k) => !g.has(k));
+const isAg = (p: YamlMap) =>
+  p.get("policy") !== "avoid" &&
+  (p.get("probe") instanceof Map && truthy((p.get("probe") as YamlMap).get("kind"))
+    ? nk(str((p.get("probe") as YamlMap).get("kind"))) === "antigravity"
+    : !truthy(p.get("pay_per_use")) && nk(str(p.get("id"))) === "antigravity");
+const parts = (p: YamlMap | undefined) =>
+  p !== undefined && (isAg(p) || maps(p.get("groups")).some(hasWin));
+const toFv = (v: YamlValue): Fv => {
+  if (!(v instanceof Map)) return Array.isArray(v) ? v.map(toFv) : v;
+  const o = new Map<string, Fv>();
+  v.forEach((x, k) => o.set(k, toFv(x)));
+  return o;
 };
 
 function parseArgs(argv: readonly string[]): Parsed {
   const [vals, pos] = [new Map<string, string>(), [] as string[]];
   for (let i = 0; i < argv.length; i += 1) {
     const t = argv[i] ?? "";
-    if (t.includes("\ufffd")) deferNow("non-UTF-8 argument needs Python");
-    const eq = t.indexOf("=");
-    const k = eq >= 0 ? t.slice(0, eq) : t;
-    if (DF.has(k) || k === "--catalog") deferNow(`flag ${k} needs Python`);
+    const k = t.includes("=") ? t.slice(0, t.indexOf("=")) : t;
+    if (t.includes("\ufffd") || DF.has(k)) deferNow(`arg ${k}`);
     if (VF.has(k)) {
-      const v = eq >= 0 ? t.slice(eq + 1) : argv[++i];
-      if (v === undefined || v.includes("\ufffd") || vals.has(k))
-        deferNow(`flag ${k} needs Python`);
+      const v = t.includes("=") ? t.slice(t.indexOf("=") + 1) : argv[++i];
+      if (v === undefined || v.includes("\ufffd") || vals.has(k) || (v === "" && k === "--group"))
+        deferNow(`flag ${k}`);
       vals.set(k, v);
-    } else if (t.startsWith("-")) deferNow(`unsupported flag ${t}`);
+    } else if (t.startsWith("-")) deferNow(`flag ${t}`);
     else pos.push(t);
   }
-  if (pos.length !== 2) deferNow("exhaust positional args need Python");
-  return { p: pos[0] ?? "", m: pos[1] ?? "", vals };
+  const p = pos[0] ?? "";
+  if (pos.length !== 2 || p === "" || p !== p.trim()) deferNow("exhaust args");
+  return { p, m: pos[1] ?? "", vals };
 }
 
-function toFv(v: YamlValue): Fv {
-  if (!(v instanceof Map)) return Array.isArray(v) ? v.map(toFv) : v;
-  const out = new Map<string, Fv>();
-  v.forEach((x, k) => out.set(k, toFv(x)));
-  return out;
-}
-const parts = (p: YamlMap | undefined) =>
-  p !== undefined &&
-  (p.get("probe") === "antigravity" ||
-    p.get("id") === "antigravity" ||
-    maps(p.get("groups")).some(
-      (g) => Boolean(g.get("window")) || maps(g.get("windows")).length > 0,
-    ));
-
-function cidOf(raw: string, prov: string, env: ExhaustEnv, ap: string): string {
-  const c = raw.indexOf(":");
-  const cid = c >= 0 && nk(raw.slice(0, c)) === nk(prov) ? raw.slice(c + 1) : raw;
-  const t = nk(cid);
-  for (const m of maps(openCatalog({ cwd: env.cwd, assetsPath: ap, env: env.env }).get("models"))) {
-    const [id, al] = [str(m.get("id")), m.get("aliases")];
-    if (
-      id !== "" &&
-      (nk(id) === t || (Array.isArray(al) && al.some((a) => typeof a === "string" && nk(a) === t)))
-    )
-      return id;
-  }
-  return cid;
-}
-
-function findG(gs: YamlMap[], ga?: string, cid?: string): number {
-  const obs = gs.map((g, i) => ({ g, i })).filter(({ g }) => notUnprobed(g));
-  if (ga !== undefined) {
-    const [gn, low] = [nk(ga), ga.trim().toLowerCase()];
-    return (
-      obs.find(({ g }) => nk(str(g.get("name"))) === gn)?.i ??
-      obs.find(({ g }) => str(g.get("name")).toLowerCase().includes(low))?.i ??
-      -1
-    );
-  }
-  if (cid === undefined) return -1;
-  const t = nk(cid);
-  return (
-    obs.find(({ g }) => {
-      const ms = g.get("models");
-      return Array.isArray(ms) && ms.length > 0
-        ? ms.some((m) => typeof m === "string" && nk(m) === t)
-        : nk(str(g.get("name"))) === t;
-    })?.i ?? -1
+function findGroup(gs: YamlMap[], ga: string): number {
+  const [gn, low] = [nk(ga), ga.trim().toLowerCase()];
+  const i = gs.findIndex((g) => !truthy(g.get("unprobed")) && nk(str(g.get("name"))) === gn);
+  if (i >= 0) return i;
+  const j = gs.findIndex(
+    (g) => !truthy(g.get("unprobed")) && str(g.get("name")).toLowerCase().includes(low),
   );
+  return j >= 0 ? j : deferNow("group lookup needs Python");
 }
 
-function bestG(gs: Map<string, Fv>[]) {
-  const k = (g: Map<string, Fv>): [number, number, number] => {
+function bestGroup(gs: Map<string, Fv>[]): Map<string, Fv> | undefined {
+  const obs = gs.filter((g) => !truthy(g.get("unprobed")));
+  const pools = obs.filter((g) => !isCarrier(g));
+  const rk = (g: Map<string, Fv>): number[] => {
     const st = str(g.get("status") ?? "ok");
     const sr = st === "exhausted" ? 2 : st === "low" ? 1 : 0;
-    const r = str(g.get("exhausted_until") ?? g.get("resets_at"));
-    const ts = r !== "" && !Number.isNaN(Date.parse(r)) ? Date.parse(r) : Infinity;
-    const pct = typeof g.get("used_percent") === "number" ? (g.get("used_percent") as number) : 0;
-    return sr === 2 ? [sr, ts, pct] : [sr, pct, ts];
+    const r = Date.parse(str(g.get("exhausted_until") ?? g.get("resets_at")));
+    const ts = Number.isNaN(r) ? Infinity : r;
+    const pc = typeof g.get("used_percent") === "number" ? (g.get("used_percent") as number) : 0;
+    return sr === 2 ? [sr, ts, pc] : [sr, pc, ts];
   };
-  return gs.filter(notUnprobed).sort((a, b) => {
-    const [x, y] = [k(a), k(b)];
-    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+  return (pools.length > 0 ? pools : obs).sort((a, b) => {
+    const [x, y] = [rk(a), rk(b)];
+    return (x[0] ?? 0) - (y[0] ?? 0) || (x[1] ?? 0) - (y[1] ?? 0) || (x[2] ?? 0) - (y[2] ?? 0);
   })[0];
-}
-
-function setExhausted(g: Map<string, Fv>, until: string, note: string, ok: boolean): void {
-  g.set("status", "exhausted");
-  g.set("exhausted_until", until);
-  g.set("status_note", note);
-  if (ok) g.delete("unparsed");
-  else g.set("unparsed", true);
-}
-
-function seedGroup(
-  p: YamlMap | undefined,
-  prov: string,
-  ga: string | undefined,
-  cid: string | undefined,
-  indiv: boolean,
-  until: string,
-  note: string,
-  ok: boolean,
-  unp: string,
-): Plan {
-  const gn = ga ?? cid ?? "default";
-  const s = new Map<string, Fv>([
-    ["name", gn],
-    ["models", cid !== undefined ? [cid] : []],
-  ]);
-  if (indiv && cid !== undefined) s.set("exhausted_models", new Map([[cid, until]]));
-  else setExhausted(s, until, note, ok);
-  const tag = indiv ? "individually " : "";
-  return okPlan(
-    { status: str(p?.get("status")) || "ok", groups: [s] },
-    [],
-    `${prov} (${gn}): ${tag}exhausted until ${until}${unp}`,
-    ga ?? cid ?? gn,
-  );
-}
-
-function updateIndiv(
-  prov: string,
-  cloned: Map<string, Fv>[],
-  tgt: Map<string, Fv>,
-  cid: string,
-  until: string,
-  unp: string,
-): Plan {
-  const [nx, pv] = [new Map<string, Fv>(), tgt.get("exhausted_models")];
-  if (pv instanceof Map)
-    pv.forEach((v: Fv, k: string) => {
-      if (nk(k) !== nk(cid)) nx.set(k, v);
-    });
-  nx.set(cid, until);
-  tgt.set("exhausted_models", nx);
-  const gn = str(tgt.get("name"));
-  return okPlan(
-    { groups: cloned },
-    [],
-    `${prov} (${cid} in ${gn}): individually exhausted until ${until}${unp}`,
-    cid,
-  );
-}
-
-function summarizeGroupFields(
-  p: YamlMap | undefined,
-  cloned: Map<string, Fv>[],
-  until: string,
-): { fields: Record<string, Fv>; clear: string[] } {
-  if (!parts(p)) return { fields: { groups: cloned }, clear: [] };
-  const best = bestG(cloned);
-  const st = str(best?.get("status")) || str(p?.get("status")) || "ok";
-  const fields: Record<string, Fv> = { status: st, groups: cloned };
-  if (st !== "exhausted") return { fields, clear: ["exhausted_until", "status_note", "unparsed"] };
-  const r = str(best?.get("exhausted_until")) || str(best?.get("resets_at")) || until;
-  fields.exhausted_until = r;
-  fields.resets_at = r;
-  return { fields, clear: ["status_note", "unparsed"] };
 }
 
 function planGroup(
   p: YamlMap | undefined,
-  args: Parsed,
+  prov: string,
+  ga: string,
   until: string,
   note: string,
   ok: boolean,
   unp: string,
-  env: ExhaustEnv,
-  ap: string,
 ): Plan {
-  const [ga, ma] = [args.vals.get("--group"), args.vals.get("--model")];
-  const indiv = ma !== undefined && ga === undefined && INDIV_RE.test(args.m);
-  const cid = ma !== undefined ? cidOf(ma, args.p, env, ap) : undefined;
   const ex = maps(p?.get("groups"));
-  if (ex.length === 0) return seedGroup(p, args.p, ga, cid, indiv, until, note, ok, unp);
-  const cloned = ex.map((m) => toFv(m) as Map<string, Fv>);
-  let idx = findG(ex, ga, cid);
-  if (idx < 0 && ma !== undefined && ga === undefined && (indiv || !parts(p))) {
-    cloned.push(
-      new Map<string, Fv>([
-        ["name", cid ?? ""],
-        ["models", [cid ?? ""]],
-      ]),
-    );
-    idx = cloned.length - 1;
+  if (ex.length === 0) deferNow("ungrouped --group seed needs Python");
+  const [cm, cf]: [Map<string, Fv>[], Fv[]] = [[], []];
+  for (const m of ex) {
+    const c = toFv(m) as Map<string, Fv>;
+    cm.push(c);
+    cf.push(c);
   }
-  const tgt = cloned[idx];
-  if (!tgt)
-    return errPlan(
-      `error: ${args.p}: no matching quota group for ${ga ?? ma ?? ""}`,
-      "action: rerun exhaust with a --group name or --model id listed in the provider's groups in assets.yaml",
-    );
-  if (indiv && cid !== undefined) return updateIndiv(args.p, cloned, tgt, cid, until, unp);
-  setExhausted(tgt, until, note, ok);
+  const tgt = cm[findGroup(ex, ga)];
+  if (!tgt) return deferNow("group lookup needs Python");
+  tgt.set("status", "exhausted");
+  tgt.set("exhausted_until", until);
+  tgt.set("status_note", note);
+  if (ok) tgt.delete("unparsed");
+  else tgt.set("unparsed", true);
   const gn = str(tgt.get("name"));
-  const { fields, clear } = summarizeGroupFields(p, cloned, until);
-  const scope = ga !== undefined ? gn : (cid ?? gn);
-  return okPlan(fields, clear, `${args.p} (${gn}): exhausted until ${until}${unp}`, scope);
+  const out = `${prov} (${gn}): exhausted until ${until}${unp}`;
+  if (!parts(p)) return okP({ groups: cf }, [], out, gn);
+  const best = bestGroup(cm);
+  const st = str(best?.get("status")) || "ok";
+  const f: Record<string, Fv> = { status: st, groups: cf };
+  const isEx = st === "exhausted";
+  if (isEx) {
+    const r = str(best?.get("exhausted_until")) || str(best?.get("resets_at")) || until;
+    [f.exhausted_until, f.resets_at] = [r, r];
+  }
+  const clr = isEx ? ["status_note", "unparsed"] : ["exhausted_until", "status_note", "unparsed"];
+  return okP(f, clr, out, gn);
 }
 
-function buildPlan(assets: YamlMap, args: Parsed, now: Now, env: ExhaustEnv, ap: string): Plan {
+function buildPlan(assets: YamlMap, args: Parsed, now: Now): Plan {
   if (isCap(assets, args.m)) deferNow("capacity failure needs Python");
   const key = nk(resolvePoolId(assets, args.p));
   const p = maps(assets.get("providers")).find((e) => nk(str(e.get("id"))) === key);
-  if (p?.get("manual_reset") === true) deferNow("manual_reset provider needs Python");
-  if (maps(p?.get("windows")).length > 0) deferNow("sampled windows need Python");
+  if (p?.get("manual_reset") === true) deferNow("manual_reset provider");
+  const [ga, cg] = [args.vals.get("--group"), maps(p?.get("groups"))];
+  if (ga === undefined && cg.length > 0 && parts(p))
+    return {
+      ok: false,
+      lines: [
+        `error: ${args.p}: quota is split into groups (${cg.map((g) => str(g.get("name"))).join(", ")}); pass --model <id> for the model that hit the limit (or --group <name>) so the other groups stay usable`,
+        "action: rerun exhaust with --model <id> (or --group <name>)",
+      ],
+    };
+  if (p !== undefined && (hasWin(p) || cg.some(hasWin))) deferNow("sampled windows");
   const reset = parseReset(args.m, now, preference(assets, "quota_reset_timezone"));
   const until = reset ?? fmtOff(now.ms + 3_600_000, now.off);
   const ls = args.m.split(SPLIT_RE);
   if (args.m !== "" && ls.at(-1) === "") ls.pop();
   const [note, unp] = [
-    ls.join(" ").replaceAll('"', "'").slice(0, 200),
+    Array.from(ls.join(" ").replaceAll('"', "'")).slice(0, 200).join(""),
     reset === undefined ? " (unparsed, +1h default)" : "",
   ];
-  if (args.vals.has("--group") || args.vals.has("--model"))
-    return planGroup(p, args, until, note, reset !== undefined, unp, env, ap);
-  const cg = maps(p?.get("groups"));
-  if (cg.length > 0 && parts(p))
-    return errPlan(
-      `error: ${args.p}: quota is split into groups (${cg.map((g) => str(g.get("name"))).join(", ")}); pass --model <id> for the model that hit the limit (or --group <name>) so the other groups stay usable`,
-      "action: rerun exhaust with --model <id> (or --group <name>)",
-    );
-  const fields: Record<string, Fv> = {
+  if (ga !== undefined) return planGroup(p, args.p, ga, until, note, reset !== undefined, unp);
+  const f: Record<string, Fv> = {
     status: "exhausted",
     exhausted_until: until,
     status_note: `"${note}"`,
   };
-  if (reset === undefined) fields.unparsed = "true";
-  return okPlan(
-    fields,
+  if (reset === undefined) f.unparsed = "true";
+  return okP(
+    f,
     reset === undefined ? [] : ["unparsed"],
     `${args.p}: exhausted until ${until}${unp}`,
     "provider",
   );
 }
 
-function runMeta(args: Parsed, env: ExhaustEnv, ap: string): { id: string; gen: boolean } {
-  const given = args.vals.get("--run-id");
-  if (given !== undefined) return { id: given, gen: false };
-  const h = openThread({ cwd: env.cwd, assetsPath: ap, env: env.env }).harness;
+const runMeta = (given: string | undefined, env: ExhaustEnv, ap: string): [string, boolean] => {
+  if (given !== undefined) return [given, false];
+  const h = openThread({ ...env, assetsPath: ap }).harness;
   const tid =
     (h === "t3"
       ? env.env.T3CODE_THREAD_ID
       : h === "codex"
         ? env.env.CODEX_THREAD_ID
-        : undefined
+        : ""
     )?.trim() ?? "";
-  return tid !== "" ? { id: tid, gen: false } : { id: freshRunId(), gen: true };
-}
+  return tid !== "" ? [tid, false] : [freshRunId(), true];
+};
 
-/** Run native `exhaust` with strict defer-before-lock and Check #62 write safety. */
+/** Run native `exhaust` with defer-before-lock, under-lock replan, and Check #62 safety. */
 export function runExhaust(
   argv: readonly string[],
   env: ExhaustEnv,
@@ -328,58 +228,58 @@ export function runExhaust(
   return guarded(() => {
     const args = parseArgs(argv);
     const rawNow = args.vals.get("--now");
-    if (rawNow === undefined && env.env.TZ !== process.env.TZ)
-      deferNow("TZ differs from process TZ");
+    if (rawNow === undefined && env.env.TZ !== process.env.TZ) deferNow("TZ mismatch");
     const ts = rawNow === undefined ? localStamp(env.now?.() ?? new Date()) : flagStamp(rawNow);
     const [now, ap] = [
       { ts, ms: Date.parse(ts), off: offMin(ts.slice(19)) },
       resolve(env.cwd, args.vals.get("--assets") ?? env.assetsPath),
     ];
-    const preText = readAssetsPre(ap);
-    const preLines = prepareAssetsLines(preText, now.ts);
+    const preLines = prepareAssetsLines(readPre(ap), now.ts);
     const preAssets = admitAssetsMapping(preLines.join("\n"));
-    const plan = buildPlan(preAssets, args, now, env, ap);
-    if (!plan.ok) return handled(1, plan.lines);
-    editProviderLines(preLines, args.p, plan.fields, now.ts, plan.clear);
-    const run = runMeta(args, env, ap);
-    const ledger = prepareLedger(env.cwd, ap, env.env, env.skillVersion, env.durable !== false, {
-      repo: args.vals.get("--repo") ?? "",
-      ledger: args.vals.get("--ledger") ?? "",
-      ts: now.ts,
-      sig: `quota:${sigTok(resolvePoolId(preAssets, args.p))}:${sigTok(plan.scope)}`,
-      ref: args.vals.get("--ref"),
-      runId: run.id,
-    });
-    try {
-      editAssetsTransaction(
-        ap,
-        (snap) => {
-          const ls = prepareAssetsLines(
-            snap.exists ? snap.bytes.toString("utf8") : undefined,
-            now.ts,
-          );
-          const out = finalizeAssetsText(
-            ls,
-            editProviderLines(ls, args.p, plan.fields, now.ts, plan.clear),
-          );
-          return out === undefined ? undefined : Buffer.from(out, "utf8");
-        },
-        {
-          argv: ["orch.py", ...argv],
-          create: true,
-          durability: preference(preAssets, "daemon.durability") === "on",
-          ops: { ...nodeAssetsFileOps(), ...opts?.ops },
-        },
+    const prePlan = buildPlan(preAssets, args, now);
+    if (!prePlan.ok) return handled(1, prePlan.lines);
+    editProviderLines(preLines, args.p, prePlan.fields, now.ts, prePlan.clear);
+    const [runId, gen] = runMeta(args.vals.get("--run-id"), env, ap);
+    const ledger = prepareLedger(
+      { ...env, assetsPath: ap, durable: env.durable !== false },
+      ap,
+      args.vals,
+      now.ts,
+      runId,
+    );
+    const st: { plan: Plan; pool: string } = {
+      plan: prePlan,
+      pool: resolvePoolId(preAssets, args.p),
+    };
+    const tx = (snap: { bytes: Buffer; exists: boolean }): Buffer | undefined => {
+      const ls = prepareAssetsLines(snap.exists ? snap.bytes.toString("utf8") : undefined, now.ts);
+      const fresh = admitAssetsMapping(ls.join("\n"));
+      const fp = buildPlan(fresh, args, now);
+      [st.plan, st.pool] = [fp, resolvePoolId(fresh, args.p)];
+      if (!fp.ok) return undefined;
+      const body = finalizeAssetsText(
+        ls,
+        editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear),
       );
+      return body === undefined ? undefined : Buffer.from(body, "utf8");
+    };
+    const txOpts = {
+      argv: ["orch.py", ...argv],
+      create: true,
+      durability: preference(preAssets, "daemon.durability") === "on",
+      ops: { ...nodeAssetsFileOps(), ...opts?.ops },
+    };
+    try {
+      editAssetsTransaction(ap, tx, txOpts);
     } catch (e) {
       if (e instanceof AssetsContentionError) return handled(1, [e.actionLine]);
       if (e instanceof AssetsTargetError) deferNow(e.message);
       throw e;
     }
-    const out = [plan.out];
-    writeLedgerNote(ledger, out);
-    if (run.gen) out.push(`run-id: ${run.id}`);
-    out.push(ACTION);
-    return handled(0, out);
+    if (!st.plan.ok) return handled(1, st.plan.lines);
+    const out = [st.plan.out];
+    writeLedgerNote(ledger, `quota:${sigTok(st.pool)}:${sigTok(st.plan.scope)}`, out);
+    if (gen) out.push(`run-id: ${runId}`);
+    return handled(0, [...out, ACT]);
   });
 }

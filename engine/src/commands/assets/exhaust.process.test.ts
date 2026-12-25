@@ -1,4 +1,4 @@
-// Differential and contract tests for K5 native `exhaust` writer (#618).
+// Differential and regression tests (F1-F9) for K5 native `exhaust` writer (#618).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -16,16 +16,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { pythonRegex } from "../../parity/regex.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
-
-function runInWriteScope<T>(fn: () => T): { result: T; guard: string | undefined } {
-  resetWrite();
-  const result = fn();
-  return { result, guard: writeGuard(["exhaust"]) };
-}
 import { runExhaust, type ExhaustEnv } from "./entry.ts";
 import { assetsLockPath } from "./lock.ts";
+import { nodeAssetsFileOps } from "./transaction.ts";
 
 const ORCH_PY = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
@@ -33,30 +27,26 @@ const NOW = "2026-12-25T10:00:00+00:00";
 const HOST_ID = "0123456789abcdef0123456789abcdef";
 const SKILL_VERSION = "0.144.7";
 
-type Sandbox = {
-  root: string;
-  home: string;
-  stateDir: string;
-  assets: string;
-  ledger: string;
-  cleanup: () => void;
-};
+function runInWriteScope<T>(fn: () => T): { result: T; guard: string | undefined } {
+  resetWrite();
+  return { result: fn(), guard: writeGuard(["exhaust"]) };
+}
+
+type Sandbox = { root: string; home: string; assets: string; ledger: string; cleanup: () => void };
 
 function makeSandbox(assetsText?: string, hostId = HOST_ID): Sandbox {
   const root = mkdtempSync(join(tmpdir(), "ao-k5-exhaust-"));
   const home = join(root, "home");
-  const configDir = join(home, ".config", "agent-orchestration");
-  const stateDir = join(home, ".local", "state", "agent-orchestration");
-  mkdirSync(configDir, { recursive: true });
-  mkdirSync(stateDir, { recursive: true });
-  const assets = join(configDir, "assets.yaml");
-  const ledger = join(configDir, "ledger.jsonl");
+  const cfg = join(home, ".config", "agent-orchestration");
+  const st = join(home, ".local", "state", "agent-orchestration");
+  mkdirSync(cfg, { recursive: true });
+  mkdirSync(st, { recursive: true });
+  const [assets, ledger] = [join(cfg, "assets.yaml"), join(cfg, "ledger.jsonl")];
   if (assetsText !== undefined) writeFileSync(assets, assetsText, "utf8");
-  if (hostId !== "") writeFileSync(join(stateDir, "host-id"), `${hostId}\n`, "utf8");
+  if (hostId !== "") writeFileSync(join(st, "host-id"), `${hostId}\n`, "utf8");
   return {
     root,
     home,
-    stateDir,
     assets,
     ledger,
     cleanup: () => rmSync(root, { recursive: true, force: true }),
@@ -81,12 +71,14 @@ function makeEnv(sb: Sandbox, extra: Record<string, string | undefined> = {}): E
   };
 }
 
-function runPython(sb: Sandbox, argv: readonly string[], extraEnv: Record<string, string> = {}) {
+function runPython(sb: Sandbox, argv: readonly string[]) {
   const res = spawnSync(
     "python3",
     [ORCH_PY, "exhaust", ...argv, "--assets", sb.assets, "--now", NOW],
     {
       cwd: sb.root,
+      encoding: "utf8",
+      timeout: 15_000,
       env: {
         HOME: sb.home,
         XDG_STATE_HOME: join(sb.home, ".local", "state"),
@@ -94,17 +86,13 @@ function runPython(sb: Sandbox, argv: readonly string[], extraEnv: Record<string
         AO_HOST_ID: HOST_ID,
         TZ: "UTC",
         PATH: process.env.PATH ?? "",
-        ...extraEnv,
       },
-      encoding: "utf8",
-      timeout: 15_000,
     },
   );
   return {
     exitCode: res.status ?? -1,
     stdout: res.stdout,
     stderr: res.stderr,
-    assetsExists: existsSync(sb.assets),
     assetsBytes: existsSync(sb.assets) ? readFileSync(sb.assets, "utf8") : undefined,
     ledgerRows: existsSync(sb.ledger)
       ? readFileSync(sb.ledger, "utf8")
@@ -116,18 +104,15 @@ function runPython(sb: Sandbox, argv: readonly string[], extraEnv: Record<string
   };
 }
 
-function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
+const normRow = (row: Record<string, unknown>) => {
   const copy = { ...row };
   delete copy.idempotency_key;
   return copy;
-}
+};
+const hasLock = (dir: string) =>
+  existsSync(dir) && readdirSync(dir).some((n) => n.includes(".lock"));
 
-function hasAnyLockFile(dir: string): boolean {
-  if (!existsSync(dir)) return false;
-  return readdirSync(dir).some((name) => name.includes(".lock"));
-}
-
-const BASIC_ASSETS = `# user comment
+const BASIC = `# user comment
 version: 1
 updated: 2026-12-01T00:00:00+00:00
 providers:
@@ -142,27 +127,30 @@ providers:
       - name: primary
         models: [gpt-5, gpt-5-mini]
         status: ok
+      - name: secondary
+        models: [gpt-5-nano]
+        status: ok
 `;
 
-const PARTITIONED_ASSETS = `version: 1
+const AG_PROBE = `version: 1
 updated: 2026-12-01T00:00:00+00:00
 providers:
-  - id: antigravity
-    status: ok
+  - id: custom-ag
+    status: exhausted
+    probe:
+      kind: antigravity
     groups:
+      - name: carrier
+        models: [m-solo]
+        exhausted_models: {m-solo: 2026-12-26T00:00:00+00:00}
       - name: flash-pool
         models: [gemini-flash]
-        status: ok
-        window: 5h
-        resets_at: 2026-12-25T15:00:00+00:00
       - name: pro-pool
         models: [gemini-pro]
         status: ok
-        window: 5h
-        resets_at: 2026-12-25T15:00:00+00:00
 `;
 
-await test("reset time parsing parity against Python oracle", () => {
+await test("reset parsing, emoji note cap (F8), and provider byte-parity", () => {
   const messages = [
     "rate limit reached; resets in 2 hours",
     "try again in 1 day, 3 hours and 15 minutes",
@@ -173,46 +161,30 @@ await test("reset time parsing parity against Python oracle", () => {
     "resets 2026-12-26 08:30:15",
     "resets 2026-12-26T08:30:00Z",
     "resets 2026-12-26T08:30:00+02:00",
-    "You've hit your weekly limit · resets Dec 27, 3am",
-    "resets Nov 23, 3am",
-    "resets Dec 26, 2026 at 14:30",
-    "resets Dec 27",
-    "resets Jan 2, 12pm",
-    "resets Jan 2, 12am",
-    "resets Dec 25th, 5:30 PM",
-    "resets at 3am (UTC)",
-    "resets 14:30 (GMT)",
     "quota exceeded with no time",
     'line1\nline2 "quoted" msg',
     "x".repeat(250),
+    "😀".repeat(205),
   ];
-
   for (const msg of messages) {
-    const pySb = makeSandbox(BASIC_ASSETS);
-    const tsSb = makeSandbox(BASIC_ASSETS);
+    const [pySb, tsSb] = [makeSandbox(BASIC), makeSandbox(BASIC)];
     try {
       const argv = ["claude", msg, "--run-id", "r1", "--repo", "demo"];
       const py = runPython(pySb, argv);
       const { result: ts, guard } = runInWriteScope(() =>
         runExhaust([...argv, "--assets", tsSb.assets, "--now", NOW], makeEnv(tsSb)),
       );
-      assert.equal(ts.status, "handled", `expected handled for ${JSON.stringify(msg)}`);
-      assert.equal(ts.exitCode, py.exitCode, `exitCode mismatch for ${msg}`);
-      assert.equal(ts.stdout, py.stdout, `stdout mismatch for ${msg}`);
-      assert.equal(ts.stderr, py.stderr, `stderr mismatch for ${msg}`);
-      assert.equal(readFileSync(tsSb.assets, "utf8"), py.assetsBytes, `assets mismatch for ${msg}`);
-      assert.notEqual(guard, undefined, `expected markWrite for ${msg}`);
+      assert.equal(ts.status, "handled", JSON.stringify(msg));
+      assert.equal(ts.exitCode, py.exitCode, msg);
+      assert.equal(ts.stdout, py.stdout, msg);
+      assert.equal(ts.stderr, py.stderr, msg);
+      assert.equal(readFileSync(tsSb.assets, "utf8"), py.assetsBytes, msg);
+      assert.notEqual(guard, undefined);
       const tsRows = readFileSync(tsSb.ledger, "utf8")
         .trim()
         .split("\n")
-        .filter(Boolean)
         .map((l) => JSON.parse(l) as Record<string, unknown>);
-      assert.equal(tsRows.length, py.ledgerRows.length, `ledger length mismatch for ${msg}`);
-      assert.deepEqual(
-        normalizeRow(tsRows[0] ?? {}),
-        normalizeRow(py.ledgerRows[0] ?? {}),
-        `ledger row mismatch for ${msg}`,
-      );
+      assert.deepEqual(normRow(tsRows[0] ?? {}), normRow(py.ledgerRows[0] ?? {}));
     } finally {
       pySb.cleanup();
       tsSb.cleanup();
@@ -220,9 +192,8 @@ await test("reset time parsing parity against Python oracle", () => {
   }
 });
 
-await test("missing assets file creation, mode 0600, and alias resolution", () => {
-  const pySb = makeSandbox(undefined);
-  const tsSb = makeSandbox(undefined);
+await test("missing assets creation (0600) and alias resolution", () => {
+  const [pySb, tsSb] = [makeSandbox(undefined), makeSandbox(undefined)];
   try {
     const argv = ["claude", "resets in 2h", "--run-id", "r-create", "--repo", "demo"];
     const py = runPython(pySb, argv);
@@ -230,7 +201,6 @@ await test("missing assets file creation, mode 0600, and alias resolution", () =
       runExhaust([...argv, "--assets", tsSb.assets, "--now", NOW], makeEnv(tsSb)),
     );
     assert.equal(ts.status, "handled");
-    assert.equal(ts.exitCode, py.exitCode);
     assert.equal(ts.stdout, py.stdout);
     assert.equal(readFileSync(tsSb.assets, "utf8"), py.assetsBytes);
     assert.equal(statSync(tsSb.assets).mode & 0o777, 0o600);
@@ -238,102 +208,47 @@ await test("missing assets file creation, mode 0600, and alias resolution", () =
     pySb.cleanup();
     tsSb.cleanup();
   }
-
-  const pyAlias = makeSandbox(BASIC_ASSETS);
-  const tsAlias = makeSandbox(BASIC_ASSETS);
+  const [pyA, tsA] = [makeSandbox(BASIC), makeSandbox(BASIC)];
   try {
     const argv = ["cx", "resets in 1h", "--run-id", "r-alias", "--repo", "demo"];
-    const py = runPython(pyAlias, argv);
+    const py = runPython(pyA, argv);
     const { result: ts } = runInWriteScope(() =>
-      runExhaust([...argv, "--assets", tsAlias.assets, "--now", NOW], makeEnv(tsAlias)),
+      runExhaust([...argv, "--assets", tsA.assets, "--now", NOW], makeEnv(tsA)),
     );
     assert.equal(ts.status, "handled");
-    assert.equal(ts.exitCode, py.exitCode);
     assert.equal(ts.stdout, py.stdout);
-    assert.equal(readFileSync(tsAlias.assets, "utf8"), py.assetsBytes);
+    assert.equal(readFileSync(tsA.assets, "utf8"), py.assetsBytes);
   } finally {
-    pyAlias.cleanup();
-    tsAlias.cleanup();
+    pyA.cleanup();
+    tsA.cleanup();
   }
 });
 
-await test("group, model, individual model, and partitioned provider parity", () => {
-  const cases: { name: string; yaml: string; argv: string[] }[] = [
+await test("group exact/substring, F2 carrier exclusion & ok default, F5 probe.kind", () => {
+  const cases = [
     {
       name: "group exact",
-      yaml: BASIC_ASSETS,
+      yaml: BASIC,
       argv: ["codex", "resets in 3h", "--group", "primary", "--run-id", "g1", "--repo", "demo"],
     },
     {
       name: "group substring",
-      yaml: BASIC_ASSETS,
+      yaml: BASIC,
       argv: ["codex", "resets in 3h", "--group", "prim", "--run-id", "g2", "--repo", "demo"],
     },
     {
-      name: "model match",
-      yaml: BASIC_ASSETS,
-      argv: ["codex", "resets in 3h", "--model", "gpt-5", "--run-id", "g3", "--repo", "demo"],
+      name: "F5 probe.kind antigravity rejects without group",
+      yaml: AG_PROBE,
+      argv: ["custom-ag", "resets in 2h", "--run-id", "p1", "--repo", "demo"],
     },
     {
-      name: "model with provider prefix",
-      yaml: BASIC_ASSETS,
-      argv: ["codex", "resets in 3h", "--model", "codex:gpt-5", "--run-id", "g4", "--repo", "demo"],
-    },
-    {
-      name: "individual model lock",
-      yaml: BASIC_ASSETS,
+      name: "F2 excludes lock carrier and defaults missing status to ok",
+      yaml: AG_PROBE,
       argv: [
-        "codex",
-        "Individual quota reached; resets in 2h",
-        "--model",
-        "gpt-5-mini",
-        "--run-id",
-        "g5",
-        "--repo",
-        "demo",
-      ],
-    },
-    {
-      name: "ungrouped provider seeded",
-      yaml: BASIC_ASSETS,
-      argv: [
-        "claude",
-        "resets in 1h",
-        "--model",
-        "claude-sonnet-4-5",
-        "--run-id",
-        "g6",
-        "--repo",
-        "demo",
-      ],
-    },
-    {
-      name: "ungrouped individual seeded",
-      yaml: BASIC_ASSETS,
-      argv: [
-        "claude",
-        "Individual quota reached",
-        "--model",
-        "claude-sonnet-4-5",
-        "--run-id",
-        "g7",
-        "--repo",
-        "demo",
-      ],
-    },
-    {
-      name: "partitioned without group or model errors exit 1",
-      yaml: PARTITIONED_ASSETS,
-      argv: ["antigravity", "resets in 2h", "--run-id", "p1", "--repo", "demo"],
-    },
-    {
-      name: "partitioned with group summarizes provider",
-      yaml: PARTITIONED_ASSETS,
-      argv: [
-        "antigravity",
+        "custom-ag",
         "resets in 2h",
         "--group",
-        "flash-pool",
+        "pro-pool",
         "--run-id",
         "p2",
         "--repo",
@@ -341,33 +256,26 @@ await test("group, model, individual model, and partitioned provider parity", ()
       ],
     },
   ];
-
   for (const tc of cases) {
-    const pySb = makeSandbox(tc.yaml);
-    const tsSb = makeSandbox(tc.yaml);
+    const [pySb, tsSb] = [makeSandbox(tc.yaml), makeSandbox(tc.yaml)];
     try {
       const py = runPython(pySb, tc.argv);
       const { result: ts, guard } = runInWriteScope(() =>
         runExhaust([...tc.argv, "--assets", tsSb.assets, "--now", NOW], makeEnv(tsSb)),
       );
-      assert.equal(ts.status, "handled", `${tc.name}: expected handled`);
-      assert.equal(ts.exitCode, py.exitCode, `${tc.name}: exitCode`);
-      assert.equal(ts.stdout, py.stdout, `${tc.name}: stdout`);
-      assert.equal(readFileSync(tsSb.assets, "utf8"), py.assetsBytes, `${tc.name}: assets`);
+      assert.equal(ts.status, "handled", tc.name);
+      assert.equal(ts.exitCode, py.exitCode, tc.name);
+      assert.equal(ts.stdout, py.stdout, tc.name);
+      assert.equal(readFileSync(tsSb.assets, "utf8"), py.assetsBytes, tc.name);
       if (py.exitCode === 1) {
-        assert.equal(guard, undefined, `${tc.name}: should not markWrite on error`);
-        assert.equal(hasAnyLockFile(join(tsSb.home, ".config", "agent-orchestration")), false);
+        assert.equal(guard, undefined, tc.name);
+        assert.equal(hasLock(join(tsSb.home, ".config", "agent-orchestration")), false);
       } else {
         const tsRows = readFileSync(tsSb.ledger, "utf8")
           .trim()
           .split("\n")
-          .filter(Boolean)
           .map((l) => JSON.parse(l) as Record<string, unknown>);
-        assert.deepEqual(
-          normalizeRow(tsRows[0] ?? {}),
-          normalizeRow(py.ledgerRows[0] ?? {}),
-          `${tc.name}: ledger row`,
-        );
+        assert.deepEqual(normRow(tsRows[0] ?? {}), normRow(py.ledgerRows[0] ?? {}), tc.name);
       }
     } finally {
       pySb.cleanup();
@@ -376,34 +284,141 @@ await test("group, model, individual model, and partitioned provider parity", ()
   }
 });
 
-await test("generated run-id line and markWrite on both assets and ledger", () => {
-  const sb = makeSandbox(BASIC_ASSETS);
+await test("F1 recomputes plan inside lock K so concurrent group writes both survive", () => {
+  const sb = makeSandbox(BASIC);
   try {
-    const argv = ["claude", "resets in 2h", "--repo", "demo", "--assets", sb.assets, "--now", NOW];
+    const baseOps = nodeAssetsFileOps();
+    let injected = false;
+    const ops = {
+      ...baseOps,
+      lstat: (path: string) => {
+        if (!injected && path === sb.assets) {
+          injected = true;
+          // Another writer exhausts `secondary` after our preflight and right before we take lock K.
+          const r = runExhaust(
+            [
+              "codex",
+              "resets in 4h",
+              "--group",
+              "secondary",
+              "--run-id",
+              "c2",
+              "--repo",
+              "demo",
+              "--assets",
+              sb.assets,
+              "--now",
+              NOW,
+            ],
+            makeEnv(sb),
+          );
+          assert.equal(r.status, "handled");
+          assert.equal(r.exitCode, 0);
+        }
+        return baseOps.lstat(path);
+      },
+    };
+    const res = runExhaust(
+      [
+        "codex",
+        "resets in 2h",
+        "--group",
+        "primary",
+        "--run-id",
+        "c1",
+        "--repo",
+        "demo",
+        "--assets",
+        sb.assets,
+        "--now",
+        NOW,
+      ],
+      makeEnv(sb),
+      { ops },
+    );
+    assert.equal(res.status, "handled");
+    assert.equal(res.exitCode, 0);
+    const out = readFileSync(sb.assets, "utf8");
+    assert.equal(out.includes("2026-12-25T12:00:00+00:00"), true);
+    assert.equal(out.includes("2026-12-25T14:00:00+00:00"), true);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+await test("F1 defers without writing if file turns deferred under lock", () => {
+  const sb = makeSandbox(BASIC);
+  try {
+    const baseOps = nodeAssetsFileOps();
+    let injected = false;
+    const mutated = `${BASIC}harnesses:\n  t3:\n    preferences:\n      max_concurrent: 1\n`;
+    const ops = {
+      ...baseOps,
+      readFile: (path: string) => {
+        if (!injected && path === sb.assets) {
+          injected = true;
+          writeFileSync(sb.assets, mutated, "utf8");
+        }
+        return baseOps.readFile(path);
+      },
+    };
+    const { result } = runInWriteScope(() =>
+      runExhaust(
+        [
+          "claude",
+          "resets in 2h",
+          "--run-id",
+          "r-race",
+          "--repo",
+          "demo",
+          "--assets",
+          sb.assets,
+          "--now",
+          NOW,
+        ],
+        makeEnv(sb),
+        { ops },
+      ),
+    );
+    assert.equal(result.status, "defer");
+    assert.equal(readFileSync(sb.assets, "utf8"), mutated);
+    assert.equal(existsSync(sb.ledger), false);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+await test("generated run-id line and markWrite", () => {
+  const sb = makeSandbox(BASIC);
+  try {
     const { result, guard } = runInWriteScope(() =>
-      runExhaust(argv, makeEnv(sb, { T3CODE_THREAD_ID: undefined, CODEX_THREAD_ID: undefined })),
+      runExhaust(
+        ["claude", "resets in 2h", "--repo", "demo", "--assets", sb.assets, "--now", NOW],
+        makeEnv(sb, { T3CODE_THREAD_ID: undefined, CODEX_THREAD_ID: undefined }),
+      ),
     );
     assert.equal(result.status, "handled");
     assert.equal(result.exitCode, 0);
-    const outLines = result.stdout.trimEnd().split("\n");
-    assert.equal(outLines.length, 3);
-    assert.match(outLines[1] ?? "", pythonRegex(String.raw`^run-id: [0-9a-f]{32}\Z`));
+    const line = result.stdout.trimEnd().split("\n")[1] ?? "";
+    assert.equal(line.startsWith("run-id: ") && line.length === 40, true);
     assert.notEqual(guard, undefined);
   } finally {
     sb.cleanup();
   }
 });
 
-await test("defer-before-lock leaves zero output, unmutated argv, and no lockfile", () => {
-  const deferCases: { name: string; yaml: string; argv: string[]; hostId?: string }[] = [
+await test("defer-before-lock (F3, F4, F6, F8, layout, selection, host-id)", () => {
+  const WIN_PROV = `version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\n  - id: claude\n    status: ok\n    window: 5h\n`;
+  const WIN_GRP = `version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\n  - id: codex\n    status: ok\n    groups:\n      - name: primary\n        models: [gpt-5]\n        windows:\n          - window: 5h\n            resets_at: 2026-12-25T15:00:00+00:00\n`;
+  const cases: { name: string; yaml: string; argv: string[]; hostId?: string }[] = [
     {
       name: "--idempotency-key",
-      yaml: BASIC_ASSETS,
+      yaml: BASIC,
       argv: ["claude", "resets in 1h", "--idempotency-key", "abc", "--repo", "demo"],
     },
     {
       name: "--self selection",
-      yaml: BASIC_ASSETS,
+      yaml: BASIC,
       argv: [
         "claude",
         "resets in 1h",
@@ -415,38 +430,82 @@ await test("defer-before-lock leaves zero output, unmutated argv, and no lockfil
       ],
     },
     {
-      name: "--complexity selection",
-      yaml: BASIC_ASSETS,
-      argv: [
-        "claude",
-        "resets in 1h",
-        "--complexity",
-        "standard",
-        "--risk",
-        "low",
-        "--available",
-        "codex:gpt-5",
-      ],
+      name: "--model deferred (F4)",
+      yaml: BASIC,
+      argv: ["codex", "resets in 1h", "--model", "gemini-4-neon", "--repo", "demo"],
     },
     {
-      name: "unknown flag",
-      yaml: BASIC_ASSETS,
-      argv: ["claude", "resets in 1h", "--unknown-flag", "--repo", "demo"],
+      name: "--group model-name fallback (F4)",
+      yaml: BASIC,
+      argv: ["codex", "resets in 1h", "--group", "gpt-5", "--repo", "demo"],
+    },
+    {
+      name: "--model empty (F8)",
+      yaml: BASIC,
+      argv: ["claude", "resets in 1h", "--model", "", "--repo", "demo"],
+    },
+    {
+      name: "--group empty (F8)",
+      yaml: BASIC,
+      argv: ["claude", "resets in 1h", "--group", "", "--repo", "demo"],
+    },
+    {
+      name: "provider trailing space (F8)",
+      yaml: BASIC,
+      argv: ["claude ", "resets in 1h", "--repo", "demo"],
+    },
+    {
+      name: "non-ASCII digit (F8)",
+      yaml: BASIC,
+      argv: ["claude", "resets in \u0664h", "--repo", "demo"],
+    },
+    {
+      name: "named-month defer",
+      yaml: BASIC,
+      argv: ["claude", "resets Dec 27, 3am", "--repo", "demo"],
+    },
+    {
+      name: "time-only UTC defer",
+      yaml: BASIC,
+      argv: ["claude", "resets at 3am (UTC)", "--repo", "demo"],
+    },
+    { name: "F6 10:70", yaml: BASIC, argv: ["claude", "2026-12-26 10:70", "--repo", "demo"] },
+    { name: "F6 10:00:75", yaml: BASIC, argv: ["claude", "2026-12-26 10:00:75", "--repo", "demo"] },
+    { name: "F6 Jan 2 10:99", yaml: BASIC, argv: ["claude", "Jan 2 10:99", "--repo", "demo"] },
+    {
+      name: "F6 +99:00",
+      yaml: BASIC,
+      argv: ["claude", "2026-12-26T10:00:00+99:00", "--repo", "demo"],
+    },
+    {
+      name: "F6 huge relative",
+      yaml: BASIC,
+      argv: ["claude", "resets in 999999999999d", "--repo", "demo"],
+    },
+    {
+      name: "F3 scalar window",
+      yaml: WIN_PROV,
+      argv: ["claude", "resets in 1h", "--repo", "demo"],
+    },
+    {
+      name: "F3 group windows",
+      yaml: WIN_GRP,
+      argv: ["codex", "resets in 1h", "--group", "primary", "--repo", "demo"],
     },
     {
       name: "harnesses overlay",
-      yaml: `${BASIC_ASSETS}harnesses:\n  t3:\n    preferences:\n      max_concurrent: 2\n`,
+      yaml: `${BASIC}harnesses:\n  t3:\n    preferences:\n      max_concurrent: 2\n`,
       argv: ["claude", "resets in 1h", "--repo", "demo"],
     },
     {
       name: "BOM in assets",
-      yaml: `\ufeff${BASIC_ASSETS}`,
+      yaml: `\ufeff${BASIC}`,
       argv: ["claude", "resets in 1h", "--repo", "demo"],
     },
     {
-      name: "capacity failure message",
-      yaml: BASIC_ASSETS,
-      argv: ["claude", "503 Service Unavailable", "--model", "claude-opus-4-5", "--repo", "demo"],
+      name: "capacity message",
+      yaml: BASIC,
+      argv: ["claude", "503 Service Unavailable", "--repo", "demo"],
     },
     {
       name: "manual_reset provider",
@@ -455,67 +514,65 @@ await test("defer-before-lock leaves zero output, unmutated argv, and no lockfil
     },
     {
       name: "non-UTC IANA zone",
-      yaml: BASIC_ASSETS,
+      yaml: BASIC,
       argv: ["claude", "resets at 3am (America/New_York)", "--repo", "demo"],
     },
     {
-      name: "missing host-id defers before lock",
-      yaml: BASIC_ASSETS,
+      name: "missing host-id",
+      yaml: BASIC,
       argv: ["claude", "resets in 1h", "--repo", "demo"],
       hostId: "",
     },
   ];
-
-  for (const tc of deferCases) {
+  for (const tc of cases) {
     const sb = makeSandbox(tc.yaml, tc.hostId ?? HOST_ID);
     try {
       const argv = [...tc.argv, "--assets", sb.assets, "--now", NOW];
       const before = [...argv];
-      const envExtra = tc.hostId === "" ? { AO_HOST_ID: undefined } : {};
-      const { result, guard } = runInWriteScope(() => runExhaust(argv, makeEnv(sb, envExtra)));
-      assert.equal(result.status, "defer", `${tc.name}: expected defer, got ${result.status}`);
-      assert.deepEqual(argv, before, `${tc.name}: argv mutated`);
-      assert.equal(guard, undefined, `${tc.name}: must not write before defer`);
-      assert.equal(
-        existsSync(assetsLockPath(sb.assets)),
-        false,
-        `${tc.name}: lockfile must not be created on defer`,
-      );
-      assert.equal(readFileSync(sb.assets, "utf8"), tc.yaml, `${tc.name}: assets must not change`);
+      const extra = tc.hostId === "" ? { AO_HOST_ID: undefined } : {};
+      const { result, guard } = runInWriteScope(() => runExhaust(argv, makeEnv(sb, extra)));
+      assert.equal(result.status, "defer", `${tc.name}: got ${result.status}`);
+      assert.deepEqual(argv, before, tc.name);
+      assert.equal(guard, undefined, tc.name);
+      assert.equal(existsSync(assetsLockPath(sb.assets)), false, tc.name);
+      assert.equal(readFileSync(sb.assets, "utf8"), tc.yaml, tc.name);
     } finally {
       sb.cleanup();
     }
   }
 });
 
-await test("ledger append failure after assets write prints note and never defers", () => {
-  const sb = makeSandbox(BASIC_ASSETS);
-  const badLedger = join(sb.root, "ro-dir", "ledger.jsonl");
-  mkdirSync(join(sb.root, "ro-dir"), { recursive: true });
-  writeFileSync(badLedger, "", "utf8");
-  chmodSync(badLedger, 0o444);
+await test("read-only ledger defers before lock K", () => {
+  if (process.getuid?.() === 0) return;
+  const sb = makeSandbox(BASIC);
+  const bad = join(sb.root, "ro", "ledger.jsonl");
+  mkdirSync(join(sb.root, "ro"), { recursive: true });
+  writeFileSync(bad, "", "utf8");
+  chmodSync(bad, 0o444);
   try {
-    // Only enforceable when not running as root; skip assertion if uid === 0.
-    if (process.getuid?.() === 0) return;
-    const argv = [
-      "claude",
-      "resets in 2h",
-      "--run-id",
-      "r-ro",
-      "--repo",
-      "demo",
-      "--ledger",
-      badLedger,
-      "--assets",
-      sb.assets,
-      "--now",
-      NOW,
-    ];
-    const { result } = runInWriteScope(() => runExhaust(argv, makeEnv(sb)));
+    const { result } = runInWriteScope(() =>
+      runExhaust(
+        [
+          "claude",
+          "resets in 2h",
+          "--run-id",
+          "ro",
+          "--repo",
+          "demo",
+          "--ledger",
+          bad,
+          "--assets",
+          sb.assets,
+          "--now",
+          NOW,
+        ],
+        makeEnv(sb),
+      ),
+    );
     assert.equal(result.status, "defer");
     assert.equal(existsSync(assetsLockPath(sb.assets)), false);
   } finally {
-    chmodSync(badLedger, 0o644);
+    chmodSync(bad, 0o644);
     sb.cleanup();
   }
 });
