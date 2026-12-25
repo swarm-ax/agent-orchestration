@@ -21,6 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
 import {
+  classifyLineageOpenError,
   DEFAULT_LINEAGE_BUSY_TIMEOUT_MS,
   LINEAGE_ACTIONS,
   listRecentPrLineage,
@@ -335,7 +336,10 @@ void test("T16: fast-path open runs neither journal_mode=WAL nor BEGIN IMMEDIATE
     custom.close();
   }
 
-  // 2. Under BEGIN EXCLUSIVE held by another process, writer degrades in ~750ms (< 2500ms, not 5000ms).
+  // 2. Under BEGIN EXCLUSIVE held by another process: WAL open succeeds immediately (no EXCLUSIVE
+  // lock on open), tx times out at ~750ms (< 2s) and classifyLineageOpenError maps the real SQLite
+  // error to state-store-locked; on a DELETE-mode locked store, openOrCreateLineageStore itself
+  // returns state-store-locked within 2s.
   const holderScript = `
     import { DatabaseSync } from "node:sqlite";
     const db = new DatabaseSync(process.argv[1]);
@@ -344,43 +348,66 @@ void test("T16: fast-path open runs neither journal_mode=WAL nor BEGIN IMMEDIATE
     process.stdin.resume();
     process.stdin.on("end", () => { db.exec("ROLLBACK"); db.close(); process.exit(0); });
   `;
-  const holder = spawn(process.execPath, ["--input-type=module", "-e", holderScript, dbPath], {
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  try {
-    await new Promise<void>((resolve, reject) => {
-      holder.stdout.once("data", () => resolve());
-      holder.once("exit", (code) => reject(new Error(`holder exited early: ${String(code)}`)));
+  const runWithHolder = async (target: string, body: () => void) => {
+    const holder = spawn(process.execPath, ["--input-type=module", "-e", holderScript, target], {
+      stdio: ["pipe", "pipe", "pipe"],
     });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once("data", () => resolve());
+        holder.once("exit", (code) => reject(new Error(`holder exited early: ${String(code)}`)));
+      });
+      body();
+    } finally {
+      holder.stdin.end();
+      await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    }
+  };
+  await runWithHolder(dbPath, () => {
     const startedAt = Date.now();
     const res = openOrCreateLineageStore(dbPath, { nowMs: 3 });
-    let locked = res.kind === "error" && res.reason === "state-store-locked";
-    let cause = res.kind === "error" ? res.cause : "";
-    let action = res.kind === "error" ? res.action : "";
-    if (res.kind === "ok") {
-      try {
-        res.store.tx((db) => {
-          db.prepare("UPDATE meta SET updated_at_ms = 3 WHERE singleton = 1").run();
-        });
-      } catch (err) {
-        locked =
-          (err as { errcode?: number }).errcode === 5 ||
-          (err as { errcode?: number }).errcode === 6;
-        cause = "the state store is locked";
-        action = LINEAGE_ACTIONS.locked;
-      } finally {
-        res.store.close();
-      }
+    assert.equal(res.kind, "ok");
+    let caught: unknown;
+    try {
+      res.store.tx((db) => {
+        db.prepare("UPDATE meta SET updated_at_ms = 3 WHERE singleton = 1").run();
+      });
+    } catch (err) {
+      caught = err;
+    } finally {
+      res.store.close();
     }
     const elapsed = Date.now() - startedAt;
-    assert.equal(locked, true);
-    assert.equal(cause, "the state store is locked");
-    assert.equal(action, LINEAGE_ACTIONS.locked);
-    assert.ok(elapsed >= 500 && elapsed < 3500, `expected ~750ms busy timeout, got ${elapsed}ms`);
-  } finally {
-    holder.stdin.end();
-    await new Promise<void>((resolve) => holder.once("close", () => resolve()));
-  }
+    assert.ok(caught !== undefined, "expected SQLITE_BUSY from tx under held EXCLUSIVE lock");
+    const classified = classifyLineageOpenError(caught);
+    assert.deepEqual(classified, {
+      kind: "error",
+      reason: "state-store-locked",
+      cause: "the state store is locked",
+      action: LINEAGE_ACTIONS.locked,
+    });
+    assert.ok(elapsed >= 500 && elapsed < 2000, `expected ~750ms busy timeout, got ${elapsed}ms`);
+  });
+
+  // Also drive openOrCreateLineageStore itself hitting SQLITE_BUSY (DELETE-mode locked store).
+  const lockedDel = join(dir, "locked-delete.db");
+  const delSeed = new DatabaseSync(lockedDel);
+  delSeed.exec(STATE_STORE_SCHEMA_DDL);
+  delSeed.prepare("INSERT INTO meta VALUES (1, 4, 1, 1)").run();
+  delSeed.close();
+  chmodSync(lockedDel, 0o600);
+  await runWithHolder(lockedDel, () => {
+    const startedAt = Date.now();
+    const res = openOrCreateLineageStore(lockedDel, { nowMs: 3 });
+    const elapsed = Date.now() - startedAt;
+    assert.deepEqual(res, {
+      kind: "error",
+      reason: "state-store-locked",
+      cause: "the state store is locked",
+      action: LINEAGE_ACTIONS.locked,
+    });
+    assert.ok(elapsed >= 500 && elapsed < 2000, `expected ~750ms busy timeout, got ${elapsed}ms`);
+  });
 });
 
 void test("T17: openSafeLineageReader short-circuits ENOENT with zero files and rejects FIFO/symlink/hardlink/0644", () => {

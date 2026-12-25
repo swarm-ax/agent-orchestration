@@ -1,7 +1,15 @@
 // S1 default lineage.db path resolution tests (T1, T2, T3, T4, T5, T6, T15, T18).
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
@@ -205,4 +213,207 @@ void test("T18: explicit storeRoot derives <storeRoot>/lineage.db and enforces p
   }
   // canonicalPath only expands ~ when HOME is absolute.
   assert.equal(canonicalPath("~/x", sharded, "relative-home"), join(sharded, "~", "x"));
+});
+
+void test("F1 (path): ENOTDIR, EACCES, and ENAMETOOLONG return typed results without raw fs throws", () => {
+  const { home } = makeHome("f1-home");
+  const base = join(ROOT, "f1-cases");
+  mkdirSync(base, { recursive: true });
+  const regularFile = join(base, "not-a-dir");
+  writeFileSync(regularFile, "x");
+  const denied = join(base, "denied");
+  mkdirSync(denied, { mode: 0o700 });
+  const longName = "a".repeat(300);
+
+  // ENOTDIR: derived ledger under a regular file -> unsafe-dir (never throws, no abs path in cause/action).
+  const enotdir = resolveLineageStorePath({
+    env: { HOME: home },
+    cwd: base,
+    ledgerPath: join(regularFile, "ledger.jsonl"),
+  });
+  assert.equal(enotdir.kind, "unsafe-dir");
+  assert.equal(enotdir.cause.includes(regularFile), false);
+  assert.equal(enotdir.action.includes(regularFile), false);
+
+  // ENOTDIR on AO_DAEMON_STATE_STORE does not throw either.
+  const enotdirAo = resolveLineageStorePath({
+    env: { HOME: home, AO_DAEMON_STATE_STORE: join(regularFile, "x.db") },
+    cwd: base,
+  });
+  assert.equal(enotdirAo.kind, "path");
+
+  // ENAMETOOLONG on --ledger component -> unsafe-dir (never throws).
+  const tooLong = resolveLineageStorePath({
+    env: { HOME: home },
+    cwd: base,
+    ledgerPath: join(base, longName, "ledger.jsonl"),
+  });
+  assert.equal(tooLong.kind, "unsafe-dir");
+  assert.equal(tooLong.cause.includes(base), false);
+
+  // EACCES on denied directory -> never throws for --ledger, --assets, or AO_DAEMON_STATE_STORE.
+  chmodSync(denied, 0o000);
+  try {
+    const accLedger = resolveLineageStorePath({
+      env: { HOME: home },
+      cwd: base,
+      ledgerPath: join(denied, "sub", "ledger.jsonl"),
+    });
+    assert.equal(accLedger.kind, "unsafe-dir");
+    const accAo = resolveLineageStorePath({
+      env: { HOME: home, AO_DAEMON_STATE_STORE: join(denied, "sub", "x.db") },
+      cwd: base,
+    });
+    assert.equal(accAo.kind, "path");
+  } finally {
+    chmodSync(denied, 0o700);
+  }
+});
+
+void test("T5b / F2 (security): anti-leak compares os.userInfo().homedir + injectable osHomedir edge cases", () => {
+  const realHome = userInfo().homedir;
+  const realCfg = join(realHome, ".config", "agent-orchestration");
+  const { home: fakeHome, cfg: fakeCfg } = makeHome("f2-fake-home");
+  const { home: synthOsHome, cfg: synthOsCfg } = makeHome("f2-synth-os");
+  const isolated = join(ROOT, "f2-iso");
+  mkdirSync(isolated, { recursive: true });
+  const shared = join(ROOT, "f2-shared.db");
+
+  // (a1) Real os.userInfo().homedir (read-only): fake HOME inheriting host lineage.db or state.db.
+  const noLedger = resolveLineageStorePath({
+    env: { HOME: fakeHome, AO_DAEMON_STATE_STORE: join(realCfg, "lineage.db") },
+    cwd: fakeHome,
+  });
+  assert.equal(noLedger.kind, "path");
+  assert.equal(noLedger.path, join(fakeCfg, "lineage.db"));
+  assert.equal(noLedger.derived, true);
+  assert.ok(noLedger.warning !== undefined && noLedger.warning.includes("action:"));
+
+  const realState = resolveLineageStorePath({
+    env: { HOME: fakeHome, AO_DAEMON_STATE_STORE: join(realCfg, "state.db") },
+    cwd: fakeHome,
+  });
+  assert.deepEqual(realState, { kind: "path", path: join(fakeCfg, "lineage.db"), derived: true });
+
+  // (a2) Injectable osHomedir with nested subpath & symlinked osHome + empty HOME -> off.
+  const osLink = join(ROOT, "f2-os-link");
+  symlinkSync(synthOsHome, osLink);
+  const subLeak = resolveLineageStorePath({
+    env: {
+      HOME: fakeHome,
+      AO_DAEMON_STATE_STORE: join(osLink, ".config", "agent-orchestration", "sub", "x.db"),
+    },
+    cwd: isolated,
+    ledgerPath: join(isolated, "ledger.jsonl"),
+    osHomedir: () => synthOsHome,
+  });
+  assert.equal(subLeak.kind, "path");
+  assert.equal(subLeak.path, join(isolated, "lineage.db"));
+  assert.equal(subLeak.derived, true);
+  assert.ok(subLeak.warning !== undefined && subLeak.warning.includes("action:"));
+
+  const noHome = resolveLineageStorePath({
+    env: { AO_DAEMON_STATE_STORE: join(synthOsCfg, "lineage.db") },
+    cwd: isolated,
+    osHomedir: () => synthOsHome,
+  });
+  assert.deepEqual(noHome, { kind: "off", reason: "no-state-store", explicit: false });
+
+  // (b) Throwing, empty, "/", relative, or nonexistent osHomedir never throws or causes false positives.
+  const badOsHomes: (() => string | undefined)[] = [
+    () => {
+      throw new Error("ERR_SYSTEM_ERROR: no passwd entry");
+    },
+    () => "",
+    () => "/",
+    () => "relative/home",
+    () => "/nonexistent-ao-test-home-42",
+  ];
+  for (const osHomedir of badOsHomes) {
+    const kept = resolveLineageStorePath({
+      env: { HOME: fakeHome, AO_DAEMON_STATE_STORE: shared },
+      cwd: fakeHome,
+      osHomedir,
+    });
+    assert.deepEqual(kept, { kind: "path", path: shared, derived: false });
+    const envGuard = resolveLineageStorePath({
+      env: { HOME: fakeHome, AO_DAEMON_STATE_STORE: join(fakeCfg, "lineage.db") },
+      cwd: isolated,
+      ledgerPath: join(isolated, "ledger.jsonl"),
+      osHomedir,
+    });
+    assert.equal(envGuard.kind, "path");
+    assert.equal(envGuard.path, join(isolated, "lineage.db"));
+    assert.equal(envGuard.derived, true);
+    assert.ok(envGuard.warning !== undefined && envGuard.warning.includes("action:"));
+  }
+
+  // (c) Deliberate profile HOME respects its own store and shared external store, isolates osHome store.
+  const { home: profileHome, cfg: profileCfg } = makeHome("f2-profile");
+  assert.deepEqual(
+    resolveLineageStorePath({
+      env: { HOME: profileHome, AO_DAEMON_STATE_STORE: join(profileCfg, "lineage.db") },
+      cwd: profileHome,
+      osHomedir: () => synthOsHome,
+    }),
+    { kind: "path", path: join(profileCfg, "lineage.db"), derived: false },
+  );
+  assert.deepEqual(
+    resolveLineageStorePath({
+      env: { HOME: profileHome, AO_DAEMON_STATE_STORE: shared },
+      cwd: profileHome,
+      osHomedir: () => synthOsHome,
+    }),
+    { kind: "path", path: shared, derived: false },
+  );
+  const profileIso = resolveLineageStorePath({
+    env: { HOME: profileHome, AO_DAEMON_STATE_STORE: join(synthOsCfg, "lineage.db") },
+    cwd: profileHome,
+    osHomedir: () => synthOsHome,
+  });
+  assert.equal(profileIso.kind, "path");
+  assert.equal(profileIso.path, join(profileCfg, "lineage.db"));
+  assert.equal(profileIso.derived, true);
+  assert.ok(profileIso.warning !== undefined && profileIso.warning.includes("action:"));
+});
+
+void test("F6 (security): canonicalPath resolves symlinks before applying '..' segments", () => {
+  const { home, cfg } = makeHome("f6-home");
+  const iso = join(ROOT, "f6-iso");
+  const isoSub = join(iso, "sub");
+  mkdirSync(isoSub, { recursive: true });
+  symlinkSync(isoSub, join(cfg, "link"));
+
+  const traversal = `${cfg}/link/../ledger.jsonl`;
+  assert.equal(canonicalPath(traversal, home, home), join(iso, "ledger.jsonl"));
+
+  const res = resolveLineageStorePath({
+    env: { HOME: home },
+    cwd: home,
+    ledgerPath: traversal,
+  });
+  assert.deepEqual(res, { kind: "path", path: join(iso, "lineage.db"), derived: true });
+});
+
+void test("F7: state.db anti-collision canonicalises both sides when host state.db is a symlink", () => {
+  const { home, cfg } = makeHome("f7-home");
+  const realTarget = join(ROOT, "f7-daemon-state.db");
+  writeFileSync(realTarget, "daemon\n");
+  const linkedState = join(cfg, "state.db");
+  symlinkSync(realTarget, linkedState);
+
+  const def = resolveLineageStorePath({
+    env: { HOME: home, AO_DAEMON_STATE_STORE: linkedState },
+    cwd: home,
+  });
+  assert.deepEqual(def, { kind: "path", path: join(cfg, "lineage.db"), derived: true });
+
+  const iso = join(ROOT, "f7-iso");
+  mkdirSync(iso, { recursive: true });
+  const isolated = resolveLineageStorePath({
+    env: { HOME: home, AO_DAEMON_STATE_STORE: linkedState },
+    cwd: iso,
+    ledgerPath: join(iso, "ledger.jsonl"),
+  });
+  assert.deepEqual(isolated, { kind: "path", path: join(iso, "lineage.db"), derived: true });
 });
