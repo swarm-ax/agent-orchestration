@@ -15,7 +15,10 @@ const SELECTION_EVENTS = ["select", "select-receipt", "dispatch-check"];
 
 export const ledgerOf = (host: SelectHost): string => join(dirname(host.plansDir), "ledger.jsonl");
 
-/** Events that can bring a hold `selectHold` did not see, or cool the model the ranking took. */
+/**
+ * Events that can bring a hold `selectHold` did not see, cool the model the ranking took, or change
+ * the identity evidence Python rechecks before it writes (`validate_effect`).
+ */
 const HOLDING = [
   "review-round",
   "ReviewRoundRecorded",
@@ -24,6 +27,10 @@ const HOLDING = [
   "identity-correction",
   "plan",
   "implementation",
+  "self-review",
+  "complete",
+  "select",
+  "select-receipt",
 ];
 
 /** Whether a selection row already holds the run ID. */
