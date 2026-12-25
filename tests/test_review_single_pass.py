@@ -500,5 +500,337 @@ class LedgerSnapshotSkipUsageTest(unittest.TestCase):
                         self.assertTrue(identity_clear)
 
 
+class TailInvalidatesAndLandingRecheckTest(LandingAdapterFixture, unittest.TestCase):
+    def _run_inproc(self, *argv):
+        res = run_orch_in_process(
+            str(Path(orch.__file__).with_name("orch.py")),
+            *argv,
+            cwd=self.root,
+            env=self.env,
+        )
+        return res.returncode, res.stdout
+
+    def test_tail_invalidates_event_matrix_and_negative_checks(self):
+        adm = orch._sibling_module("orch_identity_admission")
+        inv = adm.tail_invalidates(
+            orch,
+            repos=("demo", "github.com/org/demo"),
+            refs=("github.com/org/demo#42", "github.com/org/demo#108"),
+            nums=("42", "108"),
+            aliases={"demo-old": "demo"},
+            assets={"preferences": {}},
+            runs=("run-target-1", "run-target-2"),
+        )
+        # Branch A: always-irrelevant events derived from the single named constant _TAIL_IRRELEVANT
+        branch_c = frozenset(("identity-correction", "ReviewFindingAdjudicated", "scope", "plan", "capacity", "capacity-success"))
+        self.assertTrue(adm._TAIL_IRRELEVANT.isdisjoint(adm._TAIL_SCOPED))
+        self.assertTrue(adm._TAIL_IRRELEVANT.isdisjoint(branch_c))
+        self.assertTrue(adm._TAIL_SCOPED.isdisjoint(branch_c))
+        for ev in sorted(adm._TAIL_IRRELEVANT):
+            with self.subTest(always_irrelevant=ev):
+                self.assertFalse(inv({"event": ev, "repo": "demo", "ref": "github.com/org/demo#42", "run_id": "run-target-1"}))
+
+        # Branch B: scoped governance events derived from _TAIL_SCOPED, disjoint by repo/ref/num/run -> irrelevant
+        for ev in sorted(adm._TAIL_SCOPED):
+            with self.subTest(scoped_disjoint_other_repo=ev):
+                self.assertFalse(inv({"event": ev, "repo": "other-repo", "ref": "github.com/org/other#999", "run_id": "other-run"}))
+            if ev != "retro":
+                with self.subTest(scoped_disjoint_same_repo=ev):
+                    self.assertFalse(inv({"event": ev, "repo": "demo", "ref": "github.com/org/demo#999", "run_id": "other-run"}))
+
+        # select/select-receipt/retro without ref in OTHER repo and disjoint run_id -> irrelevant
+        for ev in ("select", "select-receipt", "retro"):
+            self.assertFalse(inv({"event": ev, "repo": "other-repo", "run_id": "other-run"}))
+
+        # Branch B relevant cases
+        relevant_rows = [
+            ("same_pr_complete", {"event": "complete", "repo": "demo", "ref": "github.com/org/demo#42", "run_id": "other"}),
+            ("same_pr_review_round", {"event": "review-round", "repo": "demo", "ref": "github.com/org/demo#42", "run_id": "other"}),
+            ("same_pr_review_cap", {"event": "review-cap", "repo": "demo", "ref": "github.com/org/demo#42"}),
+            ("same_pr_self_review", {"event": "self-review", "repo": "demo", "ref": "github.com/org/demo#42"}),
+            ("same_pr_select_floor", {"event": "select-floor", "repo": "demo", "ref": "github.com/org/demo#42"}),
+            ("linked_issue", {"event": "review-round", "repo": "demo", "ref": "github.com/org/demo#108"}),
+            ("linked_issue_field", {"event": "review-round", "repo": "other", "ref": "other#999", "linked_issues": ["github.com/org/demo#108"]}),
+            ("ref_shadow_other_repo_same_num", {"event": "review-round", "repo": "other-repo", "ref": "github.com/other/repo#42"}),
+            ("ref_identity_num", {"event": "review-round", "repo": "other-repo", "ref": "other#999", "ref_identity": {"version": 1, "item_id": "42"}}),
+            ("moved_review_run_id", {"event": "review-round", "repo": "other-repo", "ref": "other#999", "run_id": "run-target-1"}),
+            ("moved_review_worker_run", {"event": "select", "repo": "other-repo", "ref": "other#999", "worker_run": "run-target-2"}),
+            ("moved_review_selection", {"event": "dispatch-check", "repo": "other-repo", "ref": "other#999", "selection": "run-target-1"}),
+            ("moved_review_resolves", {"event": "review-round", "repo": "other-repo", "ref": "other#999", "resolves": ["run-target-1"]}),
+            ("retro_same_repo", {"event": "retro", "repo": "demo", "ref": "github.com/org/demo#999"}),
+            ("retro_same_repo_alias", {"event": "retro", "repo": "demo-old", "ref": "other#999"}),
+            ("select_missing_ref_same_repo", {"event": "select", "repo": "demo", "run_id": "other"}),
+            ("missing_repo", {"event": "review-round", "ref": "other#999"}),
+            ("missing_ref", {"event": "review-round", "repo": "other-repo"}),
+            ("bad_ref_identity", {"event": "review-round", "repo": "other-repo", "ref": "other#999", "ref_identity": "bad"}),
+            ("bad_linked_issues", {"event": "review-round", "repo": "other-repo", "ref": "other#999", "linked_issues": "bad"}),
+        ]
+        for label, row in relevant_rows:
+            with self.subTest(relevant=label):
+                self.assertTrue(inv(row))
+
+        # Non-numeric ref in same repo-alias group -> relevant
+        inv_non_num = adm.tail_invalidates(
+            orch, repos=("demo",), refs=("feature-x",), nums=(), aliases={"demo-old": "demo"}, assets={}, runs=(),
+        )
+        self.assertTrue(inv_non_num({"event": "review-round", "repo": "demo-old", "ref": "feature-x"}))
+        self.assertFalse(inv_non_num({"event": "review-round", "repo": "demo-old", "ref": "feature-y"}))
+
+        # Branch C: globals, capacity*, unknown/missing/unhashable event -> relevant
+        for ev in (*sorted(branch_c), "future-event", None, 123, []):
+            with self.subTest(branch_c=ev):
+                self.assertTrue(inv({"event": ev, "repo": "other-repo", "ref": "other#999"}))
+
+        # repo_transfers configured -> Branch B fails closed (Branch A still irrelevant)
+        inv_transfers = adm.tail_invalidates(
+            orch, repos=("demo",), refs=("github.com/org/demo#42",), nums=("42",), aliases={},
+            assets={"preferences": {"review": {"repo_transfers": {"github.com/a/b": "github.com/c/d"}}}}, runs=(),
+        )
+        self.assertFalse(inv_transfers({"event": "usage"}))
+        self.assertTrue(inv_transfers({"event": "review-round", "repo": "other", "ref": "other#999"}))
+
+    def test_land_check_preloads_outside_lock_and_skips_revalidation_on_irrelevant_tail(self):
+        landing_base = orch._sibling_module("orch_landing_base")
+        snap_mod = orch._sibling_module("orch_ledger_snapshot")
+        cap_mod = orch._sibling_module("orch_review_cap")
+        store = orch._ledger.backend(str(self.ledger))
+
+        # 1. Preload happens before reviews_lock; irrelevant append before lock does 0 rescans
+        events = []
+        orig_ensure = snap_mod.LedgerSnapshot.ensure_loaded
+        orig_lock = landing_base.reviews_lock
+
+        def tracked_ensure(snap_self, st):
+            was_loaded = snap_self._loaded
+            orig_ensure(snap_self, st)
+            if not was_loaded:
+                events.append("loaded")
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def tracked_lock(*args, **kwargs):
+            with self.ledger.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"event": "usage", "run_key": "pre-lock-u1"}) + "\n")
+                fh.write(json.dumps({"event": "complete", "repo": "other-repo", "ref": "other#9999", "run_id": "other-r"}) + "\n")
+            events.append("lock-enter")
+            with orig_lock(*args, **kwargs):
+                yield
+            events.append("lock-exit")
+
+        with mock.patch.object(snap_mod.LedgerSnapshot, "ensure_loaded", tracked_ensure), \
+                mock.patch.object(landing_base, "reviews_lock", tracked_lock):
+            rc, out = self._run_inproc(
+                "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                "--base", self.base, "--head", self.head, "--ledger", str(self.ledger),
+                "--assets", self.env["AGENT_ORCHESTRATION_ASSETS"], "--catalog", str(self.catalog),
+            )
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(events, ["loaded", "lock-enter", "lock-exit"])
+
+        # 2. Differential check: interleaved irrelevant rows give identical verdict as quiet ledger
+        quiet_ledger = self.root / "quiet.jsonl"
+        noisy_ledger = self.root / "noisy.jsonl"
+        base_bytes = self.ledger.read_bytes()
+        quiet_ledger.write_bytes(base_bytes)
+        noisy_ledger.write_bytes(
+            base_bytes
+            + (json.dumps({"event": "gate", "gate": "land-check"}) + "\n").encode()
+            + (json.dumps({"event": "stalled-tick", "classification": "stalled"}) + "\n").encode()
+            + (json.dumps({"event": "review-round", "repo": "other-repo", "ref": "github.com/other/repo#8888", "run_id": "oth-1", "result": "findings"}) + "\n").encode()
+            + (json.dumps({"event": "select", "repo": "other-repo", "ref": "github.com/other/repo#8888", "run_id": "oth-2"}) + "\n").encode()
+            + (json.dumps({"event": "complete", "repo": "other-repo", "ref": "github.com/other/repo#8888", "run_id": "oth-3"}) + "\n").encode()
+        )
+        rc_q, out_q = self._run_inproc(
+            "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+            "--base", self.base, "--head", self.head, "--ledger", str(quiet_ledger),
+            "--assets", self.env["AGENT_ORCHESTRATION_ASSETS"], "--catalog", str(self.catalog),
+        )
+        rc_n, out_n = self._run_inproc(
+            "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+            "--base", self.base, "--head", self.head, "--ledger", str(noisy_ledger),
+            "--assets", self.env["AGENT_ORCHESTRATION_ASSETS"], "--catalog", str(self.catalog),
+        )
+        self.assertEqual((rc_n, out_n), (rc_q, out_q))
+
+        # 3. recheck_ledger_before_execution: irrelevant -> 0 revalidations, advances cursors; relevant -> releases lock before reload
+        adm = orch._sibling_module("orch_identity_admission")
+        inv = adm.tail_invalidates(
+            orch, repos=("demo",), refs=(self.ref,), nums=("12",), aliases={}, assets={}, runs=("r-seen",),
+        )
+        with snap_mod.ledger_snapshot(str(self.ledger)) as snap:
+            snap.ensure_loaded(store)
+            rev0 = snap._revision
+            revals, stables = [], []
+            ns = __import__("argparse").Namespace(
+                _landing_evidence_revision=rev0,
+                _landing_invalidates=inv,
+                _revalidate_ledger_decision=lambda: revals.append(1) or None,
+            )
+            with self.ledger.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"event": "usage", "run_key": "u-recheck"}) + "\n")
+                fh.write(json.dumps({"event": "dispatch-check", "repo": "other-repo", "ref": "other#7777", "run_id": "d-1"}) + "\n")
+            self.assertIsNone(landing_base.recheck_ledger_before_execution(
+                orch, ns, str(self.ledger), on_stable=lambda: stables.append(ns._landing_evidence_revision),
+            ))
+            self.assertEqual(revals, [])
+            self.assertEqual(len(stables), 1)
+            self.assertEqual(snap._revision, landing_base.ledger_revision(store))
+            self.assertEqual(ns._landing_evidence_revision, snap._revision)
+
+            # Relevant write: lock MUST be released BEFORE ensure_loaded and _revalidate_ledger_decision run
+            lock_held = [False]
+            orig_bounded = landing_base.bounded_file_lock
+            reload_lock_states = []
+
+            @contextmanager
+            def spy_bounded(*args, **kwargs):
+                with orig_bounded(*args, **kwargs):
+                    lock_held[0] = True
+                    try:
+                        yield
+                    finally:
+                        lock_held[0] = False
+
+            def spy_ensure(snap_self, st):
+                reload_lock_states.append(("ensure_loaded", lock_held[0]))
+                return orig_ensure(snap_self, st)
+
+            def spy_reval():
+                reload_lock_states.append(("revalidate", lock_held[0]))
+                return 3
+
+            with self.ledger.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"event": "complete", "repo": "demo", "ref": self.ref, "run_id": "r-new"}) + "\n")
+            ns._revalidate_ledger_decision = spy_reval
+            with mock.patch.object(landing_base, "bounded_file_lock", spy_bounded), \
+                    mock.patch.object(snap_mod.LedgerSnapshot, "ensure_loaded", spy_ensure):
+                rc_rel = landing_base.recheck_ledger_before_execution(orch, ns, str(self.ledger), on_stable=lambda: stables.append("bad"))
+            self.assertEqual(rc_rel, 3)
+            self.assertEqual(reload_lock_states, [("ensure_loaded", False), ("revalidate", False)])
+            self.assertEqual(len(stables), 1)  # on_stable did NOT run on relevant hold
+
+        # 4. refresh_locked_scope advances state.effects["revision"] in-place on unaffected ledger append, invalidates on relevant or asset change
+        router = orch._sibling_module("orch_identity_shadow_router")
+        adm_mod = orch._sibling_module("orch_identity_admission")
+        assets_p = self.env["AGENT_ORCHESTRATION_ASSETS"]
+        with orch._refs.change_input(orch, __import__("argparse").Namespace(
+            cmd="land-check", ref=self.ref, repo=str(self.checkout), repo_dir=None, ledger=str(self.ledger), assets=assets_p, catalog=str(self.catalog),
+        )):
+            router.configure_context(orch, repo_dir=str(self.checkout), assets_path=assets_p, ledger_path=str(self.ledger))
+            bundle = router.ensure_bundle(orch, reader="landing_repo_identity", path=str(self.ledger), repo="demo", repo_dir=str(self.checkout), assets_path=assets_p)
+            self.assertIsNotNone(bundle)
+            state = router._active_state(orch)
+            with self.ledger.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"event": "usage", "run_key": "rls-u1"}) + "\n")
+            self.assertFalse(cap_mod.refresh_locked_scope(orch, inv))
+            self.assertIs(state.bundle, bundle)
+            self.assertEqual(state.effects["revision"][3], adm_mod.revision(orch, str(self.ledger), str(self.checkout), assets_p))
+            # Relevant append invalidates bundle
+            with self.ledger.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"event": "review-cap", "repo": "demo", "ref": self.ref, "decision": "ask"}) + "\n")
+            self.assertTrue(cap_mod.refresh_locked_scope(orch, inv))
+            self.assertIsNone(state.bundle)
+
+        # 5. Differential verdict check on findings-held and cap-held ledgers (with vs without interleaved irrelevant rows)
+        base_rows = [json.loads(line) for line in base_bytes.decode("utf-8").splitlines() if line.strip()]
+        seed_rev = next(r for r in base_rows if r.get("event") == "review-round")
+        findings_row = json.dumps({
+            **seed_rev, "run_id": "rev-block-1", "result": "findings", "evidence": ["unit:failed"],
+        }) + "\n"
+        cap_row = json.dumps({
+            "event": "review-cap", "repo": seed_rev["repo"], "ref": self.ref, "decision": "ask",
+            **({"ref_identity": seed_rev["ref_identity"]} if "ref_identity" in seed_rev else {}),
+        }) + "\n"
+        for label, extra in (("findings", findings_row), ("cap", cap_row)):
+            with self.subTest(differential=label):
+                diff_ledger = self.root / f"diff-{label}.jsonl"
+                diff_ledger.write_bytes(base_bytes + extra.encode())
+                rc_fq, out_fq = self._run_inproc(
+                    "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                    "--base", self.base, "--head", self.head, "--ledger", str(diff_ledger),
+                    "--assets", assets_p, "--catalog", str(self.catalog),
+                )
+                diff_ledger.write_bytes(
+                    base_bytes
+                    + (json.dumps({"event": "board-nudge", "reason": "idle"}) + "\n").encode()
+                    + extra.encode()
+                    + (json.dumps({"event": "select-receipt", "repo": "other-repo", "ref": "other#7777", "run_id": "s-oth"}) + "\n").encode()
+                )
+                rc_fn, out_fn = self._run_inproc(
+                    "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                    "--base", self.base, "--head", self.head, "--ledger", str(diff_ledger),
+                    "--assets", assets_p, "--catalog", str(self.catalog),
+                )
+                self.assertEqual(rc_fq, 3)
+                self.assertEqual((rc_fn, out_fn), (rc_fq, out_fq))
+
+    def test_live_adapter_d1a_shorthand_ref_physical_positions_with_interleaved_irrelevant_rows(self):
+        """Live adapter + D1a + HOST/PATH#N on separate-numbering forge: irrelevant appends during verification keep identical rc/receipt."""
+        self.assertEqual(self.ref, "forge.example/team/example#7")
+        assets_p = self.env["AGENT_ORCHESTRATION_ASSETS"]
+        base_bytes = self.ledger.read_bytes()
+        clean_ledger = self.root / "d1a-clean.jsonl"
+        interleaved_ledger = self.root / "d1a-interleaved.jsonl"
+        clean_receipt = self.root / "d1a-clean.receipt.json"
+        interleaved_receipt = self.root / "d1a-interleaved.receipt.json"
+        clean_ledger.write_bytes(base_bytes)
+        interleaved_ledger.write_bytes(base_bytes)
+
+        rc_clean, out_clean = self._run_inproc(
+            "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+            "--adapter", str(self.adapter), "--target", self.ref, "--write-receipt", str(clean_receipt),
+            "--ledger", str(clean_ledger), "--assets", assets_p, "--catalog", str(self.catalog),
+        )
+        self.assertEqual(rc_clean, 0, out_clean)
+
+        landing_base = orch._sibling_module("orch_landing_base")
+        orig_lock = landing_base.reviews_lock
+        orig_recheck = landing_base.recheck_ledger_before_execution
+        appended = []
+        from contextlib import contextmanager
+
+        @contextmanager
+        def append_before_lock(*args, **kwargs):
+            if not appended:
+                appended.append(1)
+                with interleaved_ledger.open("ab") as fh:
+                    fh.write(
+                        (json.dumps({"event": "usage", "run_key": "d1a-u1"}) + "\n").encode()
+                        + b"\n\n"
+                        + (json.dumps({"event": "review-round", "repo": "other-repo", "ref": "forge.example/other/repo#99", "run_id": "oth-99", "result": "clean"}) + "\n").encode()
+                    )
+            with orig_lock(*args, **kwargs):
+                yield
+
+        def append_before_recheck(core, a, lpath, **kwargs):
+            with interleaved_ledger.open("ab") as fh:
+                fh.write(
+                    (json.dumps({"event": "usage", "run_key": "d1a-u2"}) + "\n").encode()
+                    + b"\n"
+                    + (json.dumps({"event": "complete", "repo": "other-repo", "ref": "forge.example/other/repo#99", "run_id": "oth-99"}) + "\n").encode()
+                )
+            return orig_recheck(core, a, lpath, **kwargs)
+
+        with mock.patch.object(landing_base, "reviews_lock", append_before_lock), \
+                mock.patch.object(landing_base, "recheck_ledger_before_execution", append_before_recheck):
+            rc_int, out_int = self._run_inproc(
+                "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                "--adapter", str(self.adapter), "--target", self.ref, "--write-receipt", str(interleaved_receipt),
+                "--ledger", str(interleaved_ledger), "--assets", assets_p, "--catalog", str(self.catalog),
+            )
+            rc_exec, out_exec = self._run_inproc(
+                "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                "--adapter", str(self.adapter), "--target", self.ref, "--receipt", str(interleaved_receipt),
+                "--operation", "merge", "--ledger", str(interleaved_ledger), "--assets", assets_p, "--catalog", str(self.catalog),
+            )
+        self.assertEqual(rc_int, rc_clean, out_int)
+        self.assertEqual(rc_exec, 0, out_exec)
+        r_clean = json.loads(clean_receipt.read_text(encoding="utf-8"))
+        r_int = json.loads(interleaved_receipt.read_text(encoding="utf-8"))
+        for k in ("decision", "target", "base", "head", "base_tip"):
+            self.assertEqual(r_int.get(k), r_clean.get(k))
+
+
 if __name__ == "__main__":
     unittest.main()

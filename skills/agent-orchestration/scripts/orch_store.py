@@ -24,7 +24,7 @@ class StorageBackend(Protocol):
 
 
 TELEMETRY = ("usage", "quota-sample", "runtime-evidence")
-_RECHECK_BYTES = 64 * 1024
+_RECHECK_BYTES = 256 * 1024
 _HOST_WARNED = set()
 _ORDER = re.compile(r'^\{"_ledger_order":(\d{1,20}),')
 
@@ -387,7 +387,7 @@ class JsonlStore(StorageBackend):
     def revision(self, paths):
         return tuple(segment for path in paths for segment in self.stream_revision(path))
 
-    def _unaffected(self, before, after, target, invalidates):
+    def _unaffected(self, before, after, target, invalidates, *, validate=False):
         """A small append to the locked file can leave a prepared result valid."""
         if before == after:
             return True
@@ -401,16 +401,22 @@ class JsonlStore(StorageBackend):
             if name != target or not new or (old and old[:2] != new[:2]):
                 return False
             offset = old[2] if old else 0
-            if not 0 < new[2] - offset <= _RECHECK_BYTES:
+            if not 0 < (size := new[2] - offset) <= _RECHECK_BYTES:
                 return False
-            with open(target, "rb") as stream:
-                if offset:
-                    stream.seek(offset - 1)
-                    if stream.read(1) != b"\n":
+            try:
+                with open(target, "rb") as stream:
+                    if (st := os.fstat(stream.fileno())).st_dev != new[0] or st.st_ino != new[1] or st.st_size < new[2]:
                         return False
-                lines = ((target, i, line.decode("utf-8")) for i, line in enumerate(stream, 1))
-                if any(invalidates(row) for _, row in self.ledger._decode_lines(lines, True, False)):
+                    if offset and (stream.seek(offset - 1) < 0 or stream.read(1) != b"\n"):
+                        return False
+                    delta = stream.read(size)
+                if len(delta) != size or not delta.endswith(b"\n") or b"\r" in delta:
                     return False
+                lines = ((target, i, line) for i, line in enumerate(delta.decode("utf-8").split("\n")[:-1], 1))
+                if any(invalidates(row) for _, row in self.ledger._decode_lines(lines, True, validate)):
+                    return False
+            except (OSError, UnicodeError, ValueError, RecursionError):
+                return False
         return True
 
     def commit(self, telemetry, prepare, *, scan=True, decisions_only=False, paired=False, invalidates=None,

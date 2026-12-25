@@ -187,13 +187,17 @@ def dispatch_context(a, loaded):
     return (loaded[0]["role"], loaded[0]["repo"]) if loaded else (a.role or "implementer", None)
 
 
-def refresh_locked_scope(core):
+def refresh_locked_scope(core, invalidates=None):
     """Discard a projection that changed while waiting for the review lock."""
     router = core._sibling_module("orch_identity_shadow_router")
     state = router._active_state(core)
     if state and state.bundle:
         ledger, checkout, assets_path, revision = state.effects["revision"]
-        if core._sibling_module("orch_identity_admission").revision(core, ledger, checkout, assets_path) != revision:
+        current = core._sibling_module("orch_identity_admission").revision(core, ledger, checkout, assets_path)
+        if current != revision:
+            if invalidates and current[1] == revision[1] and core._ledger.backend(ledger)._unaffected(revision[0], current[0], ledger, invalidates, validate=True):
+                state.effects["revision"] = (ledger, checkout, assets_path, current)
+                return False
             core._sibling_module("orch_ledger_snapshot").invalidate_active(ledger)
             state.context.pop("shadow_rows", None)
             core._refs.current_change().source_requests.clear()

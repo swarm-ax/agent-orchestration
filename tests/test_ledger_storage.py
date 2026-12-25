@@ -411,3 +411,158 @@ class TestStorage(unittest.TestCase):
             self.assertIn("migrated: 1 row(s)", self.fixture.cli("ledger-check", "--migrate"))
         self.assertEqual(attempts, [0, 2])
         self.assertEqual([r["repo"] for _, r in orch._ledger.backend(self.path).iter_entries()], ["new"])
+
+
+class StrictUnaffectedAndSnapshotAdvanceTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.root)
+        self.path = self.root / "ledger.jsonl"
+        self.path.write_text(json.dumps({"event": "review-round", "repo": "demo", "ref": "PR-1", "run_id": "r1"}) + "\n", encoding="utf-8")
+        self.store = orch._ledger.backend(str(self.path))
+
+    def _rev(self):
+        return self.store.revision((self.store.path,))
+
+    def test_unaffected_validate_physical_fail_closed_and_256kib_bound(self):
+        store_mod = orch._sibling_module("orch_store")
+        self.assertEqual(store_mod._RECHECK_BYTES, 256 * 1024)
+        never = lambda _row: False
+
+        # Irrelevant append accepted under validate=True
+        before = self._rev()
+        with self.path.open("ab") as fh:
+            fh.write((json.dumps({"event": "usage", "run_key": "k1"}) + "\n").encode("utf-8"))
+        after = self._rev()
+        self.assertTrue(self.store._unaffected(before, after, self.store.path, never, validate=True))
+        # invalidates=None fails closed
+        self.assertFalse(self.store._unaffected(before, after, self.store.path, None, validate=True))
+
+        # Extra usage write AFTER after_size is ignored by bounded [offset, after_size) read
+        with self.path.open("ab") as fh:
+            fh.write(b"{not-even-json-after-after-size\n")
+        self.assertTrue(self.store._unaffected(before, after, self.store.path, never, validate=True))
+        # Reset clean file for physical failure cases
+        self.path.write_text(json.dumps({"event": "review-round", "repo": "demo", "ref": "PR-1"}) + "\n", encoding="utf-8")
+
+        cases = [
+            ("malformed_json", b"{bad json\n"),
+            ("non_object_list", b"[1, 2, 3]\n"),
+            ("non_object_int", b"123\n"),
+            ("utf8_error", b"\xff\xfe\n"),
+            ("cr_in_delta", b'{"event":"usage"}\r\n'),
+            ("missing_trailing_nl", b'{"event":"usage"}'),
+            ("over_256kib", (b'{"event":"usage","pad":"' + b"x" * 1000 + b'"}\n') * 270),
+        ]
+        for label, payload in cases:
+            with self.subTest(case=label):
+                self.path.write_text(json.dumps({"event": "review-round", "repo": "demo", "ref": "PR-1"}) + "\n", encoding="utf-8")
+                b = self._rev()
+                with self.path.open("ab") as fh:
+                    fh.write(payload)
+                a = self._rev()
+                self.assertFalse(self.store._unaffected(b, a, self.store.path, never, validate=True))
+
+        # Byte before offset is not \n -> fail closed
+        self.path.write_bytes(b'{"event":"usage"}')
+        b = self._rev()
+        with self.path.open("ab") as fh:
+            fh.write(b'\n{"event":"usage"}\n')
+        self.assertFalse(self.store._unaffected(b, self._rev(), self.store.path, never, validate=True))
+
+        # Truncation -> fail closed
+        self.path.write_text(json.dumps({"event": "usage"}) + "\n" + json.dumps({"event": "usage"}) + "\n", encoding="utf-8")
+        b = self._rev()
+        self.path.write_text(json.dumps({"event": "usage"}) + "\n", encoding="utf-8")
+        self.assertFalse(self.store._unaffected(b, self._rev(), self.store.path, never, validate=True))
+
+        # Inode replacement (same/larger size) -> fail closed
+        self.path.write_text(json.dumps({"event": "usage"}) + "\n", encoding="utf-8")
+        b = self._rev()
+        tmp = self.root / "replacement.jsonl"
+        tmp.write_text(json.dumps({"event": "usage"}) + "\n" + json.dumps({"event": "usage", "n": 2}) + "\n", encoding="utf-8")
+        os.replace(tmp, self.path)
+        self.assertFalse(self.store._unaffected(b, self._rev(), self.store.path, never, validate=True))
+
+        # Rotation (new archive segment) -> fail closed
+        self.path.write_text(json.dumps({"event": "usage"}) + "\n", encoding="utf-8")
+        b = self._rev()
+        arch = self.root / "ledger.jsonl.archive-0000000000000001"
+        arch.write_text(json.dumps({"event": "usage"}) + "\n", encoding="utf-8")
+        self.assertFalse(self.store._unaffected(b, self._rev(), self.store.path, never, validate=True))
+
+        # Historical segment stamp changed -> fail closed
+        b = self._rev()
+        with arch.open("ab") as fh:
+            fh.write((json.dumps({"event": "usage", "n": 9}) + "\n").encode("utf-8"))
+        self.assertFalse(self.store._unaffected(b, self._rev(), self.store.path, never, validate=True))
+
+        # Reordered segment list and renamed historical segment with identical stamp -> fail closed
+        b = self._rev()
+        self.assertFalse(self.store._unaffected(b, tuple(reversed(b)), self.store.path, never, validate=True))
+        self.assertFalse(self.store._unaffected(b, ((str(arch) + ".renamed", b[0][1]), b[1]), self.store.path, never, validate=True))
+        # Trailing extra segment -> fail closed
+        self.assertFalse(self.store._unaffected(b, (*b, (str(arch) + ".extra", b[0][1])), self.store.path, never, validate=True))
+        # Hardlinked historical segment growing (same dev/ino as target) -> fail closed
+        arch.unlink()
+        os.link(self.path, arch)
+        b_hl = self._rev()
+        with self.path.open("ab") as fh:
+            fh.write((json.dumps({"event": "usage", "n": 10}) + "\n").encode("utf-8"))
+        a_hl = self._rev()
+        self.assertFalse(self.store._unaffected(b_hl, ((a_hl[0][0], a_hl[0][1]), b_hl[1]), self.store.path, never, validate=True))
+
+        # Exact 256 KiB delta accepted; 256 KiB + 1 byte rejected; TOCTOU replace/truncate after stat -> fail closed
+        arch.unlink()
+        self.path.write_text(json.dumps({"event": "usage"}) + "\n", encoding="utf-8")
+        b = self._rev()
+        row_256k = b'{"event":"usage","pad":"' + b"a" * (256 * 1024 - 27) + b'"}\n'
+        self.assertEqual(len(row_256k), 256 * 1024)
+        with self.path.open("ab") as fh:
+            fh.write(row_256k)
+        a_256 = self._rev()
+        self.assertTrue(self.store._unaffected(b, a_256, self.store.path, never, validate=True))
+        # TOCTOU: replace inode AFTER after_rev stat -> fstat guard fails closed
+        tmp_race = self.root / "race.jsonl"
+        tmp_race.write_bytes(self.path.read_bytes())
+        os.replace(tmp_race, self.path)
+        self.assertFalse(self.store._unaffected(b, a_256, self.store.path, never, validate=True))
+        # TOCTOU: truncate same inode AFTER after_rev stat (leaving 1 valid line so delta still ends with \n) -> fails closed
+        self.path.write_text(json.dumps({"event": "usage"}) + "\n", encoding="utf-8")
+        b_tr = self._rev()
+        line1 = (json.dumps({"event": "usage", "n": 2}) + "\n").encode("utf-8")
+        with self.path.open("ab") as fh:
+            fh.write(line1 + (json.dumps({"event": "usage", "n": 3}) + "\n").encode("utf-8"))
+        a_tr = self._rev()
+        with self.path.open("r+b") as fh:
+            fh.truncate(b_tr[0][1][2] + len(line1))
+        self.assertFalse(self.store._unaffected(b_tr, a_tr, self.store.path, never, validate=True))
+        # Zero-growth mtime bump fails closed without opening the file
+        b_mt = self._rev()
+        os.utime(self.path, ns=(b_mt[0][1][3] + 1000, b_mt[0][1][3] + 1000))
+        a_mt = self._rev()
+        with patch("builtins.open", side_effect=AssertionError("should not open on zero growth")):
+            self.assertFalse(self.store._unaffected(b_mt, a_mt, self.store.path, never, validate=True))
+        # 256 KiB + 1 byte rejected
+        self.path.write_text(json.dumps({"event": "usage"}) + "\n", encoding="utf-8")
+        b_over = self._rev()
+        with self.path.open("ab") as fh:
+            fh.write(row_256k + b"\n")
+        self.assertFalse(self.store._unaffected(b_over, self._rev(), self.store.path, never, validate=True))
+
+    def test_snapshot_advance_if_unaffected_preserves_cache_and_rejects_relevant(self):
+        snap_mod = orch._sibling_module("orch_ledger_snapshot")
+        with snap_mod.ledger_snapshot(str(self.path)) as snap:
+            self.assertFalse(snap.advance_if_unaffected(self.store, lambda _r: False))
+            snap.ensure_loaded(self.store)
+            snap._scoped_cache[("k",)] = ((0, {"cached": True}),)
+            orig_entries = snap._entries
+            with self.path.open("ab") as fh:
+                fh.write((json.dumps({"event": "usage", "run_key": "u1"}) + "\n").encode("utf-8"))
+            self.assertTrue(snap.advance_if_unaffected(self.store, lambda r: r.get("event") != "usage"))
+            self.assertEqual(snap._revision, self._rev())
+            self.assertIs(snap._entries, orig_entries)
+            self.assertIn(("k",), snap._scoped_cache)
+            with self.path.open("ab") as fh:
+                fh.write((json.dumps({"event": "review-round", "repo": "demo", "ref": "PR-1"}) + "\n").encode("utf-8"))
+            self.assertFalse(snap.advance_if_unaffected(self.store, lambda r: r.get("event") != "usage"))

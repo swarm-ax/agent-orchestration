@@ -1,0 +1,6 @@
+{"event":"implementation","repo":"checkout","ref":"EX-2019","base":"5a1d0a29b397bb477ce3ddd313112ac7cf0fc792","head":"8b2baffcf985433d537d542586eebc51d4c7d637","role":"orchestrator","provider":"pool-a","model":"engine-a","effort":"high","family":"family-a","ts":"2026-11-20T20:56:00Z"}
+{"event":"review-round","repo":"checkout","ref":"EX-2019","run_id":"r-2019","result":"clean","reviewer":"pool-b:engine-b@high","implementer":"engine-a","family":"family-b","base":"5a1d0a29b397bb477ce3ddd313112ac7cf0fc792","head":"8b2baffcf985433d537d542586eebc51d4c7d637","checkout_head":"8b2baffcf985433d537d542586eebc51d4c7d637","dirty":false,"evidence":"checks:green","ts":"2026-11-20T20:58:00Z"}
+{"event":"gate","gate":"land-check","ts":"2026-11-20T20:58:30Z"}
+{"event":"complete","repo":"other-repo","ref":"EX-9999","run_id":"other-r1","outcome":"ok","ts":"2026-11-20T20:59:00Z"}
+{"event":"select","repo":"other-repo","ref":"EX-9999","run_id":"other-s1","role":"reviewer","ts":"2026-11-20T20:59:10Z"}
+{"event":"review-round","repo":"other-repo","ref":"EX-9999","run_id":"other-r2","result":"findings","ts":"2026-11-20T20:59:20Z"}
