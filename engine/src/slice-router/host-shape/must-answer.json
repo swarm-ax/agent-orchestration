@@ -1187,7 +1187,7 @@
   },
   {
     "args": ["review-round", "--ref", "item-7", "--text-only"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: text_only is not ported",
     "stage": 4
   },
   {
@@ -1876,12 +1876,12 @@
   },
   {
     "args": ["review-round", "--help"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: flag needs argparse",
     "stage": 4
   },
   {
     "args": ["review-round", "--brief", "--ref", "item-7", "--repo-dir", ".", "--head", "{head}"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: brief is not ported",
     "stage": 4
   },
   {
@@ -1897,7 +1897,7 @@
       "--head",
       "{head}"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: brief is not ported",
     "stage": 4
   },
   {
@@ -1916,17 +1916,17 @@
       "--result",
       "clean"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: target tip requires network or unported policy",
     "stage": 4
   },
   {
     "args": ["review-round", "--self", "--ref", "item-7", "--run-id", "pass-1"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
     "args": ["review-round", "--cap", "--ref", "item-7"],
-    "expect": "deferred: command not ported",
+    "expect": "handled",
     "stage": 4
   },
   {
@@ -1941,7 +1941,7 @@
       "--resolves",
       "run-rev-1"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: post_cap_fix_review=once is not ported",
     "stage": 4
   },
   {
@@ -1954,17 +1954,17 @@
       "--implementer",
       "claude-opus-5-5"
     ],
-    "expect": "deferred: command not ported",
+    "expect": "handled: refusal",
     "stage": 4
   },
   {
     "args": ["review-round", "--ref", "item-7", "--forge-state", "forge.json"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: forge_state is not ported",
     "stage": 4
   },
   {
     "args": ["review-round", "--ref", "item-7", "--selection", "sel-fixture-1"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: reviewer selection: provider aliases need the harness view",
     "stage": 4
   },
   {

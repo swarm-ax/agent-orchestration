@@ -7,7 +7,7 @@ import { SKILL_COMMAND } from "../skill-dir.ts";
 let wrote = false;
 let target = "";
 
-const LEDGER_COMMANDS = new Set(["log", "select", "dispatch-check", "usage"]);
+const LEDGER_COMMANDS = new Set(["log", "select", "dispatch-check", "usage", "review-round"]);
 const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick", "snapshot"]);
 
 export function markWrite(path = ""): void {

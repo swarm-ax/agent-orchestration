@@ -117,40 +117,52 @@ await test("the assets reach the router as plain objects that keep every key, __
   assert.equal(Object.getPrototypeOf(runtime), Object.prototype);
 });
 
-await test("a followed command runs its hook under an opted-in engine, never the handlers (L3, #617)", async () => {
+await test("a followed command runs its hook under an opted-in engine; unported skips handlers, ported falls back on defer (L3, #617)", async () => {
   const calls: unknown[] = [];
+  const hook: Follow = (argv, ctx) => {
+    calls.push([argv, ctx.env, ctx.cwd, ctx.read("x")]);
+    ctx.stderr("note\n");
+    return Promise.resolve(argv.includes("--python-alone") ? undefined : 4);
+  };
   const follow = new Map([
-    [
-      "review-round",
-      (argv: readonly string[], ctx: Parameters<Follow>[1]) => {
-        calls.push([argv, ctx.env, ctx.cwd, ctx.read("x")]);
-        ctx.stderr("note\n");
-        return Promise.resolve(argv.includes("--python-alone") ? undefined : 4);
-      },
-    ],
+    ["review-follow", hook],
+    ["review-round", hook],
   ]);
+  // Unported followed command runs hook directly without loading handlers.
   const opted = harness({ follow });
-  assert.equal(await runPorted(["review-round", "--ref", "v1"], opted.options), 4);
-  assert.equal(await runPorted(["review-round", "--python-alone"], opted.options), undefined);
+  assert.equal(await runPorted(["review-follow", "--ref", "v1"], opted.options), 4);
+  assert.equal(await runPorted(["review-follow", "--python-alone"], opted.options), undefined);
   const settings = enc.encode("preferences:\n  runtime:\n    engine: ts\n");
   assert.deepEqual(calls, [
     [["--ref", "v1"], env, "/work", settings],
     [["--python-alone"], env, "/work", settings],
   ]);
   assert.deepEqual([opted.log.loads, opted.log.out, opted.log.err], [0, "", "note\nnote\n"]);
+  // Ported followed command (`review-round`) tries handler first and falls back to hook on defer.
+  const portedDefer = harness({ follow });
+  assert.equal(await runPorted(["review-round", "--ref", "v1"], portedDefer.options), 4);
+  assert.deepEqual([portedDefer.log.loads, calls.length], [1, 3]);
+  // When the ported handler answers, follow is never called.
+  const portedHandled = harness({
+    follow,
+    load: () =>
+      Promise.resolve(() => ({ status: "handled", exitCode: 0, stdout: "ok\n", stderr: "" })),
+  });
+  assert.equal(await runPorted(["review-round", "--ref", "v1"], portedHandled.options), 0);
+  assert.deepEqual([portedHandled.log.out, calls.length], ["ok\n", 3]);
   // The default engine, a lossy argument and another command never reach the hook.
   for (const [argv, over] of [
-    [["review-round"], { read: () => undefined }],
-    [["review-round", "\uFFFD"], {}],
+    [["review-follow"], { read: () => undefined }],
+    [["review-follow", "\uFFFD"], {}],
     [["review-cap"], {}],
   ] as const) {
     const { log, options } = harness({ ...over, follow });
     assert.equal(await runPorted(argv, options), undefined, argv.join(" "));
-    assert.deepEqual([log.loads, calls.length], [0, 2], argv.join(" "));
+    assert.deepEqual([log.loads, calls.length], [0, 3], argv.join(" "));
   }
-  // Without the hook (the native binary), review-round stays Python's.
+  // Without the hook (the native binary), an unported followed command stays Python's without reading assets.
   const native = harness();
-  assert.equal(await runPorted(["review-round", "--ref", "v1"], native.options), undefined);
+  assert.equal(await runPorted(["review-follow", "--ref", "v1"], native.options), undefined);
   assert.equal(native.log.reads, 0);
 });
 

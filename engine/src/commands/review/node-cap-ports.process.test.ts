@@ -20,7 +20,7 @@ import { after, test } from "node:test";
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { DEFAULT_EMIT_REPLACEMENT } from "../landing/cap-replacement.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
-import * as p5 from "./entry-p5.ts";
+import * as p5 from "./entry.ts";
 import { runReviewRound, type ReviewOptions, type Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 

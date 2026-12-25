@@ -15,8 +15,7 @@ import { after, test } from "node:test";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 import { parseReviewRound } from "../shared/namespace.ts";
-import { nodeRoundPorts } from "./entry-p4c.ts";
-import { runReviewRound, type Row } from "./entry.ts";
+import { nodeRoundPorts, runReviewRound, type Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);

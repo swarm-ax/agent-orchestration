@@ -22,8 +22,9 @@ import {
   nodeRecordPorts,
   nowIso,
   reportStorePossible,
-} from "./entry-p4c.ts";
-import { runReviewRound, type Row } from "./entry.ts";
+  runReviewRound,
+  type Row,
+} from "./entry.ts";
 import { Defer } from "./report-text.ts";
 
 const join = (...parts: string[]) => parts.join("/").replaceAll("//", "/");

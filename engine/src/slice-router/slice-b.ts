@@ -3,11 +3,12 @@
  * and never runs a TypeScript handler for a command routed to the Python bridge. Every refusal to
  * decide (unknown command, a throwing handler, a handler that defers) is a silent `defer`.
  */
+import { runReviewRoundCommand } from "../commands/review/review-round-cli.ts";
 import { runScopeCommand } from "../commands/review/scope-cli.ts";
 import { routeCommand } from "./router.ts";
 import type { SliceAContext } from "./slice-a.ts";
 
-export const SLICE_B_COMMANDS = ["scope"] as const;
+export const SLICE_B_COMMANDS = ["scope", "review-round"] as const;
 export type SliceBCommand = (typeof SLICE_B_COMMANDS)[number];
 
 /** Is `command` one of the Slice B commands? (Compares each name: a tuple has no native `Set` form.) */
@@ -34,12 +35,9 @@ export function dispatchSliceB(
   if (route.runtime === "python-bridge") return defer(route.reason);
   if (!isSliceB(command)) return defer("not a Slice B command");
   try {
-    return runScopeCommand(argv, {
-      cwd: ctx.cwd,
-      env: ctx.route.env,
-      home: ctx.home ?? ctx.route.env.HOME,
-      exec: ctx.exec,
-    });
+    const base = { cwd: ctx.cwd, env: ctx.route.env, home: ctx.home ?? ctx.route.env.HOME };
+    if (command === "review-round") return runReviewRoundCommand(argv, base);
+    return runScopeCommand(argv, { ...base, exec: ctx.exec });
   } catch (error) {
     return defer(`handler failed: ${error instanceof Error ? error.message : String(error)}`);
   }

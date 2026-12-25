@@ -17,8 +17,6 @@ import { after, test } from "node:test";
 import { refIdentity } from "../ledger/attempt.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import * as rev from "./entry.ts";
-import { nodeRoundCapPorts } from "./node-cap-ports.ts";
-import { nodeRoundPorts } from "./node-round-ports.ts";
 import { Defer } from "./report-text.ts";
 
 const join = (...parts: string[]) => parts.join("/").replaceAll("//", "/");
@@ -120,8 +118,8 @@ void test("Architect Check #64: makedirs never runs before late hygiene_paths De
   );
   const sb = makeEnv("hygiene");
   for (const [label, factory] of [
-    ["nodeRoundCapPorts", nodeRoundCapPorts],
-    ["nodeRoundPorts", nodeRoundPorts],
+    ["nodeRoundCapPorts", rev.nodeRoundCapPorts],
+    ["nodeRoundPorts", rev.nodeRoundPorts],
   ] as const) {
     const missingDir = join(TEMP, `uncreated-hygiene-${label}`);
     const ledger = join(missingDir, "nested/ledger.jsonl");
@@ -203,7 +201,7 @@ void test("Architect Check #64: nodeRoundPorts defers --delta-from before makedi
     () =>
       rev.runReviewRound(
         ns,
-        nodeRoundPorts(ns, { env: sb.env, cwd: repo.cwd, print: (l: string) => out.push(l) }),
+        rev.nodeRoundPorts(ns, { env: sb.env, cwd: repo.cwd, print: (l: string) => out.push(l) }),
       ),
     Defer,
   );
@@ -270,7 +268,7 @@ void test("Architect Check #64: late candidate_sha256 and non-ASCII select Defer
       () =>
         rev.runReviewRound(
           candNs,
-          nodeRoundCapPorts(candNs, {
+          rev.nodeRoundCapPorts(candNs, {
             env: sbCand.env,
             cwd: repo.cwd,
             print: (l: string) => candOut.push(l),
@@ -341,7 +339,7 @@ void test("Architect Check #64: late candidate_sha256 and non-ASCII select Defer
       () =>
         rev.runReviewRound(
           rungNs,
-          nodeRoundCapPorts(rungNs, {
+          rev.nodeRoundCapPorts(rungNs, {
             env: sbRung.env,
             cwd: repo.cwd,
             print: (l: string) => rungOut.push(l),
@@ -380,7 +378,11 @@ void test("Architect Check #66: --cap pre-lock Defer creates 0 dirs and 0 lockfi
     () =>
       rev.runReviewRound(
         ns,
-        nodeRoundCapPorts(ns, { env: sb.env, cwd: repo.cwd, print: (l: string) => out.push(l) }),
+        rev.nodeRoundCapPorts(ns, {
+          env: sb.env,
+          cwd: repo.cwd,
+          print: (l: string) => out.push(l),
+        }),
       ),
     Defer,
   );
@@ -450,7 +452,7 @@ void test("Architect Check #66: post-lock state flip returns fail-closed exit 1 
   try {
     recRc = rev.runReviewRound(
       recNs,
-      nodeRoundCapPorts(recNs, {
+      rev.nodeRoundCapPorts(recNs, {
         env: sbRec.env,
         cwd: repo.cwd,
         print: (l: string) => recOut.push(l),
@@ -520,7 +522,7 @@ void test("Architect Check #66: post-lock state flip returns fail-closed exit 1 
   try {
     capRc = rev.runReviewRound(
       capNs,
-      nodeRoundCapPorts(capNs, {
+      rev.nodeRoundCapPorts(capNs, {
         env: sbCap.env,
         cwd: repo.cwd,
         print: (l: string) => capOut.push(l),

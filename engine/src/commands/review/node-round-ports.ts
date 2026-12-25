@@ -3,13 +3,13 @@ import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { assetsPath } from "../../core/entry.ts";
-import { nodeRecordPorts, recordReview } from "./node-record-ports.ts";
+import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
 
 export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
-export { nodeRecordPorts };
+export { nodeRecordPorts, runNodeRecord };
 export { nowIso, reportStorePossible } from "./node-round-helpers.ts";
 export interface NodeRoundOptions {
   readonly env: h.Env;
@@ -59,18 +59,21 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     fixCommand: (spec) => ad.reviewFixCommand(a, spec),
     record: (input, ctx) => {
       const repo = typeof input.record.repo === "string" ? input.record.repo : "";
-      return recordReview(
+      const rp = nodeRecordPorts(input, {
+        a,
+        repoDir: ctx.repoDir,
+        repo,
+        assets: ctx.assets,
+        env,
+        cwd,
+        print,
+        retry: ctx.retry,
+      });
+      return runNodeRecord(
         input,
-        nodeRecordPorts(input, {
-          a,
-          repoDir: ctx.repoDir,
-          repo,
-          assets: ctx.assets,
-          env,
-          cwd,
-          print,
-          retry: ctx.retry,
-        }),
+        ctx.lineageStart === undefined
+          ? rp
+          : { ...rp, cap: { ...rp.cap, lineageStart: ctx.lineageStart } },
       );
     },
     reportStore: (s) => h.reportStorePossible(s, env),
@@ -97,7 +100,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     selection: () => ({
       ap: ap(),
       ledger: ledger(),
-      assets: () => last.map,
+      assets: () => (last = h.readAssetsFile(ap())).map,
       now: () => io.parseStamp(h.nowIso(a.now)).micros,
       identity: () => false,
     }),

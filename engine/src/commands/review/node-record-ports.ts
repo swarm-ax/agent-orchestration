@@ -7,11 +7,95 @@ import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
 import type { ReviewOptions } from "./outcome.ts";
-import { recordReview, type RecordInput, type RecordPorts } from "./record-review.ts";
+import {
+  recordReview,
+  type RecordInput,
+  type RecordPorts,
+  type RecordedTurn,
+} from "./record-review.ts";
 import { refRows } from "./ref-rows.ts";
 import { reviewHistoryContext } from "./review-context.ts";
 
-export { recordReview };
+let dryRecord = false;
+
+function memoizeCheckout(ports: RecordPorts): RecordPorts {
+  const ids = new Map<string, ReturnType<RecordPorts["checkoutIdentity"]>>();
+  const patches = new Map<string, ReturnType<RecordPorts["cap"]["patch"]["patchId"]>>();
+  let head: { v: ReturnType<RecordPorts["turn"]["checkoutHead"]> } | undefined;
+  let policy: { v: ReturnType<RecordPorts["cap"]["roundPolicy"]> } | undefined;
+  return {
+    ...ports,
+    checkoutIdentity: (rev) => {
+      const k = typeof rev === "string" ? rev : "\0";
+      const hit = ids.get(k);
+      if (hit !== undefined) return hit;
+      const got = ports.checkoutIdentity(rev);
+      ids.set(k, got);
+      return got;
+    },
+    turn: { ...ports.turn, checkoutHead: () => (head ??= { v: ports.turn.checkoutHead() }).v },
+    cap: {
+      ...ports.cap,
+      roundPolicy: () => (policy ??= { v: ports.cap.roundPolicy() }).v,
+      patch: {
+        ...ports.cap.patch,
+        patchId: (b, hd) => {
+          const k = `${String(b)}\0${String(hd)}`;
+          const hit = patches.get(k);
+          if (hit !== undefined) return hit;
+          const got = ports.cap.patch.patchId(b, hd);
+          patches.set(k, got);
+          return got;
+        },
+      },
+    },
+  };
+}
+
+/** Preflight before makedirs/lock so no Defer follows folder creation (Check #64). */
+export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTurn {
+  const cached = memoizeCheckout(ports);
+  const dryWrite = Object.assign(
+    (row: h.Row) => (
+      io.reviewLine(row, { host: "dry", key: "0".repeat(32), version: h.installedVersion() }),
+      undefined
+    ),
+    { check: ports.write.check },
+  );
+  const noLock = {
+    locks: { lock: <T>(_p: string, w: () => T) => w() },
+    realpath: (f: string) => f,
+    makedirs: () => undefined,
+  };
+  dryRecord = true;
+  try {
+    recordReview(
+      { ...inp, beforeWrite: () => undefined },
+      {
+        ...cached,
+        ...noLock,
+        cap: { ...cached.cap, lineageStart: () => undefined },
+        write: dryWrite,
+      },
+    );
+  } catch (error) {
+    if (error instanceof h.Defer) throw error;
+  } finally {
+    dryRecord = false;
+  }
+  try {
+    return recordReview(inp, cached);
+  } catch (error) {
+    const why = error instanceof h.Defer ? error.message : h.deferralReason(error);
+    if (why !== undefined) {
+      return {
+        kind: "invalid",
+        message: `review ledger state changed under lock (${why}); inspect ${inp.path} and rerun review-round`,
+      };
+    }
+    throw error;
+  }
+}
 export function nodeRecordPorts(
   inp: RecordInput,
   o: {
@@ -59,7 +143,9 @@ export function nodeRecordPorts(
           assets: assets.map,
           commandArgs: a,
         },
-        print,
+        (line) => {
+          if (!dryRecord) print(line);
+        },
       ),
     implementerRuns: () =>
       h.reviewAuthorRuns(inp.path, inp.record.ref, seen, inp.aliases, { strict: true }),

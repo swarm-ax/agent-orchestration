@@ -23,6 +23,7 @@ export const PORTED_COMMANDS: readonly string[] = [
   "dispatch-check",
   "launch",
   "scope",
+  "review-round",
   "plan",
   "item",
   "decide",

@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
 import { readRecords, recordCall } from "./record.ts";
 import { PORTED_COMMANDS, type RouteContext } from "./router.ts";
 import { due } from "./shadow.ts";
+import { dispatchSliceBNative, isSliceBNative } from "./slice-b-native.ts";
 import { SLICE_B_COMMANDS, dispatchSliceB, isSliceB, type SliceBContext } from "./slice-b.ts";
 
-const box = mkdtempSync(join(tmpdir(), "ao-slice-b-unit-"));
+const box = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-slice-b-unit-"));
 after(() => rmSync(box, { recursive: true, force: true }));
 
 function makeRepo(): { dir: string; base: string } {
@@ -54,12 +54,26 @@ function ctx(route: Partial<RouteContext> = {}, more: Partial<SliceBContext> = {
   };
 }
 
-void test("SLICE_B_COMMANDS contains only scope and PORTED_COMMANDS includes it", () => {
-  assert.deepEqual([...SLICE_B_COMMANDS], ["scope"]);
+void test("SLICE_B_COMMANDS contains scope and review-round and PORTED_COMMANDS includes both", () => {
+  assert.deepEqual([...SLICE_B_COMMANDS], ["scope", "review-round"]);
   assert.equal(isSliceB("scope"), true);
+  assert.equal(isSliceB("review-round"), true);
   assert.equal(isSliceB("select"), false);
   assert.equal(isSliceB("history"), false);
   assert.ok(PORTED_COMMANDS.includes("scope"));
+  assert.ok(PORTED_COMMANDS.includes("review-round"));
+  assert.equal(isSliceBNative("scope"), true);
+  assert.equal(isSliceBNative("review-round"), false);
+  assert.deepEqual(dispatchSliceBNative("review-round", ["--ref", "PR-1"], ctx()), {
+    status: "defer",
+    reason: "not carried by the native binary",
+  });
+  assert.deepEqual(dispatchSliceBNative("scope", ["--base", repo.base], ctx()), {
+    status: "handled",
+    exitCode: 0,
+    stdout: "action: ok\n",
+    stderr: "",
+  });
 });
 
 void test("dispatcher respects router engine, overrides, and command membership", () => {

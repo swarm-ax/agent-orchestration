@@ -371,14 +371,18 @@ export async function runPorted(
     record({ defer: held });
     return undefined;
   }
+  if (ported.has(command)) {
+    const route: RouteContext = {
+      assets: loaded.assets,
+      env,
+      nativeAvailable: options.native,
+      nodeAvailable: options.node,
+    };
+    const handled = await answer(argv, options, { route, env, cwd, ...call });
+    if (handled !== undefined) return handled;
+  }
   if (follow !== undefined) {
     return follow(argv.slice(1), { env, cwd, read, stderr: options.stderr ?? note });
   }
-  const route: RouteContext = {
-    assets: loaded.assets,
-    env,
-    nativeAvailable: options.native,
-    nodeAvailable: options.node,
-  };
-  return answer(argv, options, { route, env, cwd, ...call });
+  return undefined;
 }

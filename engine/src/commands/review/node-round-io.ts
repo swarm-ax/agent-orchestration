@@ -7,10 +7,10 @@ import { instant } from "../ledger/gate-rows.ts";
 import { recordGate, type Gate, type GatePorts } from "../ledger/gate-state.ts";
 import { AppendFailed } from "../ledger/store.ts";
 import * as h from "./node-round-helpers.ts";
-import { reviewWriter } from "./review-append.ts";
+import { reviewLine, reviewWriter } from "./review-append.ts";
 import type { RoundTarget } from "./round-inputs.ts";
 
-export { aliasRepo, checkoutGit, forge, recordGate, repoAliases, reviewWriter };
+export { aliasRepo, checkoutGit, forge, recordGate, repoAliases, reviewLine, reviewWriter };
 export type { Aliases, Gate };
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const sleep = (s: number): void => void Atomics.wait(pause, 0, 0, Math.max(0, s * 1000));

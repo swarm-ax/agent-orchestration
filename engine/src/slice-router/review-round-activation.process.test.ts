@@ -12,19 +12,24 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import {
+  PORTED_COMMANDS,
+  SLICE_B_COMMANDS,
+  dispatchSliceB,
+  isSliceB,
+  type RouteContext,
+  type SliceBContext,
+} from "./entry.ts";
 import { readRecords } from "./record.ts";
-import { PORTED_COMMANDS, type RouteContext } from "./router.ts";
 import { due } from "./shadow.ts";
-import { SLICE_B_COMMANDS, dispatchSliceB, isSliceB, type SliceBContext } from "./slice-b.ts";
 import { approved } from "./stages.ts";
 import { runNodePorted } from "./wire-node.ts";
 
 const cli = new URL("../cli.ts", import.meta.url).pathname;
-const box = realpathSync(mkdtempSync(join(tmpdir(), "ao-p10a-activation-")));
+const box = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p10a-activation-")));
 after(() => rmSync(box, { recursive: true, force: true }));
 
 function makeRepo(name: string) {
@@ -273,8 +278,10 @@ await test("hybrid call NEVER writes review-round with both engines", async () =
     1,
     `expected exactly 1 row, got ${rows.length}: ${JSON.stringify(rows)}`,
   );
-  assert.equal(rows[0]?.event, "self-review");
-  assert.equal(rows[0]?.run_id, "s1");
+  const [first] = rows;
+  assert.ok(first !== undefined);
+  assert.equal(first.event, "self-review");
+  assert.equal(first.run_id, "s1");
 
   const { records } = readRecords(sb.env);
   const rr = records.filter((r) => r.command === "review-round");
@@ -328,9 +335,9 @@ if (mode === "post-gates") {
 `,
   );
 
-  for (const [mode, expectGates, expectCheck] of [
-    ["post-ledger", false, "tail -n 5"],
-    ["post-gates", true, "cat"],
+  for (const [mode, expectGates, expectSuffix] of [
+    ["post-ledger", false, "ledger.jsonl"],
+    ["post-gates", true, "ledger.jsonl.gates.json"],
   ] as const) {
     const sb = makeSandbox(`guard-${mode}`);
     const pyMark = join(sb.home, "py-ran.mark");
@@ -371,12 +378,13 @@ if (mode === "post-gates") {
     assert.equal(done.status, 1, `${mode}: expected exit 1, got ${done.status}: ${done.stderr}`);
     assert.equal(existsSync(pyMark), false, `${mode}: Python must NEVER start after write`);
     assert.ok(
-      done.stderr.includes("error: engine failed after writing "),
-      `${mode}: missing write-guard error: ${done.stderr}`,
+      done.stderr.includes(`error: engine failed after writing `) &&
+        done.stderr.includes(expectSuffix),
+      `${mode}: missing write-guard error naming ${expectSuffix}: ${done.stderr}`,
     );
     assert.ok(
-      done.stderr.includes(`action: run ${expectCheck} `),
-      `${mode}: missing action check (${expectCheck}): ${done.stderr}`,
+      done.stderr.includes(`action: run tail -n 5 `) && done.stderr.includes(expectSuffix),
+      `${mode}: missing action check for ${expectSuffix}: ${done.stderr}`,
     );
     assert.equal(
       readRows(sb.ledger).filter((r) => r.event === "review-round").length,

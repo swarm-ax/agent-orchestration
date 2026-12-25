@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import * as rec from "../landing/cap-recovery.ts";
 import * as rep from "../landing/cap-replacement.ts";
 import * as land from "../landing/entry.ts";
-import * as rev from "./entry.ts";
+import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
 import { underReviewsLock } from "./reviews-lock.ts";

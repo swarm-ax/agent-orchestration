@@ -15,7 +15,7 @@ import { after, test } from "node:test";
 
 import { refIdentity } from "../ledger/attempt.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
-import * as p5 from "./entry-p5.ts";
+import * as p5 from "./entry.ts";
 import { runReviewRound, type ReviewOptions, type Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 

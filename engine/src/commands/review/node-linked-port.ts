@@ -1,8 +1,8 @@
 // #617 B7a P5: linked-issue ledger reader via ref_identity/repo_aliases and linked --resolves.
 import * as land from "../landing/entry.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
-import * as rev from "./entry.ts";
 import { ledgerRefKey } from "./ledger-fields.ts";
+import * as rev from "./node-round-adapters.ts";
 import { Defer } from "./report-text.ts";
 
 export interface LinkedReadInput {

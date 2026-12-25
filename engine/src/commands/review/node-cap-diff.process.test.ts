@@ -15,8 +15,7 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 
 import { refIdentity } from "../ledger/attempt.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
-import { nodeRoundCapPorts } from "./entry-p5.ts";
-import { runReviewRound, type Row } from "./entry.ts";
+import { nodeRoundCapPorts, runReviewRound, type Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 
 const join = (...parts: string[]) => parts.join("/").replaceAll("//", "/");
