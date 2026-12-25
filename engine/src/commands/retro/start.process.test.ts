@@ -270,7 +270,6 @@ const cases: Case[] = [
   d("an invalid Retro policy value", [start()], policy('- Retro: {"min_gap_hours": -1}')),
   d("an unknown Retro policy key", [start()], policy('- Retro: {"nope": 1}')),
   d("a policy with errors", [start()], policy("- Nonsense: 1")),
-  d("no host id", [start()], { state: false }),
 ];
 
 const CLAIM = pythonRegex(String.raw`("claim":"|--claim )[0-9a-f]{32}`, "g");

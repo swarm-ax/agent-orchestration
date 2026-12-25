@@ -9,9 +9,9 @@ import { randomUUID } from "node:crypto";
 
 import {
   ledgerBeside,
-  sealed,
+  sealParts,
   stampOf,
-  write,
+  writeWithHost,
   type LedgerMutationEnv,
   type Target,
 } from "../ledger/common.ts";
@@ -34,9 +34,9 @@ export function logRetroStart(argv: readonly string[], env: LedgerMutationEnv): 
     const ts = stampOf(flags, { ...env, now: () => clock });
     const now = flags.has("--now") ? Date.parse(ts) : clock.getTime();
     const target = ledgerBeside(assets, false);
-    const seal = sealed(env);
+    const seal = sealParts(env);
     if (claim !== undefined)
-      return close(env, target, routes, { ts, event: "retro", repo, claim, ...seal });
+      return close(env, target, routes, { ts, event: "retro", repo, claim }, seal);
     const decide = (): string | undefined =>
       held(stateOf(target.real, repo, routes), now, ifDue ? { config, closed } : undefined, repo);
     decide();
@@ -44,8 +44,18 @@ export function logRetroStart(argv: readonly string[], env: LedgerMutationEnv): 
       const line = decide();
       if (line !== undefined) return handled(0, [line]);
       const opened = randomUUID().replaceAll("-", "");
-      const row = { ts, event: "retro", repo, phase: "start", claim: opened, ...seal };
-      write(target, JSON.stringify(row) + "\n", env);
+      const row = { ts, event: "retro", repo, phase: "start", claim: opened };
+      writeWithHost(
+        target,
+        (host) =>
+          JSON.stringify({
+            ...row,
+            host_id: host,
+            idempotency_key: seal.key,
+            skill_version: seal.version,
+          }) + "\n",
+        env,
+      );
       return handled(0, [`action: run retro for ${repo}; finish with --claim ${opened}`]);
     });
   });
@@ -59,6 +69,7 @@ function close(
   target: Target,
   routes: ReadonlyMap<string, string>,
   row: Closing,
+  seal: { key: string; version: string },
 ): CommandResult {
   const { repo, claim } = row;
   const open = (): boolean => sameClaim(stateOf(target.real, repo, routes).marker?.claim, claim);
@@ -67,7 +78,17 @@ function close(
   return holdingLockDb(`${target.real}.retro.lock.sqlite`, () => {
     if (!open()) return handled(0, ["ok: retro claim already closed or replaced"]);
     const issues = report();
-    write(target, JSON.stringify(row) + "\n", env);
+    writeWithHost(
+      target,
+      (host) =>
+        JSON.stringify({
+          ...row,
+          host_id: host,
+          idempotency_key: seal.key,
+          skill_version: seal.version,
+        }) + "\n",
+      env,
+    );
     // Routes exist only for an approved `retro.upstream_auto`, which always prints the line.
     const upstream =
       issues.length === 0 && routes.size === 0

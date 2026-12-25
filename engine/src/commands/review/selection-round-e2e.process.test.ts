@@ -262,16 +262,21 @@ void test("a --selection round on a host without its identity defers before the 
     run(ns, stateOf("r", "v1"), range, undefined, null, undefined, [], host, [], { selection });
   const path = String(hostless.ledger);
   writeFileSync(path, ledger(...SELECTED));
-  const before = readFileSync(path);
-  // The store's own reason under the writer's deferral, so no other error passes.
-  const store = (error: unknown) =>
-    error instanceof Error &&
-    error.message === "the store defers the review row" &&
-    error.cause instanceof Error &&
-    error.cause.message === "host id is created by Python";
-  assert.throws(() => round(hostless, { HOME: home }), store, path);
-  assert.equal(existsSync(`${path}.reviews.lock.sqlite`), false, path);
-  assert.deepEqual(readFileSync(path), before);
+  const hostlessGot = round(hostless, { HOME: home });
+  assert.equal(hostlessGot.rc, 0);
+  const createdHost = readFileSync(
+    join(home, ".local/state/agent-orchestration/host-id"),
+    "utf8",
+  ).trim();
+  assert.equal(createdHost.length, 32);
+  assert.equal(
+    createdHost.split("").every((ch) => "0123456789abcdef".includes(ch)),
+    true,
+  );
+  const entry = hostlessGot.ledger.at(-1);
+  assert.ok(entry !== undefined);
+  assert.equal(entry.event, "review-round");
+  assert.equal(entry.host_id, createdHost);
   // Rows of an event no read takes, past the 2 MiB where Python rotates the active ledger first:
   // the writer rotates it as Python's append does, then appends the round's row.
   const pad = { event: "note", ts: "2026-12-22T08:00:00+00:00", text: "x".repeat(1024) };
