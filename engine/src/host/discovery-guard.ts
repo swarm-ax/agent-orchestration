@@ -377,6 +377,13 @@ function trySaveCache(path: string, cand: disc.DiscoveryCache | undefined): stri
     return `note: could not save discovery cache to ${path} (${err instanceof Error ? err.message : String(err)}); continuing\n`;
   }
 }
+function autoSaveNote(ctx: Ctx, cand: disc.DiscoveryCache | undefined): string | undefined {
+  if (ctx.assetsUnavailable)
+    return `note: skipped saving discovery cache (cannot read --assets ${ctx.explicitAssets})\n`;
+  if (ctx.path === undefined)
+    return "note: skipped saving discovery cache (cannot determine discovery cache path)\n";
+  return trySaveCache(ctx.path, cand);
+}
 function admitFile(
   cmd: string,
   rawFile: string,
@@ -386,7 +393,13 @@ function admitFile(
 ): DiscoveryAdmission {
   const text = readBoundedUtf8File(rawFile, ctx.cwd);
   const parsed = text === undefined ? undefined : disc.parseAvailableFileContent(rawFile, text);
-  if (parsed === undefined || !parsed.ok) return PASS;
+  if (parsed === undefined || !parsed.ok) {
+    if (!autoSave) return PASS;
+    const reason = parsed === undefined ? `cannot read ${rawFile}` : parsed.reason;
+    return admitWith("admit_file", {
+      offlineNote: `note: skipped saving discovery cache (${reason})\n`,
+    });
+  }
   const h = parsed.capabilities ? (ctx.h ?? ctx.ex?.harness ?? "t3") : ctx.h;
   const cand =
     parsed.capabilities && parsed.providers !== undefined
@@ -414,12 +427,7 @@ function admitFile(
         }),
   });
   if (held !== undefined) return held;
-  const offlineNote =
-    autoSave && ctx.path !== undefined
-      ? ctx.assetsUnavailable
-        ? `note: skipped saving discovery cache (cannot read --assets ${ctx.explicitAssets})\n`
-        : trySaveCache(ctx.path, cand)
-      : undefined;
+  const offlineNote = autoSave ? autoSaveNote(ctx, cand) : undefined;
   return admitWith("admit_file", { pairs: parsed.pairs, offlineNote });
 }
 function resolveCtxAssets(opts: {

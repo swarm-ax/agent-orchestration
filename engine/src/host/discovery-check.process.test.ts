@@ -205,60 +205,6 @@ void test("F3: check --available @pairs.txt with subset and one sibling matches 
   });
 });
 
-void test("B2b: check/probe --available @file.json honours explicit --assets and skips save when missing", () => {
-  withTemp((dir) => {
-    const assetsPath = join(dir, "custom-assets.yaml");
-    const capPath = join(dir, "cap.json");
-    writeFileSync(assetsPath, F1_ASSETS, "utf8");
-    writeJson(capPath, NEW_DISCOVERY);
-    const env = { HOME: dir, XDG_STATE_HOME: join(dir, "state"), T3CODE_THREAD_ID: "t3-b2b" };
-    const cachePath = discoveryCachePath({ harness: "t3", env });
-
-    const missing = admitDiscovery({
-      command: "check",
-      argv: ["--assets", join(dir, "missing.yaml"), "--available", `@${capPath}`],
-      env,
-      cwd: dir,
-    });
-    assert.equal(missing.kind, "admitted");
-    assert.ok((missing.offlineNote ?? "").startsWith("note: skipped saving discovery cache"));
-    assert.equal((missing.offlineNote ?? "").includes("rerun check without --available"), false);
-    assert.equal(readDiscoveryCache(cachePath), undefined);
-
-    const probeMissing = admitDiscovery({
-      command: "probe",
-      argv: ["--assets", join(dir, "missing.yaml"), "--available", `@${capPath}`],
-      env,
-      cwd: dir,
-    });
-    assert.equal(probeMissing.kind, "admitted");
-    assert.ok((probeMissing.offlineNote ?? "").startsWith("note: skipped saving discovery cache"));
-    assert.equal(readDiscoveryCache(cachePath), undefined);
-
-    const emptyFlag = admitDiscovery({
-      command: "check",
-      argv: ["--assets", "", "--available", `@${capPath}`],
-      env,
-      cwd: dir,
-    });
-    assert.equal(emptyFlag.kind, "admitted");
-    assert.ok((emptyFlag.offlineNote ?? "").startsWith("note: skipped saving discovery cache"));
-    assert.equal(readDiscoveryCache(cachePath), undefined);
-
-    const ok = admitDiscovery({
-      command: "check",
-      argv: ["--assets", assetsPath, "--available", `@${capPath}`],
-      env,
-      cwd: dir,
-    });
-    assert.equal(ok.kind, "admitted");
-    assert.equal(ok.offlineNote, undefined);
-    const saved = readDiscoveryCache(cachePath);
-    assert.ok(saved !== undefined);
-    assert.equal(saved.assets_providers_hash, assetsProvidersHash(parseYaml(F1_ASSETS) as YamlMap));
-  });
-});
-
 void test("B2b: runCheck does not write the discovery cache before deferring to Python", () => {
   withTemp((dir) => {
     const assetsPath = join(dir, "assets.yaml");
@@ -310,4 +256,111 @@ void test("B2b e2e: cli.ts check --available @disc.json saves cache under hybrid
       }
     });
   }
+});
+
+void test("R1-F1: failed check (--bogus, -- x, invalid --assets, bad --catalog) never writes or overwrites cache", () => {
+  withTemp((dir) => {
+    const assets = join(dir, "assets.yaml");
+    const badAssets = join(dir, "bad-assets.yaml");
+    const oldDisc = join(dir, "old.json");
+    const newDisc = join(dir, "new.json");
+    writeFileSync(assets, F1_ASSETS, "utf8");
+    writeFileSync(badAssets, "version: 1\nproviders:\n  - policy: nope\n", "utf8");
+    writeJson(oldDisc, OLD_DISCOVERY);
+    writeJson(newDisc, NEW_DISCOVERY);
+    const env = makeEnv(dir, assets);
+    env.AO_ENGINE = "ts";
+    const cachePath = discoveryCachePath({ harness: "t3", env });
+
+    const seed = runCli(["check", "--available", `@${oldDisc}`], dir, env);
+    assert.equal(seed.status, 0, seed.stderr || seed.stdout);
+    const before = readDiscoveryCache(cachePath);
+    assert.ok(before !== undefined);
+
+    for (const [name, argv] of [
+      ["bogus flag", ["check", "--available", `@${newDisc}`, "--bogus"]],
+      ["extra positional", ["check", "--available", `@${newDisc}`, "--", "x"]],
+      ["invalid assets", ["check", "--assets", badAssets, "--available", `@${newDisc}`]],
+      [
+        "missing catalog",
+        ["check", "--catalog", join(dir, "nope.yaml"), "--available", `@${newDisc}`],
+      ],
+    ] as const) {
+      const res = runCli(argv, dir, env);
+      assert.notEqual(res.status, 0, `${name}: expected non-zero exit`);
+      assert.deepEqual(readDiscoveryCache(cachePath), before, `${name}: cache must not change`);
+    }
+  });
+});
+
+void test("R1-F2: CLI emits note: for missing/unreadable explicit --assets on probe --available @file.json", () => {
+  withTemp((dir) => {
+    const assets = join(dir, "assets.yaml");
+    const disc = join(dir, "disc.json");
+    writeFileSync(assets, F1_ASSETS, "utf8");
+    writeJson(disc, NEW_DISCOVERY);
+    const env = makeEnv(dir, assets);
+    env.AO_ENGINE = "ts";
+    const cachePath = discoveryCachePath({ harness: "t3", env });
+
+    const res = runCli(
+      ["probe", "--assets", join(dir, "missing.yaml"), "--available", `@${disc}`],
+      dir,
+      env,
+    );
+    assert.ok(res.stderr.includes("note: skipped saving discovery cache"), res.stderr);
+    assert.equal(res.stderr.includes("rerun probe without --available"), false);
+    assert.equal(readDiscoveryCache(cachePath), undefined);
+  });
+});
+
+void test("R1-F3: every skipped save prints a note: (>1MiB, malformed provider, undetectable harness, NaN)", () => {
+  withTemp((dir) => {
+    const assets = join(dir, "assets.yaml");
+    const disc = join(dir, "disc.json");
+    writeFileSync(assets, F1_ASSETS, "utf8");
+    writeJson(disc, NEW_DISCOVERY);
+
+    const bigFile = join(dir, "big.json");
+    writeFileSync(
+      bigFile,
+      `{"providers":[{"id":"claude","canRunChildTask":true,"models":["${"a".repeat(1_050_000)}"]}]}\n`,
+      "utf8",
+    );
+    const badProv = join(dir, "bad-prov.json");
+    writeJson(badProv, { providers: ["not-an-object"] });
+    const nanFile = join(dir, "nan.json");
+    writeFileSync(
+      nanFile,
+      '{"providers":[{"id":"claude","canRunChildTask":true,"models":["m1"],"extra":NaN}]}\n',
+      "utf8",
+    );
+
+    const env = makeEnv(dir, assets);
+    const noHarnessEnv: NodeJS.ProcessEnv = {
+      HOME: dir,
+      XDG_STATE_HOME: join(dir, "state"),
+      AGENT_ORCHESTRATION_ASSETS: assets,
+    };
+
+    for (const [label, file, useEnv] of [
+      ["over 1 MiB", bigFile, env],
+      ["malformed provider", badProv, env],
+      ["NaN payload", nanFile, env],
+      ["undetectable harness", disc, noHarnessEnv],
+    ] as const) {
+      const res = admitDiscovery({
+        command: "check",
+        argv: ["--available", `@${file}`],
+        env: useEnv,
+        cwd: dir,
+      });
+      assert.equal(res.kind, "admitted", label);
+      assert.ok(
+        (res.offlineNote ?? "").startsWith("note: skipped saving discovery cache"),
+        `${label}: got ${JSON.stringify(res.offlineNote)}`,
+      );
+      assert.equal((res.offlineNote ?? "").includes("rerun check without --available"), false);
+    }
+  });
 });

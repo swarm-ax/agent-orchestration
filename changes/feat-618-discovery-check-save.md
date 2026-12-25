@@ -2,4 +2,4 @@
 bump: minor
 ---
 
-- `check --available @file.json` and `probe --available @file.json` now honour explicit `--assets` when hashing providers and skip saving the discovery cache with a `note:` when `--assets` is missing or unreadable (`#1949`, `#618`).
+- `check --available @file.json` now saves the discovery cache after Python validation succeeds (keeping `--previous-discovery` read-only and never holding), honours explicit `--assets` when hashing providers, and emits a `note:` whenever saving is skipped (`#1949`, `#618`).

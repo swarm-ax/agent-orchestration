@@ -10,7 +10,12 @@ import { runtimeSettings } from "./router.ts";
 
 export type BridgeArgvResult =
   | { status: "exit"; code: number }
-  | { status: "run"; argv: string[]; pythonPrefix?: readonly string[] | undefined };
+  | {
+      status: "run";
+      argv: string[];
+      pythonPrefix?: readonly string[] | undefined;
+      afterSuccess?: (() => void) | undefined;
+    };
 export type BridgeOptions = {
   env?: DiscoveryEnv | undefined;
   cwd?: string | undefined;
@@ -162,20 +167,43 @@ function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
   const defAssets = bridgeGate(argv, cmd, opts, read);
   if (defAssets === undefined || cmd === undefined) return run(argv);
   const flag = scanAssetsFlag(subArgv);
-  if (flag === null) return run(argv);
-  const assets = flag === undefined ? defAssets : tryLoadAssetsMap(opts.env, opts.cwd, flag, read);
-  if (assets === undefined) return run(argv);
+  const autoSave = cmd === "check" || cmd === "probe";
+  if (flag === null && !autoSave) return run(argv);
+  const assets =
+    flag === undefined
+      ? defAssets
+      : flag === null
+        ? undefined
+        : tryLoadAssetsMap(opts.env, opts.cwd, flag, read);
+  if (assets === undefined && !autoSave) return run(argv);
   const { env, cwd } = opts;
-  const admitted = admitDiscovery({
+  const admitOpts = {
     command: cmd,
     argv: subArgv,
     env,
     cwd,
     globalHarness,
     assets,
+    ...(assets === undefined ? { assetsFile: flag ?? "" } : {}),
     read,
-  });
-  return applyAdmitted({ argv, subArgv, cmd, globalHarness, assetsArg: flag }, admitted, opts);
+  };
+  if (cmd === "check") {
+    return {
+      status: "run",
+      argv: [...argv],
+      afterSuccess: () => {
+        const admitted = admitDiscovery(admitOpts);
+        if (admitted.kind === "admitted" && admitted.offlineNote !== undefined)
+          emit(opts.stderr, 2, admitted.offlineNote);
+      },
+    };
+  }
+  const admitted = admitDiscovery(admitOpts);
+  return applyAdmitted(
+    { argv, subArgv, cmd, globalHarness, assetsArg: flag ?? undefined },
+    admitted,
+    opts,
+  );
 }
 export function applyDiscoveryBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
   const res = runBridge(argv, opts);
