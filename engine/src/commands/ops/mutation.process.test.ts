@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { comparable, putFile } from "../shared/lock-files.process.test.ts";
+import { comparable, guardDefer, putFile } from "../shared/lock-files.process.test.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -468,7 +468,7 @@ const run = {
       env,
       ...(token === undefined ? {} : { token: () => token }),
     };
-    return runOpsCommand("operator-turn", args, ctx);
+    return guardDefer(["operator-turn", ...args], () => runOpsCommand("operator-turn", args, ctx));
   },
 };
 const envFor = (dir: string, extra: Record<string, string> = {}): Record<string, string> => ({

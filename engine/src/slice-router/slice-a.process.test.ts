@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { SLICE_A_COMMANDS, dispatchSliceA, type SliceACommand } from "./entry.ts";
 
 // Rolling Slice A soak: every command goes through `dispatchSliceA` with engine `ts` in a
@@ -232,15 +233,17 @@ for (const spec of cases) {
         assert.equal(spawnSync("git", ["init", "-q", work], { env }).status, 0);
       const before = [listing(home), listing(work)];
       // The port is pure, so it runs first: the oracle may record state.
-      const actual = dispatchSliceA(spec.command, spec.args, {
-        cwd,
-        route: {
-          assets: { preferences: { runtime: { engine: "ts" } } },
-          env,
-          nativeAvailable: true,
-          nodeAvailable: true,
-        },
-      });
+      const actual = guardDefer([spec.command, ...spec.args], () =>
+        dispatchSliceA(spec.command, spec.args, {
+          cwd,
+          route: {
+            assets: { preferences: { runtime: { engine: "ts" } } },
+            env,
+            nativeAvailable: true,
+            nodeAvailable: true,
+          },
+        }),
+      );
       assert.deepEqual([listing(home), listing(work)], before, "the port must not write");
       const expected = spawnSync(orch.file, [...orch.lead, spec.command, ...spec.args], {
         cwd,

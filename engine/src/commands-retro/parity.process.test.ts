@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { RETRO_COMMANDS, runRetroCommand } from "./entry.ts";
 
 // Differential parity: every case runs the real orch.py in a throwaway HOME and the TS port on the
@@ -327,11 +328,13 @@ for (const spec of cases) {
     try {
       const before = snapshot(box.top);
       const [command = "", ...argv] = spec.args;
-      const mine = runRetroCommand(command, argv, {
-        cwd: box.work,
-        assetsPath: box.assets,
-        env: box.env,
-      });
+      const mine = guardDefer(spec.args, () =>
+        runRetroCommand(command, argv, {
+          cwd: box.work,
+          assetsPath: box.assets,
+          env: box.env,
+        }),
+      );
       assert.deepEqual(snapshot(box.top), before, "the port wrote to the sandbox");
       if (spec.defers === true) {
         assert.equal(mine.status, "defer", JSON.stringify(mine));

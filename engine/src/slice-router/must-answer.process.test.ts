@@ -17,6 +17,7 @@ import { documentedForms, formWords } from "./host-shape/documented.ts";
 import {
   buildHost,
   comparableFile,
+  guardDefer,
   refusal,
   scrub,
   tree,
@@ -96,7 +97,7 @@ function port(command: string, argv: string[]): SliceCResult {
     nodeAvailable: true,
   };
   const dispatch = within(SLICE_A_COMMANDS, command) ? dispatchSliceA : dispatchSliceC;
-  return dispatch(command, argv, { cwd: work, route });
+  return guardDefer([command, ...argv], () => dispatch(command, argv, { cwd: work, route }));
 }
 
 type Run = { outcome: Outcome; files: Tree; ran: Ran };

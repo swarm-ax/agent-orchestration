@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { comparable } from "../shared/lock-files.process.test.ts";
 import { runPlansDecide, runPlansItem, type PlansEnv } from "./entry.ts";
 
@@ -434,7 +435,9 @@ const envOf = (box: Box, extra?: Record<string, string | undefined>): PlansEnv =
   env: extra ?? { PATH },
 });
 const invoke = (cmd: Cmd, args: string[], env: PlansEnv) =>
-  cmd === "item" ? runPlansItem(args, env) : runPlansDecide(args, env);
+  guardDefer([cmd, ...args], () =>
+    cmd === "item" ? runPlansItem(args, env) : runPlansDecide(args, env),
+  );
 const openFds = (): number => readdirSync("/proc/self/fd").length;
 
 for (const c of cases) {

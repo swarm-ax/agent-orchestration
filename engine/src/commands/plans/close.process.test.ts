@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { comparable, putFile } from "../shared/lock-files.process.test.ts";
 import { runPlansReopen, type PlansEnv } from "./entry.ts";
@@ -546,7 +547,8 @@ function compare(spec: Case, variant: Variant = {}): void {
     const sub = (box: { work: string }): string[] =>
       spec.args.map((arg) => arg.replaceAll("<work>", box.work));
     const [fds, snapshot] = [openFds(), [tree(mine.home), tree(mine.work)]];
-    const actual = runPlansReopen(sub(mine), envOf(mine));
+    const args = sub(mine);
+    const actual = guardDefer(["plan", ...args], () => runPlansReopen(args, envOf(mine)));
     assert.equal(openFds(), fds, "must not leak a descriptor");
     if (spec.defers === true) {
       assert.equal(actual.status, "defer", JSON.stringify(actual));

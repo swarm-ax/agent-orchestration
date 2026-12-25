@@ -12,6 +12,7 @@ import {
 import { join, relative } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { runDispatchCheck } from "./entry.ts";
@@ -272,12 +273,14 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
         }
         const before = engine.state();
         const args = spec.args ?? flags();
-        const actual = runDispatchCheck(args, {
-          cwd: engine.cwd,
-          assetsPath: engine.env.AGENT_ORCHESTRATION_ASSETS,
-          repoRoot: engine.work,
-          env: engine.env,
-        });
+        const actual = guardDefer(["dispatch-check", ...args], () =>
+          runDispatchCheck(args, {
+            cwd: engine.cwd,
+            assetsPath: engine.env.AGENT_ORCHESTRATION_ASSETS,
+            repoRoot: engine.work,
+            env: engine.env,
+          }),
+        );
         spec.after?.(engine.repo);
         if (spec.defers === true) {
           assert.equal(actual.status, "defer", JSON.stringify(actual));

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import {
   runClassify,
   runPolicy,
@@ -649,7 +650,7 @@ for (const spec of cases) {
       }
       const before = [listing(home), listing(work)];
       // The port is pure, so it runs first: the oracle may rewrite files such as a gate index.
-      const actual = run(spec, work, assets);
+      const actual = guardDefer([spec.kind, ...spec.args], () => run(spec, work, assets));
       const expected = spawnSync(orch.file, [...orch.lead, spec.kind, ...spec.args], {
         cwd: work,
         encoding: "utf8",

@@ -11,6 +11,7 @@ import { cpSync, existsSync, readFileSync, realpathSync, writeFileSync } from "n
 import { dirname, join } from "node:path";
 import process from "node:process";
 
+import { isWriteGuardOutput } from "../write-guard.ts";
 import { bwrapWorks, inBox, REFUSAL, type Copy, type Ran, type Real } from "./box.ts";
 import { compareCall, type Difference } from "./compare.ts";
 import { removeWorkdir, resync, workdir } from "./copies.ts";
@@ -112,6 +113,7 @@ export function verdictOf(
   compared: (answered: EngineOutput) => readonly Difference[],
 ): { verdict: Verdict; differences: readonly Difference[] } {
   if (engine === undefined) return { verdict: "diverged", differences: [{ where: "exit" }] };
+  if (isWriteGuardOutput(engine.stderr)) return { verdict: "deferred but wrote", differences: [] };
   if (engine.deferred)
     return {
       verdict: unchanged ? "deferred without writing" : "deferred but wrote",

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { LEDGER_COMMANDS, runLedgerCommand } from "./entry.ts";
 
 // Differential parity: every case runs the real orch.py in a throwaway HOME and the TS port on the
@@ -252,7 +253,7 @@ for (const spec of cases) {
       const before = watched();
       // The port runs first: the oracle may write files in a deferred case.
       const [command = "", ...argv] = spec.args;
-      const actual = runLedgerCommand(command, argv, env);
+      const actual = guardDefer(spec.args, () => runLedgerCommand(command, argv, env));
       assert.deepEqual(watched(), before, "the port must never write");
       if (spec.defers === true) {
         assert.equal(actual.status, "defer", JSON.stringify(actual));

@@ -16,8 +16,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { parseYaml, type YamlMap } from "../../core/entry.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { plainAssets } from "./check-data.ts";
 import { runOpsCommand } from "./entry.ts";
 
@@ -189,7 +189,8 @@ for (const spec of cases) {
     try {
       const env = lay(dir, spec);
       const cwd = spec.repoRoot === true ? root : join(dir, "work");
-      const port = runOpsCommand("check", spec.args ?? [], { cwd, env });
+      const args = spec.args ?? [];
+      const port = guardDefer(["check", ...args], () => runOpsCommand("check", args, { cwd, env }));
       if (spec.defers === true) {
         assert.equal(port.status, "defer", JSON.stringify(port));
         return;
@@ -228,15 +229,14 @@ for (const file of [undefined, "catalog.yaml", "assets/assets.example.yaml"]) {
     try {
       for (const path of ["engine/src", "engine/package.json", "skills/agent-orchestration"])
         cpSync(join(root, path), join(dir, path), { recursive: true });
-      if (file === "catalog.yaml")
+      if (file === "catalog.yaml") {
+        const text = readFileSync(join(root, "skills/agent-orchestration", file), "utf8");
+        const at = text.indexOf("\nmodels:");
         writeFileSync(
           join(dir, "skills/agent-orchestration", file),
-          readFileSync(join(root, "skills/agent-orchestration", file), "utf8").replace(
-            pythonRegex(String.raw`^models:.*`, "ms"),
-            "models: [{id: review-probe, pay_per_use: true}]\n",
-          ),
+          `${text.slice(0, at < 0 ? 0 : at + 1)}models: [{id: review-probe, pay_per_use: true}]\n`,
         );
-      else if (file !== undefined)
+      } else if (file !== undefined)
         appendFileSync(join(dir, "skills/agent-orchestration", file), "# edited\n");
       const entry = join(dir, "engine/src/commands/ops/entry.ts");
       const { runOpsCommand: copied } = (await import(entry)) as typeof import("./entry.ts");

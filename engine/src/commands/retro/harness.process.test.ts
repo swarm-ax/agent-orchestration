@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { runRetroUpstream } from "./entry.ts";
 
 // Differential parity: every case builds two identical sandboxes, runs the TypeScript handler in
@@ -218,11 +219,13 @@ export async function register(cases: readonly Case[]): Promise<void> {
         const before = snapshot(mine.top);
         const fds = fdCount();
         const [command = "", ...argv] = spec.args;
-        const result = runRetroUpstream(command, argv, {
-          cwd: mine.work,
-          assetsPath: mine.assets,
-          env: mine.env,
-        });
+        const result = guardDefer(spec.args, () =>
+          runRetroUpstream(command, argv, {
+            cwd: mine.work,
+            assetsPath: mine.assets,
+            env: mine.env,
+          }),
+        );
         assert.equal(fdCount(), fds, "the handler leaked a descriptor");
         if (spec.defers === true) {
           assert.equal(result.status, "defer", JSON.stringify(result));

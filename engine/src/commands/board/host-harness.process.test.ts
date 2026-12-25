@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { runBoard } from "./entry.ts";
 
 // `board` on a host with assets, against `python3 -I orch.py board`: a report the engine answers is
@@ -112,7 +113,9 @@ export function check(spec: Spec): void {
     const args = (spec.args ?? []).map((arg) => arg.replace("HOME", home));
     args.push("--now", spec.now ?? NOW);
     const before = files(box);
-    const actual = runBoard(args, { cwd: work, assetsPath, home, env });
+    const actual = guardDefer(["board", ...args], () =>
+      runBoard(args, { cwd: work, assetsPath, home, env }),
+    );
     assert.deepEqual(files(box), before, "board must not write");
     if (spec.defers !== undefined) {
       assert.ok(actual.status === "defer", JSON.stringify(actual));

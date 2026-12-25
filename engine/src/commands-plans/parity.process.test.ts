@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import {
   runDecide,
   runItem,
@@ -523,7 +524,7 @@ for (const spec of cases) {
       const env: PlansEnv = { cwd: work, assetsPath, home, repoRoot: work };
       const before = [snapshot(home), snapshot(work)];
       // The port is pure, so it runs first: the oracle may write files in a deferred case.
-      const actual = runners[spec.command](args, env);
+      const actual = guardDefer([spec.command, ...args], () => runners[spec.command](args, env));
       assert.deepEqual([snapshot(home), snapshot(work)], before, "the port must not write");
       const expected = spawnSync(orch.file, [...orch.lead, spec.command, ...args], {
         cwd: work,
@@ -587,8 +588,7 @@ for (const [what, make] of specials) {
         home: dir,
         repoRoot: dir,
       };
-      const fds = openFds();
-      const started = Date.now();
+      const [fds, started] = [openFds(), Date.now()];
       const actual = runPlanCheck([target], env);
       assert.equal(actual.status, "defer", JSON.stringify(actual));
       assert.ok(Date.now() - started < 1000, "must not block");

@@ -24,7 +24,7 @@ import test, { mock } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import type { CommandResult } from "../shared/result.ts";
-import { runLedgerMutation } from "./entry.ts";
+import { guardedMutation as runLedgerMutation } from "./harness.process.test.ts";
 
 // Review r1 of #1501: the open must never follow a link, a failure after the first byte must never
 // be a `defer` (the row may exist and a retry would duplicate it), the directory entry of a new

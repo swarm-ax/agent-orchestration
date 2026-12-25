@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { readBoardPlan } from "./board-plans.ts";
 import { runBoard } from "./entry.ts";
 
@@ -103,7 +104,9 @@ function check(spec: Spec): void {
     const assetsPath = join(home, "assets.yaml");
     const args = spec.args.map((arg) => arg.replace("HOME", home));
     const before = snapshot(box);
-    const actual = runBoard(args, { cwd: work, assetsPath, home, env });
+    const actual = guardDefer(["board", ...args], () =>
+      runBoard(args, { cwd: work, assetsPath, home, env }),
+    );
     if (spec.defers === true) assert.equal(actual.status, "defer", JSON.stringify(actual));
     else {
       assert.equal(actual.status, "handled", JSON.stringify(actual));

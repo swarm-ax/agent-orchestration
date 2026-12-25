@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runBoard, runSnapshot, runTick, type BoardCommandResult, type BoardEnv } from "./entry.ts";
 
@@ -216,7 +217,7 @@ function release(dir: string): void {
 
 function port(spec: Case, env: BoardEnv): BoardCommandResult {
   const run = { board: runBoard, tick: runTick, snapshot: runSnapshot }[spec.command];
-  return run(spec.args, env);
+  return guardDefer([spec.command, ...spec.args], () => run(spec.args, env));
 }
 
 function oracleRun(spec: Case, box: Sandbox) {

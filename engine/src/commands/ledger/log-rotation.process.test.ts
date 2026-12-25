@@ -10,7 +10,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import type { CommandResult } from "../shared/result.ts";
-import { runLedgerMutation } from "./entry.ts";
+import { guardedMutation as runLedgerMutation } from "./harness.process.test.ts";
 
 const ARCHIVE = ".archive-0000000000000001";
 const SELECTED = `${JSON.stringify({ ts: "2025-01-01T00:00:00+00:00", event: "select", repo: "r", ref: "item", role: "reviewer", provider: "openai", complexity: "trivial", risk: "low", model: "gpt", effort: "low" })}\n`;
