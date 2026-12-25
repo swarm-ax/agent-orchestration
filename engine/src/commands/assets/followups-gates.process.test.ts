@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   readdirSync,
@@ -421,4 +422,38 @@ process.stdout.write(JSON.stringify(res));`,
   assert.ok((res.stdout ?? "").includes(GATE_WARN), child.stdout);
   assert.ok(!readFileSync(assets, "utf8").includes("ref: task-active"), "assets should commit");
   assert.equal(readOpt(gates), gateFile([dActive]), "gates.json should stay intact");
+});
+
+await test("F3: done with unreadable gates.json (mode 000) matches Python (exit 0 + GATE_WARN)", (t) => {
+  const [pyHome, enHome] = [sandbox(t), sandbox(t)];
+  const [pyA, enA] = [join(pyHome, "assets.yaml"), join(enHome, "assets.yaml")];
+  const [pyL, enL] = [join(pyHome, "ledger.jsonl"), join(enHome, "ledger.jsonl")];
+  const [pyG, enG] = [`${pyL}.gates.json`, `${enL}.gates.json`];
+  for (const [a, g] of [
+    [pyA, pyG],
+    [enA, enG],
+  ] as const) {
+    writeFileSync(a, BASE, { mode: 0o600 });
+    writeFileSync(g, gateFile([dActive]), { mode: 0o600 });
+    chmodSync(g, 0o000);
+  }
+  try {
+    const py = runPy(pyHome, fu(pyA, pyL, "--done", "task-active"));
+    const en = runFollowups(fu(enA, enL, "--done", "task-active"), {
+      home: enHome,
+      env: { HOME: enHome },
+    });
+    assert.equal(en.status, "handled", JSON.stringify(en));
+    assert.equal(en.exitCode, py.status, `py: ${py.stdout}\nen: ${en.stdout}`);
+    assert.equal(py.status, 0, py.stdout);
+    assert.equal(en.stdout, py.stdout, "stdout mismatch");
+    assert.ok(en.stdout.includes(GATE_WARN), en.stdout);
+    assert.equal(readOpt(enA), readOpt(pyA), "assets.yaml mismatch");
+    assert.ok(!readFileSync(enA, "utf8").includes("ref: task-active"));
+  } finally {
+    chmodSync(pyG, 0o600);
+    chmodSync(enG, 0o600);
+  }
+  assert.equal(readOpt(enG), gateFile([dActive]), "gates.json must remain intact");
+  assert.equal(readOpt(enG), readOpt(pyG), "gates.json mismatch");
 });

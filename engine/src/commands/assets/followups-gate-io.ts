@@ -57,7 +57,11 @@ export function precheckGateFile(index: string, onError: (msg: string) => never)
   }
   if (info.isDirectory()) return true;
   if (!info.isFile()) return onError("gate index is not a plain file");
-  loadGateJson(index, onError);
+  try {
+    loadGateJson(index, onError);
+  } catch (err) {
+    if (typeof (err as NodeJS.ErrnoException).errno !== "number") throw err;
+  }
   return true;
 }
 
