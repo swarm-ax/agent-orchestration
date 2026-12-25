@@ -54,7 +54,7 @@ export function historyAssets(
   env: Env,
   guard: (file: string) => void = () => {},
   aliases = false,
-): HistoryAssets & Pick<LogAssets, "assets" | "rotateAt"> {
+): HistoryAssets & Pick<LogAssets, "assets" | "rotateAt"> & { text?: string } {
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path needs Python");
   guard(fromCwd(cwd, given));
   const { path, present, assets, text, rotateAt } = logAssets(cwd, given, env, aliases);
@@ -86,5 +86,6 @@ export function historyAssets(
     checkTiers,
     assets,
     rotateAt,
+    text,
   };
 }
