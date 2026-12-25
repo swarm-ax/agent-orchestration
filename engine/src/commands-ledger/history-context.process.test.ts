@@ -433,6 +433,26 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
     base,
     "defer",
   );
+  // Non-directory `plans` beside any quality event (even with thread_key) defers
+  checkParity(
+    {
+      files: {
+        plans: "not a directory\n",
+        "ledger.jsonl":
+          usageRow() +
+          row({
+            ts: "2026-12-01T10:10:00+00:00",
+            event: "complete",
+            repo: "orchard",
+            ref: "item-1",
+            thread_key: "t-1",
+            outcome: "rework",
+          }),
+      },
+    },
+    base,
+    "defer",
+  );
   // Float context_window in local catalog defers
   checkParity(
     {

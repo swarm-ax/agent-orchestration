@@ -148,9 +148,11 @@ export function requireModelled(
   checkTiers: () => void,
   { rows, events }: Evidence,
 ): void {
-  const orphan = events.some((e) => e[1] === null && e[3] !== null && e[2] !== null);
-  if (orphan && plansEntries(join(folder, "plans")) !== undefined)
-    deferNow("plan owners need Python");
+  if (events.length > 0) {
+    const plans = plansEntries(join(folder, "plans"));
+    if (plans !== undefined && events.some((e) => e[1] === null && e[3] !== null && e[2] !== null))
+      deferNow("plan owners need Python");
+  }
   if (rows.some((r) => r.refresh)) deferNow("refresh comparisons need Python");
   if (rows.some((r) => r.tier === 2)) deferNow("a fast service tier needs Python");
   if (rows.some((r) => r.tier === 1)) checkTiers();
