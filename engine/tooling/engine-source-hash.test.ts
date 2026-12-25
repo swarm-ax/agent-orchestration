@@ -540,10 +540,7 @@ void test("RELEASE_PINS tracks build-node-bundle.ts regardless of command prefix
   );
 });
 
-void test("real engine-release.yml yields non-empty values for every RELEASE_PINS command rule", () => {
-  const repoRoot = resolve(import.meta.dirname, "../..");
-  const rel = ".github/workflows/engine-release.yml";
-  const releaseText = readFileSync(resolve(repoRoot, rel), "utf8");
+function assertReleaseCmdPins(rel: string, releaseText: string): void {
   const cmdPins = extractWorkflowPins(rel, releaseText, RELEASE_PINS)
     .map((entry) => entry.split("\0"))
     .filter((parts) => (parts[2] ?? "").endsWith("-cmd"));
@@ -551,4 +548,35 @@ void test("real engine-release.yml yields non-empty values for every RELEASE_PIN
   for (const [, , name = "", value = ""] of cmdPins) {
     assert.ok(value.length > 0, `expected non-empty ${name} pin in ${rel}`);
   }
+}
+
+void test("real engine-release.yml yields non-empty values for every RELEASE_PINS command rule", () => {
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  const rel = ".github/workflows/engine-release.yml";
+  assertReleaseCmdPins(rel, readFileSync(resolve(repoRoot, rel), "utf8"));
+});
+
+void test("assertReleaseCmdPins rejects folded run: >- bundle step without script argument", () => {
+  const rel = ".github/workflows/engine-release.yml";
+  const folded = [
+    "name: Engine release",
+    "jobs:",
+    "  release:",
+    "    runs-on: ubuntu-22.04",
+    "    steps:",
+    "      - run: >-",
+    '          mkdir -p "$ASSETS" &&',
+    "          node tooling/build-node-bundle.ts",
+    '          "$ASSETS/agent-orchestration-node.mjs"',
+    "      - run: |",
+    "          node tooling/native-build.ts linux-x64-gnu out",
+  ].join("\n");
+  const renamed = folded.replace("agent-orchestration-node.mjs", "other-bundle.mjs");
+  const base = { ...baseRepo(), [rel]: folded };
+  const mutated = { ...baseRepo(), [rel]: renamed };
+  assert.equal(
+    computeSourceHash(snapshotOf(mutated)).hash,
+    computeSourceHash(snapshotOf(base)).hash,
+  );
+  assert.throws(() => assertReleaseCmdPins(rel, folded), /build-node-bundle-cmd argument/u);
 });
