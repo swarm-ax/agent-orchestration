@@ -8,7 +8,7 @@ import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { entriesOf, retention, type Row } from "../host/ledger.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
-import { assetsPresent } from "./assets-shape.ts";
+import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
 import { inputsOf, markOf, type Mark } from "./ledger-mark.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
@@ -99,6 +99,15 @@ function dated(followups: YamlValue | undefined): boolean {
   );
 }
 
+/** Python stops on a policy it cannot read, under `--repo-dir` too and with no round there. */
+function requireReadable(roots: readonly string[]): void {
+  try {
+    for (const root of roots) requireReadablePolicy(root);
+  } catch {
+    deferNow("repository policy cannot be read");
+  }
+}
+
 function read(env: RoutingEnv, repoDir: string): SelectHost {
   const given = env.assetsPath;
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
@@ -109,6 +118,7 @@ function read(env: RoutingEnv, repoDir: string): SelectHost {
   const roots = [env.repoRoot, repoDir === "" ? "" : absolute(env.cwd, repoDir)].filter(
     (root) => root !== "",
   );
+  requireReadable(roots);
   const inputs = inputsOf(path, roots, env.env);
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
   const { assets, local } = checkedAssets(path, 0, false);

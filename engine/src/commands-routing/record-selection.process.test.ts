@@ -8,6 +8,7 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -15,6 +16,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -401,7 +403,7 @@ const deferred: readonly Defer[] = [
 const listing = (dir: string): string =>
   readdirSync(dir, { recursive: true })
     .map((name) => {
-      const info = statSync(join(dir, String(name)));
+      const info = lstatSync(join(dir, String(name)));
       return info.isFile() ? `${String(name)} ${info.size} ${info.mtimeMs}` : String(name);
     })
     .toSorted()
@@ -499,14 +501,56 @@ const appendedSince: readonly [string, (ledger: string) => void, string | undefi
     (l) => changed(join(l, "../..", file)),
     "the host changed meanwhile",
   ]),
+  [
+    "a line of one byte-order mark",
+    (l) => appendFileSync(l, "\ufeff\n"),
+    "ledger row needs Python",
+  ],
+  ...(
+    [
+      ["a plan being written", (home) => changed(join(home, "plans/p.md"))],
+      ["a local catalog appearing", (home) => changed(join(home, "catalog.local.yaml"))],
+      [
+        "a policy path turning into a directory",
+        (home) => mkdirSync(join(home, "../other/.agents/orchestration.md"), { recursive: true }),
+      ],
+      [
+        "a policy path turning into a dangling link",
+        (home) => {
+          mkdirSync(join(home, "../other"));
+          symlinkSync("nowhere", join(home, "../other/AGENTS.md"));
+        },
+      ],
+    ] as const satisfies ReadonlyArray<readonly [string, (home: string) => unknown]>
+  ).map(([name, change]): (typeof appendedSince)[number] => [
+    name,
+    (l) => void change(join(l, "..")),
+    "the host changed meanwhile",
+  ]),
   ["a usage row", (l) => appendFileSync(l, line({ event: "usage" })), undefined],
 ];
+
+await test("record after the host's read: a ledger whose last line was not ended", () => {
+  const box = sandbox({ name: "open", home: { "ledger.jsonl": '{"event":"usage"}' } });
+  try {
+    const host = loadSelectHost(box.env);
+    const result = guarded(() => {
+      recordSelection({ ...BASE, runId: "run-1" }, host, PICK, box.env);
+      return handled(0, []);
+    });
+    assert.equal(result.kind === "defer" ? result.reason : "handled", "ledger row needs Python");
+    assert.equal(readFileSync(join(box.root, "home/ledger.jsonl"), "utf8"), '{"event":"usage"}');
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
 
 for (const [name, change, reason] of appendedSince)
   await test(`record after the host's read: ${name}`, () => {
     const box = sandbox({ name, home: { "ledger.jsonl": line({ event: "usage" }) } });
     try {
-      const host = loadSelectHost(box.env);
+      // The second checkout is one the writer's own policy check never reads.
+      const host = loadSelectHost(box.env, "../other");
       change(join(box.root, "home/ledger.jsonl"));
       // The locks a deferred record leaves are Python's own.
       const unlocked = () =>

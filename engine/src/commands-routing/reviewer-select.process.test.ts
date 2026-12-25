@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -74,6 +75,8 @@ type Case = {
   damaged?: { line: string; archive?: boolean };
   /** A checkout at `../other`, and the checkout's own `AGENTS.md` unreadable. */
   locked?: boolean;
+  /** A checkout at `../other` whose `AGENTS.md` cannot be read. */
+  broken?: "mode" | "directory" | "dangling";
   /** Files under the home, beside the assets. */
   home?: Record<string, string | Uint8Array>;
 };
@@ -148,7 +151,20 @@ function sandbox(spec: Case): Sandbox {
     spawnSync("git", ["init", "-q", other], { env });
     writeFileSync(join(other, "AGENTS.md"), "## Orchestration\n\n- Repo-name: orchard\n");
   }
+  if (spec.broken !== undefined) breakPolicy(join(root, "other"), spec.broken, env);
   return { root, env: routing(root, env) };
+}
+
+function breakPolicy(
+  other: string,
+  how: NonNullable<Case["broken"]>,
+  env: Record<string, string | undefined>,
+): void {
+  const path = join(other, "AGENTS.md");
+  spawnSync("git", ["init", "-q", other], { env });
+  if (how === "directory") mkdirSync(path);
+  else if (how === "dangling") symlinkSync("nowhere", path);
+  else writeFileSync(path, "## Orchestration\n");
 }
 
 const environment = (home: string): Record<string, string | undefined> => ({
@@ -189,6 +205,8 @@ function both(spec: Case) {
     const args = [...review, ...(spec.args ?? [...ROLE, "--ref", "#7"])];
     if (spec.locked === true)
       for (const copy of [box, port]) chmodSync(join(copy.root, "work/AGENTS.md"), 0);
+    if (spec.broken === "mode")
+      for (const copy of [box, port]) chmodSync(join(copy.root, "other/AGENTS.md"), 0);
     const done = spawnSync("python3", ["-I", orch, "select", ...args], {
       cwd: box.env.cwd,
       env: box.env.env,
@@ -336,6 +354,12 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     locked: true,
     reason: "repository policy cannot be read",
   },
+  ...(["mode", "directory", "dangling"] as const).map((broken) => ({
+    name: `another checkout whose policy is broken: ${broken}`,
+    args: [...ROLE, "--ref", "#7", "--repo", "acme/orchard", "--repo-dir", "../other"],
+    broken,
+    reason: "repository policy cannot be read",
+  })),
   {
     name: "a plan that is not UTF-8",
     home: { "plans/q.md": new Uint8Array([0xff, 0xfe]) },
