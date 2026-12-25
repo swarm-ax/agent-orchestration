@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -293,5 +293,84 @@ void test("B2a §5.5: bridge probe advisory save never holds and RELEASED check 
     assert.equal(rcCheck, 0);
     assert.equal(beforeRunCalled, false);
     assert.ok(!outText.includes("discover"), outText);
+  });
+});
+
+void test("B2a F1 & F2 through main: check is byte-identical on disk/stderr and --available inserts before --", async () => {
+  await withTemp((dir, assets, assetsMap) => {
+    const cli = join(ENGINE_ROOT, "src/cli.ts");
+    const state = join(dir, "state");
+    const releasedEnv: Record<string, string | undefined> = {
+      ...process.env,
+      HOME: dir,
+      XDG_STATE_HOME: state,
+      AGENT_ORCHESTRATION_ASSETS: assets,
+      T3CODE_THREAD_ID: "t-f1-1",
+      _AO_RELEASED: "1",
+    };
+    delete releasedEnv.AO_ENGINE;
+
+    const cache = discoveryCachePath({ harness: "t3", env: releasedEnv });
+    const pairsFile = join(dir, "pairs.txt");
+    writeFileSync(pairsFile, "claude:claude-opus-5-5\n", "utf8");
+    const rPairs = spawnSync(process.execPath, [cli, "check", "--available", `@${pairsFile}`], {
+      cwd: dir,
+      encoding: "utf8",
+      env: releasedEnv,
+    });
+    assert.ok(!rPairs.stderr.includes("skipped saving discovery cache"), rPairs.stderr);
+    assert.equal(existsSync(cache), false);
+
+    const capsFile = join(dir, "cap.json");
+    writeFileSync(
+      capsFile,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "claude", canRunChildTask: true, models: ["claude-opus-5-5"] },
+        ],
+      }),
+      "utf8",
+    );
+    const rCap = spawnSync(process.execPath, [cli, "check", "--available", `@${capsFile}`], {
+      cwd: dir,
+      encoding: "utf8",
+      env: releasedEnv,
+    });
+    assert.equal(existsSync(cache), false, `cache written by check: ${rCap.stdout} ${rCap.stderr}`);
+
+    const rBogus = spawnSync(
+      process.execPath,
+      [cli, "check", "--available", `@${capsFile}`, "--bogus"],
+      { cwd: dir, encoding: "utf8", env: releasedEnv },
+    );
+    assert.equal(rBogus.status, 2);
+    assert.equal(existsSync(cache), false);
+
+    // F2: fresh cache + launch --no-probe -- <spec> inserts --available before --
+    writeDiscoveryCache(
+      cache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        assets: assetsMap,
+        providers: [
+          { id: "claude", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
+    );
+    const spec = join(dir, "a.launch.yaml");
+    writeFileSync(spec, "role: implementer\ncomplexity: low\nrisk: low\ntask: test\n", "utf8");
+    const hybridEnv: Record<string, string | undefined> = { ...releasedEnv, AO_ENGINE: "hybrid" };
+    delete hybridEnv._AO_RELEASED;
+    const rLaunch = spawnSync(
+      process.execPath,
+      [cli, "launch", "--no-probe", "--dry-run", "--", spec],
+      { cwd: dir, encoding: "utf8", env: hybridEnv },
+    );
+    assert.ok(
+      !rLaunch.stderr.includes("unrecognized arguments: --available"),
+      `stdout=${rLaunch.stdout} stderr=${rLaunch.stderr}`,
+    );
   });
 });

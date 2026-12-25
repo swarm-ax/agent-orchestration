@@ -9,7 +9,6 @@ import { runtimeSettings } from "./router.ts";
 export type BridgeArgvResult =
   | { status: "exit"; code: number }
   | { status: "run"; argv: string[]; pythonPrefix?: readonly string[] | undefined };
-
 export type BridgeOptions = {
   env?: DiscoveryEnv | undefined;
   cwd?: string | undefined;
@@ -17,7 +16,6 @@ export type BridgeOptions = {
   stdout?: ((text: string) => void) | undefined;
   stderr?: ((text: string) => void) | undefined;
 };
-
 function toPlain(value: YamlValue): unknown {
   if (value instanceof Map) {
     const out: [string, unknown][] = [];
@@ -26,7 +24,6 @@ function toPlain(value: YamlValue): unknown {
   }
   return Array.isArray(value) ? value.map(toPlain) : value;
 }
-
 function splitLeadingHarness(argv: readonly string[]): {
   command?: string | undefined;
   subArgv: readonly string[];
@@ -59,7 +56,7 @@ export function applyDiscoveryBridge(
   },
 ): BridgeArgvResult {
   const { command, subArgv, globalHarness } = splitLeadingHarness(argv);
-  if (command === undefined) return { status: "run", argv: [...argv] };
+  if (command === undefined || command === "check") return { status: "run", argv: [...argv] };
   const admitted = admitDiscovery({
     command,
     argv: subArgv,
@@ -89,9 +86,14 @@ export function applyDiscoveryBridge(
       admitted.harness !== "t3" &&
       globalHarness === undefined &&
       (opts.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "";
+    const sep = argv.indexOf("--");
+    const next =
+      sep < 0
+        ? [...argv, "--available", `@${admitted.cachePath}`]
+        : [...argv.slice(0, sep), "--available", `@${admitted.cachePath}`, ...argv.slice(sep)];
     return {
       status: "run",
-      argv: [...argv, "--available", `@${admitted.cachePath}`],
+      argv: next,
       ...(needPrefix ? { pythonPrefix: ["--harness", admitted.harness as string] } : {}),
     };
   }
