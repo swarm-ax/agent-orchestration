@@ -234,6 +234,7 @@ ENGINE_INPUTS = {
              "test_repo_output_contract"},
     "node_modules/": NODE_TESTS,
     "tooling/bridge_checks.py": {"test_engine_workflow", "test_engine_oracle"},
+    "tooling/ci-edit-reuse.ts": {"test_workflow_reuse"},
     "tooling/projection-parity.ts": {"test_projection_vectors", "test_runtime_evidence"},
     "tooling/projection-queries.ts": {"test_projection_vectors", "test_runtime_evidence"},
     "src/projection/": PROJECTION_TESTS | DAEMON_TESTS,
@@ -322,7 +323,7 @@ ENGINE_STANDALONE = {
     )},
     *{f"tooling/{name}.test.ts" for name in (
         "added-comments-refactor", "added-comments.process", "ao-guards.process", "check-runtime",
-        "compiler-compare", "compiler-compare.process", "daemon-client-native.process",
+        "ci-edit-reuse", "compiler-compare", "compiler-compare.process", "daemon-client-native.process",
         "guardrails.process", "max-lines", "native-rpc.process", "oxlint-config-guard.process", "socket-temp",
     )},
 }
