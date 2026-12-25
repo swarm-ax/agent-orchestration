@@ -2,11 +2,12 @@ import { Buffer } from "node:buffer";
 import { realpathSync } from "node:fs";
 
 import { nodeLocks } from "../commands/landing/forge/node-locks.ts";
+import type { PyObject } from "../commands/landing/forge/py-json.ts";
 import { pySplit } from "../commands/landing/forge/state-files.ts";
 import { repoAliases, repoKey } from "../commands/landing/identity.ts";
-import type { YamlMap } from "../core/entry.ts";
+import { createInvalidates, type TailInvalidates } from "../commands/review/entry-e1.ts";
+import { preference, type YamlMap } from "../core/entry.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import type { LedgerEntry } from "./dispatch-ledger.ts";
 import { deferNow } from "./result.ts";
 
 const RETRO_EVENTS: readonly string[] = ["dispatch", "dispatch-exempt", "dispatch-hold"];
@@ -25,7 +26,7 @@ export function underRetroLock<T>(real: string, work: () => T): T {
 }
 
 export function checkRetroEntries(
-  entries: readonly LedgerEntry[],
+  entries: readonly { row: Readonly<Record<string, unknown>> }[],
   ledger: string,
   repo: string,
   ref: string,
@@ -45,4 +46,32 @@ export function checkRetroEntries(
     )
       deferNow("retro dispatch reservation needs Python");
   }
+}
+
+export function buildDispatchInvalidates(
+  assets: YamlMap,
+  row: Readonly<Record<string, unknown>>,
+  repo: string,
+  ref: string,
+  runsIn: readonly unknown[],
+  rounds: readonly PyObject[],
+): TailInvalidates {
+  const runs = new Set<string>();
+  for (const v of runsIn) if (typeof v === "string" && v !== "") runs.add(v);
+  for (const r of rounds) {
+    const id = r.get("run_id");
+    if (typeof id === "string" && id !== "") runs.add(id);
+  }
+  const linked = Array.isArray(row.linked_issues)
+    ? row.linked_issues.filter((x): x is string => typeof x === "string")
+    : [];
+  return createInvalidates({
+    targetRepos: [repo],
+    aliases: repoAliases(assets),
+    targetRefs: [ref],
+    ...(linked.length > 0 ? { linkedIssues: linked } : {}),
+    targetRunIds: [...runs],
+    repoTransfers: preference(assets, "review.repo_transfers"),
+    legacyItemRefs: preference(assets, "review.legacy_item_refs"),
+  });
 }

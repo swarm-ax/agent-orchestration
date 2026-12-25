@@ -14,14 +14,16 @@ import { finalSlot, shadowOf } from "./verdict-final.ts";
 import { budgetOptions, requireNoHold } from "./verdict-holds.ts";
 import { observationAdvisory, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
-import { checkRetroEntries, requireWorker } from "./verdict-state.ts";
-import { buildDispatchInvalidates } from "./verdict-tail.ts";
+import { buildDispatchInvalidates, checkRetroEntries, requireWorker } from "./verdict-state.ts";
 import { record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
 
+const GIT_ENV = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CONFIG"];
+
 function decide(args: Args, accepted: Accepted, env: DispatchEnv): ReadyAttempt {
   const vars = env.env ?? deferNow("no environment");
+  if (GIT_ENV.some((k) => vars[k] !== undefined)) deferNow("git environment needs Python");
   if (args.flags.has("--observed") || args.flags.has("--resumed")) deferNow("observed or resumed");
   const checked = requireWorker(args, accepted, env);
   const { assets, assetsPath, row, ledger, view } = accepted;
@@ -39,10 +41,9 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): ReadyAttempt 
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   requireNoHold(ledger, checked.subject);
   const { now, harness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  if (view.malformed) deferNow("ledger line needs Python");
-  const sources = view.entries.map(({ row: entryRow, text }) => ({ row: entryRow, text }));
-  const { shadowed, rounds, claim } = shadowOf(
-    sources,
+  if (view.malformed !== 0) deferNow("ledger line needs Python");
+  const { shadowed, rounds, foreign, claim } = shadowOf(
+    view.entries.map(({ row: r, text }) => ({ row: r, text })),
     row.run_id,
     checked.subject,
     budget,
@@ -50,6 +51,11 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): ReadyAttempt 
     now,
     checked.bound,
   );
+  if (
+    accepted.side.defer === "all" ||
+    (accepted.side.defer === "refs" && (slot !== undefined || foreign))
+  )
+    deferNow("git state needs Python");
   if (checked.bound !== undefined && shadowed) deferNow("receipt shadow needs Python");
   if (checked.role === "implementer")
     checkRetroEntries(view.entries, ledger, checked.subject.repo, checked.subject.ref, assets);
@@ -72,32 +78,35 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): ReadyAttempt 
     bound: checked.bound,
     advisory,
   };
-  const invalidates = buildDispatchInvalidates(assets, row, {
-    repo: checked.subject.repo,
-    ref: checked.subject.ref,
-    run: checked.run,
-    ...(checked.bound === undefined ? {} : { boundWorkerRun: checked.bound.workerRun }),
+  const invalidates = buildDispatchInvalidates(
+    assets,
+    row,
+    checked.subject.repo,
+    checked.subject.ref,
+    [row.run_id, checked.run, checked.bound?.workerRun],
     rounds,
-  });
-  return { kind: "ready", plan, accepted, invalidates };
+  );
+  return { plan, accepted, invalidates };
 }
 
 export function runVerdict(
   args: Args,
   accepted: Accepted,
   env: DispatchEnv,
-  reload: (
-    insideLock: boolean,
-  ) => { kind: "handled"; result: DispatchResult } | { kind: "accepted"; accepted: Accepted },
+  reload: (insideLock: boolean) => Accepted | DispatchResult,
   hooks?: DispatchHooks,
 ): DispatchResult {
   try {
     const initial = decide(args, accepted, env);
-    const rebuild = (insideLock: boolean): PreparedAttempt => {
-      const next = reload(insideLock);
-      return next.kind === "handled" ? next : decide(args, next.accepted, env);
-    };
-    return record(initial, rebuild, env, hooks);
+    return record(
+      initial,
+      (insideLock): PreparedAttempt => {
+        const next = reload(insideLock);
+        return "status" in next ? next : decide(args, next, env);
+      },
+      env,
+      hooks,
+    );
   } catch (error) {
     return deferNow(error instanceof Error ? error.message : "the verdict needs Python");
   }

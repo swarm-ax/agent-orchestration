@@ -27,28 +27,20 @@ import { underRetroLock } from "./verdict-state.ts";
 const MAX_ATTEMPTS = 3;
 const RETRY_HOLD = "__tail_changed__";
 
-export type ReadyAttempt = {
-  readonly kind: "ready";
-  readonly plan: Plan;
-  readonly accepted: Accepted;
-  readonly invalidates: TailInvalidates;
-};
-export type PreparedAttempt =
-  | ReadyAttempt
-  | { readonly kind: "handled"; readonly result: DispatchResult };
-type LoopOutcome =
-  | { status: "handled"; result: DispatchResult }
-  | { status: "done"; current: ReadyAttempt; write: ReviewWrite };
+export type ReadyAttempt = { plan: Plan; accepted: Accepted; invalidates: TailInvalidates };
+export type PreparedAttempt = ReadyAttempt | DispatchResult;
+type LoopOutcome = DispatchResult | { status: "done"; current: ReadyAttempt; write: ReviewWrite };
 
-const adviceOf = (plan: Plan): string[] =>
-  plan.shadowed ? [`advisory: ${plan.subject.ref} (cap) current=distinct shadow=unresolved`] : [];
-const missingTurn = (plan: Plan): DispatchResult =>
+const adviceOf = (p: Plan) =>
+  p.shadowed ? [`advisory: ${p.subject.ref} (cap) current=distinct shadow=unresolved`] : [];
+const missingTurn = (p: Plan) =>
   handled(1, [
-    ...adviceOf(plan),
+    ...adviceOf(p),
     action("pass the worker turn ID in --observed or with --worker-run"),
   ]);
+const realOf = (a: Accepted) => a.view.real ?? realpathSync.native(a.ledger);
 
-const makeWriter = ({ ledger, assets, assetsPath }: Accepted, env: DispatchEnv): ReviewWrite => {
+function makeWriter({ ledger, assets, assetsPath }: Accepted, env: DispatchEnv): ReviewWrite {
   const write = reviewWriter(
     ledger,
     { map: assets, text: readFileSync(assetsPath, "utf8") },
@@ -56,7 +48,7 @@ const makeWriter = ({ ledger, assets, assetsPath }: Accepted, env: DispatchEnv):
   );
   write.check();
   return write;
-};
+}
 
 const verifyTail = (real: string, { accepted, invalidates }: ReadyAttempt, env: DispatchEnv) =>
   checkDispatchTail(real, accepted.view.rev, invalidates, {
@@ -66,27 +58,21 @@ const verifyTail = (real: string, { accepted, invalidates }: ReadyAttempt, env: 
     plansDir: accepted.plansDir,
   });
 
-const appendBound = (
-  write: ReviewWrite,
-  { plan, invalidates }: ReadyAttempt,
-  real: string,
-  rev: LedgerRevision,
-): boolean =>
-  plan.bound !== undefined ||
-  write(
-    boundRow(plan),
-    () => (checkDispatchTail(real, rev, invalidates) !== null ? undefined : RETRY_HOLD),
+const appendBound = (w: ReviewWrite, cur: ReadyAttempt, real: string, rev: LedgerRevision) =>
+  cur.plan.bound !== undefined ||
+  w(
+    boundRow(cur.plan),
+    () => (checkDispatchTail(real, rev, cur.invalidates) !== null ? undefined : RETRY_HOLD),
     undefined,
-    plan.claim,
+    cur.plan.claim,
   ) !== RETRY_HOLD;
 
-const withLocks = (real: string, isImp: boolean, body: () => void): void => {
+const withLocks = (real: string, isImp: boolean, body: () => void) =>
   underReviewsLock(real, undefined, () => {
     if (isImp) underRetroLock(real, () => (body(), true));
     else body();
     return true;
   });
-};
 
 function commitLocked(
   initial: ReadyAttempt,
@@ -94,22 +80,21 @@ function commitLocked(
   env: DispatchEnv,
   hooks?: DispatchHooks,
 ): LoopOutcome {
-  let cur = initial;
-  let real = cur.accepted.view.real ?? realpathSync.native(cur.accepted.ledger);
+  let [cur, real] = [initial, realOf(initial.accepted)];
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     if (attempt > 0) {
       hooks?.onReload?.(attempt, false);
       const next = rebuild(false);
-      if (next.kind === "handled") return { status: "handled", result: next.result };
-      cur = next;
-      real = cur.accepted.view.real ?? realpathSync.native(cur.accepted.ledger);
+      if ("status" in next) return next;
+      [cur, real] = [next, realOf(next.accepted)];
     }
-    if (cur.plan.run === "") return { status: "handled", result: missingTurn(cur.plan) };
+    if (cur.plan.run === "") return missingTurn(cur.plan);
     const write = makeWriter(cur.accepted, env);
     hooks?.beforeLock?.(attempt);
     if (verifyTail(real, cur, env) === null) continue;
     const box = { done: false };
     withLocks(real, cur.plan.role === "implementer", () => {
+      hooks?.insideLock?.(attempt);
       const rev = verifyTail(real, cur, env);
       if (rev !== null) box.done = appendBound(write, cur, real, rev);
     });
@@ -120,17 +105,16 @@ function commitLocked(
   withLocks(real, heldRetro, () => {
     hooks?.onReload?.(MAX_ATTEMPTS, true);
     const next = rebuild(true);
-    if (next.kind === "handled") box.out = { status: "handled", result: next.result };
-    else if (next.plan.role === "implementer" && !heldRetro) throw new Error("retro lock required");
-    else if (next.plan.run === "") box.out = { status: "handled", result: missingTurn(next.plan) };
+    if ("status" in next) box.out = next;
+    else if (next.plan.role === "implementer" && !heldRetro) throw new Error("retro lock");
+    else if (next.plan.run === "") box.out = missingTurn(next.plan);
     else {
       const write = makeWriter(next.accepted, env);
-      if (!appendBound(write, next, real, next.accepted.view.rev))
-        throw new Error("ledger changed under serialized write lock");
+      if (!appendBound(write, next, real, next.accepted.view.rev)) throw new Error("tail changed");
       box.out = { status: "done", current: next, write };
     }
   });
-  if (box.out === undefined) throw new Error("serialized dispatch-check produced no outcome");
+  if (box.out === undefined) throw new Error("no outcome");
   return box.out;
 }
 
@@ -147,21 +131,28 @@ export function record(
     if (!(error instanceof AppendFailed)) throw error;
     return handled(1, [action("restore ledger access and rerun dispatch-check")]);
   }
-  if (outcome.status === "handled") return outcome.result;
+  if (outcome.status !== "done") return outcome;
   const { plan, accepted } = outcome.current;
   const advice = adviceOf(plan);
   const { missing } = plan.settings;
-  const isOk = missing.length === 0;
-  const status = isOk ? "dispatch-check: ok" : `dispatch-check: unverified (${missing.join(", ")})`;
+  const status =
+    missing.length === 0
+      ? "dispatch-check: ok"
+      : `dispatch-check: unverified (${missing.join(", ")})`;
+  let checkFailed = false;
   try {
     outcome.write(checkRow(plan), () => undefined);
   } catch {
-    saveGovernanceCache(accepted.view.pending, env.env);
-    const retry = action("restore ledger access and rerun the same check");
-    return handled(1, [...advice, status, retry]);
+    checkFailed = true;
   }
   saveGovernanceCache(accepted.view.pending, env.env);
-  if (!isOk) {
+  if (checkFailed)
+    return handled(1, [
+      ...advice,
+      status,
+      action("restore ledger access and rerun the same check"),
+    ]);
+  if (missing.length > 0) {
     const extra = plan.advisory === undefined ? [] : [plan.advisory];
     return handled(0, [
       ...advice,

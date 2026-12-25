@@ -117,7 +117,7 @@ function scanScopeLedger(
   receiptRunId: unknown,
   ref: string,
 ): Record<string, unknown>[] {
-  if (view.malformed) defer("ledger line needs Python");
+  if (view.malformed !== 0) defer("ledger line needs Python");
   const matches = refMatcher(ref);
   const implementations: Record<string, unknown>[] = [];
   for (const { row: entry } of view.entries) {

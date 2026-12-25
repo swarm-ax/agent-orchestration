@@ -7,10 +7,10 @@ import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
-import { checkRetroEntries, underRetroLock } from "./verdict-retro.ts";
+import { buildDispatchInvalidates, checkRetroEntries, underRetroLock } from "./verdict-retro.ts";
 import { localSubjectOf, PULL, sameIdentity, subjectOf, type Subject } from "./verdict-subject.ts";
 
-export { checkRetroEntries, underRetroLock };
+export { buildDispatchInvalidates, checkRetroEntries, underRetroLock };
 export type WorkerRole = "reviewer" | "implementer";
 export type BoundGuard = { workerRun: string };
 
@@ -166,13 +166,19 @@ export type Scan = {
   round: boolean;
   /** So was another row of another repository that names the item. */
   other: boolean;
+  /** Another repository's row was checked via `subject.elsewhere` (which may consult git history). */
+  foreign: boolean;
 };
 
 /** A ledger row as parsed, and its line when the caller read the file live. */
 export type Source = { row: unknown; text?: string | undefined };
 
 function parsedRow({ row, text }: Source): PyObject {
-  return text !== undefined ? (pyJsonLoads(text) as PyObject) : rowToPyObject(row);
+  const written = text ?? JSON.stringify(row);
+  // `parseJson` keeps a float apart, which a parsed row cannot be written back from.
+  if (text === undefined && written.includes(String.raw`\u0000float`))
+    deferNow("a float in a review round needs Python");
+  return pyJsonLoads(written) as PyObject;
 }
 
 function validBoundRow(
@@ -217,7 +223,7 @@ export function scanItem(
 ): Scan {
   const rounds: PyObject[] = [];
   // An identity correction can make another repository's row stand for this pull request.
-  let [corrected, skipped, unverifiedReceipt] = [false, false, false];
+  let [corrected, skipped, unverifiedReceipt, foreign] = [false, false, false, false];
   let boundSeen = 0;
   // The events of the rows passed over that Python prints an advisory about.
   const passed = new Set<unknown>();
@@ -229,6 +235,7 @@ export function scanItem(
     corrected ||= row.event === "identity-correction";
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
+    if (row.repo !== subject.repo) foreign = true;
     const advised = subject.elsewhere(row);
     if (advised !== undefined) {
       skipped = true;
@@ -242,20 +249,20 @@ export function scanItem(
   if (unverifiedReceipt && rounds.length > 0) deferNow("other rows name the pull request");
   if (corrected && skipped) deferNow("identity corrections need Python");
   const round = passed.has("review-round");
-  return { rounds, round, other: passed.size > (round ? 1 : 0) };
+  return { rounds, round, other: passed.size > (round ? 1 : 0), foreign };
 }
 
 /** `scanItem` over preloaded entries for a dispatch that must also be under its cap. */
-export function requireFreshPullEntries(
+export function requireFreshPull(
   entries: Iterable<Source>,
   run: unknown,
   subject: Subject,
   budget?: BudgetOptions,
   bound?: BoundGuard,
-): { rounds: PyObject[]; round: boolean } {
-  const { rounds, round } = scanItem(entries, run, subject, undefined, true, bound);
+): { rounds: PyObject[]; round: boolean; foreign: boolean } {
+  const { rounds, round, foreign } = scanItem(entries, run, subject, undefined, true, bound);
   // A copy: natively an outcome item shares the two-key shape, and a narrowed subject would be one.
   if (budget !== undefined)
     requireUnderCap(rounds, { repo: subject.repo, ref: subject.ref }, budget);
-  return { rounds, round };
+  return { rounds, round, foreign };
 }

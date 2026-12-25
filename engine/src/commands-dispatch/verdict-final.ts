@@ -11,12 +11,7 @@ import { requireNoCorrection } from "./verdict-correction.ts";
 import { type BudgetOptions, capped } from "./verdict-holds.ts";
 import { finalRange, type Slot } from "./verdict-range.ts";
 import { markShadow } from "./verdict-rows.ts";
-import {
-  requireFreshPullEntries,
-  scanItem,
-  type BoundGuard,
-  type Source,
-} from "./verdict-state.ts";
+import { requireFreshPull, scanItem, type BoundGuard, type Source } from "./verdict-state.ts";
 
 type Subject = Parameters<typeof scanItem>[2];
 
@@ -37,9 +32,9 @@ function claimSlot(
   budget: BudgetOptions,
   slot: Slot,
   now: string,
-): { claim: Row; shadowed: boolean; rounds: PyObject[] } {
+): { claim: Row; shadowed: boolean; rounds: PyObject[]; foreign: boolean } {
   const caps: PyObject[] = [];
-  const { rounds, round } = scanItem(entries, run, subject, caps, true);
+  const { rounds, round, foreign } = scanItem(entries, run, subject, caps, true);
   // Python validates the rounds whatever their count; the decision, not the count, admits.
   capped(rounds, { repo: subject.repo, ref: subject.ref }, budget);
   const used = (row: PyObject): boolean => {
@@ -68,7 +63,7 @@ function claimSlot(
   };
   for (const [key, value] of Object.entries(bound)) claim.set(key, value);
   if (round) markShadow(claim);
-  return { claim: claim as unknown as Row, shadowed: round, rounds };
+  return { claim: claim as unknown as Row, shadowed: round, rounds, foreign };
 }
 
 /** The final review a dispatch of `run` would claim, once the correction cycle is ruled out. */
@@ -94,10 +89,8 @@ export function shadowOf(
   slot: Slot | undefined,
   now: string,
   bound?: BoundGuard,
-): { shadowed: boolean; rounds: PyObject[]; claim?: Row } {
-  if (slot === undefined) {
-    const { rounds, round } = requireFreshPullEntries(entries, run, subject, budget, bound);
-    return { shadowed: round, rounds };
-  }
-  return claimSlot(entries, run, subject, budget, slot, now);
+): { shadowed: boolean; rounds: PyObject[]; foreign: boolean; claim?: Row } {
+  if (slot !== undefined) return claimSlot(entries, run, subject, budget, slot, now);
+  const { rounds, round, foreign } = requireFreshPull(entries, run, subject, budget, bound);
+  return { shadowed: round, rounds, foreign };
 }

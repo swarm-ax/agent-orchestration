@@ -115,24 +115,18 @@ function selectionRefusal(
       if (isDeferral(error)) throw error;
       return deferNow("receipt state needs Python");
     }
-    if (typeof found === "string")
-      return { kind: "handled" as const, result: handled(1, [action(found)]) };
+    if (typeof found === "string") return handled(1, [action(found)]);
     if (found.row.role === "orchestrator") deferNow("orchestrator receipt");
     if (!args.flags.has("--final-review")) {
-      const scoped = shorthandScope(
-        ref,
-        { row: found.row, assets: found.assets, view: found.view },
-        checkout,
-      );
+      const scoped = shorthandScope(ref, found, checkout);
       if (scoped.status === "defer") deferNow(scoped.reason);
-      if (scoped.status === "refuse")
-        return { kind: "handled" as const, result: handled(1, [action(scoped.message)]) };
+      if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
     }
-    return { kind: "accepted" as const, accepted: found };
+    return found;
   };
   const first = loadAttempt(false);
-  if (first.kind === "handled") return first.result;
-  return runVerdict(args, first.accepted, checkout, loadAttempt, hooks);
+  if ("status" in first) return first;
+  return runVerdict(args, first, checkout, loadAttempt, hooks);
 }
 
 export function runDispatchCheck(

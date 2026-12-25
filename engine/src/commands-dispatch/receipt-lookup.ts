@@ -266,6 +266,7 @@ export function readReceipt(
 ): string | Accepted {
   const { assetsPath, home, ledger, now } = prepared;
   const plansDir = `${home}/plans`;
+  const side = captureSideStamps(assetsPath, env.repoRoot, ledger, plansDir);
   requireQuietPolicy(env.repoRoot);
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
@@ -273,12 +274,11 @@ export function readReceipt(
   if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
     deferNow("dispatch verification is not check");
   requireNoPause(plansDir, input.ref);
-  const view = loadDispatchLedger(ledger, env.env, {
-    insideLock,
-    onLedgerRead: hooks?.onLedgerRead,
-  });
-  const side = captureSideStamps(assetsPath, env.repoRoot, view.real, plansDir);
+  hooks?.onLedgerRead?.(insideLock);
+  const view = loadDispatchLedger(ledger, env.env);
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
+  if (!isRunId(input.selection)) return badSelection;
+  if (view.malformed === 2) deferNow("ledger line needs Python");
   const found = lookup(view.entries, input.selection, () => ttlHours(assets, assetsPath), now);
   return typeof found === "string"
     ? found
