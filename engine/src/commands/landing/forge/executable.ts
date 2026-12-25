@@ -54,6 +54,15 @@ export function pyDumps(value: PyJson): string {
   return ascii;
 }
 
+/** `json.dumps(value, separators=(",", ":"))`: `pyDumps` without the spaces after the separators. */
+export function pyDumpsCompact(value: PyJson): string {
+  if (isList(value)) return `[${value.map(pyDumpsCompact).join(",")}]`;
+  if (!isDict(value)) return pyDumps(value);
+  const members: string[] = [];
+  for (const [key, item] of value) members.push(`${pyDumps(key)}:${pyDumpsCompact(item)}`);
+  return `{${members.join(",")}}`;
+}
+
 /** `os.path.abspath(os.path.expanduser(adapter))` of the realpath `_validate_adapter` leaves; any
  * other spelling defers. */
 function adapterPath(adapter: string): string {

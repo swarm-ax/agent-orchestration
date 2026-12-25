@@ -2,8 +2,8 @@
 import { readFileSync, statSync } from "node:fs";
 
 import { JsonDecodeError, PyOSError } from "../landing/forge/errors.ts";
-import { pyDumps } from "../landing/forge/executable.ts";
-import { isDict, isList, pyJsonLoads } from "../landing/forge/py-json.ts";
+import { pyDumpsCompact as compact } from "../landing/forge/executable.ts";
+import { isDict, pyJsonLoads } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { sameItem, sortedText } from "../landing/forge/py-value.ts";
 import {
@@ -58,14 +58,6 @@ function load(index: string): PyJson {
     if (error instanceof JsonDecodeError || error instanceof TypeError) return null;
     throw error;
   }
-}
-
-function compact(value: PyJson): string {
-  if (isList(value)) return `[${value.map(compact).join(",")}]`;
-  if (!isDict(value)) return pyDumps(value);
-  const members: string[] = [];
-  for (const [key, item] of value) members.push(`${pyDumps(key)}:${compact(item)}`);
-  return `{${members.join(",")}}`;
 }
 
 /** `core._sqlite_lock` gives up after this long with `OSError(EIO)`; here it is a `PyTimeoutError`, the same note. */
