@@ -203,6 +203,7 @@ export function sandbox(spec: Case, base: string): Sandbox {
     T3CODE_THREAD_ID: "t",
     LANG: "C.UTF-8",
     PYTHONDONTWRITEBYTECODE: "1",
+    _AO_HANDED_OFF: "1",
     ...spec.env,
   };
   const git = (...args: string[]) => assert.equal(spawnSync("git", args, { env }).status, 0);

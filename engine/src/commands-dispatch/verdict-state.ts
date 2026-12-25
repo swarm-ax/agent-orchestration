@@ -47,6 +47,13 @@ export function requireWorker(
   const ref = flagValue(args, "--ref") ?? "";
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
+  if (
+    typeof row.ref_identity === "object" &&
+    row.ref_identity !== null &&
+    !Array.isArray(row.ref_identity) &&
+    (row.ref_identity as Record<string, unknown>).kind === "unverified"
+  )
+    deferNow("unverified receipt");
   const run = flagValue(args, "--worker-run") ?? "";
   // A final review with no turn is refused after every other check, as Python does.
   if (!isRunId(run) && (range === undefined || args.flags.has("--worker-run")))
@@ -85,7 +92,7 @@ function spelled(row: Record<string, unknown>, names: Subject["names"]): boolean
 
 /** Whether the row names another repository, ref or identity than the subject's. */
 function differs(row: Record<string, unknown>, { repo, ref, identity }: Subject): boolean {
-  if (row.repo !== repo || cleanRef(String(row.ref)) !== cleanRef(ref)) return true;
+  if (row.repo !== repo || (row.ref !== ref && row.ref !== cleanRef(ref))) return true;
   return !sameIdentity(row.ref_identity, identity);
 }
 

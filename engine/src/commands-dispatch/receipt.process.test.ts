@@ -416,6 +416,7 @@ for (const spec of cases) {
         AGENT_ORCHESTRATION_ASSETS: join(home, "assets.yaml"),
         LANG: "C.UTF-8",
         PYTHONDONTWRITEBYTECODE: "1",
+        _AO_HANDED_OFF: "1",
       };
       if (spec.git === true)
         assert.equal(spawnSync("git", ["init", "-q", work], { env }).status, 0);
