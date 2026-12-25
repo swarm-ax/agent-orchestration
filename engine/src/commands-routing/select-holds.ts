@@ -8,7 +8,7 @@ import { type Scan, scanItem } from "../commands-dispatch/verdict-state.ts";
 import { capAction } from "../commands/review/report-lines.ts";
 import { repoNamer, requireRoot } from "./record-identity.ts";
 import type { SelectHost } from "./select-host.ts";
-import { itemOf, requireNoPlanTransfer } from "./select-subject.ts";
+import { deferPlanTransfer, type Item, itemOf, transferTip } from "./select-subject.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export type HeldCall = { ref: string; repo?: string; repoDir?: string };
@@ -54,7 +54,22 @@ function requireUnmarked(rounds: number): void {
   if (rounds > 0) deferNow("an unverified number's own rounds mark the row");
 }
 
-function held(call: HeldCall, host: SelectHost, env: RoutingEnv): SelectHold {
+/** What a hold reads of the call before any ledger row: it only defers. */
+export type HeldItem = {
+  root: string;
+  repo: string;
+  item: Item;
+  /** `transferTip` of the call's checkout, for an item with a number. */
+  tip: string | undefined;
+  /** Python reads the repository policy only for its own repository or a named checkout. */
+  own: boolean;
+};
+
+export function heldItem(
+  call: HeldCall,
+  host: Pick<SelectHost, "assets" | "plansDir">,
+  env: RoutingEnv,
+): HeldItem {
   const { ref } = call;
   // Python cuts a cleaned ref at 64 characters and advises on what then differs.
   if (ref.trim() === "" || ref.length > 64) deferNow("a blank or very long ref");
@@ -66,7 +81,16 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv): SelectHold {
   const item = itemOf(ref, repo, host.assets, where, env);
   const label = item.number === undefined ? ref : undefined;
   requireNoPause(host.plansDir, ref, item.number, label);
-  if (item.number !== undefined) requireNoPlanTransfer(host.rows, where);
+  const tip = item.number === undefined ? undefined : transferTip(where);
+  const own = inside || (call.repo ?? "") === "" || repo === named("");
+  return { root, repo, item, tip, own };
+}
+
+function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): SelectHold {
+  const { ref } = call;
+  const inside = (call.repoDir ?? "") !== "";
+  const { root, repo, item, own } = at;
+  deferPlanTransfer(host.rows, at.tip);
   // No order matters between the two: only `rows` holds rounds.
   const rows = [...host.rows, ...host.unranked].map((row) => ({ row }));
   const { rounds, round, other } = scanItem(rows, false, item);
@@ -74,8 +98,6 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv): SelectHold {
   requireSayableRounds(rounds.length > 0, kind, other);
   const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
   const shadowed = round ? true : undefined;
-  // Python reads the repository policy only for its own repository or a named checkout.
-  const own = inside || (call.repo ?? "") === "" || repo === named("");
   const scope = { ref, repo, own, checkout: inside ? root : undefined };
   const hold = capHold(rounds, host.assets, { ...env, repoRoot: root }, scope);
   // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
@@ -84,9 +106,14 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv): SelectHold {
   return { hold, advisories, shadowed };
 }
 
-export function selectHold(call: HeldCall, host: SelectHost, env: RoutingEnv): SelectHold {
+export function selectHold(
+  call: HeldCall,
+  host: SelectHost,
+  env: RoutingEnv,
+  at?: HeldItem,
+): SelectHold {
   try {
-    return held(call, host, env);
+    return held(call, host, env, at ?? heldItem(call, host, env));
   } catch (error) {
     return deferNow(error instanceof Error ? error.message : "the holds need Python");
   }
