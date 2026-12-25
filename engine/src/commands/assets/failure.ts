@@ -26,18 +26,22 @@ const resolveId = (
   repoKey: (n: string) => string,
   capped: boolean,
   role: string | undefined,
+  ledgerReal: string,
+  nowMs: number,
+  ref: string,
 ): { repo: string; role: string } | res.CommandResult => {
   const repo = repoOf("", { cwd: repoDir, env: env.env }, repoKey);
   if (repo === "" || repo === "unknown")
     return res.handled(1, [
       "action: set Repo-name in repo policy or pass --repo <item checkout> with a known name, then rerun failure",
     ]);
-  if (capped && role === undefined) res.deferNow("instance-limit active_role needs Python");
-  return role === undefined
+  const resolvedRole =
+    capped && role === undefined ? fp.activeRole(ledgerReal, repoKey, nowMs, repo, ref) : role;
+  return resolvedRole === undefined
     ? res.handled(1, [
         "action: rerun failure with --role set to the role recorded on the selection receipt",
       ])
-    : { repo, role };
+    : { repo, role: resolvedRole };
 };
 
 const writeRow = (
@@ -78,8 +82,6 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
       p.message.split(fp.WS_RE).filter(Boolean).join(" "),
       cleanRef(p.ref ?? "") ?? "item",
     ];
-    if (p.assets !== undefined && p.assets.startsWith("~"))
-      res.deferNow("~ in --assets needs Python");
     const [dispAssets, assetsPath] = [
       p.assets ?? env.assetsPath,
       p.assets === undefined ? env.assetsPath : fa.resolveFrom(env.cwd, p.assets),
@@ -92,9 +94,10 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
       fa.resolveRepoDir(repoDir, undefined, env.env),
     );
     if (!Array.isArray(loaded)) return loaded;
-    const [known, notes] = loaded;
+    const [known, notes, repoRefusal, repoLedger] = loaded;
     fa.checkLocalCat(assetsPath);
-    const view = logAssets(env.cwd, assetsPath, env.env, false);
+    const rawView = logAssets(env.cwd, assetsPath, env.env, false);
+    const view = { ...rawView, assets: fp.withHarnessPrefs(env, rawView) };
     const named = namedLedger(p.ledger ?? "", env.cwd);
     const target = named === undefined ? ledgerBeside(view, true) : ledgerAt(view, named);
     const pool = fp.providerConfig(view.assets, view.pool, p.provider);
@@ -104,7 +107,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
       fa.failureEvidence(p.message, text),
       fp.configuredCaps(view.assets),
     ];
-    const id = resolveId(env, repoDir, view.repoKey, capped, p.role);
+    const id = resolveId(env, repoDir, view.repoKey, capped, p.role, target.real, now.ms, ref);
     if ("status" in id) return id;
     const skipNote = skipOf(p, env);
     const write = !p.dryRun && skipNote === undefined;
@@ -130,7 +133,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
           evidence,
           writeFriction: write,
           capped,
-          ...fp.refusalOpts(view.assets),
+          ...fp.refusalOpts(view.assets, repoRefusal),
           longRunning: p.longRunning,
           full: p.full,
           unreadable: bad,
@@ -153,10 +156,14 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
       ...fp.actionLines(ctx, [id.repo, id.role, clsRes, notes, capped, bad, seen, n]),
     ];
     return write
-      ? writeRow(env, target, fp.frictionRow(ctx, id.repo, clsRes.cls, evidence), lines, skipNote, [
-          "failure",
-          ...argv,
-        ])
+      ? writeRow(
+          env,
+          target,
+          fp.frictionRow(ctx, id.repo, clsRes.cls, evidence, repoLedger),
+          lines,
+          skipNote,
+          ["failure", ...argv],
+        )
       : res.handled(0, lines);
   });
 }

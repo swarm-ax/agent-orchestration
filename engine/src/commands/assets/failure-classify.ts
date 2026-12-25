@@ -1,8 +1,11 @@
-import { parseReset } from "../../circuit/quota-status.ts";
 import { preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
+import { parseResetZoned, type KnownEntry } from "./failure-config.ts";
+
+export * as cfg from "./failure-config.ts";
+export type { KnownEntry };
 
 export const RETRY_CLASSES = ["context-cap", "tool", "unknown"] as const;
 export const MAX_RETRIES = 2;
@@ -74,22 +77,11 @@ const OTHER_CLASSES: ReadonlyArray<readonly [string, RegExp]> = [
   ["tool", TOOL_RE],
 ];
 
-export type KnownEntry = {
-  readonly pattern: RegExp;
-  readonly regexText: string;
-  readonly action: string;
-};
-export type ClassifyOptions = {
-  readonly known?: readonly KnownEntry[];
-  readonly refusals?: readonly RegExp[];
-  readonly refusalText?: readonly RegExp[];
-  readonly nowOffset?: number;
-  readonly timeZone?: string;
-};
 export type ClassifyResult = {
   readonly cls: string;
   readonly knownHit: KnownEntry | undefined;
   readonly resetMs: number | null;
+  readonly resetOff?: number;
 };
 export type RefusalSelectors = {
   readonly backend: string | undefined;
@@ -119,16 +111,39 @@ const fullMatch = (rx: RegExp, value: string): boolean =>
     rx.flags.replace(GS_RE, ""),
   ).test(value);
 
+export type ClassifyOptions = {
+  readonly known?: readonly KnownEntry[];
+  readonly refusals?: readonly RegExp[];
+  readonly refusalText?: readonly RegExp[];
+  readonly nowOffset?: number;
+  readonly timeZone?: string;
+};
 const NONE = (
   cls: string,
   knownHit?: KnownEntry,
   resetMs: number | null = null,
-): ClassifyResult => ({ cls, knownHit, resetMs });
+  resetOff?: number,
+): ClassifyResult => ({ cls, knownHit, resetMs, ...(resetOff !== undefined ? { resetOff } : {}) });
 
 const isRefusal = (text: string, o?: ClassifyOptions): boolean => {
   if ((o?.refusalText ?? []).some((p) => p.test(text))) return true;
   const values = [...text.matchAll(REFUSAL_FIELD_RE)].flatMap((m) => m[1] ?? m[2] ?? m[3] ?? []);
   return values.some((v) => (o?.refusals ?? []).some((p) => fullMatch(p, v)));
+};
+
+const resetOf = (
+  message: string,
+  text: string,
+  nowMs: number,
+  quota: boolean,
+  options?: ClassifyOptions,
+) => {
+  if (!quota && !RESETS_RE.test(text)) return null;
+  const [off, tz] = [options?.nowOffset ?? 0, options?.timeZone];
+  const first = parseResetZoned(text, nowMs, off, tz);
+  return first === null && tz !== undefined && tz !== "" && message !== text
+    ? parseResetZoned(message, nowMs, off, tz)
+    : first;
 };
 
 export function classifyFailure(
@@ -141,12 +156,7 @@ export function classifyFailure(
   const known = (options?.known ?? []).find((e) => e.pattern.test(text));
   if (known !== undefined) return NONE("infra", known);
   const quota = QUOTA_RE.test(text);
-  let resetMs: number | null = null;
-  if (quota || RESETS_RE.test(text)) {
-    if (options?.timeZone !== undefined && options.timeZone !== "")
-      deferNow("quota_reset_timezone needs Python");
-    resetMs = parseReset(text, nowMs, options?.nowOffset ?? 0);
-  }
+  const reset = resetOf(message, text, nowMs, quota, options);
   const other = OTHER_CLASSES.find(([, p]) => p.test(text))?.[0];
   if (
     other === undefined &&
@@ -155,7 +165,7 @@ export function classifyFailure(
     MINUTE_THROTTLE_RE.test(text)
   )
     return NONE("rate-limit");
-  if (quota || resetMs !== null) return NONE("quota", undefined, resetMs);
+  if (quota || reset !== null) return NONE("quota", undefined, reset?.ms ?? null, reset?.off);
   return NONE(other ?? "unknown");
 }
 

@@ -164,15 +164,18 @@ void test("nowOf, resolveRepoDir, resolveFrom, and checkLocalCat enforce F6/F7 g
     assert.equal(resolveRepoDir(sub, undefined, box.env.env), box.dir);
     assert.equal(resolveRepoDir(sub, "", box.env.env), box.dir);
     assert.equal(resolveFrom(box.dir, "sub/a.yaml"), join(box.dir, "sub/a.yaml"));
-    expectDefer(() => resolveRepoDir(box.dir, "~/repo", box.env.env));
+    const homeRepo = join(box.home, "repo");
+    mkdirSync(homeRepo, { recursive: true });
+    assert.equal(resolveRepoDir(box.dir, "~/repo", box.env.env), homeRepo);
+    expectDefer(() => resolveRepoDir(box.dir, "~otheruser/repo", box.env.env));
     expectDefer(() => resolveRepoDir(box.dir, join(box.dir, "missing"), box.env.env));
 
     checkLocalCat(box.env.assetsPath);
     const local = join(box.home, "catalog.local.yaml");
     writeFileSync(local, 'refusal_patterns:\n  "*": ["x"]\n');
-    expectDefer(() => checkLocalCat(box.env.assetsPath));
+    checkLocalCat(box.env.assetsPath);
     writeFileSync(local, 'refusal_text_patterns:\n  "*": ["x"]\n');
-    expectDefer(() => checkLocalCat(box.env.assetsPath));
+    checkLocalCat(box.env.assetsPath);
     writeFileSync(local, "x".repeat(1024 * 1024 + 1));
     expectDefer(() => checkLocalCat(box.env.assetsPath));
     rmSync(local);
