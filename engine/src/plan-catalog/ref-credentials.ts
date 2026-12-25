@@ -66,3 +66,27 @@ export function stripUrlCredentials(ref: string): string {
   if (host === netloc && suffix === `${queryMark}${query}${fragmentMark}${fragment}`) return ref;
   return `${prefix}${host}${path}${suffix}`;
 }
+
+const scheme = String.raw`[A-Za-z][A-Za-z0-9+.-]*://`;
+const refUrl = pythonRegex(
+  String.raw`(?<=\()${scheme}(?:\([^()\s]*\)|[^()\s])+?(?=\))|${scheme}[^\s,;<>]+`,
+  "g",
+);
+const count = (text: string, char: string): number => text.split(char).length - 1;
+
+/**
+ * Python `strip_ref_list_credentials`: clean each URL of a Ref cell and keep the labels,
+ * separators and Markdown around it. A URL gives back its trailing dots and the closing
+ * parentheses it does not open. `check` sees each URL before it is cleaned.
+ */
+export function stripRefListCredentials(refs: string, check: (url: string) => void): string {
+  return refs.replace(refUrl, (value) => {
+    let [end, closers] = [value.length, count(value, ")") - count(value, "(")];
+    while (end > 0 && (value[end - 1] === "." || (value[end - 1] === ")" && closers > 0))) {
+      if (value[end - 1] === ")") closers--;
+      end--;
+    }
+    check(value.slice(0, end));
+    return stripUrlCredentials(value.slice(0, end)) + value.slice(end);
+  });
+}

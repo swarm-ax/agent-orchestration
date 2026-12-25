@@ -1,12 +1,30 @@
 // The row fields an `item` change sets from its flags (`_item_changes`), with the owner question
 // `--needs-owner` asks and the stamp `_record_question_revision` writes beside it.
 import { pyStrip } from "../../commands-plans/types.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { stripRefListCredentials } from "../../plan-catalog/ref-credentials.ts";
 import type { Flags } from "../shared/argv.ts";
+import { deferNow } from "../shared/result.ts";
 import { cellOf, pyPrintable } from "./item-meta.ts";
 import { badThreads, threadsCell, type ThreadFlags } from "./item-threads.ts";
 import { OWNER, type Row } from "./table.ts";
 
 const ASKED = "yes: ";
+const AUTHORITY = pythonRegex(String.raw`^[^:]*://([^/?#]*)`);
+const CHECKED_HOST = pythonRegex(String.raw`[\[\]]|[^\x20-\x7e]`);
+
+/** urlsplit checks a bracketed or non-ASCII host, which the port does not model. */
+const plainAuthority = (url: string): void => {
+  if (CHECKED_HOST.test(AUTHORITY.exec(url)?.[1] ?? "")) deferNow("--ref URL needs argparse");
+};
+
+/** argparse's `--ref` rewrite (`strip_ref_list_credentials`), and whether it changed the value. */
+export function cleanRef(flags: Flags): [Flags, boolean] {
+  const raw = flags.get("--ref");
+  if (typeof raw !== "string") return [flags, false];
+  const ref = stripRefListCredentials(raw, plainAuthority);
+  return ref === raw ? [flags, false] : [new Map([...flags, ["--ref", ref]]), true];
+}
 
 /**
  * The row fields the flags set, before the oracle's whitespace strip. `--needs-owner` also stamps
