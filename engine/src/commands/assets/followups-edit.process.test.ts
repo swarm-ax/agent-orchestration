@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { editFollowups } from "./followups-edit.ts";
 
-const repoRoot = new URL("../../../", import.meta.url);
+const repoRoot = new URL("../../../../", import.meta.url);
 const SEED = 618_203;
 const NOW_ISO = "2026-12-25T10:20:30+00:00";
 
@@ -216,145 +216,154 @@ function runPythonCases(cases: Case[]): PyResult[] {
   }
 }
 
+const FU_REFS = [
+  "pr-123",
+  "org/repo#42",
+  "current-task",
+  "issue: #77",
+  'task "quoted"',
+  "café-review",
+  "日本語-item",
+  "item with spaces",
+] as const;
+const FU_NEEDS = ["any", "!claude/t2", "ui-ux-review", "provider:openai/gpt-5", "family:other"];
+const FU_KINDS = ["resume", "ui-review", "preferred-review"];
+const FU_STAMPS = ["2026-12-01T00:00:00+00:00", "2026-12-20T12:34:56+00:00"];
+const FU_HEADINGS = [
+  "followups:",
+  "followups:  # section note",
+  "followups: []",
+  "followups: [] # empty note",
+  "followups:   # trailing   ",
+];
+const FU_HEADERS = [
+  "version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\n  - id: openai\n    status: ok\n",
+  "version: 1\nupdated: 2026-12-01T00:00:00+00:00  # keep comment\nproviders:\n  - id: alpha\n",
+  "version: 1\nproviders:\n  - id: beta\n",
+  "version: 1\nupdated: 2026-12-01T00:00:00+00:00\n",
+  "providers: [] # inline\n",
+  "",
+  'version: 1\nupdated: 2026-12-01T00:00:00+00:00\npreferences:\n  low_threshold: 70\nproviders:\n  - id: gamma\n    note: "café"\n',
+  "# top comment\nversion: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\n  - id: delta\n",
+];
+
+function formatRef(ref: string): string {
+  const quote =
+    ref.includes(" ") ||
+    ref.includes("#") ||
+    ref.includes('"') ||
+    ref.includes("é") ||
+    ref.includes("日");
+  return quote ? JSON.stringify(ref) : ref;
+}
+
+function renderEntry(rng: () => number, index: number): string {
+  const pick = <T>(items: readonly T[]): T => items[Math.floor(rng() * items.length)] as T;
+  const k = pick(FU_KINDS);
+  const r = pick(FU_REFS);
+  const n = pick(FU_NEEDS);
+  if (rng() < 0.2) {
+    const flowC = rng() < 0.6 ? " # flow note" : "";
+    return `  - {kind: ${k}, ref: ${JSON.stringify(r)}, needs: ${JSON.stringify(n)}}${flowC}`;
+  }
+  const lines = [
+    `  - kind: ${k}${rng() < 0.45 ? "  # entry comment" : ""}`,
+    `    ref: ${formatRef(r)}${rng() < 0.4 ? " # ref note" : ""}`,
+    `    needs: ${n.startsWith("!") ? JSON.stringify(n) : n}${rng() < 0.35 ? "  # needs note" : ""}`,
+  ];
+  const extras: [number, () => string][] = [
+    [0.6, () => `    recorded_at: ${pick(FU_STAMPS)}${rng() < 0.3 ? " # stamp" : ""}`],
+    [0.3, () => `    after: ${pick(FU_STAMPS)}`],
+    [0.25, () => `    on_recovery: ${rng() < 0.5 ? "true" : "false"}`],
+    [0.2, () => `    fail_on_low: ${rng() < 0.5 ? "true" : "false"}`],
+    [0.2, () => `    thread: thread-${index}`],
+    [0.15, () => `    tags: [alpha, "beta gamma"]`],
+    [0.12, () => `    meta: {"a": 1, "b": "café"}`],
+    [0.12, () => `    count: ${Math.floor(rng() * 10)}`],
+    [0.12, () => `    ratio: 3.5`],
+  ];
+  for (const [prob, line] of extras) if (rng() < prob) lines.push(line());
+  return lines.join("\n");
+}
+
+function buildSection(rng: () => number, header: string): { body: string; entryCount: number } {
+  if (header === "" || rng() >= 0.8) {
+    return {
+      body: header !== "" && rng() < 0.1 ? header.slice(0, -1) : header,
+      entryCount: 0,
+    };
+  }
+  const heading = FU_HEADINGS[Math.floor(rng() * FU_HEADINGS.length)] as string;
+  const secLines: string[] = [heading];
+  let entryCount = 0;
+  if (!heading.includes("[]")) {
+    if (rng() < 0.45) secLines.push("  # standing note");
+    if (rng() < 0.2) secLines.push("# unindented note inside followups");
+    entryCount = Math.floor(rng() * 4);
+    for (let e = 0; e < entryCount; e++) {
+      secLines.push(renderEntry(rng, e));
+      if (rng() < 0.2) secLines.push("  # mid note");
+    }
+  }
+  if (rng() < 0.25) secLines.push("");
+  if (rng() < 0.25) secLines.push("# trailing top comment");
+  let body = header + secLines.join("\n") + (rng() < 0.1 ? "" : "\n");
+  if (rng() < 0.25) body += "harnesses:\n  claude: {}\n";
+  return { body, entryCount };
+}
+
+function buildAddOp(rng: () => number, opIndex: number): Op {
+  const pick = <T>(items: readonly T[]): T => items[Math.floor(rng() * items.length)] as T;
+  const item: Record<string, string | boolean | number | null | string[]> = {
+    kind: pick(FU_KINDS),
+    ref: pick(FU_REFS),
+    needs: pick(FU_NEEDS),
+  };
+  if (rng() < 0.4) item.after = pick(FU_STAMPS);
+  if (rng() < 0.3) item.on_recovery = rng() < 0.5;
+  if (rng() < 0.2) item.fail_on_low = true;
+  if (rng() < 0.2) item.thread = `thr-${opIndex}`;
+  if (rng() < 0.15) item.note = null;
+  if (rng() < 0.15) item.tags = ["x", "y z"];
+  return { type: "add", item };
+}
+
+function buildOp(rng: () => number, entryCount: number, opIndex: number): Op {
+  const pick = <T>(items: readonly T[]): T => items[Math.floor(rng() * items.length)] as T;
+  const roll = rng();
+  if (roll < 0.22) return buildAddOp(rng, opIndex);
+  const idx = entryCount > 0 ? Math.floor(rng() * entryCount) : 0;
+  if (roll < 0.4) return { type: "done", index: idx };
+  if (roll < 0.56) return { type: "rekey", index: idx, ref: pick(FU_REFS) };
+  if (roll < 0.68) {
+    const indices = Array.from({ length: entryCount }, (_, i) => i).filter(() => rng() < 0.5);
+    return { type: "expire", indices };
+  }
+  if (roll < 0.8) {
+    return {
+      type: "restore",
+      items: [
+        {
+          kind: pick(FU_KINDS),
+          ref: pick(FU_REFS),
+          needs: pick(FU_NEEDS),
+          seen_at: "2026-11-01T00:00:00+00:00",
+        },
+      ],
+    };
+  }
+  if (roll < 0.9) return { type: "seen_at", stamp: NOW_ISO };
+  return roll < 0.96 ? { type: "clear" } : { type: "noop" };
+}
+
 function generateSeededCases(count: number): Case[] {
   const rng = makeRng(SEED);
-  const pick = <T>(items: readonly T[]): T => items[Math.floor(rng() * items.length)] as T;
-  const refs = [
-    "pr-123",
-    "org/repo#42",
-    "current-task",
-    "issue: #77",
-    "task \"quoted\"",
-    "café-review",
-    "日本語-item",
-    "item with spaces",
-  ];
-  const needs = ["any", "!claude/t2", "ui-ux-review", "provider:openai/gpt-5", "family:other"];
-  const kinds = ["resume", "ui-review", "preferred-review"];
-  const stamps = ["2026-12-01T00:00:00+00:00", "2026-12-20T12:34:56+00:00"];
-  const headingVariants = [
-    "followups:",
-    "followups:  # section note",
-    "followups: []",
-    "followups: [] # empty note",
-    "followups:   # trailing   ",
-  ];
-  const headerVariants = [
-    () => "version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\n  - id: openai\n    status: ok\n",
-    () => "version: 1\nupdated: 2026-12-01T00:00:00+00:00  # keep comment\nproviders:\n  - id: alpha\n",
-    () => "version: 1\nproviders:\n  - id: beta\n",
-    () => "version: 1\nupdated: 2026-12-01T00:00:00+00:00\n",
-    () => "providers: [] # inline\n",
-    () => "",
-    () => "version: 1\nupdated: 2026-12-01T00:00:00+00:00\npreferences:\n  low_threshold: 70\nproviders:\n  - id: gamma\n    note: \"café\"\n",
-    () => "# top comment\nversion: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\n  - id: delta\n",
-  ];
-  const renderEntry = (index: number): string => {
-    const k = pick(kinds);
-    const r = pick(refs);
-    const n = pick(needs);
-    const c1 = rng() < 0.45 ? "  # entry comment" : "";
-    const c2 = rng() < 0.4 ? " # ref note" : "";
-    const c3 = rng() < 0.35 ? "  # needs note" : "";
-    if (rng() < 0.2) {
-      const flowC = rng() < 0.6 ? " # flow note" : "";
-      const refQ = JSON.stringify(r);
-      const needQ = JSON.stringify(n);
-      return `  - {kind: ${k}, ref: ${refQ}, needs: ${needQ}}${flowC}`;
-    }
-    const lines = [
-      `  - kind: ${k}${c1}`,
-      `    ref: ${r.includes(" ") || r.includes("#") || r.includes('"') || r.includes("é") || r.includes("日") ? JSON.stringify(r) : r}${c2}`,
-      `    needs: ${n.startsWith("!") ? JSON.stringify(n) : n}${c3}`,
-    ];
-    if (rng() < 0.6) lines.push(`    recorded_at: ${pick(stamps)}${rng() < 0.3 ? " # stamp" : ""}`);
-    if (rng() < 0.3) lines.push(`    after: ${pick(stamps)}`);
-    if (rng() < 0.25) lines.push(`    on_recovery: ${rng() < 0.5 ? "true" : "false"}`);
-    if (rng() < 0.2) lines.push(`    fail_on_low: ${rng() < 0.5 ? "true" : "false"}`);
-    if (rng() < 0.2) lines.push(`    thread: thread-${index}`);
-    if (rng() < 0.15) lines.push(`    tags: [alpha, "beta gamma"]`);
-    if (rng() < 0.12) lines.push(`    meta: {"a": 1, "b": "café"}`);
-    if (rng() < 0.12) lines.push(`    count: ${Math.floor(rng() * 10)}`);
-    if (rng() < 0.12) lines.push(`    ratio: 3.5`);
-    return lines.join("\n");
-  };
-
   const cases: Case[] = [];
   for (let i = 0; i < count; i++) {
-    const header = pick(headerVariants)();
-    const hasSection = header !== "" && rng() < 0.8;
-    let body = header;
-    let entryCount = 0;
-    if (hasSection) {
-      const heading = pick(headingVariants);
-      const isEmptyHeading = heading.includes("[]");
-      const secLines: string[] = [heading];
-      if (!isEmptyHeading) {
-        if (rng() < 0.45) secLines.push("  # standing note");
-        if (rng() < 0.2) secLines.push("# unindented note inside followups");
-        entryCount = Math.floor(rng() * 4);
-        for (let e = 0; e < entryCount; e++) {
-          secLines.push(renderEntry(e));
-          if (rng() < 0.2) secLines.push("  # mid note");
-        }
-      }
-      if (rng() < 0.25) secLines.push("");
-      if (rng() < 0.25) secLines.push("# trailing top comment");
-      body += secLines.join("\n") + (rng() < 0.1 ? "" : "\n");
-      if (rng() < 0.25) body += "harnesses:\n  claude: {}\n";
-    } else if (body !== "" && rng() < 0.1) {
-      body = body.slice(0, -1);
-    }
-
+    const header = FU_HEADERS[Math.floor(rng() * FU_HEADERS.length)] as string;
+    const { body, entryCount } = buildSection(rng, header);
     const opCount = 1 + Math.floor(rng() * 3);
-    const ops: Op[] = [];
-    for (let o = 0; o < opCount; o++) {
-      const roll = rng();
-      if (roll < 0.22) {
-        const k = pick(kinds);
-        const item: Record<string, string | boolean | number | null | string[]> = {
-          kind: k,
-          ref: pick(refs),
-          needs: pick(needs),
-        };
-        if (rng() < 0.4) item.after = pick(stamps);
-        if (rng() < 0.3) item.on_recovery = rng() < 0.5;
-        if (rng() < 0.2) item.fail_on_low = true;
-        if (rng() < 0.2) item.thread = `thr-${o}`;
-        if (rng() < 0.15) item.note = null;
-        if (rng() < 0.15) item.tags = ["x", "y z"];
-        ops.push({ type: "add", item });
-      } else if (roll < 0.4) {
-        ops.push({ type: "done", index: entryCount > 0 ? Math.floor(rng() * entryCount) : 0 });
-      } else if (roll < 0.56) {
-        ops.push({
-          type: "rekey",
-          index: entryCount > 0 ? Math.floor(rng() * entryCount) : 0,
-          ref: pick(refs),
-        });
-      } else if (roll < 0.68) {
-        const indices = Array.from({ length: entryCount }, (_, idx) => idx).filter(() => rng() < 0.5);
-        ops.push({ type: "expire", indices });
-      } else if (roll < 0.8) {
-        ops.push({
-          type: "restore",
-          items: [
-            {
-              kind: pick(kinds),
-              ref: pick(refs),
-              needs: pick(needs),
-              seen_at: "2026-11-01T00:00:00+00:00",
-            },
-          ],
-        });
-      } else if (roll < 0.9) {
-        ops.push({ type: "seen_at", stamp: NOW_ISO });
-      } else if (roll < 0.96) {
-        ops.push({ type: "clear" });
-      } else {
-        ops.push({ type: "noop" });
-      }
-    }
+    const ops = Array.from({ length: opCount }, (_, o) => buildOp(rng, entryCount, o));
     cases.push({ id: `seeded-${i}`, text: body, nowIso: NOW_ISO, ops });
   }
   return cases;
@@ -422,6 +431,30 @@ const explicitCases: Case[] = [
     nowIso: NOW_ISO,
     ops: [{ type: "clear" }],
     expectKind: "error",
+  },
+  {
+    id: "nested-dict-list-and-non-ascii",
+    text: 'version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\nfollowups:\n  - kind: ui-review # 日本語 note\n    ref: "café-1"\n    needs: ui-ux-review\n    recorded_at: 2026-12-01T00:00:00+00:00\n    meta: {"clé": "café"}\n    steps:\n      - name: first\n        ok: true\n      - name: second\n        ok: false\n',
+    nowIso: NOW_ISO,
+    ops: [{ type: "rekey", index: 0, ref: "café-2" }],
+  },
+  {
+    id: "duplicate-keys-keep-identity-comments",
+    text: "version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\nfollowups:\n  - kind: resume # first\n    ref: dup\n    needs: any\n    recorded_at: 2026-12-01T00:00:00+00:00\n  - kind: resume # second\n    ref: dup\n    needs: any\n    recorded_at: 2026-12-01T00:00:00+00:00\n",
+    nowIso: NOW_ISO,
+    ops: [{ type: "add", item: { kind: "ui-review", ref: "new", needs: "ui-ux-review" } }],
+  },
+  {
+    id: "unindented-comments-and-trailing-top-comment",
+    text: "version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\nfollowups: # hdr\n# inside top comment\n  - kind: resume # k\n    ref: r1\n    needs: any\n\n# after section\n",
+    nowIso: NOW_ISO,
+    ops: [{ type: "done", index: 0 }],
+  },
+  {
+    id: "quoted-node-chars-not-deferred",
+    text: 'version: 1\nupdated: 2026-12-01T00:00:00+00:00\nproviders:\n  - id: a\n    note: "a & b | c > d"\nfollowups:\n  - kind: resume\n    ref: r1\n    needs: "!claude/t2"\n    recorded_at: 2026-12-01T00:00:00+00:00\n',
+    nowIso: NOW_ISO,
+    ops: [{ type: "rekey", index: 0, ref: "r2" }],
   },
 ];
 
@@ -495,16 +528,36 @@ void test("Suite 1: editFollowups matches Python _edit_followups byte-for-byte o
       for (const op of c.ops) applyOp(followups, op, c.nowIso);
     });
     if (c.expectKind === "error" || py.status === "error") {
-      assert.equal(engine.status, "error", `${c.id} (seed=${SEED}): expected error, got ${engine.status}`);
-      if (py.status === "error" && engine.status === "error") {
+      assert.equal(
+        engine.status,
+        "error",
+        `${c.id} (seed=${SEED}): expected error, got ${engine.status}`,
+      );
+      if (py.status === "error") {
         assert.equal(engine.message, py.message, `${c.id} (seed=${SEED}): error message mismatch`);
       }
       return;
     }
-    assert.equal(py.status, "ok", `${c.id} (seed=${SEED}): unexpected python ${JSON.stringify(py)}`);
-    assert.equal(engine.status, "ok", `${c.id} (seed=${SEED}): engine returned ${JSON.stringify(engine)}`);
-    assert.equal(engine.changed, py.changed, `${c.id} (seed=${SEED}): changed mismatch\ninput=${JSON.stringify(c.text)}`);
-    assert.equal(engine.text, py.text, `${c.id} (seed=${SEED}): text mismatch\ninput=${JSON.stringify(c.text)}\nops=${JSON.stringify(c.ops)}`);
+    assert.equal(
+      py.status,
+      "ok",
+      `${c.id} (seed=${SEED}): unexpected python ${JSON.stringify(py)}`,
+    );
+    assert.equal(
+      engine.status,
+      "ok",
+      `${c.id} (seed=${SEED}): engine returned ${JSON.stringify(engine)}`,
+    );
+    assert.equal(
+      engine.changed,
+      py.changed,
+      `${c.id} (seed=${SEED}): changed mismatch\ninput=${JSON.stringify(c.text)}`,
+    );
+    assert.equal(
+      engine.text,
+      py.text,
+      `${c.id} (seed=${SEED}): text mismatch\ninput=${JSON.stringify(c.text)}\nops=${JSON.stringify(c.ops)}`,
+    );
   });
 });
 
@@ -516,7 +569,11 @@ void test("Suite 1: editFollowups defers cleanly on unsupported shapes without o
       mutated = true;
       for (const op of c.ops) applyOp(followups, op, c.nowIso);
     });
-    assert.equal(engine.status, "defer", `${c.id} (seed=${SEED}): expected defer, got ${JSON.stringify(engine)}`);
+    assert.equal(
+      engine.status,
+      "defer",
+      `${c.id} (seed=${SEED}): expected defer, got ${JSON.stringify(engine)}`,
+    );
     assert.equal(mutated, false, `${c.id} (seed=${SEED}): mutate must not run on deferred shape`);
     assert.equal(c.text, before, `${c.id} (seed=${SEED}): input mutated`);
   }

@@ -49,6 +49,8 @@ export const strip = (text: string): string => stripSides(text, true, true);
 
 export const lstrip = (text: string): string => stripSides(text, true, false);
 
+export const rstrip = (text: string): string => stripSides(text, false, true);
+
 /** Python str.splitlines(): the same separators, no trailing empty line. */
 export function splitLines(text: string): string[] {
   const lines = text.split(lineBreak);
@@ -73,7 +75,7 @@ function quoteStep(
   return opens ? [char, 1, false] : [undefined, 1, true];
 }
 
-function unquoted(text: string): number[] {
+export function unquoted(text: string): number[] {
   const indexes: number[] = [];
   let quote: string | undefined;
   for (let i = 0; i < text.length;) {
@@ -85,7 +87,7 @@ function unquoted(text: string): number[] {
   return indexes;
 }
 
-function stripComment(line: string): string {
+export function stripComment(line: string): string {
   const hash = unquoted(line).find((i) => line[i] === "#" && (i === 0 || isSpace(line[i - 1])));
   return stripSides(hash === undefined ? line : line.slice(0, hash), false, true);
 }
@@ -134,7 +136,7 @@ function splitFlow(text: string): string[] {
   return parts;
 }
 
-function splitKey(text: string): [string, string] {
+export function splitKey(text: string): [string, string] {
   const colon = unquoted(text).find((i) => text[i] === ":");
   return colon === undefined ? [text, ""] : [text.slice(0, colon), text.slice(colon + 1)];
 }
