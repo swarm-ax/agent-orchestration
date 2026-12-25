@@ -50,13 +50,13 @@ in either place wins.
 `ts` asks the engine for every command. `hybrid` asks it only for the forms of approved cutover
 stages (`stages.ts`), and runs every other command or form, followed commands included, on the bridge
 as `python` does. Stage 1 (`classify`, `policy` without `--check`, `plan-check`,
-`operator-turn status`) and the released commands `check`, `item`, `log` and `dispatch-check` are
-approved. A `slice_overrides` entry of `python` moves one command back (including on
+`operator-turn status`) and the released commands `check`, `item`, `log`, `dispatch-check` and
+`select` are approved. A `slice_overrides` entry of `python` moves one command back (including on
 `AO_ENGINE=hybrid` hosts).
 Until a form has either 50 shadow comparisons with 0 differences or a replay of all distinct real
 calls from a declared window with 0 differences and 0 defer-after-write, Python answers its calls,
 compared or not: the proven forms are the constant `PROVEN` in `stages.ts` (`check`, `item`,
-`log`, `dispatch-check`). An uncompared call of any other form goes straight to Python without
+`log`, `dispatch-check`, `select`). An uncompared call of any other form goes straight to Python without
 starting the handler.
 A form is added only by a PR that cites its counts (from `shadow-counts.ts` or the replay report,
 noting any real-call count below 50 under accepted risk); nothing is promoted at run time. `ts` is

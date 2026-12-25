@@ -20,6 +20,7 @@ const STAGE_1: ReadonlyMap<string, Accepts> = new Map([
   ["item", every],
   ["log", every],
   ["dispatch-check", every],
+  ["select", every],
 ]);
 
 /**
@@ -30,7 +31,13 @@ const STAGE_1: ReadonlyMap<string, Accepts> = new Map([
  * `tooling/shadow-counts.ts` or the replay report, noting any real-call count below 50 under
  * accepted risk); nothing is added at run time.
  */
-export const PROVEN: ReadonlySet<string> = new Set(["check", "item", "log", "dispatch-check"]);
+export const PROVEN: ReadonlySet<string> = new Set([
+  "check",
+  "item",
+  "log",
+  "dispatch-check",
+  "select",
+]);
 
 /** Is this command line (command first) a form of an approved stage? */
 export function approved([command = "", ...argv]: readonly string[]): boolean {

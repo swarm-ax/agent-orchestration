@@ -475,7 +475,7 @@ void test("rows 6-7 (#1990 F1 & F2): slice_overrides disables beforeRun and defe
   });
 });
 
-void test("end-to-end through scripts/orch shim: select stays out of RELEASED and bridge matches orch.py", () => {
+void test("end-to-end through scripts/orch shim: released select reaches engine, slice_overrides rolls back, and bridge matches orch.py", () => {
   withFixtures((fx) => {
     const wrapper = join(fx.dir, "engine-wrapper");
     writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${CLI}" "$@"\n`);
@@ -483,15 +483,27 @@ void test("end-to-end through scripts/orch shim: select stays out of RELEASED an
     const runShim = (args: readonly string[], env: NodeJS.ProcessEnv) =>
       spawnSync("/bin/sh", [SHIM, ...args], { cwd: fx.dir, env, encoding: "utf8" });
 
-    // select stays out of RELEASED (no AO_ENGINE -> Python usage error, no discover action)
+    // select is in RELEASED (no AO_ENGINE -> reaches engine and holds for missing discovery cache)
     const defEnv = isoEnv(fx.dir, fx.noSib, { AO_BIN_PATH: wrapper });
-    const pyDef = runPy(["select", ...SELECT_BASE], fx.dir, defEnv);
     const shimDef = runShim(["select", ...SELECT_BASE], defEnv);
-    assert.deepEqual(
-      [shimDef.status, shimDef.stdout, shimDef.stderr],
-      [pyDef.status, pyDef.stdout, pyDef.stderr],
+    assert.equal(shimDef.status, 1, shimDef.stderr);
+    assert.ok(shimDef.stdout.includes("discover"), shimDef.stdout);
+
+    // slice_overrides: {select: python} rolls select back to Python (usage error, no discover action)
+    const ovAssets = join(fx.dir, "override.yaml");
+    writeFileSync(
+      ovAssets,
+      `preferences:\n  runtime:\n    slice_overrides:\n      select: python\n${NO_SIBLING_ASSETS}`,
+      "utf8",
     );
-    assert.ok(!shimDef.stdout.includes("discover"), shimDef.stdout);
+    const ovEnv = isoEnv(fx.dir, ovAssets, { AO_BIN_PATH: wrapper });
+    const pyOv = runPy(["select", ...SELECT_BASE], fx.dir, ovEnv);
+    const shimOv = runShim(["select", ...SELECT_BASE], ovEnv);
+    assert.deepEqual(
+      [shimOv.status, shimOv.stdout, shimOv.stderr],
+      [pyOv.status, pyOv.stdout, pyOv.stderr],
+    );
+    assert.ok(!shimOv.stdout.includes("discover"), shimOv.stdout);
 
     // hybrid through shim: fresh cache injection matches orch.py --available @cache
     const hybNoSib = isoEnv(fx.dir, fx.noSib, { AO_BIN_PATH: wrapper, AO_ENGINE: "hybrid" });
