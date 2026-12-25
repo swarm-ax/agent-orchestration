@@ -1,5 +1,5 @@
 /** The outcome evidence of a ledger, for select calibration and history. */
-export { identityOf, implementationRounds, joinAttempts } from "./join.ts";
+export { identityOf, implementationRounds, joinAttempts, reviewContextOf } from "./join.ts";
 export type { Attempt, Canonical, JoinOptions, Rung, Stamped } from "./join.ts";
 export { HANDBACK_OUTCOMES, itemOf, outcomeRow, stampOf, text } from "./rows.ts";
 export type { Aliases, Item, Row } from "./rows.ts";

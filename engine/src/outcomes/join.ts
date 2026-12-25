@@ -262,6 +262,11 @@ class Join {
     } else if (active) close(attempt, stamp, "stall");
   }
 
+  targetFor(item: Item, model: string): Attempt | undefined {
+    const rung: Rung = [null, this.options.canonical(model), null];
+    return this.reviewTarget(item, rung, null, this.options.now);
+  }
+
   private reviewTarget(
     item: Item,
     rung: Rung,
@@ -328,8 +333,7 @@ function cleanReview(reviews: readonly Stamped[], latest: Row): boolean {
   return head !== null && allClean(same);
 }
 
-/** Python's `Evidence(...).attempts` over the ledger's rows in file order. */
-export function joinAttempts(ledger: Iterable<Row>, options: JoinOptions): Attempt[] {
+function foldLedger(ledger: Iterable<Row>, options: JoinOptions): Join {
   const { aliases, now } = options;
   const dated: Entry[] = [];
   const owners = new Map<string, Set<string>>();
@@ -353,5 +357,27 @@ export function joinAttempts(ledger: Iterable<Row>, options: JoinOptions): Attem
     if (item) join.fold(item, row, entry.pos, entry.stamp);
   }
   for (const attempt of join.attempts) join.active(attempt, now);
-  return join.attempts;
+  return join;
+}
+
+/** Python's `Evidence(...).attempts` over the ledger's rows in file order. */
+export const joinAttempts = (ledger: Iterable<Row>, options: JoinOptions): Attempt[] =>
+  foldLedger(ledger, options).attempts;
+
+/** `Attempt.context()` for the review target of `(item, model)` in `orch_outcomes.review_context`. */
+export function reviewContextOf(
+  ledger: Iterable<Row>,
+  options: JoinOptions,
+  item: Item,
+  model: string,
+): Row {
+  const a = foldLedger(ledger, options).targetFor(item, model);
+  if (!a) return {};
+  const pairs: [string, string | null][] = [
+    ["implementer_effort", a.rung[2]],
+    ["implementer_run", a.run ?? a.selection],
+    ["complexity", a.complexity],
+    ["risk", a.risk],
+  ];
+  return Object.fromEntries(pairs.filter(([, v]) => v !== null));
 }
