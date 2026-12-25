@@ -17,7 +17,13 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
-import { SLICE_A_COMMANDS, dispatchSliceA, dispatchSliceC } from "./entry.ts";
+import {
+  SLICE_A_COMMANDS,
+  SLICE_B_COMMANDS,
+  dispatchSliceA,
+  dispatchSliceB,
+  dispatchSliceC,
+} from "./entry.ts";
 import { tree } from "./host-shape/tree.ts";
 import { due } from "./shadow.ts";
 
@@ -63,6 +69,26 @@ for (const [name, real] of [
 execFileSync(git, ["init", "-q", "-b", "main", work], {
   env: { PATH: process.env.PATH ?? "", HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
 });
+writeFileSync(join(work, "README.md"), "seed\n");
+execFileSync(git, ["add", "README.md"], {
+  cwd: work,
+  env: { PATH: process.env.PATH ?? "", HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
+});
+execFileSync(
+  git,
+  ["-c", "user.name=fx", "-c", "user.email=fx@example.invalid", "commit", "-qm", "seed"],
+  {
+    cwd: work,
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: home,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_DATE: "2026-12-01T00:00:00Z",
+      GIT_COMMITTER_DATE: "2026-12-01T00:00:00Z",
+    },
+  },
+);
+writeFileSync(join(work, "README.md"), "seed\nchanged\n");
 writeFileSync(join(config, "assets.yaml"), "version: 1\n");
 const row = (event: string, more: object) =>
   JSON.stringify({ event, ref: "item-7", role: "implementer", ...more });
@@ -104,6 +130,8 @@ const forms = [
   ["history", "--role", "implementer"],
   ["check"],
   ["check", "--full"],
+  ["scope", "--base", "main"],
+  ["scope", "--base", "main", "--full", "--expect", "*.md"],
 ];
 
 function run(file: string, args: string[], more: Record<string, string> = {}) {
@@ -136,7 +164,12 @@ await test("neither engine writes anything for a listed form", () => {
       nodeAvailable: true,
     };
     const sliceA: readonly string[] = SLICE_A_COMMANDS;
-    const dispatch = sliceA.includes(command) ? dispatchSliceA : dispatchSliceC;
+    const sliceB: readonly string[] = SLICE_B_COMMANDS;
+    const dispatch = sliceA.includes(command)
+      ? dispatchSliceA
+      : sliceB.includes(command)
+        ? dispatchSliceB
+        : dispatchSliceC;
     // A defer would make the proof empty: every form here must be decided. `check` defers by
     // design once the shipped catalog indexes are stale.
     const result = dispatch(command, argv, { cwd: work, route });
@@ -176,9 +209,17 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
     forms.map(() => "same"),
   );
   const used = existsSync(adapters) ? readFileSync(adapters, "utf8").trim().split("\n") : [];
-  // `check` also asks `gh` for its version.
+  // `check` also asks `gh` for its version; `scope` uses read-only git.
+  const readOnly = (line: string) =>
+    line === "gh --version" ||
+    line.startsWith("git rev-parse ") ||
+    line.startsWith("git ls-files ") ||
+    line.startsWith("git --no-replace-objects rev-parse ") ||
+    line.startsWith("git --no-replace-objects merge-base ") ||
+    line.startsWith("git --no-replace-objects diff ") ||
+    line.startsWith("git --no-replace-objects ls-files ");
   assert.deepEqual(
-    used.filter((line) => !line.startsWith("git rev-parse ") && line !== "gh --version"),
+    used.filter((line) => !readOnly(line)),
     [],
   );
 

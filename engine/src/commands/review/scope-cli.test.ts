@@ -67,7 +67,7 @@ void test("missing --base returns argparse usage exit 2", () => {
   assert.equal(result.status, "handled");
   assert.equal(result.exitCode, 2);
   assert.equal(result.stdout, "");
-  assert.match(result.stderr, /the following arguments are required: --base/);
+  assert.ok(result.stderr.includes("the following arguments are required: --base"), result.stderr);
 });
 
 void test("--task silently defers without mutating argv", () => {
@@ -87,7 +87,16 @@ void test("--author, --author-role, and --ref silently defer without mutating ar
     ["--base", repo.base, "--author", "claude:claude-opus-5-5"],
     ["--base", repo.base, "--author-role", "implementer"],
     ["--base", repo.base, "--ref", "item-7"],
-    ["--base", repo.base, "--ref", "item-7", "--author", "codex:gpt-6-2-sol", "--author-role", "implementer"],
+    [
+      "--base",
+      repo.base,
+      "--ref",
+      "item-7",
+      "--author",
+      "codex:gpt-6-2-sol",
+      "--author-role",
+      "implementer",
+    ],
   ]) {
     expectDefer(args, repo.dir, "scope implementation receipt needs Python");
   }
@@ -109,7 +118,11 @@ void test("compatibility warnings and unreadable policy silently defer; invalid 
   const unreadable = makeRepo("unreadable-policy");
   mkdirSync(join(unreadable.dir, ".agents"), { recursive: true });
   symlinkSync(join(box, "does-not-exist"), join(unreadable.dir, ".agents/orchestration.md"));
-  expectDefer(["--base", unreadable.base], unreadable.dir, "scope compatibility warning needs Python");
+  expectDefer(
+    ["--base", unreadable.base],
+    unreadable.dir,
+    "scope compatibility warning needs Python",
+  );
 
   const invalid = makeRepo(
     "invalid-skill",
@@ -133,35 +146,70 @@ void test("read-only diff runs compact and --full with zero budgets respected", 
   assert.deepEqual(compact, { status: "handled", exitCode: 0, stdout: "action: ok\n", stderr: "" });
 
   const full = runScopeCommand(
-    ["--base", repo.base, "--head", repo.head, "--max-files", "0", "--max-lines", "0", "--expect", "docs/**", "--full"],
+    [
+      "--base",
+      repo.base,
+      "--head",
+      repo.head,
+      "--max-files",
+      "0",
+      "--max-lines",
+      "0",
+      "--expect",
+      "docs/**",
+      "--full",
+    ],
     { cwd: repo.dir, env: cleanEnv(), home: box },
   );
   assert.equal(full.status, "handled");
   assert.equal(full.exitCode, 0);
   assert.equal(full.stderr, "");
-  assert.match(full.stdout, /^base: /m);
-  assert.match(full.stdout, /^files: 1\/0$/m);
-  assert.match(full.stdout, /^lines: 1\/0$/m);
-  assert.match(full.stdout, /^outside --expect: src\/app\.ts$/m);
-  assert.match(full.stdout, /^action: trim: ask the implementer to justify or drop: src\/app\.ts; over budget: files 1>0, lines 1>0$/m);
+  const lines = full.stdout.split("\n");
+  assert.ok(
+    lines.some((line) => line.startsWith("base: ")),
+    full.stdout,
+  );
+  assert.ok(lines.includes("files: 1/0"), full.stdout);
+  assert.ok(lines.includes("lines: 1/0"), full.stdout);
+  assert.ok(lines.includes("outside --expect: src/app.ts"), full.stdout);
+  assert.ok(
+    lines.includes(
+      "action: trim: ask the implementer to justify or drop: src/app.ts; over budget: files 1>0, lines 1>0",
+    ),
+    full.stdout,
+  );
 });
 
 void test("unsafe base, invalid --expect glob, and non-UTF-8 diff paths silently defer", () => {
   const repo = makeRepo("edge-defers");
   expectDefer(["--base", "..main"], repo.dir, "scope unsafe base needs Python");
-  expectDefer(["--base", "-main"], repo.dir, "scope unsafe base needs Python");
+  expectDefer(["--base=-main"], repo.dir, "flag value needs argparse");
   expectDefer(["--base", "a b"], repo.dir, "scope unsafe base needs Python");
-  expectDefer(["--base", repo.base, "--expect", "[z-a]"], repo.dir, "scope invalid --expect glob needs Python");
+  expectDefer(
+    ["--base", repo.base, "--expect", "[z-a]"],
+    repo.dir,
+    "scope invalid --expect glob needs Python",
+  );
 
   const nonUtf8: Exec = (req: ExecRequest) => {
     if (req.args.includes("rev-parse") && req.args.includes("--is-inside-work-tree")) {
       return { kind: "exit", status: 0, stdout: Buffer.from("true\n"), stderr: Buffer.alloc(0) };
     }
     if (req.args.includes("rev-parse")) {
-      return { kind: "exit", status: 0, stdout: Buffer.from(`${repo.head}\n`), stderr: Buffer.alloc(0) };
+      return {
+        kind: "exit",
+        status: 0,
+        stdout: Buffer.from(`${repo.head}\n`),
+        stderr: Buffer.alloc(0),
+      };
     }
     if (req.args.includes("merge-base")) {
-      return { kind: "exit", status: 0, stdout: Buffer.from(`${repo.base}\n`), stderr: Buffer.alloc(0) };
+      return {
+        kind: "exit",
+        status: 0,
+        stdout: Buffer.from(`${repo.base}\n`),
+        stderr: Buffer.alloc(0),
+      };
     }
     if (req.args.includes("diff")) {
       return {
@@ -214,7 +262,8 @@ void test("empty --head and non-git dir return exit 1 without crashing", () => {
   assert.deepEqual(emptyHead, {
     status: "handled",
     exitCode: 1,
-    stdout: "action: pass --head with a full commit SHA available in the repository and rerun scope\n",
+    stdout:
+      "action: pass --head with a full commit SHA available in the repository and rerun scope\n",
     stderr: "",
   });
 
@@ -245,6 +294,7 @@ void test("untracked dangling symlink and directory count as 0 lines", () => {
   });
   assert.equal(res.status, "handled");
   assert.equal(res.exitCode, 0);
-  assert.match(res.stdout, /^stray: bin\.log, dangling\.tmp$/m);
-  assert.match(res.stdout, /^lines: 1$/m);
+  const lines = res.stdout.split("\n");
+  assert.ok(lines.includes("stray: bin.log, dangling.tmp"), res.stdout);
+  assert.ok(lines.includes("lines: 1"), res.stdout);
 });

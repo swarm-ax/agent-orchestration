@@ -52,7 +52,10 @@ function makeFixture(name: string, opts: { dirty?: boolean; policy?: string } = 
 
   // Commit 2: rename, edit, add manifest, add binary, add stray
   git("mv", "src/old.ts", "src/new.ts");
-  writeFileSync(join(dir, "src/new.ts"), "export const a = 1;\nexport const b = 3;\nexport const c = 4;\n");
+  writeFileSync(
+    join(dir, "src/new.ts"),
+    "export const a = 1;\nexport const b = 3;\nexport const c = 4;\n",
+  );
   writeFileSync(join(dir, "src/deep/util.ts"), "export const u = 1;\n");
   writeFileSync(join(dir, "package.json"), '{"name":"fx"}\n');
   writeFileSync(join(dir, "icon.png"), Buffer.from([0x89, 0x50, 0x4e, 0x00, 0x0a]));
@@ -95,6 +98,7 @@ mkdirSync(plainDir, { recursive: true });
 const DRIVER = String.raw`
 import contextlib, io, json, os, sys
 sys.path.insert(0, sys.argv[1])
+sys.argv = ["orch.py"]
 import orch
 cases = json.load(sys.stdin)
 out = []
@@ -107,6 +111,9 @@ for case in cases:
             code = orch.main(case["argv"])
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 1
+    except Exception as exc:
+        code = -1
+        stderr.write(type(exc).__name__)
     out.append([code, stdout.getvalue(), stderr.getvalue()])
 os.chdir(orig)
 json.dump(out, sys.stdout)
@@ -123,7 +130,58 @@ function makeRng(seed: number) {
     return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
   };
 }
-const pick = <T>(rng: () => number, items: readonly T[]): T => items[Math.floor(rng() * items.length)] as T;
+const pick = <T>(rng: () => number, items: readonly T[]): T =>
+  items[Math.floor(rng() * items.length)] as T;
+
+function deferredCase(rng: () => number): Case {
+  const kind = pick(rng, ["task", "author", "ref", "unknown", "outdated", "unsafe"] as const);
+  if (kind === "task") {
+    return {
+      cwd: cleanRepo.dir,
+      argv: [
+        "scope",
+        "--base",
+        cleanRepo.base,
+        "--task",
+        pick(rng, ["implementation", "confirmation"]),
+      ],
+      validReadOnly: false,
+    };
+  }
+  if (kind === "author") {
+    return {
+      cwd: cleanRepo.dir,
+      argv: ["scope", "--base", cleanRepo.base, "--author", "claude:claude-opus-5-5"],
+      validReadOnly: false,
+    };
+  }
+  if (kind === "ref") {
+    return {
+      cwd: cleanRepo.dir,
+      argv: ["scope", "--base", cleanRepo.base, "--ref", "item-7"],
+      validReadOnly: false,
+    };
+  }
+  if (kind === "unknown") {
+    return {
+      cwd: unknownPolicyRepo.dir,
+      argv: ["scope", "--base", unknownPolicyRepo.base],
+      validReadOnly: false,
+    };
+  }
+  if (kind === "outdated") {
+    return {
+      cwd: outdatedPolicyRepo.dir,
+      argv: ["scope", "--base", outdatedPolicyRepo.base],
+      validReadOnly: false,
+    };
+  }
+  return {
+    cwd: cleanRepo.dir,
+    argv: ["scope", "--base", pick(rng, ["..main", "-main", "a b"])],
+    validReadOnly: false,
+  };
+}
 
 void test("differential parity across >= 3,000 scope ops against real Python", () => {
   const rng = makeRng(0x617b7a03);
@@ -140,60 +198,69 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
     // Targeted edge & defer rows
     { cwd: plainDir, argv: ["scope", "--base", "main"], validReadOnly: true },
     { cwd: cleanRepo.dir, argv: ["scope"], validReadOnly: false },
-    { cwd: cleanRepo.dir, argv: ["scope", "--base", cleanRepo.base, "--head", ""], validReadOnly: true },
-    { cwd: cleanRepo.dir, argv: ["scope", "--base", cleanRepo.base, "--head", "not-a-sha"], validReadOnly: true },
+    {
+      cwd: cleanRepo.dir,
+      argv: ["scope", "--base", cleanRepo.base, "--head", ""],
+      validReadOnly: true,
+    },
+    {
+      cwd: cleanRepo.dir,
+      argv: ["scope", "--base", cleanRepo.base, "--head", "not-a-sha"],
+      validReadOnly: true,
+    },
     { cwd: cleanRepo.dir, argv: ["scope", "--base", "missing-ref-xyz"], validReadOnly: true },
     { cwd: cleanRepo.dir, argv: ["scope", "--base", "..main"], validReadOnly: false },
-    { cwd: cleanRepo.dir, argv: ["scope", "--base", cleanRepo.base, "--expect", "[z-a]"], validReadOnly: false },
-    { cwd: cleanRepo.dir, argv: ["scope", "--base", cleanRepo.base, "--task", "implementation", "--role", "orchestrator", "--risk", "low"], validReadOnly: false },
-    { cwd: cleanRepo.dir, argv: ["scope", "--base", cleanRepo.base, "--ref", "item-7", "--author", "claude:claude-opus-5-5", "--author-role", "implementer"], validReadOnly: false },
-    { cwd: unknownPolicyRepo.dir, argv: ["scope", "--base", unknownPolicyRepo.base], validReadOnly: false },
-    { cwd: outdatedPolicyRepo.dir, argv: ["scope", "--base", outdatedPolicyRepo.base], validReadOnly: false },
+    {
+      cwd: cleanRepo.dir,
+      argv: ["scope", "--base", cleanRepo.base, "--expect", "[z-a]"],
+      validReadOnly: false,
+    },
+    {
+      cwd: cleanRepo.dir,
+      argv: [
+        "scope",
+        "--base",
+        cleanRepo.base,
+        "--task",
+        "implementation",
+        "--role",
+        "orchestrator",
+        "--risk",
+        "low",
+      ],
+      validReadOnly: false,
+    },
+    {
+      cwd: cleanRepo.dir,
+      argv: [
+        "scope",
+        "--base",
+        cleanRepo.base,
+        "--ref",
+        "item-7",
+        "--author",
+        "claude:claude-opus-5-5",
+        "--author-role",
+        "implementer",
+      ],
+      validReadOnly: false,
+    },
+    {
+      cwd: unknownPolicyRepo.dir,
+      argv: ["scope", "--base", unknownPolicyRepo.base],
+      validReadOnly: false,
+    },
+    {
+      cwd: outdatedPolicyRepo.dir,
+      argv: ["scope", "--base", outdatedPolicyRepo.base],
+      validReadOnly: false,
+    },
   ];
 
   // Generate 3,000+ randomized ops
   while (cases.length < 3050) {
-    const roll = rng();
-    if (roll < 0.02) {
-      // Deferred forms
-      const kind = pick(rng, ["task", "author", "ref", "unknown", "outdated", "unsafe"] as const);
-      if (kind === "task") {
-        cases.push({
-          cwd: cleanRepo.dir,
-          argv: ["scope", "--base", cleanRepo.base, "--task", pick(rng, ["implementation", "confirmation"])],
-          validReadOnly: false,
-        });
-      } else if (kind === "author") {
-        cases.push({
-          cwd: cleanRepo.dir,
-          argv: ["scope", "--base", cleanRepo.base, "--author", "claude:claude-opus-5-5"],
-          validReadOnly: false,
-        });
-      } else if (kind === "ref") {
-        cases.push({
-          cwd: cleanRepo.dir,
-          argv: ["scope", "--base", cleanRepo.base, "--ref", "item-7"],
-          validReadOnly: false,
-        });
-      } else if (kind === "unknown") {
-        cases.push({
-          cwd: unknownPolicyRepo.dir,
-          argv: ["scope", "--base", unknownPolicyRepo.base],
-          validReadOnly: false,
-        });
-      } else if (kind === "outdated") {
-        cases.push({
-          cwd: outdatedPolicyRepo.dir,
-          argv: ["scope", "--base", outdatedPolicyRepo.base],
-          validReadOnly: false,
-        });
-      } else {
-        cases.push({
-          cwd: cleanRepo.dir,
-          argv: ["scope", "--base", pick(rng, ["..main", "-main", "a b"])],
-          validReadOnly: false,
-        });
-      }
+    if (rng() < 0.02) {
+      cases.push(deferredCase(rng));
       continue;
     }
 
@@ -201,7 +268,7 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
     const base = pick(rng, [r.base, r.mid, r.head, "HEAD", "main", "main~1", "missing-branch"]);
     const useRepoFlag = rng() < 0.4;
     const argv: string[] = ["scope", rng() < 0.5 ? "--base" : `--base=${base}`];
-    if (!argv[1]?.includes("=")) argv.push(base);
+    if (argv[1] === "--base") argv.push(base);
     if (useRepoFlag) {
       argv.push(pick(rng, ["--repo", "--repo-dir"]), rng() < 0.5 ? "." : r.dir);
     }
@@ -218,12 +285,16 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
     cases.push({ cwd: useRepoFlag ? plainDir : r.dir, argv, validReadOnly: true });
   }
 
-  const pyRes = spawnSync("python3", ["-c", DRIVER, join(root, "skills/agent-orchestration/scripts")], {
-    input: JSON.stringify(cases.map(({ cwd, argv }) => ({ cwd, argv }))),
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    env: { ...gitEnv, PYTHONDONTWRITEBYTECODE: "1", NO_COLOR: "1" },
-  });
+  const pyRes = spawnSync(
+    "python3",
+    ["-c", DRIVER, join(root, "skills/agent-orchestration/scripts")],
+    {
+      input: JSON.stringify(cases.map(({ cwd, argv }) => ({ cwd, argv }))),
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      env: { ...gitEnv, PYTHONDONTWRITEBYTECODE: "1", NO_COLOR: "1" },
+    },
+  );
   assert.equal(pyRes.status, 0, pyRes.stderr);
   const oracle = JSON.parse(pyRes.stdout) as [number, string, string][];
 

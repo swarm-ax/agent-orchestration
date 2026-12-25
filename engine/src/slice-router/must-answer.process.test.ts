@@ -8,8 +8,10 @@ import test, { after } from "node:test";
 
 import {
   SLICE_A_COMMANDS,
+  SLICE_B_COMMANDS,
   SLICE_C_COMMANDS,
   dispatchSliceA,
+  dispatchSliceB,
   dispatchSliceC,
   type SliceCResult,
 } from "./entry.ts";
@@ -96,7 +98,11 @@ function port(command: string, argv: string[]): SliceCResult {
     nativeAvailable: true,
     nodeAvailable: true,
   };
-  const dispatch = within(SLICE_A_COMMANDS, command) ? dispatchSliceA : dispatchSliceC;
+  const dispatch = within(SLICE_A_COMMANDS, command)
+    ? dispatchSliceA
+    : within(SLICE_B_COMMANDS, command)
+      ? dispatchSliceB
+      : dispatchSliceC;
   return guardDefer([command, ...argv], () => dispatch(command, argv, { cwd: work, route }));
 }
 
@@ -146,7 +152,7 @@ function comparable({ outcome, files, ran }: Run): Pick<Run, "outcome" | "files"
 
 void test("the list covers every dispatcher command and every documented form", () => {
   const listed = new Set(forms.map((form) => form.args[0]));
-  for (const command of [...SLICE_A_COMMANDS, ...SLICE_C_COMMANDS])
+  for (const command of [...SLICE_A_COMMANDS, ...SLICE_B_COMMANDS, ...SLICE_C_COMMANDS])
     assert.ok(listed.has(command), `add a form for ${command} to host-shape/must-answer.json`);
   // Each mention's flags, selector values and subcommand must meet in one row. Other values are
   // picked by hand; prose naming a flag without its command is not seen.

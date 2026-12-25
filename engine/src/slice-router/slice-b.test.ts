@@ -63,36 +63,60 @@ void test("SLICE_B_COMMANDS contains only scope and PORTED_COMMANDS includes it"
 });
 
 void test("dispatcher respects router engine, overrides, and command membership", () => {
-  assert.deepEqual(
-    dispatchSliceB("scope", ["--base", repo.base], ctx({ assets: {} })),
-    { status: "defer", reason: "runtime engine python" },
-  );
+  assert.deepEqual(dispatchSliceB("scope", ["--base", repo.base], ctx({ assets: {} })), {
+    status: "defer",
+    reason: "runtime engine python",
+  });
   assert.deepEqual(
     dispatchSliceB(
       "scope",
       ["--base", repo.base],
-      ctx({ assets: { preferences: { runtime: { engine: "ts", slice_overrides: { scope: "python" } } } } }),
+      ctx({
+        assets: {
+          preferences: { runtime: { engine: "ts", slice_overrides: { scope: "python" } } },
+        },
+      }),
     ),
     { status: "defer", reason: "explicit override" },
   );
-  assert.deepEqual(
-    dispatchSliceB("select", [], ctx()),
-    { status: "defer", reason: "not a Slice B command" },
-  );
+  assert.deepEqual(dispatchSliceB("select", [], ctx()), {
+    status: "defer",
+    reason: "not a Slice B command",
+  });
 });
 
 void test("dispatcher runs scope, preserves silent defers, and catches thrown errors", () => {
   const ok = dispatchSliceB("scope", ["--base", repo.base], ctx());
   assert.deepEqual(ok, { status: "handled", exitCode: 0, stdout: "action: ok\n", stderr: "" });
 
-  const deferred = dispatchSliceB("scope", ["--base", repo.base, "--task", "implementation"], ctx());
+  const deferred = dispatchSliceB(
+    "scope",
+    ["--base", repo.base, "--task", "implementation"],
+    ctx(),
+  );
   assert.deepEqual(deferred, { status: "defer", reason: "scope --task needs Python" });
 
-  const boom = dispatchSliceB(
+  const execThrows = dispatchSliceB(
     "scope",
     ["--base", repo.base],
-    ctx({}, { exec: () => { throw new Error("boom"); } }),
+    ctx(
+      {},
+      {
+        exec: () => {
+          throw new Error("boom");
+        },
+      },
+    ),
   );
+  assert.deepEqual(execThrows, { status: "defer", reason: "scope diff needs Python" });
+
+  const badCtx = ctx();
+  Object.defineProperty(badCtx, "home", {
+    get: () => {
+      throw new Error("boom");
+    },
+  });
+  const boom = dispatchSliceB("scope", ["--base", repo.base], badCtx);
   assert.deepEqual(boom, { status: "defer", reason: "handler failed: boom" });
 });
 
@@ -141,9 +165,17 @@ void test("shadow FORMS accepts only read-only scope forms", () => {
     ["scope", "--base", "--author"],
   ];
   for (const argv of allowed) {
-    assert.equal(due(env, argv, repo.dir, () => 0), "compare", argv.join(" "));
+    assert.equal(
+      due(env, argv, repo.dir, () => 0),
+      "compare",
+      argv.join(" "),
+    );
   }
   for (const argv of rejected) {
-    assert.equal(due(env, argv, repo.dir, () => 0), undefined, argv.join(" "));
+    assert.equal(
+      due(env, argv, repo.dir, () => 0),
+      undefined,
+      argv.join(" "),
+    );
   }
 });

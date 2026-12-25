@@ -11,5 +11,7 @@ export type {
 } from "./router.ts";
 export { SLICE_A_COMMANDS, dispatchSliceA } from "./slice-a.ts";
 export type { SliceACommand, SliceAContext, SliceAResult } from "./slice-a.ts";
+export { SLICE_B_COMMANDS, dispatchSliceB, isSliceB } from "./slice-b.ts";
+export type { SliceBCommand, SliceBContext, SliceBResult } from "./slice-b.ts";
 export { SLICE_C_COMMANDS, dispatchSliceC } from "./slice-c.ts";
 export type { SliceCCommand, SliceCContext, SliceCResult } from "./slice-c.ts";

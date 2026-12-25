@@ -98,6 +98,13 @@ const REASONS: ReadonlySet<string> = new Set([
   "invalid override",
   "home directory unknown",
   "git unavailable for the checkout root",
+  "not a Slice B command",
+  "scope --task needs Python",
+  "scope compatibility warning needs Python",
+  "scope diff needs Python",
+  "scope implementation receipt needs Python",
+  "scope invalid --expect glob needs Python",
+  "scope unsafe base needs Python",
   // The handlers of the approved stages.
   "--now form needs Python",
   "--repo is not a directory",
