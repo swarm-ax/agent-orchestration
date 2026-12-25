@@ -98,12 +98,32 @@ void test("a pending signal, a spawn failure and a lossy argument each resolve w
     assert.deepEqual([result.status, result.stdout, result.stderr], expected);
   }
   // Without python3 on PATH, the spawn fails after it returns: an error, then a close at -2.
+  const noPythonAction =
+    'action: Python is unavailable. Run sh "skills/agent-orchestration/scripts/orch" install on a connected host or follow references/no-python.md';
   const missing = spawnSync(process.execPath, ["--input-type=module", "--eval", waiting(["x"])], {
     encoding: "utf8",
     env: { ...process.env, PATH: join(shims, "nowhere") },
   });
   assert.deepEqual(
     [missing.status, missing.stdout, missing.stderr],
-    [1, "", "Cannot run Python dispatcher: spawn python3 ENOENT\nafter 1 1\n"],
+    [1, "", `Cannot run Python dispatcher: spawn python3 ENOENT\n${noPythonAction}\nafter 1 1\n`],
+  );
+  // The --rpc path keeps its JSON error and omits the CLI action line.
+  const missingRpc = spawnSync(
+    process.execPath,
+    ["--input-type=module", "--eval", waiting(["--rpc"])],
+    { encoding: "utf8", env: { ...process.env, PATH: join(shims, "nowhere") } },
+  );
+  assert.deepEqual(
+    [missingRpc.status, missingRpc.stdout, missingRpc.stderr],
+    [
+      1,
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32603, message: "Cannot start Python dispatcher" },
+      }) + "\n",
+      "Cannot run Python dispatcher: spawn python3 ENOENT\nafter 1 1\n",
+    ],
   );
 });

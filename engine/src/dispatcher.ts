@@ -177,11 +177,16 @@ function launch(
   return undefined;
 }
 
+const noPythonAction =
+  'action: Python is unavailable. Run sh "skills/agent-orchestration/scripts/orch" install on a connected host or follow references/no-python.md';
+
 function spawnFailure(rpc: boolean, cause: unknown): void {
   console.error("Cannot run Python dispatcher:", cause instanceof Error ? cause.message : cause);
   if (rpc) {
     const error = { code: -32603, message: "Cannot start Python dispatcher" };
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error }) + "\n");
+  } else if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
+    console.error(noPythonAction);
   }
   process.exitCode = 1;
 }
