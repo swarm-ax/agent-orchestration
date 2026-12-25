@@ -8,28 +8,36 @@ import { deferNow } from "../shared/result.ts";
 
 const providersFlow = pythonRegex(String.raw`^providers:\s*\S`);
 const followupsFlow = pythonRegex(String.raw`^followups:\s*([\[{].*)\Z`);
+const intFloat = pythonRegex(String.raw`(?:^|[\s\[{,:])-?[0-9]+\.0+(?=\Z|[\s\]},])`);
 
-function unquotedChars(line: string): [number, string][] {
-  const out: [number, string][] = [];
+function unquotedChars(line: string): { chars: [number, string][]; masked: string } {
+  const chars: [number, string][] = [];
+  let masked = "";
   let quote: string | undefined;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i] ?? "";
     const esc =
       (quote === "'" && ch === "'" && line[i + 1] === "'") || (quote === '"' && ch === "\\");
     if (esc) {
+      masked += "qq";
       i++;
       continue;
     }
-    if (quote !== undefined) quote = ch === quote ? undefined : quote;
-    else if (ch === '"' || ch === "'") quote = ch;
-    else out.push([i, ch]);
+    const opens = (ch === '"' || ch === "'") && (i === 0 || " \t[{,:".includes(line[i - 1] ?? ""));
+    if (quote !== undefined || opens) {
+      quote = quote === undefined ? ch : ch === quote ? undefined : quote;
+      masked += "q";
+    } else {
+      chars.push([i, ch]);
+      masked += ch;
+    }
   }
-  return quote === undefined ? out : [...out, [-1, ""]];
+  return { chars: quote === undefined ? chars : [...chars, [-1, ""]], masked };
 }
 
-function hasNodeMarker(line: string): boolean {
+function hasNodeMarker(line: string, chars: [number, string][]): boolean {
   let expects = false;
-  for (const [i, ch] of unquotedChars(line)) {
+  for (const [i, ch] of chars) {
     if (i === -1) return false;
     if (
       ":,[{".includes(ch) ||
@@ -46,7 +54,7 @@ function hasNodeMarker(line: string): boolean {
 
 function flowClosed(text: string): boolean {
   const stack: string[] = [];
-  for (const [i, ch] of unquotedChars(text)) {
+  for (const [i, ch] of unquotedChars(text).chars) {
     if (i === -1) return false;
     if (ch === "[" || ch === "{") stack.push(ch === "[" ? "]" : "}");
     else if ((ch === "]" || ch === "}") && stack.pop() !== ch) return false;
@@ -64,13 +72,14 @@ export function admitAssetsText(text: string): string {
     if (providersFlow.test(code)) deferNow("flow-style providers");
     const followup = followupsFlow.exec(code)?.[1];
     if (followup !== undefined && !flowClosed(followup)) deferNow("multi-line flow followups");
-    if (hasNodeMarker(code)) deferNow("assets use YAML node syntax");
+    const { chars, masked } = unquotedChars(code);
+    if (hasNodeMarker(code, chars)) deferNow("assets use YAML node syntax");
+    if (intFloat.test(masked)) deferNow("integer float in assets");
   }
   return text;
 }
 
 function validateAliases(id: string, raw: YamlValue | undefined, aliases: Map<string, string>) {
-  if (raw === undefined || raw === null) return;
   if (!Array.isArray(raw)) deferNow("invalid or scoped provider aliases");
   for (const alias of raw) {
     if (typeof alias !== "string" || !PROVIDER_ID.test(alias)) deferNow("invalid provider aliases");
@@ -91,7 +100,8 @@ function validateProviders(value: YamlValue | undefined): void {
     const key = casefold(interpreted(id));
     if (ids.has(key)) deferNow("duplicate provider id");
     ids.set(key, id);
-    validateAliases(id, (entry as YamlMap).get("aliases"), aliases);
+    if ((entry as YamlMap).has("aliases"))
+      validateAliases(id, (entry as YamlMap).get("aliases"), aliases);
   }
   for (const [k, owner] of aliases)
     if (ids.has(k) && ids.get(k) !== owner) deferNow("ambiguous provider alias");

@@ -91,6 +91,8 @@ export function topSectionSpan(
 
 /** Port of Python `_yaml_scalar`. */
 export function yamlScalar(value: YamlScalarInput): string {
+  if (value !== null && typeof (value as unknown) === "object")
+    deferNow("non-scalar value in list or mapping");
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "number") return formatNumber(value);
   const text = value ?? "None";
