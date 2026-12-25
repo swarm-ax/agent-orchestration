@@ -24,8 +24,6 @@ import {
   type GateLike,
   type PreSlice,
   type RC,
-  type RevApp,
-  type RevEv,
 } from "./entry-p9b1.ts";
 import * as ld from "./entry.ts";
 
@@ -61,9 +59,10 @@ interface RepoFixture {
 
 function makeRepoFixture(policyMd: string): RepoFixture {
   const dir = mkdtempSync(join(tmpdir(), "p9b1-proc-"));
-  const [home, repo, bare, state] = ["home", "demo", "origin.git", "state"].map((s) =>
-    join(dir, s),
-  );
+  const home = join(dir, "home");
+  const repo = join(dir, "demo");
+  const bare = join(dir, "origin.git");
+  const state = join(dir, "state");
   for (const d of [home, repo, bare, state]) mkdirSync(d, { recursive: true });
   git(bare, ["init", "--bare", "-b", "main"]);
   git(repo, ["init", "-b", "main"]);
@@ -115,7 +114,7 @@ function runP9b1Local(
     fx.assets,
   );
   assert.equal(parsed.ok, true);
-  const assets = parsed.ok ? parsed.assets : new Map();
+  const assets = parsed.assets;
   const a: ld.LandArgs = {
     ref: "item-1",
     risk: "low",
@@ -127,14 +126,23 @@ function runP9b1Local(
     ...extra,
   };
   const readJson = nodeReadJson(fx.env, fx.repo);
+  const reminders: Array<{ fn: () => string | readonly string[] | null; prefix: string }> = [];
+  const flushReminders = () => {
+    for (const r of reminders.splice(0)) {
+      const msg = r.fn();
+      const items = msg === null ? [] : Array.isArray(msg) ? msg : [msg];
+      for (const line of items) emit(`${r.prefix}${line}`);
+    }
+  };
   const gate: GateLike = {
     landingDecision: null,
-    deferReminder: () => undefined,
+    deferReminder: (fn, prefix = "advisory") => void reminders.push({ fn, prefix }),
     hold: (_r, act, _rec, em = emit) => {
+      flushReminders();
       if (act !== undefined && act !== null && act !== "") em(`action: ${act}`);
       return 3;
     },
-    recordPassed: () => undefined,
+    recordPassed: () => flushReminders(),
   };
   const preFacts = nodePreflightFacts(envO, { repoDir: fx.repo, assets, emit, ledgerPath: ledger });
   const li = ld.landingInputs({
@@ -206,8 +214,8 @@ function runP9b1Local(
       return {
         kind: "exit",
         status: r.status ?? 1,
-        stdout: Buffer.from(r.stdout ?? ""),
-        stderr: Buffer.from(r.stderr ?? ""),
+        stdout: Buffer.from(r.stdout),
+        stderr: Buffer.from(r.stderr),
       };
     },
     recheck: { lock: (_d, w) => w(), revision: () => null, refreshLocked: () => undefined },
@@ -215,10 +223,10 @@ function runP9b1Local(
   };
   const ev = nodeReviewEvidence(rc, null, emit);
   if (typeof ev === "number") return { exitCode: ev, stdout: lines.map((l) => `${l}\n`).join("") };
-  const app = nodeReviewApproval(rc, ev as RevEv, null, emit);
+  const app = nodeReviewApproval(rc, ev, null, emit);
   if (typeof app === "number")
     return { exitCode: app, stdout: lines.map((l) => `${l}\n`).join("") };
-  const exitCode = nodeApprovedLanding(rc, ev as RevEv, app as RevApp, [null, null], emit);
+  const exitCode = nodeApprovedLanding(rc, ev, app, [null, null], emit);
   return { exitCode, stdout: lines.map((l) => `${l}\n`).join("") };
 }
 

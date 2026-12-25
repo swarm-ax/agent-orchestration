@@ -36,8 +36,9 @@ import {
   type RC,
   type RevEv,
 } from "./entry-p9b1.ts";
-import type { LandingPolicy } from "./entry.ts";
 import { PyOSError, PyValueError } from "./forge/entry.ts";
+
+type LandingPolicy = RC["pol"]["lp"];
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
