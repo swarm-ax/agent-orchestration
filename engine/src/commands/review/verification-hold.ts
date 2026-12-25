@@ -7,6 +7,7 @@
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { orchCommand } from "../landing/command.ts";
 import { pyDumps } from "../landing/forge/executable.ts";
+import type { PyJson } from "../landing/forge/py-json.ts";
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
@@ -58,7 +59,7 @@ export function verificationAction(input: VerificationInput, row: Row): string {
     `outside the implementer's family and run ${select}; ` +
     `dispatch a full review covering the items and record with ${review}`;
   if (!ranged) return action;
-  const waiver = new Map<string, string | string[]>([
+  const waiver = new Map<string, PyJson>([
     ["repo", repo],
     ["ref", ref],
     ["base", base],

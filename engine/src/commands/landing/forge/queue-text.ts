@@ -125,16 +125,19 @@ export function notAdmittedReason(
   const text = typeof reason === "string" ? forgeMessage(reason) : "";
   if (pending === undefined) return text;
   // `", ".join(pending)`: a list's items, a str's characters or a dict's keys, each a str.
-  const names = isList(pending)
+  const names: readonly PyJson[] = isList(pending)
     ? pending
     : typeof pending === "string"
       ? Array.from(pending)
       : isDict(pending)
         ? [...pending.keys()]
         : [null];
-  if (!names.every((name) => typeof name === "string"))
-    throw new Defer("Python fails joining these pending checks");
-  return `required checks pending on ${head} (${names.join(", ")})`;
+  const texts: string[] = [];
+  for (const name of names) {
+    if (typeof name !== "string") throw new Defer("Python fails joining these pending checks");
+    texts.push(name);
+  }
+  return `required checks pending on ${head} (${texts.join(", ")})`;
 }
 
 /** `"removed: " + core._shown(" ".join(reason.split()), 200)`. */

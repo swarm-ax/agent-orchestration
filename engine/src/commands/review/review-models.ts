@@ -206,12 +206,10 @@ function identityKeys(model: CatalogModel, known: ReadonlySet<string> = new Set(
   const none = new Set<string>();
   if (model.get("coordinator") === true || !yamlTruthy(model.get("id"))) return none;
   if (listed !== undefined && listed !== null && !Array.isArray(listed)) return none;
+  const rawValues = [model.get("id"), model.get("name")];
+  if (Array.isArray(listed)) for (const alias of listed) rawValues.push(alias);
   const keys = new Set<string>();
-  for (const raw of [
-    model.get("id"),
-    model.get("name"),
-    ...(Array.isArray(listed) ? listed : []),
-  ]) {
+  for (const raw of rawValues) {
     if (raw !== undefined && raw !== null && typeof raw !== "string") return none;
     if (raw === undefined || raw === null || raw === "") continue;
     const name = folded(raw).replace(SUFFIX, "");
@@ -226,8 +224,10 @@ function identityKeys(model: CatalogModel, known: ReadonlySet<string> = new Set(
 /** `spellings(model)` (orch_review_policy): its id and aliases, normalized. */
 function spellings(model: CatalogModel): Set<string> {
   const listed = model.get("aliases");
+  const rawValues = [model.get("id")];
+  if (Array.isArray(listed)) for (const alias of listed) rawValues.push(alias);
   const keys = new Set<string>();
-  for (const raw of [model.get("id"), ...(Array.isArray(listed) ? listed : [])])
+  for (const raw of rawValues)
     if (typeof raw === "string" && norm(ascii(raw)) !== "") keys.add(norm(raw));
   return keys;
 }

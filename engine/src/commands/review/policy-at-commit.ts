@@ -26,7 +26,9 @@ function tree(git: Git, rev: string, paths: readonly string[]): Map<string, Entr
     const row = raw.subarray(start, at);
     start = at + 1;
     const tab = row.indexOf(9);
-    const [mode, , sha] = tab < 0 ? [] : ascii.decode(row.subarray(0, tab)).split(" ");
+    const parts = tab < 0 ? [] : ascii.decode(row.subarray(0, tab)).split(" ");
+    const mode = parts[0];
+    const sha = parts[2];
     if (mode !== undefined && sha !== undefined)
       map.set(ascii.decode(row.subarray(tab + 1)), [mode, sha]);
   }

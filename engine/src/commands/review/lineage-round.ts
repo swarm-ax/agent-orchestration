@@ -206,8 +206,13 @@ export function uncertified(input: CertifyInput, independence?: Independence): s
 
 /** The store as seen inside its own transaction, so each record joins it. */
 export function joined(store: StateStore, db: DatabaseSync): StateStore {
-  const inline = <T>(fn: (connection: DatabaseSync) => T): T => fn(db);
-  return { db, path: store.path, read: inline, tx: inline, close: () => undefined };
+  return {
+    db,
+    path: store.path,
+    read: (fn) => fn(db),
+    tx: (fn) => fn(db),
+    close: () => undefined,
+  };
 }
 
 /**

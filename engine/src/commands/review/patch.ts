@@ -47,6 +47,12 @@ const unavailable = (read: Unavailable, row: Row, retry: Retry): Patched => ({
  * `record_patch`: a clean-tree range records its patch id; an ordinary round charges one round unless
  * its patch is unchanged from the last earlier round (a pure rebase), which it then preserves.
  */
+function copyTarget(target: readonly [unknown, unknown, unknown]): unknown[] {
+  const out: unknown[] = [];
+  for (const part of target) out.push(part);
+  return out;
+}
+
 function patchFields(
   row: Row,
   earlier: readonly Row[],
@@ -71,7 +77,7 @@ function patchFields(
   const prior = earlier.findLast((other) => !truthy(other.cap_decision)) ?? {};
   const observed = hooks.observe({ ...row, ...fields }, prior);
   if ("missing" in observed) return unavailable(observed, { ...row, ...fields }, hooks.retry);
-  if (observed.target) fields.version_target = [...observed.target];
+  if (observed.target) fields.version_target = copyTarget(observed.target);
   if (observed.source === "snapshot") fields.version_source = "snapshot";
   if (!pyEquals(observed.supplied, row.base)) fields.supplied_base = observed.supplied;
   const key = truthy(prior.patch_id) ? prior.patch_id : prior.budget_key;

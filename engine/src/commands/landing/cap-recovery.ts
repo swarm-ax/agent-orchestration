@@ -8,7 +8,7 @@ import { Defer, isAscii } from "../review/report-text.ts";
 import { validUnexecuted } from "../review/report.ts";
 import { optStr, orchCommand, type LandArgs } from "./command.ts";
 
-export const CAP_FILES = ["assets", "catalog", "ledger"] as const;
+export const CAP_FILES: readonly string[] = ["assets", "catalog", "ledger"];
 type Strs = readonly string[];
 type Pair = readonly [string, string];
 export type CapRange = { base: string; head: string };
