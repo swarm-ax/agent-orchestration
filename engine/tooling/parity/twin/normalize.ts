@@ -4,8 +4,6 @@
 // arguments) keeps its value; one it made becomes `<id#k>` in the order one side first shows it. A
 // JSON `pid` integer becomes `<pid>`. Each rule reads only the text the rules before it left, and
 // what it rewrites becomes a mark that keeps its unit.
-// On a chain, an id the engine's copy holds for one in Python's reads as Python's, and one only
-// Python's copy holds as none.
 
 /** The call's run, in milliseconds since the epoch, from the first side's start to the last's end. */
 export interface Window {
@@ -18,8 +16,6 @@ const ISO = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2}
 const EPOCH = /\b1\d{9}(\d{3})?(\.\d{1,9})?\b/gu;
 const UUID = /\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/giu;
 const PID = /(?<="pid"\s*:\s*)(?:0|[1-9]\d*)(?![.\deE])/gu;
-/** What an id only Python's copy holds reads as on the engine's side. */
-const FOREIGN = "<foreign id>";
 
 /** A value the normalizer rewrote, by its unit (`s`, `ms`, `iso` and its zone, `id` or `pid`), and
  *  as it shows it. */
@@ -59,39 +55,16 @@ export class Normalizer {
   readonly #ids = new Map<string, string>();
   readonly #window: Window | null;
   readonly #found: ReadonlySet<string>;
-  readonly #aliases: ReadonlyMap<string, string>;
-  readonly #foreign: ReadonlySet<string>;
 
-  /** `found` holds, in lower case, the UUIDs the call did not make; `aliases` maps one this side's
-   *  copy holds to the one it stands for. */
-  constructor(
-    window: Window | null,
-    found: ReadonlySet<string>,
-    aliases = new Map<string, string>(),
-  ) {
+  /** `found` holds, in lower case, the UUIDs the call did not make. */
+  constructor(window: Window | null, found: ReadonlySet<string>) {
     this.#window = window;
     this.#found = found;
-    this.#aliases = aliases;
-    this.#foreign = new Set(aliases.values());
-  }
-
-  /** The UUIDs this side made, in lower case, with the mark each became. */
-  get made(): ReadonlyMap<string, string> {
-    return this.#ids;
   }
 
   #inside(ms: number): boolean {
     const window = this.#window;
     return window !== null && ms >= window.start - SLACK && ms <= window.end + SLACK;
-  }
-
-  /** The id `id` stands for, in its case, or `id` itself in mixed case or without one; an id another
-   *  stands for is foreign. */
-  #alias(id: string): string {
-    const key = id.toLowerCase();
-    const alias = this.#aliases.get(key);
-    if (alias === undefined) return this.#foreign.has(key) ? FOREIGN : id;
-    return id === key ? alias : id === id.toUpperCase() ? alias.toUpperCase() : id;
   }
 
   #id(found: string): Mark | undefined {
@@ -128,11 +101,7 @@ export class Normalizer {
     const epochs = split(times, EPOCH, ([digits, millis, fraction]) =>
       this.#epoch(digits, millis, fraction),
     );
-    // An id this side's copy holds for another reads as that one, found or made.
-    const read = epochs.map((part) =>
-      typeof part === "string" ? part.replaceAll(UUID, (id) => this.#alias(id)) : part,
-    );
-    const ids = split(read, UUID, ([found]) => this.#id(found));
+    const ids = split(epochs, UUID, ([found]) => this.#id(found));
     return split(ids, PID, () => ({ unit: "pid", shown: "<pid>" }));
   };
 

@@ -10,9 +10,9 @@
 // call starts from equal copies. Both sides name the default assets file, so a ledger write that
 // `--now` alone would skip happens on the copies. On a chain the engine's copy is never made
 // Python's again: Python runs on it on every other call, and after each call the engine hands
-// over, so each engine reads what the other wrote, and the ids that copy made read as Python's in
-// their place. The time each side takes is summed by phase and given after each call, with how
-// many runs were cut. The work folder goes away. Both sides run with `AO_NO_DAEMON=1`,
+// over, so each engine reads what the other wrote, and an id either side showed or wrote in an
+// earlier call counts as found. The time each side takes is summed by phase and given after each
+// call, with how many runs were cut. The work folder goes away. Both sides run with `AO_NO_DAEMON=1`,
 // so neither asks the real daemon, and real folders behind links are copied and covered at the
 // folders they lead to. The engine side runs on Node, or as the native binary given. The binary
 // gets, as the launcher would name it, a copy of the skill folder around `orch` whose
@@ -164,6 +164,15 @@ function addIds(ids: Set<string>, root: string, tree: Tree, paths: Iterable<stri
       for (const id of uuids(readFileSync(join(root, path), "latin1"))) ids.add(id);
 }
 
+/** Adds to `ids` the UUIDs each of `sides` showed or wrote: on a chain, where no copy is made the
+ *  other's again, a later call finds them. */
+export function remember(ids: Set<string>, sides: readonly Side[]): void {
+  for (const { root, before, after, stdout, stderr } of sides) {
+    addIds(ids, root, after, touched(before, after));
+    for (const id of uuids(`${stdout}\n${stderr}`)) ids.add(id);
+  }
+}
+
 interface State {
   readonly options: ReplayOptions;
   readonly real: Real;
@@ -173,8 +182,7 @@ interface State {
   readonly stub: string;
   readonly ids: Set<string>;
   readonly takes: Map<string, boolean>;
-  /** On a chain, the ids the engine's copy made, each with the one Python's copy holds instead. */
-  readonly aliases: Map<string, string> | undefined;
+  readonly chain: boolean;
   readonly spent: Record<Phase, number>;
   python: Tree;
   engine: Tree;
@@ -217,11 +225,11 @@ type OnPython = (copy: Copy, argv: readonly string[]) => Ran;
  *  as it was, and, on a chain, why Python answered on that copy instead. */
 function engineSide(state: State, run: Runner, onPython: OnPython, argv: readonly string[]) {
   const copy = state.work.engine;
-  const turn = state.aliases !== undefined && state.turns++ % 2 === 1;
+  const turn = state.chain && state.turns++ % 2 === 1;
   let output = turn ? undefined : timed(state, "engine", () => engineAnswer(state, run, argv));
   let after = snapshot(copy.root, state.engine);
   const unchanged = same(state.engine, after);
-  const deferred = state.aliases !== undefined && output?.deferred === true;
+  const deferred = state.chain && output?.deferred === true;
   const handed = turn ? "turn" : deferred ? "deferred" : undefined;
   if (handed !== undefined) {
     output = answerOf(timed(state, "engine", () => onPython(copy, argv)));
@@ -250,7 +258,7 @@ function secondRun(
 
 /** One call's row; it leaves the copies ready for the next call. */
 function replayCall(state: State, { argv: words, cwd }: Call): Row {
-  const { options, work, ids, aliases } = state;
+  const { options, work, ids } = state;
   const command = words[0] ?? "";
   const unreached = {
     command,
@@ -276,9 +284,7 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     state.takes.set(command, pinned);
   }
   const argv = pinNow(words, pinned, options.now);
-  const given = new Set(uuids(argv.join("\n")));
-  for (const id of given) ids.add(id);
-  const chain = aliases && { aliases, given };
+  for (const id of uuids(argv.join("\n"))) ids.add(id);
   const start = Date.now();
   const ran = timed(state, "python", () => onPython(work.python, argv));
   // A box that never started Python (its folder is not in the box) leaves nothing to compare.
@@ -295,15 +301,14 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     stderr,
     exit: exit ?? -1,
   });
-  const compared = (answered: EngineOutput) =>
-    compareCall(ours, theirs(answered), window, ids, undefined, undefined, chain);
+  const compared = (answered: EngineOutput) => compareCall(ours, theirs(answered), window, ids);
   let result = verdictOf(output, unchanged, compared, handed);
   let again: string[] = [];
   // A first run cut tells nothing about what Python repeats, so its divergence stands.
   const reran = result.verdict === "diverged" && output?.deferred === false && ran.started;
   if (reran) {
     const second = secondRun(state, onPython, argv, (steady) =>
-      compareCall(ours, theirs(output), window, ids, steady, since(window, start), chain),
+      compareCall(ours, theirs(output), window, ids, steady, since(window, start)),
     );
     again = second.touched;
     if (second.left?.length === 0)
@@ -311,8 +316,9 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   }
   const wrote = touched(state.python, pythonAfter);
   const theirsTouched = touched(state.engine, engineAfter);
-  if (aliases === undefined)
-    resync(work.python.root, work.engine.root, [...new Set([...wrote, ...theirsTouched])]);
+  const silent = { deferred: false, exit: null, stdout: "", stderr: "" };
+  if (state.chain) remember(ids, [ours, theirs({ ...silent, ...output })]);
+  else resync(work.python.root, work.engine.root, [...new Set([...wrote, ...theirsTouched])]);
   resync(work.python.root, work.again.root, [...new Set([...wrote, ...again])]);
   addIds(ids, work.python.root, pythonAfter, wrote);
   state.python = pythonAfter;
@@ -345,7 +351,7 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       stub,
       ids: new Set(uuids(Object.values(env).join("\n"))),
       takes: new Map(),
-      aliases: options.chain === true ? new Map() : undefined,
+      chain: options.chain === true,
       spent: { python: 0, engine: 0, again: 0, rest: 0 },
       python,
       engine: snapshot(work.engine.root),
