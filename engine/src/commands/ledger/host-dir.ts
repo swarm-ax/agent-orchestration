@@ -8,7 +8,8 @@ import { isAbsent } from "../shared/sandbox.ts";
 
 const FLOCK_PATHS = ["/usr/bin/flock", "/bin/flock"];
 const SHELL_PATH = "/bin/sh";
-const MOVE_IF_ABSENT = '[ -e "$1" ] || [ -L "$1" ] || mv -f -- "$2" "$1"';
+const MOVE_IF_ABSENT = '[ -e "$1" ] || [ -L "$1" ] || mv -f -- "$2" "$1" || exit 42';
+const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 const RWX = constants.R_OK | constants.W_OK | constants.X_OK;
 const WX = constants.W_OK | constants.X_OK;
 const RW = constants.R_OK | constants.W_OK;
@@ -42,6 +43,7 @@ const isRegular = (path: string): boolean => {
 
 export function hostIdPath(env: Env): string {
   const [xdg, home] = [env.XDG_STATE_HOME ?? "", env.HOME ?? ""];
+  if (xdg !== "" && xdg.split("/").includes("..")) return deferNow("host id needs Python");
   const state = xdg === "" ? (home === "" ? "" : join(home, ".local", "state")) : xdg;
   return isAbsolute(state)
     ? join(state, "agent-orchestration", "host-id")
@@ -88,9 +90,16 @@ export function prepareLedgerDir(real: string): void {
   ensureDirs(folder, 0o777);
 }
 
+function flockWorks(flock: string): boolean {
+  const res = spawnSync(flock, ["-h"], { stdio: "pipe", shell: false, timeout: 5_000 });
+  if (res.error !== undefined) return false;
+  const help = `${res.stdout.toString("utf8")}${res.stderr.toString("utf8")}`;
+  return help.toLowerCase().includes("flock") && help.includes("x") && help.includes("n");
+}
+
 export function checkHostIdCreatable(path: string): string {
   const flock = canRun(SHELL_PATH) ? FLOCK_PATHS.find(canRun) : undefined;
-  if (flock === undefined) return deferNow("host id lock needs Python");
+  if (flock === undefined || !flockWorks(flock)) return deferNow("host id lock needs Python");
   const { realDir, missing } = resolveLedgerDir(dirname(path));
   if (!missing) allow(realDir, RWX);
   const lock = `${path}.lock`;
@@ -102,19 +111,14 @@ export function checkHostIdCreatable(path: string): string {
 }
 
 export function moveHostIdLocked(flock: string, path: string, temp: string): boolean {
-  const args = [
-    "-x",
-    "-w",
-    "30",
-    "--",
-    `${path}.lock`,
-    SHELL_PATH,
-    "-c",
-    MOVE_IF_ABSENT,
-    "sh",
-    path,
-    temp,
-  ];
-  const res = spawnSync(flock, args, { stdio: "pipe", shell: false, timeout: 35_000 });
-  return res.error === undefined && res.status === 0;
+  const args = ["-x", "-n", `${path}.lock`, SHELL_PATH, "-c", MOVE_IF_ABSENT, "sh", path, temp];
+  const end = Date.now() + 30_000;
+  for (;;) {
+    const res = spawnSync(flock, args, { stdio: "pipe", shell: false, timeout: 5_000 });
+    if (res.error !== undefined) return false;
+    if (res.status === 0) return true;
+    if (res.status !== 1 || res.stderr.toString("utf8").trim() !== "") return false;
+    if (Date.now() >= end) return false;
+    Atomics.wait(SLEEPER, 0, 0, 20);
+  }
 }

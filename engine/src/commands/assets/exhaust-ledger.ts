@@ -6,7 +6,7 @@ import { ledgerAt, ledgerBeside, sealParts, type LedgerMutationEnv } from "../le
 import { logAssets, namedLedger } from "../ledger/log-assets.ts";
 import { repoOf } from "../ledger/log-repo.ts";
 import { rowLine } from "../ledger/note.ts";
-import { appendLine, prepareHostId } from "../ledger/store.ts";
+import { appendLine, hostLine } from "../ledger/store.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { ledgerRefKey } from "./failure-ledger.ts";
@@ -60,23 +60,17 @@ export function prepareLedger(
 
 export function writeLedgerNote(p: LP, sig: string, out: string[]): void {
   try {
-    const host = prepareHostId(p.env);
-    appendLine(
-      p.real,
-      () =>
-        rowLine({
-          ...p.base,
-          host_id: host.ensure(),
-          idempotency_key: p.seal.key,
-          skill_version: p.seal.version,
-          signature: sig,
-          note: sig,
-        }),
-      p.dur,
-      undefined,
-      undefined,
-      p.at,
+    const line = hostLine(p.env, (host) =>
+      rowLine({
+        ...p.base,
+        host_id: host,
+        idempotency_key: p.seal.key,
+        skill_version: p.seal.version,
+        signature: sig,
+        note: sig,
+      }),
     );
+    appendLine(p.real, line, p.dur, undefined, undefined, p.at);
   } catch {
     out.push(`note: could not record friction signal; restore write access to '${p.real}'`);
   }

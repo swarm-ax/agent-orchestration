@@ -8,7 +8,14 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
 import { flagStamp, localStamp } from "./clock.ts";
 import type { LogAssets } from "./log-assets.ts";
-import { AppendFailed, appendLine, ledgerPath, prepareHostId, rolledUp } from "./store.ts";
+import {
+  AppendFailed,
+  appendLine,
+  hostLine,
+  ledgerPath,
+  prepareHostId,
+  rolledUp,
+} from "./store.ts";
 
 export type LedgerMutationEnv = LedgerEnv & {
   /** The caller's environment: HOME, XDG_STATE_HOME, AO_HOST_ID, the assets variable, GIT_*. */
@@ -60,16 +67,8 @@ export function writeWithHost(
   env: LedgerMutationEnv,
 ): void {
   try {
-    const host = prepareHostId(env.env);
-    const { real, check, rotateAt } = target;
-    appendLine(
-      real,
-      () => makeLine(host.ensure()),
-      env.durable !== false,
-      check,
-      undefined,
-      rotateAt,
-    );
+    const line = hostLine(env.env, makeLine);
+    appendLine(target.real, line, env.durable !== false, target.check, undefined, target.rotateAt);
   } catch (error) {
     if (!(error instanceof AppendFailed)) throw error;
     const action = `action: inspect ${target.ledger} before any rerun`;

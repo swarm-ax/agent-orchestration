@@ -3,7 +3,7 @@ import { ledgerAt, ledgerBeside, sealParts, type LedgerMutationEnv } from "../le
 import { logAssets, namedLedger } from "../ledger/log-assets.ts";
 import { rowLine } from "../ledger/note.ts";
 import { ledgerLines } from "../ledger/reader.ts";
-import { appendLine, prepareHostId } from "../ledger/store.ts";
+import { appendLine, hostLine, prepareHostId } from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
@@ -190,17 +190,12 @@ export function appendRow(
   limit: number,
   dedup: boolean,
 ): void {
-  const host = prepareHostId(env.env);
   const seal = sealParts(env);
-  const makeLine = (): string =>
-    rowLine({
-      ...row,
-      host_id: host.ensure(),
-      idempotency_key: seal.key,
-      skill_version: seal.version,
-    });
+  const line = hostLine(env.env, (host) =>
+    rowLine({ ...row, host_id: host, idempotency_key: seal.key, skill_version: seal.version }),
+  );
   if (!dedup) {
-    appendLine(real, makeLine, env.durable !== false, undefined, undefined, limit);
+    appendLine(real, line, env.durable !== false, undefined, undefined, limit);
     return;
   }
   const [repo, ref, hash] = [String(row.repo), String(row.ref), String(row.error_hash)];
@@ -208,7 +203,7 @@ export function appendRow(
   try {
     appendLine(
       real,
-      makeLine,
+      line,
       env.durable !== false,
       () => {
         if (hasDup(real, repo, ref, hash)) throw new DuplicateRow();

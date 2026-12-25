@@ -132,6 +132,15 @@ export function prepareHostId(env: Env): PreparedHostId {
   return { value: undefined, ensure: () => ensureHostIdAt(path) };
 }
 
+export function hostLine(env: Env, makeLine: (host: string) => string): string | (() => string) {
+  const host = prepareHostId(env);
+  if (host.value !== undefined) return makeLine(host.value);
+  const marker = crypto.randomUUID().replaceAll("-", "");
+  const line = makeLine(marker);
+  const needle = `"host_id":"${marker}"`;
+  return () => line.replaceAll(needle, `"host_id":"${host.ensure()}"`);
+}
+
 function exists(path: string): boolean {
   if (isAbsent(path)) return false;
   const found = lstatSync(path, { throwIfNoEntry: false });

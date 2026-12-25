@@ -5,6 +5,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import {
+  hostLine,
   LEDGER_LOCK,
   prepareHostId,
   prepareLedgerDir,
@@ -227,8 +228,7 @@ export function appendUsage(
   makeLine: (host: string) => string,
 ): boolean {
   const { real, missing } = resolveLedger(ledger);
-  const host = prepareHostId(env);
-  makeLine(host.value ?? "0".repeat(32));
+  const prepared = hostLine(env, makeLine);
   // A writer makes the lock before it appends, so a partial row beside a lock may be one in progress.
   if (!missing && scan(real, key) === undefined && !resolveLedger(ledger).locked) deferNow(PARTIAL);
   if (!missing) {
@@ -240,7 +240,7 @@ export function appendUsage(
     resolveLedger(real); // the layout may have changed while this writer waited
     const seen = scan(real, key) ?? deferNow(PARTIAL);
     if (seen.found) return false;
-    appendRow(real, () => makeLine(host.ensure()), seen.fresh);
+    appendRow(real, typeof prepared === "string" ? () => prepared : prepared, seen.fresh);
     return true;
   });
 }
@@ -289,19 +289,26 @@ export function appendBulk(
 ): number {
   const { real, missing } = resolveLedger(ledger);
   const host = prepareHostId(env);
-  const probe = host.value ?? "0".repeat(32);
-  const preview = batch(real, rows, probe, limit); // everything that defers does so before the lock exists
+  const marker = host.value ?? crypto.randomUUID().replaceAll("-", "");
+  batch(real, rows, marker, limit); // everything that defers does so before the lock exists
   if (!missing) {
     const writable = openPlain(real, O_WRONLY | O_APPEND);
     if (writable !== undefined) closeQuietly(writable);
   }
-  if (missing && preview.added.length === 0) return 0;
   if (missing) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
     resolveLedger(real);
-    const { added, fresh } = batch(real, rows, probe, limit);
+    const { added, fresh } = batch(real, rows, marker, limit);
     if (added.length > 0)
-      appendRow(real, () => batch(real, rows, host.ensure(), limit).added.join(""), fresh);
+      appendRow(
+        real,
+        () =>
+          host.value !== undefined
+            ? added.join("")
+            : added.join("").replaceAll(`"host_id":"${marker}"`, `"host_id":"${host.ensure()}"`),
+        fresh,
+      );
+    else if (host.value === undefined) host.ensure();
     return added.length;
   });
 }
