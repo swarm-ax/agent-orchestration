@@ -62,10 +62,8 @@ const daily = (old: number, fresh: number, extra: Record<string, unknown> = {}):
     ),
     ...Array.from({ length: fresh }, () => line({ event: "friction", ...extra })),
   ].join("");
-const snap = (
-  threads: Record<string, unknown>[],
-  extra: Record<string, unknown> = {},
-): string => JSON.stringify({ repo: "app", threads, ...extra });
+const snap = (threads: Record<string, unknown>[], extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({ repo: "app", threads, ...extra });
 
 type Setup = { home: Record<string, string | Buffer> };
 const ledger = (body: string | Buffer, more: Setup["home"] = {}): Setup => ({
@@ -118,7 +116,9 @@ const handled: [string, string[], Setup][] = [
   [
     "F3 binding 0.8ms before receipt is invalid",
     NOW,
-    ledger(receipt({ ts: "2026-01-02T03:04:05.0009Z" }) + binding({ ts: "2026-01-02T03:04:05.0001Z" })),
+    ledger(
+      receipt({ ts: "2026-01-02T03:04:05.0009Z" }) + binding({ ts: "2026-01-02T03:04:05.0001Z" }),
+    ),
   ],
   [
     "F3 row at now + 0.5ms is excluded from daily count",
@@ -151,7 +151,11 @@ const handled: [string, string[], Setup][] = [
     }),
   ],
   // F6: ASCII non-printable rung (trailing newline)
-  ["F6 rung with trailing newline is invalid", NOW, ledger(receipt({ rung: "openai:gpt-5@medium\n" }))],
+  [
+    "F6 rung with trailing newline is invalid",
+    NOW,
+    ledger(receipt({ rung: "openai:gpt-5@medium\n" })),
+  ],
   // F7: dot-leading alias target excluded from daily drops
   [
     "F7 dot-leading alias target does not add a daily drop",
@@ -185,7 +189,11 @@ const handled: [string, string[], Setup][] = [
 
 const deferred: [string, string[], Setup][] = [
   // F2: non-strict ISO row timestamps must defer cleanly
-  ["F2 offset +0000 in 20 yesterday rows", NOW, ledger(daily(20, 0, { ts: "2026-01-01T09:00:00+0000" }))],
+  [
+    "F2 offset +0000 in 20 yesterday rows",
+    NOW,
+    ledger(daily(20, 0, { ts: "2026-01-01T09:00:00+0000" })),
+  ],
   ["F2 short offset +00", NOW, ledger(select("PR-1", { ts: "2026-01-02T03:04:05+00" }))],
   ["F2 date-only stamp", NOW, ledger(select("PR-1", { ts: "2026-01-02" }))],
   ["F2 no seconds", NOW, ledger(select("PR-1", { ts: "2026-01-02T03:04Z" }))],
@@ -205,7 +213,11 @@ const deferred: [string, string[], Setup][] = [
     }),
   ],
   // F5: snapshot encoding, trailing newline, non-ASCII signals, NaN, non-string owner_thread
-  ["F5 snapshot invalid UTF-8", NOW, ledger(select("PR-1"), { "plans/p.threads.json": Buffer.from([0x7b, 0xff, 0x7d]) })],
+  [
+    "F5 snapshot invalid UTF-8",
+    NOW,
+    ledger(select("PR-1"), { "plans/p.threads.json": Buffer.from([0x7b, 0xff, 0x7d]) }),
+  ],
   [
     "F5 snapshot repo trailing newline",
     NOW,
