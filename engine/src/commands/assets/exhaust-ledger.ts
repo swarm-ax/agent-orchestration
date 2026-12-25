@@ -6,18 +6,17 @@ import { ledgerAt, ledgerBeside, sealParts, type LedgerMutationEnv } from "../le
 import { logAssets, namedLedger } from "../ledger/log-assets.ts";
 import { repoOf } from "../ledger/log-repo.ts";
 import { rowLine } from "../ledger/note.ts";
-import { appendLine, hostLine } from "../ledger/store.ts";
+import { appendLine, appendPreflight, hostLine } from "../ledger/store.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { ledgerRefKey } from "./failure-ledger.ts";
 
-export { appendLine, hostLine, rowLine };
+export { appendLine, appendPreflight, hostLine, rowLine };
 
 export type LedgerEnvIn = LedgerMutationEnv;
 export type LP = {
   real: string;
   ledger: string;
-  check: () => void;
   at: number;
   dur: boolean;
   env: Readonly<Record<string, string | undefined>>;
@@ -55,7 +54,6 @@ export function prepareLedger(
   return {
     real: t.real,
     ledger: t.ledger,
-    check: t.check,
     at: t.rotateAt,
     dur: e.durable !== false,
     env: e.env,

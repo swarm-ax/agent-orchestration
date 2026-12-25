@@ -8,7 +8,7 @@ import {
   type CommandResult,
 } from "../shared/result.ts";
 import {
-  planAssets,
+  admitAssetsMapping,
   prepareExhaustLines,
   resolvePoolId,
   restoreSamples,
@@ -338,7 +338,7 @@ export function runExhaust(
       R.resolve(env.cwd, args.vals.get("--assets") ?? env.assetsPath),
     ];
     const preLines = prepareExhaustLines(L.readPre(ap), now.ts);
-    const preAssets = planAssets(preLines);
+    const preAssets = admitAssetsMapping(preLines.join("\n"));
     if (R.badModels(preAssets)) deferNow("model preferences need Python");
     const cat: M.Catalog =
       args.vals.get("--model") !== undefined ? M.loadExhaustCatalog(ap) : new Map([["models", []]]);
@@ -354,7 +354,7 @@ export function runExhaust(
     const st: { plan: Plan; assets: YamlMap } = { plan: prePlan, assets: preAssets };
     const tx = (snap: { bytes: Buffer; exists: boolean }): Buffer | undefined => {
       const ls = prepareExhaustLines(snap.exists ? snap.bytes.toString("utf8") : undefined, now.ts);
-      const fresh = planAssets(ls);
+      const fresh = admitAssetsMapping(ls.join("\n"));
       if (R.badModels(fresh)) deferNow("model preferences need Python");
       const fp = buildPlan(fresh, args, now, cat);
       [st.plan, st.assets] = [fp, fresh];

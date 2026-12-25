@@ -4,10 +4,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runExhaust, type ExhaustEnv } from "./entry-k5.ts";
+import { assetsLockPath } from "./lock.ts";
 
 const ORCH_PY = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
@@ -278,5 +280,69 @@ await test("real-host exhaust forms match Python output, assets bytes, and ledge
         tsSb.cleanup();
       }
     });
+  }
+});
+
+await test("capacity defers on an unsupported or busy ledger before writing", async (t) => {
+  for (const busy of [false, true]) {
+    await t.test(busy ? "exclusive writer lock" : "CRLF ledger", () => {
+      const sb = makeSandbox(CUSTOM);
+      const bytes = busy ? "{}\n" : "{}\r\n";
+      const lockPath = sb.ledger + ".write.lock.sqlite";
+      const db = busy ? new DatabaseSync(lockPath) : undefined;
+      try {
+        db?.exec("BEGIN EXCLUSIVE");
+        writeFileSync(sb.ledger, bytes);
+        const { result, guard } = runInWriteScope(() =>
+          runExhaust(
+            [
+              "claude",
+              "temporarily saturated",
+              "--model",
+              "claude-sonnet-5-5",
+              "--run-id",
+              "blocked",
+              "--repo",
+              "demo",
+              "--now",
+              NOW,
+            ],
+            makeEnv(sb),
+          ),
+        );
+        assert.equal(result.status, "defer", JSON.stringify(result));
+        assert.equal(
+          result.reason,
+          busy ? "ledger lock is unusable or busy" : "ledger has carriage returns",
+        );
+        assert.equal(guard, undefined);
+        assert.equal(readFileSync(sb.assets, "utf8"), CUSTOM);
+        assert.equal(readFileSync(sb.ledger, "utf8"), bytes);
+        assert.equal(existsSync(lockPath), busy);
+      } finally {
+        db?.close();
+        sb.cleanup();
+      }
+    });
+  }
+});
+
+await test("unsafe integral sample defers without writing the temporary annotation", () => {
+  const yaml = SAMPLED.replace("used_percent: 95.0", "used_percent: 1000000000000000000000.0");
+  const sb = makeSandbox(yaml);
+  try {
+    const { result, guard } = runInWriteScope(() =>
+      runExhaust(
+        ["claude", "resets in 2h", "--run-id", "unsafe", "--repo", "demo", "--now", NOW],
+        makeEnv(sb),
+      ),
+    );
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.equal(guard, undefined);
+    assert.equal(readFileSync(sb.assets, "utf8"), yaml);
+    assert.equal(existsSync(sb.ledger), false);
+    assert.equal(existsSync(assetsLockPath(sb.assets)), false);
+  } finally {
+    sb.cleanup();
   }
 });

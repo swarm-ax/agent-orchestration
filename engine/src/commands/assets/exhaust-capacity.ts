@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 
 import { preference, type YamlMap } from "../../core/entry.ts";
 import { norm } from "../../reviewer-selection/entry.ts";
-import { ledgerLines } from "../ledger/reader.ts";
-import { handled, type CommandResult } from "../shared/result.ts";
+import { ledgerLines, type ReadFailure } from "../ledger/reader.ts";
+import { deferralReason, deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
 import { resolvePoolId } from "./admit.ts";
 import {
   appendLine,
+  appendPreflight,
   hostLine,
   prepareLedger,
   rowLine,
@@ -24,6 +25,12 @@ const modelSuffix = (v: string): string => v.slice(v.indexOf(":") + 1);
 const minutes = (v: unknown): v is number =>
   typeof v === "number" && Number.isInteger(v) && v > 0 && v <= 10080;
 type Backoff = { until: string; step: number | null };
+
+const history = (real: string) => ledgerLines(real, { events: EVENTS, fail: readFailure });
+function readFailure(kind: ReadFailure, reason: string): never {
+  if (kind !== "defer") throw new Error(reason);
+  return deferNow(reason);
+}
 
 function decode(line: string): Record<string, unknown> {
   try {
@@ -53,7 +60,7 @@ function cooldown(
   const replayKey = runKey(run);
   let prior: Record<string, unknown> = {};
   let latest = -Infinity;
-  for (const line of ledgerLines(p.real, { events: EVENTS })) {
+  for (const line of history(p.real)) {
     const row = decode(line.text);
     if (
       !EVENTS.includes(text(row.event)) ||
@@ -79,19 +86,18 @@ function cooldown(
     else continue;
     latest = ts;
   }
-  return nextBackoff(assets, now, prior, latest);
+  return nextBackoff(assets, now, prior, now.ms - latest);
 }
 
 function nextBackoff(
   assets: YamlMap,
   now: Now,
   prior: Record<string, unknown>,
-  latest: number,
+  age: number,
 ): Backoff {
   const decay = preference(assets, "capacity.decay_minutes");
-  const priorStep = typeof prior.step === "number" ? prior.step : -1;
-  const recent = now.ms - latest <= (minutes(decay) ? decay : 60) * 60_000;
-  const step = recent && Number.isInteger(priorStep) ? Math.max(-1, priorStep) : -1;
+  const recent = age <= (minutes(decay) ? decay : 60) * 60_000;
+  const step = recent && Number.isInteger(prior.step) ? Math.max(-1, Number(prior.step)) : -1;
   const active = parseWinTime(text(prior.until), now);
   if (active !== undefined && active.ms > now.ms) return { until: active.ts, step };
   const given = preference(assets, "capacity.backoff_minutes");
@@ -99,10 +105,7 @@ function nextBackoff(
   const steps =
     valid.length > 0 && Array.isArray(given) && valid.length === given.length ? valid : [5, 10, 20];
   const next = Math.min(step + 1, steps.length - 1);
-  return {
-    until: fmtOff(now.ms + (steps[next] ?? 5) * 60_000, now.off),
-    step: next,
-  };
+  return { until: fmtOff(now.ms + (steps[next] ?? 5) * 60_000, now.off), step: next };
 }
 
 export function runCapacity(
@@ -128,12 +131,17 @@ export function runCapacity(
   const info = resolveModelInfo(cat, "", modelSuffix(model));
   if (info.amb) return handled(1, ["action: pass an unambiguous --model id and rerun exhaust"]);
   const p = prepareLedger(env, vals, now.ts, runId);
+  appendPreflight(p.real);
   const run = vals.get("--run-id");
   const sig = `capacity:${sigTok(resolvePoolId(assets, provider))}:${sigTok(info.cid)}`;
   let backoff: Backoff = { until: "", step: 0 };
+  const effect = { entered: false };
   try {
+    for (const _ of history(p.real)) {
+      /* Validate the complete ledger before locking. */
+    }
     const prepare = (): void => {
-      p.check();
+      effect.entered = true;
       backoff = cooldown(p, assets, cat, provider, info.cid, now, run);
       if (backoff.step === null) throw new Error("capacity replay");
     };
@@ -158,7 +166,8 @@ export function runCapacity(
       return typeof rows === "string" ? rows : rows();
     };
     appendLine(p.real, line, p.dur, prepare, undefined, p.at);
-  } catch {
+  } catch (error) {
+    if (!effect.entered && deferralReason(error) !== undefined) throw error;
     if (backoff.step !== null)
       return handled(1, [
         `action: restore access to the ledger at ${vals.get("--ledger") ?? p.ledger} and rerun exhaust`,

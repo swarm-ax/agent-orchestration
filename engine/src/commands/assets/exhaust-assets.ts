@@ -1,11 +1,9 @@
-import type { YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
-import { admitAssetsMapping } from "./admit.ts";
 import { prepareAssetsLines } from "./provider-edit.ts";
 
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
-export { resolvePoolId } from "./admit.ts";
+export { admitAssetsMapping, resolvePoolId } from "./admit.ts";
 
 const FLOAT = pythonRegex(
   String.raw`^( +(?:- )?used_percent:[ \t]*)(-?[0-9]+\.0+)([ \t]*(?:#.*)?)\Z`,
@@ -22,7 +20,10 @@ export function prepareExhaustLines(content: string | undefined, now: string): s
     .map((line) => {
       if (line.includes(MARK)) deferNow("reserved sample annotation in assets");
       return line.replace(FLOAT, (_, prefix: string, raw: string, tail: string) => {
-        const integral = raw.startsWith("-") && Number(raw) === 0 ? "-0" : String(Number(raw));
+        const value = Number(raw);
+        if (!Number.isSafeInteger(value))
+          deferNow("sample percentage is outside safe integer range");
+        const integral = Object.is(value, -0) ? "-0" : String(value);
         return `${prefix}"${integral}.0"${MARK}${raw}${tail}`;
       });
     })
@@ -30,7 +31,5 @@ export function prepareExhaustLines(content: string | undefined, now: string): s
   return prepareAssetsLines(encoded, now);
 }
 
-export const planAssets = (lines: readonly string[]): YamlMap =>
-  admitAssetsMapping(lines.join("\n"));
 export const restoreSamples = (lines: readonly string[]): string[] =>
   lines.map((line) => line.replace(QUOTED, "$1$2"));
