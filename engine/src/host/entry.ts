@@ -21,6 +21,22 @@ export {
   type DiscoveryIntegrityResult,
 } from "./discovery-integrity.ts";
 export {
+  cachePathForArchive,
+  LEDGER_SUMMARY_FORMAT,
+  ledgerCacheDir,
+  loadArchiveSummaries,
+  loadArchiveSummary,
+  persistArchiveSummaries,
+  summaryVersion,
+  type ArchiveBatch,
+  type ArchiveKey,
+  type ArchiveSummary,
+  type LedgerSummarySpec,
+  type LoadedArchive,
+  type LoadOptions,
+  type PendingArchiveWrite,
+} from "./ledger-cache.ts";
+export {
   admitDiscovery,
   canonicalProviderResolver,
   DISCOVERY_ADMISSION_TRANSITIONS,
