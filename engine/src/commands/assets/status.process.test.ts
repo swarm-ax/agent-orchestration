@@ -38,7 +38,7 @@ function makeEnv(home: string, extra?: Record<string, string>): NodeJS.ProcessEn
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: home,
     TMPDIR: home,
-    TZ: "UTC",
+    ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
     AO_REQUIRE_ENGINE_SANDBOX: "1",
     ...extra,
   };
@@ -263,11 +263,12 @@ await test("Suite 2 differential status cases match Python byte-for-byte", (t) =
     mkdirSync(tsHome, { recursive: true });
 
     const setupTarget = (home: string): { argPath: string; realPath: string } => {
-      const realPath = tc.useDefaultHome
-        ? join(home, ".config/agent-orchestration/assets.yaml")
-        : tc.symlink !== undefined
-          ? join(home, "target/real-assets.yaml")
-          : join(home, "sub/assets.yaml");
+      const realPath =
+        tc.useDefaultHome === true
+          ? join(home, ".config/agent-orchestration/assets.yaml")
+          : tc.symlink !== undefined
+            ? join(home, "target/real-assets.yaml")
+            : join(home, "sub/assets.yaml");
       const argPath = tc.symlink !== undefined ? join(home, "link/assets.yaml") : realPath;
       if (tc.symlink !== undefined) {
         mkdirSync(dirname(argPath), { recursive: true });
@@ -288,11 +289,11 @@ await test("Suite 2 differential status cases match Python byte-for-byte", (t) =
     const tsTarget = setupTarget(tsHome);
     const pyEnv = makeEnv(
       pyHome,
-      tc.useEnvAssets ? { AGENT_ORCHESTRATION_ASSETS: pyTarget.argPath } : undefined,
+      tc.useEnvAssets === true ? { AGENT_ORCHESTRATION_ASSETS: pyTarget.argPath } : undefined,
     );
     const tsEnv = makeEnv(
       tsHome,
-      tc.useEnvAssets ? { AGENT_ORCHESTRATION_ASSETS: tsTarget.argPath } : undefined,
+      tc.useEnvAssets === true ? { AGENT_ORCHESTRATION_ASSETS: tsTarget.argPath } : undefined,
     );
     const pyArgs = tc.argv(pyTarget.argPath);
     const tsArgs = tc.argv(tsTarget.argPath);
@@ -300,7 +301,11 @@ await test("Suite 2 differential status cases match Python byte-for-byte", (t) =
     const pyRes = runPythonStatus(pyArgs, pyEnv);
     const tsRes = runStatusCommand(tsArgs, { env: tsEnv, home: tsHome });
 
-    assert.equal(tsRes.status, "handled", `${tc.label}: expected handled, got ${JSON.stringify(tsRes)}`);
+    assert.equal(
+      tsRes.status,
+      "handled",
+      `${tc.label}: expected handled, got ${JSON.stringify(tsRes)}`,
+    );
     assert.equal(tsRes.exitCode, tc.expectExit ?? 0, `${tc.label}: exitCode`);
     assert.equal(tsRes.exitCode, pyRes.exitCode, `${tc.label}: exitCode vs Python`);
     assert.equal(tsRes.stdout, pyRes.stdout, `${tc.label}: stdout vs Python`);
@@ -406,7 +411,7 @@ const DEFER_CASES: readonly {
   {
     label: "flag value starting with dash defers",
     initial: RICH_FIXTURE,
-    argv: (f) => ["alpha", "ok", "--assets", "-bad", "--now", NOW],
+    argv: () => ["alpha", "ok", "--assets", "-bad", "--now", NOW],
   },
 ];
 
