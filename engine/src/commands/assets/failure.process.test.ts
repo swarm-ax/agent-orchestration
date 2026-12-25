@@ -107,7 +107,10 @@ void test("parseArgs accepts all supported flags and defers on invalid/non-UTF-8
   assert.deepEqual(parsed.known, ["a=>rerun", "b=>fix it"]);
   const badCases: string[][] = [
     ["boom"],
+    ["boom", "--ref", ""],
+    ["boom", "--ref="],
     ["boom\ufffd", "--ref", "item-1"],
+    ["boom", "--ref", "item-1", "--ledger", "/tmp/l\ufffd"],
     ["boom", "--select", "--available claude:opus"],
     ["boom", "--catalog", "/tmp/c.yaml"],
     ["--help"],
@@ -159,6 +162,7 @@ void test("nowOf, resolveRepoDir, resolveFrom, and checkLocalCat enforce F6/F7 g
     mkdirSync(sub, { recursive: true });
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: box.dir });
     assert.equal(resolveRepoDir(sub, undefined, box.env.env), box.dir);
+    assert.equal(resolveRepoDir(sub, "", box.env.env), box.dir);
     assert.equal(resolveFrom(box.dir, "sub/a.yaml"), join(box.dir, "sub/a.yaml"));
     expectDefer(() => resolveRepoDir(box.dir, "~/repo", box.env.env));
     expectDefer(() => resolveRepoDir(box.dir, join(box.dir, "missing"), box.env.env));
@@ -214,6 +218,8 @@ print(json.dumps([orch_failure._failure_evidence(orch, m, " ".join(m.split())) f
   );
   assert.deepEqual(actual, expected);
   expectDefer(() => failureEvidence("zero\u200bwidth", "zero\u200bwidth"));
+  expectDefer(() => failureEvidence("narrow\u202fspace", "narrow\u202fspace"));
+  expectDefer(() => failureEvidence("ideo\u3000space", "ideo\u3000space"));
   expectDefer(() => failureEvidence("bad\ufffdchar", "bad\ufffdchar"));
 
   const refs = ["item-1", "  fix/branch  ", "///", "", "   ", 42, null, "a".repeat(80)];

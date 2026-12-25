@@ -66,6 +66,7 @@ const EDGE_SPACE = pythonRegex(String.raw`^\s+|\s+\Z`, "g");
 const INVISIBLE = pythonRegex(
   String.raw`[\x00-\x1f\x7f-\x9f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufffd]`,
 );
+const NON_SPACE_CZ = pythonRegex(String.raw`[\p{C}\p{Z}]`);
 
 function guardSpecial(tok: string): void {
   if (tok === "--select" || tok.startsWith("--select=")) deferNow("--select needs Python");
@@ -81,6 +82,7 @@ function storeValue(
   known: string[],
 ): void {
   if (val === undefined || val.startsWith("-")) deferNow(`flag ${name} needs Python`);
+  if (val.includes("\ufffd")) deferNow("non-UTF-8 argument needs Python");
   if (name === "--known") known.push(val);
   else if (vals.has(name)) deferNow(`repeated flag ${name}`);
   else vals.set(name, val);
@@ -107,7 +109,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
     pos.push(tok);
   }
   if (pos.length !== 1) deferNow("failure positional args need Python");
-  if (!vals.has("--ref")) deferNow("missing --ref needs Python");
+  if ((vals.get("--ref") ?? "") === "") deferNow("missing --ref needs Python");
   const role = vals.get("--role");
   if (role !== undefined && !ROLES.has(role)) deferNow(`invalid --role ${role}`);
   return {
@@ -161,7 +163,7 @@ export function resolveRepoDir(
   repo: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
 ): string {
-  if (repo === undefined) return toplevel({ cwd, env }) ?? cwd;
+  if (repo === undefined || repo === "") return toplevel({ cwd, env }) ?? cwd;
   if (repo.startsWith("~")) deferNow("~ in --repo needs Python");
   const dir = resolve(cwd, repo);
   let isDir = false;
@@ -187,7 +189,13 @@ export function failureEvidence(
       .split(LINE_SPLIT)
       .map((l) => l.replace(EDGE_SPACE, ""))
       .find(Boolean) ?? "";
-  if (INVISIBLE.test(line) || INVISIBLE.test(text) || !line.isWellFormed() || !text.isWellFormed())
+  if (
+    INVISIBLE.test(line) ||
+    INVISIBLE.test(text) ||
+    NON_SPACE_CZ.test(line.replaceAll(" ", "")) ||
+    !line.isWellFormed() ||
+    !text.isWellFormed()
+  )
     deferNow("non-printable or non-UTF-8 evidence needs Python");
   const cleaned = handoffText(line.replace(PROMPTISH, "<prompt redacted>"), Number.MAX_SAFE_INTEGER)
     .replace(PATHISH, "<path>")
