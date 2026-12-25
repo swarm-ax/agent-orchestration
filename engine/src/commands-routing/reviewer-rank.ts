@@ -140,6 +140,8 @@ type Eligible = NonNullable<ReturnType<typeof quota>> & {
   provider: string;
   mid: string;
   found: Model;
+  /** The emergency efforts no grant covers. */
+  emergency: ReadonlySet<string | null>;
 };
 
 /** The offer when its author, route, pool and catalog entry allow a review; else its skip note. */
@@ -168,32 +170,34 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   if (offer === undefined) return;
   const read = found?.get("id") as string | undefined;
   for (const one of read === undefined ? [] : grants.skipped(read)) scan.granted.add(one);
-  const skipped = catalogSkip(found, false);
-  if (found === undefined || skipped !== undefined) {
-    if (grants.approvals && found?.get("cost") === "emergency") deferNow("an emergency approval");
+  const pooled = (spelled: string): string => {
+    const routedPool = ranking.shared(`${spelled}:`).slice(0, -1);
+    const id = models.providerState(context.assets, routedPool, context.now).pool.get("id");
+    return typeof id === "string" ? id : routedPool;
+  };
+  const granting = found === undefined ? undefined : grants.access(found, account, pooled);
+  const skipped = catalogSkip(found, false, granting?.allowed);
+  if (found === undefined || granting === undefined || skipped !== undefined)
     return note(skipped ?? "");
-  }
-  return { provider, mid, found, ...offer };
+  return { provider, mid, found, emergency: granting.blocked, ...offer };
 }
 
 function consider(ranking: Ranking, scan: Scanned, pair: string): void {
-  const { context, highRisk, grants } = ranking;
+  const { context, highRisk } = ranking;
   const offer = eligible(ranking, scan, pair);
   if (offer === undefined) return;
   const { provider, mid, found, pool, group, state } = offer;
   const spare = spendsSpare(context.assets, pool);
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");
-  const blocked = models.instanceBlocked(pool, context.emergency, mid, found, context.resolve);
+  const blocked = models.instanceBlocked(pool, offer.emergency, mid, found, context.resolve);
   const best = bestEffort(found, blocked, context.floor, undefined);
   if (typeof best === "string") {
-    if (grants.approvals) deferNow("an emergency approval");
     scan.notes.push([pair, best]);
     return;
   }
   const policy = models.modelPolicy(pool, mid, found, group, context.avoid);
   const nearFloor = best.top < context.floor + 3;
-  if (grants.approvals && context.paced && nearFloor) deferNow("an emergency approval");
   const spends = spare && found.get("cost") !== "emergency" && !context.emergency.has(best.effort);
   const read = pacing(pool, group, context.now, { highRisk, policy, spends });
   if (read.over && context.paced && (policy === "normal" || policy === "preserve"))

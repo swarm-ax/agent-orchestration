@@ -5,7 +5,7 @@ import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
 import { git } from "../commands/ledger/log-repo.ts";
 import { preference } from "../core/entry.ts";
-import type { YamlMap } from "../core/yaml.ts";
+import { strip, type YamlMap } from "../core/yaml.ts";
 import { otherItems } from "../host/other-items.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -73,13 +73,39 @@ export function transferTip(where: Where): string | undefined {
   return tip;
 }
 
-const movesFrom = (row: Row, tip: string): boolean =>
-  row["event"] === "implementation" && row["base"] === tip;
+const SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 
-export function deferPlanTransfer(rows: readonly Row[], tip: string | undefined): void {
-  if (tip !== undefined && rows.some((row) => movesFrom(row, tip))) deferNow(PLAN_MOVES);
+const sha = (value: unknown): string => {
+  const text = typeof value === "string" ? strip(value).toLowerCase() : "";
+  return SHA.test(text) ? text : "";
+};
+
+/** The heads of one event's rows whose range starts at `tip`. */
+function headsFrom(rows: readonly Row[], event: string, tip: string): string[] {
+  const found = new Set<string>();
+  for (const row of rows) {
+    const head = row["event"] === event && sha(row["base"]) === tip ? sha(row["head"]) : "";
+    if (head !== "" && head !== tip) found.add(head);
+  }
+  return [...found];
+}
+
+/** `evaluate_plan_refsw` moves a plan's rounds here only when its implementation head and then a
+ * reviewed one, both based on the remote's tip, are in this checkout's history. Which plan each row
+ * names stays Python's, so any such pair defers. */
+export function deferPlanChain(rows: readonly Row[], tip: string | undefined, where: Where): void {
+  if (tip === undefined) return;
+  const implemented = headsFrom(rows, "implementation", tip);
+  if (implemented.length === 0) return;
+  const within = (older: string, newer: string): boolean =>
+    git(where, ["--no-replace-objects", "merge-base", "--is-ancestor", older, newer]).code === 0;
+  const reviewed = headsFrom(rows, "review-round", tip).filter((head) => within(head, "HEAD"));
+  if (reviewed.some((head) => implemented.some((first) => within(first, head))))
+    deferNow(PLAN_MOVES);
 }
 
 export function requireNoPlanTransfer(rows: readonly Row[], where: Where): void {
-  deferPlanTransfer(rows, transferTip(where));
+  const tip = transferTip(where);
+  const moves = (row: Row): boolean => row["event"] === "implementation" && row["base"] === tip;
+  if (tip !== undefined && rows.some(moves)) deferNow(PLAN_MOVES);
 }

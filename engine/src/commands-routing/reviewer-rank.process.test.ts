@@ -77,6 +77,16 @@ const picked: Case[] = [
     pools: pool("codex", ...spare),
   },
   {
+    name: "a standing approval of another model's effort",
+    offers: [SOL, FABLE],
+    preferences: ["approved_emergency:", "  - claude-opus-5-5@max"],
+  },
+  {
+    name: "a grant that lets an emergency model in",
+    offers: [FABLE, SOL],
+    preferences: granted(["claude-fable-5-2", "{complexity: [standard]}"]),
+  },
+  {
     name: "a standing approval",
     offers: [OPUS, SOL],
     preferences: ["approved_emergency:", "  - claude-opus-5-5@max"],
@@ -124,24 +134,8 @@ const picked: Case[] = [
 const left: [Case, string][] = [
   [{ name: "no reviewer", offers: [] }, "no reviewer meets the tier"],
   [
-    {
-      name: "an approval could let an emergency model in",
-      offers: [SOL, "claude:claude-fable-5-2"],
-      preferences: ["approved_emergency:", "  - claude-opus-5-5@max"],
-    },
-    "an emergency approval",
-  ],
-  [
     { name: "a fast pool", offers: [SOL], pools: pool("codex", "service_tier: fast") },
     "a fast service tier",
-  ],
-  [
-    {
-      name: "a grant that covers this call",
-      offers: [FABLE, SOL],
-      preferences: granted(["claude-fable-5-2", "{complexity: [standard]}"]),
-    },
-    "an emergency approval",
   ],
   [
     {

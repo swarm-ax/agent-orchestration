@@ -27,6 +27,7 @@ now=datetime.fromtimestamp(job["now"]/1000,timezone.utc)
 out={"pools":[],"stages":[],"keys":[],"partitions":[bool(quota.partitions_quota(orch,p)) for p in job["partitions"]]}
 for case in job["pools"]:
     p,g=case["pool"],case.get("group")
+    now=datetime.fromtimestamp(case.get("now",job["now"])/1000,timezone.utc)
     over,_=quota.window_pace_state(orch,p,g,now,margin_pct=10)
     plain,_=quota._quota_pace(orch,p,g,now)
     options=pacing.settings(orch,None)
@@ -64,9 +65,36 @@ type PoolCase = {
   group?: Record<string, unknown>;
   policy?: string;
   highRisk?: boolean;
+  /** The clock of this case, in place of `NOW`. */
+  now?: number;
 };
 
+/** A day before each monthly reset, so the month's length shows in the spare capacity. */
+const MONTHLY: PoolCase[] = [
+  "2026-03-31T00:00:00+00:00",
+  "2026-03-28T00:00:00+00:00",
+  "2026-03-01",
+  "2028-03-29T00:00:00+00:00",
+  "2028-03-31T00:00:00+00:00",
+  "2100-03-30T00:00:00+00:00",
+  "2027-01-01T00:00:00+00:00",
+  "2027-01-31 12:00",
+  "2026-05-31T23:59:59-11:00",
+  "2026-05-01T00:30:00+14:00",
+  "0001-01-15T00:00:00+00:00",
+].map((resets) => {
+  const now = Date.parse(resets.slice(0, 10) + "T00:00:00Z") - 24 * 3_600_000;
+  const observed = new Date(now - 360_000).toISOString().slice(0, 19) + "+00:00";
+  const seen = { window: "monthly", used_percent: 30, observed_at: observed };
+  return {
+    name: `a monthly window up to ${resets}`,
+    now,
+    pool: { id: "a", ...seen, resets_at: resets },
+  };
+});
+
 const POOLS: PoolCase[] = [
+  ...MONTHLY,
   { name: "idle pool", pool: { id: "a" } },
   { name: "well within its window", pool: { id: "a", windows: [window(10, 2)] } },
   { name: "over the elapsed share", pool: { id: "a", windows: [window(90, 4)] } },
@@ -192,12 +220,12 @@ function python(): {
 }
 
 const oracle = python();
-const now = { ms: NOW, offsetMinutes: 0 };
 
 for (const [at, one] of POOLS.entries())
   void test(`pacing: ${one.name}`, () => {
     const want = oracle.pools[at];
     assert.ok(want);
+    const now = { ms: one.now ?? NOW, offsetMinutes: 0 };
     const pool = map(one.pool);
     const group = one.group === undefined ? undefined : map(one.group);
     let got: ReturnType<typeof pacing> | undefined;
