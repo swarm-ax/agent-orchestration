@@ -13,38 +13,23 @@ type Str = string | null;
 type Obj = Record<string, unknown>;
 type StrSet = ReadonlySet<string>;
 type ErrMap = ReadonlyMap<number, string>;
+type Rows = readonly Row[];
+type Rev = readonly [number, Row];
+type Strs = readonly string[];
 type AuthorFn = (b: string, h: string) => Row | null;
 type Findings = readonly NonNullable<rf.FindingsHold["ignoredLinked"]>[number][];
-type YamlMap = vg.CheckVerificationInput["approvalAssets"];
 type Ctx = { catalog: () => unknown; authorFor: AuthorFn; impl: StrSet };
-type Run = { chain: Obj; gi: Obj; lines: string[]; limitRun: Str };
-type Lr = {
-  reviews: readonly (readonly [number, Row])[];
-  head: string;
-  inheritedFindings: readonly Row[];
-  lines: readonly string[];
-};
-type HoldRes = {
-  kind: "hold";
-  stop: ld.LandingStop;
-  lines: string[];
-  gateInputs: Obj;
-  ignoredLinked?: Findings;
-};
-type FindingsPorts = Pick<
-  rf.HoldFindingsInput,
-  "rebasedResolutionAction" | "recoveryCommands" | "reviewAdvisory"
->;
-type LinkedKeys = "pr" | "issues" | "foreign" | "independence" | "fixCommand";
-type LinkedCfg = Partial<Pick<rf.LinkedGateInput, LinkedKeys>> & { issueRefs?: readonly string[] };
+type Run = { chain: Obj; gi: Obj; lines: string[]; limitRun: Str; strict: boolean; hasPr: boolean };
+type Lr = { reviews: readonly Rev[]; head: string; inheritedFindings: Rows; lines: Strs };
+type ResBase = { gateInputs: Obj; lines: string[] };
+type HoldRes = ResBase & { kind: "hold"; stop: ld.LandingStop; ignoredLinked?: Findings };
 type Input = LandingReviewEvidenceInput;
 const hasRange = (r: Row) => ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(r, k));
 const sameSets = (l: StrSet, r: StrSet) => l.size === r.size && [...l].every((x) => r.has(x));
-function mkHold(stop: ld.LandingStop, lines: string[], gateInputs: Obj, ig?: Findings): HoldRes {
-  return ig !== undefined
-    ? { kind: "hold", stop, lines, gateInputs, ignoredLinked: ig }
-    : { kind: "hold", stop, lines, gateInputs };
-}
+const mkHold = (stop: ld.LandingStop, lines: string[], gateInputs: Obj, ig?: Findings): HoldRes =>
+  ig === undefined
+    ? { kind: "hold", stop, lines, gateInputs }
+    : { kind: "hold", stop, lines, gateInputs, ignoredLinked: ig };
 
 export class LandingAdviceError extends ld.LandingError {
   readonly steps: readonly string[];
@@ -53,58 +38,50 @@ export class LandingAdviceError extends ld.LandingError {
     this.steps = steps;
   }
 }
-export type EvidenceProjection = { requestTarget: unknown } & Record<
-  "unresolvedItems" | "sameItems" | "hasCapDecision",
-  boolean
->;
+type ProjKeys = "unresolvedItems" | "sameItems" | "hasCapDecision";
+export type EvidenceProjection = { requestTarget: unknown } & Record<ProjKeys, boolean>;
+type FKeys = "rebasedResolutionAction" | "recoveryCommands" | "reviewAdvisory";
 export type LandingReviewEvidencePorts = {
   readEntries: (strict: boolean, validate: boolean) => readonly Entry[];
   authorRuns: (strict: boolean, capSource: boolean) => StrSet;
-  disqualifiedRuns: (rows: readonly Row[], catalog: () => unknown) => readonly string[];
-  classifyResolutions: (rows: readonly Row[], authors: StrSet) => readonly Row[];
+  authorRunsForRef?: ((ref: string, strict: boolean, capSource: boolean) => StrSet) | undefined;
+  disqualifiedRuns: (rows: Rows, catalog: () => unknown) => readonly string[];
+  classifyResolutions: (rows: Rows, authors: StrSet) => Rows;
   loadCatalog: () => unknown;
   authorReceipts: () => AuthorFn;
-  checkedRangeDiffs: (rows: readonly Row[], ctx: Ctx) => ErrMap;
-  landingReview: (rows: readonly Row[], allow: boolean, errs: ErrMap, chain: Obj, ctx: Ctx) => Lr;
+  checkedRangeDiffs: (rows: Rows, ctx: Ctx) => ErrMap;
+  landingReview: (rows: Rows, allow: boolean, errs: ErrMap, chain: Obj, ctx: Ctx) => Lr;
   verify: vg.VerificationPorts;
-  findings: FindingsPorts;
+  findings: Pick<rf.HoldFindingsInput, FKeys>;
   evidenceProjection?: (() => EvidenceProjection | null) | undefined;
 };
-type PolicyFields = Pick<rg.LandingRowsInput, "ref" | "names" | "trustedNames" | "aliases"> &
-  Pick<vg.CheckVerificationInput, "options" | "approvalAssets"> & {
+type Pol = Pick<rg.LandingRowsInput, "ref" | "names" | "trustedNames" | "aliases"> &
+  Pick<vg.CheckVerificationInput, "options"> &
+  Record<"assets" | "approvalAssets", vg.CheckVerificationInput["approvalAssets"]> & {
     repo: Str;
     required: boolean;
     signal: string;
     attestation: unknown;
     legacyItem: { repo: string; ref: string } | null;
-    assets: YamlMap;
   };
-export type LandingReviewEvidenceInput = Pick<
-  vg.CheckVerificationInput,
-  "a" | "repoDir" | "defaultAssets" | "itemRef" | "clearing"
-> &
-  Record<"localTip" | "capRecovery", Str> & {
-    prepared: (ld.Prepared & { saved?: ld.JsonObject | null }) | null;
-    full: boolean;
-    policy: PolicyFields;
-    ports: LandingReviewEvidencePorts;
-    linked?: LinkedCfg | undefined;
-  };
-type Ev = Record<"disclosureRows" | "rows" | "ready", Row[]> & {
+type LKeys = "pr" | "issues" | "foreign" | "independence" | "fixCommand";
+type LinkedCfg = Partial<Pick<rf.LinkedGateInput, LKeys>> & { issueRefs?: Strs };
+type InKeys = "a" | "repoDir" | "defaultAssets" | "itemRef" | "clearing";
+type InBase = Pick<vg.CheckVerificationInput, InKeys> & Record<"localTip" | "capRecovery", Str>;
+export type LandingReviewEvidenceInput = InBase & {
+  prepared: (ld.Prepared & { saved?: ld.JsonObject | null }) | null;
+  full: boolean;
+  policy: Pol;
+  ports: LandingReviewEvidencePorts;
+  linked?: LinkedCfg | undefined;
+};
+type EvA = Record<"disclosureRows" | "rows" | "ready", Row[]> & {
   available: string[] | null;
   catalog: unknown;
-  rebaseErrors: ErrMap;
-  head: string;
-  chain: Obj;
 };
-type EvRes = {
-  kind: "evidence";
-  evidence: Ev;
-  gateInputs: Obj;
-  lines: string[];
-  ignoredLinked: Findings;
-};
-export type LandingReviewEvidenceResult = EvRes | HoldRes;
+type Ev = EvA & { rebaseErrors: ErrMap; head: string; chain: Obj };
+type EvOk = ResBase & { kind: "evidence"; evidence: Ev; ignoredLinked: Findings };
+export type LandingReviewEvidenceResult = EvOk | HoldRes;
 
 function isUnrecorded(i: Input, hasCap: boolean): boolean {
   const p = i.ports.evidenceProjection?.() ?? null;
@@ -117,7 +94,7 @@ function handleError(err: unknown, i: Input, gi: Obj, lines: string[]): HoldRes 
   if (err instanceof Defer) throw err;
   if (err instanceof LedgerAccessError || err instanceof PyOSError) {
     const s = ld.hold("review-ledger", `${ld.HOLD}restore access to the review ledger`);
-    return mkHold(s, [], gi);
+    return mkHold(s, lines, gi);
   }
   if (!(err instanceof ld.LandingError) && !(err instanceof MalformedRowError)) throw err;
   const [cap, steps] = [i.capRecovery, err instanceof LandingAdviceError ? err.steps : []];
@@ -141,19 +118,13 @@ function runPass(passRows: Row[], i: Input, ctx: Ctx, run: Run) {
   const lr = ports.landingReview(classified, allow, errs, run.chain, ctx);
   run.lines.push(...lr.lines);
   const { accepted, blocked } = rg.reviewDecisions(lr.reviews, p.options);
-  const { rows, ready: rawReady } = rg.budgetReady(passRows, accepted, run.limitRun, i.capRecovery);
-  let ready = rawReady;
+  let { rows, ready } = rg.budgetReady(passRows, accepted, run.limitRun, i.capRecovery);
   const shared = { ...i, ...p, repo: p.repo ?? "" };
   if (classified.some((r) => Object.hasOwn(r, "unexecuted"))) {
     const leg = p.legacyItem?.ref ?? null;
-    const head = lr.head;
-    const vBase = { ...shared, ...ports.verify, legacyItemRef: leg, rows: classified, accepted };
-    const v = vg.checkLandingVerification({
-      ...vBase,
-      head,
-      rebaseErrors: errs,
-      authorFor: ctx.authorFor,
-    });
+    const vA = { ...shared, ...ports.verify, legacyItemRef: leg, rows: classified, accepted };
+    const vB = { head: lr.head, rebaseErrors: errs, authorFor: ctx.authorFor };
+    const v = vg.checkLandingVerification({ ...vA, ...vB });
     if (v.kind === "hold") return mkHold(v.stop, [...run.lines, ...v.lines], run.gi);
     if (v.kind === "waived") {
       run.gi.waived_verification = v.waivedVerification;
@@ -172,17 +143,33 @@ function runPass(passRows: Row[], i: Input, ctx: Ctx, run: Run) {
   return { rows, classified, reviews: lr.reviews, ready, head: lr.head, errs, authors };
 }
 
-function runLinked(i: Input, entries: readonly Entry[], head: string, authors: StrSet, run: Run) {
+type PassOut = Exclude<ReturnType<typeof runPass>, HoldRes>;
+type LinkedCol = ReturnType<typeof lg.collectLinkedRounds>;
+
+function linkedAuthors(i: Input, col: LinkedCol, st: PassOut, ctx: Ctx, run: Run): StrSet {
+  const forRef = i.ports.authorRunsForRef;
+  if (forRef === undefined) throw new Defer("linked issue author runs port required");
+  const cap = truthy(i.a.cap_source);
+  const out = new Set<string>(run.hasPr ? st.authors : i.ports.authorRuns(run.strict, cap));
+  const refs = new Set([...(i.linked?.issueRefs ?? []), ...col.issues.map((x) => x.ref)]);
+  for (const r of refs) for (const id of forRef(r, run.strict, cap)) out.add(id);
+  const rows = [...col.pr, ...col.issues].map((x) => x.row);
+  for (const id of i.ports.disqualifiedRuns(rows, ctx.catalog)) out.add(id);
+  return out;
+}
+
+function runLinked(i: Input, entries: readonly Entry[], st: PassOut, ctx: Ctx, run: Run) {
   const cfg = i.linked;
   if (cfg === undefined) return { ignored: [] as Findings };
   const p = i.policy;
   const col =
     cfg.pr !== undefined && cfg.issues !== undefined
-      ? { pr: cfg.pr, issues: cfg.issues }
+      ? { pr: [...cfg.pr], issues: [...cfg.issues] }
       : lg.collectLinkedRounds(entries, p, cfg.issueRefs ?? [], i.itemRef === null);
   if (col.issues.length === 0) return { ignored: [] as Findings };
-  const independence = cfg.independence ?? { authors, verifies: i.ports.verify.qualifies };
-  const lIn = { ...i, ...p, ...cfg, repo: p.repo ?? "", head, ...col, independence };
+  const authors = cfg.independence === undefined ? linkedAuthors(i, col, st, ctx, run) : st.authors;
+  const ind = cfg.independence ?? { authors, verifies: i.ports.verify.qualifies };
+  const lIn = { ...i, ...p, ...cfg, repo: p.repo ?? "", head: st.head, ...col, independence: ind };
   const r = lg.evaluateLinkedFindings(lIn);
   if (r.kind === "clear") return { ignored: r.ignoredLinked };
   const stop = mkHold(r.stop, [...run.lines, ...r.lines], run.gi, r.ignoredLinked);
@@ -190,27 +177,17 @@ function runLinked(i: Input, entries: readonly Entry[], head: string, authors: S
 }
 
 function initGateInputs(i: Input, available: string[] | null): Obj {
-  const { a, policy: p } = i;
-  const s = i.prepared?.state;
+  const [{ a, policy: p }, s] = [i, i.prepared?.state];
   const { required, signal, options, attestation, legacyItem: association } = p;
-  const gi: Obj = { required, signal, options, attestation, available, association };
+  const a1 = { required, signal, options, attestation, available, association };
   const forge =
-    s !== undefined
-      ? { repo: s.repo, target: s.target, base: s.base, base_ref: s.base_ref, head: s.head }
-      : null;
-  const [operation, risk] = [ld.optStr(a, "operation") ?? null, a.risk ?? null];
-  const [base, head] = [ld.optStr(a, "base") ?? null, ld.optStr(a, "head") ?? null];
-  return Object.assign(gi, {
-    operation,
-    risk,
-    base,
-    head,
-    forge,
-    receipt: i.prepared?.saved ?? null,
-  });
+    s === undefined
+      ? null
+      : { repo: s.repo, target: s.target, base: s.base, base_ref: s.base_ref, head: s.head };
+  const o = (k: string) => ld.optStr(a, k) ?? null;
+  const [operation, risk, base, head] = [o("operation"), a.risk ?? null, o("base"), o("head")];
+  return { ...a1, operation, risk, base, head, forge, receipt: i.prepared?.saved ?? null };
 }
-
-type PassOut = Exclude<ReturnType<typeof runPass>, HoldRes>;
 
 function identityHold(i: Input, st: PassOut, run: Run): HoldRes | null {
   const { a, policy: p, ports } = i;
@@ -218,7 +195,7 @@ function identityHold(i: Input, st: PassOut, run: Run): HoldRes | null {
   if (!need || truthy(run.gi.waived_verification)) return null;
   const [base, fix] = [ld.optStr(a, "base") ?? null, ports.verify.fixCommand];
   const spec = { repoDir: i.repoDir, repo: p.repo ?? "", ref: p.ref, base, head: st.head };
-  const cmd = fix !== undefined ? fix(p.ref, base, st.head) : lg.landingFixCommand(a, spec);
+  const cmd = fix?.(p.ref, base, st.head) ?? lg.landingFixCommand(a, spec);
   const act = `${ld.HOLD}obtain an independent review and record it with ${cmd}`;
   return mkHold(ld.hold("review-identity", act), run.lines, run.gi);
 }
@@ -235,20 +212,19 @@ export function landingReviewEvidence(i: Input): LandingReviewEvidenceResult {
     return mkHold(s, [], gi);
   }
   const strict = p.signal !== "none" || ld.optStr(a, "base") !== undefined;
-  let [catLoaded, catVal, receipts]: [boolean, unknown, AuthorFn | null] = [false, null, null];
-  const catalog = () => (catLoaded ? catVal : ((catLoaded = true), (catVal = ports.loadCatalog())));
+  const cat: { loaded: boolean; v: unknown } = { loaded: false, v: null };
+  let receipts: AuthorFn | null = null;
+  const catalog = () => (cat.loaded ? cat.v : ((cat.loaded = true), (cat.v = ports.loadCatalog())));
   const authorFor: AuthorFn = (b, h) => (receipts ??= ports.authorReceipts())(b, h);
-  const run: Run = { chain: {}, gi, lines: [], limitRun };
-  let st: PassOut | undefined;
-  let ignoredLinked: Findings = [];
+  const run: Run = { chain: {}, gi, lines: [], limitRun, strict, hasPr: false };
+  let [st, ignoredLinked]: [PassOut | undefined, Findings] = [undefined, []];
   try {
     const entries = ports.readEntries(strict, p.required);
-    const baseRead = { ...p, entries, validate: p.required, legacy: i.itemRef === null };
-    const read = (names: StrSet, holdOnly: boolean) =>
-      rg.landingRows({ ...baseRead, names, holdOnly });
+    const r0 = { ...p, entries, validate: p.required, legacy: i.itemRef === null };
+    const read = (names: StrSet, holdOnly: boolean) => rg.landingRows({ ...r0, names, holdOnly });
     const [trusted, all] = [read(p.trustedNames, false), read(p.names, true)];
-    const impl =
-      all.length > 0 ? ports.authorRuns(strict, truthy(a.cap_source)) : new Set<string>();
+    run.hasPr = all.length > 0;
+    const impl = run.hasPr ? ports.authorRuns(strict, truthy(a.cap_source)) : new Set<string>();
     const ctx: Ctx = { catalog, authorFor, impl };
     for (const passRows of sameSets(p.names, p.trustedNames) ? [all] : [all, trusted]) {
       const next = runPass(passRows, i, ctx, run);
@@ -256,7 +232,7 @@ export function landingReviewEvidence(i: Input): LandingReviewEvidenceResult {
       st = next;
     }
     if (st === undefined) throw new Defer("no review pass");
-    const lk = runLinked(i, entries, st.head, st.authors, run);
+    const lk = runLinked(i, entries, st, ctx, run);
     if (lk.hold !== undefined) return lk.hold;
     ignoredLinked = lk.ignored;
   } catch (err) {
@@ -266,7 +242,7 @@ export function landingReviewEvidence(i: Input): LandingReviewEvidenceResult {
   if (idHold !== null) return idHold;
   Object.assign(gi, { rows: st.rows, reviewed_head: st.head });
   const disclosureRows = st.classified.filter((_, idx) => !st.errs.has(idx + 1));
-  const evA = { disclosureRows, available, catalog: catVal, rebaseErrors: st.errs };
-  const evidence: Ev = { ...evA, rows: st.rows, head: st.head, ready: st.ready, chain: run.chain };
+  const evA = { disclosureRows, available, catalog: cat.v, rebaseErrors: st.errs };
+  const evidence = { ...evA, rows: st.rows, head: st.head, ready: st.ready, chain: run.chain };
   return { kind: "evidence", evidence, gateInputs: gi, lines: run.lines, ignoredLinked };
 }

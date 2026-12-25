@@ -9,22 +9,22 @@ import { pendingVerification, type PendingVerificationInput } from "./review-ver
 import { validWaiver } from "./review-waiver.ts";
 
 type Str = string | null;
-type Opts = PendingVerificationInput["options"] & { allow_authorized_exception?: boolean };
+type PV = PendingVerificationInput;
 export type ShadowMatcher = (r: Row, ok: boolean, reader: string, repo: string) => boolean;
-export type VerificationOptions = Opts;
-export type VerificationPorts = Pick<PendingVerificationInput, "qualifies" | "coversGap"> & {
+export type VerificationOptions = PV["options"] & { allow_authorized_exception?: boolean };
+export type VerificationPorts = Pick<PV, "qualifies" | "coversGap"> & {
   checkoutRef: () => string;
   fixCommand?: ((ref: string, base: Str, head: Str) => string) | undefined;
   scopeCommand?: ((ref: string, base: string, head: string) => string) | undefined;
   shadowMatch?: ShadowMatcher | undefined;
 };
 export type CheckVerificationInput = VerificationPorts &
-  Pick<PendingVerificationInput, "rows" | "accepted" | "rebaseErrors" | "authorFor"> &
+  Pick<PV, "rows" | "accepted" | "rebaseErrors" | "authorFor"> &
   Record<"repoDir" | "repo" | "ref" | "defaultAssets" | "head", string> &
   Record<"itemRef" | "legacyItemRef", Str> & {
     a: ld.LandArgs;
     aliases: ld.Aliases;
-    options: Opts;
+    options: VerificationOptions;
     approvalAssets: YamlMap;
     clearing: boolean;
   };
@@ -36,8 +36,7 @@ export type VerificationCheckResult =
 function unexecutedItems(pending: readonly Row[]): string[] {
   if (pending.length === 0) throw new Defer("empty pending");
   const out = new Set<string>();
-  for (const r of pending) {
-    const u = r.unexecuted;
+  for (const { unexecuted: u } of pending) {
     if (!Array.isArray(u) || !u.every((x) => typeof x === "string")) throw new Defer("bad items");
     for (const x of u) out.add(x);
   }
@@ -91,10 +90,9 @@ export function checkLandingVerification(i: CheckVerificationInput): Verificatio
   if (missingScope !== null) {
     const [mb, mh] = missingScope;
     const args = ["--repo", i.repoDir, "--base", mb, "--head", mh, "--ref", ref];
+    const scope = ld.orchCommand(i.a, "scope", args, ["assets", "catalog", "ledger"]);
     const cmd =
-      i.scopeCommand !== undefined
-        ? i.scopeCommand(ref, mb, mh)
-        : `${ld.orchCommand(i.a, "scope", args, ["assets", "catalog", "ledger"])} --author "$AUTHOR" --author-role "$AUTHOR_ROLE"`;
+      i.scopeCommand?.(ref, mb, mh) ?? `${scope} --author "$AUTHOR" --author-role "$AUTHOR_ROLE"`;
     const act = `hold required verification (${items.join(", ")}); record scope with ${cmd}; then rerun land-check`;
     return { kind: "hold", stop: ld.hold("required-verification", act), lines: [] };
   }
@@ -103,16 +101,13 @@ export function checkLandingVerification(i: CheckVerificationInput): Verificatio
   const row: Row = { unexecuted: items, implementer: impl, base, head: i.head };
   const fixCommand = (b: unknown, h: unknown) => {
     const [bs, hs] = [(b as Str) ?? null, (h as Str) ?? null];
-    return i.fixCommand !== undefined
-      ? i.fixCommand(ref, bs, hs)
-      : landingFixCommand(a, { repoDir, repo, ref, base: bs, head: hs });
+    const spec = { repoDir, repo, ref, base: bs, head: hs };
+    return i.fixCommand?.(ref, bs, hs) ?? landingFixCommand(a, spec);
   };
-  const assets = ld.optStr(a, "assets") ?? defaultAssets;
+  const rawA = ld.optStr(a, "assets");
+  const assets = rawA !== undefined && rawA !== "" ? rawA : defaultAssets;
   const opts: Row = { allow_authorized_exception: truthy(options.allow_authorized_exception) };
   const vIn = { a, repoDir, repo, ref, assets, options: opts, fixCommand };
-  return {
-    kind: "hold",
-    stop: ld.hold("required-verification", verificationAction(vIn, row)),
-    lines: [],
-  };
+  const stop = ld.hold("required-verification", verificationAction(vIn, row));
+  return { kind: "hold", stop, lines: [] };
 }

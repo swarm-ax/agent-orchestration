@@ -1,16 +1,21 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import type { Entry } from "../review/ledger-read.ts";
-import type { Recorded } from "../review/linked-findings.ts";
+import { holdAction, linkedFindings, type Recorded } from "../review/linked-findings.ts";
 import { Defer } from "../review/report-text.ts";
+import { runKey } from "../review/resolutions.ts";
 import { reviewFixCommand } from "../review/round-commands.ts";
 import { reviewRow } from "../review/row-types.ts";
 import * as ld from "./entry.ts";
-import * as rf from "./review-findings.ts";
+import type { LinkedGateInput, LinkedGateResult } from "./review-findings.ts";
 
+type Row = Recorded["row"];
+type StrSet = ReadonlySet<string>;
 type FixSpec = Parameters<typeof reviewFixCommand>[1];
 type FixArgs = Omit<FixSpec, "delta" | "rebase" | "resolves"> & { resolves?: readonly string[] };
+type LinkedPol = { ref: string; names: StrSet; trustedNames?: StrSet; aliases: ld.Aliases };
 const SUSPICIOUS = pythonRegex("[/\\\\]|^\\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$", "i");
+const BLOCKING = ["findings", "blocking", "blocked", "fail", "failed", "redesign"];
 
 export function sanitizeValue(v: unknown, d = 0): unknown {
   if (d > 64) throw new Defer("deep input");
@@ -23,10 +28,9 @@ export function sanitizeValue(v: unknown, d = 0): unknown {
     return out;
   }
   if (Array.isArray(v)) return v.map((x) => sanitizeValue(x, d + 1));
-  if (typeof v === "object" && v !== null) {
-    if (Object.hasOwn(v, "__proto__")) throw new Defer("unsupported __proto__");
-    for (const val of Object.values(v)) sanitizeValue(val, d + 1);
-  }
+  if (typeof v !== "object" || v === null) return v;
+  if (Object.hasOwn(v, "__proto__")) throw new Defer("unsupported __proto__");
+  for (const val of Object.values(v)) sanitizeValue(val, d + 1);
   return v;
 }
 
@@ -46,32 +50,61 @@ export function landingFixCommand(a: ld.LandArgs, s: FixArgs): string {
   return reviewFixCommand({ ...a, cmd: undefined }, spec);
 }
 
+const isIssueBlocking = (r: Row): boolean =>
+  r.blocking === true ||
+  (Array.isArray(r.findings) && r.findings.length > 0) ||
+  (typeof r.result === "string" && BLOCKING.includes(r.result.toLowerCase()));
+
+function cleanResolves(row: Row, allow: boolean, rk: string | undefined): Row {
+  if (!Object.hasOwn(row, "resolves") || !Array.isArray(row.resolves)) return row;
+  const kept = allow ? row.resolves.filter((x) => rk === undefined || runKey(x) !== rk) : [];
+  return kept.length === row.resolves.length ? row : { ...row, resolves: kept };
+}
+
 export function collectLinkedRounds(
   entries: readonly Entry[],
-  p: { ref: string; names: ReadonlySet<string>; aliases: ld.Aliases },
+  p: LinkedPol,
   issueRefs: readonly string[],
   legacy: boolean,
 ): { pr: Recorded[]; issues: Recorded[] } {
   const norm = (r: string) => (legacy ? cleanRef(r) : r);
   const [prKey, issueSet] = [norm(p.ref), new Set(issueRefs.map(norm))];
+  const [trusted, seen] = [p.trustedNames ?? p.names, new Set<string>()];
   const [pr, issues]: [Recorded[], Recorded[]] = [[], []];
-  for (const [at, raw] of entries) {
+  for (const [at, raw] of [...entries].reverse()) {
     if (raw.get("event") !== "review-round") continue;
     const row = reviewRow(raw);
     sanitizeValue(row);
     const name = ld.aliasRepo(row.repo, p.aliases);
     const ref = typeof row.ref === "string" ? norm(row.ref) : null;
-    if (name !== null && p.names.has(name) && ref !== null)
-      (ref === prKey ? pr : issueSet.has(ref) ? issues : null)?.push({ at, ref, row });
+    if (name === null || !p.names.has(name) || ref === null) continue;
+    if (ref !== prKey && !issueSet.has(ref)) continue;
+    const rk = runKey(row.run_id);
+    const key = JSON.stringify([ref, rk ?? at]);
+    const canRes = trusted.has(name) && !seen.has(key);
+    seen.add(key);
+    if (ref === prKey) {
+      if (canRes) pr.push({ at, ref, row: cleanResolves(row, true, rk) });
+    } else if (isIssueBlocking(row) || canRes)
+      issues.push({ at, ref, row: cleanResolves(row, canRes, rk) });
   }
-  return { pr, issues };
+  return { pr: pr.reverse(), issues: issues.reverse() };
 }
 
 export function evaluateLinkedFindings(
-  i: rf.LinkedGateInput & Record<"repoDir" | "repo" | "ref", string>,
-): rf.LinkedGateResult {
+  i: LinkedGateInput & Record<"repoDir" | "repo" | "ref", string>,
+): LinkedGateResult {
   sanitizeValue([i.a, i.options, i.pr, i.issues]);
   const base = ld.optStr(i.a, "base") ?? null;
-  const fix = (resolves: readonly string[]) => landingFixCommand(i.a, { ...i, base, resolves });
-  return rf.landingLinkedFindings({ ...i, fixCommand: i.fixCommand ?? fix });
+  const mkFix = (rs: readonly string[]) => landingFixCommand(i.a, { ...i, base, resolves: rs });
+  const landing = { base: base?.toLowerCase() ?? null, head: i.head };
+  const ind = i.independence === undefined ? {} : { independence: i.independence };
+  const req = { pr: i.pr, issues: i.issues, landing, options: i.options, ...ind };
+  const { holds: rawH, ignored: ignoredLinked } = linkedFindings(req, i.foreign);
+  const prRefs = new Set([i.ref, ...i.pr.map((r) => r.ref)]);
+  const holds = rawH.filter((h) => !prRefs.has(h.ref));
+  const held = holdAction({ holds, ignored: ignoredLinked }, i.fixCommand ?? mkFix);
+  if (held === undefined) return { kind: "clear", ignoredLinked };
+  const stop = ld.hold("review-findings", held.action);
+  return { kind: "hold", stop, lines: held.lines, ignoredLinked };
 }

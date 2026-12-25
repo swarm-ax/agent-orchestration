@@ -120,6 +120,7 @@ function evidenceInput(
     ports: {
       readEntries: () => entries,
       authorRuns: () => new Set(),
+      authorRunsForRef: () => new Set(),
       disqualifiedRuns: () => [],
       classifyResolutions: (rows, authors) =>
         rows.map((r) => ({
