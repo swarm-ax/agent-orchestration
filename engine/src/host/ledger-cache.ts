@@ -28,6 +28,7 @@ export type ArchiveKey = {
   readonly dev: string;
   readonly ino: string;
   readonly mtimeNs: string;
+  readonly ctimeNs: string;
   readonly format: number;
   readonly anchorHash: string;
 };
@@ -38,10 +39,7 @@ type Acc = {
   strict_invalid: boolean;
   retained_chars: number;
 };
-export type ArchiveSummary = Readonly<Acc> & {
-  readonly key: ArchiveKey;
-  readonly version: string;
-};
+export type ArchiveSummary = Readonly<Acc> & { readonly key: ArchiveKey; readonly version: string };
 export type PendingArchiveWrite = {
   readonly archivePath: string;
   readonly summary: ArchiveSummary;
@@ -55,14 +53,19 @@ export type LoadedArchive = {
 export type ArchiveBatch = Acc & {
   readonly hits: number;
   readonly misses: number;
+  readonly retained_exceeded: boolean;
   readonly pending: readonly PendingArchiveWrite[];
 };
-export type LoadOptions = { readonly stopOnInvalid?: boolean };
+export type LoadOptions = {
+  readonly stopOnInvalid?: boolean;
+  readonly maxRetainedChars?: number;
+  readonly afterRead?: () => void;
+};
 
 const isObj = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
 const isInt = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
-const sha256 = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex");
+const sha256 = (v: string): string => createHash("sha256").update(v, "utf8").digest("hex");
 const mkAcc = (): Acc => ({
   rows: [],
   unranked: [],
@@ -70,7 +73,11 @@ const mkAcc = (): Acc => ({
   strict_invalid: false,
   retained_chars: 0,
 });
-const statStamp = (s: fs.BigIntStats): string => `${s.size}:${s.dev}:${s.ino}:${s.mtimeNs}`;
+const statStamp = (s: fs.BigIntStats): string =>
+  `${s.size}:${s.dev}:${s.ino}:${s.mtimeNs}:${s.ctimeNs}`;
+const hasNegZero = (v: unknown): boolean =>
+  Object.is(v, -0) ||
+  (Array.isArray(v) ? v.some(hasNegZero) : isObj(v) && Object.values(v).some(hasNegZero));
 
 export function summaryVersion(spec: LedgerSummarySpec): string {
   const s = (e: readonly string[]) => [...new Set(e)].sort();
@@ -80,13 +87,13 @@ export function summaryVersion(spec: LedgerSummarySpec): string {
 }
 
 export function ledgerCacheDir(env: Env = process.env): string | undefined {
-  for (const [raw, suffix] of [
+  for (const [raw, sfx] of [
     [env.XDG_CACHE_HOME ?? "", ""],
     [env.HOME ?? "", ".cache"],
   ] as const) {
     const base = pyStrip(raw);
     if (base !== "" && isAbsolute(base))
-      return join(base, suffix, "agent-orchestration", "ledger-summary");
+      return join(base, sfx, "agent-orchestration", "ledger-summary");
   }
   return undefined;
 }
@@ -129,7 +136,7 @@ const keyMatches = (raw: unknown, exp: ArchiveKey): boolean =>
   isObj(raw) &&
   raw.format === exp.format &&
   raw.anchorHash === exp.anchorHash &&
-  (["size", "dev", "ino", "mtimeNs"] as const).every((k) => raw[k] === exp[k]);
+  (["size", "dev", "ino", "mtimeNs", "ctimeNs"] as const).every((k) => raw[k] === exp[k]);
 
 function parseCachedEntry(
   cacheFile: string,
@@ -195,15 +202,13 @@ function lineNeedsSlowParse(line: string): boolean {
   return false;
 }
 
-function processLine(
-  block: Buffer,
-  from: number,
-  to: number,
-  kept: ReadonlySet<unknown>,
-  unranked: ReadonlySet<unknown>,
-  allNames: ReadonlySet<string>,
-  acc: Acc,
-): void {
+type FilterSets = {
+  kept: ReadonlySet<unknown>;
+  unranked: ReadonlySet<unknown>;
+  all: ReadonlySet<string>;
+};
+
+function processLine(block: Buffer, from: number, to: number, f: FilterSets, acc: Acc): void {
   acc.line_count++;
   const text = block.toString("utf8", from, to);
   if (pyStrip(text) === "") return;
@@ -211,7 +216,7 @@ function processLine(
     acc.strict_invalid = true;
     return;
   }
-  const slow = lineMayBeKept(block, from, to, allNames) || lineNeedsSlowParse(text);
+  const slow = lineMayBeKept(block, from, to, f.all) || lineNeedsSlowParse(text);
   let value: unknown;
   try {
     value = slow ? parseJson(text) : JSON.parse(text);
@@ -219,23 +224,14 @@ function processLine(
     acc.strict_invalid = true;
     return;
   }
-  if (!isObj(value)) {
-    acc.strict_invalid = true;
-    return;
-  }
-  if (!slow) return;
-  if (kept.has(value.event) || unranked.has(value.event)) {
+  if (!isObj(value)) acc.strict_invalid = true;
+  else if (slow && (f.kept.has(value.event) || f.unranked.has(value.event))) {
     acc.retained_chars += text.length;
-    (kept.has(value.event) ? acc.rows : acc.unranked).push(value);
+    (f.kept.has(value.event) ? acc.rows : acc.unranked).push(value);
   }
 }
 
-function summarizeFd(
-  fd: number,
-  kept: ReadonlySet<unknown>,
-  unranked: ReadonlySet<unknown>,
-  allNames: ReadonlySet<string>,
-): Acc {
+function summarizeFd(fd: number, f: FilterSets): Acc {
   const acc = mkAcc();
   let buffer = Buffer.allocUnsafe(CHUNK_BYTES);
   let held = 0;
@@ -252,7 +248,7 @@ function summarizeFd(
       for (let from = 0; from < block.length;) {
         const nl = block.indexOf(0x0a, from);
         const to = nl < 0 ? block.length : nl;
-        processLine(block, from, to, kept, unranked, allNames, acc);
+        processLine(block, from, to, f, acc);
         from = to + 1;
       }
       buffer.copyWithin(0, cut, end);
@@ -271,6 +267,7 @@ export function loadArchiveSummary(
   archivePath: string,
   spec: LedgerSummarySpec,
   env: Env = process.env,
+  options: LoadOptions = {},
 ): LoadedArchive {
   const kept = new Set<unknown>(spec.keptEvents);
   const unranked = new Set<unknown>(spec.unrankedEvents);
@@ -286,19 +283,23 @@ export function loadArchiveSummary(
       dev: before.dev.toString(),
       ino: before.ino.toString(),
       mtimeNs: before.mtimeNs.toString(),
+      ctimeNs: before.ctimeNs.toString(),
       format: LEDGER_SUMMARY_FORMAT,
       anchorHash: computeAnchor(fd, Number(before.size)),
     };
     const cacheFile = enabled ? cachePathForArchive(archivePath, env) : undefined;
-    const cached =
-      cacheFile !== undefined
-        ? parseCachedEntry(cacheFile, key, version, kept, unranked)
-        : undefined;
-    if (cached !== undefined) return { archivePath, summary: cached, hit: true };
-    const summary: ArchiveSummary = { key, version, ...summarizeFd(fd, kept, unranked, allNames) };
+    if (cacheFile !== undefined) {
+      const cached = parseCachedEntry(cacheFile, key, version, kept, unranked);
+      if (cached !== undefined) return { archivePath, summary: cached, hit: true };
+    }
+    const f: FilterSets = { kept, unranked, all: allNames };
+    const summary: ArchiveSummary = { key, version, ...summarizeFd(fd, f) };
+    options.afterRead?.();
     const stable =
       enabled &&
       cacheFile !== undefined &&
+      !hasNegZero(summary.rows) &&
+      !hasNegZero(summary.unranked) &&
       statStamp(before) === statStamp(fs.fstatSync(fd, { bigint: true }));
     return {
       archivePath,
@@ -321,8 +322,9 @@ export function loadArchiveSummaries(
   const acc = mkAcc();
   let hits = 0;
   let misses = 0;
+  let retained_exceeded = false;
   for (const archivePath of archivePaths) {
-    const { hit, pending: item, summary } = loadArchiveSummary(archivePath, spec, env);
+    const { hit, pending: item, summary } = loadArchiveSummary(archivePath, spec, env, options);
     if (hit) hits++;
     else misses++;
     if (item !== undefined) pending.push(item);
@@ -330,12 +332,16 @@ export function loadArchiveSummaries(
     for (const row of summary.unranked) acc.unranked.push(row);
     acc.line_count += summary.line_count;
     acc.retained_chars += summary.retained_chars;
+    if (options.maxRetainedChars !== undefined && acc.retained_chars > options.maxRetainedChars) {
+      retained_exceeded = true;
+      break;
+    }
     if (summary.strict_invalid) {
       acc.strict_invalid = true;
       if (options.stopOnInvalid === true) break;
     }
   }
-  return { ...acc, hits, misses, pending };
+  return { ...acc, hits, misses, retained_exceeded, pending };
 }
 
 function writeOneSummary(dir: string, target: string, summary: ArchiveSummary): boolean {
@@ -344,7 +350,6 @@ function writeOneSummary(dir: string, target: string, summary: ArchiveSummary): 
     `.ledger-summary.${process.pid}.${++writeSeq}.${randomBytes(6).toString("hex")}.tmp`,
   );
   let fd: number | undefined;
-  let ok = false;
   try {
     const data = Buffer.from(JSON.stringify(summary) + "\n", "utf8");
     fd = fs.openSync(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
@@ -357,26 +362,21 @@ function writeOneSummary(dir: string, target: string, summary: ArchiveSummary): 
     fs.closeSync(fd);
     fd = undefined;
     fs.renameSync(tmp, target);
-    ok = true;
+    return true;
   } catch {
-    ok = false;
-  } finally {
-    if (fd !== undefined) {
+    const close = (): void => {
+      if (fd !== undefined) fs.closeSync(fd);
+    };
+    const remove = (): void => fs.rmSync(tmp, { force: true });
+    for (const step of [close, remove]) {
       try {
-        fs.closeSync(fd);
+        step();
       } catch {
-        ok = false;
+        continue;
       }
     }
-    if (!ok) {
-      try {
-        fs.rmSync(tmp, { force: true });
-      } catch {
-        ok = false;
-      }
-    }
+    return false;
   }
-  return ok;
 }
 
 export function persistArchiveSummaries(

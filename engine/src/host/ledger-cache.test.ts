@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -337,15 +338,12 @@ void test("archive replaced under the same name invalidates cache even with same
     writeFileSync(replacement, second);
     utimesSync(replacement, fixedTime, fixedTime);
     const oldIno = statSync(archive, { bigint: true }).ino;
-    rmSync(archive);
-    writeFileSync(archive, second);
-    utimesSync(archive, fixedTime, fixedTime);
+    renameSync(replacement, archive);
     const newIno = statSync(archive, { bigint: true }).ino;
     const after = loadArchiveSummaries([archive], SPEC, env);
     assert.equal(after.hits, 0);
     assert.equal(after.rows[0]?.provider, "p2");
     assert.notEqual(oldIno, newIno);
-    rmSync(replacement);
   });
 });
 

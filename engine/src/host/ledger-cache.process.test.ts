@@ -216,3 +216,35 @@ print(json.dumps(results))
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+void test("F3: FIFO archive is refused without blocking", () => {
+  const root = mkdtempSync(join(tmpdir(), "ao-ledger-cache-fifo-"));
+  const home = join(root, "home");
+  const cache = join(root, "cache");
+  const fifo = join(root, "ledger.jsonl.archive-0000000000000001");
+  mkdirSync(home, { recursive: true });
+  try {
+    const mk = spawnSync("mkfifo", [fifo], { encoding: "utf8" });
+    assert.equal(mk.status, 0, mk.stderr);
+    const code = `
+import { loadArchiveSummary } from ${JSON.stringify(resolve(import.meta.dirname, "ledger-cache.ts"))};
+try {
+  loadArchiveSummary(process.argv[1], { keptEvents: ["select"], unrankedEvents: [] }, { HOME: process.argv[2], XDG_CACHE_HOME: process.argv[3] });
+  process.exit(1);
+} catch {
+  process.exit(0);
+}`;
+    const res = spawnSync(
+      process.execPath,
+      ["--input-type=module", "-e", code, fifo, home, cache],
+      {
+        env: { HOME: home, XDG_CACHE_HOME: cache, PATH: process.env.PATH ?? "" },
+        encoding: "utf8",
+        timeout: 5000,
+      },
+    );
+    assert.equal(res.status, 0, res.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
