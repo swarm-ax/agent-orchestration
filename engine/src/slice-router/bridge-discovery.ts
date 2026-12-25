@@ -111,7 +111,13 @@ function bridgeGate(argv: readonly string[], cmd: string | undefined, opts: Opts
 }
 const emit = (fn: ((t: string) => void) | undefined, fd: 1 | 2, s: string): void => {
   if (fn !== undefined) fn(s);
-  else if (s !== "") fs.writeSync(fd, s);
+  else if (s !== "") {
+    try {
+      fs.writeSync(fd, s);
+    } catch {
+      // Ignore EPIPE/ENOSPC on advisory output.
+    }
+  }
 };
 function withAssetsFlag(stdout: string, assetsArg: string | undefined): string {
   if (assetsArg === undefined) return stdout;

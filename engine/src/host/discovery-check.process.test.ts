@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -15,6 +15,7 @@ import {
 } from "./entry.ts";
 
 const CLI = resolve(import.meta.dirname, "../cli.ts");
+const NATIVE = resolve(import.meta.dirname, "../native.ts");
 const PY_ORCH = resolve(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 
 function withTemp(run: (dir: string) => void): void {
@@ -52,7 +53,11 @@ function runPy(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): SpawnSyncReturns<string> {
-  return spawnSync("python3", [PY_ORCH, ...argv], { cwd, env, encoding: "utf8" });
+  return spawnSync("python3", [PY_ORCH, ...argv], {
+    cwd,
+    env: { ...env, _AO_HANDED_OFF: "1" },
+    encoding: "utf8",
+  });
 }
 
 function writeJson(path: string, value: unknown): void {
@@ -361,6 +366,35 @@ void test("R1-F3: every skipped save prints a note: (>1MiB, malformed provider, 
         `${label}: got ${JSON.stringify(res.offlineNote)}`,
       );
       assert.equal((res.offlineNote ?? "").includes("rerun check without --available"), false);
+    }
+  });
+});
+
+void test("R2-1: check --available @pairs.txt with stderr=/dev/full exits 0 on cli.ts and native.ts", () => {
+  withTemp((dir) => {
+    const assets = join(dir, "assets.yaml");
+    const pairsTxt = join(dir, "pairs.txt");
+    writeFileSync(assets, F1_ASSETS, "utf8");
+    writeFileSync(pairsTxt, "claudeAgent:claude-opus-5-5\n", "utf8");
+    const env = makeEnv(dir, assets);
+    env.AO_ENGINE = "ts";
+
+    for (const [label, entry] of [
+      ["cli.ts", CLI],
+      ["native.ts", NATIVE],
+    ] as const) {
+      const fullFd = openSync("/dev/full", "w");
+      try {
+        const res = spawnSync(process.execPath, [entry, "check", "--available", `@${pairsTxt}`], {
+          cwd: dir,
+          env,
+          stdio: ["ignore", "pipe", fullFd],
+          encoding: "utf8",
+        });
+        assert.equal(res.status, 0, `${label}: expected exit 0, got ${res.status}\n${res.stdout}`);
+      } finally {
+        closeSync(fullFd);
+      }
     }
   });
 });

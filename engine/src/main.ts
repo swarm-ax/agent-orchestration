@@ -111,7 +111,13 @@ async function runCommand(
   if (prepared.status === "exit") return prepared.code;
   if (prepared.afterSuccess !== undefined) {
     const code = await dispatchAndWait(prepared.argv, native);
-    if (code === 0) prepared.afterSuccess();
+    if (code === 0) {
+      try {
+        prepared.afterSuccess();
+      } catch {
+        // Advisory post-handoff work (cache save or stderr note) must never alter Python's exit code.
+      }
+    }
     return code;
   }
   return dispatch(prepared.argv, undefined, native);
