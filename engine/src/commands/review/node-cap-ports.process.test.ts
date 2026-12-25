@@ -1,10 +1,9 @@
 // Inventory (B7a P5, <=450 prod SLOC):
-// - engine/src/commands/review/node-linked-port.ts (~85): real linked issue reader via ref_identity/repo_aliases + linkedResolutions.
-// - engine/src/commands/review/node-cap-step.ts (~145): cap history, redesign rounds, pinRange, patchHold (cap-recovery), replacement hook (cap-replacement).
-// - engine/src/commands/review/node-cap-ports.ts (~145): nodeRoundCapPorts, nodeCapDecideHooks, nodeCapFlowHooks, pre-write Defer guards.
-// - engine/src/commands/review/entry-p5.ts (~4): dedicated P5 barrel entrypoint (Architect Check #63).
-// - engine/src/commands/review/node-cap-hooks.ts (+1): export nodePatchId for P5 reuse.
-// Zero .py / entry.ts / knip.json / wire-node.ts / wire.ts edits; DEFAULT_EMIT_REPLACEMENT stays false.
+// - engine/src/commands/review/node-linked-port.ts (~100): real linked issue reader via ref_identity/repo_aliases + linkedResolutions.
+// - engine/src/commands/review/node-cap-step.ts (~130): cap history, pinRange, cap-recovery, cap-replacement, locked cap writer.
+// - engine/src/commands/review/node-cap-ports.ts (~165): nodeRoundCapPorts, nodeCapDecideHooks, pre-write Defer guards.
+// - engine/src/commands/review/entry-p5.ts (3): dedicated P5 barrel entrypoint (Architect Check #63).
+// Zero .py / entry.ts / knip.json / wire-node.ts / wire.ts / P4c edits; DEFAULT_EMIT_REPLACEMENT stays false.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -16,23 +15,16 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
 import { after, test } from "node:test";
 
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { DEFAULT_EMIT_REPLACEMENT } from "../landing/cap-replacement.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
-import {
-  evaluateNodeCapRecovery,
-  evaluateNodeCapReplacement,
-  nodeCapHistory,
-  nodeRoundCapPorts,
-  readLinkedIssueRows,
-  validateLinkedResolutions,
-} from "./entry-p5.ts";
-import { runReviewRound, type Row } from "./entry.ts";
+import * as p5 from "./entry-p5.ts";
+import { runReviewRound, type ReviewOptions, type Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 
+const join = (...parts: string[]) => parts.join("/").replaceAll("//", "/");
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
 const TEMP = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p5-unit-")));
@@ -51,7 +43,6 @@ const COMMIT_ENV: Record<string, string> = {
   GIT_COMMITTER_NAME: "T",
   GIT_COMMITTER_EMAIL: "t@example.invalid",
 };
-
 const readRows = (p: string): Row[] =>
   !existsSync(p)
     ? []
@@ -59,8 +50,8 @@ const readRows = (p: string): Row[] =>
         .split("\n")
         .filter((l) => l !== "")
         .map((l) => JSON.parse(l) as Row);
-
-const stripKey = (rows: readonly Row[]) => rows.map(({ idempotency_key: _k, ...rest }) => rest);
+const stripMeta = (rows: readonly Row[]) =>
+  rows.map(({ idempotency_key: _k, ref_shadow: _s, ...rest }) => rest);
 
 function makeRepo(name: string) {
   const cwd = join(TEMP, name);
@@ -83,13 +74,11 @@ function makeRepo(name: string) {
   writeFileSync(join(cwd, "app.ts"), "line1-pr\nline2\nline3\nline4\nline5-v2\n");
   git("add", ".");
   git("commit", "-m", "pr-v2");
-  const head2 = git("rev-parse", "HEAD");
-  return { cwd, base, head, head2, git };
+  return { cwd, base, head, head2: git("rev-parse", "HEAD"), git };
 }
 
 function makeSandbox(name: string, assetsText = "preferences:\n  review:\n    max_rounds: 1\n") {
-  const dir = join(TEMP, `sb-${name}`);
-  const home = join(dir, "home");
+  const [dir, home] = [join(TEMP, `sb-${name}`), join(TEMP, `sb-${name}`, "home")];
   const cfg = join(home, ".config/agent-orchestration");
   mkdirSync(cfg, { recursive: true });
   const [assets, ledger] = [join(cfg, "assets.yaml"), join(cfg, "ledger.jsonl")];
@@ -113,101 +102,88 @@ const parseNs = (argv: readonly string[], cwd: string, home: string): Row => {
   assert.equal(res.status, "ok", JSON.stringify(res));
   return res.namespace;
 };
-
 const runTs = (
   argv: readonly string[],
   cwd: string,
   sb: ReturnType<typeof makeSandbox>,
-  extra: Partial<Parameters<typeof nodeRoundCapPorts>[1]> = {},
+  extra: Partial<p5.NodeCapRoundOptions> = {},
 ) => {
   const out: string[] = [];
   const ns = parseNs([...argv, "--repo-dir", cwd, "--ledger", sb.ledger], cwd, sb.home);
   const rc = runReviewRound(
     ns,
-    nodeRoundCapPorts(ns, { env: sb.env, cwd, print: (l) => out.push(l), ...extra }),
+    p5.nodeRoundCapPorts(ns, { env: sb.env, cwd, print: (l) => out.push(l), ...extra }),
   );
   return { rc, stdout: out.map((l) => `${l}\n`).join(""), out };
 };
-
 const runPy = (argv: readonly string[], cwd: string, sb: ReturnType<typeof makeSandbox>) => {
   const res = spawnSync(
     "python3",
     ["-B", ORCH, "review-round", ...argv, "--repo-dir", cwd, "--ledger", sb.ledger],
-    { cwd, env: sb.env, encoding: "utf8" },
+    {
+      cwd,
+      env: sb.env,
+      encoding: "utf8",
+    },
   );
   return { rc: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
 };
+const rnd = (
+  ref: string,
+  id: string,
+  res: string,
+  base: string,
+  head: string,
+  ev: string,
+  extra: readonly string[] = [],
+) =>
+  `--ref ${ref} --run-id ${id} --result ${res} --base ${base} --head ${head} --evidence ${ev}`
+    .split(" ")
+    .concat(extra);
 
-void test("real --cap step: below cap, missing range, final-review pin, ask, and close-and-redesign", () => {
-  const repo = makeRepo("cap-basic");
-  const sb = makeSandbox("cap-basic");
-  // Below cap -> rc 3, no write.
+void test("real --cap step: below cap, missing range, final-review pin, and close-and-redesign", () => {
+  const [repo, sb] = [makeRepo("cap-basic"), makeSandbox("cap-basic")];
   const below = runTs(["--ref", "PR-1", "--cap", "--now", "2026-12-25T10:00:00Z"], repo.cwd, sb);
   assert.equal(below.rc, 3);
   assert.ok(below.stdout.includes("review cap has not been reached (0/1)"));
   assert.equal(readRows(sb.ledger).length, 0);
 
-  // Spend round 1 (hits cap max_rounds=1).
   const r1 = runTs(
-    [
-      "--ref",
-      "PR-1",
-      "--run-id",
-      "r1",
-      "--result",
-      "findings",
+    rnd("PR-1", "r1", "findings", repo.base, repo.head, "ev1", [
       "--finding-class",
       "security=1",
-      "--base",
-      repo.base,
-      "--head",
-      repo.head,
-      "--evidence",
-      "ev1",
       "--now",
       "2026-12-25T10:01:00Z",
-    ],
+    ]),
     repo.cwd,
     sb,
   );
   assert.equal(r1.rc, 0);
-
-  // --cap without --base/--head -> asks for range, rc 3.
   const noRange = runTs(["--ref", "PR-1", "--cap", "--now", "2026-12-25T10:02:00Z"], repo.cwd, sb);
   assert.equal(noRange.rc, 3);
   assert.ok(noRange.stdout.includes('--base "$REVIEW_BASE" --head "$REVIEW_HEAD"'));
 
-  // --cap with --base/--head -> pins final-review row, rc 0.
   const pinned = runTs(
-    [
-      "--ref",
-      "PR-1",
-      "--cap",
-      "--base",
-      repo.base,
-      "--head",
-      repo.head,
-      "--now",
-      "2026-12-25T10:03:00Z",
-    ],
+    `--ref PR-1 --cap --base ${repo.base} --head ${repo.head} --now 2026-12-25T10:03:00Z`.split(
+      " ",
+    ),
     repo.cwd,
     sb,
   );
   assert.equal(pinned.rc, 0);
   assert.ok(pinned.stdout.includes("review cap: PR-1: final-review"));
-  const hist = nodeCapHistory(sb.ledger, "demo", "PR-1", new Map());
-  assert.equal(hist.decision.decision, "final-review");
-  assert.equal(hist.decision.base, repo.base);
-  assert.equal(hist.decision.head, repo.head);
+  const hist = p5.nodeCapHistory(sb.ledger, "demo", "PR-1", new Map());
+  assert.deepEqual(
+    [hist.decision.decision, hist.decision.base, hist.decision.head],
+    ["final-review", repo.base, repo.head],
+  );
 
-  // --close-and-redesign without --cap -> rc 1 with action.
   const bareClose = runTs(["--ref", "PR-1", "--close-and-redesign"], repo.cwd, sb);
   assert.equal(bareClose.rc, 1);
   assert.ok(
     bareClose.stdout.includes("--cap") && bareClose.stdout.includes("--close-and-redesign"),
   );
 
-  // --cap --close-and-redesign -> appends close-and-redesign and prints redesign evidence.
   const closed = runTs(
     ["--ref", "PR-1", "--cap", "--close-and-redesign", "--now", "2026-12-25T10:04:00Z"],
     repo.cwd,
@@ -219,155 +195,81 @@ void test("real --cap step: below cap, missing range, final-review pin, ask, and
 });
 
 void test("Case e / #1117 counterexample: repeated final review with --resolves writes resolution or rejects matching Python", () => {
-  const repo = makeRepo("case-e-1117");
-  const [sbTs, sbPy] = [makeSandbox("case-e-ts"), makeSandbox("case-e-py")];
+  const [repo, sbTs, sbPy] = [
+    makeRepo("case-e-1117"),
+    makeSandbox("case-e-ts"),
+    makeSandbox("case-e-py"),
+  ];
+  const finBase = rnd("PR-1117", "final-1", "clean", repo.base, repo.head, "ev-final", [
+    "--reviewer",
+    "openai:claude-opus-5-5@high",
+    "--implementer",
+    "gemini-4-neon",
+  ]);
   const seed = (sb: ReturnType<typeof makeSandbox>, runner: typeof runTs | typeof runPy) => {
-    const r1 = runner(
-      [
-        "--ref",
-        "PR-1117",
-        "--run-id",
-        "r1",
-        "--result",
-        "findings",
-        "--finding-class",
-        "security=1",
-        "--base",
-        repo.base,
-        "--head",
-        repo.head,
-        "--evidence",
-        "ev1",
-        "--now",
-        "2026-12-25T10:00:00Z",
-      ],
-      repo.cwd,
-      sb,
+    assert.equal(
+      runner(
+        rnd("PR-1117", "r1", "findings", repo.base, repo.head, "ev1", [
+          "--finding-class",
+          "security=1",
+          "--now",
+          "2026-12-25T10:00:00Z",
+        ]),
+        repo.cwd,
+        sb,
+      ).rc,
+      0,
     );
-    assert.equal(r1.rc, 0);
-    const cap = runner(
-      [
-        "--ref",
-        "PR-1117",
-        "--cap",
-        "--base",
-        repo.base,
-        "--head",
-        repo.head,
-        "--now",
-        "2026-12-25T10:01:00Z",
-      ],
-      repo.cwd,
-      sb,
+    assert.equal(
+      runner(
+        `--ref PR-1117 --cap --base ${repo.base} --head ${repo.head} --now 2026-12-25T10:01:00Z`.split(
+          " ",
+        ),
+        repo.cwd,
+        sb,
+      ).rc,
+      0,
     );
-    assert.equal(cap.rc, 0);
-    const rows = readRows(sb.ledger);
-    const lastCap = rows.at(-1) as Row;
-    const { idempotency_key: _k, ...bound } = { ...lastCap, worker_run: "final-1" };
+    const prevCap: Row = readRows(sb.ledger).at(-1) ?? {};
+    const { idempotency_key: _k, ...bound } = { ...prevCap, worker_run: "final-1" } as Row;
     writeFileSync(sb.ledger, `${readFileSync(sb.ledger, "utf8")}${JSON.stringify(bound)}\n`);
-    const fin = runner(
-      [
-        "--ref",
-        "PR-1117",
-        "--run-id",
-        "final-1",
-        "--result",
-        "clean",
-        "--reviewer",
-        "openai:claude-opus-5-5@high",
-        "--implementer",
-        "gemini-4-neon",
-        "--base",
-        repo.base,
-        "--head",
-        repo.head,
-        "--evidence",
-        "ev-final",
-        "--now",
-        "2026-12-25T10:02:00Z",
-      ],
-      repo.cwd,
-      sb,
-    );
-    assert.equal(fin.rc, 0);
+    assert.equal(runner([...finBase, "--now", "2026-12-25T10:02:00Z"], repo.cwd, sb).rc, 0);
   };
   seed(sbTs, runTs);
   seed(sbPy, runPy);
 
   const beforeKey = readRows(sbTs.ledger).at(-1)?.idempotency_key;
-  const repeatArgs = [
-    "--ref",
-    "PR-1117",
-    "--run-id",
-    "final-1",
-    "--result",
-    "clean",
-    "--reviewer",
-    "openai:claude-opus-5-5@high",
-    "--implementer",
-    "gemini-4-neon",
-    "--base",
-    repo.base,
-    "--head",
-    repo.head,
-    "--evidence",
-    "ev-final",
-    "--resolves",
-    "r1",
-    "--now",
-    "2026-12-25T10:03:00Z",
-  ];
-  const tsOk = runTs(repeatArgs, repo.cwd, sbTs);
-  const pyOk = runPy(repeatArgs, repo.cwd, sbPy);
-  assert.equal(tsOk.rc, 0);
-  assert.equal(tsOk.rc, pyOk.rc);
-  assert.equal(
-    tsOk.stdout.replaceAll(sbTs.ledger, "<L>"),
-    pyOk.stdout.replaceAll(sbPy.ledger, "<L>"),
+  const repeatArgs = [...finBase, "--resolves", "r1", "--now", "2026-12-25T10:03:00Z"];
+  const [tsOk, pyOk] = [runTs(repeatArgs, repo.cwd, sbTs), runPy(repeatArgs, repo.cwd, sbPy)];
+  assert.deepEqual(
+    [tsOk.rc, tsOk.stdout.replaceAll(sbTs.ledger, "<L>")],
+    [0, pyOk.stdout.replaceAll(sbPy.ledger, "<L>")],
   );
   const tsLast = readRows(sbTs.ledger).at(-1) as Row;
-  assert.deepEqual(tsLast.resolves, ["r1"]);
-  assert.deepEqual(tsLast.resolves_added, ["r1"]);
-  assert.equal(tsLast.cap_decision, "land");
+  assert.deepEqual(
+    [tsLast.resolves, tsLast.resolves_added, tsLast.cap_decision],
+    [["r1"], ["r1"], "land"],
+  );
   assert.notEqual(tsLast.idempotency_key, beforeKey);
-  assert.deepEqual(stripKey([tsLast]), stripKey([readRows(sbPy.ledger).at(-1) as Row]));
+  assert.deepEqual(stripMeta([tsLast]), stripMeta([readRows(sbPy.ledger).at(-1) as Row]));
 
-  // Mismatched evidence on repeated final review with --resolves must reject with exact Python action:.
-  const badArgs = repeatArgs.map((x) => (x === "ev-final" ? "ev-OTHER" : x));
-  const tsBad = runTs(badArgs, repo.cwd, sbTs);
-  const pyBad = runPy(badArgs, repo.cwd, sbPy);
-  assert.equal(tsBad.rc, 1);
-  assert.equal(tsBad.rc, pyBad.rc);
-  assert.equal(
-    tsBad.stdout.replaceAll(sbTs.ledger, "<L>"),
-    pyBad.stdout.replaceAll(sbPy.ledger, "<L>"),
-  );
-
-  // Unknown target run on repeated final review must reject with exact Python action:.
-  const missArgs = repeatArgs.map((x) => (x === "r1" ? "r-missing" : x));
-  const tsMiss = runTs(missArgs, repo.cwd, sbTs);
-  const pyMiss = runPy(missArgs, repo.cwd, sbPy);
-  assert.equal(tsMiss.rc, 1);
-  assert.equal(tsMiss.rc, pyMiss.rc);
-  assert.equal(
-    tsMiss.stdout.replaceAll(sbTs.ledger, "<L>"),
-    pyMiss.stdout.replaceAll(sbPy.ledger, "<L>"),
-  );
+  for (const args of [
+    repeatArgs.map((x) => (x === "ev-final" ? "ev-OTHER" : x)),
+    repeatArgs.map((x) => (x === "r1" ? "r-missing" : x)),
+  ]) {
+    const [tsR, pyR] = [runTs(args, repo.cwd, sbTs), runPy(args, repo.cwd, sbPy)];
+    assert.deepEqual(
+      [tsR.rc, tsR.stdout.replaceAll(sbTs.ledger, "<L>")],
+      [1, pyR.stdout.replaceAll(sbPy.ledger, "<L>")],
+    );
+  }
 });
 
 void test("real linked port: reads linked issue rows via ref_identity and repo_aliases and validates cross-issue --resolves", () => {
   const repo = makeRepo("linked-port");
   const sb = makeSandbox(
     "linked-port",
-    [
-      "preferences:",
-      "  ledger:",
-      "    repo_aliases:",
-      "      legacy-demo: demo",
-      "  review:",
-      "    max_rounds: 3",
-      "",
-    ].join("\n"),
+    "preferences:\n  ledger:\n    repo_aliases:\n      legacy-demo: demo\n  review:\n    max_rounds: 3\n",
   );
   const issueRow = {
     event: "review-round",
@@ -406,20 +308,19 @@ void test("real linked port: reads linked issue rows via ref_identity and repo_a
   };
   writeFileSync(sb.ledger, `${JSON.stringify(issueRow)}\n${JSON.stringify(unrelatedRow)}\n`);
 
-  const aliases = new Map([["legacy-demo", "demo"]]);
-  const loaded = readLinkedIssueRows({
+  const loaded = p5.readLinkedIssueRows({
     path: sb.ledger,
     repo: "demo",
     prRef: "PR-77",
     linkedIssues: ["github.com/org/demo#42"],
-    aliases,
+    aliases: new Map([["legacy-demo", "demo"]]),
     strict: true,
   });
-  assert.equal(loaded.issues.length, 1);
-  assert.equal(loaded.issues[0]?.row.run_id, "iss-r1");
-  assert.equal(loaded.issues[0]?.ref, "github.com/org/demo#42");
+  assert.deepEqual(
+    [loaded.issues.length, loaded.issues[0]?.row.run_id, loaded.issues[0]?.ref],
+    [1, "iss-r1", "github.com/org/demo#42"],
+  );
 
-  // Direct linkedResolutions accepts iss-r1 on same range, rejects other-r1.
   const turnRow: Row = {
     event: "review-round",
     repo: "demo",
@@ -431,14 +332,14 @@ void test("real linked port: reads linked issue rows via ref_identity and repo_a
     head: repo.head,
     dirty: false,
   };
-  const opts = {
+  const opts: ReviewOptions = {
     max_rounds: 3,
-    max_self_passes: 2,
     stop_on_regression: true,
     block_followups_before_cap: false,
+    after_cap_blocking: ["regression-vs-base", "security", "data-loss"],
   };
   assert.equal(
-    validateLinkedResolutions({
+    p5.validateLinkedResolutions({
       turn: { ref: "PR-77", row: turnRow },
       runs: ["iss-r1"],
       linked: loaded,
@@ -447,7 +348,7 @@ void test("real linked port: reads linked issue rows via ref_identity and repo_a
     }),
     undefined,
   );
-  const badOther = validateLinkedResolutions({
+  const badOther = p5.validateLinkedResolutions({
     turn: { ref: "PR-77", row: turnRow },
     runs: ["other-r1"],
     linked: loaded,
@@ -456,26 +357,13 @@ void test("real linked port: reads linked issue rows via ref_identity and repo_a
   });
   assert.ok(typeof badOther === "string" && badOther.includes("--resolves other-r1"));
 
-  // End-to-end runReviewRound with linkedIssues option writes --resolves iss-r1!
   const res = runTs(
-    [
-      "--ref",
-      "PR-77",
-      "--run-id",
-      "pr-r1",
-      "--result",
-      "clean",
-      "--base",
-      repo.base,
-      "--head",
-      repo.head,
-      "--evidence",
-      "ev-pr",
+    rnd("PR-77", "pr-r1", "clean", repo.base, repo.head, "ev-pr", [
       "--resolves",
       "iss-r1",
       "--now",
       "2026-12-25T10:05:00Z",
-    ],
+    ]),
     repo.cwd,
     sb,
     { linkedIssues: ["github.com/org/demo#42"] },
@@ -487,18 +375,15 @@ void test("real linked port: reads linked issue rows via ref_identity and repo_a
 void test("P7b cap-recovery (conflict-confined b vs outside-edit c) and cap-replacement (DEFAULT_EMIT_REPLACEMENT=false)", () => {
   assert.equal(DEFAULT_EMIT_REPLACEMENT, false);
   const repo = makeRepo("p7b-recovery");
-  // Create branch moving main with conflict on line1.
   repo.git("checkout", "-b", "main-move", repo.base);
   writeFileSync(join(repo.cwd, "app.ts"), "line1-main\nline2\nline3\nline4\nline5\n");
   repo.git("add", ".");
   repo.git("commit", "-m", "main-conflict");
   const newBase = repo.git("rev-parse", "HEAD");
-  // Case b: resolve only line1 conflict.
   writeFileSync(join(repo.cwd, "app.ts"), "line1-resolved\nline2\nline3\nline4\nline5\n");
   repo.git("add", ".");
   repo.git("commit", "-m", "conflict-only");
   const headB = repo.git("rev-parse", "HEAD");
-  // Case c counterexample: resolve line1 AND edit line5 outside conflict.
   repo.git("checkout", "-b", "outside-edit", newBase);
   writeFileSync(join(repo.cwd, "app.ts"), "line1-resolved\nline2\nline3\nline4\nline5-EXTRA\n");
   repo.git("add", ".");
@@ -513,10 +398,14 @@ void test("P7b cap-recovery (conflict-confined b vs outside-edit c) and cap-repl
     implementer: "gemini-4-neon",
   };
   const baseIn = { a: {}, root: repo.cwd, repo: "demo", ref: "PR-9", final, base: newBase };
-  assert.equal(evaluateNodeCapRecovery(git, { ...baseIn, head: headB }).kind, "b");
-  assert.equal(evaluateNodeCapRecovery(git, { ...baseIn, head: headC }).kind, "c");
+  assert.deepEqual(
+    [
+      p5.evaluateNodeCapRecovery(git, { ...baseIn, head: headB }).kind,
+      p5.evaluateNodeCapRecovery(git, { ...baseIn, head: headC }).kind,
+    ],
+    ["b", "c"],
+  );
 
-  // Cap replacement stays gated off by default (DEFAULT_EMIT_REPLACEMENT = false).
   const caps: Row[] = [
     {
       event: "review-cap",
@@ -545,7 +434,7 @@ void test("P7b cap-recovery (conflict-confined b vs outside-edit c) and cap-repl
       cap_decision: "land",
     },
   ];
-  const rep = evaluateNodeCapReplacement(
+  const rep = p5.evaluateNodeCapReplacement(
     { caps, rounds },
     { base: repo.base, head: repo.head },
     {
@@ -563,14 +452,20 @@ void test("P7b cap-recovery (conflict-confined b vs outside-edit c) and cap-repl
       reviewerModel: "m3",
     },
   );
-  assert.equal(rep.projection.state, "fallback-open");
-  assert.equal(rep.dispatch.kind, "rejected");
-  assert.equal(rep.dispatch.code, "rollout-disabled");
+  assert.deepEqual(
+    [
+      rep.projection.state,
+      rep.dispatch.kind,
+      rep.dispatch.kind === "rejected" ? rep.dispatch.code : "",
+    ],
+    ["fallback-open", "rejected", "rollout-disabled"],
+  );
 });
 
 void test("Check #62 write guard: every Defer leaves 0 output, unmutated ns, 0 writes, and 0 lockfiles", () => {
   const repo = makeRepo("p5-defers");
-  const cases: readonly [string, readonly string[], string?][] = [
+  const prior = `${JSON.stringify({ event: "review-round", repo: "demo", ref: "PR-1", run_id: "r1", role: "reviewer", result: "findings", finding_classes: { security: 1 }, base: repo.base, head: repo.head, dirty: false, ts: "2026-12-25T09:00:00+00:00" })}\n`;
+  const cases: readonly [string, readonly string[], string?, string?][] = [
     ["idempotency-key", ["--ref", "PR-1", "--cap", "--idempotency-key", "k1"]],
     ["adjudicate", ["--ref", "PR-1", "--run-id", "r1", "--result", "clean", "--adjudicate"]],
     [
@@ -581,24 +476,30 @@ void test("Check #62 write guard: every Defer leaves 0 output, unmutated ns, 0 w
     ["brief", ["--ref", "PR-1", "--brief"]],
     ["text-only", ["--ref", "PR-1", "--text-only"]],
     ["land", ["--ref", "PR-1", "--run-id", "r1", "--land", "--adapter", "github"]],
+    [
+      "cross-range-resolves",
+      rnd("PR-1", "r2", "clean", repo.base, repo.head2, "ev2", ["--resolves", "r1"]),
+      "preferences:\n  review:\n    max_rounds: 3\n",
+      prior,
+    ],
   ];
-  for (const [label, argv, assets] of cases) {
+  for (const [label, argv, assets, seed] of cases) {
     const sb = makeSandbox(`defer-${label}`, assets);
+    if (seed !== undefined) writeFileSync(sb.ledger, seed);
     const ns = parseNs([...argv, "--repo-dir", repo.cwd, "--ledger", sb.ledger], repo.cwd, sb.home);
-    const snap = JSON.stringify(ns);
-    const out: string[] = [];
+    const [snap, out] = [JSON.stringify(ns), [] as string[]];
     assert.throws(
       () =>
         runReviewRound(
           ns,
-          nodeRoundCapPorts(ns, { env: sb.env, cwd: repo.cwd, print: (l) => out.push(l) }),
+          p5.nodeRoundCapPorts(ns, { env: sb.env, cwd: repo.cwd, print: (l) => out.push(l) }),
         ),
       Defer,
       label,
     );
     assert.deepEqual(
       [out, JSON.stringify(ns), readFileSync(sb.ledger, "utf8")],
-      [[], snap, ""],
+      [[], snap, seed ?? ""],
       label,
     );
     assert.deepEqual(

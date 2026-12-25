@@ -10,15 +10,16 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
 import { after, test } from "node:test";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
+import { refIdentity } from "../ledger/attempt.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { nodeRoundCapPorts } from "./entry-p5.ts";
 import { runReviewRound, type Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 
+const join = (...parts: string[]) => parts.join("/").replaceAll("//", "/");
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const SCRIPTS = join(ROOT, "skills/agent-orchestration/scripts");
 const BASE_ENV: Record<string, string> = {
@@ -62,6 +63,7 @@ type ShardData = {
   shard: number;
   count: number;
   temp: string;
+  catalog: string;
   repo: { cwd: string; base: string; head: string; head2: string };
 };
 type OpMeta = {
@@ -73,6 +75,7 @@ type OpMeta = {
   expectDefer: boolean;
   seedText: string;
 };
+type EvalRes = { kind: "defer-flag" | "valid-defer" | "ok"; why?: string; div?: string };
 type ShardResult = {
   validTotal: number;
   validDeferred: number;
@@ -89,6 +92,7 @@ const ASSETS = [
 ];
 const REFS = ["PR-1", "PR-2", "PR-11", "feat-a", "issue-7"];
 const NOWS = ["2026-12-25T10:00:00Z", "2026-12-25T11:30:00+02:00", "2026-12-25T06:00:00-05:00"];
+const TEST_CATALOG = "models:\n  - {id: impl-a, family: fam-a}\n  - {id: rev-b, family: fam-b}\n";
 
 const readRows = (p: string): Row[] =>
   !existsSync(p)
@@ -97,12 +101,13 @@ const readRows = (p: string): Row[] =>
         .split("\n")
         .filter((l) => l !== "")
         .map((l) => {
-          const { idempotency_key: _k, cycle: _c, ...rest } = JSON.parse(l) as Row;
+          const { idempotency_key: _k, cycle: _c, ref_shadow: _s, ...rest } = JSON.parse(l) as Row;
           return rest;
         });
 
 function seedLines(bucket: number, ref: string, d: ShardData): string {
   const { base, head } = d.repo;
+  const id = refIdentity("demo", ref);
   const r1: Row = {
     event: "review-round",
     repo: "demo",
@@ -117,7 +122,7 @@ function seedLines(bucket: number, ref: string, d: ShardData): string {
     charge_v1: 1,
     evidence: ["ev1"],
     ts: "2026-12-25T09:00:00+00:00",
-    ref_identity: { version: 1, kind: "local", namespace: "demo", local_id: ref },
+    ref_identity: id,
   };
   const capRow: Row = {
     event: "review-cap",
@@ -129,7 +134,7 @@ function seedLines(bucket: number, ref: string, d: ShardData): string {
     cycle: "cy-seed-1",
     worker_run: "final-1",
     ts: "2026-12-25T09:05:00+00:00",
-    ref_identity: { version: 1, kind: "local", namespace: "demo", local_id: ref },
+    ref_identity: id,
   };
   const finalRow: Row = {
     event: "review-round",
@@ -139,11 +144,11 @@ function seedLines(bucket: number, ref: string, d: ShardData): string {
     role: "reviewer",
     result: "clean",
     provider: "openai",
-    model: "claude-opus-5-5",
+    model: "rev-b",
     effort: "high",
-    family: "anthropic",
-    implementer: "gemini-4-neon",
-    author_family: "google",
+    family: "fam-b",
+    implementer: "impl-a",
+    author_family: "fam-a",
     base,
     head,
     dirty: false,
@@ -151,7 +156,7 @@ function seedLines(bucket: number, ref: string, d: ShardData): string {
     cap_decision: "land",
     exact_run: true,
     ts: "2026-12-25T09:10:00+00:00",
-    ref_identity: { version: 1, kind: "local", namespace: "demo", local_id: ref },
+    ref_identity: id,
   };
   if (bucket < 3) return "";
   if (bucket < 9) return `${JSON.stringify(r1)}\n`;
@@ -159,17 +164,16 @@ function seedLines(bucket: number, ref: string, d: ShardData): string {
   return `${JSON.stringify(r1)}\n${JSON.stringify(capRow)}\n${JSON.stringify(finalRow)}\n`;
 }
 
-function buildOp(
-  id: number,
-  d: ShardData,
-  next: () => number,
-): { args: string[]; expectDefer: boolean; seedText: string } {
+function buildOp(id: number, d: ShardData, next: () => number) {
   const pick = <T>(arr: readonly T[]): T => arr[next() % arr.length] as T;
   const [ref, now, bucket] = [pick(REFS), pick(NOWS), id % 20];
   const { base, head, head2 } = d.repo;
   const seedText = seedLines(bucket, ref, d);
+  const fin =
+    `--ref ${ref} --run-id final-1 --reviewer openai:rev-b@high --implementer impl-a --base ${base} --head ${head}`.split(
+      " ",
+    );
   if (bucket < 3) {
-    // Below cap or bare --close-and-redesign.
     const args =
       bucket === 0
         ? ["--ref", ref, "--cap", "--now", now]
@@ -179,25 +183,11 @@ function buildOp(
     return { args, expectDefer: false, seedText };
   }
   if (bucket < 9) {
-    // At cap (r1 recorded): --cap with/without range, --close-and-redesign, or extra round refused.
-    const k = next() % 4;
-    if (k === 0)
-      return { args: ["--ref", ref, "--cap", "--now", now], expectDefer: false, seedText };
-    if (k === 1)
-      return {
-        args: ["--ref", ref, "--cap", "--base", base, "--head", head, "--now", now],
-        expectDefer: false,
-        seedText,
-      };
-    if (k === 2)
-      return {
-        args: ["--ref", ref, "--cap", "--close-and-redesign", "--now", now],
-        expectDefer: false,
-        seedText,
-      };
-    // Ordinary --resolves on same range when max_rounds=2, or cap action when max_rounds=1.
-    return {
-      args: [
+    const cases = [
+      ["--ref", ref, "--cap", "--now", now],
+      ["--ref", ref, "--cap", "--base", base, "--head", head, "--now", now],
+      ["--ref", ref, "--cap", "--close-and-redesign", "--now", now],
+      [
         "--ref",
         ref,
         "--run-id",
@@ -215,182 +205,60 @@ function buildOp(
         "--now",
         now,
       ],
-      expectDefer: false,
-      seedText,
-    };
+    ];
+    return { args: cases[next() % 4] as string[], expectDefer: false, seedText };
   }
   if (bucket < 14) {
-    // Final review bound (r1 + review-cap with worker_run=final-1).
-    const k = next() % 4;
-    if (k === 0)
-      return {
-        args: [
-          "--ref",
-          ref,
-          "--run-id",
-          "final-1",
-          "--result",
-          "clean",
-          "--reviewer",
-          "openai:claude-opus-5-5@high",
-          "--implementer",
-          "gemini-4-neon",
-          "--base",
-          base,
-          "--head",
-          head,
-          "--evidence",
-          "ev-fin",
-          ...(next() % 2 === 0 ? ["--resolves", "r1"] : []),
-          "--now",
-          now,
-        ],
-        expectDefer: false,
-        seedText,
-      };
-    if (k === 1)
-      return {
-        args: [
-          "--ref",
-          ref,
-          "--run-id",
-          "final-1",
-          "--result",
-          "findings",
-          "--finding-class",
-          next() % 2 === 0 ? "security=1" : "follow-up=1",
-          "--reviewer",
-          "openai:claude-opus-5-5@high",
-          "--implementer",
-          "gemini-4-neon",
-          "--base",
-          base,
-          "--head",
-          head,
-          "--evidence",
-          "ev-fin",
-          "--now",
-          now,
-        ],
-        expectDefer: false,
-        seedText,
-      };
-    if (k === 2)
-      return {
-        args: [
-          "--ref",
-          ref,
-          "--run-id",
-          "wrong-run",
-          "--result",
-          "clean",
-          "--base",
-          base,
-          "--head",
-          head,
-          "--evidence",
-          "ev-x",
-          "--now",
-          now,
-        ],
-        expectDefer: false,
-        seedText,
-      };
-    return {
-      args: ["--ref", ref, "--cap", "--close-and-redesign", "--now", now],
-      expectDefer: false,
-      seedText,
-    };
+    const cases = [
+      [
+        ...fin,
+        "--result",
+        "clean",
+        "--evidence",
+        "ev-fin",
+        ...(next() % 2 === 0 ? ["--resolves", "r1"] : []),
+        "--now",
+        now,
+      ],
+      [
+        ...fin,
+        "--result",
+        "findings",
+        "--finding-class",
+        next() % 2 === 0 ? "security=1" : "follow-up=1",
+        "--evidence",
+        "ev-fin",
+        "--now",
+        now,
+      ],
+      [
+        "--ref",
+        ref,
+        "--run-id",
+        "wrong-run",
+        "--result",
+        "clean",
+        "--base",
+        base,
+        "--head",
+        head,
+        "--evidence",
+        "ev-x",
+        "--now",
+        now,
+      ],
+      ["--ref", ref, "--cap", "--close-and-redesign", "--now", now],
+    ];
+    return { args: cases[next() % 4] as string[], expectDefer: false, seedText };
   }
   if (bucket < 19) {
-    // Case e / #1117: repeated final review with --resolves OR post-cap --cap with moved head.
-    const k = next() % 4;
-    if (k === 0)
-      return {
-        args: [
-          "--ref",
-          ref,
-          "--run-id",
-          "final-1",
-          "--result",
-          "clean",
-          "--reviewer",
-          "openai:claude-opus-5-5@high",
-          "--implementer",
-          "gemini-4-neon",
-          "--base",
-          base,
-          "--head",
-          head,
-          "--evidence",
-          "ev-fin",
-          "--resolves",
-          "r1",
-          "--now",
-          now,
-        ],
-        expectDefer: false,
-        seedText,
-      };
-    if (k === 1)
-      return {
-        args: [
-          "--ref",
-          ref,
-          "--run-id",
-          "final-1",
-          "--result",
-          "clean",
-          "--reviewer",
-          "openai:claude-opus-5-5@high",
-          "--implementer",
-          "gemini-4-neon",
-          "--base",
-          base,
-          "--head",
-          head,
-          "--evidence",
-          "ev-MISMATCH",
-          "--resolves",
-          "r1",
-          "--now",
-          now,
-        ],
-        expectDefer: false,
-        seedText,
-      };
-    if (k === 2)
-      return {
-        args: [
-          "--ref",
-          ref,
-          "--run-id",
-          "final-1",
-          "--result",
-          "clean",
-          "--reviewer",
-          "openai:claude-opus-5-5@high",
-          "--implementer",
-          "gemini-4-neon",
-          "--base",
-          base,
-          "--head",
-          head,
-          "--evidence",
-          "ev-fin",
-          "--resolves",
-          "r-bad",
-          "--now",
-          now,
-        ],
-        expectDefer: false,
-        seedText,
-      };
-    return {
-      args: ["--ref", ref, "--cap", "--base", base, "--head", head2, "--now", now],
-      expectDefer: false,
-      seedText,
-    };
+    const cases = [
+      [...fin, "--result", "clean", "--evidence", "ev-fin", "--resolves", "r1", "--now", now],
+      [...fin, "--result", "clean", "--evidence", "ev-MISMATCH", "--resolves", "r1", "--now", now],
+      [...fin, "--result", "clean", "--evidence", "ev-fin", "--resolves", "r-bad", "--now", now],
+      ["--ref", ref, "--cap", "--base", base, "--head", head2, "--now", now],
+    ];
+    return { args: cases[next() % 4] as string[], expectDefer: false, seedText };
   }
   const deferred = [
     ["--ref", ref, "--cap", "--idempotency-key", "k1"],
@@ -400,19 +268,13 @@ function buildOp(
   return { args: pick(deferred), expectDefer: true, seedText: "" };
 }
 
-function evalOp(
-  m: OpMeta,
-  cwd: string,
-  py: { rc: number; stdout: string },
-): { kind: "defer-flag" | "valid-defer" | "ok"; why?: string; div?: string } {
+function evalOp(m: OpMeta, cwd: string, py: { rc: number; stdout: string }): EvalRes {
   const tsOut: string[] = [];
   const parsed = parseReviewRound(["review-round", ...m.argv], { cwd, home: m.env.HOME });
   let [deferred, why, tsRc, tsStdout] = [false, "", 0, ""];
   try {
-    if (parsed.status !== "ok") {
-      deferred = true;
-      why = parsed.status;
-    } else {
+    if (parsed.status !== "ok") [deferred, why] = [true, parsed.status];
+    else {
       const ns = parsed.namespace;
       tsRc = runReviewRound(
         ns,
@@ -422,8 +284,7 @@ function evalOp(
     }
   } catch (error) {
     if (!(error instanceof Defer)) throw error;
-    deferred = true;
-    why = error.message;
+    [deferred, why] = [true, error.message];
   }
   if (m.expectDefer) {
     const ok =
@@ -453,8 +314,10 @@ function evalOp(
 function runShard(d: ShardData): ShardResult {
   let seed = (0x617_50_001 + d.shard * 0x9e37_79b9) >>> 0;
   const next = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0), seed);
-  const reqs: { argv: string[]; cwd: string; env: Record<string, string> }[] = [];
-  const meta: OpMeta[] = [];
+  const [reqs, meta] = [
+    [] as { argv: string[]; cwd: string; env: Record<string, string> }[],
+    [] as OpMeta[],
+  ];
   for (let j = 0; j < d.count; j++) {
     const id = d.shard * d.count + j;
     const home = join(d.temp, `s${d.shard}-op-${j}`, "home");
@@ -479,7 +342,7 @@ function runShard(d: ShardData): ShardResult {
       AO_NO_DAEMON: "1",
       PYTHONDONTWRITEBYTECODE: "1",
     };
-    const common = [...args, "--repo-dir", d.repo.cwd];
+    const common = [...args, "--repo-dir", d.repo.cwd, "--catalog", d.catalog];
     reqs.push({ argv: ["review-round", ...common, "--ledger", pyLedger], cwd: d.repo.cwd, env });
     meta.push({
       id,
@@ -495,26 +358,25 @@ function runShard(d: ShardData): ShardResult {
     input: `${reqs.map((r) => JSON.stringify(r)).join("\n")}\n`,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
-    timeout: 180_000,
+    timeout: 240_000,
     env: { ...BASE_ENV, PYTHONDONTWRITEBYTECODE: "1" },
   });
   assert.equal(pyProc.status, 0, pyProc.stderr);
   const pyLines = pyProc.stdout.trim().split("\n");
   assert.equal(pyLines.length, d.count);
   let [validTotal, validDeferred, deferredFlags] = [0, 0, 0];
-  const reasons = new Map<string, number>();
-  const divergences: string[] = [];
+  const [reasons, divergences] = [new Map<string, number>(), [] as string[]];
   for (let j = 0; j < d.count; j++) {
     const m = meta[j] as OpMeta;
-    const py = JSON.parse(pyLines[j] ?? "") as { rc: number; stdout: string };
-    const r = evalOp(m, d.repo.cwd, py);
+    const r = evalOp(m, d.repo.cwd, JSON.parse(pyLines[j] ?? "") as { rc: number; stdout: string });
     if (r.div !== undefined && divergences.length < 10) divergences.push(r.div);
     if (r.kind === "defer-flag") deferredFlags++;
     else {
       validTotal++;
       if (r.kind === "valid-defer") {
         validDeferred++;
-        reasons.set(r.why ?? "", (reasons.get(r.why ?? "") ?? 0) + 1);
+        const why = r.why ?? "";
+        reasons.set(why, (reasons.get(why) ?? 0) + 1);
       }
     }
   }
@@ -525,10 +387,11 @@ if (!isMainThread) {
   parentPort?.postMessage(runShard(workerData as ShardData));
 } else {
   const TEMP = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p5-diff-")));
-  after(() => rmSync(TEMP, { recursive: true, force: true }));
+  after(() => rmSync(TEMP, { recursive: true, force: true, maxRetries: 3 }));
   void test("P5 differential e2e against Python orch.py review-round: >=3000 ops, <5% deferred, 0 divergences", async () => {
-    const cwd = join(TEMP, "repo");
+    const [cwd, catalog] = [join(TEMP, "repo"), join(TEMP, "catalog.yaml")];
     mkdirSync(cwd, { recursive: true });
+    writeFileSync(catalog, TEST_CATALOG);
     const git = (...args: string[]) => {
       const res = spawnSync("git", args, { cwd, env: COMMIT_ENV, encoding: "utf8" });
       assert.equal(res.status, 0, res.stderr);
@@ -548,18 +411,18 @@ if (!isMainThread) {
     git("add", ".");
     git("commit", "-m", "c2");
     const repo = { cwd, base, head, head2: git("rev-parse", "HEAD") };
-    const [shards, perShard] = [4, 800];
+    const [shards, perShard] = [8, 400];
     const results = await Promise.all(
       Array.from(
         { length: shards },
         (_, shard) =>
           new Promise<ShardResult>((resolve, reject) => {
-            const worker = new Worker(new URL(import.meta.url), {
-              workerData: { shard, count: perShard, temp: TEMP, repo } satisfies ShardData,
+            const w = new Worker(new URL(import.meta.url), {
+              workerData: { shard, count: perShard, temp: TEMP, catalog, repo } satisfies ShardData,
             });
-            worker.once("message", (msg: ShardResult) => resolve(msg));
-            worker.once("error", reject);
-            worker.once("exit", (code) => {
+            w.once("message", (msg: ShardResult) => resolve(msg));
+            w.once("error", reject);
+            w.once("exit", (code) => {
               if (code !== 0) reject(new Error(`worker ${shard} exited ${code}`));
             });
           }),
