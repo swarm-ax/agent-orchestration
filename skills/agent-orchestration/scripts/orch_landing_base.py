@@ -448,10 +448,9 @@ def recheck_ledger_before_execution(core, a, ledger_path, *, deadline=None, on_s
         with bounded_file_lock(core, lock_path, deadline=deadline):
             current_rev, old_rev, inv = ledger_revision(store), vars(a).get("_landing_evidence_revision"), vars(a).get("_landing_invalidates")
             if current_rev == old_rev or (store._unaffected(old_rev, current_rev, store.path, inv, validate=True) and not core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv)):
-                if current_rev != old_rev:
-                    if (snap := snap_mod.active_for(ledger_path)) and (snap._loaded or snap._decisions_loaded):
-                        snap._revision = current_rev
-                    a._landing_evidence_revision = current_rev
+                if current_rev != old_rev and (snap := snap_mod.active_for(ledger_path)) and (snap._loaded or snap._decisions_loaded):
+                    snap._revision = current_rev
+                a._landing_evidence_revision = current_rev
                 if on_stable is not None:
                     on_stable()
                 return None

@@ -323,24 +323,28 @@ def validate_effect(core, *, live=None):
         raise ValueError("identity evidence changed before admission; repeat the original command")
 
 
-_TAIL_IRRELEVANT = frozenset(("usage", "quota-sample", "runtime-evidence", "gate", "stalled-tick", "board-nudge"))
-_TAIL_SCOPED = frozenset(("review-round", "review-cap", "implementation", "self-review", "merge-review-chain", "select", "select-receipt", "select-floor", "dispatch-check", "dispatch", "dispatch-hold", "dispatch-exempt", "escalate", "retro", "complete", "friction", "failure", "filing", "report", "retro-upstream", "revert", "handback-receipt"))
-
+_TAIL_IRRELEVANT = frozenset(("usage", "gate", "quota-sample"))
+_TAIL_REPO_REF_OPTIONAL = frozenset(("stalled-tick", "board-nudge", "runtime-evidence"))
+_TAIL_SCOPED = frozenset(("review-round", "review-cap", "implementation", "self-review", "merge-review-chain", "select", "select-receipt", "select-floor", "dispatch-check", "dispatch", "dispatch-hold", "dispatch-exempt", "escalate", "retro", "complete", "friction", "failure", "filing", "report", "retro-upstream", "revert", "handback-receipt")) | _TAIL_REPO_REF_OPTIONAL
 def tail_invalidates(core, *, repos, refs, nums, aliases, assets, runs=()):
-    """Fail-closed delta relevance predicate for locked ledger rechecks (design §2.2)."""
     import re
+    num_re = re.compile(r"^(?:(?:#|(?:pr|pull|issue|mr|gh)[-_ #]?)?\d+|[^/\s]+(?:/[^/\s]+)*#\d+|https?://\S+/(?:pulls?|pull-requests|issues|merge_requests)/\d+(?:[/?#].*)?)$", re.I)
     aliases, transfers = aliases or {}, bool(assets and core._preference(assets, "review.repo_transfers"))
-    t_repos = {core._alias_repo(r, aliases) for r in repos if isinstance(r, str) and r}
-    t_refs = {k for r in refs if isinstance(r, str) and r for k in (core._clean_ref(r), core._ledger_ref_key(r)) if k}
+    t_repos, t_refs = {core._alias_repo(r, aliases) for r in repos if isinstance(r, str) and r}, {k for r in refs if isinstance(r, str) and r for k in (core._clean_ref(r), core._ledger_ref_key(r)) if k}
     t_nums, t_runs = {str(n).lstrip("0") or "0" for n in nums if str(n).isdigit()}, {k for r in runs if (k := core._runs.key(r))}
+    t_strict_num = bool(t_nums) and all(isinstance(r, str) and bool(num_re.match(r.strip())) for r in refs if r)
     def invalidates(row):
         ev, repo, ref, ri, li = row.get("event"), row.get("repo"), row.get("ref"), row.get("ref_identity"), row.get("linked_issues")
         if isinstance(ev, str) and ev in _TAIL_IRRELEVANT:
             return False
-        ref_s = ref.strip() if isinstance(ref, str) else ""
-        if not isinstance(ev, str) or ev not in _TAIL_SCOPED or transfers or not isinstance(repo, str) or not repo.strip() or (not ref_s and ev not in ("select-receipt", "select", "retro")) or ("ref_identity" in row and not isinstance(ri, dict)) or ("linked_issues" in row and li is not None and not isinstance(li, (list, tuple))):
+        if not isinstance(ev, str) or ev not in _TAIL_SCOPED or transfers or (ref is not None and not isinstance(ref, str)) or (ri is not None and not isinstance(ri, dict)) or (li is not None and not isinstance(li, (list, tuple))) or any(core._runs.key(v) in t_runs for v in (*(row.get(k) for k in ("run_id", "worker_run", "selection", "selection_run_id", "review_run")), *(row["resolves"] if isinstance(row.get("resolves"), list) else ()))):
             return True
-        run_vals = (*(row.get(k) for k in ("run_id", "worker_run", "selection", "review_run")), *(row["resolves"] if isinstance(row.get("resolves"), list) else ()))
+        ref_s = ref.strip() if isinstance(ref, str) else ""
+        if ev in _TAIL_REPO_REF_OPTIONAL and not ref_s and ri is None and not li:
+            return False
+        if not isinstance(repo, str) or not repo.strip() or (not ref_s and ev not in ("select-receipt", "select", "retro") and ev not in _TAIL_REPO_REF_OPTIONAL):
+            return True
         vals = [v for v in (ref_s, *(ri.get(k) for k in ("item_id", "local_id", "claim") if isinstance(ri, dict)), *(li or ())) if isinstance(v, str) and v]
-        return any(core._runs.key(v) in t_runs for v in run_vals) or (bool(t_nums) and any((m.lstrip("0") or "0") in t_nums for v in vals for m in re.findall(r"\d+", v))) or (core._alias_repo(repo, aliases) in t_repos and (ev == "retro" or not t_nums or not re.search(r"(?:^|[#/-])\d+(?:$|[/?#])", ref_s) or any(k in t_refs for v in vals for k in (core._clean_ref(v), core._ledger_ref_key(v)) if k)))
+        same_repo = core._alias_repo(repo, aliases) in t_repos or (isinstance(ri, dict) and isinstance(ri.get("namespace"), str) and core._alias_repo(ri["namespace"], aliases) in t_repos)
+        return (bool(t_nums) and any((m.lstrip("0") or "0") in t_nums for v in vals for m in re.findall(r"\d+", v))) or (same_repo and (ev == "retro" or not t_strict_num or not num_re.match(ref_s) or (isinstance(ri, dict) and ri.get("kind") in ("local", "unverified")) or any(k in t_refs for v in vals for k in (core._clean_ref(v), core._ledger_ref_key(v)) if k)))
     return invalidates

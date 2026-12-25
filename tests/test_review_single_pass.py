@@ -521,8 +521,12 @@ class TailInvalidatesAndLandingRecheckTest(LandingAdapterFixture, unittest.TestC
             assets={"preferences": {}},
             runs=("run-target-1", "run-target-2"),
         )
-        # Branch A: always-irrelevant events derived from the single named constant _TAIL_IRRELEVANT
-        branch_c = frozenset(("identity-correction", "ReviewFindingAdjudicated", "scope", "plan", "capacity", "capacity-success"))
+        # Branch A: always-irrelevant events derived from the single named constant _TAIL_IRRELEVANT (exact 3 events)
+        branch_c = frozenset(("identity-correction", "ReviewFindingAdjudicated", "scope", "plan", "capacity", "capacity-success", "instance-hold"))
+        self.assertEqual(adm._TAIL_IRRELEVANT, frozenset(("usage", "gate", "quota-sample")))
+        self.assertEqual(adm._TAIL_REPO_REF_OPTIONAL, frozenset(("stalled-tick", "board-nudge", "runtime-evidence")))
+        self.assertEqual(len(adm._TAIL_SCOPED), 25)
+        self.assertTrue(adm._TAIL_REPO_REF_OPTIONAL <= adm._TAIL_SCOPED)
         self.assertTrue(adm._TAIL_IRRELEVANT.isdisjoint(adm._TAIL_SCOPED))
         self.assertTrue(adm._TAIL_IRRELEVANT.isdisjoint(branch_c))
         self.assertTrue(adm._TAIL_SCOPED.isdisjoint(branch_c))
@@ -530,13 +534,27 @@ class TailInvalidatesAndLandingRecheckTest(LandingAdapterFixture, unittest.TestC
             with self.subTest(always_irrelevant=ev):
                 self.assertFalse(inv({"event": ev, "repo": "demo", "ref": "github.com/org/demo#42", "run_id": "run-target-1"}))
 
-        # Branch B: scoped governance events derived from _TAIL_SCOPED, disjoint by repo/ref/num/run -> irrelevant
+        # Branch B: 25 scoped governance events derived from _TAIL_SCOPED, disjoint by repo/ref/num/run -> irrelevant
         for ev in sorted(adm._TAIL_SCOPED):
             with self.subTest(scoped_disjoint_other_repo=ev):
                 self.assertFalse(inv({"event": ev, "repo": "other-repo", "ref": "github.com/org/other#999", "run_id": "other-run"}))
             if ev != "retro":
                 with self.subTest(scoped_disjoint_same_repo=ev):
                     self.assertFalse(inv({"event": ev, "repo": "demo", "ref": "github.com/org/demo#999", "run_id": "other-run"}))
+
+        # REPO_REF_OPTIONAL (stalled-tick, board-nudge, runtime-evidence):
+        # without ref/ref_identity/linked_issues -> irrelevant even without repo; with any of them -> full scoped checks
+        for ev in sorted(adm._TAIL_REPO_REF_OPTIONAL):
+            with self.subTest(repo_ref_optional=ev):
+                self.assertFalse(inv({"event": ev}))
+                self.assertFalse(inv({"event": ev, "repo": "demo"}))
+                self.assertTrue(inv({"event": ev, "run_id": "run-target-1"}))
+                self.assertTrue(inv({"event": ev, "ref": "github.com/org/other#999"}))  # missing repo when ref present
+                self.assertTrue(inv({"event": ev, "repo": "demo", "ref": "github.com/org/demo#42"}))
+                self.assertTrue(inv({"event": ev, "repo": "other-repo", "ref": "github.com/org/other#42"}))
+                self.assertTrue(inv({"event": ev, "ref_identity": {"version": 1, "item_id": "999"}}))  # missing repo when ref_identity present
+                self.assertTrue(inv({"event": ev, "linked_issues": ["github.com/org/demo#108"]}))
+                self.assertFalse(inv({"event": ev, "repo": "other-repo", "ref": "github.com/org/other#999"}))
 
         # select/select-receipt/retro without ref in OTHER repo and disjoint run_id -> irrelevant
         for ev in ("select", "select-receipt", "retro"):
@@ -556,14 +574,21 @@ class TailInvalidatesAndLandingRecheckTest(LandingAdapterFixture, unittest.TestC
             ("moved_review_run_id", {"event": "review-round", "repo": "other-repo", "ref": "other#999", "run_id": "run-target-1"}),
             ("moved_review_worker_run", {"event": "select", "repo": "other-repo", "ref": "other#999", "worker_run": "run-target-2"}),
             ("moved_review_selection", {"event": "dispatch-check", "repo": "other-repo", "ref": "other#999", "selection": "run-target-1"}),
+            ("moved_review_selection_run_id", {"event": "dispatch-check", "repo": "other-repo", "ref": "other#999", "selection_run_id": "run-target-2"}),
             ("moved_review_resolves", {"event": "review-round", "repo": "other-repo", "ref": "other#999", "resolves": ["run-target-1"]}),
             ("retro_same_repo", {"event": "retro", "repo": "demo", "ref": "github.com/org/demo#999"}),
             ("retro_same_repo_alias", {"event": "retro", "repo": "demo-old", "ref": "other#999"}),
             ("select_missing_ref_same_repo", {"event": "select", "repo": "demo", "run_id": "other"}),
             ("missing_repo", {"event": "review-round", "ref": "other#999"}),
             ("missing_ref", {"event": "review-round", "repo": "other-repo"}),
+            ("non_str_ref", {"event": "review-round", "repo": "other-repo", "ref": 999}),
+            ("non_str_ref_optional", {"event": "stalled-tick", "ref": 999}),
+            ("non_str_ref_select", {"event": "select", "repo": "other-repo", "ref": 999}),
             ("bad_ref_identity", {"event": "review-round", "repo": "other-repo", "ref": "other#999", "ref_identity": "bad"}),
             ("bad_linked_issues", {"event": "review-round", "repo": "other-repo", "ref": "other#999", "linked_issues": "bad"}),
+            ("same_repo_local_kind", {"event": "review-round", "repo": "demo", "ref": "github.com/org/demo#999", "ref_identity": {"version": 1, "kind": "local", "namespace": "demo", "local_id": "PR-999"}}),
+            ("same_repo_item_7", {"event": "review-round", "repo": "demo", "ref": "item-7"}),
+            ("ref_identity_same_namespace", {"event": "review-round", "repo": "other-repo", "ref": "feat/x", "ref_identity": {"version": 1, "kind": "local", "namespace": "demo-old", "local_id": "feat/x"}}),
         ]
         for label, row in relevant_rows:
             with self.subTest(relevant=label):
@@ -602,6 +627,22 @@ class TailInvalidatesAndLandingRecheckTest(LandingAdapterFixture, unittest.TestC
             orch, repos=("demo",), refs=("github.com/org/demo#42", "github.com/org/demo#55"), nums=("42",), aliases={"demo-old": "demo"}, assets={}, runs=(),
         )
         self.assertTrue(inv_ref_only({"event": "review-round", "repo": "demo-old", "ref": "github.com/org/demo#55"}))
+
+        # Unambiguous numeric items vs ambiguous/local items in same repo (#2 vs #20, #2 vs #2 variants, item-7 vs #2 both ways)
+        inv_num2 = adm.tail_invalidates(
+            orch, repos=("demo",), refs=("#2",), nums=("2",), aliases={"demo-old": "demo"}, assets={}, runs=(),
+        )
+        inv_item7 = adm.tail_invalidates(
+            orch, repos=("demo",), refs=("item-7",), nums=("7",), aliases={"demo-old": "demo"}, assets={}, runs=(),
+        )
+        self.assertFalse(inv_num2({"event": "review-round", "repo": "demo", "ref": "#20"}))
+        self.assertFalse(inv_num2({"event": "review-round", "repo": "demo-old", "ref": "github.com/org/demo#20"}))
+        for same_two in ("#2", "2", "002", "PR-2", "github.com/org/demo#2", "https://github.com/org/demo/pull/2"):
+            with self.subTest(same_two=same_two):
+                self.assertTrue(inv_num2({"event": "review-round", "repo": "demo", "ref": same_two}))
+        self.assertTrue(inv_num2({"event": "review-round", "repo": "demo", "ref": "item-7"}))
+        self.assertTrue(inv_item7({"event": "review-round", "repo": "demo", "ref": "#2"}))
+        self.assertTrue(inv_num2({"event": "review-round", "repo": "demo", "ref": "feat/x2"}))
 
         # Branch C: globals, capacity*, unknown/missing/unhashable event -> relevant
         for ev in (*sorted(branch_c), "future-event", None, 123, []):

@@ -405,9 +405,7 @@ class JsonlStore(StorageBackend):
                 return False
             try:
                 with open(target, "rb") as stream:
-                    if (st := os.fstat(stream.fileno())).st_dev != new[0] or st.st_ino != new[1] or st.st_size < new[2]:
-                        return False
-                    if offset and (stream.seek(offset - 1) < 0 or stream.read(1) != b"\n"):
+                    if (st := os.fstat(stream.fileno())).st_dev != new[0] or st.st_ino != new[1] or st.st_size < new[2] or (offset and (stream.seek(offset - 1) < 0 or stream.read(1) != b"\n")):
                         return False
                     delta = stream.read(size)
                 if len(delta) != size or not delta.endswith(b"\n") or b"\r" in delta:
