@@ -318,12 +318,15 @@ function runIntegrity(
   opts: Parameters<typeof checkDiscoveryIntegrity>[0],
 ): DiscoveryAdmission | undefined {
   const res = checkDiscoveryIntegrity({
+    harness: opts.harness,
     assets: ctx.assets,
     existingCache: ctx.ex,
     now: ctx.now,
-    excludeProviders: ctx.excl,
+    offeredPairs: opts.offeredPairs,
+    candidate: opts.candidate,
+    forCacheWrite: opts.forCacheWrite,
+    excludeProviders: opts.excludeProviders ?? ctx.excl,
     canonicalProvider: ctx.canon,
-    ...opts,
   });
   if (res.ok) return undefined;
   return admitWith("admit_file", {
