@@ -547,6 +547,9 @@ function assertReleaseCmdPins(rel: string, releaseText: string): void {
   assert.ok(cmdPins.length >= 2, "expected native-build-cmd and build-node-bundle-cmd rules");
   for (const [, , name = "", value = ""] of cmdPins) {
     assert.ok(value.length > 0, `expected non-empty ${name} pin in ${rel}`);
+    if (name === "build-node-bundle-cmd") {
+      assert.match(value, /build-node-bundle\.ts\s+\S/u, `expected ${name} argument in ${rel}`);
+    }
   }
 }
 
