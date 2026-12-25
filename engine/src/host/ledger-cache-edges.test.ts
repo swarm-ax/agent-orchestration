@@ -353,7 +353,7 @@ void test("F4: -0 and -0.0 in kept and unranked rows match direct read and are n
     writeFileSync(a2, '{"event":"select","x":-0.0}\n');
     writeFileSync(a3, '{"event":"filing","n":-0}\n');
     const direct = [...entriesOf(ledgerDir, undefined, true)].map(([, row]) => row);
-    const loaded = loadArchiveSummaries([a1, a2, a3], SPEC, env);
+    const loaded = loadArchiveSummaries([a1, a2, a3], SPEC, env, SETTLED);
     assert.equal(loaded.pending.length, 0);
     assert.equal(persistArchiveSummaries(loaded.pending, env, SETTLED), 0);
     assert.equal(Object.is(loaded.rows[0]?.n, -0), true);
@@ -364,7 +364,7 @@ void test("F4: -0 and -0.0 in kept and unranked rows match direct read and are n
     assert.equal(Object.is((row1.x as Record<string, unknown>)["\u0000float"], -0), true);
     assert.equal(Object.is(loaded.unranked[0]?.n, -0), true);
     assert.equal(Object.is(direct[2]?.n, -0), true);
-    const second = loadArchiveSummaries([a1, a2, a3], SPEC, env);
+    const second = loadArchiveSummaries([a1, a2, a3], SPEC, env, SETTLED);
     assert.equal(second.hits, 0);
     assert.equal(Object.is(second.rows[0]?.n, -0), true);
     assert.equal(Object.is(second.unranked[0]?.n, -0), true);

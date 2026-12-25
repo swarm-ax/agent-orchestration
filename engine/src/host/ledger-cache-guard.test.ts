@@ -156,6 +156,39 @@ void test("racy-stat guard uses newest of mtimeNs and ctimeNs", () => {
   });
 });
 
+void test("default clock refuses to save a just-written archive", () => {
+  withSandbox((_root, ledgerDir, env) => {
+    const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
+    writeFileSync(archive, '{"event":"select","provider":"p1"}\n');
+    const loaded = loadArchiveSummary(archive, SPEC, env);
+    assert.equal(loaded.hit, false);
+    assert.equal(loaded.pending, undefined);
+    assert.equal(persistArchiveSummaries([], env), 0);
+  });
+});
+
+void test("racy-stat guard uses mtimeNs when mtimeNs is newer than ctimeNs", () => {
+  withSandbox((_root, ledgerDir, env) => {
+    const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
+    writeFileSync(archive, '{"event":"select","provider":"p1"}\n');
+    const futureMtime = new Date(Date.now() + 60_000);
+    utimesSync(archive, futureMtime, futureMtime);
+    const st = statSync(archive, { bigint: true });
+    assert.ok(st.mtimeNs > st.ctimeNs);
+    const settledMtime = () => st.mtimeNs + TWO_SECONDS_NS + 1n;
+    const cold = loadArchiveSummary(archive, SPEC, env, { nowNs: settledMtime });
+    assert.ok(cold.pending !== undefined);
+    assert.equal(persistArchiveSummaries([cold.pending], env, { nowNs: settledMtime }), 1);
+
+    const basedOnOlderCtimeOnly = loadArchiveSummary(archive, SPEC, env, {
+      nowNs: () => st.ctimeNs + TWO_SECONDS_NS + 1n,
+    });
+    assert.equal(basedOnOlderCtimeOnly.hit, false);
+    assert.equal(basedOnOlderCtimeOnly.pending, undefined);
+    assert.equal(loadArchiveSummary(archive, SPEC, env, { nowNs: settledMtime }).hit, true);
+  });
+});
+
 void test("non-strict callers are rejected at runtime", () => {
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
