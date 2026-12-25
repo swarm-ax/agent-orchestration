@@ -58,7 +58,7 @@ await test("normal write updates bytes with mode 0600 and triggers markWrite", (
     "version: 1\nupdated: 2026-12-25T00:00:00Z\nproviders:\n",
   );
   assert.equal(modeOf(file), 0o600);
-  assert.ok(writeGuard(["status"])?.includes(result.targetPath));
+  assert.equal(writeGuard(["status"])?.includes(result.targetPath), true);
   assert.deepEqual(
     readdirSync(dir).filter((name) => name.startsWith(ASSETS_TEMP_PREFIX)),
     [],
@@ -289,14 +289,9 @@ await test("fsyncs staged file and parent directory only when durability is true
   let dirFsyncs = 0;
 
   const ops = {
-    writeStaged: (
-      targetDir: string,
-      bytes: Buffer,
-      durability: boolean,
-      randomSuffix: () => string,
-    ): string => {
+    writeStaged: (targetDir: string, bytes: Buffer, durability: boolean): string => {
       durabilityFlags.push(durability);
-      return defaults.writeStaged(targetDir, bytes, durability, randomSuffix);
+      return defaults.writeStaged(targetDir, bytes, durability);
     },
     fsyncDir: (targetDir: string): void => {
       dirFsyncs += 1;

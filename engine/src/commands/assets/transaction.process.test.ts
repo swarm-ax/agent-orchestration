@@ -59,7 +59,11 @@ const waitForLine = (child: ChildProcess, expected: string): Promise<void> =>
     child.stdout?.on("data", onData);
     child.once("error", reject);
     child.once("exit", (code, signal) => {
-      reject(new Error(`child exited before ${expected} (code=${String(code)}, signal=${String(signal)})`));
+      reject(
+        new Error(
+          `child exited before ${expected} (code=${String(code)}, signal=${String(signal)})`,
+        ),
+      );
     });
   });
 
@@ -126,7 +130,7 @@ withAssetsLock(process.argv[1], () => {
     },
   );
   t.after(() => {
-    holder.stdin?.end();
+    holder.stdin.end();
     if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL");
   });
 
@@ -161,7 +165,7 @@ try {
     { env: childEnv(dir), encoding: "utf8" },
   );
 
-  holder.stdin?.end();
+  holder.stdin.end();
   const holderExit = await exited(holder);
   assert.equal(holderExit.code, 0);
 
