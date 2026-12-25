@@ -1,12 +1,12 @@
 // #617 twin replay T3a: the report by form, the command and the subcommand the call records name.
 // Real and generated calls are counted apart and judged apart, never added for a threshold. A
-// form's source passes with at least `min` distinct compared calls (a call whose folder is gone is
-// not compared, nor one Python does not repeat), none diverged and none deferred but wrote. A form
-// with calls that are not reproducible lists where they differ. Skipped calls are counted by form
-// and reason, and the `--self-check` probes left out by their number. Lines hold counts and fixed
-// words only: a command `orch.py` does not name is `other`. The report names the engine that ran,
-// so no count taken on Node reads as the native binary's, and what the boxes leave out: the daemon,
-// live lock holders, unnamed /tmp paths, runtime folder.
+// form's source passes with at least `min` distinct calls answered equal (a call deferred without
+// writing, not reproducible or whose folder is gone never counts), none diverged and none deferred
+// but wrote. A form with calls that are not reproducible lists where they differ. Skipped calls
+// are counted by form and reason, and the `--self-check` probes left out by their number. Lines
+// hold counts and fixed words only: a command `orch.py` does not name is `other`. The report names
+// the engine that ran, so no count taken on Node reads as the native binary's, and what the boxes
+// leave out: the daemon, live lock holders, unnamed /tmp paths, runtime folder.
 import { subcommandOf } from "../../../src/slice-router/record.ts";
 import type { Reason } from "./calls.ts";
 import type { Difference } from "./compare.ts";
@@ -91,11 +91,11 @@ export function tally(
   return new Map([...forms].sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
-/** One source of a form: it fails on any difference, and passes only with `min` compared calls. */
+/** One source of a form: it fails on any difference, and passes only with `min` calls answered
+ *  equal. */
 function judged({ verdicts }: Counts, min: number): "pass" | "fail" | "too few calls" {
   if (verdicts.diverged > 0 || verdicts["deferred but wrote"] > 0) return "fail";
-  const compared = VERDICTS.slice(0, 4).reduce((sum, name) => sum + verdicts[name], 0);
-  return compared < min ? "too few calls" : "pass";
+  return verdicts["answered equal"] < min ? "too few calls" : "pass";
 }
 
 /** 1 when a form fails on its real calls or none but `other`, whose commands orch.py does not take,
@@ -144,7 +144,7 @@ export function report(
   const sum = (by: Map<string, number>) =>
     ["pass", "fail", "too few calls"].map((verdict) => `${by.get(verdict) ?? 0} ${verdict}`);
   return [
-    `twin replay: a form passes with at least ${min} distinct compared calls, 0 diverged and 0 deferred but wrote; real and generated calls are judged apart`,
+    `twin replay: a form passes with at least ${min} distinct calls answered equal, 0 diverged and 0 deferred but wrote; calls deferred without writing, not reproducible or without a working folder never count toward it; real and generated calls are judged apart`,
     `engine: ${engine}`,
     `unreadable transcripts: ${unreadable}`,
     `excluded calls: ${probes} of --self-check, the native binary's probe, not an orch.py call`,

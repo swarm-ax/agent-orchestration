@@ -1,8 +1,9 @@
 // #617 twin replay T2: each call runs once on Python and once on the engine, each in its own box
 // over its own copy, and gets one verdict: answered equal, deferred without writing, deferred but
 // wrote, diverged, or not reproducible. A call the engine answered otherwise runs on Python once
-// more, over a third copy from the same start; when nothing stands once what Python's two runs do
-// not share is left out, the call is not reproducible rather than diverged. `--now` is pinned to
+// more, over a third copy from the same start, unless its first run was cut; when nothing stands
+// once what Python's two runs do not share is left out, the call is not reproducible rather than
+// diverged. The second run's later window normalizes only that run. `--now` is pinned to
 // one instant where the form takes it; elsewhere the call's window lets the normalizer hide its
 // times. After each call the other copies are made Python's again on the touched paths, so every
 // call starts from equal copies. The work folder goes away. Both sides run with `AO_NO_DAEMON=1`,
@@ -19,7 +20,7 @@ import { bwrapWorks, inBox, REFUSAL, type Copy, type Ran, type Real } from "./bo
 import { compareCall, type Difference, type Side } from "./compare.ts";
 import { removeWorkdir, resync, workdir } from "./copies.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
-import { uuids } from "./normalize.ts";
+import { uuids, type Window } from "./normalize.ts";
 import { same, snapshot, touched, type Tree } from "./tree.ts";
 
 export interface Call {
@@ -127,6 +128,10 @@ export function verdictOf(
   return { verdict: differences.length === 0 ? "answered equal" : "diverged", differences };
 }
 
+/** The window from `start` to now, for Python's second run; null where `--now` is pinned. */
+const since = (window: Window | null, start: number): Window | null =>
+  window && { start, end: Date.now() };
+
 /** Adds the UUIDs in the files at `paths` of `tree` to `ids`: the ones a later call finds. */
 function addIds(ids: Set<string>, root: string, tree: Tree, paths: Iterable<string>): void {
   for (const path of paths)
@@ -206,14 +211,15 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
         compareCall(ours, theirs(answered), window, ids),
       );
       let again: string[] = [];
-      if (result.verdict === "diverged" && output?.deferred === false) {
+      // A first run cut tells nothing about what Python repeats, so its divergence stands.
+      if (result.verdict === "diverged" && output?.deferred === false && ran.started) {
         const rerun = run(work.again, ["python3", "-I", options.orch, ...argv]);
         const after = snapshot(work.again.root);
         again = touched(python, after);
         const steady = { root: work.again.root, before: python, after, ...rerun };
-        const span = window && { start, end: Date.now() };
         // A second run cut or never started tells nothing about what Python repeats.
-        if (rerun.started && compareCall(ours, theirs(output), span, ids, steady).length === 0)
+        const left = compareCall(ours, theirs(output), window, ids, steady, since(window, start));
+        if (rerun.started && left.length === 0)
           result = { verdict: "not reproducible", differences: result.differences };
       }
       const wrote = touched(python, pythonAfter);
