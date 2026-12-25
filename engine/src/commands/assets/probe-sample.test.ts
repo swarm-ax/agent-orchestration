@@ -1,9 +1,9 @@
-// AC-16d inventory (orch_probe.py 29-88, 315-678):
+// AC-16d1 inventory (orch_probe.py 29-88, 373-430):
 // - helpers: STATUS_RANK, quotaStatus, parseMs, probeWindowStatuses, summarizeGroups,
 //   isErrorExhaustion, scopeRecoveredInProbe, keepErrorExhaustion, quotaSamples
 // - policy/lock: restrictivePolicy, policyOnlyGroup, groupModelNames, isLockCarrier,
-//   keepUnprobedPolicies, noticePolicyChange, preserveProviderLock
-// - merge: matchSampleGroups, mergeGroupSample, mergeAccountSample (pure returns for K6)
+//   modelLockedUntil, keepUnprobedPolicies, noticePolicyChange
+// (AC-16d2 will add matchSampleGroups, preserveProviderLock, mergeGroupSample, mergeAccountSample.)
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -14,13 +14,10 @@ import {
   isLockCarrier,
   keepErrorExhaustion,
   keepUnprobedPolicies,
-  matchSampleGroups,
-  mergeAccountSample,
-  mergeGroupSample,
+  modelLockedUntil,
   noticePolicyChange,
   parseMs,
   policyOnlyGroup,
-  preserveProviderLock,
   probeWindowStatuses,
   quotaSamples,
   quotaStatus,
@@ -66,6 +63,17 @@ void test("STATUS_RANK, quotaStatus, parseMs, and basic classifiers", () => {
   assert.equal(
     isLockCarrier({ name: "m1", models: ["m1"], exhausted_models: {}, status: "ok" }),
     false,
+  );
+  assert.equal(
+    modelLockedUntil({ exhausted_models: { m1: "2026-12-26T00:00:00Z" } }, "m1", NOW),
+    Date.parse("2026-12-26T00:00:00Z"),
+  );
+  assert.equal(
+    modelLockedUntil({ exhausted_models: { m1: "2026-12-24T00:00:00Z" } }, "m1", NOW),
+    undefined,
+  );
+  assert.throws(() =>
+    modelLockedUntil({ exhausted_models: ["bad"] as unknown as Record<string, string> }, "m1", NOW),
   );
 });
 
@@ -226,197 +234,4 @@ void test("keepUnprobedPolicies and noticePolicyChange merge overlaps and disamb
   assert.equal(emits.length, 1);
   assert.equal(emits[0]?.policyChange, true);
   assert.match(emits[0].text, pythonRegex(String.raw`policy-only group 'Pool A \(unprobed\)'`));
-});
-
-void test("matchSampleGroups matches by name/model, applies policy overlap, and keeps error lock", () => {
-  const existing: ProbeGroup[] = [
-    {
-      name: "Alpha",
-      models: ["m1"],
-      status: "exhausted",
-      exhausted_until: "2026-12-25T16:00:00Z",
-      status_note: "rate limit",
-      unparsed: true,
-      policy: "preserve",
-    },
-    { name: "Overlap", models: ["m2"], policy: "avoid" },
-  ];
-  const result = {
-    groups: [
-      {
-        name: "Alpha",
-        models: ["m1"],
-        used_percent: 50,
-        window: "5h",
-        resets_at: "2026-12-25T12:00:00Z",
-      },
-      { name: "Beta", models: ["m2"], used_percent: 100, window: "5h" },
-    ],
-  };
-  const { matchedIds, persistedGroups } = matchSampleGroups(existing, result, {
-    threshold: 80,
-    exhaustedThreshold: 100,
-    manualReset: true,
-    now: NOW,
-    policyGroups: existing,
-  });
-  assert.equal(matchedIds.length, 2);
-  assert.equal(persistedGroups[0]?.status, "exhausted");
-  assert.equal(persistedGroups[0].exhausted_until, "2026-12-25T16:00:00Z");
-  assert.equal(persistedGroups[0].unparsed, true);
-  assert.equal(persistedGroups[1]?.status, "low");
-  assert.equal(persistedGroups[1].policy, "avoid");
-});
-
-void test("preserveProviderLock evaluates all_zero and any_group_recovered", () => {
-  const p = { status: "exhausted", exhausted_until: "2026-12-25T18:00:00Z", status_note: "err" };
-  const existing: ProbeGroup[] = [
-    { name: "G1", status: "exhausted", used_percent: 50, window: "5h" },
-  ];
-  assert.deepEqual(
-    preserveProviderLock(
-      p,
-      existing,
-      [{ name: "G1", status: "low", used_percent: 80, window: "5h" }],
-      "low",
-      { manualReset: false, exhaustedThreshold: 100, now: NOW },
-    ),
-    { keepProvErr: true, status: "exhausted" },
-  );
-  assert.deepEqual(
-    preserveProviderLock(
-      p,
-      existing,
-      [{ name: "G1", status: "ok", used_percent: 0, window: "5h" }],
-      "ok",
-      { manualReset: false, exhaustedThreshold: 100, now: NOW },
-    ),
-    { keepProvErr: false, status: "ok" },
-  );
-  assert.deepEqual(
-    preserveProviderLock(
-      p,
-      existing,
-      [{ name: "G1", status: "ok", used_percent: 20, window: "5h" }],
-      "ok",
-      { manualReset: false, exhaustedThreshold: 100, now: NOW },
-    ),
-    { keepProvErr: false, status: "ok" },
-  );
-});
-
-void test("mergeGroupSample carries live model locks before unprobed groups and emits summary", () => {
-  const p = {
-    id: "ag",
-    groups: [
-      {
-        name: "G1",
-        models: ["m1"],
-        status: "ok",
-        exhausted_models: { m1: "2026-12-26T00:00:00Z", old: "2026-12-24T00:00:00Z" },
-      },
-      {
-        name: "Solo",
-        models: ["m-solo"],
-        policy: "preserve",
-        exhausted_models: { "m-solo": "2026-12-26T00:00:00Z" },
-      },
-    ],
-  };
-  const out = mergeGroupSample(
-    p,
-    {
-      groups: [
-        {
-          name: "G1",
-          models: ["m1"],
-          used_percent: 40,
-          window: "5h",
-          resets_at: "2026-12-25T15:00:00Z",
-        },
-      ],
-      unmatched: ["ghost"],
-    },
-    {
-      cfg: {},
-      assetsPath: "/tmp/assets.yaml",
-      pid: "ag",
-      now: NOW,
-      threshold: 80,
-      exhaustedThreshold: 100,
-      manualReset: false,
-      worst: 0,
-    },
-  );
-  const groups = out.fields.groups as ProbeGroup[];
-  assert.deepEqual(
-    groups.map((g) => g.name),
-    ["G1", "m-solo", "Solo"],
-  );
-  assert.deepEqual(groups[0]?.exhausted_models, { m1: "2026-12-26T00:00:00Z" });
-  assert.deepEqual(groups[1]?.exhausted_models, { "m-solo": "2026-12-26T00:00:00Z" });
-  assert.equal(groups[1].policy, "preserve");
-  assert.equal(groups[2]?.unprobed, true);
-  assert.equal(out.worst, 0);
-  assert.deepEqual(out.tallyDelta, { ok: 1 });
-  assert.ok(out.emits.some((e) => e.text.includes("unmatched model names kept as-is: ghost")));
-});
-
-void test("mergeAccountSample handles spend_note, resets_day, windows, and manual_reset", () => {
-  const out = mergeAccountSample(
-    { id: "claude", resets_day: 15, manual_reset: true },
-    {
-      used_percent: 100,
-      window: "5h",
-      spend_observed: true,
-      status_note: "$50 used",
-      windows: [
-        { window: "5h", used_percent: 100, resets_at: "2026-12-25T15:00:00Z" },
-        { window: "7d", used_percent: 30, informational: true },
-      ],
-    },
-    {
-      assetsPath: "/tmp/assets.yaml",
-      pid: "claude",
-      now: NOW,
-      threshold: 80,
-      exhaustedThreshold: 100,
-      manualReset: true,
-      worst: 0,
-    },
-  );
-  assert.equal(out.fields.status, "low");
-  assert.equal(out.fields.spend_note, "$50 used; monthly reset day 15 (time unknown)");
-  assert.equal(out.worst, 3);
-  assert.deepEqual(out.tallyDelta, { low: 1 });
-  assert.equal(out.emits.length, 3);
-  assert.match(out.emits[2]?.text ?? "", pythonRegex(String.raw`, informational\)\Z`));
-});
-
-void test("mergeGroupSample defers on unmodeled exhausted_models shape", () => {
-  assert.throws(() =>
-    mergeGroupSample(
-      {
-        id: "ag",
-        groups: [
-          {
-            name: "G1",
-            models: ["m1"],
-            exhausted_models: ["bad"] as unknown as Record<string, string>,
-          },
-        ],
-      },
-      { groups: [{ name: "G1", models: ["m1"], used_percent: 10, window: "5h" }] },
-      {
-        cfg: {},
-        assetsPath: "/tmp/a.yaml",
-        pid: "ag",
-        now: NOW,
-        threshold: 80,
-        exhaustedThreshold: 100,
-        manualReset: false,
-        worst: 0,
-      },
-    ),
-  );
 });

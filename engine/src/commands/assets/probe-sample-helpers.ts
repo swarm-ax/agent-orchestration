@@ -9,9 +9,8 @@ import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { norm } from "../../reviewer-selection/text.ts";
 import { deferNow } from "../shared/result.ts";
-import { formatNumber } from "./provider-edit.ts";
 
-export type Rec = Record<string, unknown>;
+type Rec = Record<string, unknown>;
 export type ProbeNow = { readonly ms: number; readonly offsetMinutes: number };
 export type ProbeRecord = Omit<Scope, "status" | "windows" | "window" | "used_percent"> & {
   readonly [k: string]: unknown;
@@ -36,6 +35,7 @@ export type QuotaSampleRow = {
   group?: string;
 };
 export type ProbeEmit = { text: string; compact: boolean; short?: string; policyChange?: boolean };
+export type PolicyNoticeFn = (n: string, o: unknown, nw: string, s: readonly ProbeRecord[]) => void;
 export type WindowStatuses = { summary: ProbeRecord; windows: ProbeRecord[] };
 
 export const STATUS_RANK: Readonly<Record<string, number>> = { ok: 0, low: 1, exhausted: 2 };
@@ -44,22 +44,21 @@ const POOL = ["status", "used_percent", "window", "windows", "exhausted_until", 
 const FRAC = pythonRegex(String.raw`\.([0-9]+)`);
 const DIGIT = pythonRegex(String.raw`[0-9]`);
 const NON0 = pythonRegex(String.raw`[1-9]`);
+const UNPROBED = pythonRegex(String.raw`(?: \(unprobed\)(?: [0-9]+)?)+(?=\n?\Z)`);
 const ISO = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?\Z`,
 );
 
-export const nil = (v: unknown): v is null | undefined => v === undefined || v === null;
-export const isDict = (v: unknown): v is Rec =>
-  v !== null && typeof v === "object" && !Array.isArray(v);
-export const hasK = (o: Rec, k: string): boolean => Object.hasOwn(o, k) && o[k] !== undefined;
-export const pyT = (v: unknown): boolean =>
+const nil = (v: unknown): v is null | undefined => v === undefined || v === null;
+const isDict = (v: unknown): v is Rec => v !== null && typeof v === "object" && !Array.isArray(v);
+const hasK = (o: Rec, k: string): boolean => Object.hasOwn(o, k) && o[k] !== undefined;
+const pyT = (v: unknown): boolean =>
   Boolean(v) && (Array.isArray(v) ? v.length > 0 : isDict(v) ? Object.keys(v).length > 0 : true);
-export const nKey = (v: unknown): string =>
+const nKey = (v: unknown): string =>
   nil(v) ? "none" : typeof v === "string" ? norm(v) : deferNow("norm");
 export const isErrorExhaustion = (e: unknown): boolean => isDict(e) && qErr(e);
-export const strOf = (v: unknown): string => (typeof v === "string" ? v : "");
-export const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-export const fmtN = formatNumber;
+const strOf = (v: unknown): string => (typeof v === "string" ? v : "");
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 export const isLockCarrier = (g: unknown): boolean =>
   isDict(g) && pyT(g.exhausted_models) && !POOL.some((k) => hasK(g, k));
 export const policyOnlyGroup = (g: ProbeRecord): boolean =>
@@ -76,10 +75,10 @@ export const windowUsage = (r: ProbeRecord): number | undefined =>
   isNum(r.used_percent) && r.used_percent >= 0 && r.used_percent <= 100
     ? r.used_percent
     : undefined;
-export const resetOf = (g: ProbeRecord): unknown =>
+const resetOf = (g: ProbeRecord): unknown =>
   pyT(g.exhausted_until) ? g.exhausted_until : g.resets_at;
 
-export const pyRepr = (v: unknown): string =>
+const pyRepr = (v: unknown): string =>
   nil(v) ? "None" : typeof v === "string" ? rawRepr(v) : deferNow("repr");
 
 export function parseMs(v: unknown, now: ProbeNow): number | undefined {
@@ -216,4 +215,66 @@ export function quotaSamples(provider: string, res: ProbeRecord): QuotaSampleRow
     }
   }
   return rows;
+}
+
+export function noticePolicyChange(
+  ap: string,
+  pid: string,
+  emit: (e: ProbeEmit) => void,
+  n: string,
+  o: unknown,
+  nw: string,
+  srcs: readonly ProbeRecord[],
+): void {
+  if (o === nw) return;
+  const cs = [
+    ...new Set(
+      srcs
+        .filter((g) => restrictivePolicy([g.policy]) === nw)
+        .map((g) => `${policyOnlyGroup(g) ? "policy-only group" : "group"} ${pyRepr(g.name)}`),
+    ),
+  ];
+  const nr = pyRepr(n);
+  emit({
+    text: `warning: ${pid} group ${nr} policy changed from ${String(o)} to ${nw} after merging overlapping ${cs.join(", ")}; to revert, set providers[${pid}].groups[${nr}].policy: ${String(o)} in ${ap} and remove the overlapping policy before the next probe if its source group is still listed`,
+    compact: true,
+    policyChange: true,
+  });
+}
+
+export function keepUnprobedPolicies(
+  ex: readonly ProbeRecord[],
+  per: readonly ProbeRecord[],
+  notice?: PolicyNoticeFn,
+): ProbeRecord[] {
+  const out: ProbeRecord[] = per.map((g) => ({ ...g }));
+  const present = new Set(out.flatMap((g) => (g.models ?? []).map(nKey)));
+  const names = new Set(out.map((g) => nKey(g.name)));
+  const kept = new Map<string, Rec>();
+  for (const eg of ex) {
+    if (!hasK(eg, "policy")) continue;
+    const ms = (
+      pyT(eg.models) ? (eg.models ?? []) : pyT(eg.name) ? [eg.name as string] : []
+    ).filter((m) => !present.has(nKey(m)));
+    if (!ms.length) continue;
+    const key = [...new Set(ms.map(nKey))].sort().join("\0");
+    const pv = kept.get(key);
+    if (pv) {
+      const np = restrictivePolicy([pv.policy, eg.policy]);
+      notice?.(strOf(pv.name), pv.policy, np, [eg]);
+      pv.policy = np;
+      continue;
+    }
+    let name = pyT(eg.name) ? strOf(eg.name) : (ms[0] ?? "");
+    if (names.has(nKey(name))) {
+      const b = `${name.replace(UNPROBED, "")} (unprobed)`;
+      name = b;
+      for (let i = 2; names.has(nKey(name)); i++) name = `${b} ${i}`;
+    }
+    const e: Rec = { name, models: ms, policy: eg.policy, unprobed: true };
+    out.push(e);
+    kept.set(key, e);
+    names.add(nKey(name));
+  }
+  return out;
 }
