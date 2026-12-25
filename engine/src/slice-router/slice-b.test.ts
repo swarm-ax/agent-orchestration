@@ -125,7 +125,9 @@ void test("record.ts REASONS buckets all fixed scope defer reasons", () => {
   const env = { HOME: box, XDG_STATE_HOME: state };
   const reasons = [
     "not a Slice B command",
+    "scope --idempotency-key needs Python",
     "scope --task needs Python",
+    "scope criss-cross history needs Python",
     "scope implementation receipt needs Python",
     "scope compatibility warning needs Python",
     "scope unsafe base needs Python",

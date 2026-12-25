@@ -81,12 +81,13 @@ void test("--task silently defers without mutating argv", () => {
   }
 });
 
-void test("--author, --author-role, and --ref silently defer without mutating argv", () => {
+void test("--author, --author-role, --ref, and --ledger silently defer without mutating argv", () => {
   const repo = makeRepo("receipt");
   for (const args of [
     ["--base", repo.base, "--author", "claude:claude-opus-5-5"],
     ["--base", repo.base, "--author-role", "implementer"],
     ["--base", repo.base, "--ref", "item-7"],
+    ["--base", repo.base, "--ledger", "ledger.jsonl"],
     [
       "--base",
       repo.base,
@@ -100,6 +101,42 @@ void test("--author, --author-role, and --ref silently defer without mutating ar
   ]) {
     expectDefer(args, repo.dir, "scope implementation receipt needs Python");
   }
+  expectDefer(
+    ["--base", repo.base, "--idempotency-key", "key-1"],
+    repo.dir,
+    "scope --idempotency-key needs Python",
+  );
+});
+
+void test("criss-cross history silently defers instead of diverging from Python", () => {
+  const repo = makeRepo("criss-cross");
+  const env = {
+    ...cleanEnv(),
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.invalid",
+    GIT_AUTHOR_DATE: "2026-12-01T00:00:00Z",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.invalid",
+    GIT_COMMITTER_DATE: "2026-12-01T00:00:00Z",
+  };
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: repo.dir, env, encoding: "utf8" }).trim();
+  git("switch", "-q", "-c", "side", repo.base);
+  writeFileSync(join(repo.dir, "b.txt"), "b\n");
+  git("add", "b.txt");
+  git("commit", "-qm", "b");
+  const b = git("rev-parse", "HEAD");
+  git("switch", "-q", "main");
+  writeFileSync(join(repo.dir, "a.txt"), "a\n");
+  git("add", "a.txt");
+  git("commit", "-qm", "a");
+  const a = git("rev-parse", "HEAD");
+  git("merge", "-q", "--no-edit", b);
+  const x = git("rev-parse", "HEAD");
+  git("switch", "-q", "side");
+  git("merge", "-q", "--no-edit", a);
+  const y = git("rev-parse", "HEAD");
+  expectDefer(["--base", x, "--head", y], repo.dir, "scope criss-cross history needs Python");
 });
 
 void test("compatibility warnings and unreadable policy silently defer; invalid Skill-version runs", () => {

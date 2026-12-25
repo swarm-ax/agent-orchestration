@@ -92,6 +92,32 @@ const outdatedPolicyRepo = makeFixture("policy-outdated", {
 const invalidPolicyRepo = makeFixture("policy-invalid", {
   policy: "# Orchestration policy\n\n- Skill-version: bogus\n",
 });
+function makeCrissCrossFixture() {
+  const dir = join(box, "criss-cross");
+  mkdirSync(dir, { recursive: true });
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, env: gitEnv, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main", "--template=");
+  writeFileSync(join(dir, "root.txt"), "root\n");
+  git("add", "root.txt");
+  git("commit", "-qm", "root");
+  git("switch", "-q", "-c", "side");
+  writeFileSync(join(dir, "b.txt"), "b\n");
+  git("add", "b.txt");
+  git("commit", "-qm", "b");
+  const b = git("rev-parse", "HEAD");
+  git("switch", "-q", "main");
+  writeFileSync(join(dir, "a.txt"), "a\n");
+  git("add", "a.txt");
+  git("commit", "-qm", "a");
+  const a = git("rev-parse", "HEAD");
+  git("merge", "-q", "--no-edit", b);
+  const x = git("rev-parse", "HEAD");
+  git("switch", "-q", "side");
+  git("merge", "-q", "--no-edit", a);
+  return { dir, x, y: git("rev-parse", "HEAD") };
+}
+const crissCrossRepo = makeCrissCrossFixture();
 const plainDir = join(box, "not-a-repo");
 mkdirSync(plainDir, { recursive: true });
 
@@ -119,7 +145,7 @@ os.chdir(orig)
 json.dump(out, sys.stdout)
 `;
 
-type Case = { cwd: string; argv: string[]; validReadOnly: boolean };
+type Case = { cwd: string; argv: string[]; validReadOnly: boolean; expectDefer?: boolean };
 
 function makeRng(seed: number) {
   let state = seed >>> 0;
@@ -134,9 +160,8 @@ const pick = <T>(rng: () => number, items: readonly T[]): T =>
   items[Math.floor(rng() * items.length)] as T;
 
 function deferredCase(rng: () => number): Case {
-  const kind = pick(rng, ["task", "author", "ref", "unknown", "outdated", "unsafe"] as const);
-  if (kind === "task") {
-    return {
+  const choices: readonly Case[] = [
+    {
       cwd: cleanRepo.dir,
       argv: [
         "scope",
@@ -146,41 +171,58 @@ function deferredCase(rng: () => number): Case {
         pick(rng, ["implementation", "confirmation"]),
       ],
       validReadOnly: false,
-    };
-  }
-  if (kind === "author") {
-    return {
+      expectDefer: true,
+    },
+    {
       cwd: cleanRepo.dir,
       argv: ["scope", "--base", cleanRepo.base, "--author", "claude:claude-opus-5-5"],
       validReadOnly: false,
-    };
-  }
-  if (kind === "ref") {
-    return {
+      expectDefer: true,
+    },
+    {
       cwd: cleanRepo.dir,
       argv: ["scope", "--base", cleanRepo.base, "--ref", "item-7"],
       validReadOnly: false,
-    };
-  }
-  if (kind === "unknown") {
-    return {
+      expectDefer: true,
+    },
+    {
+      cwd: cleanRepo.dir,
+      argv: ["scope", "--base", cleanRepo.base, "--ledger", join(box, "ledger.jsonl")],
+      validReadOnly: false,
+      expectDefer: true,
+    },
+    {
+      cwd: cleanRepo.dir,
+      argv: ["scope", "--base", cleanRepo.base, "--idempotency-key", "idem-1"],
+      validReadOnly: false,
+      expectDefer: true,
+    },
+    {
+      cwd: crissCrossRepo.dir,
+      argv: ["scope", "--base", crissCrossRepo.x, "--head", crissCrossRepo.y],
+      validReadOnly: false,
+      expectDefer: true,
+    },
+    {
       cwd: unknownPolicyRepo.dir,
       argv: ["scope", "--base", unknownPolicyRepo.base],
       validReadOnly: false,
-    };
-  }
-  if (kind === "outdated") {
-    return {
+      expectDefer: true,
+    },
+    {
       cwd: outdatedPolicyRepo.dir,
       argv: ["scope", "--base", outdatedPolicyRepo.base],
       validReadOnly: false,
-    };
-  }
-  return {
-    cwd: cleanRepo.dir,
-    argv: ["scope", "--base", pick(rng, ["..main", "-main", "a b"])],
-    validReadOnly: false,
-  };
+      expectDefer: true,
+    },
+    {
+      cwd: cleanRepo.dir,
+      argv: ["scope", "--base", pick(rng, ["..main", "-main", "a b"])],
+      validReadOnly: false,
+      expectDefer: true,
+    },
+  ];
+  return pick(rng, choices);
 }
 
 void test("differential parity across >= 3,000 scope ops against real Python", () => {
@@ -209,11 +251,35 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
       validReadOnly: true,
     },
     { cwd: cleanRepo.dir, argv: ["scope", "--base", "missing-ref-xyz"], validReadOnly: true },
-    { cwd: cleanRepo.dir, argv: ["scope", "--base", "..main"], validReadOnly: false },
+    {
+      cwd: cleanRepo.dir,
+      argv: ["scope", "--base", "..main"],
+      validReadOnly: false,
+      expectDefer: true,
+    },
     {
       cwd: cleanRepo.dir,
       argv: ["scope", "--base", cleanRepo.base, "--expect", "[z-a]"],
       validReadOnly: false,
+      expectDefer: true,
+    },
+    {
+      cwd: cleanRepo.dir,
+      argv: ["scope", "--base", cleanRepo.base, "--idempotency-key", "idem-targeted"],
+      validReadOnly: false,
+      expectDefer: true,
+    },
+    {
+      cwd: cleanRepo.dir,
+      argv: ["scope", "--base", cleanRepo.base, "--ledger", join(box, "ledger.jsonl")],
+      validReadOnly: false,
+      expectDefer: true,
+    },
+    {
+      cwd: crissCrossRepo.dir,
+      argv: ["scope", "--base", crissCrossRepo.x, "--head", crissCrossRepo.y],
+      validReadOnly: false,
+      expectDefer: true,
     },
     {
       cwd: cleanRepo.dir,
@@ -229,6 +295,7 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
         "low",
       ],
       validReadOnly: false,
+      expectDefer: true,
     },
     {
       cwd: cleanRepo.dir,
@@ -244,16 +311,19 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
         "implementer",
       ],
       validReadOnly: false,
+      expectDefer: true,
     },
     {
       cwd: unknownPolicyRepo.dir,
       argv: ["scope", "--base", unknownPolicyRepo.base],
       validReadOnly: false,
+      expectDefer: true,
     },
     {
       cwd: outdatedPolicyRepo.dir,
       argv: ["scope", "--base", outdatedPolicyRepo.base],
       validReadOnly: false,
+      expectDefer: true,
     },
   ];
 
@@ -317,6 +387,10 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
     const got = dispatchSliceB(command, frozen, { cwd: item.cwd, home, route });
     assert.deepEqual(frozen, snap, `mutated argv at #${index}`);
     if (item.validReadOnly) validTotal++;
+    if (item.expectDefer === true) {
+      assert.equal(got.status, "defer", `expected defer at #${index} (${item.argv.join(" ")})`);
+      continue;
+    }
     if (got.status === "defer") {
       if (item.validReadOnly) validDeferred++;
       continue;

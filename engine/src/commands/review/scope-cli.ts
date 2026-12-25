@@ -45,6 +45,15 @@ function readExpect(value: unknown): string[] | undefined {
   return patterns;
 }
 
+function deferReason(ns: Readonly<Record<string, unknown>>): string | undefined {
+  if (ns.task !== null) return "scope --task needs Python";
+  if (ns.idempotency_key !== undefined) return "scope --idempotency-key needs Python";
+  if (ns.author !== null || ns.author_role !== null || ns.ref !== null || ns.ledger !== null) {
+    return "scope implementation receipt needs Python";
+  }
+  return undefined;
+}
+
 /** Runs `scope` over real git and filesystem ports, deferring unported routes silently. */
 export function runScopeCommand(
   argv: readonly string[],
@@ -53,10 +62,8 @@ export function runScopeCommand(
   const parsed = parseScope(["scope", ...argv], { cwd: ctx.cwd, home: ctx.home });
   if (parsed.status !== "ok") return parsed;
   const ns = parsed.namespace;
-  if (ns.task !== null) return defer("scope --task needs Python");
-  if (ns.author !== null || ns.author_role !== null || ns.ref !== null) {
-    return defer("scope implementation receipt needs Python");
-  }
+  const skip = deferReason(ns);
+  if (skip !== undefined) return defer(skip);
   const base = ns.base;
   if (typeof base !== "string" || !isSafeRef(base)) return defer("scope unsafe base needs Python");
   const expect = readExpect(ns.expect);
@@ -82,6 +89,9 @@ export function runScopeCommand(
   });
   try {
     const outcome = runScope(git, (path) => readUntracked(root, path), request);
+    if (outcome.lines[0]?.includes("(criss-cross history)") === true) {
+      return defer("scope criss-cross history needs Python");
+    }
     return {
       status: "handled",
       exitCode: outcome.code,
