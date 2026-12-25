@@ -108,7 +108,13 @@ class Held extends Error {}
 
 /** The store's append of one review row, and `check`, what defers it with no lock and no row. */
 export interface ReviewWrite {
-  (row: Row, admit: () => string | undefined, ready?: () => void): string | undefined;
+  /** A `companion` goes in the same write, right after its row. */
+  (
+    row: Row,
+    admit: () => string | undefined,
+    ready?: () => void,
+    companion?: Row,
+  ): string | undefined;
   /** Defers when the assets set ledger storage the port does not mirror, the skill version needs
    *  Python, the host identity is not yet created, the ledger is split or ordered, its path is not a
    *  plain file, or it is due to rotate beside a rollup; a ledger folder not created yet holds no
@@ -167,15 +173,23 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
       if (!missing(error)) throw deferral(error);
     }
   };
-  const write = (row: Row, admit: () => string | undefined, ready?: () => void) => {
+  const write = (
+    row: Row,
+    admit: () => string | undefined,
+    ready?: () => void,
+    companion?: Row,
+  ) => {
     const store: { begun: boolean; seen?: Seen } = { begun: false };
     try {
       const rotateAt = rotation();
       const real = ledgerPath(path, true);
       const host = hostId(env.env);
-      const key = env.key?.() ?? randomUUID().replaceAll("-", "");
-      const seal = { host, key, version: env.skillVersion };
-      const line = row instanceof Map ? parsedLine(row, seal) : reviewLine(row, seal);
+      const sealed = (event: Row) => {
+        const key = env.key?.() ?? randomUUID().replaceAll("-", "");
+        const seal = { host, key, version: env.skillVersion };
+        return event instanceof Map ? parsedLine(event, seal) : reviewLine(event, seal);
+      };
+      const line = sealed(row) + (companion === undefined ? "" : sealed(companion));
       unlocked(real, rotateAt);
       const admitted = () => {
         const held = admit();

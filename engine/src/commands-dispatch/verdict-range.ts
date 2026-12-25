@@ -1,0 +1,38 @@
+// The range a `--final-review` call names, and the checkout `--repo-dir` names.
+import { resolve } from "node:path";
+
+import { git } from "../commands/ledger/log-repo.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
+
+export const finalFlags = ["--repo-dir", "--base", "--head"];
+
+const SHA = pythonRegex(String.raw`^[0-9a-f]{40}\Z`);
+
+type Args = ReturnType<typeof readArgs>;
+
+/** The reviewed range of a `--final-review` call. */
+export function finalRange(args: Args): { base: string; head: string } | undefined {
+  if (!args.flags.has("--final-review")) return undefined;
+  const [base, head] = [flagValue(args, "--base") ?? "", flagValue(args, "--head") ?? ""];
+  if (!SHA.test(base) || !SHA.test(head)) deferNow("a final review needs the full range");
+  return { base, head };
+}
+
+/** The environment of the checkout `--repo-dir` names, which must be its top level. */
+export function finalCheckout(args: Args, env: DispatchEnv): DispatchEnv {
+  const named = flagValue(args, "--repo-dir");
+  if (finalRange(args) === undefined) {
+    if (finalFlags.some((name) => args.flags.has(name))) deferNow("a range without a final review");
+    return env;
+  }
+  if (named === undefined) return env;
+  if (named === "" || named.startsWith("~")) deferNow("repository directory form");
+  const root = resolve(env.cwd, named);
+  const where = { cwd: root, env: env.env ?? deferNow("no environment") };
+  if (git(where, ["rev-parse", "--show-toplevel"]).stdout.trim() !== root)
+    deferNow("--repo-dir is not the top of a checkout");
+  return { ...env, repoRoot: root };
+}
+
+export type Slot = { base: string; head: string; run: string; selection: string };

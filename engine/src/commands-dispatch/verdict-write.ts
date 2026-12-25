@@ -8,6 +8,7 @@ import { reviewWriter } from "../commands/review/review-append.ts";
 import { underReviewsLock } from "../commands/review/reviews-lock.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import { action, type DispatchEnv, type DispatchResult, handled } from "./result.ts";
+import { claimSlot } from "./verdict-final.ts";
 import { boundRow, checkRow, type Plan } from "./verdict-rows.ts";
 import { requireFreshPull } from "./verdict-state.ts";
 
@@ -18,6 +19,10 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
   const advice = plan.shadowed
     ? [`advisory: ${plan.subject.ref} (cap) current=distinct shadow=unresolved`]
     : [];
+  if (plan.run === "") {
+    const turn = action("pass the worker turn ID in --observed or with --worker-run");
+    return handled(1, [...advice, turn]);
+  }
   const write = reviewWriter(ledger, { map: assets, text }, options);
   write.check();
   const [bound, checked] = [boundRow(plan), checkRow(plan)];
@@ -26,8 +31,11 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
     void requireFreshPull(ledger, row.run_id, plan.subject, undefined, select);
   try {
     underReviewsLock(realpathSync.native(ledger), undefined, () => {
-      requireFreshPull(ledger, row.run_id, plan.subject, plan.budget);
-      write(bound, admit);
+      const { slot, subject, budget, now } = plan;
+      let claim;
+      if (slot === undefined) requireFreshPull(ledger, row.run_id, subject, budget);
+      else claim = claimSlot(ledger, row.run_id, subject, budget, slot, now).claim;
+      write(bound, admit, undefined, claim);
       return true;
     });
   } catch (error) {
