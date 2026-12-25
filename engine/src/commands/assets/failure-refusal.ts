@@ -8,7 +8,7 @@ import { lockFilePath, pySplit } from "../landing/forge/state-files.ts";
 import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
-import { appendRow, scanRefusals } from "./failure-ledger.ts";
+import { appendRow, preflightSeal, scanRefusals } from "./failure-ledger.ts";
 
 export const REFUSAL_COMMAND_CHARS = 200;
 type LockHandle = ReturnType<typeof holdLockDb>;
@@ -170,7 +170,7 @@ const formatRefusalLines = (
   `log: --event complete --outcome failed --failure-class refusal --ref ${shellQuote(i.ref)} --role ${shellQuote(i.role)} --repo ${shellQuote(i.repo)}`,
   ...(i.full
     ? [
-        `detail: class: refusal; earlier refusals on this instance: ${attempts}/${i.retries}; families refused: ${count}/${i.maxFamilies}${unattributed > 0 ? `; unattributed refusals: ${unattributed}` : ""}`,
+        `class: refusal; earlier refusals on this instance: ${attempts}/${i.retries}; families refused: ${count}/${i.maxFamilies}${unattributed > 0 ? `; unattributed refusals: ${unattributed}` : ""}`,
       ]
     : []),
   refusalAction(i, step, refused, count),
@@ -192,7 +192,7 @@ function refusalRow(
     provider: i.provider ?? null,
     provider_given: i.provider !== undefined,
     run_id: i.runId ?? null,
-    component: "agent-orchestration",
+    component: "skill:agent-orchestration",
     note: `provider refused the task; next: ${step}`,
     failure_class: "refusal",
     ...i.evidence,
@@ -213,6 +213,8 @@ export function handleRefusalFailure(i: RefusalFailureInput): CommandResult {
         "action: rerun failure with the target --repo, provider instance, and valid --run-id",
       ]);
     if (i.hasSelect) deferNow("--select needs Python");
+    const pre = scanRefusals(i.ledgerReal, i.repo, i.ref, i.role, runId);
+    if (pre.replay === undefined && i.writeFriction) preflightSeal(i.env);
     try {
       return withRefusalsLock(
         i.ledgerReal,

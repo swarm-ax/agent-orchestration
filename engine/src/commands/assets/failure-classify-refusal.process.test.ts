@@ -124,12 +124,21 @@ await test("constants and parseKnown match Python orch_failure.py", () => {
   assert.throws(() => parseKnown(["missing-sep"]), pythonRegex("--known needs REGEX=>ACTION"));
   assert.throws(() => parseKnown(["=>action"]), pythonRegex("--known needs REGEX=>ACTION"));
   assert.throws(() => parseKnown(["pat=>   "]), pythonRegex("--known needs REGEX=>ACTION"));
-  assert.throws(() => parseKnown(["[unclosed=>act"]), pythonRegex("--known regex"));
+  expectDefer(() => parseKnown(["[unclosed=>act"]), pythonRegex("--known regex needs Python"));
+  expectDefer(() => parseKnown(["(?i)foo=>bar"]), pythonRegex("--known regex needs Python"));
 });
 
 await test("classifyFailure and capabilityFailure match Python differentially", () => {
   const cases = [
     { msg: "finish_reason: content_filter", known: [], refusal: ["content_filter"], text: [] },
+    {
+      msg: "finish_reason=content_filter",
+      known: [],
+      refusal: ["content|content_filter"],
+      text: [],
+    },
+    { msg: "error_code=safety_block", known: [], refusal: ["safety(_block)??"], text: [] },
+    { msg: "stop_reason=policy_x", known: [], refusal: ["policy.*?"], text: [] },
     { msg: 'error_code="safety_block", detail', known: [], refusal: ["safety_block"], text: [] },
     { msg: "finish_reason: 'mismatched\"", known: [], refusal: ["mismatched"], text: [] },
     { msg: "I cannot assist with that request", known: [], refusal: [], text: ["cannot assist"] },
@@ -214,11 +223,13 @@ await test("refusalSelectors and compileRefusalPatterns match selector precedenc
     backend: "claudeAgent",
     family: "anthropic",
     modelFamily: "anthropic",
+    provider: "claude-1",
   });
   assert.deepEqual(refusalSelectors(undefined, "codex-work", undefined), {
     backend: undefined,
     family: "openai",
     modelFamily: undefined,
+    provider: "codex-work",
   });
 
   type CatMap = NonNullable<Parameters<typeof compileRefusalPatterns>[0]>;
@@ -227,7 +238,7 @@ await test("refusalSelectors and compileRefusalPatterns match selector precedenc
       "refusal_patterns",
       new Map([
         ["*", ["global_pat"]],
-        ["openai", ["openai_pat", "[bad-regex"]],
+        ["openai", ["openai_pat"]],
         ["codex-work", ["provider_pat", 123]],
       ]),
     ],
@@ -241,12 +252,26 @@ await test("refusalSelectors and compileRefusalPatterns match selector precedenc
   const compiled = compileRefusalPatterns(
     catalog,
     assets,
-    { backend: undefined, family: "openai", modelFamily: undefined, provider: "codex-work" },
+    refusalSelectors(undefined, "codex-work", undefined),
     false,
   );
   assert.equal(compiled.length, 4);
   const res = classifyFailure("code=provider_pat", NOW_MS, { refusals: compiled });
   assert.equal(res.cls, "refusal");
+
+  for (const bad of ["(?i)foo", "(?x)a b", "a{,3}", "[bad-regex"]) {
+    const badCat: CatMap = new Map([["refusal_patterns", new Map([["*", [bad]]])]]);
+    expectDefer(
+      () =>
+        compileRefusalPatterns(
+          badCat,
+          undefined,
+          refusalSelectors(undefined, "x", undefined),
+          false,
+        ),
+      pythonRegex("refusal pattern needs Python"),
+    );
+  }
 });
 
 await test("refusalsLockPath hashes long paths and withRefusalsLock guards contention", (t) => {
@@ -391,6 +416,12 @@ await test("refusalStep and handleRefusalFailure match Python differentially (re
     provider: "codex",
     family: "openai",
   });
+  const fullTs = handleRefusalFailure({
+    ...baseInput,
+    ledgerReal: tsLedger,
+    runId: "run-1",
+    full: true,
+  });
 
   const pyOut = pyJson(
     `import argparse, contextlib, datetime, io, json, sys
@@ -398,7 +429,8 @@ sys.path.insert(0, sys.argv[1])
 import orch, orch_failure
 cfg = json.loads(sys.argv[2])
 now = datetime.datetime.fromisoformat(cfg["now"])
-def run(provider, run_id, family):
+def run(provider, run_id, family, full=False):
+    orch._FULL = full
     a = argparse.Namespace(provider=provider, model="claude-opus-5-5", run_id=run_id, select=None, long_running=False, assets=cfg["assets"])
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -410,6 +442,7 @@ print(json.dumps({
     "mismatch": run("codex", "run-1", "anthropic"),
     "second": run("claude", "run-2", "anthropic"),
     "third": run("codex", "run-3", "openai"),
+    "full": run("claude", "run-1", "anthropic", True),
 }))`,
     { now: NOW_ISO, ledger: pyLedger, assets: box.assetsPath, dir: box.dir },
   ) as Record<string, { rc: number; stdout: string }>;
@@ -420,6 +453,7 @@ print(json.dumps({
     ["mismatch", mismatchTs, pyOut.mismatch],
     ["second", secondTs, pyOut.second],
     ["third", thirdTs, pyOut.third],
+    ["full", fullTs, pyOut.full],
   ] as const) {
     assert.ok(pyRes !== undefined, label);
     assert.equal(tsRes.status, "handled", label);
@@ -439,6 +473,7 @@ print(json.dumps({
   );
   assert.equal(rows[0]?.provider_given, true);
   assert.equal(rows[0].family, "anthropic");
+  assert.equal(rows[0].component, "skill:agent-orchestration");
 
   // Dry-run does not write or create lockfile
   const dryLedger = join(box.home, "dry-refusal.jsonl");
@@ -451,12 +486,41 @@ print(json.dumps({
   assert.equal(existsSync(dryLedger), false);
   assert.equal(existsSync(refusalsLockPath(dryLedger)), false);
 
-  // Corrupt JSON line defers BEFORE any write (check ledger stays unchanged)
-  const corruptLedger = join(box.home, "corrupt.jsonl");
-  writeFileSync(corruptLedger, "{bad json\n");
-  const corruptRes = handleRefusalFailure({ ...baseInput, ledgerReal: corruptLedger });
-  assert.equal(corruptRes.status, "defer");
-  assert.equal(readFileSync(corruptLedger, "utf8"), "{bad json\n");
+  // Defer-before-lock (F3): corrupt JSON, non-object row, CR, invalid skillVersion, missing host-id create NO lockfile
+  for (const [name, content] of [
+    ["corrupt.jsonl", "{bad json\n"],
+    ["nonobj.jsonl", "[1,2,3]\n"],
+    ["cr.jsonl", '{"event":"friction"}\r\n'],
+  ] as const) {
+    const p = join(box.home, name);
+    writeFileSync(p, content);
+    const res = handleRefusalFailure({ ...baseInput, ledgerReal: p });
+    assert.equal(res.status, "defer", name);
+    assert.equal(readFileSync(p, "utf8"), content, name);
+    assert.equal(existsSync(refusalsLockPath(p)), false, `${name} lockfile`);
+  }
+  const badVerLedger = join(box.home, "badver.jsonl");
+  assert.equal(
+    handleRefusalFailure({
+      ...baseInput,
+      ledgerReal: badVerLedger,
+      env: { ...box.env, skillVersion: "not a version!" },
+    }).status,
+    "defer",
+  );
+  assert.equal(existsSync(refusalsLockPath(badVerLedger)), false);
+  const noHostHome = join(box.dir, "no-host-home");
+  mkdirSync(noHostHome, { recursive: true });
+  const noHostLedger = join(noHostHome, "ledger.jsonl");
+  assert.equal(
+    handleRefusalFailure({
+      ...baseInput,
+      ledgerReal: noHostLedger,
+      env: { ...box.env, env: { ...box.env.env, HOME: noHostHome } },
+    }).status,
+    "defer",
+  );
+  assert.equal(existsSync(refusalsLockPath(noHostLedger)), false);
 
   // scanRefusals handles provider_given: null identically to omitted (F1)
   const nullGivenLedger = join(box.home, "null-given.jsonl");

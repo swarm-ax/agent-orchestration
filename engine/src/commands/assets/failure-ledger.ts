@@ -181,6 +181,8 @@ export function openTarget(
   return { real: target.real, limit: target.rotateAt };
 }
 
+export const preflightSeal = (env: LedgerMutationEnv): void => void sealed(env);
+
 export function appendRow(
   real: string,
   row: Record<string, unknown>,

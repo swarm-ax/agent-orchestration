@@ -18,6 +18,7 @@ export const RERUN_ACTION_TEXT =
 
 const re = (p: string, flags = "i"): RegExp => pythonRegex(p, flags);
 const WS_RE = re(String.raw`\s+`, "g");
+const GS_RE = re("[gy]", "g");
 const ACCOUNT_QUOTA = String.raw`hit your (?:weekly|usage|daily|monthly|session)\b|(?:weekly|usage|daily|monthly|session) limit|quota (?:reached|exceeded|limit)`;
 const TOKEN_RATE = String.raw`tokens?[ -]*(?:per|/)[ -]*min(?:ute)?s?|per[ -]minute[ -]tokens?`;
 const REQUEST_RATE = String.raw`requests?[ -]*(?:per|/)[ -]*min(?:ute)?s?|per[ -]minute[ -]requests?`;
@@ -106,18 +107,17 @@ export function parseKnown(items: readonly string[]): KnownEntry[] {
     const action = collapsed === "rerun" ? RERUN_ACTION_TEXT : collapsed;
     try {
       return { pattern: pythonRegex(rx, "i"), regexText: rx, action };
-    } catch (exc) {
-      throw new Error(
-        `--known regex ${JSON.stringify(rx)}: ${exc instanceof Error ? exc.message : String(exc)}`,
-      );
+    } catch {
+      return deferNow(`--known regex needs Python: ${rx}`);
     }
   });
 }
 
-const fullMatch = (rx: RegExp, value: string): boolean => {
-  const m = rx.exec(value);
-  return m !== null && m.index === 0 && m[0] === value;
-};
+const fullMatch = (rx: RegExp, value: string): boolean =>
+  pythonRegex(
+    `^(?:${rx.source.replaceAll("(?![\\s\\S])", "\\Z")})\\Z`,
+    rx.flags.replace(GS_RE, ""),
+  ).test(value);
 
 const NONE = (
   cls: string,
@@ -173,7 +173,7 @@ export function refusalSelectors(
   const family =
     HARNESS_FAMILIES.get(backend ?? "") ??
     [...HARNESS_FAMILIES].find(([p]) => provider !== undefined && provider.startsWith(p))?.[1];
-  return { backend, family, modelFamily };
+  return { backend, family, modelFamily, provider };
 }
 
 export function compileRefusalPatterns(
@@ -198,7 +198,7 @@ export function compileRefusalPatterns(
           try {
             out.push(pythonRegex(p, freeText ? "i" : ""));
           } catch {
-            /* skip invalid */
+            deferNow(`refusal pattern needs Python: ${p}`);
           }
     }
   }
