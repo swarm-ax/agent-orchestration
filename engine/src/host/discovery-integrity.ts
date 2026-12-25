@@ -78,21 +78,14 @@ function checkSiblings(
   if (ap.pools.length === 0 || present.size === 0) return undefined;
   const scoped = hSet === undefined ? ap.pools : ap.pools.filter((p) => hSet.has(casefold(p.id)));
   const kinds = new Set<string>();
-  let inH = false;
   for (const p of scoped) {
     const k = casefold(p.id);
-    if (!present.has(k)) continue;
-    if (p.kind !== undefined) kinds.add(p.kind);
-    if (hSet?.has(k) === true) inH = true;
+    if (present.has(k) && p.kind !== undefined) kinds.add(p.kind);
   }
   const omitted = scoped
     .filter((p) => {
       const k = casefold(p.id);
-      return (
-        !present.has(k) &&
-        !skip.has(k) &&
-        ((p.kind !== undefined && kinds.has(p.kind)) || (inH && hSet?.has(k) === true))
-      );
+      return !present.has(k) && !skip.has(k) && p.kind !== undefined && kinds.has(p.kind);
     })
     .map((p) => p.id);
   return omitted.length === 0
@@ -180,6 +173,14 @@ function checkSubset(
       );
 }
 
+const verifiedOf = (fresh: DiscoveryCache | undefined, advisory: boolean) =>
+  advisory ? (fresh?.verified === true ? fresh : undefined) : fresh;
+
+const offeredSet = (pairs: readonly string[], canon: (id: string) => string) =>
+  new Set(
+    pairs.filter((p) => p.indexOf(":") > 0).map((p) => canon(p.slice(0, p.indexOf(":")).trim())),
+  );
+
 /** Design §2.2 integrity checks: subset, sibling accounts, and no regression against fresher verified cache. */
 export function checkDiscoveryIntegrity(opts: {
   harness?: string | undefined;
@@ -192,6 +193,7 @@ export function checkDiscoveryIntegrity(opts: {
   replace?: boolean | undefined;
   excludeProviders?: readonly string[] | undefined;
   canonicalProvider?: ((id: string) => string) | undefined;
+  explicitAdvisory?: boolean | undefined;
 }): DiscoveryIntegrityResult {
   const issues: DiscoveryIntegrityIssue[] = [];
   const push = (i: DiscoveryIntegrityIssue | undefined): void => {
@@ -223,18 +225,17 @@ export function checkDiscoveryIntegrity(opts: {
     if (fresh !== undefined)
       push(checkRegression(opts.candidate, fresh, excluded, hSet, canon, opts.replace === true));
   } else if (opts.offeredPairs !== undefined) {
-    const offered = new Set(
-      opts.offeredPairs
-        .filter((p) => p.indexOf(":") > 0)
-        .map((p) => canon(p.slice(0, p.indexOf(":")).trim())),
-    );
+    const offered = offeredSet(opts.offeredPairs, canon);
     const unrunnable = new Set(
       (fresh?.providers ?? [])
         .filter((p) => !p.can_run_child || p.models.length === 0)
         .map((p) => canon(p.id)),
     );
-    push(checkSubset(offered, fresh, excluded, hSet, canon, harness ?? "harness"));
-    push(checkSiblings(offered, ap, hSet, new Set([...excluded, ...unrunnable])));
+    const adv = opts.explicitAdvisory === true;
+    const vFresh = verifiedOf(fresh, adv);
+    push(checkSubset(offered, vFresh, excluded, hSet, canon, harness ?? "harness"));
+    if (!adv || vFresh === undefined)
+      push(checkSiblings(offered, ap, hSet, new Set([...excluded, ...unrunnable])));
   }
   return issues.length === 0 ? { ok: true } : { ok: false, issues };
 }

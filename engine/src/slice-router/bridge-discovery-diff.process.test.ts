@@ -194,17 +194,24 @@ void test("differential: orch_cli.build_parser().parse_args over every flag of t
           failures.push(`PREDICATE F1 MISS: ${label} :: ${argv.join(" ")}`);
       }
       if (!checkBridge) continue;
+      let errText = "";
       const res = applyDiscoveryBridge(argv, {
         env,
         cwd: dir,
         read: (p) => (p === sib ? sibBytes : undefined),
         stdout: () => {},
-        stderr: () => {},
+        stderr: (s) => {
+          errText += s;
+        },
       });
-      if (pyStatus === "ok" && res.status !== "exit")
-        failures.push(`BRIDGE FALSE PASS: ${label} :: ${argv.join(" ")}`);
-      if (kind === "f1" && pyStatus === "err" && res.status !== "run")
-        failures.push(`BRIDGE F1 REGRESSION: ${label} :: ${argv.join(" ")}`);
+      if (pyStatus === "ok" && (res.status !== "run" || !errText.startsWith("note:")))
+        failures.push(
+          `BRIDGE FALSE PASS: ${label} :: ${argv.join(" ")} (status=${res.status}, err=${errText})`,
+        );
+      if (kind === "f1" && pyStatus === "err" && (res.status !== "run" || errText !== ""))
+        failures.push(
+          `BRIDGE F1 REGRESSION: ${label} :: ${argv.join(" ")} (status=${res.status}, err=${errText})`,
+        );
     }
     assert.deepEqual(
       failures,

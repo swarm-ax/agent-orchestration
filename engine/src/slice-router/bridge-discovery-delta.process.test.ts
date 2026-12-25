@@ -291,7 +291,7 @@ void test("R7: native entrypoint handles discover without falling through to Pyt
 });
 
 void test("B2a §5.5: bridge probe advisory save never holds and RELEASED check skips beforeRun", async () => {
-  await withTemp(async (dir, assets) => {
+  await withTemp(async (dir, assets, assetsMap) => {
     const t3Env = {
       HOME: dir,
       XDG_STATE_HOME: join(dir, "state"),
@@ -315,6 +315,7 @@ void test("B2a §5.5: bridge probe advisory save never holds and RELEASED check 
       buildDiscoveryCache({
         harness: "t3",
         source: "file",
+        assets: assetsMap,
         providers: [
           { id: "claude", can_run_child: true, models: ["claude-opus-5-5"] },
           { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },

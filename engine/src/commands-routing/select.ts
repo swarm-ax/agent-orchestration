@@ -8,6 +8,7 @@ import {
   badPairsNote,
   offeredPairs,
   requireEmptySandbox,
+  type CrossFamilyC6Context,
 } from "./inputs.ts";
 import { selectLadder } from "./ladder.ts";
 import { selectRanked } from "./rank.ts";
@@ -127,13 +128,14 @@ function selectItem(
   flags: Flags,
   pairs: readonly string[],
   env: RoutingEnv,
+  c6?: CrossFamilyC6Context,
 ): RoutingResult {
   const call = reviewerCall(flags, pairs);
   if (call === undefined || !assetsPresent(env) || env.repoRoot === "")
     return deferNow(`${name} needs Python`);
   requirePlainPolicy(env.repoRoot);
   try {
-    return selectReviewer(call, env);
+    return selectReviewer(c6 !== undefined ? { ...call, c6 } : call, env);
   } catch (error) {
     // The plan and ledger readers end a call with another deferral than `guarded` catches.
     return deferNow(error instanceof Error ? error.message : "the call needs Python");
@@ -144,7 +146,9 @@ function resolveSelectOffers(
   flags: Flags,
   argv: readonly string[],
   env: RoutingEnv,
-): { held: RoutingResult } | { pairs: string[]; offlineNote: string } {
+):
+  | { held: RoutingResult }
+  | { pairs: string[]; offlineNote: string; c6?: CrossFamilyC6Context | undefined } {
   const admitted = admitDiscovery({
     command: "select",
     argv,
@@ -166,11 +170,23 @@ function resolveSelectOffers(
     : admitted.kind === "admitted" && admitted.pairs !== undefined
       ? admitted.pairs
       : [];
-  return { pairs, offlineNote: admitted.kind === "admitted" ? (admitted.offlineNote ?? "") : "" };
+  const c6 =
+    flags.has("--available") && admitted.kind === "admitted" && admitted.freshCache !== undefined
+      ? {
+          freshCache: admitted.freshCache,
+          harness: admitted.harness,
+          excludeProviders: admitted.excludeProviders ?? [],
+        }
+      : undefined;
+  return {
+    pairs,
+    offlineNote: admitted.kind === "admitted" ? (admitted.offlineNote ?? "") : "",
+    c6,
+  };
 }
 
 function withOfflineNote(res: RoutingResult, note: string): RoutingResult {
-  return note !== "" && res.kind === "handled"
+  return note !== "" && res.kind === "handled" && res.exitCode === 0
     ? { kind: "handled", exitCode: res.exitCode, stdout: res.stdout, stderr: note + res.stderr }
     : res;
 }
@@ -187,11 +203,12 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
     const flags = parseFlags(SELECT, argv);
     const resolved = resolveSelectOffers(flags, argv, env);
     if ("held" in resolved) return resolved.held;
-    const { pairs, offlineNote } = resolved;
+    const { pairs, offlineNote, c6 } = resolved;
     const phased = flags.has("--phase") || flags.has("--current");
     if (flags.has("--ui")) deferNow("--ui needs Python");
     const item = ITEM.find((name) => flags.has(name));
-    if (item !== undefined) return selectItem(item, flags, pairs, env);
+    if (item !== undefined)
+      return withOfflineNote(selectItem(item, flags, pairs, env, c6), offlineNote);
     // Python reads the rubric before any of these, and refuses a bad one first.
     if (flags.has("--rubric")) deferNow("a rubric needs Python");
     // With an assets.yaml Python validates it and the host around it before any of these.

@@ -288,16 +288,43 @@ harnesses:
     { ok: true },
   );
 
-  // Multi-provider harness allowlist: pool_beta_1 IS demanded when pool_alpha_1 is offered,
-  // even though they have different probe.kind values.
-  const multiPartial = checkDiscoveryIntegrity({
+  // Multi-provider harness allowlist (§5.6): different probe.kind (pool_beta_1) is NOT a sibling.
+  assert.deepEqual(
+    checkDiscoveryIntegrity({
+      harness: "multi",
+      assets: scopedAssets,
+      offeredPairs: ["pool_alpha_1:m1"],
+    }),
+    { ok: true },
+  );
+
+  // Same probe.kind sibling within harnesses.<h>.providers IS demanded.
+  const multiSibAssets = yaml(`version: 1
+providers:
+  - id: pool_alpha_1
+    status: ok
+    probe: { kind: alpha }
+  - id: pool_alpha_2
+    status: ok
+    probe: { kind: alpha }
+  - id: pool_beta_1
+    status: ok
+    probe: { kind: beta }
+harnesses:
+  multi:
+    providers:
+      pool_alpha_1: {}
+      pool_alpha_2: {}
+      pool_beta_1: {}
+`);
+  const multiSib = checkDiscoveryIntegrity({
     harness: "multi",
-    assets: scopedAssets,
+    assets: multiSibAssets,
     offeredPairs: ["pool_alpha_1:m1"],
   });
-  assert.equal(multiPartial.ok, false);
-  assert.equal(multiPartial.issues[0]?.code, "sibling_omission");
-  assert.deepEqual(multiPartial.issues[0].omitted, ["pool_beta_1"]);
+  assert.equal(multiSib.ok, false);
+  assert.equal(multiSib.issues[0]?.code, "sibling_omission");
+  assert.deepEqual(multiSib.issues[0].omitted, ["pool_alpha_2"]);
 });
 
 void test("F4: inferred probe.kind matches siblings without explicit probe blocks", () => {

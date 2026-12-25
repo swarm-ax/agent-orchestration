@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { parseAvailableFileContent } from "../host/discovery.ts";
 export { admitDiscovery } from "../host/discovery-guard.ts";
+export type { CrossFamilyC6Context } from "../host/discovery-c6.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, finish, handled, type RoutingEnv } from "./types.ts";
 

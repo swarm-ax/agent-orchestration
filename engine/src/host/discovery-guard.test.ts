@@ -30,30 +30,24 @@ function withTempDir(run: (dir: string) => void): void {
   }
 }
 
-void test("state x event transition matrix covers all 21 pairs and preserves state on rejection", () => {
+void test("state x event transition matrix covers all 15 pairs and preserves state on rejection", () => {
   const matrix: readonly [AdmissionState, AdmissionEvent, AdmissionState | "illegal-transition"][] =
     [
       ["pending", "admit_inline", "admitted"],
       ["pending", "admit_file", "admitted"],
       ["pending", "admit_cache", "admitted"],
       ["pending", "hold_missing_cache", "held"],
-      ["pending", "hold_subset_omission", "held"],
-      ["pending", "hold_sibling_omission", "held"],
-      ["pending", "hold_cache_regression", "held"],
+      ["pending", "hold_cross_family_omission", "held"],
       ["admitted", "admit_inline", "illegal-transition"],
       ["admitted", "admit_file", "illegal-transition"],
       ["admitted", "admit_cache", "illegal-transition"],
       ["admitted", "hold_missing_cache", "illegal-transition"],
-      ["admitted", "hold_subset_omission", "illegal-transition"],
-      ["admitted", "hold_sibling_omission", "illegal-transition"],
-      ["admitted", "hold_cache_regression", "illegal-transition"],
+      ["admitted", "hold_cross_family_omission", "illegal-transition"],
       ["held", "admit_inline", "illegal-transition"],
       ["held", "admit_file", "illegal-transition"],
       ["held", "admit_cache", "illegal-transition"],
       ["held", "hold_missing_cache", "illegal-transition"],
-      ["held", "hold_subset_omission", "illegal-transition"],
-      ["held", "hold_sibling_omission", "illegal-transition"],
-      ["held", "hold_cache_regression", "illegal-transition"],
+      ["held", "hold_cross_family_omission", "illegal-transition"],
     ];
   assert.equal(Object.keys(DISCOVERY_ADMISSION_TRANSITIONS).length, 3);
   for (const [state, event, expected] of matrix) {
@@ -138,7 +132,7 @@ void test("select with omitted --available reads fresh cache, handles offline fa
   });
 });
 
-void test("inline and plain @file guard holds on subset/sibling omission and respects --exclude-provider", () => {
+void test("inline and plain @file advise without holding on subset/sibling omission and respect --exclude-provider", () => {
   withTempDir((dir) => {
     const env = { XDG_STATE_HOME: dir, T3CODE_THREAD_ID: "t-1" };
     const assets = yaml(`version: 1
@@ -154,7 +148,7 @@ providers:
     status: ok
     probe: { kind: beta }
 `);
-    const siblingHold = admitDiscovery({
+    const siblingAdv = admitDiscovery({
       command: "select",
       argv: ["--available", "alpha_one:m1", "--complexity", "standard", "--risk", "low"],
       env,
@@ -162,10 +156,10 @@ providers:
       assets,
       now: NOW,
     });
-    assert.equal(siblingHold.kind, "held");
-    assert.equal(siblingHold.event, "hold_sibling_omission");
-    assert.ok(siblingHold.stdout.includes("pool_alpha_2"));
-    assert.ok(siblingHold.stdout.includes("action:"));
+    assert.equal(siblingAdv.kind, "admitted");
+    assert.equal(siblingAdv.event, "admit_inline");
+    assert.ok((siblingAdv.offlineNote ?? "").startsWith("note:"));
+    assert.ok((siblingAdv.offlineNote ?? "").includes("pool_alpha_2"));
 
     const excluded = admitDiscovery({
       command: "select",
@@ -177,6 +171,7 @@ providers:
     });
     assert.equal(excluded.kind, "admitted");
     assert.equal(excluded.event, "admit_inline");
+    assert.equal(excluded.offlineNote, undefined);
 
     const cachePath = discoveryCachePath({ harness: "t3", env });
     writeDiscoveryCache(
@@ -196,7 +191,7 @@ providers:
 
     const plainFile = join(dir, "pairs.txt");
     writeFileSync(plainFile, "pool_alpha_1:m1\npool_alpha_2:m1\n", "utf8");
-    const plainHold = admitDiscovery({
+    const plainAdv = admitDiscovery({
       command: "launch",
       argv: ["task.yaml", "--available", `@${plainFile}`],
       env,
@@ -204,9 +199,10 @@ providers:
       assets,
       now: NOW,
     });
-    assert.equal(plainHold.kind, "held");
-    assert.equal(plainHold.event, "hold_subset_omission");
-    assert.ok(plainHold.stdout.includes("pool_beta_1"));
+    assert.equal(plainAdv.kind, "admitted");
+    assert.equal(plainAdv.event, "admit_file");
+    assert.ok((plainAdv.offlineNote ?? "").startsWith("note:"));
+    assert.ok((plainAdv.offlineNote ?? "").includes("pool_beta_1"));
     assert.equal(readDiscoveryCache(cachePath)?.pairs.length, 3);
   });
 });
@@ -295,17 +291,16 @@ providers:
       admitDiscovery({ command: "check", argv: [], env, cwd: dir, assets, now: NOW }).kind,
       "passthrough",
     );
-    assert.equal(
-      admitDiscovery({
-        command: "escalate",
-        argv: ["--available", "pool_alpha_1:m1"],
-        env,
-        cwd: dir,
-        assets,
-        now: NOW,
-      }).kind,
-      "held",
-    );
+    const escAdv = admitDiscovery({
+      command: "escalate",
+      argv: ["--available", "pool_alpha_1:m1"],
+      env,
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.equal(escAdv.kind, "admitted");
+    assert.ok((escAdv.offlineNote ?? "").includes("pool_alpha_2"));
     const scopedAssets = yaml(`version: 1
 harnesses:
   t3:
@@ -375,7 +370,7 @@ providers:
       }),
     );
 
-    const escHold = admitDiscovery({
+    const escAdv = admitDiscovery({
       command: "escalate",
       argv: ["--available", "pool_alpha_1:m1"],
       env,
@@ -383,11 +378,11 @@ providers:
       assets,
       now: NOW,
     });
-    assert.equal(escHold.kind, "held");
-    assert.ok(!escHold.stdout.includes("--exclude-provider"));
-    assert.ok(escHold.stdout.includes("action: rerun escalate without --available"));
+    assert.equal(escAdv.kind, "admitted");
+    assert.ok(!(escAdv.offlineNote ?? "").includes("--exclude-provider"));
+    assert.ok((escAdv.offlineNote ?? "").includes("rerun escalate without --available"));
 
-    const landHold = admitDiscovery({
+    const landAdv = admitDiscovery({
       command: "land-check",
       argv: ["--available", "pool_alpha_1:m1"],
       env,
@@ -395,8 +390,8 @@ providers:
       assets,
       now: NOW,
     });
-    assert.equal(landHold.kind, "held");
-    assert.ok(!landHold.stdout.includes("--exclude-provider"));
+    assert.equal(landAdv.kind, "admitted");
+    assert.ok(!(landAdv.offlineNote ?? "").includes("--exclude-provider"));
 
     const revOverrideInline = admitDiscovery({
       command: "select",
@@ -460,7 +455,8 @@ providers:
       assets,
       now: NOW,
     });
-    assert.equal(launchPartial.kind, "held");
+    assert.equal(launchPartial.kind, "admitted");
+    assert.ok((launchPartial.offlineNote ?? "").startsWith("note:"));
 
     const fullSpec = join(dir, "full.launch.yaml");
     writeFileSync(
@@ -572,11 +568,12 @@ providers:
       assets: changedAssets,
       now: NOW,
     });
-    assert.equal(crossPartial.kind, "held");
-    assert.ok(!crossPartial.stdout.includes("rerun without --available"));
-    assert.ok(crossPartial.stdout.includes(`pass --available @${codexCachePath}`));
-    assert.ok(crossPartial.stdout.includes("pool_gamma_1"));
-    assert.ok(!crossPartial.stdout.includes("pool_alpha_1"));
+    assert.equal(crossPartial.kind, "admitted");
+    const crossNote = crossPartial.offlineNote ?? "";
+    assert.ok(!crossNote.includes("rerun without --available"));
+    assert.ok(crossNote.includes(`pass --available @${codexCachePath}`));
+    assert.ok(crossNote.includes("pool_gamma_1"));
+    assert.ok(!crossNote.includes("pool_alpha_1"));
 
     const crossNoChildCache = admitDiscovery({
       command: "launch",

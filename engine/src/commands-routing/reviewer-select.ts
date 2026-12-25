@@ -5,7 +5,7 @@ import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
 import { recordSelection } from "./record-selection.ts";
 import { runInputs } from "./record-state.ts";
-import { rankReviewer } from "./reviewer-rank.ts";
+import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./reviewer-rank.ts";
 import { loadHeldHost } from "./select-early.ts";
 import { selectHold } from "./select-holds.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
@@ -23,6 +23,7 @@ export type ReviewerCall = {
   repoDir: string;
   runId: string | undefined;
   rubric: string | undefined;
+  c6?: CrossFamilyC6Context | undefined;
 };
 
 export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResult {
@@ -35,6 +36,10 @@ export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResu
   }
   runInputs(call, host);
   const pick = rankReviewer(call, host);
+  if (pick.stage > 1 && call.c6 !== undefined) {
+    const c6Hold = reviewerItemC6(call.c6, host, call);
+    if (c6Hold !== undefined) return handled(1, [...held.advisories, ...c6Hold]);
+  }
   const selection = ledgerLines(host);
   // Natively a map of a narrower value type does not lift into a row's.
   const scores = new Map<string, PyJson>();
