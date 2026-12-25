@@ -6,7 +6,9 @@ import { lossy, lossyEnvironment } from "../dispatcher.ts";
 import { admitDiscovery, tryLoadAssetsMap, type DiscoveryEnv } from "../host/discovery-guard.ts";
 import { runtimeSettings } from "./router.ts";
 
-export type BridgeArgvResult = { status: "exit"; code: number } | { status: "run"; argv: string[] };
+export type BridgeArgvResult =
+  | { status: "exit"; code: number }
+  | { status: "run"; argv: string[]; pythonPrefix?: readonly string[] | undefined };
 
 export type BridgeOptions = {
   env?: DiscoveryEnv | undefined;
@@ -87,8 +89,11 @@ export function applyDiscoveryBridge(
       admitted.harness !== "t3" &&
       globalHarness === undefined &&
       (opts.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "";
-    const prefix = needPrefix ? ["--harness", admitted.harness as string] : [];
-    return { status: "run", argv: [...prefix, ...argv, "--available", `@${admitted.cachePath}`] };
+    return {
+      status: "run",
+      argv: [...argv, "--available", `@${admitted.cachePath}`],
+      ...(needPrefix ? { pythonPrefix: ["--harness", admitted.harness as string] } : {}),
+    };
   }
   return { status: "run", argv: [...argv] };
 }
@@ -105,11 +110,14 @@ export function prepareBridgeArgv(
   const settings = runtimeSettings(toPlain(assets), env);
   if (settings.error !== null || settings.engine === "python")
     return { status: "run", argv: [...argv] };
-  return applyDiscoveryBridge(argv, {
+  const res = applyDiscoveryBridge(argv, {
     env,
     cwd,
     read: opts.read,
     stdout: opts.stdout,
     stderr: opts.stderr,
   });
+  return res.status === "run" && res.pythonPrefix !== undefined
+    ? { status: "run", argv: [...res.pythonPrefix, ...res.argv] }
+    : res;
 }

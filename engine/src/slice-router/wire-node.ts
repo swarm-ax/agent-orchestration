@@ -14,9 +14,9 @@ async function load(): Promise<Dispatch> {
 }
 
 /** `review-round` stays Python's; the lineage bridge follows it (#617). Node only: it needs SQLite. */
-const round: Follow = async (argv, ctx) => {
+const round: Follow = async (argv, ctx, py) => {
   const { followRound } = await import("../commands/review/follow-round.ts");
-  return followRound(argv, ctx, (all) => dispatchAndWait([...all]));
+  return followRound(argv, ctx, (all) => dispatchAndWait([...(py ?? []), ...all]));
 };
 const follow = new Map([["review-round", round]]);
 

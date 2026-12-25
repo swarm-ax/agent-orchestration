@@ -56,6 +56,7 @@ const fail = (message: string, actionLine: string): DiscoverResult => ({
 
 const VALUED_FLAGS = new Set(["--from", "--harness", "--environment-id", "--source", "--assets"]);
 const SWITCH_FLAGS = new Set(["--replace", "-h", "--help"]);
+const errArg = (m: string, a: string) => ({ ok: false as const, res: fail(m, a) });
 
 function checkUnknownArgs(argv: readonly string[]): DiscoverResult | undefined {
   for (let i = 0; i < argv.length; i++) {
@@ -75,44 +76,31 @@ function checkUnknownArgs(argv: readonly string[]): DiscoverResult | undefined {
   return undefined;
 }
 
-function parseDiscoverArgs(
-  argv: readonly string[],
-  env: DiscoveryEnv,
-):
-  | { ok: true; from: string; source: DiscoverySource; harness: string }
-  | { ok: false; res: DiscoverResult } {
-  if (hasHelpFlag(argv)) return { ok: false, res: { exitCode: 0, stdout: USAGE, stderr: "" } };
+function parseDiscoverArgs(argv: readonly string[], env: DiscoveryEnv) {
+  if (hasHelpFlag(argv))
+    return { ok: false as const, res: { exitCode: 0, stdout: USAGE, stderr: "" } };
   const bad = checkUnknownArgs(argv);
-  if (bad !== undefined) return { ok: false, res: bad };
+  if (bad !== undefined) return { ok: false as const, res: bad };
   const from = extractFlag(argv, "--from");
   if (from === undefined || from.trim() === "")
-    return {
-      ok: false,
-      res: fail(
-        "discover requires --from <path|->",
-        "rerun scripts/orch discover --from <file|-> with structured discovery JSON",
-      ),
-    };
+    return errArg(
+      "discover requires --from <path|->",
+      "rerun scripts/orch discover --from <file|-> with structured discovery JSON",
+    );
   const rawSource = extractFlag(argv, "--source");
   const source = (rawSource ?? (from === "-" ? "manual" : "file")) as DiscoverySource;
   if (!SOURCES.has(source))
-    return {
-      ok: false,
-      res: fail(
-        `invalid --source ${rawSource ?? ""}`,
-        "pass --source cli|hook|file|declared|manual and rerun discover",
-      ),
-    };
+    return errArg(
+      `invalid --source ${rawSource ?? ""}`,
+      "pass --source cli|hook|file|declared|manual and rerun discover",
+    );
   const harness = detectDiscoveryHarness(env, extractFlag(argv, "--harness"));
   if (harness === undefined && (env.AO_DISCOVERY_FILE ?? "").trim() === "")
-    return {
-      ok: false,
-      res: fail(
-        "cannot detect harness for discovery cache",
-        "pass --harness <id> (e.g. t3, codex, claude) and rerun scripts/orch discover --harness <id> --from <file>",
-      ),
-    };
-  return { ok: true, from, source, harness: harness ?? "harness" };
+    return errArg(
+      "cannot detect harness for discovery cache",
+      "pass --harness <id> (e.g. t3, codex, claude) and rerun scripts/orch discover --harness <id> --from <file>",
+    );
+  return { ok: true as const, from, source, harness: harness ?? "harness" };
 }
 
 export function runDiscover(
@@ -180,9 +168,8 @@ export function runDiscover(
   try {
     writeDiscoveryCache(cachePath, candidate);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
     return fail(
-      `cannot write discovery cache ${cachePath}: ${msg}`,
+      `cannot write discovery cache ${cachePath}: ${err instanceof Error ? err.message : String(err)}`,
       `ensure ${dirname(cachePath)} is writable (or set XDG_STATE_HOME / AO_DISCOVERY_FILE) and rerun discover`,
     );
   }
@@ -194,8 +181,8 @@ export function runDiscover(
 }
 
 export function runDiscoverCli(argv: readonly string[]): number {
-  const result = runDiscover(argv, { env: process.env, cwd: process.cwd() });
-  if (result.stdout !== "") process.stdout.write(result.stdout);
-  if (result.stderr !== "") process.stderr.write(result.stderr);
-  return result.exitCode;
+  const { exitCode, stdout, stderr } = runDiscover(argv, { env: process.env, cwd: process.cwd() });
+  if (stdout !== "") process.stdout.write(stdout);
+  if (stderr !== "") process.stderr.write(stderr);
+  return exitCode;
 }
