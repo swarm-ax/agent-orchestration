@@ -85,16 +85,18 @@ function snap(
 ): void {
   if (skip.has(root) || !existsSync(root)) return;
   if (out.size >= MAX_ENTRIES) throw new Error(`snapshot cap exceeded (${MAX_ENTRIES}) at ${root}`);
+  let entries;
   try {
     const info = lstatSync(root);
     const kind = info.isDirectory() ? "d" : info.isSymbolicLink() ? "l" : "f";
-    out.set(root, `${kind}:${info.mode}:${info.size}:${info.mtimeMs}`);
+    out.set(root, `${kind}:${info.mode}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`);
     if (kind !== "d" || depth >= maxDepth) return;
-    for (const e of readdirSync(root, { withFileTypes: true })) {
-      snap(join(root, e.name), skip, TOP_ONLY.has(e.name) ? depth + 1 : maxDepth, out, depth + 1);
-    }
+    entries = readdirSync(root, { withFileTypes: true });
   } catch {
     return;
+  }
+  for (const e of entries) {
+    snap(join(root, e.name), skip, TOP_ONLY.has(e.name) ? depth + 1 : maxDepth, out, depth + 1);
   }
 }
 

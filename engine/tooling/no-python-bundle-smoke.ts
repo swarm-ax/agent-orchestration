@@ -165,7 +165,9 @@ function findRecord(dir: string, cmd: string): { stage?: unknown; defer?: unknow
 function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): string | undefined {
   const xf = entry.xfail;
   if (xf === undefined) return undefined;
-  const probeHome = fs.mkdtempSync(join(sb.homeDir, ".probe-"));
+  const probeDir = fs.mkdtempSync(join(sb.homeDir, ".probe-"));
+  const probeHome = join(probeDir, "home");
+  fs.mkdirSync(probeHome);
   try {
     spawnSync(process.execPath, [sb.stagedBundle, ...args], {
       cwd: entry.cwd ?? sb.workDir,
@@ -178,15 +180,17 @@ function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): stri
       },
       encoding: "utf8",
       timeout: TIMEOUT_MS,
+      killSignal: "SIGKILL",
     });
+    const stray = fs.readdirSync(probeDir).filter((n) => n !== "home");
+    if (stray.length > 0) return `wrote outside hybrid HOME: ${stray.join(", ")}`;
     const rec = findRecord(join(probeHome, ".local/state/agent-orchestration"), entry.command);
     if (rec === undefined) return "xfail reason mismatch (no hybrid record)";
-    if (rec.stage !== xf.hybridStage || rec.defer !== xf.hybridDefer) {
-      return `xfail reason mismatch (got stage=${String(rec.stage)} defer=${JSON.stringify(rec.defer)})`;
-    }
-    return undefined;
+    return rec.stage !== xf.hybridStage || rec.defer !== xf.hybridDefer
+      ? `xfail reason mismatch (got stage=${String(rec.stage)} defer=${JSON.stringify(rec.defer)})`
+      : undefined;
   } finally {
-    fs.rmSync(probeHome, { recursive: true, force: true });
+    fs.rmSync(probeDir, { recursive: true, force: true });
   }
 }
 
@@ -266,6 +270,7 @@ function runRow(sb: Sb, entry: CommandCase, ledger: string, prot: Map<string, st
     input: entry.stdin,
     encoding: "utf8",
     timeout: TIMEOUT_MS,
+    killSignal: "SIGKILL",
   });
   const combined = `${run.stdout}${run.stderr}`;
   const contract = checkContract(entry, run, combined, sb.homeDir);
@@ -306,6 +311,7 @@ function runSmoke(bundle: string, launcher: string): number {
       env: sb.baseEnv,
       encoding: "utf8",
       timeout: TIMEOUT_MS,
+      killSignal: "SIGKILL",
     });
     if (probe.status === 0) {
       console.error(`FAIL sandbox: Python must not be on PATH (found: ${probe.stdout.trim()})`);
