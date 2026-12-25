@@ -345,7 +345,7 @@ void test("differential: 2,000 seeded approvedLanding + receipt ops match Python
             return { rc: 0, action, recorded: null, lastReason: null, passed: true };
           },
           followupInputs: (cat) => ({
-            catalog: (c["fu_catalog"] as JsonObject | null) ?? cat,
+            catalog: c["fu_catalog"] ?? cat,
             exposed: null,
             holdHours: c["fu_hold_hours"] as number,
             allFollowups: c["fu_list"] as Record<string, unknown>[],
@@ -385,7 +385,7 @@ void test("differential: 2,000 seeded approvedLanding + receipt ops match Python
             policy: polArg,
             evidence: {
               available: c["available"] as string[] | null,
-              catalog: c["catalog"] as JsonObject | null,
+              catalog: c["catalog"],
               rows,
               disclosureRows: c["disclosure_rows"] as Record<string, unknown>[],
               head: c["head"] as string,
@@ -393,7 +393,7 @@ void test("differential: 2,000 seeded approvedLanding + receipt ops match Python
               chain: c["chain"] as Record<string, unknown> | null,
             },
             approval: {
-              catalog: c["catalog"] as JsonObject | null,
+              catalog: c["catalog"],
               attested,
               qualifying: c["qualifying"] as never,
               ready,
@@ -442,7 +442,7 @@ void test("differential: 2,000 seeded approvedLanding + receipt ops match Python
               policy: polArg,
               policySource: c["policy_source"] as string | null,
               available: c["available"] as string[] | null,
-              catalog: (fin.inputs["catalog"] ?? null) as JsonObject | null,
+              catalog: fin.inputs["catalog"] ?? null,
               realpath: (p) => fsFiles.realpath(p),
               followups: checkFu
                 ? {

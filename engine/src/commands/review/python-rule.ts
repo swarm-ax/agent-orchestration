@@ -14,13 +14,18 @@ const FIELDS = new Set([
 const NOT_JSON = { undefined: true, bigint: true, symbol: true, function: true };
 const [LOOSE, ROW, EXACT] = [1, 2, 3];
 
-/** Parsed JSON's own slot at `keys[at]`: a map's enumerable string key; a list's index, then length. */
-function parsedSlot(value: object, keys: readonly PropertyKey[], at: number, list: boolean) {
+/** Parsed JSON's own slot value at `keys[at]`: a map's enumerable string key; a list's index, then length. */
+function parsedSlot(
+  value: object,
+  keys: readonly PropertyKey[],
+  at: number,
+  list: boolean,
+): unknown {
   const [key, slot] = [keys[at], Reflect.getOwnPropertyDescriptor(value, keys[at] ?? "")];
   const length = list && at === (value as unknown[]).length;
   const named = length ? key === "length" : list ? key === String(at) : typeof key === "string";
   if (!slot || !named || !(length || slot.enumerable === true)) throw new Defer("not JSON");
-  return slot;
+  return slot.value;
 }
 
 // Defers all but what JSON.parse yields: null, booleans, finite numbers, strings, dense lists and
@@ -42,7 +47,7 @@ function walk(value: unknown, seen: WeakMap<object, number>, mode: number, depth
   if (!plain) throw new Defer("not JSON");
   for (let at = 0; at < keys.length; at++) {
     const field = list || mode !== ROW ? mode : FIELDS.has(keys[at] as string) ? EXACT : LOOSE;
-    walk(parsedSlot(value, keys, at, list).value, seen, field, depth + 1);
+    walk(parsedSlot(value, keys, at, list), seen, field, depth + 1);
   }
   seen.set(value, mode);
 }
@@ -50,25 +55,28 @@ function walk(value: unknown, seen: WeakMap<object, number>, mode: number, depth
 const unread = (): never => {
   throw new Defer("not JSON");
 };
-// A hook argument (a function, or a map or list of them), replaced whole by hooks that defer and
-// never read the original.
+// A hook argument (a function, or a map or list of them), replaced whole so the original is never
+// read. On inexact numbers `asPython` turns any return value or non-`PythonRaises` error into a bare
+// Defer("not JSON"). Uses an empty object instead of a Proxy so scriptc can lower it without `any`.
 function unhooked(arg: unknown): unknown {
   if (typeof arg === "function") return unread;
-  return typeof arg === "object" && arg !== null ? new Proxy({}, { get: () => unread }) : arg;
+  return typeof arg === "object" && arg !== null ? {} : arg;
 }
 
-// A ported rule that defers to Python where Python raises, and unless its first `json` arguments are
-// such JSON (an omitted one reads as None), walked as rows before the rule reads them. On inexact
-// numbers the rule runs only to name the class Python raises: a hook (git), a value or an error defers.
-export function asPython<A extends unknown[], T>(rule: (...args: A) => T, json: number) {
-  return (...args: A): T => {
+function wrapPython(
+  rule: (...args: unknown[]) => unknown,
+  json: number,
+): (a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown) => unknown {
+  return (a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown): unknown => {
+    const args: unknown[] = [a0, a1, a2, a3, a4];
+    while (args.length > 0 && args[args.length - 1] === undefined) args.pop();
     const given = args.slice(0, json).map((arg) => arg ?? null);
     inexact = false;
     walk(given, new WeakMap(), ROW, -1);
     const found = inexact as boolean; // walk sets it
-    const run = found ? (args.map((arg, at) => (at < json ? arg : unhooked(arg))) as A) : args;
+    const run = found ? args.map((arg, at) => (at < json ? arg : unhooked(arg))) : args;
     try {
-      const value = rule(...run);
+      const value: unknown = Reflect.apply(rule, undefined, run);
       if (!found) return value;
     } catch (error) {
       if (error instanceof PythonRaises) throw new Defer(error.message, { cause: error });
@@ -76,4 +84,16 @@ export function asPython<A extends unknown[], T>(rule: (...args: A) => T, json: 
     }
     throw new Defer("not JSON");
   };
+}
+
+// A ported rule that defers to Python where Python raises, and unless its first `json` arguments are
+// such JSON (an omitted one reads as None), walked as rows before the rule reads them. On inexact
+// numbers the rule runs only to name the class Python raises: a hook (git), a value or an error defers.
+export function asPython<A extends unknown[], T>(
+  rule: (...args: A) => T,
+  json: number,
+): (...args: A) => T {
+  return wrapPython(rule as unknown as (...args: unknown[]) => unknown, json) as unknown as (
+    ...args: A
+  ) => T;
 }

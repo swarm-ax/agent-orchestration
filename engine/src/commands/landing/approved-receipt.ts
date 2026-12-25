@@ -13,7 +13,7 @@ import { pySplit, reviewsLockPath } from "./forge/state-files.ts";
 export type Row = Readonly<Record<string, unknown>>;
 export type Rows = readonly Row[];
 export type Strs = readonly string[];
-export type Cat = sel.Catalog | ld.JsonObject | null;
+export type Cat = unknown;
 type StrFn = (p: string) => string;
 export type StrNull = string | null;
 export type Stop = ld.LandingStop;
@@ -149,10 +149,11 @@ function toYaml(v: unknown, d = 0): YamlValue {
 }
 
 function catalogInfo(cat: Cat, assets: YamlMap, av: Strs | null) {
-  const pCat = cat === null ? null : cat instanceof Map ? p7a.yamlToPlain(cat) : cat;
-  if (!(cat instanceof Map ? cat.size > 0 : truthy(cat)) || av === null)
+  const isMapCat = cat instanceof Map;
+  const pCat = cat === null ? null : isMapCat ? p7a.yamlToPlain(cat) : cat;
+  if (!(isMapCat ? cat.size > 0 : truthy(cat)) || av === null)
     return { pCat, fams: [] as string[] };
-  const exp = sel.exposedModels(cat instanceof Map ? cat : (toYaml(cat) as YamlMap), assets, av);
+  const exp = sel.exposedModels(isMapCat ? (cat as YamlMap) : (toYaml(cat) as YamlMap), assets, av);
   return { pCat, fams: exp ? [...sel.families(exp)].sort(cpOrder) : [] };
 }
 
@@ -163,22 +164,26 @@ function adapterOf(a: ld.LandArgs, rp: StrFn): unknown {
   return rp(raw);
 }
 
+const pickOwn = (row: Row, k: string, fb: unknown): unknown =>
+  Object.hasOwn(row, k) ? row[k] : fb;
+
 /** `orch_landing_check.py` lines 206-231: receipt `inputs` payload. */
 export function buildReceiptInputs(inp: ReceiptInputsArg): Record<string, unknown> {
   const { a, policy: p, available: av, catalog: cat } = inp;
   const { parsed, assets, signal, options, required, legacyItem, queue, harness } = p;
   const pref = preference(assets, "review.attest");
   const defAtt = pref === "reviewer" || pref === "orchestrator-with-run-id" ? pref : "reviewer";
-  const g = (k: string, fb: unknown) => (Object.hasOwn(parsed, k) ? parsed[k] : fb);
   const { pCat, fams } = catalogInfo(cat, assets, av);
   const [rawM, adp] = [a["merge_method"], adapterOf(a, inp.realpath)];
   const mm = a["adapter"] === "github" ? (truthy(rawM) ? rawM : "squash") : null;
   const out: Record<string, unknown> = { signal, options, independent_review_required: required };
   Object.assign(out, { legacy_item: legacyItem, policy_source: inp.policySource });
-  Object.assign(out, { attest: g("Review-attest", defAtt), high_risk: g("High risk", []) });
-  Object.assign(out, { land: g("Land", null), merge_queue: g("Merge-queue", null) });
-  Object.assign(out, { merged_result_check: g("Merged-result check", null) });
-  Object.assign(out, { merged_result_env: g("Merged-result env", []), adapter: adp });
+  Object.assign(out, { attest: pickOwn(parsed, "Review-attest", defAtt) });
+  Object.assign(out, { high_risk: pickOwn(parsed, "High risk", []) });
+  Object.assign(out, { land: pickOwn(parsed, "Land", null) });
+  Object.assign(out, { merge_queue: pickOwn(parsed, "Merge-queue", null) });
+  Object.assign(out, { merged_result_check: pickOwn(parsed, "Merged-result check", null) });
+  Object.assign(out, { merged_result_env: pickOwn(parsed, "Merged-result env", []), adapter: adp });
   Object.assign(out, { merge_method: mm, harness: harness ?? null });
   Object.assign(out, { available: av ? [...av] : null, catalog: pCat, families: fams });
   if (queue) out["enqueue"] = true;
