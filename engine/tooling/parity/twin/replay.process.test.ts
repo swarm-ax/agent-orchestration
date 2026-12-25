@@ -7,11 +7,12 @@
 // folders behind links replay alike. A call whose folder the boxes cannot reach is not compared. A
 // native binary's call that it hands to Python, printing nothing, counts as deferred, its answer is
 // compared like Node's, and a run cut at its time limit is no answer. A call the engine answers
-// otherwise runs on Python again from the same start: only a time Python's two runs show at other
-// precisions is excused, so such a time makes a call not reproducible, while a random value still
-// diverges, and the third copy keeps Python's state for the next call. A first or second Python run
-// cut at its time limit tells nothing, and the second run's later window hides no time of the first
-// runs. Without a working bwrap the replay refuses before it copies anything.
+// otherwise runs on Python again from the same start: only a time Python's two runs show at two
+// precisions, and the engine at the second's, is excused, so such a time makes a call not
+// reproducible, while a random value still diverges, and the third copy keeps Python's state for
+// the next call. A first or second Python run cut at its time limit tells nothing, and the second
+// run's later window hides no time of the first runs. Without a working bwrap the replay refuses
+// before it copies anything.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -297,9 +298,10 @@ void test("a time Python does not repeat is not reproducible; a random value sti
     // engine's time in milliseconds is not one of Python's times in seconds. A random token Python
     // prints or keeps is no mark, so it diverges, as an emptied file does. Both of Python's runs are
     // told they were handed off, so neither prints the engine's precision; `marked` is not
-    // reproducible because Python's two runs print its time at two precisions, the second after the
-    // first window, where only the second run's own window reads it as a time. `peek`'s second run
-    // finds only the file the first run of `stash` left: the third copy was made Python's again.
+    // reproducible because Python's two runs print its time at two precisions, the engine at the
+    // second's, after the first window, where only the second run's own window reads it as a time.
+    // `peek`'s second run finds only the file the first run of `stash` left, as the third copy was
+    // made Python's again.
     const where = (differences: Row["differences"]) =>
       differences.map((at) => ("line" in at ? `${at.where} ${at.line}` : `${at.where}`));
     assert.deepEqual(

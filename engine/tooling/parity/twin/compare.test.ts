@@ -1,8 +1,9 @@
 // #617 twin replay T1: the comparison of one call's Python and engine runs, each over its own copy
 // that started equal: exit code, stdout and stderr, and every path either side touched, each text
-// as the normalizer reads it. Given Python's second run, only a mark is excused, where Python's two
-// runs show it otherwise and all three runs hold one of the same unit; anything else Python's two
-// runs leave otherwise still differs, a final newline, an empty text and a line end included.
+// as the normalizer reads it. Given Python's second run, only a mark is excused, where the engine
+// shows it as that run does, the first run otherwise, and all three runs hold one of the same unit;
+// minted ids only as the whole run of them that Python's second run showed. Anything else Python's
+// two runs leave otherwise still differs, a final newline, an empty text and a line end included.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -148,6 +149,11 @@ void test("a touched file differs by kind, by mode, and by content at its first 
     ),
     [{ where: "tree", path: "plans/p.tick.json", what: "mode" }],
   );
+  const moded = (text: string, mode: number) => ({ write: put("plans/p.tick.json", text, mode) });
+  assert.deepEqual(compare(moded("{}", 0o600), moded("[]", 0o644)), [
+    { where: "tree", path: "plans/p.tick.json", what: "mode" },
+    { where: "tree", path: "plans/p.tick.json", what: "content", line: 1 },
+  ]);
   const rows = (last: string) => put("ledger.jsonl", `{"n":1}\n{"n":2}\n${last}\n`);
   assert.deepEqual(compare({ write: rows('{"n":3}') }, { write: rows('{"n":4}') }), [
     { where: "tree", path: "ledger.jsonl", what: "content", line: 3 },
@@ -318,7 +324,7 @@ void test("with Python's second run, a JSON field, key or kind its two runs leav
     assert.deepEqual(twice(line(one), line(two), line(three), null), STDOUT, `${one} ${two}`);
 });
 
-void test("with Python's second run, only a mark its two runs show otherwise is excused", () => {
+void test("with Python's second run, only a mark the engine shows as one of Python's runs is excused", () => {
   const at = ".worktrees-ab.json";
   const summary = (time: string) => ({
     write: put(at, `{"repo":"ab","at":${time},"min_idle_hours":24,"count":0,"eligible":[]}\n`),
@@ -332,11 +338,13 @@ void test("with Python's second run, only a mark its two runs show otherwise is 
   const others = ["5", `"${NOW}"`, `"${s}.34567"`, '"broken"', '{"shown":"x"}'];
   for (const text of [...others, String(START + 500), `-${s}.5`])
     assert.deepEqual(twice(first, summary(text), steady), content, text);
-  assert.deepEqual(twice(first, seconds("5"), steady), [], "its own time");
+  assert.deepEqual(twice(first, seconds("5"), steady), content, "its own time");
+  assert.deepEqual(twice(first, seconds("654321"), steady), [], "the second run's precision");
   const [early, later] = [summary(`${START + 100}.5`), summary(`${START + 300}.25`)];
   assert.deepEqual(twice(early, seconds("5"), later), content, "seconds");
   assert.deepEqual(twice(early, summary("5"), later), content, "out of it");
-  assert.deepEqual(twice(early, summary(`${START + 500}.75`), later), [], "its own milliseconds");
+  assert.deepEqual(twice(early, summary(`${START + 500}.75`), later), [], "its milliseconds");
+  assert.deepEqual(twice(early, summary(`${START + 500}.125`), later), content, "its own ms");
   const json = (one: string, two: string, three: string) =>
     twice(line(one), line(two), line(three));
   const iso = (fraction: string, zone = "+00:00") => `at 2026-12-24T10:00:00${fraction}${zone}`;
@@ -344,7 +352,11 @@ void test("with Python's second run, only a mark its two runs show otherwise is 
     ["a time as a string", `{"at":${s}.12345}`, `{"at":"${s}.34567"}`, `{"at":${s}.234567}`],
     ["a time out of the window", `{"at":[${s}.12345]}`, '{"at":[5]}', `{"at":[${s}.234567]}`],
     ["a number for a string", `{"at":"${s}.12345"}`, `{"at":${s}.5}`, `{"at":"${s}.234567"}`],
-    ["the mark's own text", `{"at":${s}.12345}`, '{"at":<now:s1>}', `{"at":${s}.234567}`],
+    ["the mark's own text", `{"at":${s}.12345}`, '{"at":<now:s6>}', `{"at":${s}.234567}`],
+    ["a time at its own precision", `at ${s}.12345`, `at ${s}.5`, `at ${s}.234567`],
+    ["a time at a third precision", `at ${s}.12345`, `at ${s}.1234`, `at ${s}.234567`],
+    ["a time at milliseconds' precision", `at ${s}.12345`, `at ${s}.123`, `at ${s}.234567`],
+    ["an ISO time at its own precision", iso(".123456"), iso(".200"), iso("")],
     [
       "one precision",
       `{"at":${s}.123456,"t":"a"}`,
@@ -377,8 +389,9 @@ void test("with Python's second run, only a mark its two runs show otherwise is 
   for (const [what, one, two, three] of differ)
     assert.deepEqual(json(one, two, three), STDOUT, what);
   const excused = [
-    ["a time at its own precision", `at ${s}.12345`, `at ${s}.5`, `at ${s}.234567`],
-    ["an ISO time at its own precision", iso(".123456"), iso(".200"), iso("")],
+    ["a time at the second run's precision", `at ${s}.12345`, `at ${s}.654321`, `at ${s}.234567`],
+    ["a time at the first run's precision", `at ${s}.12345`, `at ${s}.12345`, `at ${s}.234567`],
+    ["an ISO time as the second run", iso(".123456"), iso(""), iso("")],
     ["ids numbered otherwise", `${U1} ${U2}`, `${U3} ${U3}`, `${U4} ${U4}`],
     ["pids", '{"pid":1001,"t":"a"}', '{"pid":1002,"t":"a"}', '{"pid":1003,"t":"a"}'],
     ["keys the call made", `{"${U1}":1}`, `{"${U3}":1}`, `{"${U2}":1}`],
@@ -420,35 +433,31 @@ void test("with Python's second run unlike its first but for how its marks show,
     ["bytes", ...filed(kept(new Uint8Array([0xff, 1]))), at("1", kept(new Uint8Array([0xff, 2])))],
     ["a literal of a file", ...filed(kept("a\n")), at("1", kept("b\n"))],
     ["a folder", ...filed(kept("a\n")), at("1", { write: dir })],
-    [
-      "a mark for a literal",
-      line(`at ${s}.123456 by x`),
-      line(`at ${s}.5 by x`),
-      line(`at ${s}.1 by ${U1}`),
-    ],
-    [
-      "a mark of another unit",
-      line(`${s}.123456 ${s}.25`),
-      line(`${s}.5 ${s}.25`),
-      line(`${s}.1 ${iso}`),
-    ],
-    [
-      "a second mark shown alike",
-      line(`${s}.123456 ${s}.25`),
-      line(`${s}.5 ${s}.5`),
-      line(`${s}.1 ${s}.25`),
-    ],
-    [
-      "a mark only the engine shows otherwise",
-      line(`${s}.25 ${s}.123456`),
-      line(`${s}.25 ${s}.5`),
-      line(`${s}.1 ${s}.123456`),
-    ],
   ];
   for (const [what, python, other, again] of rows)
     assert.deepEqual(twice(python, other, again), STDOUT, what);
-  const two = twice(line(`${s}.123456 ${s}.25`), line(`${s}.5 ${s}.25`), line(`${s}.1 ${s}.75`));
-  assert.deepEqual(two, [], "marks Python's two runs show otherwise");
+  // A, B and C stand for one time at 6, 1 and 1 decimals, D and E for others at 2, M for one in
+  // milliseconds, I for an ISO time and U for an id; each row's texts are Python's first run, the
+  // engine's and Python's second run.
+  const times = { A: `${s}.123456`, B: `${s}.5`, C: `${s}.1`, D: `${s}.25`, E: `${s}.75` };
+  const shown = { ...times, M: `${START}.5`, I: iso, U: U1 } as Record<string, string>;
+  const fill = (text: string) => line(text.replaceAll(/[A-Z]/gu, (k) => shown[k] ?? k));
+  const marked = (one: string, two: string, three: string) =>
+    twice(fill(one), fill(two), fill(three));
+  const misplaced = [
+    ["a mark for a literal", "at A by x", "at B by x", "at C by U"],
+    ["a mark of another unit", "A D", "B D", "C I"],
+    ["a mark of another unit where the engine differs", "at A", "at B", "at M"],
+    ["a mark more at the end", "at A x", "at B x", "at C x\nD"],
+    ["a mark fewer at the end", "at A x\nD", "at B x\nD", "at C x"],
+    ["a mark more that shifts the rest", "at A then D", "at B then D", "at C C then D"],
+    ["a mark fewer that shifts the rest", "at A A then D", "at B B then D", "at C then D"],
+    ["a second mark shown alike", "A D", "B B", "C D"],
+    ["a mark only the engine shows otherwise", "D A", "D B", "C A"],
+  ] as const;
+  for (const [what, one, two, three] of misplaced)
+    assert.deepEqual(marked(one, two, three), STDOUT, what);
+  assert.deepEqual(marked("A D", "B D", "C E"), [], "marks Python's two runs show otherwise");
 });
 
 void test("a JSON pid is hidden only as an integer without leading zeros", () => {
@@ -557,4 +566,34 @@ void test("with Python's second run, each side numbers its ids in step across wh
   const again = side(`${U8}\n`, out, ran(U5));
   const reused = compare(first, side(`${U1}\n`, out, ran(U1)), null, new Set(), again);
   assert.deepEqual(reused, content(out), "an id both sides show alike, reused in a file");
+});
+
+void test("with Python's second run, minted ids are excused only as the whole run one Python run showed", () => {
+  // Each side mints U1 to U4 in stdout (<id#1> to <id#4>), then shows them in a file in some order.
+  const ids = [U1, U2, U3, U4];
+  const run = (...order: number[]): Run => ({
+    stdout: `${ids.join(" ")}\n`,
+    write: put("plans/out.txt", `${order.map((k) => ids[k - 1]).join(" ")}\n`),
+  });
+  const content = [{ where: "tree", path: "plans/out.txt", what: "content", line: 1 }];
+  const rows = [
+    [[2, 1], [1, 2], [1, 2], []],
+    [[2, 1], [1, 2], [2, 1], []],
+    [[2, 1], [1, 2], [1, 1], content],
+    [[2, 1], [1, 2], [2, 2], content],
+    [[1, 2, 3], [2, 1, 3], [1, 3, 2], content],
+    [[1, 2, 3], [2, 1, 3], [2, 2, 3], content],
+    [[1, 2, 3, 4], [2, 1, 4, 3], [2, 1, 4, 3], []],
+    [[1, 2, 3, 4], [2, 1, 4, 3], [1, 2, 4, 3], content],
+  ] as const;
+  for (const [one, three, two, expected] of rows)
+    assert.deepEqual(twice(run(...one), run(...two), run(...three), null), expected, two.join(","));
+  const across = (stdout: string, file: string): Run => ({
+    stdout: `${stdout}\n`,
+    write: put("plans/out.txt", `${file}\n`),
+  });
+  const [mine, kept] = [across(`${U1} ${U2}`, U1), across(`${U3} ${U3}`, U4)];
+  assert.deepEqual(twice(mine, across(`${U5} ${U5}`, U6), kept, null), [], "the second run's");
+  const mixed = twice(mine, across(`${U5} ${U5}`, U5), kept, null);
+  assert.deepEqual(mixed, STDOUT, "stdout as the second run, the file as the first");
 });

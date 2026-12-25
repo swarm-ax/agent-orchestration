@@ -70,18 +70,19 @@ export async function inFakeHome(
 // one in a file, drops a file with a random name, lists the dropped files, prints its time later on
 // the third copy, counts its calls in its copy, prints its time at 5 decimals and stalls on the
 // third copy after printing it at 6 for `slow`, stalls on its own copy for `cutfirst`, and prints
-// its time only after a pause on the third copy for `ahead`. Its engine
-// prints the time or a fresh id, fails alike, defers the write, and dials alike; it prints its own
-// token, after the wrong last line for `badtoken`, keeps its own, answers `drop`, `late` and
-// `bump` otherwise without writing, lists one file too many, answers `cutfirst` as the third
-// copy does, and prints a time three seconds ahead for `ahead`. For `summary`, Python writes its
-// time in seconds into a worktrees summary, at 5 decimals and at 6 on the third copy, and the engine
-// writes it in milliseconds. For `emptied`, Python keeps a token and the engine an empty file.
-// Python prints its time in seconds: for `handed` at 6 decimals when told it was handed off and at 1
-// otherwise, and for `marked`, when told so, at 5 decimals and at 6 after a pause on the third
-// copy; the engine prints its own at 1 decimal, as for `slow` and `peek`. For `stash`, Python's
-// first and second runs each leave their own file; for `peek`, Python prints which of the two it
-// finds and its time, at 5 decimals and at 6 on the third copy, and the engine the first alone.
+// its time only after a pause on the third copy for `ahead`. Its engine prints the time or a fresh
+// id, fails alike, defers the write, and dials alike; it prints its own token, after the wrong last
+// line for `badtoken`, keeps its own, answers `drop`, `late` and `bump` otherwise without writing,
+// lists one file too many, answers `cutfirst` as the third copy does, and prints a time three
+// seconds ahead for `ahead`. For `summary`, Python writes its time in seconds into a worktrees
+// summary, at 5 decimals and at 6 on the third copy, and the engine writes it in milliseconds. For
+// `emptied`, Python keeps a token and the engine an empty file. Python prints its time in seconds:
+// for `handed` at 6 decimals when told it was handed off and at 1 otherwise, and for `marked`, when
+// told so, at 5 decimals and at 6 after a pause on the third copy. The engine prints its own at 1
+// decimal for `handed`, and at 6, as Python's second run, for `marked`, `slow` and `peek`. For
+// `stash`, Python's first and second runs each leave their own file; for `peek`, Python prints
+// which of the two it finds and its time, at 5 decimals and at 6 on the third copy, and the engine
+// the first alone.
 export const STAMPS = `import datetime, os, secrets, socket, sys, time, uuid
 command, *rest = sys.argv[1:]
 if rest == ["--now"]:
@@ -181,9 +182,10 @@ const config = process.env.HOME + "/.config/agent-orchestration";
 const token = randomBytes(16).toString("hex");
 answers.token = [0, "held\\n" + token + "\\nend\\n"];
 answers.badtoken = [0, "held\\n" + token + "\\nother\\n"];
-answers.handed = answers.marked = answers.slow = [0, (Date.now() / 1000).toFixed(1) + "\\n"];
+answers.handed = [0, (Date.now() / 1000).toFixed(1) + "\\n"];
+answers.marked = answers.slow = [0, (Date.now() / 1000).toFixed(6) + "\\n"];
 answers.stash = [0, ""];
-answers.peek = [0, "True False " + answers.slow[1]];
+answers.peek = [0, "True False " + answers.marked[1]];
 answers.drop = [0, "not dropped\\n"];
 answers.late = [0, "never\\n"];
 answers.bump = [0, "0\\n"];
