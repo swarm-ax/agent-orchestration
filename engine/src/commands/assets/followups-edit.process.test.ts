@@ -515,6 +515,22 @@ const deferredCases: Case[] = [
   dcase("defer-neg-zero-float", fuNum("zero: -0.0"), addA),
   dcase("defer-unicode-digits", fuNum("count: \u0661\u0662"), addA),
   dcase("defer-leading-zero", fuNum("count: 007"), addA),
+  dcase("defer-tiny-exponent", fuNum("x: 0.00001"), addA),
+  dcase(
+    "defer-col0-list",
+    "providers:\nfollowups:\n- kind: resume\n  ref: r1\n  needs: any\n",
+    addA,
+  ),
+  dcase(
+    "defer-quoted-key",
+    'providers:\n"followups":\n  - kind: resume\n    ref: r1\n    needs: any\n',
+    addA,
+  ),
+  dcase(
+    "defer-dup-followups",
+    "providers:\nfollowups:\n  - kind: resume\n    ref: r1\n    needs: any\nfollowups:\n  - kind: ui-review\n    ref: r2\n    needs: ui-ux-review\n",
+    addA,
+  ),
   dcase("defer-dup-provider-id", "providers:\n  - id: Foo\n  - id: foo\nfollowups: []\n", addA),
   dcase(
     "defer-harness-providers",

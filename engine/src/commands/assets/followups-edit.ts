@@ -126,7 +126,10 @@ function hasUnexactFollowupNumber(lines: readonly string[]): boolean {
       rawNumbers.push(raw);
     },
   });
-  return rawNumbers.some((raw) => String(Number(raw)) !== raw);
+  return rawNumbers.some((raw) => {
+    const n = Number(raw);
+    return String(n) !== raw || (raw.includes(".") && n !== 0 && Math.abs(n) < 1e-4);
+  });
 }
 
 function hasDuplicateProviderId(assets: YamlMap): boolean {
@@ -357,6 +360,13 @@ function validateDocument(
     };
   if (hasMultilineFlowFollowups(original))
     return { status: "defer", reason: "multi-line flow followups" };
+  if (Array.isArray(raw) && raw.length > 0) {
+    const span = followupsSpan(original);
+    const section =
+      span === undefined ? undefined : parseYaml(original.slice(span[0], span[1]).join("\n"));
+    if (!(section instanceof Map) || !pyEqual(section.get("followups"), raw))
+      return { status: "defer", reason: "followups outside the editable section" };
+  }
   if (hasUnexactFollowupNumber(original))
     return { status: "defer", reason: "numeric literal formatting" };
   return { ok: true, assets, lines: [...original], rawFollowups: raw ?? [] };
