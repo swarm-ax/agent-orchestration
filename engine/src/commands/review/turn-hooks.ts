@@ -1,0 +1,98 @@
+// #617 P4b: `_review_author_runs`, `validate_review_evidence`, and silent pre-write defer guards.
+import { aliasRepo, type Aliases } from "../landing/identity.ts";
+import { entryRole, ledgerRefKey } from "./ledger-fields.ts";
+import { reviewEntries } from "./ledger-read.ts";
+import { reviewOutcome, type ReviewOptions } from "./outcome.ts";
+import { truthy, type Row } from "./projection.ts";
+import type { TailHooks } from "./record-review.ts";
+import type { ReaderShadowMatch } from "./ref-rows.ts";
+import { Defer } from "./report-text.ts";
+import { checkResolutions, runKey, type Retry } from "./resolutions.ts";
+
+export type AuthorRunsOptions = {
+  strict?: boolean;
+  roles?: readonly string[];
+  key?: (ref: unknown) => string | null;
+  shadowMatch?: ReaderShadowMatch;
+};
+export type EvidenceInput = {
+  effective: Row;
+  n: number;
+  rows: readonly Row[];
+  explicit: readonly string[];
+  options: ReviewOptions;
+  retry: Retry;
+};
+const defer = (msg: string): never => {
+  throw new Defer(msg);
+};
+
+export function reviewAuthorRuns(
+  path: string,
+  ref: unknown,
+  names: ReadonlySet<string>,
+  aliases: Aliases,
+  o: AuthorRunsOptions = {},
+): Set<string> {
+  const {
+    strict = false,
+    roles = ["implementer"],
+    key = ledgerRefKey,
+    shadowMatch = (_r, ok) => ok,
+  } = o;
+  const [rk, runs] = [key(ref), new Set<string>()];
+  for (const [, r] of reviewEntries(path, {
+    events: ["self-review", "complete", "select"],
+    strict,
+  })) {
+    const [ev, role, repo, rf] = [
+      r.get("event"),
+      r.get("role") ?? null,
+      r.get("repo") ?? null,
+      r.get("ref") ?? null,
+    ];
+    const ok =
+      (roles.includes("implementer") && ev === "self-review") ||
+      ((ev === "complete" || ev === "select") && roles.includes(String(entryRole({ role }))));
+    const name = aliasRepo(repo, aliases);
+    const hit = name !== null && names.has(name) && key(rf) === rk;
+    if (!ok || !shadowMatch({ event: ev, repo, ref: rf, role }, hit, "author", repo)) continue;
+    for (const id of [runKey(r.get("run_id")), runKey(r.get("worker_run"))])
+      if (id !== undefined) runs.add(id);
+  }
+  return runs;
+}
+
+export function validateReviewEvidence(i: EvidenceInput): string | undefined {
+  const { effective: e, n, rows, explicit, options, retry } = i;
+  if (["scope", "old_base", "old_head"].some((k) => Object.hasOwn(e, k)))
+    defer("range-diff evidence verification is not ported");
+  if (!explicit.length) return undefined;
+  if (rows.slice(0, n - 1).some((r) => r.scope === "merge-resolution"))
+    defer("merge-resolution resolution history is not ported");
+  const c = checkResolutions(e, n, options, explicit, rows, retry);
+  if (c.kind === "invalid") return c.message;
+  const blocks = c.resolutions.some(
+    ([rn, p]) => !["clean", "nonblocking"].includes(reviewOutcome(p, rn, options)),
+  );
+  if (truthy(e.delta_from) && blocks) defer("delta resolution verification requires git checks");
+  if (c.resolutions.some(([, p]) => p.base !== e.base || p.head !== e.head))
+    defer("cross-range resolution verification requires git checks");
+  return undefined;
+}
+
+export function deferUnsupportedRound(a: Row): void {
+  if (truthy(a.adjudicate)) defer("--adjudicate is not ported");
+  if (a.merge_from !== undefined && a.merge_from !== null) defer("--merge-from is not ported");
+  if (truthy(a.dirty)) defer("dirty first-round manifest is not ported");
+}
+
+export const nodeTailHooks = (i: {
+  adjudicate: boolean;
+  validateEvidence: TailHooks["evidence"];
+}): TailHooks => ({
+  adjudications: () => (i.adjudicate ? defer("--adjudicate is not ported") : []),
+  evidence: i.validateEvidence,
+  manifest: () => defer("dirty first-round manifest is not ported"),
+  ci: () => defer("review CI read is not ported"),
+});

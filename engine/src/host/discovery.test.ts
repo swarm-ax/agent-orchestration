@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { parseYaml, type YamlMap } from "../core/yaml.ts";
+import {
+  assetsProvidersHash,
+  buildDiscoveryCache,
+  DEFAULT_DISCOVERY_TTLS,
+  discoveryCachePath,
+  discoveryTtlSeconds,
+  extractDiscoveryProviders,
+  parseAvailableFileContent,
+} from "./entry.ts";
+
+const yaml = (src: string): YamlMap => parseYaml(src) as YamlMap;
+const T0 = new Date("2026-12-25T10:00:00.000Z");
+
+void test("discoveryCachePath honors AO_DISCOVERY_FILE, XDG_STATE_HOME, HOME, and env suffix", () => {
+  assert.equal(
+    discoveryCachePath({ harness: "t3", env: { AO_DISCOVERY_FILE: "/tmp/custom.json" } }),
+    "/tmp/custom.json",
+  );
+  assert.equal(
+    discoveryCachePath({
+      harness: "t3",
+      env: { AO_DISCOVERY_FILE: "rel/cache.json" },
+      cwd: "/tmp/work",
+    }),
+    "/tmp/work/rel/cache.json",
+  );
+  assert.equal(
+    discoveryCachePath({ harness: "t3", env: { XDG_STATE_HOME: "/tmp/state" } }),
+    "/tmp/state/agent-orchestration/discovery/t3.json",
+  );
+  assert.equal(
+    discoveryCachePath({
+      harness: "t3",
+      environmentId: "remote-mac",
+      env: { XDG_STATE_HOME: "/tmp/state" },
+    }),
+    "/tmp/state/agent-orchestration/discovery/t3.remote-mac.json",
+  );
+  assert.equal(
+    discoveryCachePath({ harness: "codex", env: { HOME: "/tmp/home-a" } }),
+    "/tmp/home-a/.local/state/agent-orchestration/discovery/codex.json",
+  );
+  assert.throws(() => discoveryCachePath({ harness: "../escape", env: { HOME: "/tmp/h" } }));
+  assert.throws(() =>
+    discoveryCachePath({ harness: "t3", environmentId: "a..b", env: { HOME: "/tmp/h" } }),
+  );
+});
+
+void test("discoveryTtlSeconds defaults by source and honors preferences.discovery.ttl_seconds", () => {
+  assert.equal(discoveryTtlSeconds("cli"), DEFAULT_DISCOVERY_TTLS.cli);
+  assert.equal(discoveryTtlSeconds("hook"), 3600);
+  assert.equal(discoveryTtlSeconds("file"), 3600);
+  assert.equal(discoveryTtlSeconds("manual"), 1800);
+  const flat = yaml("preferences:\n  discovery:\n    ttl_seconds: 900\n");
+  assert.equal(discoveryTtlSeconds("cli", flat), 900);
+  assert.equal(discoveryTtlSeconds("manual", flat), 900);
+  const perSource = yaml(
+    "preferences:\n  discovery:\n    ttl_seconds:\n      cli: 120\n      manual: 600\n",
+  );
+  assert.equal(discoveryTtlSeconds("cli", perSource), 120);
+  assert.equal(discoveryTtlSeconds("manual", perSource), 600);
+  assert.equal(discoveryTtlSeconds("hook", perSource), 3600);
+
+  // F9: manual TTL override must never exceed verified sources' TTL.
+  const excessiveManual = yaml(
+    "preferences:\n  discovery:\n    ttl_seconds:\n      manual: 7200\n",
+  );
+  assert.equal(discoveryTtlSeconds("manual", excessiveManual), 3600);
+  const tighterVerified = yaml(
+    "preferences:\n  discovery:\n    ttl_seconds:\n      file: 900\n      manual: 1800\n",
+  );
+  assert.equal(discoveryTtlSeconds("manual", tighterVerified), 900);
+});
+
+void test("assetsProvidersHash and freshness invalidate on TTL expiry or provider add/avoid", () => {
+  const base = yaml(`version: 1
+providers:
+  - id: pool_alpha_1
+    status: ok
+    used_percent: 12
+  - id: pool_beta_1
+    status: ok
+`);
+  const probeUpdated = yaml(`version: 1
+providers:
+  - id: pool_alpha_1
+    status: low
+    used_percent: 87
+  - id: pool_beta_1
+    status: exhausted
+`);
+  const avoided = yaml(`version: 1
+providers:
+  - id: pool_alpha_1
+    status: ok
+    policy: avoid
+  - id: pool_beta_1
+    status: ok
+`);
+  const added = yaml(`version: 1
+providers:
+  - id: pool_alpha_1
+    status: ok
+  - id: pool_beta_1
+    status: ok
+  - id: pool_alpha_2
+    status: ok
+`);
+  assert.equal(assetsProvidersHash(base), assetsProvidersHash(probeUpdated));
+  assert.notEqual(assetsProvidersHash(base), assetsProvidersHash(avoided));
+  assert.notEqual(assetsProvidersHash(base), assetsProvidersHash(added));
+
+  const cache = buildDiscoveryCache({
+    harness: "t3",
+    source: "file",
+    providers: [{ id: "pool_alpha_1", can_run_child: true, models: ["m1"] }],
+    assets: base,
+    now: T0,
+  });
+  assert.equal(cache.verified, true);
+  assert.equal(cache.assets_providers_hash, assetsProvidersHash(base));
+});
+
+void test("extractDiscoveryProviders strips secrets and builds normalized pairs", () => {
+  const extracted = extractDiscoveryProviders({
+    providers: [
+      {
+        providerInstanceId: "pool_alpha_1",
+        canRunChildTask: true,
+        apiKey: "secret-should-not-leak",
+        headers: { Authorization: "Bearer secret" },
+        models: [{ id: "m-1", token: "nope" }, "m-2"],
+      },
+      {
+        providerInstanceId: "pool_alpha_2",
+        canRunChildTask: false,
+        models: [{ id: "m-1" }],
+      },
+      {
+        id: "pool_beta_1",
+        canRunChildTask: true,
+        disabled: true,
+        models: ["m-3"],
+      },
+    ],
+  });
+  assert.deepEqual(extracted.pairs, ["pool_alpha_1:m-1", "pool_alpha_1:m-2"]);
+  const serialized = JSON.stringify(extracted);
+  assert.ok(!serialized.includes("secret-should-not-leak"));
+  assert.ok(!serialized.includes("Bearer"));
+  assert.ok(!serialized.includes("nope"));
+});
+
+void test("parseAvailableFileContent handles capabilities JSON, errors, and plain pairs", () => {
+  const jsonOk = parseAvailableFileContent(
+    "caps.json",
+    JSON.stringify({
+      providers: [
+        { providerInstanceId: "pool_a", canRunChildTask: true, models: [{ id: "model-1" }] },
+        { providerInstanceId: "pool_b", canRunChildTask: false, models: [{ id: "model-2" }] },
+      ],
+    }),
+  );
+  assert.equal(jsonOk.ok, true);
+  assert.equal(jsonOk.capabilities, true);
+  assert.deepEqual(jsonOk.pairs, ["pool_a:model-1"]);
+
+  const badJson = parseAvailableFileContent("broken.json", "{not-json");
+  assert.deepEqual(badJson, { ok: false, reason: "broken.json (not valid JSON)" });
+
+  const noChild = parseAvailableFileContent(
+    "empty.json",
+    JSON.stringify({ providers: [{ id: "pool_a", canRunChildTask: false, models: ["m1"] }] }),
+  );
+  assert.deepEqual(noChild, {
+    ok: false,
+    reason: "empty.json (capabilities JSON lists no provider that can run a child task)",
+  });
+
+  const plain = parseAvailableFileContent(
+    "pairs.txt",
+    "# comment\npool_a:m1, pool_b:m2 # inline\r\npool_c:m3\n",
+  );
+  assert.equal(plain.ok, true);
+  assert.equal(plain.capabilities, false);
+  assert.deepEqual(plain.pairs, ["pool_a:m1", "pool_b:m2", "pool_c:m3"]);
+});

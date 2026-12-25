@@ -138,10 +138,10 @@ const realpath = (path: string): string =>
 type Policy = ReturnType<typeof readPolicy>;
 
 /** `_selected_repo_policy(repo_dir, check_fs=False)`: the policy's directory and the policy. */
-function selectedPolicy(dir: string): readonly [string, Policy] {
+export function selectedPolicy(dir: string, allowUnreadable = false): readonly [string, Policy] {
   const load = (at: string): Policy => {
     const policy = readPolicy(at, () => [], true);
-    if (policy.errors.some((error) => error.startsWith("cannot read ")))
+    if (!allowUnreadable && policy.errors.some((error) => error.startsWith("cannot read ")))
       throw new Defer("an unreadable policy");
     return policy;
   };
