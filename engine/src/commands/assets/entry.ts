@@ -1,4 +1,4 @@
-// Public exports for K2b assets.yaml targeted line-editing primitives (#618).
+// Public exports for K2b/K3 assets.yaml line-editing primitives and status writer (#618).
 export { admitAssetsMapping, admitAssetsText, resolvePoolId } from "./admit.ts";
 export { pyJsonDumps, writeApprovalLists } from "./approvals-edit.ts";
 export {
@@ -12,5 +12,5 @@ export {
   yamlScalar,
 } from "./provider-edit.ts";
 export type { ProviderFields, YamlFieldValue, YamlScalarInput } from "./provider-edit.ts";
-export { runExhaust } from "./exhaust.ts";
-export type { ExhaustEnv, ExhaustOptions } from "./exhaust.ts";
+export { runStatusCommand } from "./status.ts";
+export type { StatusCommandOptions } from "./status.ts";

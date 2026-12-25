@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
-import { runExhaust, type ExhaustEnv } from "./entry.ts";
+import { runExhaust, type ExhaustEnv } from "./entry-k5.ts";
 import { assetsLockPath } from "./lock.ts";
 
 const ORCH_PY = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)

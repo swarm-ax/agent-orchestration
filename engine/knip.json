@@ -1,10 +1,13 @@
 {
   "entry": [
     "src/*/entry.ts!",
-    "src/commands/assets/entry.ts!",
+    "src/commands/*/entry.ts!",
+    "src/commands/*/entry-*.ts!",
     "src/commands/assets/failure-args.ts!",
     "src/commands/assets/failure-ledger.ts!",
     "src/commands/assets/followups-edit.ts!",
+    "src/commands/landing/cap-recovery.ts!",
+    "src/commands/landing/cap-replacement.ts!",
     "src/commands/landing/review-findings.ts!",
     "src/commands/landing/review-rows-gate.ts!",
     "src/commands/landing/review-verification.ts!",
@@ -15,11 +18,9 @@
     "src/lifecycle-hook-cli.ts!",
     "src/commands/assets/transaction.ts!",
     "tooling/guard/pre-tool-use.mjs!",
+    "tooling/ci-edit-reuse.ts",
     "tooling/projection-parity.ts",
-    "tooling/daemon-client-probe.ts",
-    "tooling/policy-native-probe.ts",
-    "tooling/write-guard-native-probe.ts",
-    "tooling/parity/tick-runs-native-probe.ts",
+    "tooling/**/*-probe.ts",
     "src/commands/shared/namespace.ts!",
     "tooling/test-timing/rules.ts",
     "**/*.test.ts"

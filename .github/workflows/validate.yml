@@ -6,7 +6,7 @@ on:
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'edited' && github.event.changes.base == null && 'metadata' || 'code' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ ((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review') && 'metadata' || 'code' }}
   cancel-in-progress: true
 
 permissions:
@@ -15,7 +15,7 @@ permissions:
 jobs:
   cancel-older-heads:
     # A code run cancels runs of older heads of its pull request, edit runs too (#1880). The write token runs no PR code.
-    if: github.event_name == 'pull_request' && !(github.event.action == 'edited' && github.event.changes.base == null) && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && !((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review') && github.event.pull_request.head.repo.full_name == github.repository
     name: Cancel runs of older heads
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -63,6 +63,13 @@ jobs:
         env:
           EVENT_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 -I tools/ci_diff_base.py
+      - name: Hash workflow
+        id: workflow-hash
+        if: github.event_name == 'pull_request'
+        run: printf 'sha256=%s\ntree=%s\n' "$(sha256sum .github/workflows/validate.yml | awk '{print $1}')" "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - name: Workflow hash ${{ steps.workflow-hash.outputs.sha256 }} base ${{ steps.diff-base.outputs.sha }} tree ${{ steps.workflow-hash.outputs.tree }}
+        if: github.event_name == 'pull_request'
+        run: ':'
       - id: selection
         env:
           AO_BASE: ${{ steps.diff-base.outputs.sha }}
@@ -145,7 +152,7 @@ jobs:
       - run: python3 -m compileall -q skills/agent-orchestration/scripts
 
   edited-metadata:
-    if: github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null
+    if: github.event_name == 'pull_request' && ((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -153,42 +160,26 @@ jobs:
       contents: read
     outputs:
       verified: ${{ steps.prior.outputs.verified }}
+      rules_verified: ${{ steps.prior.outputs.rules_verified }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/workflows/validate.yml
+            /.nvmrc
+            /engine/package.json
+            /engine/tooling/ci-edit-reuse.ts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
       - id: prior
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          api="repos/$GITHUB_REPOSITORY/actions"
-          if ! head=$(jq -er 'select((.changes | type == "object" and length > 0
-              and (keys - ["title","body"] == []))) | .pull_request.head.sha' "$GITHUB_EVENT_PATH") ||
-            [[ ! "$head" =~ ^[a-f0-9]{40}$ ]]; then
-            exit 0
-          fi
-          if ! attempts=$(timeout 8s gh api "$api/workflows/validate.yml/runs?event=pull_request&status=success&head_sha=$head" |
-            jq -r --slurpfile event "$GITHUB_EVENT_PATH" --arg repo "$GITHUB_REPOSITORY" '
-              $event[0].pull_request as $pr |
-              select(($pr.number | type == "number") and ($pr.base.repo.id | type == "number")
-                and ($pr.base.ref | length > 0) and $pr.base.repo.full_name == $repo and ($pr.base.sha | test("^[a-f0-9]{40}$")))
-              | [.workflow_runs[] | select(.event == "pull_request" and .status == "completed"
-                and .conclusion == "success" and .path == ".github/workflows/validate.yml"
-                and .repository.full_name == $repo and .head_sha == $pr.head.sha
-                and any(.pull_requests[]; .number == $pr.number and .head.sha == $pr.head.sha
-                  and .base.sha == $pr.base.sha and .base.ref == $pr.base.ref
-                  and .base.repo.id == $pr.base.repo.id))][:5][]
-              | "\(.id)/attempts/\(.run_attempt)"'); then
-            exit 0
-          fi
-          # Selection and fuzz exclude metadata-only runs. validate accepts a valid empty PR matrix.
-          while read -r attempt; do
-            [[ "$attempt" =~ ^[0-9]+/attempts/[0-9]+$ ]] || exit 0
-            jobs=$(timeout 8s gh api "$api/runs/$attempt/jobs?per_page=100") || exit 0
-            if jq -e '([.jobs[] | select(.conclusion == "success") | .name]) as $passed
-                | (["Select unit shards", "Repository rules check", "Gate fuzz", "validate"] - $passed == [])' <<< "$jobs" >/dev/null; then
-              echo 'verified=true' >> "$GITHUB_OUTPUT"
-              break
-            fi
-          done <<< "$attempts"
+        run: node engine/tooling/ci-edit-reuse.ts
 
   repo-rules-check:
     needs: edited-metadata
@@ -197,7 +188,7 @@ jobs:
       contents: read
     if: ${{ !cancelled() }}
     env:
-      METADATA_ONLY: ${{ needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true' }}
+      METADATA_ONLY: ${{ needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true' && needs.edited-metadata.outputs.rules_verified == 'true' }}
     name: Repository rules check
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -355,7 +346,7 @@ jobs:
     steps:
       - name: Require the checks for this event
         env:
-          AO_METADATA: ${{ github.event.action == 'edited' && needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true' }}
+          AO_METADATA: ${{ ((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review') && needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true' }}
           AO_EVENT: ${{ github.event_name }}
           AO_BASE: ${{ needs.unit_selection.outputs.base }}
           AO_RULES_RESULT: ${{ needs.repo-rules-check.result }}

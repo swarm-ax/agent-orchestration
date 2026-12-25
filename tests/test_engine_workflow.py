@@ -609,7 +609,8 @@ class ValidationReuseWiring(unittest.TestCase):
             concurrency,
             "  group: ${{ github.workflow }}-${{ github.event_name }}-"
             "${{ github.event.pull_request.number || github.ref }}-"
-            "${{ github.event.action == 'edited' && github.event.changes.base == null && 'metadata' || 'code' }}\n"
+            "${{ ((github.event.action == 'edited' && github.event.changes.base == null) || "
+            "github.event.action == 'ready_for_review') && 'metadata' || 'code' }}\n"
             "  cancel-in-progress: true",
         )
         rules = workflow.split("\n  repo-rules-check:\n", 1)[1].split("\n  gate-fuzz:", 1)[0]
