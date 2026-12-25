@@ -1,23 +1,14 @@
-// Pure expired-lockout clearing and sample merge helpers for K6 `probe` (#618).
+// Pure expired-lockout clearing helpers for K6 native `probe` writer (#618).
 import { partitions } from "../../commands-routing/reviewer-pacing.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { parseTime, scopeState, type Now } from "../../reviewer-selection/quota.ts";
-import { deferNow } from "../shared/result.ts";
 import { editProviderLines, type YamlFieldValue } from "./provider-edit.ts";
 
-export type ProbeSample = {
-  readonly used_percent: number;
-  readonly window: string;
-  readonly resets_at?: string;
-  readonly status?: string;
-  readonly windows?: readonly unknown[];
-  readonly spend_observed?: boolean;
-};
-export type EmitItem = { readonly text: string; readonly compact: boolean };
-export type ProbeCtx = { readonly now: Now; readonly nowIso: string; readonly emits: EmitItem[] };
+export type ProbeCtx = { readonly now: Now; readonly nowIso: string; readonly emits: string[] };
 
 const CARRIER = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
 const rankOf = (s: string): number => (s === "exhausted" ? 2 : s === "low" ? 1 : 0);
+
 export const isMap = (v: YamlValue | undefined): v is YamlMap => v instanceof Map;
 export const has = (s: string | undefined): s is string => s !== undefined && s !== "";
 export const strOf = (m: YamlMap, k: string): string | undefined =>
@@ -27,10 +18,26 @@ const numOf = (m: YamlMap, k: string): number | undefined => {
   return typeof v === "number" && !Number.isNaN(v) ? v : undefined;
 };
 const tsOf = (v: YamlValue | undefined, now: Now): number => parseTime(v, now) ?? Infinity;
-const isCarrier = (g: YamlMap): boolean =>
-  isMap(g.get("exhausted_models")) &&
-  (g.get("exhausted_models") as YamlMap).size > 0 &&
-  !CARRIER.some((k) => g.has(k));
+
+export function cloneMap(source: YamlMap): YamlMap {
+  const out: YamlMap = new Map();
+  for (const [k, v] of source) out.set(k, v);
+  return out;
+}
+
+function toField(v: YamlValue): YamlFieldValue {
+  if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map(toField);
+  const out = new Map<string, YamlFieldValue>();
+  for (const [k, val] of v) out.set(k, toField(val));
+  return out;
+}
+
+const isCarrier = (g: YamlMap): boolean => {
+  const locks = g.get("exhausted_models");
+  return isMap(locks) && locks.size > 0 && !CARRIER.some((k) => g.has(k));
+};
+
 const isErrEx = (e: YamlMap): boolean => {
   const u = strOf(e, "exhausted_until");
   return (
@@ -42,14 +49,16 @@ const isErrEx = (e: YamlMap): boolean => {
       u !== strOf(e, "resets_at"))
   );
 };
-const toField = (v: YamlValue): YamlFieldValue =>
-  v === null || typeof v !== "object"
-    ? v
-    : Array.isArray(v)
-      ? v.map(toField)
-      : new Map([...v].map(([k, val]) => [k, toField(val)]));
-const emitAll = (emits: EmitItem[], pid: string, names: readonly string[], msg: string): void => {
-  for (const n of names) emits.push({ text: `${pid} (${n}): ${msg}`, compact: true });
+
+const shouldReport = (p: YamlMap, pExp: boolean, clearedCount: number): boolean =>
+  pExp &&
+  (clearedCount === 0 ||
+    has(strOf(p, "status_note")) ||
+    p.get("unparsed") === true ||
+    has(strOf(p, "unparsed")));
+
+const emitAll = (emits: string[], pid: string, names: readonly string[], msg: string): void => {
+  for (const n of names) emits.push(`${pid} (${n}): ${msg}`);
 };
 
 function summarize(groups: readonly YamlMap[], now: Now): YamlMap {
@@ -71,11 +80,30 @@ function summarize(groups: readonly YamlMap[], now: Now): YamlMap {
   return best ?? new Map();
 }
 
+function clearLocks(g: YamlMap, now: Now, clearedLocks: string[]): boolean {
+  const locks = g.get("exhausted_models");
+  if (!isMap(locks) || locks.size === 0) return true;
+  const carrier = isCarrier(g);
+  const live: YamlMap = new Map();
+  for (const [k, v] of locks) {
+    if ((parseTime(v, now) ?? now.ms) > now.ms) live.set(k, v);
+    else clearedLocks.push(k);
+  }
+  if (live.size > 0) {
+    g.set("exhausted_models", live);
+    return true;
+  }
+  g.delete("exhausted_models");
+  if (carrier && !g.has("policy")) return false;
+  if (carrier) g.set("unprobed", true);
+  return true;
+}
+
 function clearGroups(rawGroups: readonly YamlValue[], now: Now) {
   const [clearedNames, clearedLocks, kept]: [string[], string[], YamlMap[]] = [[], [], []];
   for (const raw of rawGroups) {
     if (!isMap(raw)) continue;
-    const g = new Map(raw.entries());
+    const g = cloneMap(raw);
     const st = strOf(g, "status") === "exhausted" ? scopeState(g, now) : undefined;
     if (st?.expired === true) {
       g.set("status", st.status);
@@ -83,22 +111,7 @@ function clearGroups(rawGroups: readonly YamlValue[], now: Now) {
       if (tsOf(g.get("resets_at"), now) <= now.ms) g.delete("resets_at");
       clearedNames.push(strOf(g, "name") ?? "group");
     }
-    const locks = g.get("exhausted_models");
-    if (isMap(locks) && locks.size > 0) {
-      const carrier = isCarrier(g);
-      const live = new Map(
-        [...locks].filter(
-          ([k, v]) => (parseTime(v, now) ?? now.ms) > now.ms || (clearedLocks.push(k), false),
-        ),
-      );
-      if (live.size > 0) g.set("exhausted_models", live);
-      else {
-        g.delete("exhausted_models");
-        if (carrier && !g.has("policy")) continue;
-        if (carrier) g.set("unprobed", true);
-      }
-    }
-    kept.push(g);
+    if (clearLocks(g, now, clearedLocks)) kept.push(g);
   }
   return { groups: kept, clearedNames, clearedLocks };
 }
@@ -123,19 +136,12 @@ function clearPart(
   const until = strOf(best, "exhausted_until") ?? strOf(best, "resets_at");
   if (!keepErr && stAfter === "exhausted" && has(until)) fields.exhausted_until = until;
   else if (!keepErr) clear.push("exhausted_until");
-  if (reportP)
-    ctx.emits.push({ text: `${pid}: expired lockout cleared -> ${stAfter}`, compact: true });
+  if (reportP) ctx.emits.push(`${pid}: expired lockout cleared -> ${stAfter}`);
   emitAll(ctx.emits, pid, clearedNames, "expired lockout cleared -> ok");
   return editProviderLines(lines, pid, fields, ctx.nowIso, clear);
 }
 
-const shouldReportProvider = (p: YamlMap, pExp: boolean, clearedCount: number): boolean =>
-  pExp &&
-  (clearedCount === 0 ||
-    has(strOf(p, "status_note")) ||
-    p.get("unparsed") === true ||
-    has(strOf(p, "unparsed")));
-
+/** Clear expired provider, group, and individual model lockouts on one provider block. */
 export function clearProvider(lines: string[], p: YamlMap, pid: string, ctx: ProbeCtx): string[] {
   let next = lines;
   const rawG = p.get("groups");
@@ -156,7 +162,7 @@ export function clearProvider(lines: string[], p: YamlMap, pid: string, ctx: Pro
     emitAll(ctx.emits, pid, locks, "expired individual lockout cleared -> ok");
   }
   const { status: pSt, expired: pExp } = scopeState(p, ctx.now);
-  const reportP = shouldReportProvider(p, pExp, names.length);
+  const reportP = shouldReport(p, pExp, names.length);
   if (groups.length > 0 && partitions(p))
     return clearPart(next, p, pid, groups, names, pExp, reportP, ctx);
   if (names.length > 0) {
@@ -171,66 +177,7 @@ export function clearProvider(lines: string[], p: YamlMap, pid: string, ctx: Pro
       "unparsed",
       ...dropR,
     ]);
-    if (reportP)
-      ctx.emits.push({ text: `${pid}: expired lockout cleared -> ${pSt}`, compact: true });
+    if (reportP) ctx.emits.push(`${pid}: expired lockout cleared -> ${pSt}`);
   }
   return next;
-}
-
-function keepErrEx(prev: YamlMap, st: string, s: ProbeSample, now: Now): boolean {
-  if (!isErrEx(prev) || st === "exhausted" || s.window === "reset" || s.used_percent === 0)
-    return false;
-  if ((parseTime(prev.get("exhausted_until"), now) ?? 0) <= now.ms) return false;
-  const prevPct = numOf(prev, "used_percent");
-  if (prevPct !== undefined && s.used_percent < prevPct) return false;
-  const [pr, nr] = [parseTime(prev.get("resets_at"), now), parseTime(s.resets_at, now)];
-  return !(strOf(prev, "window") === s.window && pr !== undefined && nr !== undefined && nr > pr);
-}
-
-export function mergeSample(
-  lines: string[],
-  p: YamlMap,
-  pid: string,
-  s: ProbeSample,
-  low: number,
-  ex: number,
-  ctx: ProbeCtx,
-): { lines: string[]; status: string } {
-  if (s.windows !== undefined || s.spend_observed === true)
-    deferNow("windowed or spend probe merge defers to Python");
-  let st =
-    s.status === "exhausted"
-      ? "exhausted"
-      : s.used_percent >= ex
-        ? "exhausted"
-        : s.used_percent >= low
-          ? "low"
-          : "ok";
-  const keepErr = keepErrEx(p, st, s, ctx.now);
-  if (keepErr) st = "exhausted";
-  else if (p.get("manual_reset") === true && st === "exhausted" && s.status !== "exhausted")
-    st = "low";
-  const fields: Record<string, YamlFieldValue> = {
-    status: st,
-    used_percent: s.used_percent,
-    window: s.window,
-  };
-  const clear = [
-    "windows",
-    "observed_at",
-    "spend_note",
-    ...(has(s.resets_at) ? [] : ["resets_at"]),
-  ];
-  if (has(s.resets_at)) fields.resets_at = s.resets_at;
-  if (keepErr) fields.exhausted_until = strOf(p, "exhausted_until");
-  else if (st === "exhausted" && has(s.resets_at)) {
-    fields.exhausted_until = s.resets_at;
-    clear.push("status_note", "unparsed");
-  } else clear.push("exhausted_until", "status_note", "unparsed");
-  const eff = keepErr ? strOf(p, "exhausted_until") : s.resets_at;
-  ctx.emits.push({
-    text: `${pid}: ${st} (${s.used_percent}% of ${s.window}${has(eff) ? `, resets ${eff}` : ""})`,
-    compact: st !== "ok",
-  });
-  return { lines: editProviderLines(lines, pid, fields, ctx.nowIso, clear), status: st };
 }

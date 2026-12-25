@@ -1,22 +1,13 @@
-// Native `probe` write/merge path under lock K (#618 K6).
-// Sampling is AC-16's slice; this handles expired-lockout clearing,
-// injected account sample merges, and unseen-followup `seen_at` stamping.
+// Native `probe` write path under lock K (#618 K6).
+// Sampling and sample merging belong to AC-16; this handles expired-lockout
+// clearing and unseen-followup `seen_at` stamping under lock K.
 import { assetsPath, preference } from "../../core/assets.ts";
-import { splitLines, strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import { splitLines, strip, type YamlMap } from "../../core/yaml.ts";
 import { parseTime, type Now } from "../../reviewer-selection/quota.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { admitAssetsMapping, resolvePoolId } from "./admit.ts";
 import { editFollowups } from "./followups-edit.ts";
-import {
-  clearProvider,
-  has,
-  isMap,
-  mergeSample,
-  strOf,
-  type EmitItem,
-  type ProbeCtx,
-  type ProbeSample,
-} from "./probe-merge.ts";
+import { clearProvider, cloneMap, has, isMap, strOf, type ProbeCtx } from "./probe-merge.ts";
 import { finalizeAssetsText, prepareAssetsLines } from "./provider-edit.ts";
 import { formatStatusNow, type StatusCommandOptions } from "./status.ts";
 import {
@@ -26,48 +17,64 @@ import {
   type AssetsFileOps,
 } from "./transaction.ts";
 
-export type { ProbeSample } from "./probe-merge.ts";
-export type ProbeCommandOptions = StatusCommandOptions & {
-  readonly samples?: ReadonlyMap<string, ProbeSample>;
-};
+export type ProbeCommandOptions = StatusCommandOptions;
 type ParsedProbe = {
   readonly assets: string | undefined;
   readonly now: string | undefined;
   readonly provider: string | undefined;
-  readonly low: number | undefined;
-  readonly ex: number | undefined;
   readonly full: boolean;
 };
-type PlannedProbe = {
-  readonly bytes: Buffer | undefined;
-  readonly lines: readonly string[];
-  readonly worst: number;
-};
+type PlannedProbe = { readonly bytes: Buffer | undefined; readonly lines: readonly string[] };
 
-const VALUED = new Set([
-  "--assets",
-  "--now",
-  "--catalog",
-  "--provider",
+const CAP = 10;
+const VALUED = new Set(["--assets", "--now", "--catalog", "--provider", "--ledger"]);
+const DEFER = new Set([
+  "--init",
+  "--fresh",
+  "--capabilities",
+  "--idempotency-key",
+  "--available",
   "--low-threshold",
   "--exhausted-threshold",
-  "--ledger",
 ]);
-const DEFER = new Set(["--init", "--fresh", "--capabilities", "--idempotency-key", "--available"]);
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-const decodeUtf8 = (bytes: Buffer): string => {
+function decodeUtf8(bytes: Buffer): string {
   try {
     return UTF8.decode(bytes);
   } catch {
     deferNow("assets are not valid UTF-8");
   }
-};
-const parseNum = (raw: string | undefined): number | undefined => {
-  if (raw === undefined) return undefined;
-  const n = Number(raw);
-  return strip(raw) !== "" && Number.isFinite(n) ? n : deferNow("invalid threshold number");
-};
+}
+
+function detectHarness(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  const explicit = env.AGENT_ORCHESTRATION_HARNESS;
+  if (explicit !== undefined && strip(explicit) !== "") return strip(explicit);
+  const t3 = env.T3CODE_THREAD_ID;
+  if (t3 !== undefined && strip(t3) !== "") return "t3";
+  const codex = env.CODEX_THREAD_ID;
+  return codex !== undefined && strip(codex) !== "" ? "codex" : undefined;
+}
+
+function assertNoFastTierConfig(
+  env: Readonly<Record<string, string | undefined>>,
+  home: string,
+  ops: AssetsFileOps,
+): void {
+  const cRaw = env.CODEX_HOME;
+  const aRaw = env.CLAUDE_CONFIG_DIR;
+  const codexHome = cRaw !== undefined && cRaw !== "" ? cRaw : `${home}/.codex`;
+  const claudeHome = aRaw !== undefined && aRaw !== "" ? aRaw : `${home}/.claude`;
+  if (codexHome.startsWith("~") || claudeHome.startsWith("~"))
+    deferNow("fast-tier config path needs expansion");
+  for (const cfg of [`${codexHome}/config.toml`, `${claudeHome}/settings.json`]) {
+    try {
+      if (ops.lstat(cfg) !== undefined) deferNow("fast-tier config check defers to Python");
+    } catch {
+      deferNow("fast-tier config unreadable");
+    }
+  }
+}
 
 function parseProbeNow(
   rawNow: string | undefined,
@@ -102,14 +109,7 @@ function parseProbeArgv(argv: readonly string[]): ParsedProbe {
     if ((name === "--assets" || name === "--catalog") && strip(val) === "") deferNow("empty path");
     f.set(name, val);
   }
-  return {
-    assets: f.get("--assets"),
-    now: f.get("--now"),
-    provider: f.get("--provider"),
-    low: parseNum(f.get("--low-threshold")),
-    ex: parseNum(f.get("--exhausted-threshold")),
-    full,
-  };
+  return { assets: f.get("--assets"), now: f.get("--now"), provider: f.get("--provider"), full };
 }
 
 function inferKind(pool: YamlMap): string | undefined {
@@ -120,6 +120,49 @@ function inferKind(pool: YamlMap): string | undefined {
   if (pool.get("pay_per_use") === true) return undefined;
   const id = (strOf(pool, "id") ?? "").toLowerCase();
   return id === "antigravity" || id === "claude" || id === "codex" ? id : undefined;
+}
+
+function hasInvalidGroupValues(providers: readonly YamlMap[]): boolean {
+  for (const p of providers) {
+    const groups = p.get("groups");
+    if (!Array.isArray(groups)) continue;
+    for (const g of groups) {
+      if (!isMap(g)) continue;
+      const name = g.get("name");
+      if (name !== undefined && name !== null && typeof name !== "string") return true;
+      if (!has(typeof name === "string" ? name : undefined)) continue;
+      const pct = g.get("used_percent");
+      if (pct !== undefined && pct !== null && (typeof pct !== "number" || !Number.isFinite(pct)))
+        return true;
+      const models = g.get("models");
+      if (Array.isArray(models) && models.some((m) => typeof m !== "string")) return true;
+    }
+  }
+  return false;
+}
+
+const READY_PREFIX = ["provider:", "tier:", "family:", "!"];
+const FAMILY_HINTS = ["claude", "anthropic", "codex", "openai", "antigravity", "gemini", "google"];
+
+function hasReadyFollowup(assets: YamlMap, providers: readonly YamlMap[]): boolean {
+  const raw = assets.get("followups");
+  if (!Array.isArray(raw)) return false;
+  const anyPool = providers.some(
+    (p) =>
+      p.get("pay_per_use") !== true &&
+      (has(strOf(p, "family")) ||
+        isMap(p.get("probe")) ||
+        (Array.isArray(p.get("groups")) && (p.get("groups") as unknown[]).length > 0) ||
+        FAMILY_HINTS.some((k) => (strOf(p, "id") ?? "").toLowerCase().includes(k))),
+  );
+  return raw.some((entry) => {
+    if (!isMap(entry) || typeof entry.get("needs") !== "string") return false;
+    const need = strip(entry.get("needs") as string).toLowerCase();
+    return (
+      need !== "" &&
+      (anyPool || need === "any" || need === "*" || READY_PREFIX.some((p) => need.startsWith(p)))
+    );
+  });
 }
 
 const hasDate = (e: YamlMap): boolean =>
@@ -133,7 +176,7 @@ function stampFollowups(text: string, assets: YamlMap, nowIso: string): string {
   const res = editFollowups(text, nowIso, (_a, items) => {
     items.forEach((e, i) => {
       if (!isMap(e) || hasDate(e)) return;
-      const copy = new Map(e);
+      const copy = cloneMap(e);
       copy.set("seen_at", nowIso);
       items[i] = copy;
     });
@@ -141,103 +184,52 @@ function stampFollowups(text: string, assets: YamlMap, nowIso: string): string {
   return res.status === "ok" ? (res.changed ? res.text : text) : deferNow("followups defer");
 }
 
-function txError(error: unknown): CommandResult {
-  if (error instanceof Error && error.name === "AssetsContentionError")
-    return handled(1, [(error as unknown as { actionLine: string }).actionLine]);
-  if (error instanceof Error && error.name === "AssetsTargetError") deferNow(error.message);
-  throw error;
-}
-
-function planProbe(
-  bytes: Buffer,
-  parsed: ParsedProbe,
-  now: Now,
-  nowIso: string,
-  samples: ReadonlyMap<string, ProbeSample> | undefined,
-): PlannedProbe {
-  const text = decodeUtf8(bytes);
-  const assets = admitAssetsMapping(text);
+function hasApprovals(assets: YamlMap): boolean {
   const prefs = assets.get("preferences");
-  if (
+  return (
     isMap(prefs) &&
     ["approved_emergency", "approved_fast"].some((k) => {
       const v = prefs.get(k);
       return Array.isArray(v) && v.length > 0;
     })
-  )
-    deferNow("approval refresh defers to Python");
-  const providers = Array.isArray(assets.get("providers"))
-    ? (assets.get("providers") as YamlValue[]).filter(isMap)
-    : [];
-  const lowRaw = preference(assets, "low_threshold");
-  const exRaw = preference(assets, "exhausted_threshold");
-  const low = parsed.low ?? (typeof lowRaw === "number" ? lowRaw : 85);
-  const ex = parsed.ex ?? (typeof exRaw === "number" ? exRaw : 98);
+  );
+}
+
+function checkTargets(assets: YamlMap, providers: readonly YamlMap[], parsed: ParsedProbe): void {
   const tid = parsed.provider === undefined ? undefined : resolvePoolId(assets, parsed.provider);
   const targets = providers.filter((p) => tid === undefined || strOf(p, "id") === tid);
-  assertNoLiveProbe(targets, samples);
-  const emits: EmitItem[] = [];
+  if (parsed.provider !== undefined && targets.length === 0)
+    deferNow("missing --provider fallback defers to Python");
+  if (targets.some((p) => has(strOf(p, "id")) && inferKind(p) !== undefined))
+    deferNow("live probe sampling defers to Python");
+}
+
+function planProbe(bytes: Buffer, parsed: ParsedProbe, now: Now, nowIso: string): PlannedProbe {
+  const text = decodeUtf8(bytes);
+  const assets = admitAssetsMapping(text);
+  if (hasApprovals(assets)) deferNow("approval refresh defers to Python");
+  const rawP = assets.get("providers");
+  const providers = Array.isArray(rawP) ? rawP.filter(isMap) : [];
+  if (hasInvalidGroupValues(providers)) deferNow("invalid provider group values defer to Python");
+  if (hasReadyFollowup(assets, providers)) deferNow("potentially ready followup defers to Python");
+  checkTargets(assets, providers, parsed);
+  const emits: string[] = [];
   const ctx: ProbeCtx = { now, nowIso, emits };
   let next = prepareAssetsLines(text, nowIso);
   for (const p of providers) {
     const pid = strOf(p, "id");
     if (has(pid)) next = clearProvider(next, p, pid, ctx);
   }
-  const merged = mergeAll(next, targets, samples, low, ex, ctx);
-  const afterP = finalizeAssetsText(splitLines(text), merged.lines) ?? text;
+  const afterP = finalizeAssetsText(splitLines(text), next) ?? text;
   const afterF = stampFollowups(afterP, admitAssetsMapping(afterP), nowIso);
-  const lines = [
-    ...emits.filter((e) => parsed.full || e.compact).map((e) => e.text),
-    actionLine(merged.tally),
-  ];
+  const shown =
+    parsed.full || emits.length <= CAP
+      ? emits
+      : [...emits.slice(0, CAP), `… ${emits.length - CAP} more (rerun with --full)`];
   return {
     bytes: afterF === text ? undefined : Buffer.from(afterF, "utf8"),
-    lines,
-    worst: merged.worst,
+    lines: [...shown, "action: no provider was probed; run select to apply them"],
   };
-}
-
-function assertNoLiveProbe(
-  targets: readonly YamlMap[],
-  samples: ReadonlyMap<string, ProbeSample> | undefined,
-): void {
-  for (const p of targets) {
-    const pid = strOf(p, "id");
-    if (has(pid) && inferKind(p) !== undefined && samples?.has(pid) !== true)
-      deferNow("live probe sampling defers to Python");
-  }
-}
-
-function mergeAll(
-  lines: string[],
-  targets: readonly YamlMap[],
-  samples: ReadonlyMap<string, ProbeSample> | undefined,
-  low: number,
-  ex: number,
-  ctx: ProbeCtx,
-): { lines: string[]; tally: Map<string, number>; worst: number } {
-  let next = lines;
-  let worst = 0;
-  const tally = new Map<string, number>();
-  for (const p of targets) {
-    const pid = strOf(p, "id");
-    const s = pid === undefined ? undefined : samples?.get(pid);
-    if (!has(pid) || s === undefined) continue;
-    const m = mergeSample(next, p, pid, s, low, ex, ctx);
-    next = m.lines;
-    tally.set(m.status, (tally.get(m.status) ?? 0) + 1);
-    worst = Math.max(worst, m.status === "exhausted" ? 4 : m.status === "low" ? 3 : 0);
-  }
-  return { lines: next, tally, worst };
-}
-
-function actionLine(tally: ReadonlyMap<string, number>): string {
-  const total = [...tally.values()].reduce((a, b) => a + b, 0);
-  const sum = ["ok", "low", "exhausted", "unverified"]
-    .filter((k) => (tally.get(k) ?? 0) > 0)
-    .map((k) => `${tally.get(k)} ${k}`)
-    .join(", ");
-  return `action: ${total > 0 ? `probed ${total} provider(s) (${sum}); ` : "no provider was probed; "}run select to apply them`;
 }
 
 function readPreflight(targetArg: string, ops: AssetsFileOps): Buffer {
@@ -250,52 +242,62 @@ function readPreflight(targetArg: string, ops: AssetsFileOps): Buffer {
   deferNow("missing assets file defers to Python");
 }
 
-function runTx(
-  targetArg: string,
-  argv: readonly string[],
-  parsed: ParsedProbe,
-  now: Now,
-  nowIso: string,
-  durability: boolean,
-  ops: AssetsFileOps,
-  options: ProbeCommandOptions | undefined,
-): CommandResult {
-  let planned: PlannedProbe | undefined;
-  try {
-    editAssetsTransaction(
-      targetArg,
-      ({ bytes }) => (planned = planProbe(bytes, parsed, now, nowIso, options?.samples)).bytes,
-      {
-        argv: options?.rerunArgv ?? ["orch.py", "probe", ...argv],
-        create: false,
-        durability,
-        ops,
-        ...options,
-      },
-    );
-  } catch (error) {
-    return txError(error);
-  }
-  return handled(planned?.worst ?? 0, [...(planned?.lines ?? [])]);
+function txError(error: unknown): CommandResult {
+  if (error instanceof Error && error.name === "AssetsContentionError")
+    return handled(1, [(error as unknown as { actionLine: string }).actionLine]);
+  if (error instanceof Error && error.name === "AssetsTargetError") deferNow(error.message);
+  throw error;
 }
 
-/** Run native `probe` write/merge path under lock K with preflight defer-before-lock. */
+function buildTxOptions(
+  argv: readonly string[],
+  durability: boolean,
+  ops: AssetsFileOps,
+  o: ProbeCommandOptions | undefined,
+): Parameters<typeof editAssetsTransaction>[2] {
+  const base: NonNullable<Parameters<typeof editAssetsTransaction>[2]> = {
+    argv: o?.rerunArgv ?? ["orch.py", "probe", ...argv],
+    create: false,
+    durability,
+    ops,
+  };
+  return {
+    ...base,
+    ...(o?.wait === undefined ? {} : { wait: o.wait }),
+    ...(o?.nowMs === undefined ? {} : { nowMs: o.nowMs }),
+    ...(o?.hooks === undefined ? {} : { hooks: o.hooks }),
+  };
+}
+
+/** Run native `probe` write path under lock K with preflight defer-before-lock. */
 export function runProbeCommand(
   argv: readonly string[],
   options?: ProbeCommandOptions,
 ): CommandResult {
   return guarded(() => {
     const env = options?.env ?? process.env;
+    if (detectHarness(env) === "codex") deferNow("codex harness defers to Python");
     const home = options?.home ?? env.HOME;
     if (home === undefined || home === "") deferNow("missing HOME");
     const parsed = parseProbeArgv(argv);
     const { iso: nowIso, now } = parseProbeNow(parsed.now, env);
     const ops: AssetsFileOps = { ...nodeAssetsFileOps(), ...options?.ops };
+    assertNoFastTierConfig(env, home, ops);
     const targetArg = parsed.assets ?? assetsPath(env, home);
     const bytes = readPreflight(targetArg, ops);
     const durability =
       preference(admitAssetsMapping(decodeUtf8(bytes)), "daemon.durability") === "on";
-    planProbe(bytes, parsed, now, nowIso, options?.samples);
-    return runTx(targetArg, argv, parsed, now, nowIso, durability, ops, options);
+    planProbe(bytes, parsed, now, nowIso);
+    let planned: PlannedProbe | undefined;
+    try {
+      editAssetsTransaction(
+        targetArg,
+        ({ bytes: fresh }) => (planned = planProbe(fresh, parsed, now, nowIso)).bytes,
+        buildTxOptions(argv, durability, ops, options),
+      );
+    } catch (error) {
+      return txError(error);
+    }
+    return handled(0, [...(planned?.lines ?? [])]);
   });
 }

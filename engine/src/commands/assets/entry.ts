@@ -12,7 +12,5 @@ export {
   yamlScalar,
 } from "./provider-edit.ts";
 export type { ProviderFields, YamlFieldValue, YamlScalarInput } from "./provider-edit.ts";
-export { runProbeCommand } from "./probe-write.ts";
-export type { ProbeCommandOptions, ProbeSample } from "./probe-write.ts";
 export { runStatusCommand } from "./status.ts";
 export type { StatusCommandOptions } from "./status.ts";

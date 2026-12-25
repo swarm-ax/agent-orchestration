@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -14,7 +15,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { runProbeCommand, type ProbeSample } from "./entry.ts";
+import { runProbeCommand } from "./entry-k6.ts";
 import { assetsLockPath, withAssetsLock } from "./lock.ts";
 import { nodeAssetsFileOps, resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
 
@@ -161,6 +162,18 @@ const UNSEEN_FOLLOWUP_ASSETS = [
   "",
 ].join("\n");
 
+const TWELVE_EXPIRED_ASSETS = [
+  "version: 1",
+  "updated: 2026-12-24T00:00:00+00:00",
+  "providers:",
+  ...Array.from({ length: 12 }, (_, i) => [
+    `  - id: manual-p${String(i + 1).padStart(2, "0")}`,
+    "    status: exhausted",
+    "    exhausted_until: 2026-12-25T10:00:00+00:00",
+  ]).flat(),
+  "",
+].join("\n");
+
 await test("differential: ok manual provider makes no write and matches Python", (t) => {
   assertMatchesPython(t, OK_MANUAL_ASSETS, (f) => ["--assets", f, "--now", NOW], {
     label: "ok-manual",
@@ -194,6 +207,15 @@ await test("differential: --provider and --full flags match Python", (t) => {
   );
 });
 
+await test("F5 regression: expired lockout output caps at 10 lines matching Python", (t) => {
+  assertMatchesPython(t, TWELVE_EXPIRED_ASSETS, (f) => ["--assets", f, "--now", NOW], {
+    label: "f5-capped",
+  });
+  assertMatchesPython(t, TWELVE_EXPIRED_ASSETS, (f) => ["--assets", f, "--now", NOW, "--full"], {
+    label: "f5-full",
+  });
+});
+
 await test("under-lock recomputation survives concurrent update to another provider", (t) => {
   const home = sandbox(t);
   const file = join(home, "assets.yaml");
@@ -207,7 +229,6 @@ await test("under-lock recomputation survives concurrent update to another provi
       const snap = baseOps.readFile(path);
       if (!injected && snap !== undefined && path === resolveAssetsTarget(file)) {
         injected = true;
-        // Simulate a concurrent writer updating manual-beta right after preflight read.
         const updated = snap.bytes
           .toString("utf8")
           .replace("status_note: still locked", "status_note: concurrent-exhaust-update");
@@ -230,107 +251,124 @@ await test("under-lock recomputation survives concurrent update to another provi
   assert.ok(finalText.includes("status_note: concurrent-exhaust-update"));
 });
 
-await test("injected account sample merges into fresh under-lock provider", (t) => {
-  const home = sandbox(t);
-  const file = join(home, "assets.yaml");
-  const initial = [
-    "version: 1",
-    "updated: 2026-12-24T00:00:00+00:00",
-    "providers:",
-    "  - id: manual-alpha",
-    "    status: ok",
-    "  - id: manual-beta",
-    "    status: ok",
-    "",
-  ].join("\n");
-  writeFileSync(file, initial, { mode: 0o600 });
-
-  const baseOps = nodeAssetsFileOps();
-  let injected = false;
-  const ops: AssetsFileOps = {
-    ...baseOps,
-    readFile: (path) => {
-      const snap = baseOps.readFile(path);
-      if (!injected && snap !== undefined && path === resolveAssetsTarget(file)) {
-        injected = true;
-        const updated = snap.bytes
-          .toString("utf8")
-          .replace("  - id: manual-beta\n    status: ok", "  - id: manual-beta\n    status: low");
-        writeFileSync(path, updated, { mode: 0o600 });
-      }
-      return snap;
+await test("F1-F4 and F6 regressions: defer before lock K without creating lockfile", (t) => {
+  const cases: ReadonlyArray<{
+    label: string;
+    content: string;
+    argv: (f: string) => string[];
+    env?: Record<string, string>;
+    setup?: (home: string) => void;
+    checkPython?: (pyRes: { exitCode: number; stdout: string }, pyFile: string) => void;
+  }> = [
+    {
+      label: "F1 CODEX_THREAD_ID",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--assets", f, "--now", NOW],
+      env: { CODEX_THREAD_ID: "codex-thread-1" },
     },
-  };
-
-  const samples = new Map<string, ProbeSample>([
-    [
-      "manual-alpha",
-      {
-        used_percent: 91,
-        window: "5h",
-        resets_at: "2026-12-25T15:00:00+00:00",
+    {
+      label: "F1 AGENT_ORCHESTRATION_HARNESS=codex",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--assets", f, "--now", NOW],
+      env: { AGENT_ORCHESTRATION_HARNESS: "codex" },
+    },
+    {
+      label: "F2 invalid group used_percent",
+      content: [
+        "version: 1",
+        "providers:",
+        "  - id: manual-alpha",
+        "    groups:",
+        "      - name: g1",
+        "        used_percent: banana",
+        "        models: [m1]",
+        "",
+      ].join("\n"),
+      argv: (f) => ["--assets", f, "--now", NOW],
+      checkPython: (pyRes) => assert.equal(pyRes.exitCode, 1),
+    },
+    {
+      label: "F2 invalid group models element",
+      content: [
+        "version: 1",
+        "providers:",
+        "  - id: manual-alpha",
+        "    groups:",
+        "      - name: g1",
+        "        models: [m1, 42]",
+        "",
+      ].join("\n"),
+      argv: (f) => ["--assets", f, "--now", NOW],
+      checkPython: (pyRes) => assert.equal(pyRes.exitCode, 1),
+    },
+    {
+      label: "F3 codex config.toml fast tier",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--assets", f, "--now", NOW],
+      setup: (home) => {
+        const dir = join(home, ".codex");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "config.toml"), 'service_tier = "fast"\n', "utf8");
       },
-    ],
-  ]);
-
-  const res = runProbeCommand(["--assets", file, "--now", NOW], {
-    env: makeEnv(home),
-    home,
-    ops,
-    samples,
-  });
-
-  assert.equal(res.status, "handled");
-  assert.equal(res.exitCode, 3);
-  const finalText = readFileSync(file, "utf8");
-  assert.ok(finalText.includes("status: low"));
-  assert.ok(finalText.includes("used_percent: 91"));
-  assert.ok(finalText.includes("window: 5h"));
-  assert.ok(finalText.includes("resets_at: 2026-12-25T15:00:00+00:00"));
-  assert.ok(finalText.includes("manual-beta\n    status: low"));
-  assert.ok(res.stdout.includes("manual-alpha: low (91% of 5h, resets 2026-12-25T15:00:00+00:00)"));
-});
-
-await test("injected sample preserves live error exhaustion when probe shows no recovery", (t) => {
-  const home = sandbox(t);
-  const file = join(home, "assets.yaml");
-  const initial = [
-    "version: 1",
-    "updated: 2026-12-24T00:00:00+00:00",
-    "providers:",
-    "  - id: manual-alpha",
-    "    status: exhausted",
-    "    used_percent: 50",
-    "    window: 5h",
-    "    exhausted_until: 2026-12-25T18:00:00+00:00",
-    "    resets_at: 2026-12-25T15:00:00+00:00",
-    "    status_note: 429 burst",
-    "",
-  ].join("\n");
-  writeFileSync(file, initial, { mode: 0o600 });
-
-  const samples = new Map<string, ProbeSample>([
-    [
-      "manual-alpha",
-      {
-        used_percent: 55,
-        window: "5h",
-        resets_at: "2026-12-25T15:00:00+00:00",
+    },
+    {
+      label: "F3 claude settings.json fastMode",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--assets", f, "--now", NOW],
+      setup: (home) => {
+        const dir = join(home, ".claude");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "settings.json"), '{"fastMode": true}\n', "utf8");
       },
-    ],
-  ]);
+    },
+    {
+      label: "F4 potentially ready followup",
+      content: [
+        "version: 1",
+        "providers:",
+        "  - id: manual-alpha",
+        "    status: ok",
+        "followups:",
+        "  - kind: review",
+        "    ref: pr-1",
+        "    needs: any",
+        "",
+      ].join("\n"),
+      argv: (f) => ["--assets", f, "--now", NOW],
+    },
+    {
+      label: "F6 missing --provider target",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--assets", f, "--now", NOW, "--provider", "absent-pool"],
+    },
+  ];
 
-  const res = runProbeCommand(["--assets", file, "--now", NOW], {
-    env: makeEnv(home),
-    home,
-    samples,
-  });
+  for (const c of cases) {
+    const home = sandbox(t);
+    const file = join(home, "assets.yaml");
+    writeFileSync(file, c.content, { mode: 0o600 });
+    c.setup?.(home);
+    const argv = c.argv(file);
+    const snapshotArgv = [...argv];
+    const env = makeEnv(home, c.env);
 
-  assert.equal(res.status, "handled");
-  assert.equal(res.exitCode, 4);
-  const finalText = readFileSync(file, "utf8");
-  assert.ok(finalText.includes("status: exhausted"));
-  assert.ok(finalText.includes("exhausted_until: 2026-12-25T18:00:00+00:00"));
+    if (c.checkPython !== undefined) {
+      const pyHome = sandbox(t);
+      const pyFile = join(pyHome, "assets.yaml");
+      writeFileSync(pyFile, c.content, { mode: 0o600 });
+      c.checkPython(runPythonProbe(c.argv(pyFile), makeEnv(pyHome, c.env)), pyFile);
+    }
+
+    const res = runProbeCommand(argv, { env, home });
+    assert.equal(res.status, "defer", `${c.label}: expected defer`);
+    assert.deepEqual(argv, snapshotArgv, `${c.label}: argv mutated`);
+    assert.deepEqual(
+      readdirSync(home).filter((n) => n.includes(".lock")),
+      [],
+      `${c.label}: lockfile created`,
+    );
+    assert.equal(readFileSync(file, "utf8"), c.content, `${c.label}: file modified`);
+  }
 });
 
 await test("defer-before-lock leaves argv unmutated, zero output, and creates no lockfile", (t) => {
@@ -363,6 +401,11 @@ await test("defer-before-lock leaves argv unmutated, zero output, and creates no
       label: "--available",
       content: OK_MANUAL_ASSETS,
       argv: (f) => ["--available", "claude:opus", "--assets", f, "--now", NOW],
+    },
+    {
+      label: "--low-threshold",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--low-threshold", "80", "--assets", f, "--now", NOW],
     },
     {
       label: "invalid --now",
