@@ -133,7 +133,7 @@ function validateItem(
 
 /** `"; ".join(filter(None, (blocked, retro)))`: the blocked advisory, then the retro advisory. */
 const joined = (...lines: (string | undefined)[]): string | undefined =>
-  lines.filter((line) => line !== undefined && line !== "").join("; ") || undefined;
+  lines.filter((line) => line !== undefined).join("; ") || undefined;
 
 /** The columns the changed row needs and the table lacks, in the order the oracle appends them. */
 const addedColumns = (extra: ReadonlyMap<string, number>, changes: Map<string, string>): string[] =>
