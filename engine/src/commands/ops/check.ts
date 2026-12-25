@@ -19,7 +19,7 @@ const SPEC: Spec = {
 const MAX_LIST = 1 << 20;
 // Update with the files; the date is the oldest catalog index plus the days before it draws a note.
 const CATALOG_SHA = "82e0c58e3ac6274372b791fc672017bd47925f5fd754a3d979f05dfd7d96184c";
-const EXAMPLE_SHA = "f25d156f723a3cc8b21a3f34c37cfb77d0d34bb51320507b3db45a68802987fa";
+const EXAMPLE_SHA = "e4c32c6476f21ed1fb8005fe82ea282e46c55ff8ce9ee006b73340e69f888000";
 const FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 86_400_000;
 type Yaml = ReturnType<typeof mapping>;
 type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };

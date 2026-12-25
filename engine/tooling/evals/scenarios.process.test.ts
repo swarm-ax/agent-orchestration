@@ -42,6 +42,7 @@ await test("every command and flag a scenario expects exists in the real CLI hel
         const run = spawnSync("python3", ["-I", orch, matcher.command, "--help"], {
           encoding: "utf8",
           cwd: repository,
+          env: { ...process.env, AO_OFFLINE: "1" },
         });
         assert.ok(
           !matcher.command.startsWith("-"),

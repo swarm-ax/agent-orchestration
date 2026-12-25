@@ -365,6 +365,7 @@ function python(dir: string, argv: string[]): Promise<void> {
         PYTHONDONTWRITEBYTECODE: "1",
         AGENT_ORCHESTRATION_ASSETS: join(dir, "assets.yaml"),
         AO_HOST_ID: "mixed-host",
+        _AO_HANDED_OFF: "1",
       },
     });
     let said = "";

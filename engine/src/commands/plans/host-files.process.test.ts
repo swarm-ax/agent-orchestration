@@ -334,6 +334,7 @@ for (const spec of cases) {
           PATH,
           LANG: "C.UTF-8",
           AGENT_ORCHESTRATION_ASSETS: join(theirs, "home/assets.yaml"),
+          _AO_HANDED_OFF: "1",
         },
       });
       const same = (out: string, dir: string): string => out.replaceAll(dir, "<box>");

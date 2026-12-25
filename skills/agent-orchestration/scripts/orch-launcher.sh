@@ -590,7 +590,7 @@ install_pin() {
 }
 
 # Commands the engine answers for everyone; delete one here to give it back to Python.
-RELEASED='check'
+RELEASED='check item log'
 
 skill_main() {
   # exec keeps $$: orch.py is this process or the engine's child, never asked to hand off again.

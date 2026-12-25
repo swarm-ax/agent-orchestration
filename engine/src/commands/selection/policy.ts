@@ -12,7 +12,7 @@ import {
 import { splitLines } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { Defer, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
-import { checkoutRoot, parseJson, readAssets, readPolicy } from "./io.ts";
+import { checkoutRoot, parseJson, readAssets, readPolicy, skillFile } from "./io.ts";
 import { parseField } from "./policy-fields.ts";
 import { assetsFile, harnessView, regularFile } from "./severity.ts";
 import {
@@ -113,7 +113,6 @@ function selectedPolicy(dir: string, full: boolean): [string, Policy] {
   return [selected, policy];
 }
 
-const CATALOG = new URL("../../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
 const REFRESH = ["refresh_tokens", "refresh_percent"] as const;
 
 /**
@@ -137,7 +136,7 @@ function modelWindow(model: string, assetsPath: string): YamlValue | undefined {
   try {
     const local = join(dirname(assetsPath), "catalog.local.yaml");
     const present = regularFile(local);
-    const found = resolveImplementer(loadCatalog(CATALOG.pathname, assetsPath), model);
+    const found = resolveImplementer(loadCatalog(skillFile("catalog.yaml"), assetsPath), model);
     const window = found?.get("context_window");
     if (present) plainValue(local, "context_window", window);
     return window;

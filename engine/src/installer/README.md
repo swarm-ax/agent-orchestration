@@ -1,9 +1,9 @@
 # Native engine installer
 
 The bundled skill and `bin/orch` default to Python except for the commands listed in `RELEASED`
-(`check` in `orch-launcher.sh`), which the engine answers by default when `AO_ENGINE` is empty
-(roll back by deleting the word from `RELEASED`, setting
-`preferences.runtime.slice_overrides: {check: python}` on one host—including `AO_ENGINE=hybrid`
+(`check`, `item`, `log` in `orch-launcher.sh`), which the engine answers by default when `AO_ENGINE`
+is empty (roll back by deleting the word from `RELEASED`, setting
+`preferences.runtime.slice_overrides: {<command>: python}` on one host—including `AO_ENGINE=hybrid`
 hosts—or setting `AO_ENGINE=python` for all commands). Run `sh scripts/orch install` from the skill
 to download and verify its pinned engine, then set `AO_ENGINE=ts` to use it. With this opt-in,
 `AO_NATIVE=0` selects Python and `AO_NATIVE=require` refuses fallback. Python selection and hosts

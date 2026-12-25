@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from . import behaviour, gate_diff_worker, gate_observations
+from . import behaviour, gate_diff_worker, gate_observations, repo_common
 from .repo_golden import action_parts
 
 STORIES = Path("tests/fixtures/gate-stories")
@@ -58,7 +58,7 @@ def replay_needed(root, base):
             git(root, *diff, "--"),
             git(root, "ls-files", "--others", "--exclude-standard", "-z"),
         ))
-        return any(replay_path(path) for path in paths.decode().split("\0") if path)
+        return any(replay_path(p) and not repo_common.engine_marker_inert(root, p, start) for p in paths.decode().split("\0") if p)
     except (OSError, ValueError, subprocess.SubprocessError):
         return True
 

@@ -15,6 +15,8 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { deferNow } from "./types.ts";
 
+export { skillFile } from "../../skill-dir.ts";
+
 const absent = new Set(["ENOENT", "ENOTDIR"]);
 // The shared YAML reader folds `2.0` into the integer 2; Python keeps it a float (invalid), so
 // such a threshold is quoted before parsing. Forms this cannot recognize defer, as does any

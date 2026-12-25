@@ -10,6 +10,7 @@ from .repo_common import (
     Report,
     SKILL_PATH,
     capped,
+    engine_marker_inert,
     load_behaviour,
     load_repo_tool,
     read_text,
@@ -309,7 +310,7 @@ def cmd_check_pr(root, base, body_file, out=print, run=sh, orch_line_warning=ORC
     suggestions = {}
     action = "fill in the PR body using .github/pull_request_template.md"
     try:
-        skill_changed = any(path.startswith(SKILL_PATH) for path in changes)
+        skill_changed = any(path.startswith(SKILL_PATH) and not engine_marker_inert(root, path, base, "HEAD") for path in changes)
         try:
             body = Path(body_file).read_text(encoding="utf-8")
         except FileNotFoundError:

@@ -513,8 +513,7 @@ for (const spec of cases) {
     try {
       const home = join(dir, "home");
       const work = join(dir, "work");
-      mkdirSync(home);
-      mkdirSync(work);
+      for (const folder of [home, work]) mkdirSync(folder);
       lay(home, spec.home ?? {});
       lay(work, spec.files ?? {});
       for (const [path, target] of Object.entries(spec.links ?? {}))
@@ -535,6 +534,7 @@ for (const spec of cases) {
           AGENT_ORCHESTRATION_ASSETS: assetsPath,
           LANG: "C.UTF-8",
           PYTHONDONTWRITEBYTECODE: "1",
+          _AO_HANDED_OFF: "1",
         },
       });
       if (spec.defers === true) {

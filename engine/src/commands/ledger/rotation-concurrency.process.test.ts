@@ -64,6 +64,7 @@ await test("writers of both runtimes lose, repeat and misplace no row across rot
     HOME: dir,
     AGENT_ORCHESTRATION_ASSETS: assets,
     AO_HOST_ID: "h",
+    _AO_HANDED_OFF: "1",
   };
   const held = holdLockDb(real + LEDGER_LOCK);
   const writers = Array.from({ length: WRITERS }, (_, at) => {

@@ -315,6 +315,7 @@ void test("engine and Python starts race beside Python friction writers: one ret
       PATH: process.env.PATH ?? "",
       HOME: box.home,
       AGENT_ORCHESTRATION_ASSETS: box.assets,
+      _AO_HANDED_OFF: "1",
     };
     const entry = new URL("../ledger/entry.ts", import.meta.url).href;
     const script = `const { runLedgerMutation } = await import(${JSON.stringify(entry)});
