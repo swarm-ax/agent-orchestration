@@ -2,6 +2,7 @@
   "entry": [
     "src/*/entry.ts!",
     "src/commands/assets/entry.ts!",
+    "src/commands/assets/followups-edit.ts!",
     "src/commands/landing/review-findings.ts!",
     "src/commands/landing/review-rows-gate.ts!",
     "src/commands/landing/review-verification.ts!",

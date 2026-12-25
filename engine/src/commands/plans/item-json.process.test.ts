@@ -115,7 +115,7 @@ const cases: Case[] = [
     reason: "invalid Thread harnesses",
   }),
   one("missing row defers", ["zz", "--note", "x"], base, { defers: true }),
-  one("blocked state defers", ["a", "--state", "blocked"], base, { defers: true }),
+  one("a blocked state outside a checkout", ["a", "--state", "blocked"], base),
   one(
     "non-canonical decisions defer",
     ["a", "--note", "x"],
