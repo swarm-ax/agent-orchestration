@@ -22,6 +22,8 @@ const EXTRA_COLS: ReadonlyArray<readonly [string, RegExp]> = [
   ["threads", pythonRegex(String.raw`\b(?:^threads?$)\b`)],
   ["thread_harnesses", pythonRegex(String.raw`\b(?:^thread harnesses$)\b`)],
   ["decisions", pythonRegex(String.raw`\b(?:^decisions$)\b`)],
+  ["asked_at", pythonRegex(String.raw`\b(?:^asked at$)\b`)],
+  ["rejected_decisions", pythonRegex(String.raw`\b(?:^rejected decisions$)\b`)],
 ];
 const NOW = pythonRegex(
   String.raw`^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,6}))?(?:Z|([+-])(\d\d):(\d\d))\Z`,
@@ -50,15 +52,30 @@ const validParts = (d: Date, mo: number, day: number, h: number, mi: number, s: 
   d.getUTCMinutes() === mi &&
   d.getUTCSeconds() === s;
 
-/** Parses `--now` (UTC year `1000..9999`), or enforces exact `TZ` parity when omitted. */
-export function parseNow(
-  text: string | true | undefined,
-  env: PlansEnv,
-): { stamp: string; micro: string } {
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/** `datetime.now(timezone.utc).astimezone().isoformat(timespec="microseconds")` at `at`. */
+function localIso(at: Date): string {
+  const offset = -at.getTimezoneOffset();
+  const wall = new Date(at.getTime() + offset * 60_000).toISOString().slice(0, 23);
+  const zone = `${pad2(Math.floor(Math.abs(offset) / 60))}:${pad2(Math.abs(offset) % 60)}`;
+  return `${wall}000${offset < 0 ? "-" : "+"}${zone}`;
+}
+
+/** The instant of an `item` call: UTC `stamp` and `micro`, and `local` in the caller's offset. */
+export type Now = { stamp: string; micro: string; local: string };
+
+/**
+ * Parses `--now` (UTC year `1000..9999`), or enforces exact `TZ` parity when omitted. `local` is
+ * the time in its own offset, as `now.isoformat(timespec="microseconds")` writes it.
+ */
+export function parseNow(text: string | true | undefined, env: PlansEnv): Now {
   if (text === undefined) {
     if (env.env.TZ !== process.env.TZ) deferNow("caller TZ differs from process TZ");
-    const iso = new Date().toISOString();
-    return { stamp: `${iso.slice(0, 19)}+00:00`, micro: `${iso.slice(0, 23)}000+00:00` };
+    const at = new Date();
+    const iso = at.toISOString();
+    const micro = `${iso.slice(0, 23)}000+00:00`;
+    return { stamp: `${iso.slice(0, 19)}+00:00`, micro, local: localIso(at) };
   }
   const f = typeof text === "string" ? NOW.exec(text) : null;
   if (f === null) return deferNow("--now needs the oracle");
@@ -72,7 +89,10 @@ export function parseNow(
   if (utc.getUTCFullYear() < 1000 || utc.getUTCFullYear() > 9999)
     return deferNow("--now UTC year out of range");
   const base = utc.toISOString().slice(0, 19);
-  return { stamp: `${base}+00:00`, micro: `${base}.${(f[7] ?? "").padEnd(6, "0")}+00:00` };
+  const fraction = (f[7] ?? "").padEnd(6, "0");
+  const zone = f[8] === undefined || oh + om === 0 ? "+00:00" : `${f[8]}${f[9]}:${f[10]}`;
+  const local = `${f[1]}-${f[2]}-${f[3]}T${f[4]}:${f[5]}:${f[6]}.${fraction}${zone}`;
+  return { stamp: `${base}+00:00`, micro: `${base}.${fraction}+00:00`, local };
 }
 
 function ownerLines(lines: readonly string[]): string[] {

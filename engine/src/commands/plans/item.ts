@@ -4,18 +4,17 @@ import { runItem } from "../../commands-plans/entry.ts";
 import { pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { asksOwner, badValue, changesOf, reviseQuestion, stripValues } from "./item-changes.ts";
 import * as m from "./item-meta.ts";
 import {
   assignThreads,
   inProgressAction,
   leftovers,
   MODES,
-  badThreads,
   storedTags,
   takeThreads,
   unrecognized,
   threadFlags,
-  threadsCell,
   type ThreadFlags,
 } from "./item-threads.ts";
 import {
@@ -30,7 +29,6 @@ import {
 import {
   isClosed,
   itemsLayout,
-  OWNER,
   render,
   stateKind,
   Unsupported,
@@ -49,9 +47,11 @@ const SPEC: Spec = {
     "--thread-harness": null,
     "--replace-thread": null,
     "--now": null,
+    "--needs-owner": null,
   },
   switches: ["--no-needs-owner", "--new", "--json"],
   required: [],
+  exclusive: [["--needs-owner", "--no-needs-owner"]],
 };
 
 function ownerAction(plan: Plan, env: PlansEnv, decision: string): string {
@@ -89,20 +89,8 @@ function checkAfter(layout: Layout, target: Row, changes: Map<string, string>): 
 }
 
 /** Defers unported state-change side effects; true when the retro advisory reads the ledger. */
-function stateEffects(
-  host: m.Host,
-  plan: Plan,
-  row: Row,
-  changes: Map<string, string>,
-  nextKind: string | undefined,
-): boolean {
+function stateEffects(host: m.Host, plan: Plan, row: Row, nextKind: string | undefined): boolean {
   const wasDone = stateKind(row.state, host.folded) === "done";
-  if (
-    wasDone &&
-    nextKind !== "done" &&
-    OWNER.exec(changes.get("owner") ?? row.owner)?.[2] !== undefined
-  )
-    deferNow("reopening owner question writes local asked_at");
   if (nextKind !== "done") return false;
   if (m.openRequests(plan.path).some((request) => request.item === row.id))
     deferNow("closing the item retires its dispatch receipts");
@@ -135,21 +123,30 @@ function validateItem(
     assignThreads(found.row, columns, threads, changes) ?? checkAfter(layout, found.row, changes);
   if (bad !== undefined) return { result: handled(1, [`action: ${bad}`]) };
   const nextKind = stateKind(state ?? found.row.state, host.folded);
-  const blocked = state !== undefined && (nextKind === "blocked" || nextKind === "needs-owner");
-  const retro = state !== undefined && stateEffects(host, plan, found.row, changes, nextKind);
-  return { found, nextState: state ?? found.row.state, nextKind, retro, blocked };
+  const blocked =
+    asksOwner(changes) ||
+    (state !== undefined && (nextKind === "blocked" || nextKind === "needs-owner"));
+  const retro = state !== undefined && stateEffects(host, plan, found.row, nextKind);
+  const reopens = nextKind !== "done" && stateKind(found.row.state, host.folded) === "done";
+  return { found, nextState: state ?? found.row.state, nextKind, retro, blocked, reopens };
 }
+
+/** `"; ".join(filter(None, (blocked, retro)))`: the blocked advisory, then the retro advisory. */
+const joined = (...lines: (string | undefined)[]): string | undefined =>
+  lines.filter((line) => line !== undefined).join("; ") || undefined;
 
 /** The columns the changed row needs and the table lacks, in the order the oracle appends them. */
 const addedColumns = (extra: ReadonlyMap<string, number>, changes: Map<string, string>): string[] =>
-  ["threads", "thread_harnesses"].filter((key) => changes.has(key) && !extra.has(key));
+  ["threads", "thread_harnesses", "asked_at", "rejected_decisions"].filter(
+    (key) => changes.has(key) && !extra.has(key),
+  );
 
 function applyItem(
   env: PlansEnv,
   host: m.Host,
   sel: string,
   changes: Map<string, string>,
-  stamp: string,
+  { stamp, local }: m.Now,
   creates: boolean,
   json: boolean,
   given: ThreadFlags,
@@ -170,6 +167,7 @@ function applyItem(
     const columns = new Map([...layout.columns, ...extra]);
     const c = validateItem(host, plan, layout, sel, fields, creates, given, columns);
     if (c.result !== undefined) return { result: c.result };
+    reviseQuestion(c.found.row, extra, fields, c.reopens, local);
     const ref = fields.get("ref") ?? m.cellOf(c.found.row, layout.columns, "ref");
     if (!json && (fields.has("state") || fields.has("owner")))
       m.requireNoRoute(env, plan, ref, host);
@@ -188,7 +186,7 @@ function applyItem(
       unblocks: host.unblocks,
     });
     const at = [plan, layout, c.found.row, ref] as const;
-    const advisory = c.blocked ? warn(at) : c.retro ? advise(plan) : undefined;
+    const advisory = joined(c.blocked ? warn(at) : undefined, c.retro ? advise(plan) : undefined);
     const answer = answerOf(env, plan, c, threads, decisions, json, advisory);
     return { result: answer, lines };
   };
@@ -241,30 +239,6 @@ function answerOf(
   ]);
 }
 
-/** The row fields the flags set, before the oracle's whitespace strip. */
-function changesOf(flags: Flags, ids: readonly string[] | undefined): Map<string, string> {
-  const changes = new Map<string, string>();
-  for (const k of ["state", "note", "ref", "after"] as const)
-    if (typeof flags.get(`--${k}`) === "string") changes.set(k, String(flags.get(`--${k}`)));
-  if (ids !== undefined) changes.set("threads", threadsCell(ids));
-  if (flags.has("--no-needs-owner")) changes.set("owner", "no");
-  return changes;
-}
-
-/** The first flag value the oracle refuses, before it strips them. */
-function badValue(changes: Map<string, string>, threads: ThreadFlags): string | undefined {
-  const bad = badThreads(threads);
-  if (bad !== undefined) return bad;
-  if ([...changes.values()].some((v) => v !== "" && !m.pyPrintable(v)))
-    return "use single-line item values";
-  return undefined;
-}
-
-/** The oracle's strip of every value. */
-function stripValues(changes: Map<string, string>): void {
-  for (const [k, v] of changes) changes.set(k, pyStrip(v));
-}
-
 /**
  * `item <plan> <id> --json` without a change: the row, read unlocked, and nothing written. A plan
  * that is not written gets no Owner thread advice (`_item_owner_action`).
@@ -298,7 +272,7 @@ function itemResult(
   path: string | undefined,
   item: string,
   changes: Map<string, string>,
-  stamp: string,
+  now: m.Now,
   flags: Flags,
   threads: ThreadFlags,
 ): CommandResult {
@@ -307,13 +281,13 @@ function itemResult(
   const [json, creates] = [flags.has("--json"), flags.has("--new")];
   if (json && !creates && changes.size === 0)
     return readPlan(env, path, (plan) => readItem(host, plan, env, item));
-  return editPlan(env, path, applyItem(env, host, item, changes, stamp, creates, json, threads));
+  return editPlan(env, path, applyItem(env, host, item, changes, now, creates, json, threads));
 }
 
 /**
  * `orch.py item <plan> <id-or-title>` mutations on an existing row of a UTF-8 plan file.
- * The modes (`ready` is `item-ready.ts`), URL `--ref` (`://`), `--needs-owner`, `--dispatch`,
- * `--complete-event`, `--from`, `--by-ref`, and blocked/needs-owner advisories defer.
+ * The modes (`ready` is `item-ready.ts`), URL `--ref` (`://`), `--dispatch`, `--complete-event`,
+ * `--from` and `--by-ref` defer.
  */
 export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
   return guarded(() => {
@@ -338,11 +312,11 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     if (typeof refRaw === "string" && refRaw.includes("://"))
       deferNow("--ref URL needs Python credential sanitizer");
     if (extras.length > 0) return unrecognized(sel, extras, env);
-    const { stamp } = m.parseNow(flags.get("--now"), env);
+    const now = m.parseNow(flags.get("--now"), env);
     const host = m.itemHost(env);
     const path = locateNamed(env, name);
     if (path === undefined && !plainName(name)) return runItem(argv, env);
-    const changes = changesOf(flags, taken.ids);
+    const changes = changesOf(flags, taken.ids, now.local);
     const bad = badValue(changes, threads);
     if (bad !== undefined) return fin(handled(1, [`action: ${bad}`]));
     stripValues(changes);
@@ -350,7 +324,7 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     if (item === "" || !m.pyPrintable(sel))
       return fin(handled(1, ["action: give the item a single-line title or ID"]));
     try {
-      return fin(itemResult(env, host, path, item, changes, stamp, flags, threads));
+      return fin(itemResult(env, host, path, item, changes, now, flags, threads));
     } catch (error) {
       if (error instanceof Unsupported) return runItem(argv, env);
       throw error;

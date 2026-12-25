@@ -1333,7 +1333,7 @@
   },
   {
     "args": ["item", "harvest", "item-7", "--state", "blocked", "--needs-owner", "pick one"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
