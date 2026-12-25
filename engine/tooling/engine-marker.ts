@@ -140,25 +140,8 @@ export function evaluateMarker(root: string, options: MarkerOptions = {}): Marke
   const baseMarkers = readMarkers(root, mergeBase);
   const headMarkers = readMarkers(root, headRef === "HEAD" ? undefined : headRef);
   const added = [...headMarkers].some((name) => !baseMarkers.has(name));
-  const reverted = [...baseMarkers]
-    .filter((name) => !headMarkers.has(name))
-    .some((name) => {
-      const parent =
-        runGit(root, [
-          "log",
-          "-n",
-          "1",
-          "--diff-filter=A",
-          "--format=%P",
-          mergeBase,
-          "--",
-          `${MARKER_DIR}/${name}`,
-        ])
-          .trim()
-          .split(/\s+/u)[0] ?? "";
-      return parent !== "" && hashCommit(parent) === headHash;
-    });
-  if (added || reverted) return { status: "ok", headHash, baseHash, markerPath };
+  const removed = [...baseMarkers].some((name) => !headMarkers.has(name));
+  if (added || removed) return { status: "ok", headHash, baseHash, markerPath };
   return {
     status: "missing",
     headHash,

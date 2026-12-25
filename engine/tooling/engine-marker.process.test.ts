@@ -314,6 +314,8 @@ void test("revert of A after B merged passes in full and shallow (--depth 1) clo
     "--quiet",
     "--depth",
     "1",
+    "--branch",
+    "main",
     "--no-local",
     `file://${root}`,
     shallow,
