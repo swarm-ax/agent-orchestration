@@ -246,7 +246,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   const mr = f.mergedResult({ ...m0, env: o.env, cwd: o.cwd, probe: o.probe ?? f.probeGh });
   const p0 = { ...p, parsed, assets, harness: ld.optStr(a, "current_harness") ?? null };
   const policy = { ...p0, ledgerPath: lp, now: nowOf(p.now), targetPolicy: parsed };
-  const evidence = { ...ev, catalog: (ev.catalog as p8b.Cat) ?? null, chain };
+  const evidence = { ...ev, catalog: ev.catalog ?? null, chain };
   const preflight = { clearing, prepared, policySource: null };
   const i1 = { a, preflight, policy, evidence, approval: app };
   const i2 = { waivedVerification: pre.gateInputs.waived_verification, capRecovery: cap[0] };
