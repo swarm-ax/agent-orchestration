@@ -1,0 +1,104 @@
+// Real Git, file-read, and compatibility ports for `orch.py scope`, wired through Slice B.
+// `--task`, `--author`/`--author-role`/`--ref` implementation receipts, and policy compatibility
+// warnings stay silent Defer (zero output, zero writes, unmutated argv, no lockfile).
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+import { spawnTextExec, type Exec } from "../../core/entry.ts";
+import { parseScope } from "../shared/namespace.ts";
+import { globRegExp } from "./glob.ts";
+import { isSafeRef, reviewGit } from "./refs.ts";
+import { compatibility } from "./round-policy.ts";
+import { runScope, type ScopeRequest } from "./scope.ts";
+
+export interface ScopeCommandContext {
+  cwd: string;
+  env: Readonly<Record<string, string | undefined>>;
+  home?: string | undefined;
+  exec?: Exec | undefined;
+}
+
+export type ScopeCommandResult =
+  | { status: "handled"; exitCode: number; stdout: string; stderr: string }
+  | { status: "defer"; reason: string };
+
+const defer = (reason: string): ScopeCommandResult => ({ status: "defer", reason });
+
+function readUntracked(root: string, path: string): Uint8Array {
+  const target = join(root, path);
+  if (!statSync(target).isFile()) throw new Error("not a regular file");
+  return readFileSync(target);
+}
+
+function readExpect(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return [];
+  const patterns: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    try {
+      globRegExp(item);
+    } catch {
+      return undefined;
+    }
+    patterns.push(item);
+  }
+  return patterns;
+}
+
+function deferReason(ns: Readonly<Record<string, unknown>>): string | undefined {
+  if (ns.task !== null) return "scope --task needs Python";
+  if (ns.idempotency_key !== undefined) return "scope --idempotency-key needs Python";
+  if (ns.author !== null || ns.author_role !== null || ns.ref !== null || ns.ledger !== null) {
+    return "scope implementation receipt needs Python";
+  }
+  return undefined;
+}
+
+/** Runs `scope` over real git and filesystem ports, deferring unported routes silently. */
+export function runScopeCommand(
+  argv: readonly string[],
+  ctx: ScopeCommandContext,
+): ScopeCommandResult {
+  const parsed = parseScope(["scope", ...argv], { cwd: ctx.cwd, home: ctx.home });
+  if (parsed.status !== "ok") return parsed;
+  const ns = parsed.namespace;
+  const skip = deferReason(ns);
+  if (skip !== undefined) return defer(skip);
+  const base = ns.base;
+  if (typeof base !== "string" || !isSafeRef(base)) return defer("scope unsafe base needs Python");
+  const expect = readExpect(ns.expect);
+  if (expect === undefined) return defer("scope invalid --expect glob needs Python");
+  const root = typeof ns.repo === "string" && ns.repo !== "" ? ns.repo : ctx.cwd;
+  try {
+    compatibility(root, { ...ctx.env });
+  } catch {
+    return defer("scope compatibility warning needs Python");
+  }
+  const request: ScopeRequest = {
+    base,
+    head: typeof ns.head === "string" ? ns.head : undefined,
+    maxFiles: typeof ns.max_files === "number" ? ns.max_files : undefined,
+    maxLines: typeof ns.max_lines === "number" ? ns.max_lines : undefined,
+    expect,
+    full: ns.full === true,
+  };
+  const git = reviewGit(ctx.exec ?? spawnTextExec, {
+    cwd: root,
+    env: ctx.env,
+    keepEnv: ["GIT_*"],
+  });
+  try {
+    const outcome = runScope(git, (path) => readUntracked(root, path), request);
+    if (outcome.lines[0]?.includes("(criss-cross history)") === true) {
+      return defer("scope criss-cross history needs Python");
+    }
+    return {
+      status: "handled",
+      exitCode: outcome.code,
+      stdout: outcome.lines.map((line) => `${line}\n`).join(""),
+      stderr: "",
+    };
+  } catch {
+    return defer("scope diff needs Python");
+  }
+}

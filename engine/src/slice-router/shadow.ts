@@ -20,6 +20,16 @@ const HISTORY_FLAGS: ReadonlySet<string> = new Set([
   "--full",
   "--now",
 ]);
+const SCOPE_FLAGS: ReadonlySet<string> = new Set([
+  "--base",
+  "--head",
+  "--max-files",
+  "--max-lines",
+  "--expect",
+  "--repo",
+  "--repo-dir",
+  "--full",
+]);
 const every: Accepts = () => true;
 
 /**
@@ -41,6 +51,14 @@ const FORMS: ReadonlyMap<string, { accepts: Accepts; n: number }> = new Map([
     },
   ],
   ["check", { accepts: every, n: 10 }],
+  [
+    "scope",
+    {
+      accepts: (argv: readonly string[]) =>
+        argv.every((arg) => !arg.startsWith("-") || SCOPE_FLAGS.has(arg.split("=")[0] ?? "")),
+      n: 10,
+    },
+  ],
 ]);
 
 function shadowed([command = "", ...argv]: readonly string[]): boolean {
