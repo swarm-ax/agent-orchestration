@@ -1,5 +1,7 @@
 import { resolve } from "node:path";
 
+import { logAssets } from "../commands/ledger/log-assets.ts";
+import { repoOf } from "../commands/ledger/log-repo.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
@@ -31,6 +33,10 @@ const HANDBACK: Spec = {
 /** What `shlex.join` leaves unquoted, so a corrective command shows the value as typed. */
 const unquoted = pythonRegex(String.raw`^[A-Za-z0-9@%+=:,./-]+\Z`);
 
+/** Python's `shlex.quote` for printable ASCII command arguments. */
+const shlexQuote = (part: string): string =>
+  part === "" ? "''" : unquoted.test(part) ? part : `'${part.replaceAll("'", "'\"'\"'")}'`;
+
 /** The corrective command the unreadable-report refusal prints (`orch.py handback ...`). */
 function rerun(flags: Flags, designBlock = true): string {
   const parts = [
@@ -45,14 +51,12 @@ function rerun(flags: Flags, designBlock = true): string {
   if (designBlock && flags.has("--design-block")) parts.push("--design-block");
   for (const name of ["--run-id", "--receipt"])
     if (flags.has(name)) parts.push(name, text(flags, name));
-  if (!parts.every((part) => unquoted.test(part)))
-    deferNow("the corrective command needs shell quoting");
-  return parts.join(" ");
+  return parts.map(shlexQuote).join(" ");
 }
 
 /**
- * `orch.py handback` without assets: the flag refusals, a query with no archived receipt, a report
- * file that does not exist, and a `DONE` or `ESCALATE` report without a receipt. Anything that
+ * `orch.py handback`: flag refusals, a query with no archived receipt, a missing report file, and
+ * non-logging reports without a receipt (including on real hosts with `assets.yaml`). Anything that
  * records a row or runs the receipt engine defers.
  */
 export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
@@ -76,11 +80,12 @@ export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerComm
       requireEmptySandbox(env);
       return handled(1, [`action: make '${report}' a readable report and rerun ${rerun(flags)}`]);
     }
-    if (!unquoted.test(report)) deferNow("report path needs quoting");
     // A sidecar refusal reads the ledger first; every other report reads only the assets.
+    let repoKey: ((name: string) => string) | undefined;
     if (flags.has("--receipt")) requireEmptySandbox(env);
-    else if (env.assetsPath.startsWith("~") || !isAbsent(resolve(env.cwd, env.assetsPath)))
-      deferNow("assets present or unreadable");
+    else if (env.assetsPath.startsWith("~")) deferNow("assets present or unreadable");
+    else if (!isAbsent(resolve(env.cwd, env.assetsPath)))
+      repoKey = logAssets(env.cwd, env.assetsPath, env.env ?? {}, true).repoKey;
     return handbackReport(env, {
       ref,
       report,
@@ -89,6 +94,7 @@ export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerComm
       runId: text(flags, "--run-id"),
       receipt: text(flags, "--receipt"),
       rerun: () => rerun(flags, false),
+      fallbackRepo: (root) => repoOf("", { cwd: root, env: env.env ?? {} }, repoKey).toLowerCase(),
     });
   });
 }

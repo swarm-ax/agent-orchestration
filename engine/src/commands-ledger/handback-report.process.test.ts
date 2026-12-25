@@ -218,10 +218,12 @@ await test("a missing receipt sidecar is refused like Python", () => {
 const REAL_ASSETS =
   "providers:\n  - id: openai\npreferences:\n  ledger:\n    repo_aliases:\n      legacy: proj\n";
 
+const delivery = `PR ${URL_A}, head 0123abc, checks green\n`;
+
 await test("real host with assets.yaml present handles DONE and ESCALATE reports", () => {
   for (const status of ["STATUS: DONE", "STATUS: ESCALATE"]) {
     for (const flags of flagSets) {
-      compare(`${status}\n${bodies.delivery}`, flags, { assets: REAL_ASSETS });
+      compare(`${status}\n${delivery}`, flags, { assets: REAL_ASSETS });
     }
   }
   compare("STATUS: DONE\n", ["--expect-pr"], { assets: REAL_ASSETS });
@@ -229,8 +231,8 @@ await test("real host with assets.yaml present handles DONE and ESCALATE reports
 
 await test("report path needing shell quoting is handled and matches shlex.quote", () => {
   for (const reportName of ["my report.md", "it's.md"]) {
-    compare(`STATUS: DONE\n${bodies.delivery}`, [], { reportName, assets: REAL_ASSETS });
-    compare(`STATUS: DONE\n${bodies.delivery}`, ["--design-block"], {
+    compare(`STATUS: DONE\n${delivery}`, [], { reportName, assets: REAL_ASSETS });
+    compare(`STATUS: DONE\n${delivery}`, ["--design-block"], {
       reportName,
       assets: REAL_ASSETS,
     });
@@ -240,15 +242,15 @@ await test("report path needing shell quoting is handled and matches shlex.quote
 await test("no status line without --expect-pr or with detected delivery is handled", () => {
   compare("no status here\n", [], { assets: REAL_ASSETS });
   compare("no status here\n", ["--design-block"], { assets: REAL_ASSETS });
-  compare(bodies.delivery, [], { assets: REAL_ASSETS });
-  compare(bodies.delivery, ["--expect-pr"], { assets: REAL_ASSETS });
-  compare(bodies.delivery, ["--design-block"], { assets: REAL_ASSETS });
+  compare(delivery, [], { assets: REAL_ASSETS });
+  compare(delivery, ["--expect-pr"], { assets: REAL_ASSETS });
+  compare(delivery, ["--design-block"], { assets: REAL_ASSETS });
   compare("head 0123abc\n", ["--expect-pr"], { assets: REAL_ASSETS });
 });
 
 await test("run-id validation matches Python for percent-encoded and invalid values", () => {
-  compare(`STATUS: DONE\n${bodies.delivery}`, ["--run-id", "run%3A1"], { assets: REAL_ASSETS });
-  compare(`STATUS: DONE\n${bodies.delivery}`, ["--run-id", "ns/run:1"], { assets: REAL_ASSETS });
+  compare(`STATUS: DONE\n${delivery}`, ["--run-id", "run%3A1"], { assets: REAL_ASSETS });
+  compare(`STATUS: DONE\n${delivery}`, ["--run-id", "ns/run:1"], { assets: REAL_ASSETS });
   compare("STATUS: DONE\n", ["--run-id", "a b"], { assets: REAL_ASSETS });
 });
 
@@ -256,7 +258,7 @@ await test("missing remotes with --expect-pr fall back to checkout Repo-name pol
   const box = sandbox(`STATUS: DONE\nPR ${URL_A}, head 0123abc\n`, { assets: REAL_ASSETS });
   try {
     spawnSync("git", ["remote", "remove", "origin"], { cwd: box.work, env: box.env });
-    writeFileSync(join(box.work, "AGENTS.md"), "# AGENTS.md\n\n- Repo-name: proj\n");
+    writeFileSync(join(box.work, "AGENTS.md"), "## Orchestration\n\n- Repo-name: proj\n");
     const args = ["--ref", "task-1", "--report", "r.md", "--expect-pr"];
     const actual = runLedgerCommand("handback", args, box.paths);
     const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
@@ -284,7 +286,7 @@ const deferred: Array<[string, string | Buffer, string[], string?, string?]> = [
   ["not UTF-8", Buffer.from([0x53, 0xff]), []],
   ["huge", `STATUS: DONE\n${"x".repeat(300_000)}`, []],
   ["non-ASCII url", "STATUS: DONE\nhttps://github.com/ñ/proj/pull/3\n", []],
-  ["invalid assets.yaml", "STATUS: DONE\n", [], "not: [valid: yaml\n"],
+  ["invalid assets.yaml", "STATUS: DONE\n", [], "- id: codex\n"],
 ];
 for (const [name, report, flags, assets] of deferred) {
   await test(`defers: ${name}`, () => {

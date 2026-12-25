@@ -396,9 +396,15 @@ const specs: Spec[] = [
     [["digest", "--from", "codex", "--input", "in.jsonl"]],
     { work: { "in.jsonl": "{}\n" } },
   ),
-  dfr("handback of a report", "report present", [["handback", "--ref", "x", "--report", "r.md"]], {
+  ro("handback of a report without status", [["handback", "--ref", "x", "--report", "r.md"]], {
     work: { "r.md": "text\n" },
   }),
+  dfr(
+    "handback of a blocked report",
+    "report present",
+    [["handback", "--ref", "x", "--report", "r.md"]],
+    { work: { "r.md": "STATUS: BLOCKED\n" } },
+  ),
   // Board: snapshot --from t3 and a batch tick over a plans folder write; board is a read.
   ro("snapshot --from t3 prints", [["snapshot", "--from", "t3", "l.json"]], { work: L }),
   mut("snapshot --from t3 --out", [["snapshot", "--from", "t3", "l.json", "--out", "s.json"]], {
