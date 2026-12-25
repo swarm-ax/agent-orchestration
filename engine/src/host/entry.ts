@@ -15,6 +15,7 @@ export {
   type DiscoverySource,
   type ParsedAvailableFile,
 } from "./discovery.ts";
+export { evaluateC6Guard, type CrossFamilyC6Context } from "./discovery-c6.ts";
 export {
   checkDiscoveryIntegrity,
   type DiscoveryIntegrityIssue,

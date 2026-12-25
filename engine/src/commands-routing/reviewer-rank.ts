@@ -37,7 +37,10 @@ export type RankCall = {
  * Cut 6 records it. `candidates` and `scoreBreakdown` list the rungs that meet the tier, the chosen
  * one first. A chosen offer with a tier advisory of its own defers, so `notes` hold none.
  */
+export type { CrossFamilyC6Context } from "../host/discovery-c6.ts";
+export { reviewerItemC6 } from "./select-c6.ts";
 export type Pick = {
+  stage: 1 | 2 | 3;
   pair: string;
   poolId: string;
   catalogId: string;
@@ -289,6 +292,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
     const account = shared(row.pair).slice(0, shared(row.pair).indexOf(":"));
     const id = models.providerState(assets, account, now).pool.get("id");
     return {
+      stage,
       pair: row.pair,
       poolId: typeof id === "string" ? id : account,
       catalogId: row.id,

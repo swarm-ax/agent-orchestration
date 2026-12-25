@@ -211,8 +211,10 @@ void test("R2-1: URL in --ref keeps hold and cache injection active on all four 
       const env = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine });
       for (const [label, args] of held) {
         const r = runEntry(CLI, args, fx.dir, env);
-        assert.equal(r.status, 1, `${engine} ${label}: out=${r.stdout} err=${r.stderr}`);
-        assert.ok(r.stdout.includes("active sibling account(s) omitted"), `${label}: ${r.stdout}`);
+        const py = runPy(args, fx.dir, env);
+        assert.equal(r.status, py.status, `${engine} ${label}: out=${r.stdout} err=${r.stderr}`);
+        assert.equal(r.stdout, py.stdout, `${engine} ${label}: stdout mismatch`);
+        assert.ok(r.stderr.includes("active sibling account(s) omitted"), `${label}: ${r.stderr}`);
       }
       const noCache = runEntry(NATIVE, sel, fx.dir, env);
       assert.equal(noCache.status, 1, `${engine} native select URL missing cache`);
@@ -256,7 +258,7 @@ void test("R2-2: unique prefixes, repeated single-value flags, and dash values s
           "claude:claude-opus-5-5",
         ],
       ],
-      ["repeated --role", ["select", "--role", "implementer", "--role", "reviewer", ...sel, ...AV]],
+      ["repeated --role", ["select", "--role", "reviewer", "--role", "implementer", ...sel, ...AV]],
       ["repeated --ref", ["land-check", "--ref", "a", "--ref", "b", "--risk", "low", ...AV]],
       ["repeated --findings", [...ESC, "--findings", "1", "--findings", "2", ...AV]],
       ["dash -1", ["select", "--ref", "-1", ...sel, ...AV]],
@@ -318,15 +320,15 @@ void test("R2-2: unique prefixes, repeated single-value flags, and dash values s
 
     const env = isoEnv(fx.dir, fx.sib, { AO_ENGINE: "ts" });
     for (const [label, args] of guardedHold) {
-      let out = "";
+      let err = "";
       const res = applyDiscoveryBridge(args, {
         env,
         cwd: fx.dir,
-        stdout: (s) => (out += s),
-        stderr: () => {},
+        stdout: () => {},
+        stderr: (s) => (err += s),
       });
-      assert.equal(res.status, "exit", `${label}: expected held exit, got ${res.status}`);
-      assert.ok(out.includes("active sibling account(s) omitted"), `${label}: ${out}`);
+      assert.equal(res.status, "run", `${label}: expected advisory run, got ${res.status}`);
+      assert.ok(err.includes("active sibling account(s) omitted"), `${label}: ${err}`);
     }
     const stateDir = join(fx.dir, "state-r22");
     const cache = writeFreshCache(stateDir, SIBLING_ASSETS);
@@ -355,14 +357,16 @@ void test("R2-3: launch -- <spec> stays guarded on hold and cache injection; 2 t
       for (const [eLabel, entry] of ENTRIES) {
         for (const [label, args] of heldArgs) {
           const r = runEntry(entry, args, fx.dir, env);
+          const py = runPy(args, fx.dir, env);
           assert.equal(
             r.status,
-            1,
+            py.status,
             `${engine} ${eLabel} ${label}: out=${r.stdout} err=${r.stderr}`,
           );
+          assert.equal(r.stdout, py.stdout, `${engine} ${eLabel} ${label}: stdout mismatch`);
           assert.ok(
-            r.stdout.includes("active sibling account(s) omitted"),
-            `${label}: ${r.stdout}`,
+            r.stderr.includes("active sibling account(s) omitted"),
+            `${label}: ${r.stderr}`,
           );
         }
       }
@@ -400,18 +404,16 @@ void test("assets tilde expansion (~/) and missing/unexpandable explicit --asset
     for (const engine of ENGINES) {
       const noSibEnv = isoEnv(fx.dir, fx.noSib, { AO_ENGINE: engine });
       for (const [eLabel, entry] of ENTRIES) {
-        const held = runEntry(
-          entry,
-          ["select", "--assets", "~/alt-sib.yaml", ...sel, ...AV],
-          fx.dir,
-          noSibEnv,
-        );
+        const advArgs = ["select", "--assets", "~/alt-sib.yaml", ...sel, ...AV];
+        const adv = runEntry(entry, advArgs, fx.dir, noSibEnv);
+        const pyAdv = runPy(advArgs, fx.dir, noSibEnv);
         assert.equal(
-          held.status,
-          1,
-          `${engine} ${eLabel} ~/alt-sib: ${held.stdout} ${held.stderr}`,
+          adv.status,
+          pyAdv.status,
+          `${engine} ${eLabel} ~/alt-sib: ${adv.stdout} ${adv.stderr}`,
         );
-        assert.ok(held.stdout.includes("active sibling account(s) omitted"), held.stdout);
+        assert.equal(adv.stdout, pyAdv.stdout);
+        assert.ok(adv.stderr.includes("active sibling account(s) omitted"), adv.stderr);
       }
       const sibEnv = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine });
       assertMatchesPy(

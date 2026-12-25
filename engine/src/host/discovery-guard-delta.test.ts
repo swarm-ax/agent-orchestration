@@ -103,12 +103,13 @@ providers:
       assets,
       now: NOW,
     });
-    assert.equal(r2.kind, "held");
-    assert.ok(r2.stdout.includes("pool_gamma_1"));
-    assert.ok(!r2.stdout.includes("rerun without --available"));
-    assert.ok(r2.stdout.includes(`--available @${codexCache}`), r2.stdout);
-    assert.ok(!r2.stdout.includes(`or @${codexCache}`), r2.stdout);
-    assert.ok(r2.stdout.includes("available:"));
+    assert.equal(r2.kind, "admitted");
+    const r2Note = r2.offlineNote ?? "";
+    assert.ok(r2Note.includes("pool_gamma_1"));
+    assert.ok(!r2Note.includes("rerun without --available"));
+    assert.ok(r2Note.includes(`--available @${codexCache}`), r2Note);
+    assert.ok(!r2Note.includes(`or @${codexCache}`), r2Note);
+    assert.ok(r2Note.includes("available:"));
 
     const crossSiblingSpec = join(dir, "cross-sib.launch.yaml");
     writeFileSync(
@@ -124,9 +125,8 @@ providers:
       assets,
       now: NOW,
     });
-    assert.equal(r2Sib.kind, "held");
-    assert.ok(r2Sib.stdout.includes("pool_gamma_2"), r2Sib.stdout);
-    assert.ok(!r2Sib.stdout.includes("remove available:"), r2Sib.stdout);
+    assert.equal(r2Sib.kind, "admitted");
+    assert.equal(r2Sib.offlineNote, undefined);
 
     const dropFile = join(dir, "drop.json");
     writeFileSync(
@@ -144,8 +144,9 @@ providers:
       assets,
       now: NOW,
     });
-    assert.equal(r3.kind, "held");
-    assert.ok(!r3.stdout.includes("or pass --replace to overwrite"));
+    assert.equal(r3.kind, "admitted");
+    assert.ok(!(r3.offlineNote ?? "").includes("or pass --replace to overwrite"));
+    assert.ok((r3.offlineNote ?? "").includes("pool_beta_1"));
 
     const partialSpec = join(dir, "partial.launch.yaml");
     writeFileSync(partialSpec, "available: pool_alpha_1:m1\n", "utf8");
@@ -157,9 +158,10 @@ providers:
       assets,
       now: NOW,
     });
-    assert.equal(r4.kind, "held");
-    assert.ok(!r4.stdout.includes("rerun without --available"));
-    assert.ok(r4.stdout.includes("available:"));
+    assert.equal(r4.kind, "admitted");
+    const r4Note = r4.offlineNote ?? "";
+    assert.ok(!r4Note.includes("rerun without --available"));
+    assert.ok(r4Note.includes("available:"));
   });
 });
 

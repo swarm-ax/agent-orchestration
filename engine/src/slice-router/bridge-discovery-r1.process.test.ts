@@ -371,7 +371,7 @@ void test("F2: hold action with --assets X carries shell-quoted --assets X and r
         );
         assert.equal(unblocked.stdout, expected.stdout);
 
-        const regHeld = runEntry(
+        const regAdv = runEntry(
           entry,
           [
             "select",
@@ -387,12 +387,40 @@ void test("F2: hold action with --assets X carries shell-quoted --assets X and r
           fx.dir,
           env,
         );
-        assert.equal(regHeld.status, 1, `${engine} ${eLabel} reg: ${regHeld.stdout}`);
-        assert.ok(
-          regHeld.stdout.includes("scripts/orch discover --from <file> --replace"),
-          regHeld.stdout,
+        const dropPy = runPy(
+          [
+            "select",
+            "--assets",
+            fx.custom,
+            "--available",
+            `@${dropFile}`,
+            "--complexity",
+            "standard",
+            "--risk",
+            "low",
+          ],
+          fx.dir,
+          env,
         );
-        runDiscoverFromAction(regHeld.stdout, dropFile, env);
+        assert.equal(regAdv.status, dropPy.status, `${engine} ${eLabel} reg: ${regAdv.stdout}`);
+        assert.equal(regAdv.stdout, dropPy.stdout);
+        assert.ok(regAdv.stderr.startsWith("note:"), regAdv.stderr);
+        assert.ok(regAdv.stderr.includes("codex"), regAdv.stderr);
+        const discHeld = runEntry(
+          entry,
+          ["discover", "--from", dropFile, "--assets", fx.custom],
+          fx.dir,
+          env,
+        );
+        assert.equal(discHeld.status, 1, `${engine} ${eLabel} discover reg: ${discHeld.stdout}`);
+        assert.ok(discHeld.stdout.includes("--replace"), discHeld.stdout);
+        const discRep = runEntry(
+          entry,
+          ["discover", "--from", dropFile, "--replace", "--assets", fx.custom],
+          fx.dir,
+          env,
+        );
+        assert.equal(discRep.status, 0, `${engine} ${eLabel} discover replace: ${discRep.stdout}`);
         const afterReplace = runEntry(entry, selectArgs, fx.dir, env);
         assert.equal(
           afterReplace.status,

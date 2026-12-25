@@ -174,13 +174,13 @@ function assertSiblingHeld(
     ...env,
     PATH: `${fx.binDir}:${process.env.PATH ?? ""}`,
   });
-  assert.equal(r.status, 1, `${label}: stdout=${r.stdout} stderr=${r.stderr}`);
+  assert.equal(r.status, 0, `${label}: stdout=${r.stdout} stderr=${r.stderr}`);
   assert.ok(
-    r.stdout.includes("active sibling account(s) omitted from discovery: claude_extra"),
-    `${label}: ${r.stdout}`,
+    r.stderr.includes("active sibling account(s) omitted from discovery: claude_extra"),
+    `${label}: ${r.stderr}`,
   );
-  assert.ok(r.stdout.includes("action:"), `${label}: ${r.stdout}`);
-  assert.equal(existsSync(fx.logFile), false, `${label}: Python must not run`);
+  assert.ok(r.stderr.startsWith("note:"), `${label}: ${r.stderr}`);
+  assert.equal(existsSync(fx.logFile), true, `${label}: explicit --available runs Python`);
 }
 
 void test("row 1 (F5): default has sibling, --assets X without it dispatches as on base", () => {

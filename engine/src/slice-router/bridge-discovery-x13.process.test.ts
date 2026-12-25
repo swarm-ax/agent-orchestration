@@ -130,10 +130,9 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
         encoding: "utf8",
         env: isoEnv(dir, assets, binDir, extra),
       });
-      assert.equal(r.status, 1, `${label}: stdout=${r.stdout} stderr=${r.stderr}`);
-      assert.ok(r.stdout.includes("error:"), `${label}: ${r.stdout}`);
-      assert.ok(r.stdout.includes("action:"), `${label}: ${r.stdout}`);
-      assert.equal(existsSync(logFile), false, `${label}: Python must not be called`);
+      assert.equal(r.status, 0, `${label}: stdout=${r.stdout} stderr=${r.stderr}`);
+      assert.ok(r.stderr.startsWith("note:"), `${label}: ${r.stderr}`);
+      assert.equal(existsSync(logFile), true, `${label}: explicit --available runs Python`);
     };
 
     const escArgs =
@@ -503,14 +502,15 @@ void test("X1 & X2 through cli.ts and native.ts: invalid cache segment passes th
       );
 
       rmSync(logFile, { force: true });
-      const rHold = spawnSync(
+      const rAdv = spawnSync(
         process.execPath,
         [entry, ...x2Esc, "--available", "claude:claude-opus-5-5"],
         { cwd: dir, encoding: "utf8", env: { ...t3Env, AO_ENGINE: "ts" } },
       );
-      assert.equal(rHold.status, 1, `${label} hold: stdout=${rHold.stdout} stderr=${rHold.stderr}`);
-      assert.ok(rHold.stdout.includes("codex"), rHold.stdout);
-      assert.equal(existsSync(logFile), false, `${label} hold must not run Python`);
+      assert.equal(rAdv.status, 0, `${label} adv: stdout=${rAdv.stdout} stderr=${rAdv.stderr}`);
+      assert.ok(rAdv.stderr.startsWith("note:"), rAdv.stderr);
+      assert.ok(rAdv.stderr.includes("codex"), rAdv.stderr);
+      assert.equal(existsSync(logFile), true, `${label} adv must run Python`);
     }
 
     let loadCalled = false;

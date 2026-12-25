@@ -191,13 +191,13 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
       }),
     );
 
-    // Partial inline select holds via cli.ts and native.ts without calling Python
+    // Partial inline select advises on stderr without holding via cli.ts and native.ts
     for (const [label, entry] of [
       ["cli.ts", CLI],
       ["native.ts", NATIVE],
     ] as const) {
       rmSync(logFile, { force: true });
-      const rHold = spawnSync(
+      const rAdv = spawnSync(
         process.execPath,
         [
           entry,
@@ -211,9 +211,9 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
         ],
         { cwd: dir, encoding: "utf8", env: t3TsEnv },
       );
-      assert.equal(rHold.status, 1, `${label}: stdout=${rHold.stdout} stderr=${rHold.stderr}`);
-      assert.ok(rHold.stdout.includes("error:") && rHold.stdout.includes("action:"), rHold.stdout);
-      assert.equal(existsSync(logFile), false, `${label}: hold must not call Python`);
+      assert.equal(rAdv.status, 0, `${label}: stdout=${rAdv.stdout} stderr=${rAdv.stderr}`);
+      assert.ok(rAdv.stderr.startsWith("note:"), `${label}: ${rAdv.stderr}`);
+      assert.equal(existsSync(logFile), true, `${label}: explicit --available reaches Python`);
     }
 
     // #1965: invalid harness/env + full @caps.json with canRunChildTask:false sibling reaches Python
@@ -267,7 +267,7 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
       assert.equal(existsSync(logFile), true, `#1965 ${label} full must reach Python`);
 
       rmSync(logFile, { force: true });
-      const rBad = spawnSync(
+      const rPart = spawnSync(
         process.execPath,
         [
           CLI,
@@ -281,8 +281,9 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
         ],
         { cwd: dir, encoding: "utf8", env: isoEnv(dir, assets, binDir, extra) },
       );
-      assert.equal(rBad.status, 1, `#1965 ${label} partial: stdout=${rBad.stdout}`);
-      assert.equal(existsSync(logFile), false, `#1965 ${label} partial must hold`);
+      assert.equal(rPart.status, 0, `#1965 ${label} partial: stdout=${rPart.stdout}`);
+      assert.ok(rPart.stderr.startsWith("note:"), `#1965 ${label} partial: ${rPart.stderr}`);
+      assert.equal(existsSync(logFile), true, `#1965 ${label} partial must reach Python`);
     }
 
     // Arguments after `--` in select do not throw and defer cleanly
