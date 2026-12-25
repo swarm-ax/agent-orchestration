@@ -82,7 +82,17 @@ class ValidateRouting(unittest.TestCase):
                       "needs.edited-metadata.outputs.rules_verified == 'true'", rules)
         before = rules.split("python3 -I tools/repo.py check-pr --base")[0]
         self.assertNotEqual(before, rules)
-        self.assertIn("      - run: pip install ruff==0.15.6\n      - name: Check required sections", before)
+        self.assertIn(
+            "      - run: pip install ruff==0.15.6\n"
+            "      - name: Find the diff base\n"
+            "        id: diff-base\n"
+            "        if: github.event_name == 'pull_request'\n"
+            "        env:\n"
+            "          EVENT_BASE: ${{ github.event.pull_request.base.sha }}\n"
+            "        run: python3 -I tools/ci_diff_base.py\n"
+            "      - name: Check required sections",
+            before,
+        )
         self.assertNotIn("if: env.METADATA_ONLY", before)
         aggregate = text.split("\n  validate:\n", 1)[1]
         self.assertIn("AO_METADATA: ${{ ((github.event.action == 'edited' && "
