@@ -31,7 +31,7 @@ export type DiscoveryCache = {
 };
 export type ParsedAvailableFile =
   | { ok: true; pairs: string[]; providers: DiscoveryProvider[] | undefined; capabilities: boolean }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; defer?: boolean };
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -52,6 +52,12 @@ const trimOpt = (v: string | undefined): string | undefined => pyStrip(v ?? "") 
 const isRec = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const posInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
+const pyTruthy = (v: unknown): boolean =>
+  Array.isArray(v)
+    ? v.length > 0
+    : isRec(v)
+      ? Object.keys(v).length > 0
+      : v !== undefined && v !== null && v !== false && v !== 0 && v !== "";
 const validSeg = (val: string, label: string): string => {
   if (!HARNESS_ID.test(val) || val.includes(".."))
     throw new Error(`invalid discovery ${label}: ${val}`);
@@ -88,12 +94,20 @@ export function discoveryCachePath(opts: {
   return join(state, "agent-orchestration", "discovery", `${h}${sfx}.json`);
 }
 
-/** Source TTL with optional preferences.discovery.ttl_seconds override (int or per-source map). */
-export function discoveryTtlSeconds(source: DiscoverySource, assets?: YamlMap): number {
+const rawTtl = (src: DiscoverySource, assets?: YamlMap): number => {
   const cfg = assets === undefined ? undefined : preference(assets, "discovery.ttl_seconds");
   if (posInt(cfg)) return cfg;
-  if (cfg instanceof Map && posInt(cfg.get(source))) return cfg.get(source) as number;
-  return DEFAULT_DISCOVERY_TTLS[source];
+  return cfg instanceof Map && posInt(cfg.get(src))
+    ? (cfg.get(src) as number)
+    : DEFAULT_DISCOVERY_TTLS[src];
+};
+
+/** Source TTL with optional preferences.discovery.ttl_seconds override; manual capped by verified TTLs. */
+export function discoveryTtlSeconds(source: DiscoverySource, assets?: YamlMap): number {
+  const ttl = rawTtl(source, assets);
+  return source !== "manual"
+    ? ttl
+    : Math.min(ttl, rawTtl("hook", assets), rawTtl("file", assets), rawTtl("declared", assets));
 }
 
 /** Hash of provider IDs and active/avoid status (immune to routine probe updates). */
@@ -109,33 +123,57 @@ export function assetsProvidersHash(assets: YamlMap | undefined): string {
   return createHash("sha256").update(JSON.stringify(rows), "utf8").digest("hex").slice(0, 16);
 }
 
+function parseProviderEntry(
+  e: Record<string, unknown>,
+  strictT3: boolean,
+): { provider?: DiscoveryProvider; odd: boolean } {
+  const pid = e.providerInstanceId;
+  if (
+    strictT3 &&
+    Object.hasOwn(e, "providerInstanceId") &&
+    (typeof pid !== "string" || pid.trim() === "")
+  )
+    return { odd: true };
+  const rawId = pid ?? e.id;
+  if (typeof rawId !== "string" || rawId.trim() === "") return { odd: false };
+  if (strictT3 && e.models !== undefined && e.models !== null && !Array.isArray(e.models))
+    return { odd: true };
+  const flag = strictT3
+    ? e.canRunChildTask === true
+    : typeof e.canRunChildTask === "boolean"
+      ? e.canRunChildTask
+      : e.can_run_child === true;
+  const canRun = flag && !pyTruthy(e.disabled) && e.enabled !== false;
+  const models = Array.isArray(e.models)
+    ? (e.models as unknown[])
+        .map((m): unknown => (isRec(m) ? m.id : m))
+        .filter((m): m is string => typeof m === "string" && m.trim() !== "")
+        .map((m) => m.trim())
+    : [];
+  return {
+    provider: { id: rawId.trim(), can_run_child: canRun, canRunChildTask: canRun, models },
+    odd: false,
+  };
+}
+
 /** Secret-free extraction of providers and supported pairs from capabilities/discovery JSON. */
-export function extractDiscoveryProviders(data: Record<string, unknown>): {
-  providers: DiscoveryProvider[];
-  pairs: string[];
-} {
+export function extractDiscoveryProviders(
+  data: Record<string, unknown>,
+  strictT3 = false,
+): { providers: DiscoveryProvider[]; pairs: string[]; odd: boolean } {
   const providers: DiscoveryProvider[] = [];
   const pairs: string[] = [];
+  let odd = false;
   for (const e of Array.isArray(data.providers) ? (data.providers as unknown[]) : []) {
     if (!isRec(e)) continue;
-    const rawId = e.providerInstanceId ?? e.id;
-    if (typeof rawId !== "string" || rawId.trim() === "") continue;
-    const id = rawId.trim();
-    const flag =
-      typeof e.canRunChildTask === "boolean"
-        ? e.canRunChildTask
-        : typeof e.can_run_child === "boolean" && e.can_run_child;
-    const canRun = flag && e.disabled !== true && e.enabled !== false;
-    const models = Array.isArray(e.models)
-      ? (e.models as unknown[])
-          .map((m): unknown => (isRec(m) ? m.id : m))
-          .filter((m): m is string => typeof m === "string" && m.trim() !== "")
-          .map((m) => m.trim())
-      : [];
-    providers.push({ id, can_run_child: canRun, canRunChildTask: canRun, models });
-    if (canRun) for (const m of models) pairs.push(`${id}:${m}`);
+    const res = parseProviderEntry(e, strictT3);
+    if (res.odd) odd = true;
+    if (res.provider === undefined) continue;
+    providers.push(res.provider);
+    if (res.provider.can_run_child)
+      for (const m of res.provider.models) pairs.push(`${res.provider.id}:${m}`);
   }
-  return { providers, pairs };
+  return { providers, pairs, odd };
 }
 
 /** Parse `--available @file` payload as orch.py `_expand_available` / `_t3_available_pairs` does. */
@@ -150,9 +188,12 @@ export function parseAvailableFileContent(pathLabel: string, text: string): Pars
     ok = false;
   }
   if ((s.startsWith("{") || s.startsWith("[")) && !ok)
-    return { ok: false, reason: `${pathLabel} (not valid JSON)` };
+    return text.includes("NaN") || text.includes("Infinity")
+      ? { ok: false, reason: "discovery JSON may use Python NaN/Infinity", defer: true }
+      : { ok: false, reason: `${pathLabel} (not valid JSON)` };
   if (ok && isRec(data) && Array.isArray(data.providers)) {
-    const { providers, pairs } = extractDiscoveryProviders(data);
+    const { providers, pairs, odd } = extractDiscoveryProviders(data, true);
+    if (odd) return { ok: false, reason: "capabilities JSON has odd provider shape", defer: true };
     return pairs.length === 0
       ? {
           ok: false,
@@ -182,9 +223,10 @@ export function buildDiscoveryCache(opts: {
 }): DiscoveryCache {
   const { providers, pairs } = extractDiscoveryProviders({ providers: opts.providers });
   const envId = trimOpt(opts.environmentId);
-  const cache: DiscoveryCache = {
+  return {
     schema: 1,
     harness: validSeg(opts.harness.trim(), "harness"),
+    ...(envId !== undefined ? { environment_id: validSeg(envId, "environment_id") } : {}),
     source: opts.source,
     verified: opts.source !== "manual",
     captured_at: (opts.now ?? new Date()).toISOString(),
@@ -193,8 +235,6 @@ export function buildDiscoveryCache(opts: {
     providers,
     pairs,
   };
-  if (envId !== undefined) cache.environment_id = validSeg(envId, "environment_id");
-  return cache;
 }
 
 /** Whether cache is within TTL and matches current assets_providers_hash. */
@@ -210,52 +250,55 @@ export function isDiscoveryCacheFresh(
   );
 }
 
-/** Read a discovery cache file without following symlinks or blocking on special files. */
-export function readDiscoveryCache(path: string): DiscoveryCache | undefined {
-  let fd: number;
-  try {
-    fd = fs.openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-  } catch {
+function decodeCacheRecord(raw: unknown): DiscoveryCache | undefined {
+  if (
+    !isRec(raw) ||
+    raw.schema !== 1 ||
+    !Array.isArray(raw.providers) ||
+    typeof raw.harness !== "string" ||
+    !HARNESS_ID.test(raw.harness) ||
+    typeof raw.source !== "string" ||
+    !SOURCES.has(raw.source) ||
+    typeof raw.verified !== "boolean" ||
+    typeof raw.captured_at !== "string" ||
+    !Number.isFinite(Date.parse(raw.captured_at)) ||
+    !posInt(raw.ttl_seconds) ||
+    typeof raw.assets_providers_hash !== "string"
+  )
     return undefined;
-  }
+  const { providers, pairs } = extractDiscoveryProviders(raw);
+  const envId =
+    typeof raw.environment_id === "string" && HARNESS_ID.test(raw.environment_id)
+      ? raw.environment_id
+      : undefined;
+  return {
+    schema: 1,
+    harness: raw.harness,
+    ...(envId !== undefined ? { environment_id: envId } : {}),
+    source: raw.source as DiscoverySource,
+    verified: raw.verified,
+    captured_at: raw.captured_at,
+    ttl_seconds: raw.ttl_seconds,
+    assets_providers_hash: raw.assets_providers_hash,
+    providers,
+    pairs,
+  };
+}
+
+/** Read a discovery cache file without following symlinks or opening special files (FIFOs). */
+export function readDiscoveryCache(path: string): DiscoveryCache | undefined {
+  let fd: number | undefined;
   try {
-    const info = fs.fstatSync(fd);
+    const info = fs.lstatSync(path);
     if (!info.isFile() || info.size > MAX_BYTES) return undefined;
-    const raw: unknown = JSON.parse(fs.readFileSync(fd, "utf8"));
-    if (
-      !isRec(raw) ||
-      raw.schema !== 1 ||
-      !Array.isArray(raw.providers) ||
-      typeof raw.harness !== "string" ||
-      !HARNESS_ID.test(raw.harness) ||
-      typeof raw.source !== "string" ||
-      !SOURCES.has(raw.source) ||
-      typeof raw.verified !== "boolean" ||
-      typeof raw.captured_at !== "string" ||
-      !Number.isFinite(Date.parse(raw.captured_at)) ||
-      !posInt(raw.ttl_seconds) ||
-      typeof raw.assets_providers_hash !== "string"
-    )
-      return undefined;
-    const { providers, pairs } = extractDiscoveryProviders(raw);
-    const cache: DiscoveryCache = {
-      schema: 1,
-      harness: raw.harness,
-      source: raw.source as DiscoverySource,
-      verified: raw.verified,
-      captured_at: raw.captured_at,
-      ttl_seconds: raw.ttl_seconds,
-      assets_providers_hash: raw.assets_providers_hash,
-      providers,
-      pairs,
-    };
-    if (typeof raw.environment_id === "string" && HARNESS_ID.test(raw.environment_id))
-      cache.environment_id = raw.environment_id;
-    return cache;
+    fd = fs.openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const fInfo = fs.fstatSync(fd);
+    if (!fInfo.isFile() || fInfo.size > MAX_BYTES) return undefined;
+    return decodeCacheRecord(JSON.parse(fs.readFileSync(fd, "utf8")));
   } catch {
     return undefined;
   } finally {
-    fs.closeSync(fd);
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -274,11 +317,7 @@ export function writeDiscoveryCache(path: string, cache: DiscoveryCache): void {
     fs.renameSync(tmp, path);
   } catch (err) {
     if (fd !== undefined) fs.closeSync(fd);
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      // Best-effort cleanup.
-    }
+    fs.rmSync(tmp, { force: true });
     throw err;
   }
 }

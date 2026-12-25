@@ -81,6 +81,16 @@ void test("discoveryTtlSeconds defaults by source and honors preferences.discove
   assert.equal(discoveryTtlSeconds("cli", perSource), 120);
   assert.equal(discoveryTtlSeconds("manual", perSource), 600);
   assert.equal(discoveryTtlSeconds("hook", perSource), 3600);
+
+  // F9: manual TTL override must never exceed verified sources' TTL.
+  const excessiveManual = yaml(
+    "preferences:\n  discovery:\n    ttl_seconds:\n      manual: 7200\n",
+  );
+  assert.equal(discoveryTtlSeconds("manual", excessiveManual), 3600);
+  const tighterVerified = yaml(
+    "preferences:\n  discovery:\n    ttl_seconds:\n      file: 900\n      manual: 1800\n",
+  );
+  assert.equal(discoveryTtlSeconds("manual", tighterVerified), 900);
 });
 
 void test("assetsProvidersHash and freshness invalidate on TTL expiry or provider add/avoid", () => {

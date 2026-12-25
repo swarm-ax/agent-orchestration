@@ -11,7 +11,7 @@ const spaced = pythonRegex(String.raw`\s`);
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 const MAX_AVAILABLE_BYTES = 1024 * 1024;
 const { O_NONBLOCK, O_RDONLY } = fs.constants;
-const utf8 = new TextDecoder("utf-8", { fatal: true });
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /**
  * The oracle reads assets.yaml, the plans directory and the ledger next to it before it validates
@@ -37,9 +37,9 @@ function failAvailableFile(bad: string, env: RoutingEnv, command: string): never
     const home = dirname(resolve(env.cwd, env.assetsPath));
     for (const p of [join(home, "plans"), join(home, "ledger.jsonl")]) {
       try {
-        fs.lstatSync(p);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
+        if (fs.lstatSync(p, { throwIfNoEntry: false }) === undefined) continue;
+      } catch {
+        // Unreadable parent/path defers below.
       }
       deferNow("pause state may precede --available @file error");
     }
@@ -53,23 +53,40 @@ function failAvailableFile(bad: string, env: RoutingEnv, command: string): never
   );
 }
 
-function readAvailableFile(filePath: string, env: RoutingEnv, command: string): string {
-  let fd: number;
+const regularBounded = (s: fs.Stats): boolean => s.isFile() && s.size <= MAX_AVAILABLE_BYTES;
+
+function openRegularAvailable(filePath: string, env: RoutingEnv, command: string): number {
+  const fullPath = resolve(env.cwd, filePath);
   try {
-    fd = fs.openSync(resolve(env.cwd, filePath), O_RDONLY | O_NONBLOCK);
+    const info = fs.statSync(fullPath);
+    if (info.isDirectory()) failAvailableFile(filePath, env, command);
+    if (!regularBounded(info)) deferNow("discovery file is special or oversized");
+    return fs.openSync(fullPath, O_RDONLY | O_NONBLOCK);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "EACCES" || code === "EISDIR" || code === "ENOTDIR")
+    const c = (error as NodeJS.ErrnoException).code;
+    if (c === "ENOENT" || c === "EACCES" || c === "EISDIR" || c === "ENOTDIR")
       failAvailableFile(filePath, env, command);
+    if (error instanceof Error && (error.message === "finished" || c === undefined)) throw error;
     deferNow("discovery file cannot be opened safely");
   }
+}
+
+function readAvailableFile(filePath: string, env: RoutingEnv, command: string): string {
+  if (
+    filePath.endsWith("/") ||
+    filePath.split("/").includes("..") ||
+    env.cwd.split("/").includes("..")
+  )
+    deferNow("discovery file path form");
+  const fd = openRegularAvailable(filePath, env, command);
   try {
-    const info = fs.fstatSync(fd);
-    if (!info.isFile() || info.size > MAX_AVAILABLE_BYTES)
-      deferNow("discovery file is special or oversized");
+    if (!regularBounded(fs.fstatSync(fd))) deferNow("discovery file is special or oversized");
+    const bytes = fs.readFileSync(fd);
+    if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf)
+      deferNow("discovery file has UTF-8 BOM");
     let text: string;
     try {
-      text = utf8.decode(fs.readFileSync(fd));
+      text = utf8.decode(bytes);
     } catch {
       failAvailableFile(filePath, env, command);
     }
@@ -94,7 +111,19 @@ export function offeredPairs(raw: string, env?: RoutingEnv, command?: string): s
     const filePath = raw.slice(1).trimStart();
     if (filePath === "") failAvailableFile("@", env, command);
     const parsed = parseAvailableFileContent(filePath, readAvailableFile(filePath, env, command));
-    if (!parsed.ok) failAvailableFile(parsed.reason, env, command);
+    if (!parsed.ok) {
+      if (parsed.defer === true) deferNow(parsed.reason);
+      failAvailableFile(parsed.reason, env, command);
+    }
+    if (
+      parsed.capabilities &&
+      (env.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "" &&
+      (env.env.T3CODE_THREAD_ID ?? "").trim() === "" &&
+      (env.env.CODEX_THREAD_ID ?? "").trim() !== ""
+    )
+      deferNow("capabilities JSON implies harness t3 over CODEX_THREAD_ID");
+    if (parsed.pairs.some((pair) => pair.includes(",") || nonAscii.test(pair)))
+      deferNow("discovery pair contains control characters or comma");
     return parsed.pairs;
   }
   return raw

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { runSelect } from "../commands-routing/select.ts";
 import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import {
   buildDiscoveryCache,
@@ -121,5 +123,24 @@ void test("clean sandbox has no cache on disk", () => {
   withTempState((stateDir) => {
     const path = discoveryCachePath({ harness: "t3", env: { XDG_STATE_HOME: stateDir } });
     assert.equal(readDiscoveryCache(path), undefined);
+  });
+});
+
+void test("F8: FIFO is stat'd before open and never opened in cache reader or @file", () => {
+  withTempState((stateDir) => {
+    const fifo = join(stateDir, "pipe.json");
+    const mk = spawnSync("mkfifo", [fifo]);
+    assert.equal(mk.status, 0);
+    assert.equal(readDiscoveryCache(fifo), undefined);
+    const res = runSelect(
+      ["--available", `@${fifo}`, "--complexity", "standard", "--risk", "low"],
+      {
+        cwd: stateDir,
+        assetsPath: join(stateDir, "assets.yaml"),
+        repoRoot: "",
+        env: {},
+      },
+    );
+    assert.deepEqual(res, { kind: "defer", reason: "discovery file is special or oversized" });
   });
 });
