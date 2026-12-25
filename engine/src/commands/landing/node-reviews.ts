@@ -36,23 +36,29 @@ const hasFu = (as: Assets, u = as.get("followups")) =>
 const g = (m: unknown, k: string): unknown => (m instanceof Map ? m.get(k) : undefined);
 const chainAdv = (m: Assets) => g(g(g(m, "preferences"), "review"), "chain_plan") === "advisory";
 const hasStore = (e?: Env) => ((e ?? process.env)["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "";
+const digAt = (s: string, i: number) => s.charCodeAt(i) >= 48 && s.charCodeAt(i) <= 57;
+const FK = "-pull- -pulls- -pull-requests- -merge-requests- -issues-".split(" ");
+const badCh = (c: number) => c <= 32 || c === 35 || c === 46 || c === 47 || c === 58 || c === 95;
 function prNum(v: unknown): Str {
   if (typeof v !== "string") return null;
-  const t = v.slice(v.startsWith("PR-") || v.startsWith("pr-") ? 3 : v.startsWith("#") ? 1 : 0);
-  for (let i = 0; i < t.length; i += 1)
-    if (t.charCodeAt(i) < 48 || t.charCodeAt(i) > 57) return null;
+  const [l, s1] = [v.toLowerCase(), v.startsWith("#") ? 1 : 0];
+  const t = v.slice(l.length > 3 && l.startsWith("pr") && "-_# ".includes(l.charAt(2)) ? 3 : s1);
+  for (let i = 0; i < t.length; i += 1) if (!digAt(t, i)) return null;
   let z = 0;
   while (z < t.length - 1 && t.charCodeAt(z) === 48) z += 1;
   return t.length === 0 ? null : t.slice(z);
 }
-const badCh = (c: number) => c <= 32 || c === 35 || c === 47 || c === 58;
 function isPlainRef(v: unknown): boolean {
-  if (typeof v !== "string" || v.length === 0 || ledgerRefKey(v) !== v) return false;
+  if (typeof v !== "string" || v === "" || v === "item" || ledgerRefKey(v) !== v) return false;
   for (let i = 0; i < v.length; i += 1) if (badCh(v.charCodeAt(i))) return false;
+  const lo = `-${v.toLowerCase()}`;
+  for (const k of FK)
+    for (let i = lo.indexOf(k); i >= 0; i = lo.indexOf(k, i + 1))
+      if (digAt(lo, i + k.length)) return false;
   return true;
 }
-const isAllowedRef = (v: unknown) => prNum(v) !== null || isPlainRef(v);
-const badRef = (a: Ns, ref: string) => !isAllowedRef(ref) || (ld.optStr(a, "ref") ?? ref) !== ref;
+const badRef = (a: Ns, r: string) =>
+  (prNum(r) === null && !isPlainRef(r)) || (ld.optStr(a, "ref") ?? r) !== r;
 export function stopHold(a: Ns, gt: GateLike, s: ld.LandingStop, fb: string, em?: Emit): number {
   if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
   return gt.hold(s.lastReason ?? fb, s.action, s.recorded !== null, em);
@@ -132,12 +138,9 @@ function checkEntry(r: Row, p: LP, pNum: Str, bArg: string, hSha?: string): void
   const [ok, sN] = [n !== null || isPlainRef(r.ref), pNum !== null && n === pNum];
   const same = r.ref === p.ref || sC || sN || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
   const repo = ld.aliasRepo(r.repo, p.aliases);
-  if (repo === null) {
-    if (same || !ok) defer("missing repo");
-    return;
-  }
-  if (same && p.fixedRepo && p.repo !== null && repo !== p.repo) defer("foreign repo");
-  if (!p.names.has(repo)) return;
+  if (repo === null && (same || !ok)) defer("missing repo");
+  if (repo !== null && same && p.fixedRepo && p.repo !== null && repo !== p.repo) defer("repo");
+  if (repo === null || !p.names.has(repo)) return;
   if (!ok) defer("complex ref");
   if (same) checkRow(r, p.ref, sC, bArg, hSha);
 }
