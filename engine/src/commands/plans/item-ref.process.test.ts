@@ -23,6 +23,19 @@ await runCases([
   ref("with a forge query", "https://gitlab.com/o/r/-/merge_requests/7?tab=files", DONE),
   ref("with a credential query field", "https://example.com/a?access_token=t&x=1#f", DONE),
   ref("with a forge token outside a route", "https://github.com/o/r/blob/x?token=t;a=b", DONE),
+  // Python matches a query key by `unquote_plus(key).casefold()`: `ß` and `ẞ` fold to `ss`, `ſ` to `s`.
+  ...[
+    "acce%C3%9F_token",
+    "ACCE%E1%BA%9E_TOKEN",
+    "acces%C5%BF_token",
+    "acce%C5%BF%C5%BF_token",
+    "x-amz-%C5%BFignature",
+    "acce\u00df_token",
+  ].map((key) =>
+    ref(`with the credential field ${key}`, `https://example.com/a?${key}=secret&ok=1`, DONE, {
+      env: { LANG: "C.UTF-8" },
+    }),
+  ),
   ref("on another scheme", "ftp://u:p@example.com/x", DONE),
   ref("in a list with labels", "PR https://u:p@example.com/a, see https://example.com/b.", DONE),
   ref("in parentheses", "[x](https://u:p@example.com/b(c)) (https://example.com/d?access_token=t)"),
