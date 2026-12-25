@@ -160,7 +160,7 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     const flags = parseFlags(DEFER, argv);
     const present = assetsPresent(env);
     if (!present) requireQuietState(env);
-    const pairs = offeredPairs(text(flags, "--available"));
+    const pairs = offeredPairs(text(flags, "--available"), env, "defer");
     // The pause scan, the alias view and the assets checks all come before any refusal.
     const host = present
       ? requireRefusalHost(env, pairs, { pausedRef: text(flags, "--ref") })
