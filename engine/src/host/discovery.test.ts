@@ -6,14 +6,31 @@ import {
   assetsProvidersHash,
   buildDiscoveryCache,
   DEFAULT_DISCOVERY_TTLS,
+  detectDiscoveryHarness,
   discoveryCachePath,
   discoveryTtlSeconds,
   extractDiscoveryProviders,
+  isDiscoveryCacheFresh,
   parseAvailableFileContent,
 } from "./entry.ts";
 
 const yaml = (src: string): YamlMap => parseYaml(src) as YamlMap;
 const T0 = new Date("2026-12-25T10:00:00.000Z");
+const plusSec = (s: number): Date => new Date(T0.getTime() + s * 1000);
+
+void test("detectDiscoveryHarness follows explicit, env override, then extended runtime signals", () => {
+  assert.equal(detectDiscoveryHarness({ T3CODE_THREAD_ID: "t-1" }, "custom"), "custom");
+  assert.equal(
+    detectDiscoveryHarness({ AGENT_ORCHESTRATION_HARNESS: "override-h", CODEX_THREAD_ID: "c-1" }),
+    "override-h",
+  );
+  assert.equal(detectDiscoveryHarness({ T3CODE_THREAD_ID: "t-1" }), "t3");
+  assert.equal(detectDiscoveryHarness({ CODEX_THREAD_ID: "c-1" }), "codex");
+  assert.equal(detectDiscoveryHarness({ CLAUDECODE: "1" }), "claude");
+  assert.equal(detectDiscoveryHarness({ ANTIGRAVITY_SESSION: "ag-1" }), "antigravity");
+  assert.equal(detectDiscoveryHarness({ GEMINI_CLI_MODE: "1" }), "gemini");
+  assert.equal(detectDiscoveryHarness({ T3CODE_THREAD_ID: "   ", CLAUDECODE: "" }), undefined);
+});
 
 void test("discoveryCachePath honors AO_DISCOVERY_FILE, XDG_STATE_HOME, HOME, and env suffix", () => {
   assert.equal(
@@ -122,7 +139,10 @@ providers:
     now: T0,
   });
   assert.equal(cache.verified, true);
-  assert.equal(cache.assets_providers_hash, assetsProvidersHash(base));
+  assert.equal(isDiscoveryCacheFresh(cache, { now: plusSec(60), assets: probeUpdated }), true);
+  assert.equal(isDiscoveryCacheFresh(cache, { now: plusSec(3601), assets: base }), false);
+  assert.equal(isDiscoveryCacheFresh(cache, { now: plusSec(60), assets: avoided }), false);
+  assert.equal(isDiscoveryCacheFresh(cache, { now: plusSec(60), assets: added }), false);
 });
 
 void test("extractDiscoveryProviders strips secrets and builds normalized pairs", () => {
