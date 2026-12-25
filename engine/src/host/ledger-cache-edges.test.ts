@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -8,7 +9,6 @@ import {
   rmSync,
   statSync,
   symlinkSync,
-  truncateSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -91,7 +91,7 @@ void test("F3: differential test with file over 256 KiB and single line over 256
     const longPad = "m".repeat(270 * 1024);
     const lines = [
       '{"event":"select","provider":"first","i":1}',
-      `{"event":"usage","pad":"${longPad}"}`,
+      `{"event":"select","provider":"long","pad":"${longPad}"}`,
       '{"event":"filing","ref":"r-mid"}',
       ...Array.from(
         { length: 120 },
@@ -113,6 +113,7 @@ void test("F3: differential test with file over 256 KiB and single line over 256
     }
     const cold = loadArchiveSummaries([archive], SPEC, env);
     assert.equal(cold.hits, 0);
+    assert.equal(cold.strict_invalid, false);
     assert.deepEqual(cold.rows, directRows);
     assert.deepEqual(cold.unranked, directUnranked);
     assert.equal(cold.line_count, lines.length);
@@ -120,6 +121,7 @@ void test("F3: differential test with file over 256 KiB and single line over 256
     assert.equal(persistArchiveSummaries(cold.pending, env), 1);
     const warm = loadArchiveSummaries([archive], SPEC, env);
     assert.equal(warm.hits, 1);
+    assert.equal(warm.strict_invalid, false);
     assert.deepEqual(warm.rows, directRows);
     assert.deepEqual(warm.unranked, directUnranked);
     assert.equal(warm.line_count, lines.length);
@@ -266,7 +268,7 @@ void test("F3: stopOnInvalid halts batch before reading later archives", () => {
   });
 });
 
-void test("F3: cache file larger than MAX_CACHE_BYTES is treated as miss", () => {
+void test("F3: valid cache padded over MAX_CACHE_BYTES with spaces is treated as miss", () => {
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, '{"event":"select","provider":"p1"}\n');
@@ -274,7 +276,9 @@ void test("F3: cache file larger than MAX_CACHE_BYTES is treated as miss", () =>
     persistArchiveSummaries(cold.pending === undefined ? [] : [cold.pending], env);
     const cacheFile = cachePathForArchive(archive, env);
     assert.ok(cacheFile !== undefined);
-    truncateSync(cacheFile, MAX_CACHE_BYTES + 1);
+    const spaces = Buffer.alloc(1024 * 1024, 0x20);
+    for (let i = 0; i < 128; i++) appendFileSync(cacheFile, spaces);
+    assert.ok(statSync(cacheFile).size > MAX_CACHE_BYTES);
     const loaded = loadArchiveSummary(archive, SPEC, env);
     assert.equal(loaded.hit, false);
     assert.equal(loaded.summary.rows[0]?.provider, "p1");
@@ -318,14 +322,16 @@ void test("F3: atomic persist replaces inode, keeps 0600, and handles rename fai
   });
 });
 
-void test("F4: -0 and -0.0 match direct read and are not cached as 0", () => {
+void test("F4: -0 and -0.0 in kept and unranked rows match direct read and are not cached as 0", () => {
   withSandbox((_root, ledgerDir, env) => {
     const a1 = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     const a2 = join(ledgerDir, "ledger.jsonl.archive-0000000000000002");
+    const a3 = join(ledgerDir, "ledger.jsonl.archive-0000000000000003");
     writeFileSync(a1, '{"event":"select","n":-0}\n');
     writeFileSync(a2, '{"event":"select","x":-0.0}\n');
+    writeFileSync(a3, '{"event":"filing","n":-0}\n');
     const direct = [...entriesOf(ledgerDir, undefined, true)].map(([, row]) => row);
-    const loaded = loadArchiveSummaries([a1, a2], SPEC, env);
+    const loaded = loadArchiveSummaries([a1, a2, a3], SPEC, env);
     assert.equal(loaded.pending.length, 0);
     assert.equal(persistArchiveSummaries(loaded.pending, env), 0);
     assert.equal(Object.is(loaded.rows[0]?.n, -0), true);
@@ -334,31 +340,39 @@ void test("F4: -0 and -0.0 match direct read and are not cached as 0", () => {
     assert.ok(row1 !== undefined);
     assert.deepEqual(row1, direct[1]);
     assert.equal(Object.is((row1.x as Record<string, unknown>)["\u0000float"], -0), true);
-    const second = loadArchiveSummaries([a1, a2], SPEC, env);
+    assert.equal(Object.is(loaded.unranked[0]?.n, -0), true);
+    assert.equal(Object.is(direct[2]?.n, -0), true);
+    const second = loadArchiveSummaries([a1, a2, a3], SPEC, env);
     assert.equal(second.hits, 0);
     assert.equal(Object.is(second.rows[0]?.n, -0), true);
+    assert.equal(Object.is(second.unranked[0]?.n, -0), true);
   });
 });
 
-void test("F7: maxRetainedChars stops batch load when cap is exceeded", () => {
+void test("F7: maxRetainedChars stops batch load on cumulative total across archives", () => {
   withSandbox((_root, ledgerDir, env) => {
     const a1 = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     const a2 = join(ledgerDir, "ledger.jsonl.archive-0000000000000002");
+    const a3 = join(ledgerDir, "ledger.jsonl.archive-0000000000000003");
     const line1 = '{"event":"select","provider":"p1","note":"1234567890"}\n';
     const line2 = '{"event":"select","provider":"p2","note":"abcdefghij"}\n';
+    const line3 = '{"event":"select","provider":"p3","note":"0987654321"}\n';
     writeFileSync(a1, line1);
     writeFileSync(a2, line2);
-    const capped = loadArchiveSummaries([a1, a2], SPEC, env, {
-      maxRetainedChars: line1.length - 2,
+    writeFileSync(a3, line3);
+    const cap = line1.length + 10;
+    assert.ok(line1.length - 1 < cap && line2.length - 1 < cap);
+    const capped = loadArchiveSummaries([a1, a2, a3], SPEC, env, {
+      maxRetainedChars: cap,
     });
     assert.equal(capped.retained_exceeded, true);
-    assert.equal(capped.hits + capped.misses, 1);
-    assert.equal(capped.rows.length, 1);
-    const uncapped = loadArchiveSummaries([a1, a2], SPEC, env, {
+    assert.equal(capped.hits + capped.misses, 2);
+    assert.equal(capped.rows.length, 2);
+    const uncapped = loadArchiveSummaries([a1, a2, a3], SPEC, env, {
       maxRetainedChars: 10_000,
     });
     assert.equal(uncapped.retained_exceeded, false);
-    assert.equal(uncapped.hits + uncapped.misses, 2);
-    assert.equal(uncapped.rows.length, 2);
+    assert.equal(uncapped.hits + uncapped.misses, 3);
+    assert.equal(uncapped.rows.length, 3);
   });
 });
