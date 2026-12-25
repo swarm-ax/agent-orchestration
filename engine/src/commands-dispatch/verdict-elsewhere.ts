@@ -44,20 +44,38 @@ function tied(row: Record<string, unknown>, where: Where): boolean {
   });
 }
 
-/** Every name a `Repo-name` line has held in any version of the policy files, on any ref. */
-function declared(where: Where): string[] {
+/** Every version of either policy file on any ref, and whether one was ever a symbolic link. */
+export function policyVersions(where: Where): { blobs: string[]; linked: boolean } {
   const listed = local(where, [...VERSIONS, ...BLOBS]);
   if (listed.code !== 0) deferNow("the policy history is not readable");
   const blobs = new Set<string>();
+  let linked = false;
   for (const line of listed.stdout.split("\n")) {
-    const blob = line.startsWith(":") ? line.split(" ")[3] : undefined;
+    if (!line.startsWith(":")) continue;
+    const [, mode, , blob] = line.split(" ");
+    linked ||= mode === "120000";
     if (blob !== undefined && !DELETED.test(blob)) blobs.add(blob);
   }
-  if (blobs.size === 0) return [];
-  const found = local(where, ["grep", "--text", "-i", "-h", "-F", "-e", "repo-name", ...blobs]);
+  return { blobs: [...blobs], linked };
+}
+
+/** The lines of these versions that hold one of the words, in any case. */
+export function policyLines(
+  where: Where,
+  blobs: readonly string[],
+  words: readonly string[],
+): string[] {
+  if (blobs.length === 0) return [];
+  const wanted = words.flatMap((word) => ["-e", word]);
+  const found = local(where, ["grep", "--text", "-i", "-h", "-F", ...wanted, ...blobs]);
   // 1 is "no line matches"; anything else, such as a blob that is not here, defers.
   if (found.code !== 0 && found.code !== 1) deferNow("a policy version is not readable");
-  return found.stdout.split("\n").flatMap((line) => {
+  return found.stdout.split("\n").filter((line) => line !== "");
+}
+
+/** Every name a `Repo-name` line has held in any version of the policy files, on any ref. */
+function declared(where: Where): string[] {
+  return policyLines(where, policyVersions(where).blobs, ["repo-name"]).flatMap((line) => {
     const value = DECLARED.exec(line)?.[1];
     return value === undefined ? [] : value.split(NAME).filter((name) => name !== "");
   });
