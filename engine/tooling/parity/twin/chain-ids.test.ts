@@ -2,8 +2,9 @@
 // or wrote in an earlier call, on any stream, in a file, in a name or as a link's target, is one a
 // later call finds: it keeps its value on both sides, and only an id neither side showed before
 // reads as made. Over random short chains, the comparison says equal just where both sides' ids,
-// so read, line up, and in a name or a link's target just where they are the same. Minted ids are
-// excused only as the whole run of them Python's second run showed.
+// so read, line up, in a name or a link's target just where they are the same, and in a catalog
+// always. There an id may sit next to `_`, a letter or a hex digit, and it is still found. Minted
+// ids are excused only as the whole run of them Python's second run showed.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,8 +28,12 @@ function seeded(seed: number): () => number {
 }
 
 type Random = () => number;
-type Place = "stdout" | "stderr" | "file" | "name" | "link";
-const PLACES: readonly Place[] = ["stdout", "stderr", "file", "name", "link"];
+type Place = "stdout" | "stderr" | "file" | "name" | "link" | "catalog";
+const PLACES: readonly Place[] = ["stdout", "stderr", "file", "name", "link", "catalog"];
+// What joins the ids in a name, a link's target or a catalog, and stands before and after them in
+// a catalog: as a SQLite row puts a value's type byte, `U` for 36 bytes of text, or another
+// column's last byte, before it.
+const GLUES = ["+", "_", "U", "a"] as const;
 // Python shows a new id, one it showed before, or one it showed earlier in the call; the engine
 // also its own from before, one constant id, the id the call was given, or Python's at that place.
 const OURS = ["fresh", "old", "again"] as const;
@@ -76,12 +81,22 @@ function engineIds(
 }
 
 /** One side's run of call `call` that shows `shown` on one stream, in a new file, in a new file's
- *  name, or as a new link's target. */
-function sideOf(root: string, before: Tree, shown: readonly string[], place: Place, call: number) {
+ *  name, as a new link's target, or in a new catalog, the last three joined by `glue`. */
+function sideOf(
+  root: string,
+  before: Tree,
+  shown: readonly string[],
+  place: Place,
+  call: number,
+  glue: string,
+) {
   const line = `${shown.join(" ")}\n`;
+  const glued = shown.join(glue);
   if (place === "file") writeFileSync(join(root, `call-${call}.txt`), line);
-  if (place === "name") writeFileSync(join(root, `call-${call}-${shown.join("+")}`), "");
-  if (place === "link") symlinkSync(`to-${shown.join("+")}`, join(root, `call-${call}.lnk`));
+  if (place === "name") writeFileSync(join(root, `call-${call}_${glued}`), "");
+  if (place === "link") symlinkSync(`to_${glued}`, join(root, `call-${call}.lnk`));
+  if (place === "catalog")
+    writeFileSync(join(root, `call-${call}.catalog.sqlite`), glue + glued + glue);
   const [stdout, stderr] = [place === "stdout" ? line : "", place === "stderr" ? line : ""];
   return { root, before, after: snapshot(root, before), stdout, stderr, exit: 0 };
 }
@@ -108,9 +123,9 @@ function kinds(
 ) {
   const fresh = python.every((id) => !seen.has(id));
   const named = place === "name" || place === "link";
-  const alike = named
-    ? isDeepStrictEqual(python, engine)
-    : isDeepStrictEqual(shape(python, seen), shape(engine, seen));
+  const read = () => isDeepStrictEqual(shape(python, seen), shape(engine, seen));
+  // A catalog compares by existence and mode only.
+  const alike = place === "catalog" || (named ? isDeepStrictEqual(python, engine) : read());
   const stale = fresh && python.length === engine.length && engine.some((id) => seen.has(id));
   const main = !alike ? "apart" : !fresh ? "found" : python.length > 0 ? "made" : undefined;
   return { alike, told: [main, stale ? "stale" : undefined] };
@@ -136,13 +151,14 @@ void test("over random chains, the comparison says equal just where both sides' 
         for (const id of given) for (const set of [ids, seen]) set.add(id);
         const python = pythonIds(random, ours);
         const engine = engineIds(random, python, { own: [...theirs], constant, given });
-        const place = pick(random, PLACES);
+        const [place, glue] = [pick(random, PLACES), pick(random, GLUES)];
         const [py, ts] = [python, engine].map((shown, side) =>
-          sideOf(roots[side] ?? top, trees[side] ?? new Map(), shown, place, call),
+          sideOf(roots[side] ?? top, trees[side] ?? new Map(), shown, place, call, glue),
         ) as [Side, Side];
         const equal = compareCall(py, ts, null, ids).length === 0;
         const { alike, told: each } = kinds(python, engine, seen, place);
-        if (equal !== alike) failed.push(`chain ${chain} call ${call} on ${place}: ${equal}`);
+        if (equal !== alike)
+          failed.push(`chain ${chain} call ${call} on ${place} by ${glue}: ${equal}`);
         for (const kind of each) told.set(kind, (told.get(kind) ?? 0) + 1);
         remember(ids, [py, ts]);
         for (const id of python) for (const set of [ours, seen]) set.add(id);
