@@ -208,20 +208,132 @@ void test("merge_group and stale PRs behind main do not fail for other people's 
   assert.equal(viaEnv.status, 0, viaEnv.stderr);
 });
 
-void test("non-empty marker files and non-revert marker deletions do not satisfy --check", (t) => {
+void test("merge_group accepts two concurrent engine PRs in one group and a stacked second group", (t) => {
   const root = initFixtureRepo(t);
-  git(root, "checkout", "-qb", "feat/first");
-  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v2";\n' });
+  const forkPoint = git(root, "rev-parse", "HEAD");
+
+  git(root, "checkout", "-qb", "pr/one", forkPoint);
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v2-one";\n' });
   git(root, "add", ".");
-  git(root, "commit", "-qm", "first change");
-  const firstRun = runEngineMarker(root, { check: false, baseRef: "origin/main" });
-  assert.equal(firstRun.exitCode, 0);
-  const firstMarker = firstRun.output;
+  git(root, "commit", "-qm", "pr one binary change");
+  const oneMarker = runEngineMarker(root, { check: false, baseRef: forkPoint });
+  assert.equal(oneMarker.exitCode, 0);
+  const m1 = oneMarker.output.split("/").at(-1) ?? "";
   git(root, "add", ".");
   git(root, "commit", "--amend", "--no-edit", "-q");
-  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
 
-  git(root, "checkout", "-qb", "feat/nonempty", "origin/main");
+  git(root, "checkout", "-qb", "pr/two", forkPoint);
+  writeFiles(root, {
+    "engine/src/extra.ts": "export const extra = 42;\n",
+    "engine/src/native.ts":
+      'import { main } from "./main.ts";\nimport { extra } from "./extra.ts";\nvoid main(); void extra;\n',
+  });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "pr two binary change");
+  const twoMarker = runEngineMarker(root, { check: false, baseRef: forkPoint });
+  assert.equal(twoMarker.exitCode, 0);
+  const m2 = twoMarker.output.split("/").at(-1) ?? "";
+  assert.notEqual(m1, m2);
+  git(root, "add", ".");
+  git(root, "commit", "--amend", "--no-edit", "-q");
+
+  git(root, "checkout", "-qb", "queue/group-1", forkPoint);
+  git(root, "merge", "--no-edit", "-q", "pr/one");
+  const group1Head = git(root, "rev-parse", "HEAD");
+  const check1 = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root], {
+    encoding: "utf8",
+    env: { ...process.env, CANDIDATE_BASE: forkPoint },
+  });
+  assert.equal(check1.status, 0, check1.stderr || check1.stdout);
+
+  git(root, "checkout", "-qb", "queue/group-2", group1Head);
+  git(root, "merge", "--no-edit", "-q", "pr/two");
+  const stackedEval = evaluateMarker(root, { baseRef: group1Head });
+  assert.equal(stackedEval.status, "ok");
+  assert.notEqual(stackedEval.headHash, m1);
+  assert.notEqual(stackedEval.headHash, m2);
+  const check2 = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root], {
+    encoding: "utf8",
+    env: { ...process.env, CANDIDATE_BASE: group1Head },
+  });
+  assert.equal(check2.status, 0, check2.stderr || check2.stdout);
+
+  git(root, "checkout", "-qb", "queue/combined", forkPoint);
+  git(root, "merge", "--no-edit", "-q", "pr/one");
+  git(root, "merge", "--no-edit", "-q", "pr/two");
+  const combinedEval = evaluateMarker(root, { baseRef: forkPoint });
+  assert.equal(combinedEval.status, "ok");
+  assert.notEqual(combinedEval.headHash, m1);
+  assert.notEqual(combinedEval.headHash, m2);
+  const checkCombined = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root], {
+    encoding: "utf8",
+    env: { ...process.env, CANDIDATE_BASE: forkPoint },
+  });
+  assert.equal(checkCombined.status, 0, checkCombined.stderr || checkCombined.stdout);
+});
+
+void test("revert of A after B merged passes in full and shallow (--depth 1) clones; non-empty markers never count", (t) => {
+  const root = initFixtureRepo(t);
+  git(root, "checkout", "-qb", "main-a", "main");
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v-a";\n' });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "commit A");
+  const runA = runEngineMarker(root, { check: false, baseRef: "origin/main" });
+  assert.equal(runA.exitCode, 0);
+  const markerA = runA.output;
+  git(root, "add", ".");
+  git(root, "commit", "--amend", "--no-edit", "-q");
+  const commitA = git(root, "rev-parse", "HEAD");
+  git(root, "update-ref", "refs/remotes/origin/main", commitA);
+
+  writeFiles(root, {
+    "engine/src/other.ts": "export const other = 1;\n",
+    "engine/src/native.ts":
+      'import { main } from "./main.ts";\nimport { other } from "./other.ts";\nvoid main(); void other;\n',
+  });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "commit B");
+  const runB = runEngineMarker(root, { check: false, baseRef: "origin/main" });
+  assert.equal(runB.exitCode, 0);
+  git(root, "add", ".");
+  git(root, "commit", "--amend", "--no-edit", "-q");
+  const commitB = git(root, "rev-parse", "HEAD");
+  git(root, "branch", "-f", "main", commitB);
+  git(root, "update-ref", "refs/remotes/origin/main", commitB);
+
+  git(root, "checkout", "-qb", "revert/a-after-b", commitB);
+  git(root, "revert", "--no-edit", commitA);
+  assert.equal(existsSync(join(root, markerA)), false);
+  const fullRevert = evaluateMarker(root, { baseRef: "origin/main" });
+  assert.equal(fullRevert.status, "ok");
+
+  const shallow = mkdtempSync(join(tmpdir(), "engine-marker-shallow-"));
+  t.after(() => rmSync(shallow, { recursive: true, force: true }));
+  execFileSync("git", [
+    "clone",
+    "--quiet",
+    "--depth",
+    "1",
+    "--no-local",
+    `file://${root}`,
+    shallow,
+  ]);
+  git(shallow, "config", "user.email", "test@example.invalid");
+  git(shallow, "config", "user.name", "Test");
+  git(shallow, "checkout", "-qb", "revert/shallow-a");
+  writeFiles(shallow, { "engine/src/main.ts": 'export const main = () => "v1";\n' });
+  rmSync(join(shallow, markerA));
+  git(shallow, "add", "-A");
+  git(shallow, "commit", "-qm", "revert A in shallow clone");
+  const shallowEval = evaluateMarker(shallow, { baseRef: "origin/main" });
+  assert.equal(shallowEval.status, "ok");
+  assert.equal(shallowEval.headHash, fullRevert.headHash);
+  const shallowCli = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", shallow], {
+    encoding: "utf8",
+  });
+  assert.equal(shallowCli.status, 0, shallowCli.stderr || shallowCli.stdout);
+
+  git(root, "checkout", "-qb", "feat/nonempty", commitB);
   writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v3";\n' });
   git(root, "add", ".");
   git(root, "commit", "-qm", "third change");
@@ -230,12 +342,18 @@ void test("non-empty marker files and non-revert marker deletions do not satisfy
   writeFiles(root, { [thirdEval.markerPath]: "not-empty\n" });
   assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
 
-  git(root, "checkout", "-qb", "feat/delete-mismatch", "origin/main");
-  rmSync(join(root, firstMarker));
-  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v4-not-revert";\n' });
+  const bogusMarker = "skills/agent-orchestration/engine-changes/abcdef0123456789";
+  git(root, "checkout", "-qb", "main-with-nonempty", commitB);
+  writeFiles(root, { [bogusMarker]: "non-empty-payload\n" });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "add non-empty file");
+  const baseWithNonEmpty = git(root, "rev-parse", "HEAD");
+  git(root, "checkout", "-qb", "feat/remove-nonempty", baseWithNonEmpty);
+  rmSync(join(root, bogusMarker));
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v4";\n' });
   git(root, "add", "-A");
-  git(root, "commit", "-qm", "delete old marker with new binary");
-  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
+  git(root, "commit", "-qm", "remove non-empty file and change binary");
+  assert.equal(evaluateMarker(root, { baseRef: baseWithNonEmpty }).status, "missing");
 });
 
 void test("fast-gates wires engine:marker as warning-only with a would-hold counter", () => {
