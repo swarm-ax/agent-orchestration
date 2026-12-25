@@ -47,13 +47,28 @@ await test("bin/orch installs and runs a generated release from an HTTP mirror",
     writeFileSync(path, `#!/bin/sh\necho '${BUILT}' # ${target}\n`);
     return `${target}=${path}`;
   });
+  const bundle = join(root, "agent-orchestration-node.mjs");
+  writeFileSync(bundle, "console.log('bundle');\n");
   const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: root };
   const usage = await run(process.execPath, [generator, VERSION, TREE, BASE, out], env);
   assert.equal(usage.status, 1);
   assert.ok(usage.stderr.startsWith("usage: "), usage.stderr);
   assert.ok(!existsSync(out));
-  const made = await run(process.execPath, [generator, VERSION, TREE, BASE, out, ...pairs], env);
+  const made = await run(
+    process.execPath,
+    [generator, VERSION, TREE, BASE, out, "--node", bundle, ...pairs],
+    env,
+  );
   assert.equal(made.status, 0, made.stderr);
+  const manifestDoc = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8")) as Record<
+    string,
+    unknown
+  >;
+  assert.ok(manifestDoc.node !== undefined, "manifest.json must carry node entry");
+  assert.equal(
+    readFileSync(join(out, "engine.txt"), "utf8").trim().split("\n").length,
+    TARGETS.length,
+  );
 
   const requests: string[] = [];
   const server = createServer((request, response) => {
