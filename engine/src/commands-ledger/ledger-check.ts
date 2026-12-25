@@ -41,7 +41,7 @@ function auditedFolder(
   const history = historyAssets(env.cwd, env.assetsPath, vars, guard, true);
   const { assets, rotateAt } = history;
   requireDailyDefaults(assets);
-  const ttlHours = receiptTtlHours(assets);
+  const ttlHours = receiptTtlHours(assets, history.text);
   const real = join(realpathSync(folder), "ledger.jsonl");
   if (hasOddArchive(real)) deferNow("segment name needs Python");
   if (rotateAt > 0 && !isAbsent(real)) {
