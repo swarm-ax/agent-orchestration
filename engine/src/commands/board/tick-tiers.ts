@@ -33,5 +33,8 @@ export function requireNoTierActions(
   const catalog = requireStandardTiers({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars });
   requireStandardPools(host.assets, catalog, resolve(env.cwd), vars);
   if (host.flagFast)
-    requireNoFastRuns(host.assets, catalog, join(host.dir, "ledger.jsonl"), active);
+    requireNoFastRuns(host.assets, catalog, join(host.dir, "ledger.jsonl"), active, {
+      env: vars,
+      ...(host.pendingCache === undefined ? {} : { pending: host.pendingCache }),
+    });
 }

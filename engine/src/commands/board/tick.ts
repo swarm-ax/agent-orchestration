@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 
+import { persistReducedWrites, type PendingReducedWrite } from "../../host/ledger-cache.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { isThreadId, parseArgs, pathArg, pathFlag, type Parsed } from "./args.ts";
 import { claim } from "./claim.ts";
@@ -86,11 +87,13 @@ function refusal(parsed: Parsed, ask: Request): SelectionResult | undefined {
  */
 export function runTickCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS);
+  const from = parsed.flags.get("--from");
+  if (from === "codex" && !parsed.flags.has("--snapshot") && parsed.positionals.length > 0)
+    return deferNow("input adapter needs Python");
   const batched = parsed.flags.has("--from") || parsed.flags.has("--snapshot");
   const host = batched ? tickHost(env, parsed) : undefined;
   if (host === undefined) requireQuietHost(env);
   const mine = parsed.flags.get("--mine");
-  const from = parsed.flags.get("--from");
   if (typeof from === "string" && !HARNESSES.includes(from))
     return deferNow("harness choice needs argparse");
   const ask: Request = {
@@ -100,6 +103,12 @@ export function runTickCommand(argv: readonly string[], env: BoardEnv): Selectio
   };
   const refused = refusal(parsed, ask);
   if (refused !== undefined) return refused;
-  if (host !== undefined) return batch(env, parsed, ask.harness, host);
+  if (host !== undefined) {
+    const pendingCache: PendingReducedWrite[] = [];
+    const result = batch(env, parsed, ask.harness, { ...host, pendingCache });
+    if (result.kind === "handled" && result.exitCode === 0)
+      persistReducedWrites(pendingCache, env.env ?? process.env);
+    return result;
+  }
   return single(env, parsed.positionals[0] ?? "");
 }

@@ -64,6 +64,25 @@ export type LoadOptions = {
   readonly afterRead?: () => void;
   readonly nowNs?: () => bigint;
 };
+export type ReducedArchiveSpec<T> = {
+  readonly id: string;
+  readonly version: number;
+  readonly reduce: (fd: number) => T;
+  readonly parse: (value: unknown) => T | undefined;
+  readonly canPersist?: (value: T) => boolean;
+};
+export type PendingReducedWrite = {
+  readonly archivePath: string;
+  readonly version: string;
+  readonly payload: string;
+  readonly mtimeNs: string;
+  readonly ctimeNs: string;
+};
+export type ReducedArchiveResult<T> = {
+  readonly value: T;
+  readonly hit: boolean;
+  readonly pending?: PendingReducedWrite;
+};
 
 const isObj = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
 const isInt = (v: unknown): v is number =>
@@ -109,19 +128,31 @@ export function ledgerCacheDir(env: Env = process.env): string | undefined {
   return undefined;
 }
 
+function canonicalArchivePath(archivePath: string): string {
+  try {
+    return join(fs.realpathSync(dirname(archivePath)), basename(archivePath));
+  } catch {
+    return archivePath;
+  }
+}
+
 export function cachePathForArchive(
   archivePath: string,
   env: Env = process.env,
 ): string | undefined {
   const dir = ledgerCacheDir(env);
   if (dir === undefined) return undefined;
-  let canonical = archivePath;
-  try {
-    canonical = join(fs.realpathSync(dirname(archivePath)), basename(archivePath));
-  } catch {
-    canonical = archivePath;
-  }
-  return join(dir, `${sha256(canonical)}.json`);
+  return join(dir, `${sha256(canonicalArchivePath(archivePath))}.json`);
+}
+
+function reducedCachePath(
+  archivePath: string,
+  version: string,
+  env: Env = process.env,
+): string | undefined {
+  const dir = ledgerCacheDir(env);
+  if (dir === undefined) return undefined;
+  return join(dir, `${sha256(canonicalArchivePath(archivePath))}.${version.slice(0, 16)}.json`);
 }
 
 const validRows = (value: unknown, allowed: ReadonlySet<unknown>): value is Row[] =>
@@ -149,6 +180,33 @@ const keyMatches = (raw: unknown, exp: ArchiveKey): boolean =>
   raw.anchorHash === exp.anchorHash &&
   (["size", "dev", "ino", "mtimeNs", "ctimeNs"] as const).every((k) => raw[k] === exp[k]);
 
+function buildArchiveKey(fd: number, before: fs.BigIntStats): ArchiveKey {
+  return {
+    size: before.size.toString(),
+    dev: before.dev.toString(),
+    ino: before.ino.toString(),
+    mtimeNs: before.mtimeNs.toString(),
+    ctimeNs: before.ctimeNs.toString(),
+    format: LEDGER_SUMMARY_FORMAT,
+    anchorHash: computeAnchor(fd, Number(before.size)),
+  };
+}
+
+function readCacheJson(cacheFile: string): Row | undefined {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(cacheFile, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const info = fs.fstatSync(fd);
+    if (!info.isFile() || info.size > MAX_CACHE_BYTES) return undefined;
+    const raw: unknown = JSON.parse(fs.readFileSync(fd, "utf8"));
+    return isObj(raw) ? raw : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 function parseCachedEntry(
   cacheFile: string,
   key: ArchiveKey,
@@ -156,30 +214,20 @@ function parseCachedEntry(
   kept: ReadonlySet<unknown>,
   unranked: ReadonlySet<unknown>,
 ): ArchiveSummary | undefined {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(cacheFile, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    const info = fs.fstatSync(fd);
-    if (!info.isFile() || info.size > MAX_CACHE_BYTES) return undefined;
-    const raw: unknown = JSON.parse(fs.readFileSync(fd, "utf8"));
-    if (
-      !isObj(raw) ||
-      raw.version !== version ||
-      !keyMatches(raw.key, key) ||
-      !isInt(raw.line_count) ||
-      !isInt(raw.retained_chars) ||
-      typeof raw.strict_invalid !== "boolean" ||
-      !validRows(raw.rows, kept) ||
-      !validRows(raw.unranked, unranked)
-    )
-      return undefined;
-    const { rows, unranked: aside, line_count, strict_invalid, retained_chars } = raw;
-    return { key, version, rows, unranked: aside, line_count, strict_invalid, retained_chars };
-  } catch {
+  const raw = readCacheJson(cacheFile);
+  if (
+    raw === undefined ||
+    raw.version !== version ||
+    !keyMatches(raw.key, key) ||
+    !isInt(raw.line_count) ||
+    !isInt(raw.retained_chars) ||
+    typeof raw.strict_invalid !== "boolean" ||
+    !validRows(raw.rows, kept) ||
+    !validRows(raw.unranked, unranked)
+  )
     return undefined;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
+  const { rows, unranked: aside, line_count, strict_invalid, retained_chars } = raw;
+  return { key, version, rows, unranked: aside, line_count, strict_invalid, retained_chars };
 }
 
 function lineMayBeKept(
@@ -289,15 +337,7 @@ export function loadArchiveSummary(
   try {
     const before = fs.fstatSync(fd, { bigint: true });
     if (!before.isFile()) throw new Error("ledger segment is not a plain file");
-    const key: ArchiveKey = {
-      size: before.size.toString(),
-      dev: before.dev.toString(),
-      ino: before.ino.toString(),
-      mtimeNs: before.mtimeNs.toString(),
-      ctimeNs: before.ctimeNs.toString(),
-      format: LEDGER_SUMMARY_FORMAT,
-      anchorHash: computeAnchor(fd, Number(before.size)),
-    };
+    const key = buildArchiveKey(fd, before);
     const nowNs = options.nowNs ?? defaultNowNs;
     const cacheFile =
       enabled && !isRacyNs(before.mtimeNs, before.ctimeNs, nowNs())
@@ -362,14 +402,13 @@ export function loadArchiveSummaries(
   return { ...acc, hits, misses, retained_exceeded, pending };
 }
 
-function writeOneSummary(dir: string, target: string, summary: ArchiveSummary): boolean {
+function writeCacheBytes(dir: string, target: string, data: Buffer): boolean {
   const tmp = join(
     dir,
     `.ledger-summary.${process.pid}.${++writeSeq}.${randomBytes(6).toString("hex")}.tmp`,
   );
   let fd: number | undefined;
   try {
-    const data = Buffer.from(JSON.stringify(summary) + "\n", "utf8");
     fd = fs.openSync(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
     fs.fchmodSync(fd, 0o600);
     for (let at = 0; at < data.length;) {
@@ -397,19 +436,95 @@ function writeOneSummary(dir: string, target: string, summary: ArchiveSummary): 
   }
 }
 
+function writeOneSummary(dir: string, target: string, summary: ArchiveSummary): boolean {
+  return writeCacheBytes(dir, target, Buffer.from(JSON.stringify(summary) + "\n", "utf8"));
+}
+
+export function loadArchiveReduced<T>(
+  archivePath: string,
+  spec: ReducedArchiveSpec<T>,
+  env: Env = process.env,
+  options: Pick<LoadOptions, "afterRead" | "nowNs"> = {},
+): ReducedArchiveResult<T> {
+  const version = sha256(JSON.stringify([LEDGER_SUMMARY_FORMAT, spec.id, spec.version]));
+  const enabled = env.AO_LEDGER_CACHE !== "0";
+  const fd = fs.openSync(archivePath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const before = fs.fstatSync(fd, { bigint: true });
+    if (!before.isFile()) throw new Error("ledger segment is not a plain file");
+    const key = buildArchiveKey(fd, before);
+    const nowNs = options.nowNs ?? defaultNowNs;
+    const cacheFile =
+      enabled && !isRacyNs(before.mtimeNs, before.ctimeNs, nowNs())
+        ? reducedCachePath(archivePath, version, env)
+        : undefined;
+    if (cacheFile !== undefined) {
+      const raw = readCacheJson(cacheFile);
+      const cached =
+        raw !== undefined && raw.version === version && keyMatches(raw.key, key)
+          ? spec.parse(raw.data)
+          : undefined;
+      if (cached !== undefined) return { value: cached, hit: true };
+    }
+    const value = spec.reduce(fd);
+    options.afterRead?.();
+    const after = fs.fstatSync(fd, { bigint: true });
+    const stable =
+      enabled &&
+      cacheFile !== undefined &&
+      !isRacyNs(after.mtimeNs, after.ctimeNs, nowNs()) &&
+      (spec.canPersist === undefined || spec.canPersist(value)) &&
+      statStamp(before) === statStamp(after);
+    if (!stable) return { value, hit: false };
+    const payload = JSON.stringify({ key, version, data: value }) + "\n";
+    if (Buffer.byteLength(payload, "utf8") > MAX_CACHE_BYTES) return { value, hit: false };
+    return {
+      value,
+      hit: false,
+      pending: { archivePath, version, payload, mtimeNs: key.mtimeNs, ctimeNs: key.ctimeNs },
+    };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function persistReducedWrites(
+  pending: readonly PendingReducedWrite[],
+  env: Env = process.env,
+  options: Pick<LoadOptions, "nowNs"> = {},
+): number {
+  const dir = pending.length === 0 ? undefined : ensureCacheDir(env);
+  if (dir === undefined) return 0;
+  const now = (options.nowNs ?? defaultNowNs)();
+  let written = 0;
+  for (const item of pending) {
+    if (isRacyNs(BigInt(item.mtimeNs), BigInt(item.ctimeNs), now)) continue;
+    const target = reducedCachePath(item.archivePath, item.version, env);
+    if (target !== undefined && writeCacheBytes(dir, target, Buffer.from(item.payload, "utf8")))
+      written++;
+  }
+  return written;
+}
+
+function ensureCacheDir(env: Env): string | undefined {
+  if (env.AO_LEDGER_CACHE === "0") return undefined;
+  const dir = ledgerCacheDir(env);
+  if (dir === undefined) return undefined;
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  } catch {
+    return undefined;
+  }
+}
+
 export function persistArchiveSummaries(
   pending: readonly PendingArchiveWrite[],
   env: Env = process.env,
   options: Pick<LoadOptions, "nowNs"> = {},
 ): number {
-  if (pending.length === 0 || env.AO_LEDGER_CACHE === "0") return 0;
-  const dir = ledgerCacheDir(env);
+  const dir = pending.length === 0 ? undefined : ensureCacheDir(env);
   if (dir === undefined) return 0;
-  try {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  } catch {
-    return 0;
-  }
   const now = (options.nowNs ?? defaultNowNs)();
   let written = 0;
   for (const item of pending) {

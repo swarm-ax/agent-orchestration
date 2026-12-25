@@ -30,8 +30,10 @@ const HOST_ID = "0123456789abcdef0123456789abcdef";
 const SKILL_VERSION =
   readFileSync(SKILL_MD, "utf8")
     .split("\n")
-    .find((l) => l.startsWith("  version: "))
-    ?.split('"')[1] ?? "";
+    .find((line) => line.startsWith('  version: "'))
+    ?.slice('  version: "'.length)
+    .replace('"', "") ?? "";
+if (SKILL_VERSION === "") throw new Error("metadata.version not found in SKILL.md");
 
 function runInWriteScope<T>(fn: () => T): { result: T; guard: string | undefined } {
   resetWrite();
