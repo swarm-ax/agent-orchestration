@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
-import { evaluateMarker, runEngineMarker } from "./engine-marker.ts";
+import { evaluateMarker, readGitBlobs, runEngineMarker } from "./engine-marker.ts";
+import { runGates } from "./fast-gates.ts";
 
 const MARKER_CLI = resolve(import.meta.dirname, "engine-marker.ts");
 
@@ -206,6 +208,29 @@ void test("merge_group and stale PRs behind main do not fail for other people's 
     env: { ...process.env, CANDIDATE_BASE: newMain },
   });
   assert.equal(viaEnv.status, 0, viaEnv.stderr);
+
+  git(root, "checkout", "-qb", "pr/only-docs-on-other", newMain);
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v3-env-distinguish";\n' });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "change without marker on newMain");
+  const commitWithoutMarker = git(root, "rev-parse", "HEAD");
+  git(root, "update-ref", "refs/remotes/origin/main", forkPoint);
+  const envPass = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root], {
+    encoding: "utf8",
+    env: { ...process.env, CANDIDATE_BASE: commitWithoutMarker },
+  });
+  assert.equal(envPass.status, 0, envPass.stderr || envPass.stdout);
+  const withoutEnv = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root], {
+    encoding: "utf8",
+    env: { ...process.env, CANDIDATE_BASE: "" },
+  });
+  assert.equal(withoutEnv.status, 1);
+
+  const zeroBase = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root], {
+    encoding: "utf8",
+    env: { ...process.env, CANDIDATE_BASE: "0".repeat(40) },
+  });
+  assert.equal(zeroBase.status, 1);
 });
 
 void test("merge_group accepts two concurrent engine PRs in one group and a stacked second group", (t) => {
@@ -358,8 +383,164 @@ void test("revert of A after B merged passes in full and shallow (--depth 1) clo
   assert.equal(evaluateMarker(root, { baseRef: baseWithNonEmpty }).status, "missing");
 });
 
-void test("fast-gates wires engine:marker as warning-only with a would-hold counter", () => {
-  const fastGatesSource = readFileSync(resolve(import.meta.dirname, "fast-gates.ts"), "utf8");
-  assert.match(fastGatesSource, /engine-marker\.ts --check/u);
-  assert.match(fastGatesSource, /would-hold=/u);
+void test("F3/F5/F7/F8/F9: symlinked dirs, 100755/unreadable/non-hex/dir markers, write fail-closed, readGitBlobs, two-commit revert, uncommitted note", (t) => {
+  const root = initFixtureRepo(t);
+  git(root, "checkout", "-qb", "feat/security");
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v-sec";\n' });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "binary change");
+  const missingEval = evaluateMarker(root, { baseRef: "origin/main" });
+  assert.equal(missingEval.status, "missing");
+
+  writeFiles(root, {
+    "skills/agent-orchestration/engine-changes/not-a-hex-name": "",
+    "skills/agent-orchestration/engine-changes/deadbeef": "",
+  });
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
+  rmSync(join(root, "skills/agent-orchestration/engine-changes"), { recursive: true, force: true });
+
+  mkdirSync(join(root, missingEval.markerPath), { recursive: true });
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
+  const dirWrite = runEngineMarker(root, { check: false, baseRef: "origin/main" });
+  assert.equal(dirWrite.exitCode, 2);
+  assert.match(dirWrite.output, /remove/u);
+  rmSync(join(root, "skills/agent-orchestration/engine-changes"), { recursive: true, force: true });
+
+  writeFiles(root, { [missingEval.markerPath]: "junk\n" });
+  const junkWrite = runEngineMarker(root, { check: false, baseRef: "origin/main" });
+  assert.equal(junkWrite.exitCode, 2);
+  assert.match(junkWrite.output, /remove/u);
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
+  rmSync(join(root, missingEval.markerPath));
+
+  const outsideDir = mkdtempSync(join(tmpdir(), "engine-marker-outside-"));
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true }));
+  const outsideTarget = join(outsideDir, "escaped-marker");
+  symlinkSync(outsideTarget, join(root, missingEval.markerPath));
+  const symlinkWrite = runEngineMarker(root, { check: false, baseRef: "origin/main" });
+  assert.equal(symlinkWrite.exitCode, 2);
+  assert.equal(existsSync(outsideTarget), false);
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
+  rmSync(join(root, "skills/agent-orchestration/engine-changes"), { recursive: true, force: true });
+
+  const externalMarkerDir = mkdtempSync(join(tmpdir(), "engine-marker-symdir-"));
+  t.after(() => rmSync(externalMarkerDir, { recursive: true, force: true }));
+  writeFileSync(join(externalMarkerDir, missingEval.headHash), "");
+  symlinkSync(externalMarkerDir, join(root, "skills/agent-orchestration/engine-changes"));
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
+  const symDirWrite = runEngineMarker(root, { check: false, baseRef: "origin/main" });
+  assert.equal(symDirWrite.exitCode, 2);
+  rmSync(join(root, "skills/agent-orchestration/engine-changes"));
+
+  writeFiles(root, { [missingEval.markerPath]: "" });
+  chmodSync(join(root, missingEval.markerPath), 0o755);
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "commit 100755 marker");
+  const execCommit = git(root, "rev-parse", "HEAD");
+  assert.equal(
+    evaluateMarker(root, { baseRef: "origin/main", headRef: execCommit }).status,
+    "missing",
+  );
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
+
+  chmodSync(join(root, missingEval.markerPath), 0o000);
+  t.after(() => {
+    if (existsSync(join(root, missingEval.markerPath))) {
+      chmodSync(join(root, missingEval.markerPath), 0o644);
+    }
+  });
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "missing");
+  chmodSync(join(root, missingEval.markerPath), 0o644);
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "fix marker to 100644");
+  const validCommit = git(root, "rev-parse", "HEAD");
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main", headRef: validCommit }).status, "ok");
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "ok");
+
+  const treeSha = git(root, "rev-parse", "HEAD^{tree}");
+  assert.throws(
+    () => readGitBlobs(root, ["0".repeat(40)], new Map()),
+    /missing or non-blob git object/u,
+  );
+  assert.throws(() => readGitBlobs(root, [treeSha], new Map()), /missing or non-blob git object/u);
+
+  git(root, "checkout", "-qb", "feat/two-commit", "origin/main");
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "two-1";\n' });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "two-commit part 1");
+  const c1 = git(root, "rev-parse", "HEAD");
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "two-2";\n' });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "two-commit part 2");
+  assert.equal(runEngineMarker(root, { check: false, baseRef: "origin/main" }).exitCode, 0);
+  git(root, "add", ".");
+  git(root, "commit", "--amend", "--no-edit", "-q");
+  const c2 = git(root, "rev-parse", "HEAD");
+  git(root, "update-ref", "refs/remotes/origin/main", c2);
+
+  git(root, "checkout", "-qb", "revert/two-commit", c2);
+  git(root, "revert", "--no-edit", c2);
+  git(root, "revert", "--no-edit", c1);
+  assert.equal(evaluateMarker(root, { baseRef: "origin/main" }).status, "ok");
+
+  git(root, "checkout", "-qb", "feat/uncommitted", "origin/main");
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "dirty-uncommitted";\n' });
+  const dirtyWrite = runEngineMarker(root, { check: false, baseRef: "origin/main" });
+  assert.equal(dirtyWrite.exitCode, 0);
+  assert.match(dirtyWrite.output, /commit first/u);
+});
+
+void test("fast-gates reports warning-only would-hold=0/1/1 with exit codes 0, 1, 2 and blocks on required gates", async () => {
+  const mkCmd = (code: number, msg = "") =>
+    `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
+      `${msg !== "" ? `console.log(${JSON.stringify(msg)});` : ""}process.exit(${code});`,
+    )}`;
+  const runCase = async (code: number, msg = "") => {
+    const logs: string[] = [];
+    const warns: string[] = [];
+    const errs: string[] = [];
+    const exitCode = await runGates(
+      new Map([["engine:marker", mkCmd(code, msg)]]),
+      new Set(["engine:marker"]),
+      {
+        log: (line) => logs.push(line),
+        warn: (line) => warns.push(line),
+        error: (line) => errs.push(line),
+      },
+    );
+    return { exitCode, logs, warns, errs };
+  };
+
+  const pass = await runCase(0);
+  assert.equal(pass.exitCode, 0);
+  assert.ok(pass.logs.includes("engine:marker passed"));
+  assert.ok(
+    pass.logs.some((l) => l.includes("engine:marker would-hold=0") && l.includes("exit=0")),
+  );
+
+  const missing = await runCase(1, "add skills/agent-orchestration/engine-changes/abc");
+  assert.equal(missing.exitCode, 0);
+  assert.ok(missing.logs.includes("engine:marker warned"));
+  assert.ok(
+    missing.logs.some((l) => l.includes("engine:marker would-hold=1") && l.includes("exit=1")),
+  );
+  assert.ok(missing.warns.some((w) => w.includes("add skills/agent-orchestration/engine-changes")));
+
+  const err2 = await runCase(2, "bad CANDIDATE_BASE");
+  assert.equal(err2.exitCode, 0);
+  assert.ok(err2.logs.includes("engine:marker warned"));
+  assert.ok(
+    err2.logs.some((l) => l.includes("engine:marker would-hold=1") && l.includes("exit=2")),
+  );
+  assert.ok(err2.warns.some((w) => w.includes("bad CANDIDATE_BASE")));
+
+  const blockingErrs: string[] = [];
+  const blockingExit = await runGates(new Map([["lint", mkCmd(1, "lint fail")]]), new Set(), {
+    log: () => undefined,
+    warn: () => undefined,
+    error: (line) => blockingErrs.push(line),
+  });
+  assert.equal(blockingExit, 1);
+  assert.ok(blockingErrs.some((e) => e.includes("lint fail")));
 });

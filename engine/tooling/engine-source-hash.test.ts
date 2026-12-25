@@ -125,17 +125,18 @@ function matchesSelection(path: string, specs: readonly string[]): boolean {
   });
 }
 
-void test("extractRelativeImports follows static, dynamic, and re-exports while ignoring comments and strings", () => {
+void test("extractRelativeImports follows static, dynamic, template, and re-exports while ignoring comments, strings, and regexes", () => {
   const source = [
     '// import { ghost } from "./ghost-line.ts";',
     '/* export { ghost2 } from "./ghost-block.ts"; */',
     "const text = \"import x from './ghost-str.ts'\";",
-    'const re = /from "\\.\\/ghost-re\\.ts"/u;',
+    'const re = /from "./ghost-re.ts"/u;',
     'import { a } from "./alpha.ts";',
     'import "./side-effect.ts";',
     'const nested = `${[1].map((n) => `v:${n}`).join(",")}`;',
     'export { b } from "../beta/mod.ts";',
     'export const load = () => import("./gamma.ts");',
+    "export const loadTpl = () => import(`./delta.ts`);",
     "void a; void nested; void text; void re;",
   ].join("\n");
   assert.deepEqual(extractRelativeImports(source), [
@@ -143,7 +144,32 @@ void test("extractRelativeImports follows static, dynamic, and re-exports while 
     "./side-effect.ts",
     "../beta/mod.ts",
     "./gamma.ts",
+    "./delta.ts",
   ]);
+});
+
+void test("F2 counterexamples: regex after ), export default regex, division after ++, and template dynamic import", () => {
+  const cases: readonly [string, string][] = [
+    ["regex-after-paren", 'if (s.length > 0) /"/.test(s); export { dep } from "./dep.ts";\n'],
+    ["regex-after-export-default", 'export default /"/u;\nexport { dep } from "./dep.ts";\n'],
+    [
+      "division-after-plusplus",
+      'const x = a++ / b; const s = "a/b"; import { dep } from "./dep.ts";\nvoid x; void s; void dep;\n',
+    ],
+    ["template-dynamic-import", "export const load = () => import(`./dep.ts`);\n"],
+  ];
+  for (const [label, code] of cases) {
+    const repoV1 = {
+      ...baseRepo(),
+      "engine/src/native.ts": code,
+      "engine/src/dep.ts": "export const dep = 1;\n",
+    };
+    const repoV2 = { ...repoV1, "engine/src/dep.ts": "export const dep = 2;\n" };
+    const h1 = computeSourceHash(snapshotOf(repoV1));
+    const h2 = computeSourceHash(snapshotOf(repoV2));
+    assert.ok(h1.files.includes("engine/src/dep.ts"), `${label}: dep.ts missing from closure`);
+    assert.notEqual(h2.hash, h1.hash, `${label}: editing dep.ts must change S`);
+  }
 });
 
 void test("computeSourceHash is deterministic across map order and LF vs CRLF", () => {
@@ -224,6 +250,102 @@ void test("editing native.ts imports, reachable files, build chain, or workflow 
     ).replace("ziglang==0.16.0", "ziglang==0.16.1"),
   };
   assert.notEqual(computeSourceHash(snapshotOf(releaseZigBump)).hash, baseHash.hash);
+
+  const nodeFileBump = {
+    ...original,
+    ".github/workflows/native-engine.yml": (
+      original[".github/workflows/native-engine.yml"] ?? ""
+    ).replace("node-version-file: .nvmrc", "node-version-file: .node-version"),
+  };
+  assert.notEqual(computeSourceHash(snapshotOf(nodeFileBump)).hash, baseHash.hash);
+
+  const nodeVersionAdded = {
+    ...original,
+    ".github/workflows/native-engine.yml": `${original[".github/workflows/native-engine.yml"] ?? ""}\n          node-version: "26.15.0"\n`,
+  };
+  assert.notEqual(computeSourceHash(snapshotOf(nodeVersionAdded)).hash, baseHash.hash);
+
+  const withRunsOn = {
+    ...original,
+    ".github/workflows/native-engine.yml": [
+      "name: Native engine",
+      "jobs:",
+      "  build:",
+      "    runs-on: ubuntu-22.04",
+      "    steps:",
+      "      - run: python -m pip install ziglang==0.16.0",
+    ].join("\n"),
+    ".github/workflows/engine-release.yml": [
+      "name: Engine release",
+      "jobs:",
+      "  release:",
+      "    runs-on: ubuntu-22.04",
+      "    steps:",
+      "      - run: |",
+      '          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global"',
+      "          for target in linux-x64-musl darwin-arm64; do",
+      '            node tooling/native-build.ts "$target" "$ASSETS/bin-$target"',
+      "          done",
+    ].join("\n"),
+  };
+  const runsOnBase = computeSourceHash(snapshotOf(withRunsOn));
+  assert.notEqual(
+    computeSourceHash(
+      snapshotOf({
+        ...withRunsOn,
+        ".github/workflows/native-engine.yml": withRunsOn[
+          ".github/workflows/native-engine.yml"
+        ].replace("ubuntu-22.04", "ubuntu-24.04"),
+      }),
+    ).hash,
+    runsOnBase.hash,
+  );
+  assert.notEqual(
+    computeSourceHash(
+      snapshotOf({
+        ...withRunsOn,
+        ".github/workflows/engine-release.yml": withRunsOn[
+          ".github/workflows/engine-release.yml"
+        ].replace("linux-x64-musl darwin-arm64", "linux-x64-musl linux-arm64-gnu darwin-arm64"),
+      }),
+    ).hash,
+    runsOnBase.hash,
+  );
+  assert.notEqual(
+    computeSourceHash(
+      snapshotOf({
+        ...withRunsOn,
+        ".github/workflows/engine-release.yml": withRunsOn[
+          ".github/workflows/engine-release.yml"
+        ].replace('"$ASSETS/bin-$target"', '"$ASSETS/bin-$target" --skip-coverage'),
+      }),
+    ).hash,
+    runsOnBase.hash,
+  );
+  assert.notEqual(
+    computeSourceHash(
+      snapshotOf({
+        ...withRunsOn,
+        ".github/workflows/engine-release.yml": `${withRunsOn[".github/workflows/engine-release.yml"]}\n          export CFLAGS="-O2"\n`,
+      }),
+    ).hash,
+    runsOnBase.hash,
+  );
+
+  for (const dynamicPin of ["ziglang==$ZIG_VERSION", "ziglang==${{ env.ZIG }}"]) {
+    assert.throws(
+      () =>
+        computeSourceHash(
+          snapshotOf({
+            ...original,
+            ".github/workflows/native-engine.yml": (
+              original[".github/workflows/native-engine.yml"] ?? ""
+            ).replace("ziglang==0.16.0", dynamicPin),
+          }),
+        ),
+      /dynamic ziglang pin/u,
+    );
+  }
 });
 
 void test("tests, docs, unreachable code, and unrelated workflow edits do not change S", () => {
@@ -239,6 +361,8 @@ void test("tests, docs, unreachable code, and unrelated workflow edits do not ch
     ...original,
     "engine/src/unused.ts": "export const unused = 999;\n",
     "engine/tooling/unrelated.ts": "export const tool = 999;\n",
+    "engine/tooling/cross/check.test.ts": "export const t = 1;\n",
+    "engine/tooling/cross/node_modules/pkg/index.js": "export const dep = 1;\n",
     "engine/README.md": "# Updated docs\n",
     "skills/agent-orchestration/SKILL.md": "---\nname: agent-orchestration\n---\nupdated\n",
     "changes/sample.md": "- updated fragment\n",
