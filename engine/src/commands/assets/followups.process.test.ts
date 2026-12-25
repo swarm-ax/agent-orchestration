@@ -640,6 +640,28 @@ await test("defer-before-lock covers F2, F4, F5, F8, F9, F10 and unported ops", 
   ]);
   assertDefersCleanly(
     t,
+    "F9-symlinked-ledger-gates",
+    BASE_ASSETS,
+    (a, dir) => [
+      "followups",
+      "--done",
+      "task-active",
+      "--assets",
+      a,
+      "--ledger",
+      join(dir, "link.jsonl"),
+      "--now",
+      NOW,
+    ],
+    (dir) => {
+      const realLedger = join(dir, "real.jsonl");
+      writeFileSync(realLedger, "", { mode: 0o600 });
+      writeFileSync(`${realLedger}.gates.json`, "{}", { mode: 0o600 });
+      symlinkSync(realLedger, join(dir, "link.jsonl"));
+    },
+  );
+  assertDefersCleanly(
+    t,
     "F9-symlinked-archive",
     BASE_ASSETS,
     (a) => ["followups", "--expire", "--assets", a, "--now", NOW],

@@ -209,7 +209,6 @@ export function formatOutcome(
   op: "add" | "done" | "rekey" | "expire" | "entry-only",
   vals: ReadonlyMap<string, string>,
   st: OutcomeState,
-  gateLines: readonly string[],
   display: (v: YamlValue | undefined, limit: number) => string,
   quote: (s: string) => string,
 ): { exitCode: number; lines: string[] } {
@@ -242,12 +241,12 @@ export function formatOutcome(
       n > 0
         ? `re-keyed ${n} follow-up(s) from ${rekey} to ${target}`
         : "no follow-up matches --rekey";
-    return { exitCode: n > 0 ? 0 : 1, lines: [...gateLines, ...extra, `action: ${act}`] };
+    return { exitCode: n > 0 ? 0 : 1, lines: [...extra, `action: ${act}`] };
   }
   if (op === "done")
     return {
       exitCode: 0,
-      lines: [...gateLines, `action: cleared ${n} followup(s) for ${vals.get("--done") ?? ""}`],
+      lines: [`action: cleared ${n} followup(s) for ${vals.get("--done") ?? ""}`],
     };
   const lines = st.affected.map(
     (e) => `archived: [${display(e.get("kind"), 30)}] ${display(e.get("ref"), 120)}`,
