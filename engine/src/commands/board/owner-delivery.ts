@@ -117,7 +117,6 @@ export function prepareDelivery(
   for (const [k, fp] of limit === undefined ? dueList : dueList.slice(0, limit))
     current[k] = { fingerprint: fp, ts: nowIso };
   const changed = lock.pyJson(current, true) !== lock.pyJson(previous, true);
-  lock.touchLock(flock, path + ".lock");
   const build = (cur: Json) => {
     const held = own(cur, "owner_questions");
     const nextDel: Json = isMap(held) ? { ...held } : {};
@@ -125,8 +124,11 @@ export function prepareDelivery(
     else delete nextDel[opts.mine];
     return lock.pyJson({ ...cur, owner_questions: nextDel }) + "\n";
   };
+  if (changed) build(loaded as Json);
   const err = "Permission denied or write failed";
-  const commit = () =>
-    changed ? lock.casCommit(flock, path, '{"days": {}}', raw, loaded, build, err) : undefined;
+  const commit = () => (
+    lock.touchLock(flock, path + ".lock"),
+    changed ? lock.casCommit(flock, path, '{"days": {}}', raw, loaded, build, err) : undefined
+  );
   return { kind: "ok", due: dueList.length, unchanged, dueRows, reportedRows, commit };
 }

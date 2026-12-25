@@ -194,6 +194,43 @@ const edges: Spec[] = [
     },
     defers: "error text needs Python",
   },
+  {
+    name: "A1: integer-like days key with pending question defers before any write or lock",
+    args: ["--mine", "owner-1"],
+    plans: OWNED,
+    home: { "plans/.board-nudges.json": '{"days": {"2026": "2026-03-03"}}\n' },
+    defers: "integer-like key order needs Python",
+  },
+  {
+    name: "A1: numeric --mine owner with pending question defers before any write or lock",
+    args: ["--mine", "12345"],
+    plans: { "num.md": plan([row("n1", "pending", "#1", "yes: pick")], "Owner thread: 12345") },
+    defers: "integer-like key order needs Python",
+  },
+  {
+    name: "A1-neighbour: non-finite decision cell defers before any write or lock",
+    args: ["--mine", "owner-1"],
+    plans: {
+      "d.md": plan(
+        [wideRow("d1", "running", "#1", "no", "[NaN]")],
+        "Owner thread: owner-1",
+        WIDE_HEAD,
+      ),
+    },
+    defers: "decision cell needs Python",
+  },
+  {
+    name: "A1-neighbour: unusual closeDue Updated timestamp defers before any write or lock",
+    args: ["--mine", "owner-1"],
+    plans: {
+      "c.md": plan(
+        ["| c1 | Item c1 | done | #1 | no | 2026-03-01T00:00:00+0000 | | | |"],
+        "Owner thread: owner-1",
+        WIDE_HEAD,
+      ),
+    },
+    defers: "timestamp form needs Python",
+  },
 ];
 
 const realShape: Spec[] = [

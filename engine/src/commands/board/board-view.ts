@@ -215,9 +215,9 @@ function ownerSection(
     .map((l) => ({ slug: l.view.plan.slug, row: l.row, held: l.held }));
   const cap = ctx.full ? undefined : CAP;
   const del = prepareDelivery(pdir, pending, ctx.now, ctx.nowIso, owner, cap);
-  const verErr = ver.commit();
-  if (verErr !== undefined) return { exit: handled(1, ["action: " + verErr]) };
-  if (del.kind === "exit") return { exit: del.result };
+  const ve = del.kind === "exit" ? ver.commit() : undefined;
+  if (del.kind === "exit")
+    return { exit: ve === undefined ? del.result : handled(1, ["action: " + ve]) };
   const hint = "acknowledge: rerun board with --full to show the acknowledgement command";
   const ack = ver.ack === undefined ? undefined : "acknowledge: " + ver.ack;
   const ackLine = ack === undefined ? [] : [!ctx.full && width(ack) > PLAN_LINE_MAX ? hint : ack];
@@ -290,6 +290,8 @@ function report(
       acked: ov?.ver.ack !== undefined,
     }),
   ]);
+  const verErr = ov?.ver.commit();
+  if (verErr !== undefined) return handled(1, ["action: " + verErr]);
   const delErr = ov?.del.commit();
   if (delErr !== undefined)
     return {
