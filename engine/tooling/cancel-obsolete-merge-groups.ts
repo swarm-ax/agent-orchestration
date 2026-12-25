@@ -176,7 +176,10 @@ function extractHeadShas(nodes: readonly unknown[]): string[] | string {
     const node = rec(rawNode);
     if (node === undefined) return "malformed queue entry node";
     const headCommit = node.headCommit;
-    if (headCommit === null || headCommit === undefined) continue;
+    if (headCommit === null || headCommit === undefined) {
+      if (node.state !== "QUEUED") return "missing headCommit outside QUEUED state";
+      continue;
+    }
     const oid = sha40(rec(headCommit)?.oid);
     if (oid === undefined) return "malformed headCommit.oid";
     headShas.push(oid);
@@ -302,6 +305,7 @@ const MERGE_QUEUE_QUERY = `query($owner: String!, $repo: String!, $branch: Strin
         totalCount
         pageInfo { hasNextPage }
         nodes {
+          state
           headCommit { oid }
         }
       }
