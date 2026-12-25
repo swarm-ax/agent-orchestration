@@ -1,6 +1,8 @@
 // #617 twin replay T1: each normalizing rule hides only its own kind of value; a value just outside
-// it, of another shape, or one the call found rather than made, still differs.
+// it, of another shape, or one the call found rather than made, still differs. A 32-digit value is
+// no UUID, even in a version 4 UUID's shape.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import { Normalizer, uuids } from "./normalize.ts";
@@ -75,6 +77,19 @@ void test("UUIDs the call made become <id#k> in the order a side first shows the
   assert.equal(other.text(`a${u}`), `a${u}`, "one hex digit before");
   const longer = "0f8fad5b-d9cb-469f-a165-70867728950e1";
   assert.equal(other.text(longer), longer, "one more hex digit");
+});
+
+void test("a 32-digit value is no UUID, even in a version 4 UUID's shape", () => {
+  // Truncated SHA-256 digests, as a file's stem may hold one; 1 in 64 takes that shape.
+  const digests = Array.from({ length: 200 }, (_, n) =>
+    createHash("sha256").update(String(n)).digest("hex").slice(0, 32),
+  );
+  const shaped = digests.filter((digest) => /^[\da-f]{12}4[\da-f]{3}[89ab]/u.test(digest));
+  assert.ok(shaped.length >= 2, "some take the shape");
+  const text = new Normalizer(null, NONE).text;
+  for (const digest of digests)
+    assert.equal(text(`/state/${digest}.json`), `/state/${digest}.json`, digest);
+  assert.deepEqual(uuids(shaped.join(" ")), []);
 });
 
 void test("a UUID the call found keeps its value, in its own case", () => {

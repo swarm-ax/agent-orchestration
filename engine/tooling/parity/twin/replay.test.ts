@@ -1,6 +1,7 @@
 // #617 twin replay T2: the replay's own decisions. A call gets one verdict from the engine's output
-// and copy, `--now` is pinned to one instant where the form takes it, and the engine's output is read
-// only in the shape `engine-call.ts` prints.
+// and copy, and on a chain from Python's on the engine's copy, `--now` is pinned to one instant
+// where the form takes it, and the engine's output is read only in the shape `engine-call.ts`
+// prints.
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -32,6 +33,35 @@ void test("a call is answered equal, deferred with or without writing, or diverg
     verdict: "diverged",
     differences: [{ where: "exit" }],
   });
+});
+
+void test("on a chain, Python's answer on the engine's copy is judged by why it ran", () => {
+  const never = () => assert.fail("a call the engine wrote before handing over is not compared");
+  assert.deepEqual(verdictOf(ANSWER, false, never, "deferred"), {
+    verdict: "deferred but wrote",
+    differences: [],
+  });
+  for (const [unchanged, handed, verdict] of [
+    [true, "deferred", "deferred without writing"],
+    [false, "turn", "equal on Python's turn"],
+    [true, "turn", "equal on Python's turn"],
+  ] as const) {
+    assert.deepEqual(
+      verdictOf(ANSWER, unchanged, () => [], handed),
+      { verdict, differences: [] },
+    );
+    assert.deepEqual(
+      verdictOf(ANSWER, unchanged, () => DIFF, handed),
+      {
+        verdict: "diverged",
+        differences: DIFF,
+      },
+    );
+    assert.deepEqual(verdictOf(undefined, unchanged, never, handed), {
+      verdict: "diverged",
+      differences: [{ where: "exit" }],
+    });
+  }
 });
 
 void test("the engine's output is read only in engine-call's shape", () => {

@@ -3,9 +3,10 @@
 // stderr, no path outside the private work folder changes, and the work folder is gone afterwards.
 // Without a working bwrap it prints the refusal instead, under the same guarantees. Transcripts it
 // cannot read are counted, not printed, and a report with no form but `other` passing on real
-// calls, or without the commands orch.py takes, exits 1, as does one whose calls were all deferred.
-// Given a native binary, its report says so.
-// A call of exactly `--self-check` is counted as excluded, not replayed.
+// calls, or without the commands orch.py takes, exits 1, and so does one whose calls were all
+// deferred. Given a native binary, or `--chain`, its report says so. A call of exactly
+// `--self-check` is counted as excluded, not replayed. Its only stderr line, at the end of so few
+// calls, is its progress: counts and seconds by phase.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -28,6 +29,8 @@ import { run } from "./twin.ts";
 
 const TWIN = join(import.meta.dirname, "twin.ts");
 const SENTINEL = "sentinel-7f3a9c";
+const PROGRESS =
+  /^progress: 4 of 4 calls; seconds on Python \d+, on the engine side \d+, on second runs 0, on copies and comparison \d+; 0 runs cut at the time limit or by a signal\n$/u;
 const ASSETS = "version: 1\nupdated: 2026-11-20T09:00:00+00:00\npreferences: {}\nproviders: []\n";
 const PLAN = `# Fixture plan
 
@@ -123,18 +126,19 @@ void test("the report holds no value of the calls it replayed, and writes only i
       assert.equal(done.stdout, "");
       return;
     }
-    assert.equal(done.stderr, "");
+    assert.match(done.stderr, PROGRESS);
     assert.equal(done.status, 0);
-    assert.deepEqual(done.stdout.split("\n").slice(1, 4), [
+    assert.deepEqual(done.stdout.split("\n").slice(1, 5), [
       "engine: node",
+      "copies: made Python's again after each call",
       "unreadable transcripts: 0",
       "excluded calls: 1 of --self-check, the native binary's probe, not an orch.py call",
     ]);
-    assert.deepEqual(done.stdout.split("\n").slice(5, -1), [
-      "board: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-      "classify: real 1 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
-      "item: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
-      "other: real 1 distinct of 1 calls (0 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+    assert.deepEqual(done.stdout.split("\n").slice(6, -1), [
+      "board: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+      "classify: real 1 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
+      "item: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
+      "other: real 1 distinct of 1 calls (0 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
       "real: 2 pass, 0 fail, 2 too few calls; generated: 0 pass, 0 fail, 4 too few calls",
     ]);
     const binary = join(top, "orch-native");
@@ -142,7 +146,7 @@ void test("the report holds no value of the calls it replayed, and writes only i
     const beforeNative = snapshot(top);
     const native = spawnSync(
       process.execPath,
-      [TWIN, "--scratch", scratch, "--engine-bin", binary],
+      [TWIN, "--scratch", scratch, "--engine-bin", binary, "--chain"],
       {
         env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
         encoding: "utf8",
@@ -155,21 +159,25 @@ void test("the report holds no value of the calls it replayed, and writes only i
       "no sentinel printed",
     );
     const lines = native.stdout.split("\n");
+    assert.match(native.stderr, PROGRESS);
     assert.deepEqual(
-      [native.status, native.stderr, lines[1]],
-      [1, "", "engine: native"],
+      [native.status, lines[1], lines[2]?.startsWith("copies: chained, ")],
+      [1, "engine: native", true],
       "no form passes on calls the binary all handed to Python",
     );
     assert.deepEqual(
-      lines.slice(5, -2).map((line) => line.includes("(0 answered equal, ")),
+      lines.slice(6, -2).map((line) => line.includes("(0 answered equal, ")),
       [true, true, true, true],
       "the binary handed every call to Python",
     );
-    assert.equal(
-      lines.filter((line) => / \(0 answered equal, [1-9]\d* deferred without writing, /u.test(line))
-        .length,
-      3,
-      "each form the binary handed over names its deferred calls",
+    const named = (pattern: RegExp) => lines.filter((line) => pattern.test(line)).length;
+    assert.deepEqual(
+      [
+        named(/ \(0 answered equal, [1-9]\d* deferred without writing, /u),
+        named(/, [1-9]\d* equal on Python's turn\)/u),
+      ],
+      [2, 1],
+      "each form the binary handed over names its deferred calls, or the chain's turns for Python",
     );
     assert.deepEqual(readdirSync(scratch), [], "the native run's work folder is gone");
     assert.deepEqual(touched(beforeNative, snapshot(top)), [], "no path changed on the native run");
@@ -211,7 +219,7 @@ void test("unreadable transcripts are counted, and no real call compared exits 1
     if (!bwrapWorks()) return;
     const lines = done.stdout.split("\n");
     assert.deepEqual(
-      [lines[2], lines.at(-2)],
+      [lines[3], lines.at(-2)],
       [
         "unreadable transcripts: 3",
         "real: 0 pass, 0 fail, 0 too few calls; generated: 0 pass, 0 fail, 0 too few calls",
@@ -249,9 +257,9 @@ void test("calls of no command orch.py takes never pass the report alone", () =>
     });
     assert.equal(done.status, 1);
     if (!bwrapWorks()) return;
-    assert.deepEqual(done.stdout.split("\n").slice(5, -1), [
-      "other: real 2 distinct of 2 calls (0 answered equal, 2 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-      "tick: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+    assert.deepEqual(done.stdout.split("\n").slice(6, -1), [
+      "other: real 2 distinct of 2 calls (0 answered equal, 2 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+      "tick: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
       "real: 0 pass, 0 fail, 2 too few calls; generated: 0 pass, 0 fail, 2 too few calls",
     ]);
   } finally {
@@ -290,6 +298,7 @@ void test("a flag the report does not take, or no home, prints its usage and exi
     [["--min-distinct", "0"], "/nonexistent"],
     [["--min-distinct", "1.5"], "/nonexistent"],
     [["extra"], "/nonexistent"],
+    [["--chain=yes"], "/nonexistent"],
     [["--engine-bin", "twin.ts"], "/nonexistent"],
     [["--engine-bin", "/nonexistent/orch"], "/nonexistent"],
     [["--engine-bin", import.meta.dirname], "/nonexistent"],
