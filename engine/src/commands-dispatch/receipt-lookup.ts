@@ -5,10 +5,16 @@ import { parseJson, readAssets, readPolicy } from "../commands/selection/io.ts";
 import { parseField } from "../commands/selection/policy-fields.ts";
 import { preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import {
+  captureSideStamps,
+  loadDispatchLedger,
+  type DispatchLedgerView,
+  type LedgerEntry,
+  type SideStamps,
+} from "./dispatch-ledger.ts";
 import { requireNoPause } from "./pause-check.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
-import { type Entry, receiptEntries } from "./receipt-rows.ts";
-import { deferNow, type DispatchEnv } from "./result.ts";
+import { deferNow, type DispatchEnv, type DispatchHooks } from "./result.ts";
 
 const roles = ["implementer", "reviewer", "orchestrator"];
 const complexities = ["trivial", "standard", "hard", "frontier"];
@@ -149,6 +155,7 @@ function requireQuietPolicy(root: string): void {
 function requirePlainAssets(assets: YamlMap): void {
   if (assets.has("harnesses")) deferNow("harness overlays");
   if ((preference(assets, "ledger.layout") ?? "single") !== "single") deferNow("ledger layout");
+  if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
   const providers = assets.get("providers") ?? [];
   if (!Array.isArray(providers)) return deferNow("providers shape");
   const seen = new Set<string>();
@@ -174,15 +181,18 @@ function ttlHours(assets: YamlMap, path: string): number {
 }
 
 /** A bound `select` row matching the receipt's `run_id`. */
-export type BoundSelect = { row: Fields; line: string };
+export type BoundSelect = { row: Fields; line?: string };
 
-/** A receipt Python accepts, with its ledger line. */
+/** A receipt Python accepts, with its ledger line (when read live) and preloaded view. */
 export type Accepted = {
   row: Fields;
-  line: string;
+  line?: string;
   assets: YamlMap;
   assetsPath: string;
   ledger: string;
+  plansDir: string;
+  view: DispatchLedgerView;
+  side: SideStamps;
   /** The existing `select` row carrying `worker_run`, when unique. */
   bound?: BoundSelect;
   /** Total `select` rows sharing `run_id` with this receipt. */
@@ -190,7 +200,7 @@ export type Accepted = {
 };
 
 function lookup(
-  ledger: Entry[],
+  ledger: readonly LedgerEntry[],
   selection: string,
   ttl: () => number,
   now: number,
@@ -200,7 +210,7 @@ function lookup(
   const receipts = entries.filter((entry) => get(entry.row, "event") === "select-receipt");
   const [only] = receipts;
   if (receipts.length !== 1 || only === undefined) return notUnique;
-  const receipt = parseJson(only.line);
+  const receipt = only.text !== undefined ? parseJson(only.text) : only.row;
   if (!isObject(receipt)) return deferNow("receipt row needs Python");
   const stamp = stampTime(get(receipt, "ts"), false);
   if (!validReceipt(receipt)) return badReceipt;
@@ -210,12 +220,19 @@ function lookup(
     const hours = ttl();
     if (now < stamp || now - stamp >= hours * 3_600_000) return staleReceipt;
   }
-  const bound = boundRows.length === 1 ? boundRows[0] : undefined;
+  const boundEntry = boundRows.length === 1 ? boundRows[0] : undefined;
   return {
     row: receipt,
-    line: only.line,
+    ...(only.text === undefined ? {} : { line: only.text }),
     selectCount: selects.length,
-    ...(bound === undefined ? {} : { bound }),
+    ...(boundEntry === undefined
+      ? {}
+      : {
+          bound: {
+            row: boundEntry.row,
+            ...(boundEntry.text === undefined ? {} : { line: boundEntry.text }),
+          },
+        }),
   };
 }
 
@@ -244,17 +261,26 @@ export function readReceipt(
   input: Selection,
   env: DispatchEnv,
   prepared = prepareReceiptInput(input, env),
+  insideLock = false,
+  hooks?: DispatchHooks,
 ): string | Accepted {
   const { assetsPath, home, ledger, now } = prepared;
+  const plansDir = `${home}/plans`;
   requireQuietPolicy(env.repoRoot);
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
   if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
     deferNow("dispatch verification is not check");
-  requireNoPause(`${home}/plans`, input.ref);
-  const entries = receiptEntries(ledger, input.selection);
+  requireNoPause(plansDir, input.ref);
+  const view = loadDispatchLedger(ledger, env.env, {
+    insideLock,
+    onLedgerRead: hooks?.onLedgerRead,
+  });
+  const side = captureSideStamps(assetsPath, env.repoRoot, view.real, plansDir);
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
-  const found = lookup(entries, input.selection, () => ttlHours(assets, assetsPath), now);
-  return typeof found === "string" ? found : { ...found, assets, assetsPath, ledger };
+  const found = lookup(view.entries, input.selection, () => ttlHours(assets, assetsPath), now);
+  return typeof found === "string"
+    ? found
+    : { ...found, assets, assetsPath, ledger, plansDir, view, side };
 }

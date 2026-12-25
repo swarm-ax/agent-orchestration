@@ -4,10 +4,9 @@ import { realpathSync } from "node:fs";
 import { nodeLocks } from "../commands/landing/forge/node-locks.ts";
 import { pySplit } from "../commands/landing/forge/state-files.ts";
 import { repoAliases, repoKey } from "../commands/landing/identity.ts";
-import { ledgerLines } from "../commands/ledger/reader.ts";
-import { parseJson } from "../commands/selection/io.ts";
 import type { YamlMap } from "../core/entry.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
+import type { LedgerEntry } from "./dispatch-ledger.ts";
 import { deferNow } from "./result.ts";
 
 const RETRO_EVENTS: readonly string[] = ["dispatch", "dispatch-exempt", "dispatch-hold"];
@@ -25,15 +24,18 @@ export function underRetroLock<T>(real: string, work: () => T): T {
   return nodeLocks({ sleep }).lock(retroLockPath(real), work);
 }
 
-export function checkRetro(ledger: string, repo: string, ref: string, assets: YamlMap): void {
+export function checkRetroEntries(
+  entries: readonly LedgerEntry[],
+  ledger: string,
+  repo: string,
+  ref: string,
+  assets: YamlMap,
+): void {
   retroLockPath(realpathSync.native(ledger));
   const key = repoKey(repo);
   const retroRepo = repoAliases(assets).get(key) ?? key;
   const target = cleanRef(ref);
-  for (const { text } of ledgerLines(ledger, { events: RETRO_EVENTS })) {
-    const row = parseJson(text) as Record<string, unknown> | null;
-    if (typeof row !== "object" || row === null || Array.isArray(row))
-      return deferNow("ledger line needs Python");
+  for (const { row } of entries) {
     if (
       typeof row.event === "string" &&
       RETRO_EVENTS.includes(row.event) &&

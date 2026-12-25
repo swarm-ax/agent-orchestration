@@ -1,3 +1,13 @@
+/** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
+export type DispatchHooks = {
+  /** Runs outside the lock right after preload, before acquiring reviews.lock.sqlite. */
+  beforeLock?: (attempt: number) => void;
+  /** Runs when a retry reloads outside the lock, or on the final serialized pass inside the lock. */
+  onReload?: (attempt: number, serialized: boolean) => void;
+  /** Runs whenever the governance ledger view is read. */
+  onLedgerRead?: (insideLock: boolean) => void;
+};
+
 /** Inputs the caller resolves once; nothing here reads the process environment. */
 export type DispatchEnv = {
   cwd: string;

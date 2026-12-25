@@ -8,6 +8,7 @@ import {
   action,
   deferNow,
   type DispatchEnv,
+  type DispatchHooks,
   type DispatchResult,
   flagValue,
   guarded,
@@ -84,7 +85,11 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
     deferNow("a service tier other than default");
 }
 
-function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): DispatchResult {
+function selectionRefusal(
+  args: ReturnType<typeof readArgs>,
+  env: DispatchEnv,
+  hooks?: DispatchHooks,
+): DispatchResult {
   const ref = flagValue(args, "--ref");
   const selection = flagValue(args, "--selection");
   if (args.positionals.length > 0 || ref === undefined || selection === undefined)
@@ -102,30 +107,45 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   };
   const prepared = prepareReceiptInput(input, env);
   const checkout = finalCheckout(args, env);
-  let found: ReturnType<typeof readReceipt>;
-  try {
-    found = readReceipt(input, checkout, prepared);
-  } catch (error) {
-    if (isDeferral(error)) throw error;
-    return deferNow("receipt state needs Python");
-  }
-  if (typeof found === "string") return handled(1, [action(found)]);
-  if (found.row.role === "orchestrator") deferNow("orchestrator receipt");
-  if (!args.flags.has("--final-review")) {
-    const scoped = shorthandScope(ref, found, checkout);
-    if (scoped.status === "defer") deferNow(scoped.reason);
-    if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
-  }
-  return runVerdict(args, found, checkout);
+  const loadAttempt = (insideLock: boolean) => {
+    let found: ReturnType<typeof readReceipt>;
+    try {
+      found = readReceipt(input, checkout, prepared, insideLock, hooks);
+    } catch (error) {
+      if (isDeferral(error)) throw error;
+      return deferNow("receipt state needs Python");
+    }
+    if (typeof found === "string")
+      return { kind: "handled" as const, result: handled(1, [action(found)]) };
+    if (found.row.role === "orchestrator") deferNow("orchestrator receipt");
+    if (!args.flags.has("--final-review")) {
+      const scoped = shorthandScope(
+        ref,
+        { row: found.row, assets: found.assets, view: found.view },
+        checkout,
+      );
+      if (scoped.status === "defer") deferNow(scoped.reason);
+      if (scoped.status === "refuse")
+        return { kind: "handled" as const, result: handled(1, [action(scoped.message)]) };
+    }
+    return { kind: "accepted" as const, accepted: found };
+  };
+  const first = loadAttempt(false);
+  if (first.kind === "handled") return first.result;
+  return runVerdict(args, first.accepted, checkout, loadAttempt, hooks);
 }
 
-export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {
+export function runDispatchCheck(
+  argv: readonly string[],
+  env: DispatchEnv,
+  hooks?: DispatchHooks,
+): DispatchResult {
   const help = helpText("dispatch-check", argv);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   return guarded(() => {
     const valued = ["--ref", "--expected", "--selection", "--ledger", "--now", ...observation];
     const args = readArgs(argv, [...valued, ...finalFlags], ["--resumed", "--final-review"]);
-    if (args.flags.has("--selection")) return selectionRefusal(args, env);
+    if (args.flags.has("--selection")) return selectionRefusal(args, env, hooks);
     if ([...args.flags.keys()].some((name) => name !== "--ref" && name !== "--expected"))
       deferNow("an observation records a gate");
     const ref = flagValue(args, "--ref");

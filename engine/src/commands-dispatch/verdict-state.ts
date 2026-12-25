@@ -1,17 +1,16 @@
 // What keeps the verdict a first, unheld bind of a reviewer receipt: Python answers for any doubt
 // about the pull request's rows, a held dispatch or a bound receipt.
 import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts";
-import { ledgerLines } from "../commands/ledger/reader.ts";
-import { parseJson } from "../commands/selection/io.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
+import { rowToPyObject } from "./dispatch-ledger.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
-import { checkRetro, underRetroLock } from "./verdict-retro.ts";
+import { checkRetroEntries, underRetroLock } from "./verdict-retro.ts";
 import { localSubjectOf, PULL, sameIdentity, subjectOf, type Subject } from "./verdict-subject.ts";
 
-export { checkRetro, underRetroLock };
+export { checkRetroEntries, underRetroLock };
 export type WorkerRole = "reviewer" | "implementer";
 export type BoundGuard = { workerRun: string };
 
@@ -102,7 +101,10 @@ export function requireWorker(
       : localSubjectOf(ref, repo, accepted.assets, where);
   if (prior !== undefined && !sameIdentity(prior.row.ref_identity, subject.identity))
     deferNow("receipt already bound");
-  const receipt = pyJsonLoads(accepted.line) as PyObject;
+  const receipt =
+    accepted.line !== undefined
+      ? (pyJsonLoads(accepted.line) as PyObject)
+      : rowToPyObject(accepted.row);
   const bound = prior === undefined ? undefined : { workerRun: prior.row.worker_run as string };
   return { role, subject, receipt, run, ...(bound === undefined ? {} : { bound }) };
 }
@@ -166,20 +168,11 @@ export type Scan = {
   other: boolean;
 };
 
-/** A ledger row as parsed, and its line when the caller read the file. */
-export type Source = { row: unknown; text?: string };
-
-/** The rows of the ledger file, read as they are needed. */
-export function* fileRows(ledger: string, only: { events?: readonly string[] }): Generator<Source> {
-  for (const { text } of ledgerLines(ledger, only)) yield { row: parseJson(text), text };
-}
+/** A ledger row as parsed, and its line when the caller read the file live. */
+export type Source = { row: unknown; text?: string | undefined };
 
 function parsedRow({ row, text }: Source): PyObject {
-  const written = text ?? JSON.stringify(row);
-  // `parseJson` keeps a float apart, which a parsed row cannot be written back from.
-  if (text === undefined && written.includes(String.raw`\u0000float`))
-    deferNow("a float in a review round needs Python");
-  return pyJsonLoads(written) as PyObject;
+  return text !== undefined ? (pyJsonLoads(text) as PyObject) : rowToPyObject(row);
 }
 
 function validBoundRow(
@@ -252,18 +245,17 @@ export function scanItem(
   return { rounds, round, other: passed.size > (round ? 1 : 0) };
 }
 
-/** `scanItem` for a dispatch that must also be under its cap. Returns `round`. */
-export function requireFreshPull(
-  ledger: string,
+/** `scanItem` over preloaded entries for a dispatch that must also be under its cap. */
+export function requireFreshPullEntries(
+  entries: Iterable<Source>,
   run: unknown,
   subject: Subject,
   budget?: BudgetOptions,
-  only: { events?: readonly string[] } = {},
   bound?: BoundGuard,
-): boolean {
-  const { rounds, round } = scanItem(fileRows(ledger, only), run, subject, undefined, true, bound);
+): { rounds: PyObject[]; round: boolean } {
+  const { rounds, round } = scanItem(entries, run, subject, undefined, true, bound);
   // A copy: natively an outcome item shares the two-key shape, and a narrowed subject would be one.
   if (budget !== undefined)
     requireUnderCap(rounds, { repo: subject.repo, ref: subject.ref }, budget);
-  return round;
+  return { rounds, round };
 }

@@ -18,12 +18,14 @@ export type Plan = {
   budget: BudgetOptions;
   /** The final review this dispatch claims. */
   slot: Slot | undefined;
+  /** Companion `review-cap` claim row computed outside the lock for final-review binds. */
+  claim?: Row | undefined;
   /** Another repository's round shares the number: Python says so and marks both rows. */
   shadowed: boolean;
   /** Set when replaying a receipt already bound to this turn. */
-  bound?: BoundGuard;
+  bound?: BoundGuard | undefined;
   /** The `t3` observation advisory for an `unverified` verdict. */
-  advisory?: string;
+  advisory?: string | undefined;
 };
 
 const SHADOW = { reader: "cap", current: "distinct", shadow: "unresolved" };
