@@ -15,10 +15,29 @@ const credentialKeys = new Set([
   "x-amz-security-token",
 ]);
 
+// Of the letters Python's casefold turns into ASCII, toLowerCase leaves these (it lowers `ẞ` to `ß`).
+// Every other non-ASCII letter stays non-ASCII on both sides, so it never names a credential field.
+const FOLDS: Readonly<Record<string, string>> = {
+  "\u00df": "ss",
+  "\u017f": "s",
+  "\ufb00": "ff",
+  "\ufb01": "fi",
+  "\ufb02": "fl",
+  "\ufb03": "ffi",
+  "\ufb04": "ffl",
+  "\ufb05": "st",
+  "\ufb06": "st",
+};
+const unfolded = pythonRegex("[\u00df\u017f\ufb00-\ufb06]", "g");
+/** `str.casefold` wherever it yields ASCII, which is all a credential key match needs. */
+const casefold = (text: string): string =>
+  text.toLowerCase().replace(unfolded, (letter) => FOLDS[letter] ?? letter);
+
+/** `unquote_plus(key).casefold()`; a key that fails to decode holds `%` or U+FFFD there. */
 function queryKey(key: string): string {
   const plus = key.replaceAll("+", " ");
   try {
-    return decodeURIComponent(plus).toLowerCase();
+    return casefold(decodeURIComponent(plus));
   } catch {
     return plus.toLowerCase();
   }
@@ -65,4 +84,28 @@ export function stripUrlCredentials(ref: string): string {
   const suffix = routed ? "" : publicQuery(queryMark, query, hostname) + fragmentMark + fragment;
   if (host === netloc && suffix === `${queryMark}${query}${fragmentMark}${fragment}`) return ref;
   return `${prefix}${host}${path}${suffix}`;
+}
+
+const scheme = String.raw`[A-Za-z][A-Za-z0-9+.-]*://`;
+const refUrl = pythonRegex(
+  String.raw`(?<=\()${scheme}(?:\([^()\s]*\)|[^()\s])+?(?=\))|${scheme}[^\s,;<>]+`,
+  "g",
+);
+const count = (text: string, char: string): number => text.split(char).length - 1;
+
+/**
+ * Python `strip_ref_list_credentials`: clean each URL of a Ref cell and keep the labels,
+ * separators and Markdown around it. A URL gives back its trailing dots and the closing
+ * parentheses it does not open. `check` sees each URL before it is cleaned.
+ */
+export function stripRefListCredentials(refs: string, check: (url: string) => void): string {
+  return refs.replace(refUrl, (value) => {
+    let [end, closers] = [value.length, count(value, ")") - count(value, "(")];
+    while (end > 0 && (value[end - 1] === "." || (value[end - 1] === ")" && closers > 0))) {
+      if (value[end - 1] === ")") closers--;
+      end--;
+    }
+    check(value.slice(0, end));
+    return stripUrlCredentials(value.slice(0, end)) + value.slice(end);
+  });
 }

@@ -249,9 +249,13 @@ const cases: Case[] = [
   decide("missing plan blank decision delegates to refusal", ["absent", "a", ""]),
   decide("missing plan with --now defers", ["absent.md", "a", "go", ...NOW], { defers: true }),
   // --- fail-closed defers (0 writes, 0 FD leaks) ---
-  item("URL ref defers", ["p.md", "a", "--ref", "https://u:p@github.com/o/r/pull/1", ...NOW], {
-    defers: true,
-  }),
+  item("URL ref with credentials", [
+    "p.md",
+    "a",
+    "--ref",
+    "https://u:p@github.com/o/r/pull/1",
+    ...NOW,
+  ]),
   item("symlink plan", ["link.md", "a", "--note", "x", ...NOW], {
     setup: (w) => symlinkSync("p.md", join(w, "link.md")),
   }),

@@ -4,7 +4,14 @@ import { runItem } from "../../commands-plans/entry.ts";
 import { pyStrip } from "../../commands-plans/types.ts";
 import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { asksOwner, badValue, changesOf, reviseQuestion, stripValues } from "./item-changes.ts";
+import {
+  asksOwner,
+  badValue,
+  changesOf,
+  cleanRef,
+  reviseQuestion,
+  stripValues,
+} from "./item-changes.ts";
 import * as m from "./item-meta.ts";
 import {
   assignThreads,
@@ -284,10 +291,13 @@ function itemResult(
   return editPlan(env, path, applyItem(env, host, item, changes, now, creates, json, threads));
 }
 
+const ADVISORY = "advisory: removed URL credentials or forge query/fragment from --ref\n";
+
 /**
  * `orch.py item <plan> <id-or-title>` mutations on an existing row of a UTF-8 plan file.
- * The modes (`ready` is `item-ready.ts`), URL `--ref` (`://`), `--dispatch`, `--complete-event`,
- * `--from` and `--by-ref` defer.
+ * The modes (`ready` is `item-ready.ts`), `--dispatch`, `--complete-event`, `--from` and
+ * `--by-ref` defer. A `--ref` the rewrite changes puts its advisory first on stderr; with
+ * `--ref`, the fallback to `runItem` always defers.
  */
 export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
   return guarded(() => {
@@ -304,14 +314,20 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
       return runItem(argv, env);
     const taken = takeThreads(rules, rest, Object.keys(SPEC.valued));
     const { flags: given, extras } = leftovers(taken.rest, Object.keys(SPEC.valued));
-    const flags = parseFlagsWith(rules, SPEC, given);
+    const [flags, cleaned] = cleanRef(parseFlagsWith(rules, SPEC, given));
     const threads = threadFlags(flags, taken.ids);
     const json = flags.has("--json");
-    const fin = (done: CommandResult): CommandResult => (json ? m.jsonRefusal(done) : done);
-    const refRaw = flags.get("--ref");
-    if (typeof refRaw === "string" && refRaw.includes("://"))
-      deferNow("--ref URL needs Python credential sanitizer");
-    if (extras.length > 0) return unrecognized(sel, extras, env);
+    const advise = (done: CommandResult): CommandResult =>
+      cleaned && done.status === "handled"
+        ? {
+            status: "handled",
+            exitCode: done.exitCode,
+            stdout: done.stdout,
+            stderr: ADVISORY + done.stderr,
+          }
+        : done;
+    const fin = (done: CommandResult): CommandResult => advise(json ? m.jsonRefusal(done) : done);
+    if (extras.length > 0) return advise(unrecognized(sel, extras, env));
     const now = m.parseNow(flags.get("--now"), env);
     const host = m.itemHost(env);
     const path = locateNamed(env, name);
