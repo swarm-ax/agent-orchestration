@@ -92,7 +92,8 @@ exec python3 -I "$AO_PYTHON_CLI" "$@"
 // and `bump` otherwise without writing, lists one file too many, answers `cutfirst` as the third
 // copy does, and prints a time three seconds ahead for `ahead`. For `summary`, Python writes its
 // time in seconds into a worktrees summary, at 5 decimals and at 6 on the third copy, and the engine
-// writes it in milliseconds.
+// writes it in milliseconds. For `handed` and `marked`, Python prints the hand-off marker it was
+// given above a random token, and the engine a wrong first line, or the marker, above its own.
 const STAMPS = `import datetime, os, secrets, socket, sys, time, uuid
 command, *rest = sys.argv[1:]
 if rest == ["--now"]:
@@ -154,6 +155,8 @@ elif command == "ahead":
     print(stamp.replace("+00:00", "Z"))
 elif command == "list":
     print("\\n".join(sorted(os.listdir(os.path.join(config, "drops")))))
+elif command in ("handed", "marked"):
+    print(os.environ.get("_AO_HANDED_OFF"), secrets.token_hex(16), sep="\\n")
 elif command == "summary":
     digits = 6 if os.environ["TMPDIR"].endswith("again.tmp") else 5
     with open(os.path.join(state, ".worktrees-ab.json"), "w") as out:
@@ -179,6 +182,8 @@ const config = process.env.HOME + "/.config/agent-orchestration";
 const token = randomBytes(16).toString("hex");
 answers.token = [0, "held\\n" + token + "\\nend\\n"];
 answers.badtoken = [0, "held\\n" + token + "\\nother\\n"];
+answers.handed = [0, "x\\n" + token + "\\n"];
+answers.marked = [0, "1\\n" + token + "\\n"];
 answers.drop = [0, "not dropped\\n"];
 answers.slow = [0, "y\\n"];
 answers.late = [0, "never\\n"];
@@ -446,6 +451,8 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
       ["bump"],
       ["ahead"],
       ["summary"],
+      ["handed"],
+      ["marked"],
     ].map((argv) => ({ argv, cwd: fixture.work }));
     const options = { ...fixture.options, orch, engine: [process.execPath, engine] };
     const rows = replayed(fixture, calls, options);
@@ -455,7 +462,8 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
     // second run of `late` prints its time after the first window, still hidden, and the second run
     // of `bump` starts from the count the first one did. The engine's time three seconds ahead is
     // outside the first window, so the later window of Python's second run does not hide it. The
-    // engine's time in milliseconds is not one of Python's times in seconds.
+    // engine's time in milliseconds is not one of Python's times in seconds. Both of Python's runs
+    // are told they were handed off, so neither goes to the engine.
     const where = (differences: Row["differences"]) =>
       differences.map((at) => ("line" in at ? `${at.where} ${at.line}` : `${at.where}`));
     assert.deepEqual(
@@ -471,6 +479,8 @@ void test("a call Python does not repeat is not reproducible; one it repeats sti
         ["bump", "diverged", ["tree"]],
         ["ahead", "diverged", ["stdout 1"]],
         ["summary", "diverged", ["tree 1"]],
+        ["handed", "diverged", ["stdout 1"]],
+        ["marked", "not reproducible", ["stdout 2"]],
       ],
     );
   }));
