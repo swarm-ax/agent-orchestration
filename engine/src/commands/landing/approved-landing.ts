@@ -37,8 +37,15 @@ type LandPol = ar.ReceiptPolicy &
     adapterAttestation: ld.JsonObject | null;
     targetPolicy: ar.Row;
   };
-type LandEv = Pick<ar.ReceiptEvidenceArg, "rows" | "ready" | "chain"> &
-  Pick<ar.ReceiptInputsArg, "available" | "catalog"> & { disclosureRows: ar.Rows; head: string };
+type LandEv = {
+  rows: ar.Rows;
+  ready: ar.Rows;
+  chain: ar.Row | null;
+  available: ar.Strs | null;
+  catalog: ar.Cat;
+  disclosureRows: ar.Rows;
+  head: string;
+};
 export type ApprovedLandingInput = {
   a: ld.LandArgs;
   preflight: { clearing: boolean; prepared: ld.Prepared | null; policySource: ar.StrNull };

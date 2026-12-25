@@ -1,8 +1,9 @@
 // Node's ports for `mergedResultCheck`: the temporary tree, the check writing to Python's pipe (a
 // FIFO that a node child drains as `_pump_check` does, while spawnSync waits for that child), and
 // the processes that started during the check and still hold that pipe once it exits (Linux reads
-// /proc; other platforms ask lsof and ps). The leftover lines are advisory (cases.md D3). scriptc
-// cannot lower spawnSync's file-descriptor stdio, so the native binary cannot carry `nodeRunCheck`.
+// /proc; other platforms ask lsof and ps). The leftover lines are advisory (cases.md D3). The pump
+// opens the FIFO path itself (verifying inode/device and O_NOFOLLOW) so spawnSync only passes the
+// standard 3-tuple stdio and compiles under scriptc.
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 
@@ -31,6 +32,19 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const { Socket } = require("node:net");
 const { constants } = require("node:os");
+if (orphaned()) process.exit(1);
+const [readFd, writeFd] = (() => {
+  if (process.argv[2] === undefined) return [3, 4];
+  const flags = fs.constants.O_NOFOLLOW ?? 0;
+  const r = fs.openSync(process.argv[2], fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | flags);
+  const w = fs.openSync(process.argv[2], fs.constants.O_WRONLY | flags);
+  for (const fd of [r, w]) {
+    const st = fs.fstatSync(fd);
+    if (!st.isFIFO() || String(st.ino) !== process.argv[3] || String(st.dev) !== process.argv[4])
+      process.exit(1);
+  }
+  return [r, w];
+})();
 const { file, args, cwd, env, timeoutMs } = JSON.parse(fs.readFileSync(0, "utf8"));
 const chunk = Buffer.alloc(65536);
 let tail = Buffer.alloc(0);
@@ -47,7 +61,7 @@ const done = (outcome) => {
   for (let drained = 0; drained < 16; drained++) {
     let size;
     try {
-      size = fs.readSync(3, chunk, 0, chunk.length, null);
+      size = fs.readSync(readFd, chunk, 0, chunk.length, null);
     } catch {
       break;
     }
@@ -60,12 +74,12 @@ const done = (outcome) => {
 if (orphaned()) process.exit(1);
 let child;
 try {
-  child = spawn(file, args, { cwd, env, stdio: ["ignore", 4, 4] });
+  child = spawn(file, args, { cwd, env, stdio: ["ignore", writeFd, writeFd] });
 } catch {
   done({ kind: "error" });
 }
-fs.closeSync(4);
-pipe = new Socket({ fd: 3, readable: true, writable: false });
+fs.closeSync(writeFd);
+pipe = new Socket({ fd: readFd, readable: true, writable: false });
 pipe.on("data", keep);
 let late = false;
 const timer = setTimeout(() => {
@@ -202,13 +216,17 @@ export function nodeRunCheck(request: CheckRequest, platform: string = process.p
     fds.push(fs.openSync(request.output, fs.constants.O_WRONLY));
     const pipe = fs.fstatSync(read);
     const { file, args, cwd, env, timeoutMs } = request;
-    const result = spawnSync(process.execPath, ["-e", PUMP, String(process.pid)], {
-      input: JSON.stringify({ file, args, cwd, env, timeoutMs }),
-      stdio: ["pipe", "pipe", "ignore", ...fds],
-      env: TOOLS,
-      timeout: timeoutMs + PUMP_WAIT_MS,
-      killSignal: "SIGKILL",
-    });
+    const result = spawnSync(
+      process.execPath,
+      ["-e", PUMP, String(process.pid), request.output, String(pipe.ino), String(pipe.dev)],
+      {
+        input: JSON.stringify({ file, args, cwd, env, timeoutMs }),
+        stdio: ["pipe", "pipe", "ignore"],
+        env: TOOLS,
+        timeout: timeoutMs + PUMP_WAIT_MS,
+        killSignal: "SIGKILL",
+      },
+    );
     const run = result.status === 0 ? pumped(result.stdout.toString("utf8")) : null;
     if (run === null) throw new Error("no tail");
     // A close that fails is an error outcome; close(2) frees the descriptor all the same.
