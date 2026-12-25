@@ -1,3 +1,4 @@
+import { probeOf } from "../commands/board/tick-pools.ts";
 import { preference } from "../core/assets.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
@@ -31,6 +32,15 @@ const mk = (
   omitted: string[] = [],
 ): DiscoveryIntegrityIssue => ({ code, message, action, omitted });
 
+function inferredKind(entry: YamlMap, id: string): string | undefined {
+  try {
+    const k: unknown = probeOf(entry, id)?.get("kind");
+    return typeof k === "string" && k.trim() !== "" ? casefold(k.trim()) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function assetPools(assets: YamlMap | undefined): AssetPools {
   const pools: { id: string; kind: string | undefined }[] = [];
   const excluded = new Set<string>();
@@ -47,12 +57,7 @@ function assetPools(assets: YamlMap | undefined): AssetPools {
       excluded.add(casefold(tid));
       continue;
     }
-    const pr: unknown = e.get("probe");
-    const k: unknown = pr instanceof Map ? pr.get("kind") : undefined;
-    pools.push({
-      id: tid,
-      kind: typeof k === "string" && k.trim() !== "" ? casefold(k.trim()) : undefined,
-    });
+    pools.push({ id: tid, kind: inferredKind(e, tid) });
   }
   const harnesses = assets.get("harnesses");
   if (harnesses instanceof Map) {
@@ -67,25 +72,28 @@ function assetPools(assets: YamlMap | undefined): AssetPools {
 function checkSiblings(
   present: ReadonlySet<string>,
   ap: AssetPools,
-  harness: string | undefined,
+  hSet: ReadonlySet<string> | undefined,
+  skip: ReadonlySet<string>,
 ): DiscoveryIntegrityIssue | undefined {
   if (ap.pools.length === 0 || present.size === 0) return undefined;
-  const hSet = harness !== undefined ? ap.byHarness.get(casefold(harness)) : undefined;
+  const scoped = hSet === undefined ? ap.pools : ap.pools.filter((p) => hSet.has(casefold(p.id)));
   const kinds = new Set<string>();
   let inH = false;
-  for (const p of ap.pools) {
+  for (const p of scoped) {
     const k = casefold(p.id);
     if (!present.has(k)) continue;
     if (p.kind !== undefined) kinds.add(p.kind);
     if (hSet?.has(k) === true) inH = true;
   }
-  const omitted = ap.pools
-    .filter(
-      (p) =>
-        !present.has(casefold(p.id)) &&
-        ((p.kind !== undefined && kinds.has(p.kind)) ||
-          (inH && hSet?.has(casefold(p.id)) === true)),
-    )
+  const omitted = scoped
+    .filter((p) => {
+      const k = casefold(p.id);
+      return (
+        !present.has(k) &&
+        !skip.has(k) &&
+        ((p.kind !== undefined && kinds.has(p.kind)) || (inH && hSet?.has(k) === true))
+      );
+    })
     .map((p) => p.id);
   return omitted.length === 0
     ? undefined
@@ -100,6 +108,8 @@ function checkSiblings(
 function checkRegression(
   cand: DiscoveryCache,
   existing: DiscoveryCache,
+  excluded: ReadonlySet<string>,
+  hSet: ReadonlySet<string> | undefined,
   canon: (id: string) => string,
   replace: boolean,
 ): DiscoveryIntegrityIssue | undefined {
@@ -118,7 +128,16 @@ function checkRegression(
     );
   const all = new Set(cand.providers.map((p) => canon(p.id)));
   const dropped = existing.providers
-    .filter((p) => p.can_run_child && !all.has(canon(p.id)))
+    .filter((p) => {
+      const k = canon(p.id);
+      return (
+        p.can_run_child &&
+        p.models.length > 0 &&
+        !excluded.has(k) &&
+        (hSet === undefined || hSet.has(k)) &&
+        !all.has(k)
+      );
+    })
     .map((p) => p.id);
   return dropped.length === 0
     ? undefined
@@ -134,12 +153,22 @@ function checkSubset(
   offered: ReadonlySet<string>,
   fresh: DiscoveryCache | undefined,
   excluded: ReadonlySet<string>,
+  hSet: ReadonlySet<string> | undefined,
   canon: (id: string) => string,
   harness: string,
 ): DiscoveryIntegrityIssue | undefined {
   const omitted =
     fresh?.providers
-      .filter((p) => p.can_run_child && !excluded.has(canon(p.id)) && !offered.has(canon(p.id)))
+      .filter((p) => {
+        const k = canon(p.id);
+        return (
+          p.can_run_child &&
+          p.models.length > 0 &&
+          !excluded.has(k) &&
+          (hSet === undefined || hSet.has(k)) &&
+          !offered.has(k)
+        );
+      })
       .map((p) => p.id) ?? [];
   return omitted.length === 0
     ? undefined
@@ -161,6 +190,7 @@ export function checkDiscoveryIntegrity(opts: {
   candidate?: DiscoveryCache | undefined;
   forCacheWrite?: boolean | undefined;
   replace?: boolean | undefined;
+  excludeProviders?: readonly string[] | undefined;
   canonicalProvider?: ((id: string) => string) | undefined;
 }): DiscoveryIntegrityResult {
   const issues: DiscoveryIntegrityIssue[] = [];
@@ -174,7 +204,7 @@ export function checkDiscoveryIntegrity(opts: {
     isDiscoveryCacheFresh(opts.existingCache, { now: opts.now, assets: opts.assets })
       ? opts.existingCache
       : undefined;
-  const harness = opts.harness ?? opts.candidate?.harness ?? fresh?.harness ?? "harness";
+  const harness = opts.harness ?? opts.candidate?.harness ?? fresh?.harness;
   if (opts.forCacheWrite === true && opts.candidate === undefined)
     issues.push(
       mk(
@@ -184,24 +214,25 @@ export function checkDiscoveryIntegrity(opts: {
       ),
     );
   const ap = assetPools(opts.assets);
+  const excluded = new Set([...ap.excluded, ...(opts.excludeProviders ?? []).map(canon)]);
+  const hSet = harness !== undefined ? ap.byHarness.get(casefold(harness)) : undefined;
   if (opts.candidate !== undefined) {
     push(
-      checkSiblings(
-        new Set(opts.candidate.providers.map((p) => canon(p.id))),
-        ap,
-        opts.harness ?? opts.candidate.harness,
-      ),
+      checkSiblings(new Set(opts.candidate.providers.map((p) => canon(p.id))), ap, hSet, excluded),
     );
     if (fresh !== undefined)
-      push(checkRegression(opts.candidate, fresh, canon, opts.replace === true));
+      push(checkRegression(opts.candidate, fresh, excluded, hSet, canon, opts.replace === true));
   } else if (opts.offeredPairs !== undefined) {
     const offered = new Set(
       opts.offeredPairs
         .filter((p) => p.indexOf(":") > 0)
         .map((p) => canon(p.slice(0, p.indexOf(":")).trim())),
     );
-    push(checkSubset(offered, fresh, ap.excluded, canon, harness));
-    push(checkSiblings(offered, ap, opts.harness));
+    const disabled = new Set(
+      (fresh?.providers ?? []).filter((p) => !p.can_run_child).map((p) => canon(p.id)),
+    );
+    push(checkSubset(offered, fresh, excluded, hSet, canon, harness ?? "harness"));
+    push(checkSiblings(offered, ap, hSet, new Set([...excluded, ...disabled])));
   }
   return issues.length === 0 ? { ok: true } : { ok: false, issues };
 }
