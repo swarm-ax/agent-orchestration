@@ -417,3 +417,54 @@ void test("F7: state.db anti-collision canonicalises both sides when host state.
   });
   assert.deepEqual(isolated, { kind: "path", path: join(iso, "lineage.db"), derived: true });
 });
+
+void test("R2-F1: symlinked assets.yaml (stow/home-manager) derives lineage.db from assets directory, not target", () => {
+  const { home, cfg } = makeHome("r2-f1-home");
+  const dotfiles = join(ROOT, "r2-f1-dotfiles", "ao");
+  mkdirSync(dotfiles, { recursive: true });
+  const targetAssets = join(dotfiles, "assets.yaml");
+  writeFileSync(targetAssets, "preferences: {}\n");
+  const linkedAssets = join(cfg, "assets.yaml");
+  symlinkSync(targetAssets, linkedAssets);
+
+  const expected = join(cfg, "lineage.db");
+  const byLedger = resolveLineageStorePath({
+    env: { HOME: home },
+    cwd: home,
+    ledgerPath: join(cfg, "ledger.jsonl"),
+  });
+  const byDefault = resolveLineageStorePath({ env: { HOME: home }, cwd: home });
+  const byFlag = resolveLineageStorePath({
+    env: { HOME: home },
+    cwd: home,
+    assetsPath: linkedAssets,
+  });
+  const byEnv = resolveLineageStorePath({
+    env: { HOME: home, AGENT_ORCHESTRATION_ASSETS: linkedAssets },
+    cwd: home,
+  });
+  for (const res of [byLedger, byDefault, byFlag, byEnv]) {
+    assert.deepEqual(res, { kind: "path", path: expected, derived: true });
+  }
+
+  // Non-isolated host with AO_DAEMON_STATE_STORE=<cfg>/lineage.db does not fire a false leak notice.
+  const noFalseLeak = resolveLineageStorePath({
+    env: { HOME: home, AO_DAEMON_STATE_STORE: expected },
+    cwd: home,
+  });
+  assert.deepEqual(noFalseLeak, { kind: "path", path: expected, derived: false });
+
+  // Target inside a world-writable/foreign dir (home-manager /nix/store analog) still derives private cfg dir.
+  const { home: hmHome, cfg: hmCfg } = makeHome("r2-f1-hm");
+  const sharedStore = join(ROOT, "r2-f1-shared-store");
+  mkdirSync(sharedStore, { recursive: true });
+  writeFileSync(join(sharedStore, "assets.yaml"), "preferences: {}\n");
+  chmodSync(sharedStore, 0o777);
+  symlinkSync(join(sharedStore, "assets.yaml"), join(hmCfg, "assets.yaml"));
+  try {
+    const hmRes = resolveLineageStorePath({ env: { HOME: hmHome }, cwd: hmHome });
+    assert.deepEqual(hmRes, { kind: "path", path: join(hmCfg, "lineage.db"), derived: true });
+  } finally {
+    chmodSync(sharedStore, 0o700);
+  }
+});

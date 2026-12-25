@@ -166,13 +166,14 @@ void test("Gap 1b: concurrent v3->v4 migration under brief write lock retries cl
   db.close();
   chmodSync(v3Path, 0o600);
 
-  // Hold BEGIN IMMEDIATE on v3 for 90ms so attempt 0 (busyTimeoutMs=30) hits SQLITE_BUSY and retry 1 still sees v3.
+  // Hold BEGIN IMMEDIATE on v3 for 140ms so attempt 0 (slice ~117ms of 350ms budget) hits SQLITE_BUSY
+  // and retry 1 wakes up while DB is still v3 and migrates within the overall deadline.
   const holdCode = `
     import { DatabaseSync } from "node:sqlite";
     const db = new DatabaseSync(process.argv[1]);
     db.exec("BEGIN IMMEDIATE");
     process.stdout.write("LOCKED\\n");
-    setTimeout(() => { db.exec("ROLLBACK"); db.close(); process.exit(0); }, 90);
+    setTimeout(() => { db.exec("ROLLBACK"); db.close(); process.exit(0); }, 140);
   `;
   const holder = spawn(process.execPath, ["--input-type=module", "-e", holdCode, v3Path], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -182,7 +183,7 @@ void test("Gap 1b: concurrent v3->v4 migration under brief write lock retries cl
       holder.stdout.once("data", () => resolve());
       holder.once("exit", (code) => reject(new Error(`holder exited early: ${String(code)}`)));
     });
-    const migrated = openOrCreateLineageStore(v3Path, { nowMs: 800, busyTimeoutMs: 30 });
+    const migrated = openOrCreateLineageStore(v3Path, { nowMs: 800, busyTimeoutMs: 350 });
     assert.equal(migrated.kind, "ok");
     try {
       const meta = migrated.store.db
@@ -216,4 +217,139 @@ void test("Note 5: hardened reader accepts only 0400/0600 and rejects 0500/0700 
     assert.equal(validateSnapshotFiles(dbPath), "unsafe", `mode 0o${badMode.toString(8)}`);
   }
   chmodSync(dbPath, 0o600);
+});
+
+void test("R2-F2 (security): symlink swap during openBackoff retry is rejected without migrating foreign target", async () => {
+  const dir = join(ROOT, "r2-f2-swap");
+  const foreignDir = join(ROOT, "r2-f2-foreign");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(foreignDir, { recursive: true });
+
+  const foreignV3 = join(foreignDir, "foreign-v3.db");
+  const fDb = new DatabaseSync(foreignV3);
+  const cut3 = STATE_STORE_SCHEMA_DDL.indexOf("CREATE TABLE IF NOT EXISTS pr_lineage");
+  fDb.exec(STATE_STORE_SCHEMA_DDL.slice(0, cut3));
+  fDb.prepare("INSERT INTO meta VALUES (1, 3, 10, 20)").run();
+  fDb.close();
+  chmodSync(foreignV3, 0o600);
+  const foreignBefore = readFileSync(foreignV3);
+
+  const halfWal = join(dir, "lineage.db");
+  const hDb = new DatabaseSync(halfWal);
+  hDb.exec("PRAGMA journal_mode=WAL");
+  hDb.close();
+  chmodSync(halfWal, 0o600);
+
+  // Hold BEGIN IMMEDIATE so attempt 0 hits SQLITE_BUSY, then swap lineage.db for a symlink to foreignV3.
+  const swapCode = `
+    import { symlinkSync, unlinkSync } from "node:fs";
+    import { DatabaseSync } from "node:sqlite";
+    const [target, foreign] = process.argv.slice(1);
+    const db = new DatabaseSync(target);
+    db.exec("BEGIN IMMEDIATE");
+    process.stdout.write("HELD\\n");
+    setTimeout(() => {
+      unlinkSync(target);
+      symlinkSync(foreign, target);
+    }, 30);
+    setTimeout(() => { db.exec("ROLLBACK"); db.close(); process.exit(0); }, 180);
+  `;
+  const swapper = spawn(
+    process.execPath,
+    ["--input-type=module", "-e", swapCode, halfWal, foreignV3],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  try {
+    await new Promise<void>((resolve, reject) => {
+      swapper.stdout.once("data", () => resolve());
+      swapper.once("exit", (code) => reject(new Error(`swapper exited early: ${String(code)}`)));
+    });
+    const res = openOrCreateLineageStore(halfWal, { nowMs: 999, busyTimeoutMs: 300 });
+    assert.deepEqual(res, {
+      kind: "error",
+      reason: "state-store-unavailable",
+      cause: "the state store cannot be opened",
+      action: LINEAGE_ACTIONS.unreadable,
+    });
+    assert.deepEqual(readFileSync(foreignV3), foreignBefore);
+  } finally {
+    await new Promise<void>((resolve) =>
+      swapper.exitCode !== null ? resolve() : swapper.once("close", () => resolve()),
+    );
+  }
+});
+
+void test("R2-F3: openBackoff honours a single overall deadline (< 2s) under held lock on migration & creation", async () => {
+  const dir = join(ROOT, "r2-f3-deadline");
+  mkdirSync(dir, { recursive: true });
+
+  const v3Wal = join(dir, "v3-wal.db");
+  const v3 = new DatabaseSync(v3Wal);
+  v3.exec("PRAGMA journal_mode=WAL");
+  const cut3 = STATE_STORE_SCHEMA_DDL.indexOf("CREATE TABLE IF NOT EXISTS pr_lineage");
+  v3.exec(STATE_STORE_SCHEMA_DDL.slice(0, cut3));
+  v3.prepare("INSERT INTO meta VALUES (1, 3, 1, 1)").run();
+  v3.close();
+  chmodSync(v3Wal, 0o600);
+
+  const halfWal = join(dir, "half-wal.db");
+  const h = new DatabaseSync(halfWal);
+  h.exec("PRAGMA journal_mode=WAL");
+  h.close();
+  chmodSync(halfWal, 0o600);
+
+  const holdScript = `
+    import { DatabaseSync } from "node:sqlite";
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec("BEGIN IMMEDIATE");
+    process.stdout.write("LOCKED\\n");
+    process.stdin.resume();
+    process.stdin.on("end", () => { db.exec("ROLLBACK"); db.close(); process.exit(0); });
+  `;
+  for (const target of [v3Wal, halfWal]) {
+    const holder = spawn(process.execPath, ["--input-type=module", "-e", holdScript, target], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once("data", () => resolve());
+        holder.once("exit", (code) => reject(new Error(`holder exited early: ${String(code)}`)));
+      });
+      const t0 = Date.now();
+      const res = openOrCreateLineageStore(target, { nowMs: 999 });
+      const elapsed = Date.now() - t0;
+      assert.deepEqual(res, {
+        kind: "error",
+        reason: "state-store-locked",
+        cause: "the state store is locked",
+        action: LINEAGE_ACTIONS.locked,
+      });
+      assert.ok(elapsed >= 500 && elapsed < 2000, `${target}: expected <2000ms, got ${elapsed}ms`);
+    } finally {
+      holder.stdin.end();
+      await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    }
+  }
+});
+
+void test("R2-F4: DELETE-mode v5 store reports state-store-unsupported in both reader and writer, untouched", () => {
+  const dir = join(ROOT, "r2-f4-v5-delete");
+  mkdirSync(dir, { recursive: true });
+  const v5Del = join(dir, "v5-delete.db");
+  const db = new DatabaseSync(v5Del);
+  db.exec(STATE_STORE_SCHEMA_DDL);
+  db.prepare("INSERT INTO meta VALUES (1, 5, 10, 20)").run();
+  db.close();
+  chmodSync(v5Del, 0o600);
+  const before = readFileSync(v5Del);
+
+  const expected = {
+    kind: "error",
+    reason: "state-store-unsupported",
+    cause: "the state store has a newer or unknown schema",
+    action: LINEAGE_ACTIONS.unsupported,
+  };
+  assert.deepEqual(openSafeLineageReader(v5Del), expected);
+  assert.deepEqual(openOrCreateLineageStore(v5Del, { nowMs: 2 }), expected);
+  assert.deepEqual(readFileSync(v5Del), before);
 });
