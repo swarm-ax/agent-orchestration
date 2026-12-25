@@ -82,6 +82,7 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
     fs.chmodSync(join(trapDir, name), 0o755);
   }
   fs.writeFileSync(marker, "");
+  const markerSig = `${fs.lstatSync(marker, { bigint: true }).ino}:0:${fs.lstatSync(marker, { bigint: true }).ctimeNs}`;
   const skillDir = join(stageDir, "skills/agent-orchestration");
   const scriptsDir = join(skillDir, "scripts");
   fs.mkdirSync(scriptsDir, { recursive: true });
@@ -98,7 +99,7 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
     const src = join(dirname(srcScripts), f);
     if (fs.existsSync(src)) fs.symlinkSync(src, join(skillDir, f));
   }
-  const skip = new Set([homeDir, marker]);
+  const skip = new Set([homeDir]);
   if (
     process.env.GITHUB_ACTIONS === "true" &&
     process.env.HOME !== undefined &&
@@ -114,6 +115,7 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
     trapDir,
     stageDir,
     marker,
+    markerSig,
     homeDir,
     tmpDir,
     workDir,
@@ -126,11 +128,13 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
   };
 }
 
-function markerIssue(marker: string): string | undefined {
+function markerIssue(marker: string, expected: string): string | undefined {
   if (!fs.existsSync(marker)) return "tampered trap marker (deleted)";
-  if (!fs.lstatSync(marker).isFile()) return "tampered trap marker (not a regular file)";
+  const s = fs.lstatSync(marker, { bigint: true });
+  if (!s.isFile()) return "tampered trap marker (not a regular file)";
   const text = fs.readFileSync(marker, "utf8").trim();
-  return text === "" ? undefined : `attempted to run Python: ${text}`;
+  if (text !== "") return `attempted to run Python: ${text}`;
+  return `${s.ino}:${s.size}:${s.ctimeNs}` === expected ? undefined : "tampered trap marker";
 }
 
 function findRecord(dir: string, cmd: string): { stage?: unknown; defer?: unknown } | undefined {
@@ -182,7 +186,7 @@ function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): stri
 function checkFatal(
   run: SpawnSyncReturns<string>,
   combined: string,
-  marker: string,
+  sb: Sb,
   leaks: readonly string[],
   snapErr: string | undefined,
 ): string[] {
@@ -194,24 +198,18 @@ function checkFatal(
       ? "printed Python traceback"
       : undefined,
     combined.includes("\n    at ") ? "printed JS stack trace" : undefined,
-    markerIssue(marker),
+    markerIssue(sb.marker, sb.markerSig),
     leaks.length > 0 ? `wrote outside HOME: ${leaks.slice(0, 20).join(", ")}` : undefined,
   ].filter((x): x is string => x !== undefined);
 }
 
-function checkContract(
-  entry: CommandCase,
-  run: SpawnSyncReturns<string>,
-  combined: string,
-  home: string,
-): string[] {
-  const out = (entry.expectHomeFiles ?? [])
-    .filter((rel) => !fs.existsSync(join(home, rel)))
-    .map((rel) => `missing HOME file: ${rel}`);
-  if (run.status !== entry.expectedExit) out.push(`exit ${run.status ?? "null"}`);
-  if (entry.expectOutput !== "" && !combined.includes(entry.expectOutput))
-    out.push("missing output");
-  if (combined.includes("Cannot run Python dispatcher:")) out.push("Python dispatcher fallback");
+function checkContract(e: CommandCase, run: SpawnSyncReturns<string>, c: string, home: string) {
+  const out = (e.expectHomeFiles ?? [])
+    .filter((r) => !fs.existsSync(join(home, r)))
+    .map((r) => `missing HOME file: ${r}`);
+  if (run.status !== e.expectedExit) out.push(`exit ${run.status ?? "null"}`);
+  if (e.expectOutput !== "" && !c.includes(e.expectOutput)) out.push("missing output");
+  if (c.includes("Cannot run Python dispatcher:")) out.push("Python dispatcher fallback");
   return out;
 }
 
@@ -273,7 +271,7 @@ function runRow(sb: Sb, entry: CommandCase, ledger: string, prot: Map<string, st
     entry,
     args,
     run,
-    checkFatal(run, combined, sb.marker, leaks, before.error ?? after.error),
+    checkFatal(run, combined, sb, leaks, before.error ?? after.error),
     checkContract(entry, run, combined, sb.homeDir),
   );
 }
