@@ -59,9 +59,9 @@ jobs:
         with: { python-version: "3.12" }
       - name: Find the diff base
         id: diff-base
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
-          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: python3 -I tools/ci_diff_base.py
       - name: Hash workflow
         id: workflow-hash
@@ -72,10 +72,28 @@ jobs:
         run: ':'
       - id: selection
         env:
+          AO_EVENT: ${{ github.event_name }}
           AO_BASE: ${{ steps.diff-base.outputs.sha }}
         run: |
           args=(--all)
-          if [ -n "$AO_BASE" ]; then
+          if [ "${AO_EVENT:-}" = merge_group ]; then
+            if [[ "${AO_BASE:-}" =~ ^[0-9a-f]{40}$ ]] &&
+              merge_base=$(git merge-base -- "$AO_BASE" HEAD 2>/dev/null); then
+              diff_file=$(mktemp)
+              if git diff --name-only --no-renames -z "$merge_base" HEAD >"$diff_file" 2>/dev/null; then
+                force_all=0
+                while IFS= read -r -d '' path; do
+                  case "$path" in
+                    skills/*|tools/*|tests/*|.github/*) force_all=1; break ;;
+                  esac
+                done <"$diff_file"
+                if [ "$force_all" -eq 0 ]; then
+                  args=(--base "$AO_BASE")
+                fi
+              fi
+              rm -f "$diff_file"
+            fi
+          elif [ -n "${AO_BASE:-}" ]; then
             args=(--base "$AO_BASE")
           fi
           # Keep warnings visible to Actions while capturing the JSON separately.
@@ -376,9 +394,10 @@ jobs:
           import os
           import shlex
 
-          pr = os.environ["AO_EVENT"] == "pull_request"
+          event = os.environ["AO_EVENT"]
+          selective = event in ("pull_request", "merge_group")
           base = os.environ.get("AO_BASE")
-          mode = f"--base {shlex.quote(base)}" if pr and base else "--all"
+          mode = f"--base {shlex.quote(base)}" if selective and base else "--all"
           try:
               count = json.loads(os.environ["AO_SHARD_COUNT"])
               if type(count) is not int or not 1 <= count <= 256:
@@ -388,8 +407,8 @@ jobs:
               if not isinstance(shards, list) or any(type(shard) is not str for shard in shards):
                   raise ValueError("the shard matrix must be an array of strings")
               actual = set(shards)
-              if len(actual) != len(shards) or not actual <= expected or (not pr and actual != expected):
-                  requirement = "a unique subset of" if pr else "exactly"
+              if len(actual) != len(shards) or not actual <= expected or (not selective and actual != expected):
+                  requirement = "a unique subset of" if selective else "exactly"
                   raise ValueError(f"expected {requirement} 1/{count} through {count}/{count}")
           except (ValueError, RecursionError) as exc:
               detail = str(exc).splitlines()[0]
@@ -403,9 +422,9 @@ jobs:
           if [ "$AO_EVENT" = pull_request ]; then
             expected_floor=skipped
             expected_fuzz=success
-            if [ "$AO_SELECTED_SHARDS" = '[]' ]; then
-              expected_suite=skipped
-            fi
+          fi
+          if { [ "$AO_EVENT" = pull_request ] || [ "$AO_EVENT" = merge_group ]; } && [ "$AO_SELECTED_SHARDS" = '[]' ]; then
+            expected_suite=skipped
           fi
           if [ "$AO_RULES_RESULT" != success ] || [ "$AO_SELECTION_RESULT" != success ] ||
             [ "$AO_FUZZ_RESULT" != "$expected_fuzz" ] || [ "$AO_SUITE_RESULT" != "$expected_suite" ] ||

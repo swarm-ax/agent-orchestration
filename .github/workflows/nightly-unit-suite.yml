@@ -1,0 +1,150 @@
+name: Nightly full unit suite
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  unit_selection:
+    if: ${{ !github.event.repository.fork }}
+    name: Select all unit shards
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      count: ${{ steps.selection.outputs.count }}
+      shards: ${{ steps.selection.outputs.shards }}
+      ruff_free: ${{ steps.selection.outputs.ruff_free }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ github.sha }}", fetch-depth: 1, persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - id: selection
+        run: |
+          exec 3>&1
+          if ! plan=$(python3 -I tools/repo.py unit-shards --all --with-ruff 2>&3); then
+            printf '::warning::Unit shard selector exited unsuccessfully. Using all 24 shards. Check the traceback and rerun python3 -I tools/repo.py unit-shards --all --with-ruff\n'
+            plan=$(python3 -I -c '
+          import json
+          count = 24
+          print(json.dumps({"count": count, "shards": [f"{i}/{count}" for i in range(1, count + 1)]}))
+          ')
+          fi
+          printf '%s\n' "$plan"
+          python3 -I -c '
+          import json, sys
+          plan = json.load(sys.stdin)
+          print("count=" + json.dumps(plan["count"], separators=(",", ":")))
+          print("shards=" + json.dumps(plan["shards"], separators=(",", ":")))
+          ruff_free = plan.get("ruff_free")
+          if not isinstance(ruff_free, list) or any(
+              not isinstance(shard, str) or shard not in plan["shards"] for shard in ruff_free
+          ):
+              ruff_free = []
+          print("ruff_free=" + json.dumps(ruff_free, separators=(",", ":")))
+          ' <<<"$plan" >> "$GITHUB_OUTPUT"
+
+  unit:
+    needs: unit_selection
+    if: ${{ !cancelled() && !github.event.repository.fork && needs.unit_selection.result == 'success' && needs.unit_selection.outputs.shards != '' && needs.unit_selection.outputs.shards != '[]' }}
+    name: unit (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.unit_selection.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ github.sha }}", fetch-depth: 1, persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - name: Cache Ruff wheel
+        id: ruff-cache
+        if: ${{ !contains(fromJSON(needs.unit_selection.outputs.ruff_free || '[]'), matrix.shard) }}
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ${{ runner.temp }}/ruff-wheel
+          key: ruff-wheel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ruff-ci.txt') }}
+      - name: Download Ruff wheel
+        if: ${{ !contains(fromJSON(needs.unit_selection.outputs.ruff_free || '[]'), matrix.shard) && steps.ruff-cache.outputs.cache-hit != 'true' }}
+        run: >-
+          python -m pip download --no-deps --only-binary=:all:
+          --dest "$RUNNER_TEMP/ruff-wheel" --require-hashes -r tools/ruff-ci.txt
+      - name: Install Ruff
+        if: ${{ !contains(fromJSON(needs.unit_selection.outputs.ruff_free || '[]'), matrix.shard) }}
+        run: python -m pip install --no-deps --no-index --find-links "$RUNNER_TEMP/ruff-wheel" --require-hashes -r tools/ruff-ci.txt
+      - run: python3 -I tools/repo.py perf --suite --full --suite-seconds 90 --shard "$AO_SUITE_SHARD"
+        env:
+          AO_SUITE_SHARD: ${{ matrix.shard }}
+          AO_SUITE_CI_TIMINGS: "1"
+
+  report-failure:
+    needs: [unit_selection, unit]
+    if: ${{ !cancelled() && !github.event.repository.fork && (needs.unit_selection.result != 'success' || needs.unit.result != 'success') }}
+    name: Open or update nightly failure issue
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or comment on tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_TITLE: Nightly full Python unit suite failure
+          ISSUE_LABEL: nightly-unit-suite
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          SELECTION_RESULT: ${{ needs.unit_selection.result }}
+          UNIT_RESULT: ${{ needs.unit.result }}
+          SHARD_COUNT: ${{ needs.unit_selection.outputs.count }}
+        run: |
+          set -euo pipefail
+          body=$(cat <<EOF
+          The scheduled full Python unit suite failed on \`${COMMIT_SHA}\` (${EVENT_NAME}).
+
+          - Run: ${RUN_URL}
+          - \`unit_selection\`: \`${SELECTION_RESULT}\` (${SHARD_COUNT:-unknown} shards)
+          - \`unit\`: \`${UNIT_RESULT}\`
+          EOF
+          )
+          existing=$(gh issue list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --label "$ISSUE_LABEL" \
+            --limit 20 \
+            --json number,title | jq -r --arg title "$ISSUE_TITLE" '([.[] | select(.title == $title) | .number] + [.[].number]) | first // empty')
+          if [ -z "$existing" ]; then
+            existing=$(gh issue list \
+              --repo "$GITHUB_REPOSITORY" \
+              --state open \
+              --limit 100 \
+              --search "in:title \"${ISSUE_TITLE}\"" \
+              --json number,title | jq -r --arg title "$ISSUE_TITLE" '[.[] | select(.title == $title) | .number] | first // empty')
+          fi
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+            echo "Updated tracking issue #$existing"
+          else
+            label_args=()
+            if gh label create "$ISSUE_LABEL" --repo "$GITHUB_REPOSITORY" \
+              --color "d93f0b" \
+              --description "Daily full Python unit suite tracking" \
+              --force >/dev/null 2>&1; then
+              label_args=(--label "$ISSUE_LABEL")
+            fi
+            gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$ISSUE_TITLE" \
+              "${label_args[@]}" \
+              --body "$body"
+          fi
