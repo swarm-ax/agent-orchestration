@@ -332,7 +332,7 @@ const cases: Case[] = [
     "blocked",
     ...NOW,
   ]),
-  added("generated-looking title defers", ["i-0123abcd", "--new", ...NOW], { defers: true }),
+  added("generated-looking title is refused", ["i-0123abcd", "--new", ...NOW]),
   added("missing --new defers", ["Brand new thing", ...NOW], { defers: true }),
 ];
 

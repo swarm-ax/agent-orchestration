@@ -28,8 +28,12 @@ const DECIDED = plan(
   `${SEP} --- |`,
 );
 const renamed = (repo: string): string[] => THREE.map((r) => r.replace('"r"', `"${repo}"`));
+const UNNAMED = THREE.map((r) => r.replace('"repo":"r",', ""));
 const policy = (retroOptions: string): string => `## Orchestration\n- Retro: ${retroOptions}\n`;
 
+const WT = "t3-0a1b2c3d";
+const ALIASES = "preferences:\n  ledger:\n    repo_aliases:\n      ";
+const DERIVE = "repository name needs the derivation rules";
 const done = (name: string, rows: string[], extra: Partial<Case> = {}): Case => ({
   name: `retro advisory ${name}`,
   args: ["p.md", "a", "--state", "done", ...NOW],
@@ -42,6 +46,12 @@ const defers = (name: string, rows: string[], reason: string, extra: Partial<Cas
 const assets = (body: string, rows: string[]): Partial<Case> => ({
   home: { "assets.yaml": body, "ledger.jsonl": ledger(...rows) },
 });
+const outside = (name: string, folder: string, rows: string[], extra: Partial<Case> = {}): Case =>
+  done(`outside a checkout: ${name}`, rows, {
+    inside: folder,
+    files: { "p.md": plan([STATE]) },
+    ...extra,
+  });
 
 const cases: Case[] = [
   done("three friction rows make a retro due", THREE),
@@ -189,8 +199,36 @@ const cases: Case[] = [
   defers("an alias to a name Python quotes", [], "retro reminder needs Python", {
     ...assets("preferences:\n  ledger:\n    repo_aliases:\n      r: my repo\n", renamed("my repo")),
   }),
-  defers("a repository outside a checkout", THREE, "repository name needs the derivation rules", {
+  // Outside a checkout, with no Repo field: Python names the folder, or no repository at all for a
+  // folder named like a worktree, and then prints no advisory. The shapes are those of real calls.
+  outside("a worktree-like folder prints none", WT, renamed("unknown")),
+  outside("a worktree-like folder, with a ref", WT, renamed("unknown"), {
+    args: ["p.md", "a", "--state", "done", "--ref", "#5", ...NOW],
+  }),
+  outside("a worktree-like folder, with a ref and an owner decision", WT, renamed("unknown"), {
+    args: ["p.md", "a", "--state", "done", "--ref", "x1", "--needs-owner", "pick", ...NOW],
+  }),
+  // No repository is no advisory, even with friction rows that name none either.
+  outside("a worktree-like folder beside rows without a repository", WT, UNNAMED),
+  outside("the folder names the repository", "gadget", renamed("gadget")),
+  outside("the folder names the repository without .git", "gadget.git", renamed("gadget")),
+  outside("a folder named UNKNOWN is a repository", "UNKNOWN", renamed("UNKNOWN")),
+  outside("the folder's Repo-name names the repository", WT, renamed("gadget"), {
+    files: { "p.md": plan([STATE]), "AGENTS.md": "## Orchestration\n\n- Repo-name: gadget\n" },
+  }),
+  outside(
+    "an alias names a worktree-like folder",
+    WT,
+    [],
+    assets(`${ALIASES}${WT}: s\n`, renamed("s")),
+  ),
+  outside("the folder's Retro policy turns the advisory off", "gadget", renamed("gadget"), {
+    files: { "p.md": plan([STATE]), "AGENTS.md": policy('{"advise_on_item_done": false}') },
+  }),
+  defers("a global origin outside a checkout", THREE, DERIVE, {
+    inside: WT,
     files: { "p.md": plan([STATE]) },
+    gitconfig: '[remote "origin"]\n\turl = https://github.com/o/g.git\n',
   }),
   defers("an invalid Retro policy value", THREE, "an invalid Retro policy value", {
     files: { "p.md": plan([STATE], REPO), "AGENTS.md": policy('{"min_gap_hours": -1}') },

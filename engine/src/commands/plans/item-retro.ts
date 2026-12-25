@@ -6,7 +6,7 @@ import { preference } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { ledgerBeside } from "../ledger/common.ts";
 import { logAssets } from "../ledger/log-assets.ts";
-import { repoOf } from "../ledger/log-repo.ts";
+import { itemRepo, repoOf } from "../ledger/log-repo.ts";
 import { configWith, retroOptionsAt } from "../retro/start-config.ts";
 import { dueRows, gapStart, liveStart, routesOf, stateOf } from "../retro/start-state.ts";
 import { deferNow } from "../shared/result.ts";
@@ -24,11 +24,14 @@ const SECRET = pythonRegex(
 
 /**
  * The advisory for a row of a plan whose `_plan_repo` is `named` turning done at `now`, or
- * `undefined` when Python prints none. Without `named` the repository is the checkout's.
+ * `undefined` when Python prints none. Without `named` the repository is the checkout's, else the
+ * working folder's (`_log_repo`), and a folder that names none gets no advisory (`retro_advisory`).
  */
 function retroAdvisory(env: PlansEnv, named: string | undefined, now: number): string | undefined {
   const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
-  const repo = repoOf(named ?? "", env, assets.repoKey);
+  const given = named ?? "";
+  const repo = given === "" ? itemRepo(env, assets.repoKey) : repoOf(given, env, assets.repoKey);
+  if (repo === undefined) return undefined;
   const project = retroOptionsAt(env.repoRoot);
   const config = configWith(assets, () => project);
   const own = project.get("advise_on_item_done");
