@@ -187,7 +187,13 @@ await test("worktree summary: git timeout at 2 seconds returns undefined", () =>
     writeFileSync(assetsPath, "providers: []\n");
     writeSummary(home, id, summaryPayload(id));
     const fakeGit = join(bin, "git");
-    writeFileSync(fakeGit, "#!/bin/sh\nexec sleep 5\n", { mode: 0o755 });
+    writeFileSync(
+      fakeGit,
+      `#!/bin/sh\nsleep 5\nexec env PATH="${process.env.PATH ?? ""}" git "$@"\n`,
+      {
+        mode: 0o755,
+      },
+    );
     chmodSync(fakeGit, 0o755);
     const slowEnv: NodeJS.ProcessEnv = { ...realEnv, PATH: `${bin}:${process.env.PATH ?? ""}` };
     assert.equal(readWorktreeAdvisory({ cwd: work, assetsPath, env: slowEnv }), undefined);

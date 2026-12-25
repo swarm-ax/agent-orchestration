@@ -291,6 +291,18 @@ const cases: DiffCase[] = [
       ),
   },
   {
+    name: "double UTF-8 BOM is corrupt as in Python",
+    setup: ({ home, id }) =>
+      writeSummary(
+        home,
+        id,
+        Buffer.concat([
+          Buffer.from([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf]),
+          Buffer.from(summaryPayload(id)),
+        ]),
+      ),
+  },
+  {
     name: "UTF-8 BOM empty object",
     setup: ({ home, id }) => writeSummary(home, id, Buffer.from("\ufeff{}\n", "utf8")),
   },
