@@ -10,6 +10,8 @@ import { requireStandardPools } from "./tick-quirks.ts";
 import { requireNoFastRuns } from "./tick-runs.ts";
 import { readWorktreeAdvisory } from "./worktree-summary.ts";
 
+export { itemLabel } from "./tick-quality-label.ts";
+
 export function worktreeSummary(env: BoardEnv, host: TickHost): string | undefined {
   return readWorktreeAdvisory({
     cwd: env.cwd,

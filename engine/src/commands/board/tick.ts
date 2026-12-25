@@ -91,6 +91,8 @@ export function runTickCommand(argv: readonly string[], env: BoardEnv): Selectio
   if (from === "codex" && !parsed.flags.has("--snapshot") && parsed.positionals.length > 0)
     return deferNow("input adapter needs Python");
   const batched = parsed.flags.has("--from") || parsed.flags.has("--snapshot");
+  if (batched && parsed.flags.has("--mine"))
+    return deferNow("child health and legacy owners need Python");
   const host = batched ? tickHost(env, parsed) : undefined;
   if (host === undefined) requireQuietHost(env);
   const mine = parsed.flags.get("--mine");

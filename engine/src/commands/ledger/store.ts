@@ -342,3 +342,30 @@ export function appendLine(
     release(fd);
   }
 }
+
+/**
+ * Best-effort batch append under the writers' lock (used for quality telemetry after claim state is
+ * already written). Returns false on any pre-byte failure instead of deferring; throws
+ * `AppendFailed` after the first byte was attempted so the write guard stops loud.
+ */
+export function appendBestEffort(real: string, lineOf: () => string, rotateAt: number): boolean {
+  let held: ReturnType<typeof holdLockDb> | undefined;
+  let fd: number | undefined;
+  try {
+    held = holdLockDb(real + LEDGER_LOCK);
+    fd = openLedger(real, false, rotateAt);
+    const line = lineOf();
+    writeRow(fd, line, real);
+    return true;
+  } catch (error) {
+    if (error instanceof AppendFailed) throw error;
+    return false;
+  } finally {
+    if (fd !== undefined) release(fd);
+    try {
+      held?.release();
+    } catch {
+      // closing the connection dropped the lock
+    }
+  }
+}

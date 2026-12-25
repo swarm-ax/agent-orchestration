@@ -287,21 +287,14 @@ void test("tick --from codex defers before loading invalid assets", () => {
 
 void test("tick does not persist archive cache when a later check defers", () => {
   const box = makeSandbox({
-    "assets.yaml": "preferences:\n  ledger:\n    usage_enabled: true\n",
     "ledger.jsonl.archive-0000000000000001": usage({ service_tier: "default" }),
-    "ledger.jsonl": "",
+    "ledger.jsonl": usage({ service_tier: "fast" }),
   });
   try {
-    writeFileSync(
-      join(box.cwd, "s.json"),
-      JSON.stringify({
-        threads: [{ ...AT_WORK, status: "idle", last_activity_at: "2026-03-04T01:00:00Z" }],
-      }),
-    );
     const result = withFutureNow(10_000, () => runTick(["--snapshot", "s.json", ...NOW], box.env));
     assert.deepEqual(result, {
       status: "defer",
-      reason: "stalled claims with the usage ledger on need Python",
+      reason: "tier runs need Python",
     });
     const dir = ledgerCacheDir(box.env.env);
     assert.equal(dir !== undefined && existsSync(dir) ? readdirSync(dir).length : 0, 0);

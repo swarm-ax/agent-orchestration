@@ -174,7 +174,9 @@ const cases: Case[] = [
     files: { "present.json": emptyPage },
   }),
   tick("missing batch snapshot", ["--snapshot", "missing.json"]),
-  tick("missing batch snapshot with an owner", ["--snapshot", "missing.json", "--mine", "o"]),
+  tick("missing batch snapshot with an owner", ["--snapshot", "missing.json", "--mine", "o"], {
+    defers: true,
+  }),
   tick("missing batch snapshot with a plans folder", ["--snapshot", "m.json", "--plans-dir", "p"]),
   tick("missing snapshot", ["missing.threads.json"]),
   tick("missing snapshot with another name", ["missing.json"]),
@@ -185,6 +187,7 @@ const cases: Case[] = [
   }),
   tick("empty conversation snapshot with an owner", ["--snapshot", "empty.json", "--mine", "o"], {
     files: { "empty.json": emptyThreads },
+    defers: true,
   }),
 
   tick("codex listing", ["--from", "codex", "missing.json"], { defers: true }),
