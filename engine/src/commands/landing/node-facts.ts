@@ -20,6 +20,8 @@ CH["Review-attest"] = "reviewer orchestrator-with-run-id";
 const GP = "--no-replace-objects -c core.fsmonitor=false -c core.hooksPath=/dev/null".split(" ");
 const GE = { GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" };
 const NO_CL: f.ClosingPorts = { reviewRows: () => [], recorder: { record: () => undefined } };
+const noStore = (e: p9a.Env) =>
+  (e["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "" ? defer("state-store") : NO_CL;
 const E0 = { errors: [] as string[], invalidFields: [] as string[], sourceRel: null };
 const ET: ld.TipPolicy = { ...E0, fields: {}, parsed: {}, warnings: [], skillHold: null };
 const plain = (v: f.PyJson): ld.Json => {
@@ -30,8 +32,9 @@ const plain = (v: f.PyJson): ld.Json => {
   return f.isDict(v) ? Object.fromEntries([...v].map(([k, x]) => [k, plain(x)])) : v;
 };
 
-export function nodeReadJson(env: p9a.Env, cwd = process.cwd()): ld.ReadJson {
-  return (raw) => {
+export const nodeReadJson =
+  (env: p9a.Env, cwd = process.cwd()): ld.ReadJson =>
+  (raw) => {
     const abs = f.pyJoin(cwd, f.expandUser(raw, env));
     try {
       return plain(f.pyJsonLoads(f.decode(readFileSync(abs)), true));
@@ -41,15 +44,13 @@ export function nodeReadJson(env: p9a.Env, cwd = process.cwd()): ld.ReadJson {
       throw new f.PyOSError(e instanceof Error ? e.message : String(e));
     }
   };
-}
 
 export function nodeCheckoutGit(o: Env, cwd: string): rev.Git {
   const [env, exec] = [{ ...o.env, ...GE, GIT_OPTIONAL_LOCKS: "0" }, o.exec ?? spawnExec];
-  const keepEnv = Object.keys(env);
   return (args, input) => {
     const dl = o.gitDeadline?.() ?? null;
     const ms = dl === null ? Infinity : Math.max(0, (dl - p9a.nodeClock(o).monotonic()) * 1000);
-    const go = { cwd, env, keepEnv, timeoutMs: ms, ...(input ? { input } : {}) };
+    const go = { cwd, env, keepEnv: Object.keys(env), timeoutMs: ms, ...(input ? { input } : {}) };
     return runGit(exec, [...GP, ...args], go);
   };
 }
@@ -80,13 +81,12 @@ function tipFields(p: ReturnType<typeof rev.policyAtCommit>): ld.TipPolicy {
   return { ...ET, ...r, fields: Object.fromEntries(p.fields), parsed, warnings: [...p.warnings] };
 }
 
-function readTip(d: string, tip: string, git: rev.Git, to: boolean): ld.TipPolicy | null {
+function readTip(d: string, t: string, g: rev.Git, to: boolean): ld.TipPolicy | null {
   try {
-    return tipFields(rev.policyAtCommit(d, tip, git));
+    return tipFields(rev.policyAtCommit(d, t, g));
   } catch (e) {
     if (!(e instanceof f.PyValueError)) throw e;
-    if (to && git(["cat-file", "-t", tip]).code === GIT_TIMEOUT_CODE)
-      throw new ld.LandingTimeout("t");
+    if (to && g(["cat-file", "-t", t]).code === GIT_TIMEOUT_CODE) throw new ld.LandingTimeout("t");
     return null;
   }
 }
@@ -130,10 +130,10 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     };
   };
   const sel = () => tipFields(rev.selectedPolicy(d, true, { ...env })[1]);
+  const st = (a: ld.LandArgs) => p9a.nodeStatusPorts(o, a, opts.closing ?? noStore(env));
   return {
     target: nodeTargetReader(o, d, as, out),
-    reconcileMergedReceipt: (a) =>
-      f.reconcileMergedGithubReceipt(p9a.nodeStatusPorts(o, a, opts.closing ?? NO_CL), a, d),
+    reconcileMergedReceipt: (a) => f.reconcileMergedGithubReceipt(st(a), a, d),
     prepare: (a, once, saved) => {
       const r = f.preparedLanding({ range: range(a), git: prepGit, repoDir: d }, a, once, saved);
       opts.onPrepared?.(r.preflight);
@@ -161,8 +161,8 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
     isWorkTree: () => git(["rev-parse", "--is-inside-work-tree"]).text.trim() === "true",
     logRepo: (al) => repoOf("", { cwd: d, env: o.env }, (n) => ld.aliasRepo(n, al) ?? n),
     checkoutIdentity: (baseTip, aliases) => {
-      const id = rev.checkoutIdentity(d, { baseTip, aliases, includeInferred: true }, git);
-      return { names: [...id.names], inferred: [...id.inferred] };
+      const ci = rev.checkoutIdentity(d, { baseTip, aliases, includeInferred: true }, git);
+      return { names: [...ci.names], inferred: [...ci.inferred] };
     },
     ledgerRepos: (ref, strict) => {
       const names = new Set<string>();

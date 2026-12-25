@@ -17,28 +17,43 @@ type JO = ld.JsonObject;
 type Str = string | null;
 type Cap = readonly [Str, ld.FinalRange | null];
 type CS = p8b.ChainState;
+type LP = ld.LandingPolicy;
+type G = rev.Git;
+type Env = p9a.Env;
 type Assets = p7a.ApprovalPolicy["assets"];
 export type RevEv = Extract<p6b.LandingReviewEvidenceResult, { kind: "evidence" }>["evidence"];
 export type RevApp = Exclude<p7a.Approved, p7a.Stop>;
 const UN = ["scope", "old_base", "old_head", "delta_from", "candidate_sha256"];
 const UN2 = [...UN, "candidate_manifest_sha256", "unexecuted", "resolves"];
-const SCOPE = new Set(["implementation", "select", "scope"]);
-const CAT = "../../../../skills/agent-orchestration/catalog.yaml";
+const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
+const CAT = new URL(`${"../".repeat(4)}skills/agent-orchestration/catalog.yaml`, import.meta.url);
 const FU0 = { exposed: [], holdHours: 24, allFollowups: [], followups: [], hold: null };
 const nowOf = (d: Date) => ({ ms: d.getTime(), offsetMinutes: -d.getTimezoneOffset() });
 const chainOf = (ev: RevEv) => (Object.keys(ev.chain).length > 0 ? ev.chain : null);
-const loadCat = (p: PreSlice) =>
-  loadCatalog(p.catalogPath || new URL(CAT, import.meta.url).pathname, p.assetsPath);
-const hasFu = (as: Assets, fu = as.get("followups")) =>
-  fu !== undefined && fu !== null && (!Array.isArray(fu) || fu.length > 0);
-const chainAdv = (
-  as: Assets,
-  p = as.get("preferences"),
-  r = p instanceof Map ? p.get("review") : 0,
-) => r instanceof Map && r.get("chain_plan") === "advisory";
-export function stopHold(a: Ns, g: GateLike, s: ld.LandingStop, fb: string, em?: Emit): number {
+const loadCat = (p: PreSlice) => loadCatalog(p.catalogPath || CAT.pathname, p.assetsPath);
+const hasFu = (as: Assets, u = as.get("followups")) =>
+  u !== undefined && u !== null && (!Array.isArray(u) || u.length > 0);
+const g = (m: unknown, k: string): unknown => (m instanceof Map ? m.get(k) : undefined);
+const chainAdv = (m: Assets) => g(g(g(m, "preferences"), "review"), "chain_plan") === "advisory";
+const hasStore = (e?: Env) => ((e ?? process.env)["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "";
+const dig = (c: string) => c >= "0" && c <= "9";
+const okC = (c: string) => dig(c) || (c >= "a" && c <= "z");
+const seg = (s: string) => s.trim().toLowerCase().split("/").filter(Boolean).at(-1) ?? "";
+const stem = (s: string) => Array.from(seg(s)).filter(okC).join("");
+function trailNum(s: string): string {
+  const t = seg(s);
+  let i = t.length;
+  while (i > 0 && dig(t.charAt(i - 1))) i -= 1;
+  return i === t.length ? "" : String(BigInt(t.slice(i)));
+}
+const sameLoose = (a: string, b: string) =>
+  (trailNum(a) !== "" && trailNum(a) === trailNum(b)) || (stem(a) !== "" && stem(a) === stem(b));
+const badRef = (a: Ns, ref: string, raw = ld.optStr(a, "ref"), lr = ref.toLowerCase()) =>
+  (raw !== undefined && (raw !== ref || raw.includes("://"))) ||
+  ["http:-", "https:-"].some((x) => lr.startsWith(x));
+export function stopHold(a: Ns, gt: GateLike, s: ld.LandingStop, fb: string, em?: Emit): number {
   if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
-  return g.hold(s.lastReason ?? fb, s.action, s.recorded !== null, em);
+  return gt.hold(s.lastReason ?? fb, s.action, s.recorded !== null, em);
 }
 
 export type GateLike = {
@@ -81,43 +96,39 @@ function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
   if (allow && rows.length === 0) return { reviews: [] as const, head, ...empty };
   const num = rows.map((r, i) => [i + 1, r] as const);
   const exact = num.filter(([, r]) => r.base === base && r.head === head);
-  if (exact.length === 0) {
-    if (rows.some((r) => r.base === base && r.head !== head)) defer("prior reviewed head");
-    const fix = p9a.landingReviewFix(rc.a, rc.pre.repoDir, p.repo, p.ref, base, head);
-    const al = `ask the owner to decide whether to map that name to ${p.repo} in preferences.ledger.repo_aliases`;
-    const t = ` for ledger repository ${p.repo}; if already recorded under another name, ${al}`;
-    const msg = `record a full review of ${base}..${head}${p.fixedRepo ? t : ""}`;
-    throw new p6b.LandingAdviceError(msg, [fix]);
-  }
-  return { reviews: exact, head, ...empty };
+  if (exact.length > 0) return { reviews: exact, head, ...empty };
+  if (rows.some((r) => r.base === base && r.head !== head)) defer("prior reviewed head");
+  const fix = p9a.landingReviewFix(rc.a, rc.pre.repoDir, p.repo, p.ref, base, head);
+  const al = `ask the owner to decide whether to map that name to ${p.repo} in preferences.ledger.repo_aliases`;
+  const t = ` for ledger repository ${p.repo}; if already recorded under another name, ${al}`;
+  const m = `record a full review of ${base}..${head}${p.fixedRepo ? t : ""}`;
+  throw new p6b.LandingAdviceError(m, [fix]);
 }
 
-function precheckPolicy(a: Ns, pol: ld.LandingPolicy, git?: rev.Git): [string, string | undefined] {
+function precheckPolicy(a: Ns, pol: LP, git?: G, env?: Env, cl?: boolean) {
+  if ((cl !== true && hasStore(env)) || badRef(a, pol.ref)) defer("store-or-ref");
   if (ld.optStr(a, "clear_followup") !== undefined) defer("--clear-followup");
   if ((a["risk"] === "high" || pol.required) && hasFu(pol.approvalAssets)) defer("followups");
-  if (pol.signal !== "none") defer("live attestation");
-  if (chainAdv(pol.approvalAssets)) defer("chain_plan advisory");
+  if (pol.signal !== "none" || chainAdv(pol.approvalAssets)) defer("signal-or-advisory");
   const [bArg, hArg] = [ld.optStr(a, "base")?.toLowerCase(), ld.optStr(a, "head")?.toLowerCase()];
   if (bArg === undefined || !rev.isCommitSha(bArg)) return defer("non-full --base");
   if (git !== undefined && rev.reviewCommit(git, bArg) === undefined) defer("unresolvable --base");
-  const hSha = hArg ?? (git !== undefined ? rev.reviewCommit(git, "HEAD") : undefined);
-  return [bArg, hSha];
+  return [bArg, hArg ?? (git !== undefined ? rev.reviewCommit(git, "HEAD") : undefined)] as const;
 }
 
-function checkRow(r: Row, sameRef: boolean, sameCap: boolean, bArg: string, hSha?: string): void {
-  if (r.event === "review-cap" && sameCap) defer("cap");
-  if (typeof r.event === "string" && SCOPE.has(r.event) && (sameRef || sameCap)) defer(r.event);
-  if (r.event !== "review-round" || !sameRef) return;
+function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void {
+  if ((r.event === "review-cap" && sC) || SCOPE.has(r.event)) defer("cap-or-scope");
+  if (r.event !== "review-round") return;
+  if (r.ref !== ref || !rev.truthy(r.base) || r.dirty !== false) defer("alt-unbound-dirty");
   if (UN2.some((k) => Object.hasOwn(r, k)) || rev.truthy(r.adjudication_ids)) defer("row");
-  if (!rev.truthy(r.base) || r.dirty !== false) defer("unbound-or-dirty");
-  if (r.base !== bArg || hSha === undefined || r.head !== hSha) defer("cross-range");
+  if (r.base !== b || h === undefined || r.head !== h) defer("cross-range");
 }
 
-export function precheckEntries(path: string, a: Ns, pol: ld.LandingPolicy, git?: rev.Git): void {
-  const [bArg, hSha] = precheckPolicy(a, pol, git);
+export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): void {
+  const [bArg, hSha] = precheckPolicy(a, p, git, env, cl);
   let entries: readonly rev.Entry[];
   try {
-    entries = rev.ledgerEntries(path, { strict: false, validate: true });
+    entries = rev.ledgerEntries(l, { strict: false, validate: true });
   } catch (e) {
     if (e instanceof rev.MalformedRowError) return defer("malformed ledger row");
     throw e;
@@ -125,33 +136,34 @@ export function precheckEntries(path: string, a: Ns, pol: ld.LandingPolicy, git?
   for (const [, raw] of entries) {
     const r = rev.reviewRow(raw);
     if (r.ref === undefined || r.ref === null) continue;
-    const sameRef = ledgerRefKey(r.ref) === ledgerRefKey(pol.ref) || r.ref === pol.ref;
-    const sameCap = rev.capRefKey(r.ref) === rev.capRefKey(pol.ref);
-    if (!sameRef && !sameCap) continue;
-    const repo = ld.aliasRepo(r.repo, pol.aliases);
+    const sameRef = ledgerRefKey(r.ref) === ledgerRefKey(p.ref) || r.ref === p.ref;
+    const sameCap = rev.capRefKey(r.ref) === rev.capRefKey(p.ref);
+    const rs = typeof r.ref === "string" ? r.ref : typeof r.ref === "number" ? String(r.ref) : "";
+    if (!sameRef && !sameCap && !sameLoose(rs, p.ref)) continue;
+    const repo = ld.aliasRepo(r.repo, p.aliases);
     if (repo === null) return defer("missing repo");
-    if (pol.fixedRepo && pol.repo !== null && repo !== pol.repo) defer("foreign repo");
-    if (pol.names.has(repo)) checkRow(r, sameRef, sameCap, bArg, hSha);
+    if (p.fixedRepo && p.repo !== null && repo !== p.repo) defer("foreign repo");
+    if (p.names.has(repo)) checkRow(r, p.ref, sameCap, bArg, hSha);
   }
 }
 
 export const readLedger = (p: string): readonly rev.Entry[] =>
   rev.ledgerEntries(p, { strict: false });
 export const defaultClosing = (o: p9a.NodeLandingEnv, lp: string, cwd: string): f.ClosingPorts => {
+  if (hasStore(o.env)) defer("state-store");
   const writer = () => ({ ok: false as const, reason: "no-state-store" as const, detail: "" });
   const metrics = f.rangeMetrics({ cwd, env: o.env });
-  const recorder = f.mergedLineage({ writer, metrics, nowMs: () => Date.now() });
+  const recorder = f.mergedLineage({ writer, metrics, nowMs: Date.now });
   const ev = { events: ["review-round"], strict: false };
   return { reviewRows: () => rev.ledgerEntries(lp, ev).map(([, r]) => rev.reviewRow(r)), recorder };
 };
 
-function recCmds(rc: RC, q: { rows: readonly Row[]; fix: boolean }) {
+function rec(rc: RC, q: { rows: readonly Row[]; fix: boolean }) {
   const isOk = (r: Row) => rev.truthy(r.base) && typeof r.run_id === "string" && r.run_id !== "";
   const rs = q.rows.filter(isOk);
-  const r0 = rs[0];
-  if (r0 === undefined) return [];
+  if (rs[0] === undefined) return [];
   const ids = [...new Set(rs.map((r) => String(r.run_id)))].sort();
-  const [a, p] = [{ ...rc.a, cmd: "review-round" }, rc.pol.lp];
+  const [a, p, r0] = [{ ...rc.a, cmd: "review-round" }, rc.pol.lp, rs[0]];
   const [base, head, delta] = q.fix ? [r0.base, null, r0.head] : [r0.base, r0.head, null];
   const sp = { repoDir: rc.pre.repoDir, repo: p.repo ?? "", ref: p.ref, base, head, delta };
   return [{ text: rev.reviewFixCommand(a, { ...sp, rebase: null, resolves: ids }) }];
@@ -167,14 +179,11 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
     return rev.reviewAuthorRuns(lp, ref, p.names, p.aliases, ao);
   };
   const { repoDir, assetsPath: defaultAssets, clearing, prepared, assets, li } = pre;
-  const policy = { ...p, assets, approvalAssets: p.approvalAssets, options: opts };
   const h = { a, repoDir, defaultAssets, itemRef: prepared ? ld.forgeRef(prepared.item) : null };
   const i1 = { ...h, clearing, localTip: li.localTip, capRecovery: cr, prepared };
-  const rec = (q: { rows: readonly Row[]; fix: boolean }) => recCmds(rc, q);
+  const i2 = { ...i1, full: a["full"] === true, policy: { ...p, assets, options: opts } };
   const res = p6b.landingReviewEvidence({
-    ...i1,
-    full: a["full"] === true,
-    policy,
+    ...i2,
     ports: {
       readEntries: (strict, validate) => rev.ledgerEntries(lp, { strict, validate }),
       authorRuns: (s, c) => auth(p.ref, s, c),
@@ -190,54 +199,40 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       checkedRangeDiffs: () => defer("range-diff"),
       landingReview: (rows, allow) => matchRange(rc, rows, allow),
       verify: { qualifies: () => false, coversGap: () => false, checkoutRef: () => p.ref },
-      findings: { rebasedResolutionAction: () => defer("rebased"), recoveryCommands: rec },
+      findings: { rebasedResolutionAction: () => defer("r"), recoveryCommands: (q) => rec(rc, q) },
     },
   });
   pre.gateInputs = res.gateInputs;
   for (const l of res.lines) em(l);
-  if (res.kind !== "hold") return res.evidence;
-  return stopHold(a, pre.gate, res.stop, "review-evidence", em);
+  return res.kind !== "hold" ? res.evidence : stopHold(a, pre.gate, res.stop, "review", em);
 }
 
 export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp | number {
   const [{ lp: p, parsed }, pre, { a }] = [rc.pol, rc.pre, rc];
   const { replay, repoDir, clearing, prepared, gateInputs, assets } = pre;
-  const cat = (ev.catalog as Catalog | null) ?? null;
-  const rebaseErrors = new Set(ev.rebaseErrors.keys());
-  const evidence = { ...ev, catalog: cat, rebaseErrors, chain: chainOf(ev) };
+  const [cat, re] = [(ev.catalog as Catalog | null) ?? null, new Set(ev.rebaseErrors.keys())];
+  const evidence = { ...ev, catalog: cat, rebaseErrors: re, chain: chainOf(ev) };
   const policy = { ...p, parsed, assets, now: nowOf(p.now) };
   const i1 = { a, replay, repoDir, clearing, item: prepared?.item ?? null, gateInputs };
   const io1 = { loadCatalog: () => loadCat(pre), implementationReceipt: () => ({}) };
-  const io2 = { ...io1, scopeRows: () => [], ledgerAttempt: () => defer("live attestation") };
-  const [arg, io] = [
-    { ...i1, policy, evidence, capRecovery: cr },
-    { ...io2, emit: em },
-  ];
-  const out = p7a.landingReviewApproval(arg, io);
+  const io2 = { ...io1, scopeRows: () => [], ledgerAttempt: () => defer("live"), emit: em };
+  const out = p7a.landingReviewApproval({ ...i1, policy, evidence, capRecovery: cr }, io2);
   if (!("rc" in out)) return out;
   if (out.recovery !== undefined) a["_landing_recovery"] = out.recovery;
   return pre.gate.hold(out.reason, out.action, true, em);
 }
 
 export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em: Emit): number {
-  const { o, a, pre, pol } = rc;
-  const [{ lp: p, ledgerPath: lp, parsed }, files] = [pol, f.nodeStateFiles(o.cwd)];
+  const [{ o, a, pre }, { lp: p, ledgerPath: lp, parsed }] = [rc, rc.pol];
+  const [files, clock] = [f.nodeStateFiles(o.cwd), () => p9a.nodeClock(o).monotonic()];
   const { replay, repoDir, clearing, prepared, assets, li, gate } = pre;
-  if (clearing) defer("--clear-followup");
-  const chain = chainOf(ev);
-  if (chain !== null) {
-    const m = chain["merges"];
-    const okM = Array.isArray(m) && m.every((x) => typeof x === "string");
-    if (Object.hasOwn(chain, "__proto__")) defer("chain __proto__");
-    if (m !== undefined && !okM) defer("chain merges");
-  }
+  const [chain, badFu] = [chainOf(ev), hasFu(assets) || hasFu(p.approvalAssets)];
+  if (clearing || (chain !== null && Object.hasOwn(chain, "__proto__"))) defer("clr-proto");
+  const [m, tr] = [chain?.["merges"], rc.chainTracker ?? p9a.createRevalidatedChainState(a)];
+  if (m !== undefined && !(Array.isArray(m) && m.every((x) => typeof x === "string"))) defer("m");
   if (a["_revalidate_only"] !== true) delete a["_revalidated_chain_state"];
-  const tr = rc.chainTracker ?? p9a.createRevalidatedChainState(a);
-  const readRev = (): CS | null => {
-    const v = a["_revalidated_chain_state"];
-    return tr.revalidatedChainState() ?? (Array.isArray(v) ? (v as unknown as CS) : null);
-  };
-  const clock = () => p9a.nodeClock(o).monotonic();
+  const readRev = (v = a["_revalidated_chain_state"]): CS | null =>
+    tr.revalidatedChainState() ?? (Array.isArray(v) ? (v as unknown as CS) : null);
   const m0 = { exec: rc.exec, runCheck: f.nodeRunCheck, tree: f.nodeTempTree, clock, out: em };
   const mr = f.mergedResult({ ...m0, env: o.env, cwd: o.cwd, probe: o.probe ?? f.probeGh });
   const p0 = { ...p, parsed, assets, harness: ld.optStr(a, "current_harness") ?? null };
@@ -247,12 +242,11 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   const i1 = { a, preflight, policy, evidence, approval: app };
   const i2 = { waivedVerification: pre.gateInputs.waived_verification, capRecovery: cap[0] };
   const inp = { ...i1, ...i2, evidenceRevision: a["_landing_evidence_revision"], capFinal: cap[1] };
-  const deferR = (r: ld.Reminder) => gate.deferReminder(() => r.produce(), r.prefix);
+  const df = (r: ld.Reminder) => gate.deferReminder(() => r.produce(), r.prefix);
   const mcO = { a, recheckPorts: rc.recheck, ledgerPath: lp };
-  const badFu = hasFu(assets) || hasFu(p.approvalAssets);
   const res = p8b.approvedLanding(inp, {
     emit: em,
-    defer: deferR,
+    defer: df,
     realpath: (x) => files.realpath(f.expandUser(x, o.env)),
     setGrant: (k, d) => void pre.grants.set(k, d),
     onPassed: () => gate.recordPassed(),
@@ -264,10 +258,17 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     followupInputs: (catalog) => (badFu ? defer("landing followups") : { catalog, ...FU0 }),
     checkTarget: (head, capRecovery, capFinal) => {
       if (li.targetTip === null) return undefined;
-      const t1 = { a, replay, repoDir, tip: li.targetTip, localRemote: li.localRemote, head };
+      const t1 = {
+        a,
+        replay,
+        repoDir,
+        tip: li.targetTip,
+        localRemote: li.localRemote,
+        head,
+        clock,
+      };
       const t2 = { ...t1, queue: p.queue, targetPolicy: parsed, ref: p.ref, assets, git: rc.git };
-      const t3 = { ...t2, capRecovery, capFinal, clock, mergedResult: mr, defer: deferR };
-      return ld.checkLandingTarget(t3);
+      return ld.checkLandingTarget({ ...t2, capRecovery, capFinal, mergedResult: mr, defer: df });
     },
     finishLanding: (c) => {
       const pf = pre.landingPreflight ?? defer("missing landingPreflight");
@@ -280,10 +281,8 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   });
   const s = res.stop;
   if (res.manualLand !== undefined) a["_manual_land"] = res.manualLand;
-  if (s.passed === true) {
-    if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
-    if (s.action !== null) em(`action: ${s.action}`);
-    return s.rc;
-  }
-  return s.rc === 0 ? 0 : stopHold(a, gate, s, "landing", em);
+  if (s.passed !== true) return s.rc === 0 ? 0 : stopHold(a, gate, s, "landing", em);
+  if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
+  if (s.action !== null) em(`action: ${s.action}`);
+  return s.rc;
 }
