@@ -9,7 +9,7 @@ import { entriesOf, retention, type Row } from "../host/ledger.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { assetsPresent } from "./assets-shape.ts";
-import { markOf, type Mark } from "./ledger-mark.ts";
+import { inputsOf, markOf, type Mark } from "./ledger-mark.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 /**
@@ -71,12 +71,16 @@ export type SelectHost = {
   unranked: readonly Row[];
   /** Where the read of `rows` began: what was appended since is read under the reviews lock. */
   mark: Mark;
+  /** The checkouts the call reads and their `inputsOf`, taken before anything is read. */
+  roots: readonly string[];
+  inputs: string;
 };
 
 function ledgerRows(folder: string): Pick<SelectHost, "rows" | "unranked"> {
   const hold = retention();
   const [rows, unranked]: [Row[], Row[]] = [[], []];
-  for (const [, row, chars] of entriesOf(folder, [...EVENTS, ...UNRANKED])) {
+  // Every line is parsed: one Python cannot read holds the call.
+  for (const [, row, chars] of entriesOf(folder, undefined, true)) {
     const event = row["event"];
     if (!KEPT.has(event) && !ASIDE.has(event)) continue;
     hold(chars);
@@ -95,13 +99,17 @@ function dated(followups: YamlValue | undefined): boolean {
   );
 }
 
-function read(env: RoutingEnv): SelectHost {
+function read(env: RoutingEnv, repoDir: string): SelectHost {
   const given = env.assetsPath;
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
   if (given.endsWith("/") || `${env.cwd}/${given}`.split("/").includes(".."))
     deferNow("assets path form");
   if (!assetsPresent(env)) deferNow("no assets file");
   const path = absolute(env.cwd, given);
+  const roots = [env.repoRoot, repoDir === "" ? "" : absolute(env.cwd, repoDir)].filter(
+    (root) => root !== "",
+  );
+  const inputs = inputsOf(path, roots, env.env);
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
   const { assets, local } = checkedAssets(path, 0, false);
   if (!dated(assets.get("followups"))) deferNow("an undated follow-up would be written");
@@ -120,12 +128,14 @@ function read(env: RoutingEnv): SelectHost {
     rows: ledger.rows,
     unranked: ledger.unranked,
     mark,
+    roots,
+    inputs,
   };
 }
 
-export function loadSelectHost(env: RoutingEnv): SelectHost {
+export function loadSelectHost(env: RoutingEnv, repoDir = ""): SelectHost {
   try {
-    return read(env);
+    return read(env, repoDir);
   } catch (error) {
     // The readers throw their own defers, and a failed read is Python's to report.
     return deferNow(error instanceof Error ? error.message : "state Python cannot read");

@@ -26,7 +26,7 @@ export type ReviewerCall = {
 };
 
 export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResult {
-  const host = loadSelectHost(env);
+  const host = loadSelectHost(env, call.repoDir);
   requireNoOwnerDecision(host, call.ref);
   const held = selectHold(call, host, env);
   // The cap is the one hold the port answers, and it exits 3.

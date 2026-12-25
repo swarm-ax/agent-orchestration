@@ -1,4 +1,5 @@
 import { helpText } from "../commands/shared/help.ts";
+import { openPolicy } from "../host/policy.ts";
 import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
 import { badPairs, badPairsNote, offeredPairs, requireEmptySandbox } from "./inputs.ts";
@@ -101,6 +102,19 @@ function reviewerCall(flags: Flags, pairs: readonly string[]): ReviewerCall | un
   return reviews && levelled && offered && !otherRanking && ref.trim() !== "" ? call : undefined;
 }
 
+/** Python reads the policy of the working directory's checkout even under `--repo-dir`: one it
+ * cannot read stops it, and a `Board` block changes what the plans say. */
+function requirePlainPolicy(root: string): void {
+  let board: boolean;
+  try {
+    requireReadablePolicy(root);
+    board = openPolicy(root).fields.has("Board");
+  } catch {
+    return deferNow("repository policy cannot be read");
+  }
+  if (board) deferNow("repository policy overrides Board options");
+}
+
 /** A call that names an item or a receipt. */
 function selectItem(
   name: string,
@@ -109,8 +123,15 @@ function selectItem(
   env: RoutingEnv,
 ): RoutingResult {
   const call = reviewerCall(flags, pairs);
-  if (call === undefined || !assetsPresent(env)) return deferNow(`${name} needs Python`);
-  return selectReviewer(call, env);
+  if (call === undefined || !assetsPresent(env) || env.repoRoot === "")
+    return deferNow(`${name} needs Python`);
+  requirePlainPolicy(env.repoRoot);
+  try {
+    return selectReviewer(call, env);
+  } catch (error) {
+    // The plan and ledger readers end a call with another deferral than `guarded` catches.
+    return deferNow(error instanceof Error ? error.message : "the call needs Python");
+  }
 }
 
 /**

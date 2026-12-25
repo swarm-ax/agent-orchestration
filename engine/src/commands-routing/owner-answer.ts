@@ -15,6 +15,9 @@ import { deferNow } from "./types.ts";
 // The number a ref names: `#N`, `owner/repo#N`, or an issue or pull request link.
 const NUMBERED = pythonRegex(String.raw`(?:#|/(?:pull|issues)/)0*([1-9][0-9]*)/?\Z`);
 
+// `#5-#9` and a link's `/5-9`: Python reads every number of the range.
+const RANGE = pythonRegex(String.raw`(?:#|/(?:pull|issues)/)[0-9]+\)?\s*[-\u2013\u2014]\s*#?[0-9]`);
+
 function mayBeOpen(
   path: string,
   folded: StatePrefixes,
@@ -43,7 +46,9 @@ export function requireNoOwnerDecision(
   const number = NUMBERED.exec(wanted)?.[1];
   const named = spells(number ?? "");
   const spelled = (text: string): boolean =>
-    number === undefined ? text.toLowerCase().includes(wanted.toLowerCase()) : named.test(text);
+    number === undefined
+      ? text.toLowerCase().includes(wanted.toLowerCase())
+      : named.test(text) || RANGE.test(text);
   for (const { path, text } of planTexts(host.plansDir)) {
     if (!spelled(text)) continue;
     let open: boolean;

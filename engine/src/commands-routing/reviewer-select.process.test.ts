@@ -2,7 +2,15 @@
 // orch.py and `runSelect` on copies of one sandbox. A deferred call writes nothing.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -59,6 +67,14 @@ type Case = {
   plan?: string;
   /** A flag of `REVIEW` to leave out, with its value. */
   without?: string;
+  /** More of the checkout's `AGENTS.md`. */
+  policy?: string;
+  /** A line of the ledger as written, after `rows`, or of an archive beside it. */
+  damaged?: { line: string; archive?: boolean };
+  /** A checkout at `../other`, and the checkout's own `AGENTS.md` unreadable. */
+  locked?: boolean;
+  /** Files under the home, beside the assets. */
+  home?: Record<string, string | Uint8Array>;
 };
 
 const round = (at: number, ref: string, repo = "orchard"): Row => ({
@@ -72,6 +88,13 @@ const round = (at: number, ref: string, repo = "orchard"): Row => ({
   outcome: "findings",
 });
 
+const named = (ref: string): Row => ({
+  version: 1,
+  kind: "local",
+  namespace: "orchard",
+  local_id: ref,
+  external: "unverified",
+});
 const PULL = "github.com/acme/orchard#7";
 const foreign: Row = { event: "review-round", repo: "grove", ref: "#7", round: 1, result: "clean" };
 const proven = (at: number): Row => ({
@@ -104,15 +127,26 @@ function sandbox(spec: Case): Sandbox {
   for (const folder of [work, join(home, "plans")]) mkdirSync(folder, { recursive: true });
   writeFileSync(join(home, "assets.yaml"), spec.assets ?? ASSETS);
   const rows = (spec.rows ?? []).map((row) => `${JSON.stringify(row)}\n`);
-  writeFileSync(join(home, "ledger.jsonl"), rows.join(""));
+  const damaged = spec.damaged === undefined ? "" : `${spec.damaged.line}\n`;
+  const archived = spec.damaged?.archive === true;
+  writeFileSync(join(home, "ledger.jsonl"), rows.join("") + (archived ? "" : damaged));
+  if (archived) writeFileSync(join(home, "ledger.jsonl.archive-0000000000000001"), damaged);
   if (spec.plan !== undefined) writeFileSync(join(home, "plans/p.md"), spec.plan);
+  for (const [name, content] of Object.entries(spec.home ?? {}))
+    writeFileSync(join(home, name), content);
   const env = environment(home);
   spawnSync("git", ["init", "-q"], { cwd: work, env });
   spawnSync("git", ["remote", "add", "origin", "https://github.com/acme/orchard.git"], {
     cwd: work,
     env,
   });
-  writeFileSync(join(work, "AGENTS.md"), "## Orchestration\n\n- Repo-name: orchard\n");
+  const policy = `## Orchestration\n\n- Repo-name: orchard\n${spec.policy ?? ""}`;
+  writeFileSync(join(work, "AGENTS.md"), policy);
+  if (spec.locked === true) {
+    const other = join(root, "other");
+    spawnSync("git", ["init", "-q", other], { env });
+    writeFileSync(join(other, "AGENTS.md"), "## Orchestration\n\n- Repo-name: orchard\n");
+  }
   return { root, env: routing(root, env) };
 }
 
@@ -152,6 +186,8 @@ function both(spec: Case) {
     const at = REVIEW.indexOf(spec.without ?? "");
     const review = at < 0 ? REVIEW : REVIEW.toSpliced(at, 2);
     const args = [...review, ...(spec.args ?? [...ROLE, "--ref", "#7"])];
+    if (spec.locked === true)
+      for (const copy of [box, port]) chmodSync(join(copy.root, "work/AGENTS.md"), 0);
     const done = spawnSync("python3", ["-I", orch, "select", ...args], {
       cwd: box.env.cwd,
       env: box.env.env,
@@ -248,6 +284,49 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
   { name: "a current pick", args: [...ROLE, "--ref", "#7", "--current", "x:y"], reason: python },
   { name: "coordination", args: [...ROLE, "--ref", "#7", "--coordination", "1"], reason: python },
   { name: "another role", args: ["--role", "implementer", "--ref", "#7"], reason: python },
+  {
+    name: "a torn line in the ledger",
+    damaged: { line: '{"event":"usage", broken' },
+    reason: "ledger row needs Python",
+  },
+  {
+    name: "a line that is no object in an archive",
+    damaged: { line: "123", archive: true },
+    reason: "ledger row needs Python",
+  },
+  {
+    name: "an owner question over a range",
+    plan: planOf("yes: ship it?", "pending").replace("#7", "#5-#9"),
+    reason: owner,
+  },
+  {
+    name: "an owner question over a range with a repository",
+    plan: planOf("yes: ship it?", "pending").replace("#7", "acme/orchard#5 - 9"),
+    reason: owner,
+  },
+  {
+    name: "board options of the repository",
+    policy: '- Board: {"state_prefixes":{"needs-owner":["decide"]}}\n',
+    plan: planOf("no", "decide"),
+    reason: "repository policy overrides Board options",
+  },
+  {
+    name: "a named ref with rounds of its own",
+    args: [...ROLE, "--ref", "PR-7"],
+    rows: [{ ...round(0, "PR-7"), ref_identity: named("PR-7") }],
+    reason: "an unverified number's own rounds mark the row",
+  },
+  {
+    name: "a checkout whose own policy is unreadable",
+    args: [...ROLE, "--ref", "#7", "--repo-dir", "../other"],
+    locked: true,
+    reason: "repository policy cannot be read",
+  },
+  {
+    name: "a plan that is not UTF-8",
+    home: { "plans/q.md": new Uint8Array([0xff, 0xfe]) },
+    reason: "plan is not readable UTF-8",
+  },
   { name: "no risk", without: "--risk", reason: python },
   { name: "no complexity", without: "--complexity", reason: python },
   { name: "a blank ref", args: [...ROLE, "--ref", " "], reason: python },

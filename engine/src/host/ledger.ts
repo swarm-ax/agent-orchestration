@@ -25,11 +25,13 @@ export function retention(): (chars: number) => void {
 /**
  * `iter_entries`: each object row of the archives and the active file with its position among all
  * their lines and the length of its own. A split, rolled-up, linked or damaged ledger defers. With
- * `events`, a line that cannot hold one of them is skipped without being checked.
+ * `events`, a line that cannot hold one of them is skipped without being checked. `strict`, as
+ * Python's strict read, defers on a line that is no object.
  */
 export function* entriesOf(
   folder: string,
   events?: ReadRequest["events"],
+  strict = false,
 ): Generator<[pos: number, row: Row, chars: number]> {
   if (isAbsent(folder)) return;
   for (const { pos, text: line } of ledgerLines(
@@ -41,6 +43,7 @@ export function* entriesOf(
     if (value === undefined) deferNow("ledger row needs Python");
     if (value !== null && typeof value === "object" && !Array.isArray(value))
       yield [pos, value as Row, line.length];
+    else if (strict) deferNow("ledger row needs Python");
   }
 }
 
