@@ -320,3 +320,5 @@ Set `Worktrees: {"retire":"advise","min_idle_hours":24,"advise_over":20}` to ove
 - **`advise` (default)**: follow the retirement command after merge.
 - **`auto`**: a confirmed merge attempts retirement when the head branch is unique and GitHub evidence is available. Follow the printed command when a manual step remains.
 - **`off`**: retirement is disabled, including explicit `--retire` calls. A user preference of `off` takes precedence over repository policy.
+
+<!-- throwaway probe for #1880 slice 2 acceptance (c) -->
