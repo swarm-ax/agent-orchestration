@@ -57,9 +57,10 @@ def _marker_object(root, path, ref):
         mode, kind, _, size = meta.split()  # ls-tree --long: mode type object size
         return "empty" if (mode, kind, size, name) == (b"100644", b"blob", b"0", os.fsencode(path) + b"\0") else "other"
     full = os.path.join(root, path)
-    if not os.path.lexists(full):
+    try:
+        info = os.lstat(full)
+    except FileNotFoundError:  # only a missing entry is absent; an unreadable or non-folder parent raises
         return None
-    info = os.lstat(full)
     if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o111 or info.st_size or os.path.realpath(full) != os.path.join(
             os.path.realpath(root), path):
         return "other"
@@ -68,11 +69,14 @@ def _marker_object(root, path, ref):
 
 
 def engine_marker_inert(root, path, base, head=None):
-    """True only for adding an empty regular marker or deleting one; head=None checks the working tree. Fails closed."""
+    """True only for adding an empty regular marker or deleting one since the merge base of base and head (head=None:
+    the working tree, against HEAD). Fails closed."""
     if ENGINE_MARKER.fullmatch(path) is None:
         return False
     try:
-        old, new = _marker_object(root, path, base), _marker_object(root, path, head)
+        start = subprocess.run(["git", "merge-base", "--", base, head or "HEAD"], cwd=root, capture_output=True,
+                               check=True, timeout=30).stdout.decode("ascii").strip()
+        old, new = _marker_object(root, path, start), _marker_object(root, path, head)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
     return (new == "empty" and old in (None, "empty")) or (new is None and old == "empty")
