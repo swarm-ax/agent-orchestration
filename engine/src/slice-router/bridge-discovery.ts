@@ -28,7 +28,7 @@ type Ctx = {
 };
 const MAX_ASSETS_BYTES = 1024 * 1024;
 const BRIDGE = new Set(
-  "select launch escalate defer exhaust rebalance land-check followups probe pause board report review-round".split(
+  "check select launch escalate defer exhaust rebalance land-check followups probe pause board report review-round".split(
     " ",
   ),
 );

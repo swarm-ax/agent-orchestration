@@ -200,7 +200,8 @@ void test("F3: check --available @pairs.txt with subset and one sibling matches 
       `expected exit 0, got ${cliFile.status}:\nstdout:\n${cliFile.stdout}\nstderr:\n${cliFile.stderr}`,
     );
     assert.equal(cliFile.stdout, cliInline.stdout);
-    assert.equal(cliFile.stderr, cliInline.stderr);
+    assert.ok(cliFile.stderr.startsWith("note: skipped saving discovery cache"), cliFile.stderr);
+    assert.equal(cliFile.stderr.includes("rerun check without --available"), false);
   });
 });
 
@@ -274,4 +275,39 @@ void test("B2b: runCheck does not write the discovery cache before deferring to 
     assert.equal(res.status, "defer");
     assert.equal(readDiscoveryCache(cachePath), undefined);
   });
+});
+
+void test("B2b e2e: cli.ts check --available @disc.json saves cache under hybrid, ts, and _AO_RELEASED=1, not unset/python", () => {
+  for (const [label, engine, released] of [
+    ["unset", undefined, false],
+    ["python", "python", true],
+    ["released", undefined, true],
+    ["hybrid", "hybrid", false],
+    ["ts", "ts", false],
+  ] as const) {
+    withTemp((dir) => {
+      const assets = join(dir, "assets.yaml");
+      const disc = join(dir, "disc.json");
+      writeFileSync(assets, F1_ASSETS, "utf8");
+      writeJson(disc, NEW_DISCOVERY);
+      const env = makeEnv(dir, assets);
+      if (!released) delete env._AO_RELEASED;
+      if (engine !== undefined) env.AO_ENGINE = engine;
+      const cachePath = discoveryCachePath({ harness: "t3", env });
+
+      const res = runCli(["check", "--available", `@${disc}`], dir, env);
+      assert.equal(res.status, 0, `${label}: ${res.stderr || res.stdout}`);
+      const saved = readDiscoveryCache(cachePath);
+      if (engine === "hybrid" || engine === "ts" || (engine === undefined && released)) {
+        assert.ok(saved !== undefined, `${label}: expected discovery cache at ${cachePath}`);
+        assert.deepEqual(saved.pairs, ["claudeAgent:claude-opus-5-5", "codex:gpt-6-2-sol"]);
+        assert.equal(
+          saved.assets_providers_hash,
+          assetsProvidersHash(parseYaml(F1_ASSETS) as YamlMap),
+        );
+      } else {
+        assert.equal(saved, undefined, `${label}: expected no cache under ${label} engine`);
+      }
+    });
+  }
 });
