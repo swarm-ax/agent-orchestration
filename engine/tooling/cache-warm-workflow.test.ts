@@ -159,11 +159,11 @@ const TYPESCRIPT = READ(".github/workflows/typescript.yml");
 const NATIVE = READ(".github/workflows/native-engine.yml");
 const RULESET = READ(".github/rulesets/main-merge-queue.json");
 
-test("cache-warm.yml matches typescript.yml and native-engine.yml cache contracts", () => {
+void test("cache-warm.yml matches typescript.yml and native-engine.yml cache contracts", () => {
   checkCacheWarm(WARM, TYPESCRIPT, NATIVE, RULESET);
 });
 
-test("cache-warm contract rejects drifted keys, extra caches, and check collisions", () => {
+void test("cache-warm contract rejects drifted keys, extra caches, and check collisions", () => {
   assert.throws(
     () =>
       checkCacheWarm(
@@ -199,12 +199,7 @@ test("cache-warm contract rejects drifted keys, extra caches, and check collisio
   );
   assert.throws(
     () =>
-      checkCacheWarm(
-        WARM.replace("\n  warm:\n", "\n  typescript:\n"),
-        TYPESCRIPT,
-        NATIVE,
-        RULESET,
-      ),
+      checkCacheWarm(WARM.replace("\n  warm:\n", "\n  typescript:\n"), TYPESCRIPT, NATIVE, RULESET),
     /job id collides/u,
   );
   assert.throws(
