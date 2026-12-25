@@ -274,6 +274,14 @@ function turned<T>(call: Call, work: (turn: Turn) => T): T {
   return withTurn(call.state, call.resource, () => lockBusy(call), work);
 }
 
+/** Draw 24 random bytes as base64url (32 chars), redrawing if it starts with `-`. */
+function mintToken(draw: (size: number) => Buffer): string {
+  for (;;) {
+    const token = draw(24).toString("base64url");
+    if (!token.startsWith("-")) return token;
+  }
+}
+
 function acquire(call: Call): Outcome {
   const { resource, now } = call;
   const owner = turnText(call, "owner", true);
@@ -287,7 +295,7 @@ function acquire(call: Call): Outcome {
         `held by ${shown(old.owner)} for ${shown(old.operation)} until ${old.expires_at}`,
         `${retry(resource)}; if the holder is gone: ${breakAdvice(resource)}`,
       );
-    const token = call.ctx.token?.() ?? randomBytes(24).toString("base64url");
+    const token = call.ctx.token?.() ?? mintToken(call.ctx.randomBytes ?? randomBytes);
     const fresh: View = {
       owner,
       operation,

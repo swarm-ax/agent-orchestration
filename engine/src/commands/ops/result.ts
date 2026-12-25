@@ -9,6 +9,8 @@ export type OpsContext = {
   now?: () => number;
   /** Test seam for the acquire token (default: 24 random bytes). */
   token?: () => string;
+  /** Test seam for random bytes used when minting a token (default: `crypto.randomBytes`). */
+  randomBytes?: (size: number) => Buffer;
 };
 
 class Stop extends Error {
