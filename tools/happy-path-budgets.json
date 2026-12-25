@@ -81,6 +81,6 @@
     "land-retire-advice": "Records review, prepares landing, and advises safe retirement after merge.",
     "dirty-tree-manifest-bind": "Records a clean dirty-tree review and lands after committing the exact same working tree without another reviewer turn.",
     "land-check-interleaved-usage": "Checks landing on a ledger with interleaved usage rows and confirms malformed usage rows still report the exact line number.",
-    "land-check-unaffected-tail": "Checks landing on a ledger with unrelated-PR tail rows using pre-lock snapshot loading and strict fail-closed delta verification."
+    "land-check-unaffected-tail": "Checks landing on a ledger containing unrelated-PR rows via the pre-lock snapshot path (mid-flight concurrent delta verification is covered by unit tests)."
   }
 }
