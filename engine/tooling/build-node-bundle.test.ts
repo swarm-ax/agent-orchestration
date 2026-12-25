@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { ENGINE_INPUT_FILES, inputDigest, resolveBuildStamp } from "./build-identity.ts";
-import { BUNDLE_OPTIONS } from "./build-node-bundle.ts";
+import { BUNDLE_OPTIONS, hasCheckoutPath } from "./build-node-bundle.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const workflowPath = join(repoRoot, ".github", "workflows", "engine-release.yml");
@@ -106,17 +106,37 @@ await test("engine-release.yml builds, self-checks, attests, manifests, and publ
     /    permissions:\n      contents: write\n      id-token: write\n      attestations: write\n/u,
   );
 
+  const buildStep =
+    workflow.split("- name: Build the Node 26 bundle")[1]?.split("\n      - name:")[0] ?? "";
+  assert.ok(buildStep.length > 0, "missing Build the Node 26 bundle step");
+  assert.doesNotMatch(buildStep, /^\s*if:/mu, "Build the Node 26 bundle must not have an if: gate");
+
   const buildIdx = workflow.indexOf(
     'node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"',
   );
   assert.ok(buildIdx > 0, "missing build-node-bundle.ts step in engine-release.yml");
 
-  assert.match(workflow, /agent-orchestration-node\.mjs" --self-check|"\$bundle" --self-check/u);
+  const checkStep =
+    workflow
+      .split("- name: Check the stamp of the host binary and Node 26 bundle")[1]
+      ?.split("\n      - name:")[0] ?? "";
+  assert.ok(checkStep.length > 0, "missing stamp check step in engine-release.yml");
+  assert.doesNotMatch(checkStep, /::warning::/u, "stamp checks must fail, not warn");
+  for (const comparison of [
+    String.raw`\[ "\$clean" = "\$spoofed" \]`,
+    String.raw`\[ "\$bundle_clean" = "\$bundle_spoofed" \]`,
+    String.raw`\[ "\$bundle_clean" = "\$clean" \]`,
+  ]) {
+    assert.match(
+      checkStep,
+      new RegExp(`${comparison} \\|\\| \\{ echo "::error::[^"]+"; exit 1; \\}`, "u"),
+    );
+  }
+  assert.match(checkStep, /"\$bundle" --self-check/u);
   assert.match(
-    workflow,
+    checkStep,
     /AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "\$node_bin" "\$bundle" --self-check/u,
   );
-  assert.match(workflow, /\[ "\$bundle_clean" = "\$clean" \]/u);
 
   const manifestIdx = workflow.indexOf('--node "$ASSETS/agent-orchestration-node.mjs"');
   assert.ok(manifestIdx > buildIdx, "release-manifest.ts must receive --node after bundle build");
@@ -147,4 +167,19 @@ await test("copying engine fixture to a second path gives the same inputDigest",
   const copyRoot = join(root, "relocated-copy");
   cpSync(engine, copyRoot, { recursive: true });
   assert.equal(inputDigest(engine), inputDigest(copyRoot));
+});
+
+await test("hasCheckoutPath avoids short-root false positives while catching leaked checkout paths", () => {
+  const clean = [
+    'const label = "/repository";',
+    'const flag = "/word";',
+    "const path = `${engine}/src/${name}`;",
+    'const ref = "src/native.ts";',
+  ].join("\n");
+  for (const root of ["/repo/engine", "/w/engine", "/src/engine"]) {
+    assert.equal(hasCheckoutPath(clean, root), false, `false positive for ${root}`);
+  }
+  assert.equal(hasCheckoutPath('const a = "/repo/engine/src/native.ts";', "/repo/engine"), true);
+  assert.equal(hasCheckoutPath('const b = "/w/skills/catalog.yaml";', "/w/engine"), true);
+  assert.equal(hasCheckoutPath("// file:///src/engine/src/main.ts", "/src/engine"), true);
 });

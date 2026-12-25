@@ -41,9 +41,18 @@ await test("build-node-bundle.ts is byte-reproducible, free of build paths/env, 
   const outB = join(scratch, "run-b", "agent-orchestration-node.mjs");
   const canary = "AO_BUNDLE_CANARY_VALUE_987654321";
 
+  const homeA = join(scratch, "home-a");
+  const homeB = join(scratch, "home-b");
+  mkdirSync(homeA, { recursive: true });
+  mkdirSync(homeB, { recursive: true });
+
   const buildA = runBuild(outA, {
     AO_BUILD_ENGINE_VERSION: version,
     AO_BUILD_SOURCE_TREE: tree,
+    HOME: homeA,
+    USER: "builder-a",
+    LANG: "C.UTF-8",
+    LC_ALL: "C.UTF-8",
     TZ: "UTC",
     AO_BUNDLE_CANARY: canary,
   });
@@ -54,6 +63,10 @@ await test("build-node-bundle.ts is byte-reproducible, free of build paths/env, 
     {
       AO_BUILD_ENGINE_VERSION: version,
       AO_BUILD_SOURCE_TREE: tree,
+      HOME: homeB,
+      USER: "builder-b",
+      LANG: "en_US.UTF-8",
+      LC_ALL: "en_US.UTF-8",
       TZ: "America/New_York",
       AO_BUNDLE_CANARY: "DIFFERENT_CANARY",
     },
@@ -68,9 +81,11 @@ await test("build-node-bundle.ts is byte-reproducible, free of build paths/env, 
   assert.ok(bytesA.equals(bytesB), "two builds with identical inputs differed");
 
   const text = bytesA.toString("utf8");
-  assert.equal(text.includes(engineRoot), false, "bundle must not contain engineRoot path");
-  assert.equal(text.includes(repoRoot), false, "bundle must not contain repoRoot path");
+  assert.equal(text.includes(`${engineRoot}/`), false, "bundle must not contain engineRoot path");
+  assert.equal(text.includes(`${repoRoot}/`), false, "bundle must not contain repoRoot path");
   assert.equal(text.includes(canary), false, "bundle must not contain caller env values");
+  assert.equal(text.includes(homeA), false, "bundle must not contain HOME path");
+  assert.equal(text.includes("builder-a"), false, "bundle must not contain USER value");
   assert.equal(text.includes(scratch), false, "bundle must not contain output path");
   const lines = text.split("\n");
   assert.ok(lines.length > 500, "bundle must not be minified");
@@ -101,12 +116,10 @@ await test("build-node-bundle.ts is byte-reproducible, free of build paths/env, 
     arch: process.arch,
   });
 
-  const standalone = join(scratch, "standalone-skill");
+  const standalone = join(scratch, "skills", "renamed");
   mkdirSync(join(standalone, "scripts"), { recursive: true });
-  cpSync(
-    join(repoRoot, "skills", "agent-orchestration", "catalog.yaml"),
-    join(standalone, "catalog.yaml"),
-  );
+  const catalogPath = join(standalone, "catalog.yaml");
+  cpSync(join(repoRoot, "skills", "agent-orchestration", "catalog.yaml"), catalogPath);
   cpSync(join(repoRoot, "skills", "agent-orchestration", "SKILL.md"), join(standalone, "SKILL.md"));
   const stubPy = join(standalone, "scripts", "orch.py");
   writeFileSync(stubPy, "import sys\nsys.exit(97)\n");
@@ -114,6 +127,12 @@ await test("build-node-bundle.ts is byte-reproducible, free of build paths/env, 
   const movedBundle = join(standalone, "scripts", "engine.mjs");
   cpSync(outA, movedBundle);
 
+  const standaloneEnv = {
+    PATH: process.env.PATH ?? "",
+    HOME: homeA,
+    AO_ENGINE: "ts",
+    AO_PYTHON_CLI: stubPy,
+  };
   const classified = spawnSync(
     process.execPath,
     [
@@ -132,18 +151,20 @@ await test("build-node-bundle.ts is byte-reproducible, free of build paths/env, 
       "--coordination",
       "1",
     ],
-    {
-      cwd: scratch,
-      encoding: "utf8",
-      env: {
-        PATH: process.env.PATH ?? "",
-        HOME: scratch,
-        AO_ENGINE: "ts",
-        AO_PYTHON_CLI: stubPy,
-      },
-    },
+    { cwd: scratch, encoding: "utf8", env: standaloneEnv },
   );
   assert.equal(classified.status, 0, classified.stderr);
   assert.equal(classified.stderr, "");
   assert.match(classified.stdout, /^complexity: hard /u);
+
+  const catalogModel = /-\s+id:\s+([^\s#]+)/u.exec(readFileSync(catalogPath, "utf8"))?.[1] ?? "";
+  assert.ok(catalogModel !== "", "expected at least one model id in catalog.yaml");
+  const policy = spawnSync(
+    process.execPath,
+    [movedBundle, "policy", "--context-tokens", "1000", "--context-model", catalogModel],
+    { cwd: scratch, encoding: "utf8", env: standaloneEnv },
+  );
+  assert.equal(policy.status, 0, policy.stderr);
+  assert.equal(policy.stderr, "");
+  assert.match(policy.stdout, /^action: keep context /mu);
 });

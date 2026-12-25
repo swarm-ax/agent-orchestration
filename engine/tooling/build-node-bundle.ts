@@ -25,7 +25,7 @@ export const BUNDLE_OPTIONS = {
   charset: "utf8",
 } as const satisfies BuildOptions;
 
-export type BundleResult = {
+type BundleResult = {
   output: string;
   bytes: number;
   sha256: string;
@@ -65,7 +65,27 @@ function stampPlugin(mainPath: string, engineVersion: string, sourceTree: string
   };
 }
 
-export async function buildNodeBundle(
+function containsRootPath(text: string, root: string): boolean {
+  const prefix = root.replace(/\/+$/u, "");
+  if (prefix === "") return false;
+  const needle = `${prefix}/`;
+  let offset = 0;
+  for (;;) {
+    const at = text.indexOf(needle, offset);
+    if (at < 0) return false;
+    const prev = at === 0 ? "" : (text[at - 1] ?? "");
+    if (!/[0-9A-Za-z_$.}\]]/u.test(prev)) return true;
+    offset = at + 1;
+  }
+}
+
+export function hasCheckoutPath(text: string, engineRoot: string): boolean {
+  const normalizedEngine = resolve(engineRoot);
+  const repoRoot = dirname(normalizedEngine);
+  return containsRootPath(text, normalizedEngine) || containsRootPath(text, repoRoot);
+}
+
+async function buildNodeBundle(
   output: string,
   engineRoot = defaultEngineRoot,
   env: NodeJS.ProcessEnv = process.env,
@@ -74,7 +94,6 @@ export async function buildNodeBundle(
     throw new Error("Windows is not supported; supported platforms are Linux and macOS");
   }
   const normalizedEngine = resolve(engineRoot);
-  const repoRoot = dirname(normalizedEngine);
   const before = inputDigest(normalizedEngine);
   const { engineVersion, sourceTree } = resolveBuildStamp(before, normalizedEngine, env);
   const mainPath = join(normalizedEngine, "src", "main.ts");
@@ -87,8 +106,6 @@ export async function buildNodeBundle(
     plugins: [stampPlugin(mainPath, engineVersion, sourceTree)],
     define: {
       "import.meta.main": "false",
-      "process.env.AO_BUILD_ENGINE_VERSION": JSON.stringify(engineVersion),
-      "process.env.AO_BUILD_SOURCE_TREE": JSON.stringify(sourceTree),
     },
   });
   const [file, extra] = built.outputFiles;
@@ -96,7 +113,7 @@ export async function buildNodeBundle(
     throw new Error("esbuild did not produce a single non-empty bundle");
   }
   const text = Buffer.from(file.contents).toString("utf8");
-  if (text.includes(normalizedEngine) || text.includes(repoRoot)) {
+  if (hasCheckoutPath(text, normalizedEngine)) {
     throw new Error("Node bundle contains a build machine checkout path");
   }
   if (inputDigest(normalizedEngine) !== before) {
