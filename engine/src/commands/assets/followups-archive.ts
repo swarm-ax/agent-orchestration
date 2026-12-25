@@ -3,40 +3,52 @@ import * as fs from "node:fs";
 
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { deferNow } from "../shared/result.ts";
 import { pyJsonDumps } from "./approvals-edit.ts";
 import { editAssetsTransaction, resolveAssetsTarget } from "./transaction.ts";
 
 const ARCHIVE_NAME = "followups-archive.jsonl";
 const ISO_RE = pythonRegex(
-  String.raw`^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})?\Z`,
+  String.raw`^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?\Z`,
 );
+const AWARE_ISO_RE = pythonRegex(
+  String.raw`^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})\Z`,
+);
+const pad2 = (n: number): string => String(n).padStart(2, "0");
 
-export function parentDir(p: string): string {
-  const i = p.lastIndexOf("/");
-  return i === -1 ? "." : i === 0 ? "/" : p.slice(0, i);
-}
-export const joinPath = (d: string, n: string): string =>
-  d === "/" ? `/${n}` : d.endsWith("/") ? `${d}${n}` : `${d}/${n}`;
 export function cloneMap(src: YamlMap): YamlMap {
   const out: YamlMap = new Map();
   for (const [k, v] of src) out.set(k, v);
   return out;
 }
-
-export function fmtIso(raw: string): string {
-  const m = ISO_RE.exec(strip(raw));
-  if (m === null) return `${new Date().toISOString().split(".")[0]}+00:00`;
-  return `${m[1]}T${m[2]}${m[3] === undefined || m[3] === "Z" ? "+00:00" : m[3]}`;
+function localIso(d: Date): string {
+  const off = -d.getTimezoneOffset();
+  const abs = Math.abs(off);
+  const tz = `${off >= 0 ? "+" : "-"}${pad2(Math.trunc(abs / 60))}:${pad2(abs % 60)}`;
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}${tz}`;
 }
-
+export function fmtIso(raw: string | undefined): string {
+  if (raw === undefined || raw === "") return localIso(new Date());
+  const m = AWARE_ISO_RE.exec(strip(raw));
+  if (m === null) deferNow("naive, date-only, or non-ISO --now");
+  return `${m[1]}T${m[2]}${m[3] === "Z" ? "+00:00" : m[3]}`;
+}
 export function parseMs(v: YamlValue | undefined): number | undefined {
   if (typeof v !== "string") return undefined;
-  const s = strip(v);
-  if (s === "") return undefined;
-  const ms = Date.parse(s.endsWith("Z") ? `${s.slice(0, -1)}+00:00` : s);
-  return Number.isNaN(ms) ? undefined : ms;
+  const m = ISO_RE.exec(strip(v));
+  if (m === null) return undefined;
+  const [y, mo, da] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const [h, mi, s] = [Number(m[4] ?? "0"), Number(m[5] ?? "0"), Number(m[6] ?? "0")];
+  const utc = Date.UTC(y, mo - 1, da, h, mi, s);
+  const d = new Date(utc);
+  if (d.getUTCFullYear() !== y || d.getUTCMonth() !== mo - 1 || d.getUTCDate() !== da)
+    return undefined;
+  if (h > 23 || mi > 59 || s > 59) return undefined;
+  const tz = m[7];
+  if (tz === undefined || tz === "Z") return utc;
+  const min = Number(tz.slice(1, 3)) * 60 + Number(tz.slice(4, 6));
+  return utc - (tz.startsWith("-") ? -min : min) * 60_000;
 }
-
 export function followupArchivePath(assetsPath: string): string {
   let real = assetsPath;
   try {
@@ -44,13 +56,10 @@ export function followupArchivePath(assetsPath: string): string {
   } catch {
     real = assetsPath;
   }
-  const name = real.slice(real.lastIndexOf("/") + 1);
-  return joinPath(
-    parentDir(real),
-    name === "assets.yaml" ? ARCHIVE_NAME : `${name}.${ARCHIVE_NAME}`,
-  );
+  const i = real.lastIndexOf("/");
+  const name = real.slice(i + 1);
+  return `${i === 0 ? "" : i === -1 ? "." : real.slice(0, i)}/${name === "assets.yaml" ? ARCHIVE_NAME : `${name}.${ARCHIVE_NAME}`}`;
 }
-
 export function displayText(v: YamlValue | undefined, limit: number): string {
   const raw =
     typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "?";
@@ -61,23 +70,18 @@ export function displayText(v: YamlValue | undefined, limit: number): string {
   }
   return out.length <= limit ? out : `${out.slice(0, limit - 1)}…`;
 }
-
 export function canonJson(v: YamlValue | undefined): string {
   if (v === undefined || v === null) return "null";
   if (typeof v !== "object") return typeof v === "string" ? JSON.stringify(v) : String(v);
-  if (Array.isArray(v)) return `[${v.map(canonJson).join(", ")}]`;
-  return `{${[...v.keys()]
-    .sort()
-    .map((k) => `${JSON.stringify(k)}: ${canonJson(v.get(k))}`)
-    .join(", ")}}`;
+  return Array.isArray(v)
+    ? `[${v.map(canonJson).join(", ")}]`
+    : `{${[...v.keys()]
+        .sort()
+        .map((k) => `${JSON.stringify(k)}: ${canonJson(v.get(k))}`)
+        .join(", ")}}`;
 }
-
-export function fkey(e: YamlMap): string {
-  const kind = e.get("kind") ?? null;
-  const needs = kind === "resume" ? null : (e.get("needs") ?? null);
-  return `${canonJson(kind)}|${canonJson(e.get("ref") ?? null)}|${canonJson(needs)}`;
-}
-
+export const fkey = (e: YamlMap): string =>
+  `${canonJson(e.get("kind") ?? null)}|${canonJson(e.get("ref") ?? null)}|${canonJson(e.get("kind") === "resume" ? null : (e.get("needs") ?? null))}`;
 export function dateMs(e: YamlMap): number | undefined {
   let best: number | undefined;
   for (const k of ["recorded_at", "after", "seen_at"]) {
@@ -86,66 +90,30 @@ export function dateMs(e: YamlMap): number | undefined {
   }
   return best;
 }
-
-function toYaml(raw: unknown): YamlValue {
-  if (raw === null || typeof raw !== "object") return raw as YamlValue;
-  if (Array.isArray(raw)) return raw.map(toYaml);
-  const m: YamlMap = new Map();
-  for (const [k, v] of Object.entries(raw)) m.set(k, toYaml(v));
-  return m;
+function checkArchiveTarget(path: string): void {
+  if (fs.lstatSync(path, { throwIfNoEntry: false }) !== undefined)
+    deferNow("existing or symlinked followup archive");
 }
-
-export function readArchive(path: string): { archived_at: string; followup: YamlMap }[] {
-  let text: string;
-  try {
-    text = fs.readFileSync(path, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw err;
-  }
-  const rows: { archived_at: string; followup: YamlMap }[] = [];
-  for (const line of text.split("\n")) {
-    if (strip(line) === "") continue;
-    const p: unknown = JSON.parse(line);
-    const r =
-      p !== null && typeof p === "object" && !Array.isArray(p)
-        ? (p as Record<string, unknown>)
-        : null;
-    const fu = r?.followup;
-    if (fu === null || typeof fu !== "object" || Array.isArray(fu))
-      throw new Error("repair the follow-up archive");
-    rows.push({
-      archived_at: typeof r?.archived_at === "string" ? r.archived_at : "",
-      followup: toYaml(fu) as YamlMap,
-    });
-  }
-  return rows;
-}
-
-export function archiveFollowups(
+export function buildArchiveBody(
   path: string,
   stale: readonly YamlMap[],
   nowIso: string,
-  argv: readonly string[],
-): void {
-  if (stale.length === 0) return;
-  const rows = readArchive(path);
+): string | undefined {
+  if (stale.length === 0) return undefined;
+  checkArchiveTarget(path);
   const seen = new Set<string>();
-  for (const r of rows) seen.add(canonJson(r.followup));
+  const lines: string[] = [];
   for (const fu of stale) {
     const k = canonJson(fu);
-    if (!seen.has(k)) {
-      rows.push({ archived_at: nowIso, followup: fu });
-      seen.add(k);
-    }
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const o: YamlMap = new Map();
+    o.set("archived_at", nowIso);
+    o.set("followup", fu);
+    lines.push(`${pyJsonDumps(o)}\n`);
   }
-  const body = rows
-    .map((r) => {
-      const o: YamlMap = new Map();
-      o.set("archived_at", r.archived_at);
-      o.set("followup", r.followup);
-      return `${pyJsonDumps(o)}\n`;
-    })
-    .join("");
+  return lines.join("");
+}
+export function writeArchiveBody(path: string, body: string, argv: readonly string[]): void {
   editAssetsTransaction(path, () => Buffer.from(body, "utf8"), { create: true, argv });
 }
