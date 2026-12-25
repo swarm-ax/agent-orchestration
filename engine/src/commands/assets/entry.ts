@@ -12,5 +12,8 @@ export {
   yamlScalar,
 } from "./provider-edit.ts";
 export type { ProviderFields, YamlFieldValue, YamlScalarInput } from "./provider-edit.ts";
+export { followupArchivePath } from "./followups-archive.ts";
+export { runFollowups } from "./followups.ts";
+export type { FollowupsOptions } from "./followups.ts";
 export { runStatusCommand } from "./status.ts";
 export type { StatusCommandOptions } from "./status.ts";
