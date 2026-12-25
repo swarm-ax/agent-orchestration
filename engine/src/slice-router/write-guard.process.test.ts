@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -307,13 +308,17 @@ await test("operator-turn writer (acquire & release): pre-write fault defers, po
     assert.equal(cleanAcq.status, 0, cleanAcq.stderr);
     const token = TOKEN_LINE.exec(cleanAcq.stdout)?.[1] ?? "";
     assert.notEqual(token, "", cleanAcq.stdout);
+    // base64url tokens start with '-' 1/64 of the time; inline --token intentionally defers to
+    // argparse on dash-prefixed values (ops/argv.ts), so pass the token via --token-file.
+    const tokenFile = join(postRel.dir, "token");
+    writeFileSync(tokenFile, token, { mode: 0o600 });
     const relArgs = [
       "operator-turn",
       "release",
       "--resource",
       "mainframe",
-      "--token",
-      token,
+      "--token-file",
+      tokenFile,
       "--state-dir",
       stateDir(postRel),
       "--now",
@@ -330,6 +335,50 @@ await test("operator-turn writer (acquire & release): pre-write fault defers, po
     oracleBox.done();
     postAcq.done();
     postRel.done();
+  }
+});
+
+await test("operator-turn release guard stops on dash-leading token via --token-file", () => {
+  const box = sandbox();
+  try {
+    const stateDir = join(box.cwd, "turns");
+    mkdirSync(stateDir, { recursive: true });
+    const dashToken = "-dash-leading-token-0123456789ab";
+    const stem = createHash("sha256").update("mainframe", "utf8").digest("hex").slice(0, 32);
+    const lease = {
+      owner: "agent-1",
+      operation: "deploy",
+      acquired_at: NOW,
+      expires_at: "2026-03-02T12:15:00+00:00",
+      fingerprint: null,
+      token_sha256: createHash("sha256").update(dashToken, "utf8").digest("hex"),
+    };
+    writeFileSync(join(stateDir, `${stem}.json`), `${JSON.stringify(lease)}\n`, { mode: 0o600 });
+    const tokenFile = join(box.dir, "token");
+    writeFileSync(tokenFile, dashToken, { mode: 0o600 });
+    const relPost = runCli(
+      box,
+      [
+        "operator-turn",
+        "release",
+        "--resource",
+        "mainframe",
+        "--token-file",
+        tokenFile,
+        "--state-dir",
+        stateDir,
+        "--now",
+        NOW,
+      ],
+      { FAULT_MODE: "post-close" },
+    );
+    assertGuardStopped(
+      relPost,
+      box,
+      `orch.py operator-turn status --resource mainframe --state-dir ${stateDir}`,
+    );
+  } finally {
+    box.done();
   }
 });
 
