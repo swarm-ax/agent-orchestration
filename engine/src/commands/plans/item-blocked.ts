@@ -4,7 +4,7 @@ import { cleanRef } from "../../projection/clean-ref.ts";
 import { ledgerBeside } from "../ledger/common.ts";
 import { frictionLogged, refKey } from "../ledger/friction-logged.ts";
 import { logAssets } from "../ledger/log-assets.ts";
-import { repoOf } from "../ledger/log-repo.ts";
+import { itemRepo, repoOf } from "../ledger/log-repo.ts";
 import { quoted } from "./hold.ts";
 import { decisionKeys, forgeRepo, planRepo } from "./plan-fields.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
@@ -53,7 +53,11 @@ function advisory(env: PlansEnv, settings: Settings, at: Located, now: number): 
   const [plan, layout, row, ref] = at;
   const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
   const named = planRepo(plan, settings.defaultRepo);
-  const repo = repoOf(named ?? "", env, assets.repoKey);
+  // Without a Repo field Python names the folder, or `unknown` when it cannot.
+  const repo =
+    (named ?? "") === ""
+      ? (itemRepo(env, assets.repoKey) ?? "unknown")
+      : repoOf(named ?? "", env, assets.repoKey);
   const refs = refsOf(env, assets.repoKey, [row.id, ref, repo], named, settings.forgeBatch);
   const since = unblockedAt(plan, layout, row.id);
   if (frictionLogged(ledgerBeside(assets, false).real, assets, refs, since, now)) return undefined;

@@ -1,6 +1,6 @@
 // `_log_repo` without `--repo`, for the plain cases only: a `Repo-name` in the repository policy,
 // else the last segment of a credential-free `origin` URL. Everything else defers.
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import {
   gitEnv,
@@ -23,6 +23,9 @@ const SUSPICIOUS = pythonRegex(
   String.raw`^unknown\Z|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`,
   "i",
 );
+/** `_suspicious_repo` for a plain name: its `unknown` is exact, the patterns ignore case. */
+const WORKTREE = pythonRegex(String.raw`^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`, "i");
+const DERIVE = "repository name needs the derivation rules";
 const DOUBTFUL_EDGE = pythonRegex(
   String.raw`^[\s\x00-\x1f\x7f\u180e\ufeff]|[\s\x00-\x1f\x7f\u180e\ufeff]\Z`,
 );
@@ -68,10 +71,21 @@ export function checkoutPolicy(where: Where): Policy {
 
 /** The repository key of a row when `--repo` is absent. */
 function derivedRepo(where: Where, alias: (name: string) => string): string {
-  if (toplevel(where) === undefined) deferNow("repository name needs the derivation rules");
+  return toplevel(where) === undefined ? deferNow(DERIVE) : checkoutRepo(where, alias);
+}
+
+/** The policy's `Repo-name`, aliased, when it has one. */
+function policyRepo(where: Where, alias: (name: string) => string): string | undefined {
   const named = checkoutPolicy(where).fields.get("Repo-name");
-  if (named !== undefined)
-    return REPO.test(named) ? alias(named) : deferNow("Repo-name needs Python");
+  if (named === undefined) return undefined;
+  return REPO.test(named) ? alias(named) : deferNow("Repo-name needs Python");
+}
+
+function checkoutRepo(where: Where, alias: (name: string) => string): string {
+  return policyRepo(where, alias) ?? originRepo(where, alias);
+}
+
+function originRepo(where: Where, alias: (name: string) => string): string {
   const remote = git(where, ["config", "--get", "remote.origin.url"]);
   const url = remote.code === 0 ? trimGitLine(remote.stdout, "remote origin URL needs Python") : "";
   const last = remote.code === 0 ? (ORIGIN.exec(url)?.[1] ?? "") : "";
@@ -79,7 +93,29 @@ function derivedRepo(where: Where, alias: (name: string) => string): string {
   // A configured alias vouches for a name that would otherwise look like a worktree folder.
   return REPO.test(name) && (alias(name) !== name || !SUSPICIOUS.test(name))
     ? alias(name)
-    : deferNow("repository name needs the derivation rules");
+    : deferNow(DERIVE);
+}
+
+/**
+ * `_log_repo` without `--repo` for `item`, also outside a checkout: there the folder's `Repo-name`,
+ * else the folder's name, else `undefined` (`None`) for a name that looks like a worktree and has no
+ * alias. A git that finds an origin or a git folder defers.
+ */
+export function itemRepo(where: Where, alias: (name: string) => string): string | undefined {
+  if (toplevel(where) !== undefined) return checkoutRepo(where, alias);
+  return policyRepo(where, alias) ?? folderRepo(where, alias);
+}
+
+function folderRepo(where: Where, alias: (name: string) => string): string | undefined {
+  const origin = git(where, ["config", "--get", "remote.origin.url"]).code;
+  const last = basename(where.cwd);
+  if (origin !== 1 || git(where, ["rev-parse", "--git-common-dir"]).code === 0 || !REPO.test(last))
+    deferNow(DERIVE);
+  const name = last.endsWith(".git") ? last.slice(0, -4) : last;
+  // As above, aliases with a cycle (a name to itself too) defer when the assets are read.
+  return alias(name) !== name || (name !== "unknown" && !WORKTREE.test(name))
+    ? alias(name)
+    : undefined;
 }
 
 /** `_repo_key` of a name `os.path.normpath` cannot rewrite: the last segment of a path. */
@@ -96,6 +132,6 @@ function lastSegment(given: string): string {
 export function repoOf(given: string, where: Where, alias?: (name: string) => string): string {
   if (given === "") return derivedRepo(where, alias ?? ((name) => name));
   const name = alias === undefined ? given : lastSegment(given);
-  if (!REPO.test(name)) deferNow("repository name needs the derivation rules");
+  if (!REPO.test(name)) deferNow(DERIVE);
   return alias === undefined ? name : alias(name);
 }
