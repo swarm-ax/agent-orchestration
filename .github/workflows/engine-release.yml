@@ -87,7 +87,13 @@ jobs:
             node tooling/native-build.ts "$target" "$ASSETS/agent-orchestration-$target" \
               --skip-coverage "$coverage"
           done
-      - name: Check the stamp of the host binary
+      - name: Build the Node 26 bundle
+        shell: bash
+        working-directory: engine
+        run: |
+          mkdir -p "$ASSETS"
+          node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"
+      - name: Check the stamp of the host binary and Node 26 bundle
         shell: bash
         run: |
           orch="$ASSETS/agent-orchestration-linux-x64-gnu"
@@ -96,16 +102,22 @@ jobs:
           [ "$clean" = "$spoofed" ] || { echo "::error::The environment changes --self-check"; exit 1; }
           jq -e --arg version "$AO_BUILD_ENGINE_VERSION" --arg tree "$SOURCE_TREE" \
             '.schema == 1 and .engine_version == $version and .source_tree == $tree' <<< "$clean"
+          bundle="$ASSETS/agent-orchestration-node.mjs"
+          node_bin=$(command -v node)
+          bundle_clean=$(env -i "$node_bin" "$bundle" --self-check)
+          bundle_spoofed=$(AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$node_bin" "$bundle" --self-check)
+          [ "$bundle_clean" = "$bundle_spoofed" ] || { echo "::error::The environment changes bundle --self-check"; exit 1; }
+          [ "$bundle_clean" = "$clean" ] || { echo "::error::Bundle --self-check differs from host binary"; exit 1; }
       - name: Write manifest.json and engine.txt
         shell: bash
         run: |
           binaries=()
-          for path in "$ASSETS"/agent-orchestration-*; do
-            binaries+=("${path##*/agent-orchestration-}=$path")
+          for target in linux-x64-gnu linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64; do
+            binaries+=("$target=$ASSETS/agent-orchestration-$target")
           done
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/engine-v$AO_BUILD_ENGINE_VERSION"
           node engine/tooling/release-manifest.ts "$AO_BUILD_ENGINE_VERSION" "$SOURCE_TREE" "$url" \
-            "$ASSETS" "${binaries[@]}"
+            "$ASSETS" --node "$ASSETS/agent-orchestration-node.mjs" "${binaries[@]}"
           cat "$ASSETS/manifest.json" "$ASSETS/engine.txt"
       - name: Install the release from a local mirror
         shell: bash
@@ -129,6 +141,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          node_sha=$(jq -er '.node.sha256' "$ASSETS/manifest.json")
           gh release create "$GITHUB_REF_NAME" "$ASSETS"/* --repo "$GITHUB_REPOSITORY" --verify-tag \
             --latest=false --title "$GITHUB_REF_NAME" \
-            --notes "Native engine binaries of source_tree $SOURCE_TREE. Verify one with: gh attestation verify <file> --repo $GITHUB_REPOSITORY"
+            --notes "Native engine binaries and Node 26 bundle of source_tree $SOURCE_TREE.
+          agent-orchestration-node.mjs sha256: $node_sha
+          Verify any asset with: gh attestation verify <file> --repo $GITHUB_REPOSITORY"

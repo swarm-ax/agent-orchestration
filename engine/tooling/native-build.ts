@@ -1,6 +1,5 @@
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   accessSync,
   chmodSync,
@@ -10,7 +9,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -20,6 +18,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { inputDigest, resolveBuildStamp } from "./build-identity.ts";
 import { scratchRoot } from "./scratch-root.ts";
 
 const targets = {
@@ -56,29 +55,6 @@ function hostTarget(): Target {
   const host = `${process.platform}-${process.arch}${abi}`;
   if (!isTarget(host)) throw new Error(`Unsupported native build host: ${host}`);
   return host;
-}
-
-function inputDigest(): string {
-  // tooling/guard is compiled into the binary through the `hook pre-tool-use` entry.
-  const files = ["src", "tooling/guard"]
-    .flatMap((root) => readdirSync(root, { recursive: true, withFileTypes: true }))
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name))
-    .concat(
-      "package.json",
-      "pnpm-lock.yaml",
-      "pnpm-workspace.yaml",
-      "tsconfig.json",
-      "tooling/cross/pnpm-lock.yaml",
-    );
-  const hash = createHash("sha256");
-  for (const file of files.sort()) {
-    hash
-      .update(file)
-      .update("\0")
-      .update(createHash("sha256").update(readFileSync(file)).digest());
-  }
-  return hash.digest("hex");
 }
 
 function verifyHeader(path: string, target: Target): void {
@@ -184,47 +160,8 @@ function compile(
   console.log(`scriptc ${command} ${entry}: 0 error diagnostics`);
 }
 
-const versionNumber = "(?:0|[1-9][0-9]{0,8})";
-const versionPrerelease = "(?:-[0-9A-Za-z]{1,16}(?:\\.[0-9A-Za-z]{1,16}){0,2})?";
-const versionPattern = new RegExp(
-  `^${versionNumber}\\.${versionNumber}\\.${versionNumber}${versionPrerelease}$`,
-  "u",
-);
-const gitTreePattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
-
-function commitTree(root: string): string {
-  // A broken .git must fail here instead of selecting a repository around this checkout.
-  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
-  const args = ["rev-parse", "HEAD^{tree}"];
-  const git = spawnSync("git", args, { cwd: root, encoding: "utf8", env });
-  if (git.status === 0) return git.stdout.trim();
-  throw new Error(
-    `Cannot read the source tree of ${root}: ${git.error?.message ?? git.stderr.trim()}; action: correct the git checkout or set AO_BUILD_SOURCE_TREE`,
-  );
-}
-
 function stampDefines(fallbackTree: string): string[] {
-  const rawVersion = process.env.AO_BUILD_ENGINE_VERSION;
-  const skillPath = new URL("../../skills/agent-orchestration/SKILL.md", import.meta.url);
-  const frontMatter =
-    /^---\r?\n([\s\S]*?)\r?\n---/u.exec(readFileSync(skillPath, "utf8"))?.[1] ?? "";
-  const engineVersion =
-    rawVersion ?? /^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*$/mu.exec(frontMatter)?.[1] ?? "";
-  if (!versionPattern.test(engineVersion)) {
-    throw new Error(`Invalid AO_BUILD_ENGINE_VERSION: ${JSON.stringify(engineVersion)}`);
-  }
-  const rawTree = process.env.AO_BUILD_SOURCE_TREE;
-  let sourceTree: string;
-  if (rawTree !== undefined) {
-    sourceTree = rawTree;
-  } else {
-    const root = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
-    const found = lstatSync(join(root, ".git"), { throwIfNoEntry: false });
-    sourceTree = found === undefined ? fallbackTree : commitTree(root);
-  }
-  if (!gitTreePattern.test(sourceTree)) {
-    throw new Error(`Invalid AO_BUILD_SOURCE_TREE: ${JSON.stringify(sourceTree)}`);
-  }
+  const { engineVersion, sourceTree } = resolveBuildStamp(fallbackTree);
   return [
     `--define=process.env.AO_BUILD_ENGINE_VERSION=${JSON.stringify(engineVersion)}`,
     `--define=process.env.AO_BUILD_SOURCE_TREE=${JSON.stringify(sourceTree)}`,

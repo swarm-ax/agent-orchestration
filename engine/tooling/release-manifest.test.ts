@@ -68,3 +68,33 @@ await test("an incomplete or inconsistent release is refused", (t) => {
   for (const [change, message] of cases)
     assert.throws(() => releaseFiles({ ...options, ...change }), message);
 });
+
+await test("an optional node bundle goes into manifest.json while engine.txt stays five rows", (t) => {
+  const { root, options } = release(t);
+  const bundle = join(root, "agent-orchestration-node.mjs");
+  writeFileSync(bundle, "export const bundled = true;\n");
+  const { manifest, pins } = releaseFiles({ ...options, node: bundle });
+  const raw = JSON.parse(manifest) as Record<string, unknown>;
+  const parsed = parseManifest(raw);
+  assert.deepEqual([...parsed.assets.keys()], TARGETS);
+  const content = readFileSync(bundle);
+  assert.deepEqual(raw.node, {
+    url: `${BASE}/agent-orchestration-node.mjs`,
+    sha256: createHash("sha256").update(content).digest("hex"),
+    bytes: content.length,
+  });
+  const pinLines = pins.trim().split("\n");
+  assert.equal(pinLines.length, TARGETS.length);
+  assert.equal(
+    pinLines.some((line) => line.includes(" node ")),
+    false,
+  );
+  const empty = join(root, "empty.mjs");
+  writeFileSync(empty, "");
+  assert.throws(() => releaseFiles({ ...options, node: empty }), /node\.bytes/u);
+  const collision = join(root, `agent-orchestration-${TARGETS[0]}`);
+  assert.throws(
+    () => releaseFiles({ ...options, node: collision }),
+    /not a unique, plain asset name/u,
+  );
+});
