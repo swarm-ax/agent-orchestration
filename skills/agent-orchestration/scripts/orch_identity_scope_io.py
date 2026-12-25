@@ -423,9 +423,10 @@ def project_ledger_scope(
         )
 
     eff_remotes = _normalize_fetch_remotes(core, repo_dir, fetch_remotes)
+    req_pos = max((pos for pos, _ in indexed_rows), default=-1) + 1
     req_row = pre_derived_request if pre_derived_request is not None else derive_request_row(
         core, raw_ref, project=repo_name, fetch_remotes=eff_remotes,
-        explicit_checkout=explicit_checkout, position=len(indexed_rows),
+        explicit_checkout=explicit_checkout, position=req_pos,
     )
     skip_events = ("identity-correction", "gate", "usage", "quota-sample")
     skill_component = core._ledger.SKILL_COMPONENT
@@ -465,7 +466,7 @@ def project_ledger_scope(
                 and (e.base, e.head) == (base, head) for e in scope_entries)):
             repo_name = local
             req_row = derive_request_row(core, raw_ref, project=repo_name, fetch_remotes=eff_remotes,
-                                         explicit_checkout=explicit_checkout, position=len(indexed_rows))
+                                         explicit_checkout=explicit_checkout, position=req_pos)
     checkout_base = checkout_tip = None
     if repo_dir and any(e.event == "implementation" and e.row.derivation is not None
                         and getattr(e.row.derivation.kind, "value", None) == "local" for e in scope_entries):

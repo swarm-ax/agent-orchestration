@@ -293,6 +293,51 @@ elif req["operation"] == "queue":
         self.assertIn("; action: ", last)
         self.assertEqual(self.ledger.read_bytes(), before)
 
+    def test_land_check_adapter_receipt_matches_with_usage_and_blank_lines(self):
+        base_lines = self.ledger.read_text(encoding="utf-8").splitlines()
+        self.assertGreaterEqual(len(base_lines), 2)
+        usage_a = json.dumps({"event": "usage", "run_key": "pool-a:u1", "role": "implementer"})
+        usage_b = json.dumps({"event": "usage", "run_key": "pool-b:u2", "role": "reviewer"})
+        usage_c = json.dumps({"event": "usage", "run_key": "pool-a:u3", "role": "orchestrator"})
+
+        def run_land_receipt(name: str, lines: list[str]):
+            ledger_path = self.root / f"{name}.jsonl"
+            receipt_path = self.root / f"{name}-receipt.json"
+            ledger_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            rc, out = self._run_inproc(
+                "land-check",
+                "--repo", str(self.checkout),
+                "--ref", self.ref,
+                "--risk", "high",
+                "--base", self.base,
+                "--head", self.head,
+                "--ledger", str(ledger_path),
+                "--assets", self.env["AGENT_ORCHESTRATION_ASSETS"],
+                "--catalog", str(self.catalog),
+                "--adapter", str(self.adapter),
+                "--target", self.ref,
+                "--write-receipt", str(receipt_path),
+            )
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.is_file() else None
+            return rc, out, receipt
+
+        control_rc, control_out, control_receipt = run_land_receipt("control", base_lines)
+        self.assertEqual(control_rc, 0, control_out)
+        self.assertIsNotNone(control_receipt)
+
+        variants = {
+            "usage-prepended": [usage_a, usage_b, *base_lines],
+            "usage-interleaved": [usage_a, base_lines[0], usage_b, *base_lines[1:], usage_c],
+            "usage-appended": [*base_lines, usage_a, usage_b],
+            "blank-prepended": ["", "   ", *base_lines],
+            "blank-and-usage-interleaved": ["", usage_a, base_lines[0], "", usage_b, *base_lines[1:], usage_c, ""],
+        }
+        for name, lines in variants.items():
+            with self.subTest(variant=name):
+                rc, out, receipt = run_land_receipt(name, lines)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(receipt, control_receipt)
+
 
 class LedgerSnapshotSkipUsageTest(unittest.TestCase):
     def _write_lines(self, path: Path, lines: list[str]) -> None:
@@ -361,6 +406,98 @@ class LedgerSnapshotSkipUsageTest(unittest.TestCase):
                     list(bad_usage_store.iter_entries(strict=True, validate=True))
                 self.assertEqual(str(snap_bad_usage_err.exception), str(direct_bad_usage_err.exception))
                 self.assertIn("bad-usage.jsonl line 2", str(snap_bad_usage_err.exception))
+
+    def test_project_ledger_scope_differential_with_usage_and_blank_lines(self):
+        snap_mod = orch._sibling_module("orch_ledger_snapshot")
+        scope_io = orch._sibling_module("orch_identity_scope_io")
+        kind_mod = orch._sibling_module("orch_gate_identity_kind")
+        preflight_mod = orch._sibling_module("orch_gate_identity_preflight")
+        contract = orch._sibling_module("orch_gate_contract")
+        sha_b, sha_h = "a" * 40, "b" * 40
+        usage_row = {"event": "usage", "run_key": "pool-a:u1", "role": "implementer"}
+
+        for repo, domain, force_unknown_kind in (
+            ("gitlab.com/org/repo", kind_mod.NumberingDomain.SPLIT, False),
+            ("forge.example/team/example", kind_mod.NumberingDomain.UNKNOWN, False),
+            ("github.com/org/repo", kind_mod.NumberingDomain.SHARED, False),
+            ("github.com/org/repo", kind_mod.NumberingDomain.SHARED, True),
+        ):
+            ref = f"{repo}#42"
+            d1a = preflight_mod.validate_d1a_preflight(
+                contract,
+                target=ref,
+                response={"repo": repo, "target": ref, "base_ref": "main", "base": sha_b, "head": sha_h},
+                source="adapter",
+            )
+            self.assertTrue(d1a.valid)
+            fact = scope_io._resolve_request_identity(orch, ref, "repo", (repo,), explicit_checkout=True)
+            if force_unknown_kind:
+                fact = {**fact, "kind": "unknown"}
+            expected_bound_d1a = domain is not kind_mod.NumberingDomain.SHARED or force_unknown_kind
+            impl_row = {
+                "event": "implementation",
+                "repo": "repo",
+                "ref": ref,
+                "base": sha_b,
+                "head": sha_h,
+                "ref_identity": fact,
+            }
+            review_row = {
+                "event": "review-round",
+                "repo": "repo",
+                "ref": ref,
+                "base": sha_b,
+                "head": sha_h,
+                "result": "clean",
+                "run_id": "rev-1",
+                "ref_identity": fact,
+            }
+            u_line = json.dumps(usage_row)
+            i_line = json.dumps(impl_row)
+            r_line = json.dumps(review_row)
+            variants = {
+                "control": [i_line, r_line],
+                "usage-prepended": [u_line, u_line, i_line, r_line],
+                "usage-interleaved": [u_line, i_line, u_line, r_line, u_line],
+                "usage-appended": [i_line, r_line, u_line, u_line],
+                "blank-prepended": ["", "   ", i_line, r_line],
+                "blank-and-usage-interleaved": ["", u_line, i_line, "", u_line, r_line, ""],
+            }
+            with tempfile.TemporaryDirectory() as tmp:
+                def summarize(bundle):
+                    return (
+                        [(it.outcome, it.bound_by_d1a, it.failed_component) for it in bundle.snapshot.items],
+                        len(bundle.permission_view.eligible_same),
+                        bundle.permission_view.identity_clear,
+                    )
+
+                for variant, lines in variants.items():
+                    with self.subTest(repo=repo, domain=domain.value, unknown=force_unknown_kind, variant=variant):
+                        ledger_path = Path(tmp) / f"{variant}.jsonl"
+                        self._write_lines(ledger_path, lines)
+                        kwargs = dict(
+                            raw_ref=ref,
+                            repo_name="repo",
+                            fetch_remotes=(repo,),
+                            ledger_path=str(ledger_path),
+                            d1a=d1a,
+                            proven_domain=domain,
+                            load_corrections=False,
+                        )
+                        direct = summarize(scope_io.project_ledger_scope(orch, **kwargs))
+                        with snap_mod.ledger_snapshot(str(ledger_path)):
+                            via_snap = summarize(scope_io.project_ledger_scope(orch, **kwargs))
+                        self.assertEqual(via_snap, direct)
+                        items, eligible_same, identity_clear = via_snap
+                        self.assertEqual(
+                            items,
+                            [
+                                (orch._sibling_module("orch_gate_identity_scope").ScopeOutcome.SAME, expected_bound_d1a, None),
+                                (orch._sibling_module("orch_gate_identity_scope").ScopeOutcome.SAME, expected_bound_d1a, None),
+                            ],
+                        )
+                        self.assertEqual(eligible_same, 2)
+                        self.assertTrue(identity_clear)
 
 
 if __name__ == "__main__":
