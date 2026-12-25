@@ -1,0 +1,248 @@
+// S1b red tests for bounded daily lineage pruning (spec §3.2, T12).
+import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+
+import {
+  listRecentPrLineage,
+  openOrCreateLineageStore,
+  openSafeLineageReader,
+  recordCertifiedBlob,
+  recordPrLineage,
+} from "./entry.ts";
+import {
+  LINEAGE_PRUNE_BATCH_LIMIT,
+  LINEAGE_PRUNE_CURSOR,
+  LINEAGE_PRUNE_INTERVAL_MS,
+  LINEAGE_WAL_CHECKPOINT_BYTES,
+  pruneLineageIfDue,
+} from "./lineage-prune.ts";
+
+const DAY_MS = 86_400_000;
+const ROOT = realpathSync(mkdtempSync(join(tmpdir(), "ao-s1b-prune-")));
+after(() => rmSync(ROOT, { recursive: true, force: true }));
+
+const openTemp = (name: string, nowMs: number) => {
+  const path = join(ROOT, `${name}.lineage.db`);
+  const opened = openOrCreateLineageStore(path, { nowMs });
+  assert.equal(opened.kind, "ok");
+  return { path, store: opened.store };
+};
+
+void test("T12a: prunes inactive >90d lineage and >30d void / >90d normal blobs while preserving active families", () => {
+  const now = 200 * DAY_MS;
+  const { store } = openTemp("t12a", now - 150 * DAY_MS);
+  try {
+    // Inactive family: root updated 100d ago -> must be pruned.
+    recordPrLineage(store, {
+      repo: "demo",
+      prRef: "inactive-root",
+      lineageId: "lin-inactive",
+      depth: 0,
+      closedHeadSha: "a".repeat(40),
+      prodFiles: ["src/old.ts"],
+      prodLoc: 10,
+      linkedIssues: [],
+      nowMs: now - 100 * DAY_MS,
+    });
+    // Active family: root updated 120d ago, child updated 5d ago -> BOTH must survive.
+    recordPrLineage(store, {
+      repo: "demo",
+      prRef: "active-root",
+      lineageId: "lin-active",
+      depth: 0,
+      closedHeadSha: "b".repeat(40),
+      prodFiles: ["src/keep.ts"],
+      prodLoc: 20,
+      linkedIssues: [],
+      nowMs: now - 120 * DAY_MS,
+    });
+    recordPrLineage(store, {
+      repo: "demo",
+      prRef: "active-child",
+      lineageId: "lin-active",
+      depth: 1,
+      closedHeadSha: "c".repeat(40),
+      prodFiles: ["src/keep.ts"],
+      prodLoc: 22,
+      linkedIssues: [],
+      nowMs: now - 5 * DAY_MS,
+    });
+
+    // Certified blobs: void >30d (prune), void <30d (keep), normal 45d (keep), normal 95d (prune).
+    const sha = "d".repeat(40);
+    recordCertifiedBlob(store, {
+      repo: "demo",
+      prRef: "p1",
+      path: "src/void-old.ts",
+      blobSha: sha,
+      depsFingerprint: "deps",
+      verifiedHeadSha: `${sha}!`,
+      nowMs: now - 35 * DAY_MS,
+    });
+    recordCertifiedBlob(store, {
+      repo: "demo",
+      prRef: "p1",
+      path: "src/void-fresh.ts",
+      blobSha: sha,
+      depsFingerprint: "deps",
+      verifiedHeadSha: `${sha}!`,
+      nowMs: now - 10 * DAY_MS,
+    });
+    recordCertifiedBlob(store, {
+      repo: "demo",
+      prRef: "p1",
+      path: "src/normal-45d.ts",
+      blobSha: sha,
+      depsFingerprint: "deps",
+      verifiedHeadSha: sha,
+      nowMs: now - 45 * DAY_MS,
+    });
+    recordCertifiedBlob(store, {
+      repo: "demo",
+      prRef: "p1",
+      path: "src/normal-95d.ts",
+      blobSha: sha,
+      depsFingerprint: "deps",
+      verifiedHeadSha: sha,
+      nowMs: now - 95 * DAY_MS,
+    });
+
+    const res = pruneLineageIfDue(store, now);
+    assert.equal(res.ran, true);
+    assert.equal(res.deletedVoidBlobs, 1);
+    assert.equal(res.deletedBlobs, 1);
+    assert.equal(res.deletedLineage, 1);
+
+    const remainingLineage = listRecentPrLineage(store, "demo", 0)
+      .map((r) => r.prRef)
+      .sort();
+    assert.deepEqual(remainingLineage, ["active-child", "active-root"]);
+
+    const remainingBlobs = (
+      store.db.prepare("SELECT path FROM certified_blobs ORDER BY path").all() as { path: string }[]
+    ).map((r) => r.path);
+    assert.deepEqual(remainingBlobs, ["src/normal-45d.ts", "src/void-fresh.ts"]);
+
+    const cursor = store.db
+      .prepare("SELECT updated_at_ms FROM rollup_cursors WHERE stream_name = ?")
+      .get(LINEAGE_PRUNE_CURSOR) as { updated_at_ms: number } | undefined;
+    assert.equal(cursor?.updated_at_ms, now);
+  } finally {
+    store.close();
+  }
+});
+
+void test("T12b: daily cadence skips re-prune within 24h and runs again at >= 24h", () => {
+  const now = 200 * DAY_MS;
+  const { store } = openTemp("t12b", now - 100 * DAY_MS);
+  try {
+    assert.equal(LINEAGE_PRUNE_INTERVAL_MS, DAY_MS);
+    assert.equal(pruneLineageIfDue(store, now).ran, true);
+    // Insert an already-expired lineage row right after pruning; within 24h it is not touched.
+    recordPrLineage(store, {
+      repo: "demo",
+      prRef: "late-insert",
+      lineageId: "lin-late",
+      depth: 0,
+      closedHeadSha: "e".repeat(40),
+      prodFiles: ["src/a.ts"],
+      prodLoc: 1,
+      linkedIssues: [],
+      nowMs: now - 100 * DAY_MS,
+    });
+    const skipped = pruneLineageIfDue(store, now + DAY_MS - 1);
+    assert.equal(skipped.ran, false);
+    assert.equal(skipped.deletedLineage, 0);
+    assert.equal(listRecentPrLineage(store, "demo", 0).length, 1);
+
+    const due = pruneLineageIfDue(store, now + DAY_MS);
+    assert.equal(due.ran, true);
+    assert.equal(due.deletedLineage, 1);
+    assert.equal(listRecentPrLineage(store, "demo", 0).length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+void test("T12c: enforces LIMIT 500 batch cap per deletion rule on a single run", () => {
+  const now = 200 * DAY_MS;
+  const old = now - 120 * DAY_MS;
+  const { store } = openTemp("t12c", old);
+  try {
+    assert.equal(LINEAGE_PRUNE_BATCH_LIMIT, 500);
+    const total = 520;
+    const sha = "f".repeat(40);
+    store.tx((db) => {
+      const insLin = db.prepare(
+        `INSERT INTO pr_lineage(
+          repo, pr_ref, lineage_id, depth, epoch, closed_head_sha,
+          prod_files_json, prod_loc, linked_issues_json, created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, 0, 0, ?, '["a.ts"]', 1, '[]', ?, ?)`,
+      );
+      const insBlob = db.prepare(
+        `INSERT INTO certified_blobs(
+          repo, pr_ref, path, blob_sha, deps_fingerprint, verified_head_sha, created_at_ms
+        ) VALUES (?, ?, ?, ?, 'deps', ?, ?)`,
+      );
+      for (let i = 0; i < total; i++) {
+        insLin.run("demo", `pr-${i}`, `lin-${i}`, sha, old, old);
+        insBlob.run("demo", `vp-${i}`, `src/v-${i}.ts`, sha, `${sha}!`, old);
+        insBlob.run("demo", `np-${i}`, `src/n-${i}.ts`, sha, sha, old);
+      }
+    });
+
+    const res = pruneLineageIfDue(store, now);
+    assert.equal(res.ran, true);
+    assert.equal(res.deletedVoidBlobs, 500);
+    assert.equal(res.deletedBlobs, 500);
+    assert.equal(res.deletedLineage, 500);
+
+    const counts = store.read((db) => ({
+      lineage: Number(db.prepare("SELECT count(*) AS n FROM pr_lineage").get()?.n),
+      blobs: Number(db.prepare("SELECT count(*) AS n FROM certified_blobs").get()?.n),
+    }));
+    assert.equal(counts.lineage, 20);
+    assert.equal(counts.blobs, 40);
+  } finally {
+    store.close();
+  }
+});
+
+void test("T12d: runs PRAGMA wal_checkpoint(PASSIVE) when -wal exceeds 4 MiB", () => {
+  const now = 200 * DAY_MS;
+  const { path, store } = openTemp("t12d", now - 10 * DAY_MS);
+  try {
+    assert.equal(LINEAGE_WAL_CHECKPOINT_BYTES, 4 * 1024 * 1024);
+    // Hold a reader snapshot open so WAL frames accumulate past 4 MiB without auto-checkpointing.
+    const reader = openSafeLineageReader(path);
+    assert.equal(reader.kind, "ok");
+    const pad = "x".repeat(100_000);
+    try {
+      reader.store.db.exec("BEGIN");
+      reader.store.db.prepare("SELECT count(*) FROM pr_lineage").get();
+      for (let round = 0; round < 45; round++) {
+        store.tx((db) => {
+          db.prepare(
+            `INSERT INTO provider_runtime_state(provider_key, state_json, updated_at_ms)
+             VALUES (?, ?, ?)
+             ON CONFLICT(provider_key) DO UPDATE SET state_json = excluded.state_json`,
+          ).run(`pad-${round}`, JSON.stringify(pad), now);
+        });
+      }
+    } finally {
+      reader.store.db.exec("COMMIT");
+      reader.store.close();
+    }
+    const walBefore = statSync(`${path}-wal`).size;
+    assert.ok(walBefore > LINEAGE_WAL_CHECKPOINT_BYTES, `expected >4MiB WAL, got ${walBefore}`);
+
+    const res = pruneLineageIfDue(store, now);
+    assert.equal(res.ran, true);
+    assert.equal(res.checkpointed, true);
+  } finally {
+    store.close();
+  }
+});
