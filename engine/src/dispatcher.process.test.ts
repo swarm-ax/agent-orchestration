@@ -98,15 +98,34 @@ void test("a pending signal, a spawn failure and a lossy argument each resolve w
     assert.deepEqual([result.status, result.stdout, result.stderr], expected);
   }
   // Without python3 on PATH, the spawn fails after it returns: an error, then a close at -2.
-  const noPythonAction =
-    'action: Python is unavailable. Run sh "skills/agent-orchestration/scripts/orch" install on a connected host or follow references/no-python.md';
   const missing = spawnSync(process.execPath, ["--input-type=module", "--eval", waiting(["x"])], {
     encoding: "utf8",
-    env: { ...process.env, PATH: join(shims, "nowhere") },
+    env: {
+      ...process.env,
+      PATH: join(shims, "nowhere"),
+      AO_PYTHON_CLI: "/x/skill/scripts/orch.py",
+    },
   });
   assert.deepEqual(
     [missing.status, missing.stdout, missing.stderr],
-    [1, "", `Cannot run Python dispatcher: spawn python3 ENOENT\n${noPythonAction}\nafter 1 1\n`],
+    [
+      1,
+      "",
+      "Cannot run Python dispatcher: spawn python3 ENOENT\naction: Python is unavailable for this command. Install python3, or follow /x/skill/references/no-python.md\nafter 1 1\n",
+    ],
+  );
+  // A non-executable python3 yields EACCES (not ENOENT) and must not print the no-Python action.
+  const deniedDir = join(shims, "eacces");
+  spawnSync("mkdir", [deniedDir]);
+  writeFileSync(join(deniedDir, "python3"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(deniedDir, "python3"), 0o644);
+  const denied = spawnSync(process.execPath, ["--input-type=module", "--eval", waiting(["x"])], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: deniedDir, AO_PYTHON_CLI: "/x/skill/scripts/orch.py" },
+  });
+  assert.deepEqual(
+    [denied.status, denied.stdout, denied.stderr],
+    [1, "", "Cannot run Python dispatcher: spawn python3 EACCES\nafter 1 1\n"],
   );
   // The --rpc path keeps its JSON error and omits the CLI action line.
   const missingRpc = spawnSync(
