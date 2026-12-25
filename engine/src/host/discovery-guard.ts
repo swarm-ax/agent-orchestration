@@ -110,7 +110,7 @@ function issueAction(
   if (i.code === "subset_omission") {
     if (fromSpec === true)
       return crossPath !== undefined
-        ? `update available: in the launch spec to include omitted (${om}) or @${crossPath}, or pass --exclude-provider <id> to narrow`
+        ? `add omitted (${om}) to available: in the launch spec, pass --available @${crossPath} on the command line, or pass --exclude-provider <id> to narrow`
         : `remove or complete available: in the launch spec (omitted: ${om}), or pass --exclude-provider <id> to narrow`;
     if (crossPath !== undefined)
       return `pass --available @${crossPath} (or include omitted: ${om}), or pass --exclude-provider <id> to narrow`;
@@ -118,7 +118,7 @@ function issueAction(
       return `rerun ${cmd} without --available to use full discovery (omitted: ${om})`;
   } else if (i.code === "sibling_omission") {
     if (fromSpec === true)
-      return `include sibling account(s) (${om}) in the launch spec available:, remove available:, or pass --exclude-provider <id>`;
+      return `include sibling account(s) (${om}) in the launch spec available:${crossPath !== undefined ? "" : ", remove available:"}, or pass --exclude-provider <id>`;
     if (cmd !== undefined && !EXCLUDE_OK.has(cmd))
       return `include sibling account(s) (${om}) or refresh discovery and rerun ${cmd}`;
   }

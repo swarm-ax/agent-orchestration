@@ -38,6 +38,9 @@ providers:
   - id: pool_gamma_1
     status: ok
     probe: { kind: gamma }
+  - id: pool_gamma_2
+    status: ok
+    probe: { kind: gamma }
 `);
     const t3Cache = discoveryCachePath({ harness: "t3", env });
     writeDiscoveryCache(
@@ -103,7 +106,27 @@ providers:
     assert.equal(r2.kind, "held");
     assert.ok(r2.stdout.includes("pool_gamma_1"));
     assert.ok(!r2.stdout.includes("rerun without --available"));
+    assert.ok(r2.stdout.includes(`--available @${codexCache}`), r2.stdout);
+    assert.ok(!r2.stdout.includes(`or @${codexCache}`), r2.stdout);
     assert.ok(r2.stdout.includes("available:"));
+
+    const crossSiblingSpec = join(dir, "cross-sib.launch.yaml");
+    writeFileSync(
+      crossSiblingSpec,
+      "harness: codex\navailable: pool_beta_1:m2,pool_gamma_1:m3\n",
+      "utf8",
+    );
+    const r2Sib = admitDiscovery({
+      command: "launch",
+      argv: [crossSiblingSpec],
+      env,
+      cwd: dir,
+      assets,
+      now: NOW,
+    });
+    assert.equal(r2Sib.kind, "held");
+    assert.ok(r2Sib.stdout.includes("pool_gamma_2"), r2Sib.stdout);
+    assert.ok(!r2Sib.stdout.includes("remove available:"), r2Sib.stdout);
 
     const dropFile = join(dir, "drop.json");
     writeFileSync(
