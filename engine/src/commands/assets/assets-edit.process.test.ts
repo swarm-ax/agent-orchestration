@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { splitLines } from "../../core/yaml.ts";
+import { splitLines, type YamlValue } from "../../core/yaml.ts";
 import {
   editProviderLines,
   finalizeAssetsText,
@@ -414,6 +414,24 @@ function runPython(payload: Record<string, unknown>, home: string): OracleOutput
   return JSON.parse(result.stdout) as OracleOutput;
 }
 
+function toYamlMap(obj: Record<string, unknown>): YamlValue {
+  return new Map<string, YamlValue>(Object.entries(obj).map(([k, v]) => [k, toYamlValue(v)]));
+}
+function toYamlValue(value: unknown): YamlValue {
+  if (
+    value === null ||
+    typeof value === "boolean" ||
+    typeof value === "number" ||
+    typeof value === "string"
+  )
+    return value;
+  if (Array.isArray(value)) return value.map((item) => toYamlValue(item));
+  return toYamlMap(value as Record<string, unknown>);
+}
+function toUpdatesMap(updates: Record<string, unknown[]>): Map<string, YamlValue[]> {
+  return new Map(Object.entries(updates).map(([k, v]) => [k, v.map((item) => toYamlValue(item))]));
+}
+
 await test(`Suite 1 differential parity (${SEED_LABEL})`, () => {
   const rng = mulberry32(SEED);
   const updated = generateUpdatedCases(rng);
@@ -462,7 +480,7 @@ await test(`Suite 1 differential parity (${SEED_LABEL})`, () => {
     }
     for (const [i, c] of approvals.entries())
       assert.deepEqual(
-        writeApprovalLists(c.lines, c.updates),
+        writeApprovalLists(c.lines, toUpdatesMap(c.updates)),
         oracle.approvals[i],
         `${SEED_LABEL}: ${c.label}`,
       );
