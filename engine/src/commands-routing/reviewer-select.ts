@@ -8,6 +8,7 @@ import { runInputs } from "./record-state.ts";
 import { rankReviewer } from "./reviewer-rank.ts";
 import { loadHeldHost } from "./select-early.ts";
 import { selectHold } from "./select-holds.ts";
+import { saveArchiveCache } from "./select-ledger.ts";
 import { action, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 export type ReviewerCall = {
@@ -28,7 +29,10 @@ export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResu
   const { host, at } = loadHeldHost(call, env);
   const held = selectHold(call, host, env, at);
   // The cap is the one hold the port answers, and it exits 3.
-  if (held.hold !== undefined) return handled(3, [...held.advisories, action(held.hold)]);
+  if (held.hold !== undefined) {
+    saveArchiveCache(host.pending, env.env);
+    return handled(3, [...held.advisories, action(held.hold)]);
+  }
   runInputs(call, host);
   const pick = rankReviewer(call, host);
   const selection = ledgerLines(host);
@@ -50,6 +54,7 @@ export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResu
     shadowed: held.shadowed === true,
   };
   const recorded = recordSelection(call, host, chosen, env);
+  saveArchiveCache(host.pending, env.env);
   if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
   const contract = call.explicit ? REPORT_CONTRACT : [];
   return handled(0, [

@@ -208,7 +208,7 @@ function* blocks(fd: number, fail: Fail): Generator<Buffer> {
 }
 
 /** The lines of one segment as Python's text mode splits them, without their newlines. */
-function* linesOf(
+export function* linesOf(
   fd: number,
   segment: string,
   request: ReadRequest,
