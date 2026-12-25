@@ -1,6 +1,7 @@
 // Gate index JSON I/O, locking, and row updates for `followups --done/--rekey` (#618 A5).
 import { readFileSync, statSync } from "node:fs";
 
+import { JsonDecodeError } from "../landing/forge/errors.ts";
 import { pyDumpsCompact } from "../landing/forge/executable.ts";
 import { nodeLocks } from "../landing/forge/node-locks.ts";
 import {
@@ -13,18 +14,17 @@ import {
 import { sameItem, sortedText } from "../landing/forge/py-value.ts";
 import { boundedLock, gatesLockPath } from "../landing/forge/state-files.ts";
 import { appendGate, gateFollowup, validEntry } from "../ledger/gate-rows.ts";
-import { parsedLine } from "../ledger/gate-state.ts";
 import { writeArchive } from "./followups-archive.ts";
 import { nodeAssetsFileOps } from "./transaction.ts";
 
-export { gateFollowup, parsedLine };
+export { gateFollowup };
 export type { PyJson, PyObject };
 
 const pauseBuf = new Int32Array(new SharedArrayBuffer(4));
 const sleepSec = (s: number): void => void Atomics.wait(pauseBuf, 0, 0, Math.max(0, s * 1000));
 export const isEnoent = (err: unknown): boolean => (err as NodeJS.ErrnoException).code === "ENOENT";
 
-export function statPlainIndex(index: string, onError: (msg: string) => never): boolean {
+function statPlainIndex(index: string, onError: (msg: string) => never): boolean {
   let info;
   try {
     info = statSync(index);
@@ -41,9 +41,24 @@ function loadGateJson(index: string, onError: (msg: string) => never): PyJson {
   const bytes = readFileSync(index);
   try {
     return pyJsonLoads(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
-  } catch {
-    return null;
+  } catch (err) {
+    if (err instanceof JsonDecodeError || err instanceof TypeError) return null;
+    return onError(err instanceof Error ? err.message : "gate index needs Python");
   }
+}
+
+export function precheckGateFile(index: string, onError: (msg: string) => never): boolean {
+  let info;
+  try {
+    info = statSync(index);
+  } catch (err) {
+    if (isEnoent(err)) return false;
+    return onError("gate index unreadable");
+  }
+  if (info.isDirectory()) return true;
+  if (!info.isFile()) return onError("gate index is not a plain file");
+  loadGateJson(index, onError);
+  return true;
 }
 
 function applyCleared(

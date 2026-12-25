@@ -357,3 +357,68 @@ process.stdout.write(JSON.stringify(res));`,
   assert.ok(rows !== undefined && rows.length === 1);
   assert.equal((rows[0] as Record<string, unknown>).reason, "resolved-followups-done");
 });
+
+await test("F1: done defers pre-lock without unlinking gates.json containing >2^53 int", (t) => {
+  const bigGate = `${JSON.stringify({ "review-round:repo/#12": { gate: "review-round", ref: "repo/#12", reason: "review-followup-ready", inputs: "abc", grants: {}, retry_after: null, followups: [dActive] } }).slice(0, -1)},"extra":9007199254740993}\n`;
+  const dir = sandbox(t);
+  const [assets, ledger] = [join(dir, "assets.yaml"), join(dir, "ledger.jsonl")];
+  const gates = `${ledger}.gates.json`;
+  writeFileSync(assets, BASE, { mode: 0o600 });
+  writeFileSync(gates, bigGate, { mode: 0o600 });
+  const res = runFollowups(fu(assets, ledger, "--done", "task-active"), {
+    home: dir,
+    env: { HOME: dir },
+  });
+  assert.equal(res.status, "defer", JSON.stringify(res));
+  assert.equal(readOpt(assets), BASE, "assets.yaml mutated on defer");
+  assert.equal(readOpt(gates), bigGate, "gates.json must remain intact on defer");
+  assert.deepEqual(
+    readdirSync(dir).filter((n) => n.endsWith(".lock.sqlite")),
+    [],
+    "lockfile created on defer",
+  );
+});
+
+await test("F2: done warns instead of deferring when gate lock creation hits ENOSPC post-commit", (t) => {
+  const dir = sandbox(t);
+  const [assets, ledger] = [join(dir, "assets.yaml"), join(dir, "ledger.jsonl")];
+  const gates = `${ledger}.gates.json`;
+  const lockPath = gatesLockPath(gates);
+  writeFileSync(assets, BASE, { mode: 0o600 });
+  writeFileSync(gates, gateFile([dActive]), { mode: 0o600 });
+  const entryMod = new URL("./entry.ts", import.meta.url).href;
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const origOpen = fs.openSync;
+const target = process.argv[1];
+fs.openSync = function (p, ...rest) {
+  if (p === target) {
+    const err = new Error("ENOSPC: no space left on device");
+    err.code = "ENOSPC";
+    err.errno = -28;
+    throw err;
+  }
+  return origOpen.call(this, p, ...rest);
+};
+syncBuiltinESMExports();
+const { runFollowups } = await import(${JSON.stringify(entryMod)});
+const res = runFollowups(${JSON.stringify(fu(assets, ledger, "--done", "task-active"))}, { home: process.argv[2], env: { HOME: process.argv[2] } });
+process.stdout.write(JSON.stringify(res));`,
+      lockPath,
+      dir,
+    ],
+    { encoding: "utf8", env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir } },
+  );
+  assert.equal(child.status, 0, child.stderr);
+  const res = JSON.parse(child.stdout) as { status: string; exitCode?: number; stdout?: string };
+  assert.equal(res.status, "handled", child.stdout);
+  assert.equal(res.exitCode, 0, child.stdout);
+  assert.ok((res.stdout ?? "").includes(GATE_WARN), child.stdout);
+  assert.ok(!readFileSync(assets, "utf8").includes("ref: task-active"), "assets should commit");
+  assert.equal(readOpt(gates), gateFile([dActive]), "gates.json should stay intact");
+});

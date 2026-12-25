@@ -4,7 +4,7 @@ import { lstatSync } from "node:fs";
 import { preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { PyOSError } from "../landing/forge/errors.ts";
+import { parsedLine } from "../ledger/gate-state.ts";
 import { checkStorage, oddStorageText, rotateAt, STORAGE_KEYS } from "../ledger/log-assets.ts";
 import {
   AppendFailed,
@@ -20,8 +20,7 @@ import { deferralReason, deferNow } from "../shared/result.ts";
 import {
   gateFollowup,
   isEnoent,
-  parsedLine,
-  statPlainIndex,
+  precheckGateFile,
   updateGateIndexFile,
   type PyJson,
   type PyObject,
@@ -75,7 +74,8 @@ export function precheckGateUpdate(
   affected: readonly YamlMap[],
   env: Env,
 ): number | undefined {
-  if (affected.length === 0 || !statPlainIndex(`${ledger}.gates.json`, deferNow)) return undefined;
+  if (affected.length === 0 || !precheckGateFile(`${ledger}.gates.json`, deferNow))
+    return undefined;
   for (const entry of affected) gateFollowup(toGatePy(entry));
   const rotateLimit = checkGateStorage(assetsText, assets, env);
   if (!VERSION_RE.test(skillVersion())) deferNow("the skill version needs Python");
@@ -123,13 +123,7 @@ export function clearGateFollowups(
   try {
     const cleared = affected.map((e) => gateFollowup(toGatePy(e)));
     updateGateIndexFile(`${ledger}.gates.json`, cleared, reason, nowIso, append, fail, lines);
-  } catch (err) {
-    if (
-      err instanceof AppendFailed ||
-      err instanceof PyOSError ||
-      typeof (err as NodeJS.ErrnoException).errno === "number"
-    )
-      lines.push(GATE_WARN);
-    else throw err;
+  } catch {
+    lines.push(GATE_WARN);
   }
 }
