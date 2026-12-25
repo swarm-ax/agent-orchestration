@@ -5,6 +5,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
+import { runCheck } from "../commands/ops/check.ts";
+import { parseYaml, type YamlMap } from "../core/yaml.ts";
+import {
+  admitDiscovery,
+  assetsProvidersHash,
+  discoveryCachePath,
+  readDiscoveryCache,
+} from "./entry.ts";
+
 const CLI = resolve(import.meta.dirname, "../cli.ts");
 const PY_ORCH = resolve(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 
@@ -114,7 +123,8 @@ void test("F1: check --available @new.json --previous-discovery old.json is not 
     const argv = ["check", "--available", `@${newJson}`, "--previous-discovery", oldJson];
     const pyRes = runPy(argv, dir, env);
     assert.equal(pyRes.status, 0, pyRes.stderr || pyRes.stdout);
-    assert.match(pyRes.stdout, /removed_models|grok/i);
+    const pyOut = pyRes.stdout.toLowerCase();
+    assert.ok(pyOut.includes("removed_models") || pyOut.includes("grok"), pyRes.stdout);
 
     const cliRes = runCli(argv, dir, env);
     assert.equal(
@@ -122,7 +132,8 @@ void test("F1: check --available @new.json --previous-discovery old.json is not 
       0,
       `expected exit 0, got ${cliRes.status}:\nstdout:\n${cliRes.stdout}\nstderr:\n${cliRes.stderr}`,
     );
-    assert.match(cliRes.stdout, /removed_models|grok/i);
+    const cliOut = cliRes.stdout.toLowerCase();
+    assert.ok(cliOut.includes("removed_models") || cliOut.includes("grok"), cliRes.stdout);
   });
 });
 
@@ -145,9 +156,9 @@ void test("F2: check output never names unrouted 'orch discover' action on a def
       env,
     );
     const combined = `${cliRes.stdout}\n${cliRes.stderr}`;
-    assert.doesNotMatch(
-      combined,
-      /\borch discover\b/,
+    assert.equal(
+      combined.includes("orch discover"),
+      false,
       `check printed unrouted 'orch discover' action:\n${combined}`,
     );
   });
@@ -190,5 +201,77 @@ void test("F3: check --available @pairs.txt with subset and one sibling matches 
     );
     assert.equal(cliFile.stdout, cliInline.stdout);
     assert.equal(cliFile.stderr, cliInline.stderr);
+  });
+});
+
+void test("B2b: check/probe --available @file.json honours explicit --assets and skips save when missing", () => {
+  withTemp((dir) => {
+    const assetsPath = join(dir, "custom-assets.yaml");
+    const capPath = join(dir, "cap.json");
+    writeFileSync(assetsPath, F1_ASSETS, "utf8");
+    writeJson(capPath, NEW_DISCOVERY);
+    const env = { HOME: dir, XDG_STATE_HOME: join(dir, "state"), T3CODE_THREAD_ID: "t3-b2b" };
+    const cachePath = discoveryCachePath({ harness: "t3", env });
+
+    const missing = admitDiscovery({
+      command: "check",
+      argv: ["--assets", join(dir, "missing.yaml"), "--available", `@${capPath}`],
+      env,
+      cwd: dir,
+    });
+    assert.equal(missing.kind, "admitted");
+    assert.ok((missing.offlineNote ?? "").startsWith("note: skipped saving discovery cache"));
+    assert.equal((missing.offlineNote ?? "").includes("rerun check without --available"), false);
+    assert.equal(readDiscoveryCache(cachePath), undefined);
+
+    const probeMissing = admitDiscovery({
+      command: "probe",
+      argv: ["--assets", join(dir, "missing.yaml"), "--available", `@${capPath}`],
+      env,
+      cwd: dir,
+    });
+    assert.equal(probeMissing.kind, "admitted");
+    assert.ok((probeMissing.offlineNote ?? "").startsWith("note: skipped saving discovery cache"));
+    assert.equal(readDiscoveryCache(cachePath), undefined);
+
+    const emptyFlag = admitDiscovery({
+      command: "check",
+      argv: ["--assets", "", "--available", `@${capPath}`],
+      env,
+      cwd: dir,
+    });
+    assert.equal(emptyFlag.kind, "admitted");
+    assert.ok((emptyFlag.offlineNote ?? "").startsWith("note: skipped saving discovery cache"));
+    assert.equal(readDiscoveryCache(cachePath), undefined);
+
+    const ok = admitDiscovery({
+      command: "check",
+      argv: ["--assets", assetsPath, "--available", `@${capPath}`],
+      env,
+      cwd: dir,
+    });
+    assert.equal(ok.kind, "admitted");
+    assert.equal(ok.offlineNote, undefined);
+    const saved = readDiscoveryCache(cachePath);
+    assert.ok(saved !== undefined);
+    assert.equal(saved.assets_providers_hash, assetsProvidersHash(parseYaml(F1_ASSETS) as YamlMap));
+  });
+});
+
+void test("B2b: runCheck does not write the discovery cache before deferring to Python", () => {
+  withTemp((dir) => {
+    const assetsPath = join(dir, "assets.yaml");
+    const capPath = join(dir, "cap.json");
+    writeFileSync(assetsPath, F1_ASSETS, "utf8");
+    writeJson(capPath, NEW_DISCOVERY);
+    const env = { HOME: dir, XDG_STATE_HOME: join(dir, "state"), T3CODE_THREAD_ID: "t3-b2b" };
+    const cachePath = discoveryCachePath({ harness: "t3", env });
+
+    const res = runCheck(["--assets", assetsPath, "--available", `@${capPath}`], {
+      cwd: dir,
+      env,
+    });
+    assert.equal(res.status, "defer");
+    assert.equal(readDiscoveryCache(cachePath), undefined);
   });
 });

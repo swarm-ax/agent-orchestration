@@ -414,8 +414,36 @@ function admitFile(
         }),
   });
   if (held !== undefined) return held;
-  const offlineNote = autoSave && ctx.path !== undefined ? trySaveCache(ctx.path, cand) : undefined;
+  const offlineNote =
+    autoSave && ctx.path !== undefined
+      ? ctx.assetsUnavailable
+        ? `note: skipped saving discovery cache (cannot read --assets ${ctx.explicitAssets})\n`
+        : trySaveCache(ctx.path, cand)
+      : undefined;
   return admitWith("admit_file", { pairs: parsed.pairs, offlineNote });
+}
+function resolveCtxAssets(opts: {
+  argv: readonly string[];
+  env: DiscoveryEnv;
+  cwd: string;
+  assets?: YamlMap | undefined;
+  assetsFile?: string | undefined;
+  read?: ReadBytes | undefined;
+}) {
+  if (opts.assets !== undefined)
+    return { assets: opts.assets, explicitAssets: undefined, assetsUnavailable: false };
+  const raw = opts.assetsFile ?? extractFlag(opts.argv, "--assets");
+  const explicitAssets =
+    raw !== undefined || hasFlag(opts.argv, "--assets") ? (raw ?? "") : undefined;
+  const assets =
+    explicitAssets === ""
+      ? undefined
+      : tryLoadAssetsMap(opts.env, opts.cwd, explicitAssets, opts.read);
+  return {
+    assets,
+    explicitAssets,
+    assetsUnavailable: explicitAssets !== undefined && assets === undefined,
+  };
 }
 function makeCtx(opts: {
   command: string;
@@ -435,9 +463,7 @@ function makeCtx(opts: {
   const cross = childH !== undefined && casefold(childH) !== casefold(sessionH ?? "t3");
   const h = cross ? childH : sessionH;
   const envId = extractFlag(argv, "--environment-id") ?? env.T3_ENVIRONMENT_ID;
-  const assets =
-    opts.assets ??
-    tryLoadAssetsMap(env, cwd, opts.assetsFile ?? extractFlag(argv, "--assets"), opts.read);
+  const { assets, explicitAssets, assetsUnavailable } = resolveCtxAssets(opts);
   const path =
     h !== undefined || (!cross && nonEmpty(env.AO_DISCOVERY_FILE) !== undefined)
       ? safePath({ harness: h ?? "harness", environmentId: envId, env, cwd })
@@ -446,7 +472,22 @@ function makeCtx(opts: {
   const canon = canonicalProviderResolver(assets, h);
   const excl = scanFlag(argv, "--exclude-provider").values;
   const now = opts.now ?? new Date();
-  return { h, envId, path, ex, assets, canon, excl, env, cwd, now, cross, specAvail: spec.avail };
+  return {
+    h,
+    envId,
+    path,
+    ex,
+    assets,
+    explicitAssets,
+    assetsUnavailable,
+    canon,
+    excl,
+    env,
+    cwd,
+    now,
+    cross,
+    specAvail: spec.avail,
+  };
 }
 export function admitDiscovery(opts: Parameters<typeof makeCtx>[0]): DiscoveryAdmission {
   const { command: cmd, argv } = opts;
