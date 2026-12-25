@@ -13,3 +13,8 @@ export {
   type DiscoverySource,
   type ParsedAvailableFile,
 } from "./discovery.ts";
+export {
+  checkDiscoveryIntegrity,
+  type DiscoveryIntegrityIssue,
+  type DiscoveryIntegrityResult,
+} from "./discovery-integrity.ts";
