@@ -5,6 +5,8 @@
 // is kept where no scan finds it, without its dashes, so only the rule under test can find it. A
 // path is walked as a process walks it: a link is read before a later `..`, on any ancestor too.
 // What the engine leaves before it hands a call over on a chain counts though Python then undoes it.
+// An entry unread from the start leaves no call equal, though the first call removes it. A relative
+// path is walked from the cwd as walked, with links of its own. A name not in UTF-8 is never read.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -48,6 +50,12 @@ const [UP, SIBLING, ANCESTOR, LOST] = [
   "2a6acfce-136b-4e1d-a352-bbce121fb255",
   "c555af3e-8630-439c-929e-85662f9bb43b",
 ];
+const [FAR, BIGID, BADID, ODD] = [
+  "257fcb81-2a5d-4961-965e-d7df2bceace3",
+  "8bbe9d60-f3bb-426f-ac80-f36f1f0edc61",
+  "b39240ee-819a-42f0-9359-5a68aa56f258",
+  "5abf3f97-e743-4487-adf3-9e9180d62fa5",
+];
 // The most bytes of one file the replay reads.
 const CAP = 256 * 2 ** 20;
 // Over the scan's cap and V8's longest string, as a hole that costs no disk.
@@ -60,8 +68,10 @@ const BIG = 600 * 2 ** 20;
 // `edge`, shows them for `punstash` and `tail`, writes one byte over `CAP` there for `pover`, and
 // for `pagain` on its second run only. For `tid`, `cid`, `tbig` and `cbig` it removes what the
 // engine left in its TMPDIR (`t`) or config folder (`c`), keeping a `tid` or `cid` id without its
-// dashes. It shows a new id for any other command but `noop`, `same`, `stash`, `tover`, `thuge`,
-// `tlock`, `tname` and `trm`.
+// dashes. It shows the id at the start of a config file and removes it for `drop` or empties it
+// for `shrink`, the file named `bad` and 0xFF for `drop bad`. For `both` it writes a file named
+// U+FFFD and one named 0xFF that holds `ODD`, which `odd` shows. It shows a new id for any other
+// command but `noop`, `same`, `stash`, `tover`, `thuge`, `tlock`, `tname` and `trm`.
 const PYTHON = `import os, sys, time, uuid
 if os.environ.get("_AO_HANDED_OFF") != "1":
     sys.exit("not handed off")
@@ -106,6 +116,16 @@ elif command in ("tid", "cid", "tbig", "cbig"):
             open(home + "kept", "w").write(open(left).read().replace("-", ""))
         os.remove(left)
     print(command)
+elif command in ("drop", "shrink"):
+    path = home.encode() + (b"bad\\xff" if rest[0] == "bad" else rest[0].encode())
+    print(open(path, "rb").read(36).decode())
+    os.remove(path) if command == "drop" else os.truncate(path, 0)
+elif command == "both":
+    open(home + "\\ufffd", "w").write("a")
+    open(home.encode() + b"\\xff", "w").write("${ODD}")
+    print(command)
+elif command == "odd":
+    print("${ODD}")
 elif command in ("punstash", "tail"):
     print("${PSTASH}" if command == "punstash" else "${EDGE}")
 elif command in ("big", "half", "flip"):
@@ -121,12 +141,13 @@ elif command != "noop":
 // `stash` and shows it for `unstash`, shows the id after `scratch_` in its TMPDIR, writes `BIG`
 // bytes for `big` and `half` and none for `flip`, one byte over `CAP` in its TMPDIR for `tover`,
 // removed for `trm`, and 3 GiB for `thuge`, a file it cannot read for `tlock` and one whose name is
-// not UTF-8 for `tname`.
+// not UTF-8 for `tname`. It removes or empties the config file `drop` or `shrink` names, and
+// writes only the file named U+FFFD for `both`.
 // It leaves a new id (`tid`, `cid`) or one byte over `CAP` (`tbig`, `cbig`) in its TMPDIR or config
 // folder and hands those over, hands `noop` over, and shows a new id for the rest.
 const ENGINE = `import { randomUUID } from "node:crypto";
 import { readFileSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
-const [command] = JSON.parse(process.argv[2]);
+const [command, arg] = JSON.parse(process.argv[2]);
 const home = process.env.HOME + "/.config/agent-orchestration/";
 const answer = (stdout) => ({ deferred: false, exit: 0, stdout, stderr: "" });
 const id = randomUUID();
@@ -147,6 +168,10 @@ if (command === "tlock") writeFileSync(at, "", { mode: 0 });
 if (command === "trm") unlinkSync(process.env.TMPDIR + "/tover");
 if (command === "tname") writeFileSync(Buffer.from(at + "\xff", "latin1"), "");
 if (command === "defer") writeFileSync(home + "kept", id.replaceAll("-", ""));
+const file = Buffer.from(home + (arg === "bad" ? "bad\xff" : arg), "latin1");
+if (command === "drop") unlinkSync(file);
+if (command === "shrink") truncateSync(file, 0);
+if (command === "both") writeFileSync(home + "\ufffd", "a");
 const shown = {
   kept: () => readFileSync(home + "kept", "utf8").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-") + "\\n",
   unstash: () => readFileSync(stashed, "utf8") + "\\n",
@@ -161,6 +186,7 @@ const shown = {
   tlock: () => "tlock\\n",
   tname: () => "tname\\n",
   trm: () => "trm\\n",
+  both: () => "both\\n",
   big: () => "",
   half: () => "",
   flip: () => "",
@@ -340,6 +366,18 @@ void test("a link before a `..`, on an ancestor, past the real cwd or dangling t
     }
   }));
 
+void test("a relative argument is walked from the cwd as walked, with 40 links of its own", () =>
+  inFakeHome((options, top) => {
+    // The cwd leads through 25 links and the argument from there through 20 more: 45 in all.
+    mkdirSync(join(top, "cw", `target_${FAR}`), { recursive: true });
+    for (let at = 1; at <= 25; at++)
+      symlinkSync(at < 25 ? `c${at + 1}` : "cw", join(top, `c${at}`));
+    for (let at = 1; at <= 20; at++)
+      symlinkSync(at < 20 ? `a${at + 1}` : `target_${FAR}`, join(top, "cw", `a${at}`));
+    for (const chain of [false, true])
+      assert.deepEqual(verdicts(options, join(top, "c1"), ["at --to=a1"], chain), ["at diverged"]);
+  }));
+
 void test("on a chain an id a run printed counts though the run gave no answer", () =>
   inFakeHome((options, top, work) => {
     const native = join(top, "native.cjs");
@@ -474,6 +512,43 @@ void test("on a chain what the engine left before it handed over counts though P
       "cbig deferred but wrote",
       "same diverged",
     ]);
+  }));
+
+void test("an entry unread from the start leaves no call equal, though the first call removes it", () =>
+  inFakeHome((options, _top, work) => {
+    // Over the cap, or named with a byte not in UTF-8; Python shows the id it holds, the engine a new
+    // one, and both remove it or empty it.
+    const big = join(options.real.config, "big.bin");
+    const bad = Buffer.from(join(options.real.config, "bad\xff"), "latin1");
+    const overCap = () => {
+      writeFileSync(big, BIGID);
+      truncateSync(big, CAP + 1);
+    };
+    const runs: [string, () => void][] = [
+      ["drop big.bin", overCap],
+      ["shrink big.bin", overCap],
+      ["drop bad", () => writeFileSync(bad, BADID)],
+    ];
+    for (const [line, make] of runs) {
+      make();
+      for (const chain of [false, true])
+        assert.deepEqual(verdicts(options, work, [line, "same"], chain), [
+          `${line.split(" ")[0]} diverged`,
+          "same diverged",
+        ]);
+      rmSync(big, { force: true });
+      rmSync(bad, { force: true });
+    }
+  }));
+
+void test("a name not in UTF-8 beside U+FFFD, which a lossy reading gives it, is never read", () =>
+  inFakeHome((options, _top, work) => {
+    // Python writes both, the engine the one named U+FFFD; Python then shows the other's id.
+    for (const chain of [false, true])
+      assert.deepEqual(verdicts(options, work, ["both", "odd"], chain), [
+        "both diverged",
+        "odd diverged",
+      ]);
   }));
 
 void test("a file of exactly the cap is read, and an id at its end found", () =>

@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { capped, same, sha256, snapshot, touched } from "./tree.ts";
+import { capped, same, sha256, snapshot, touched, UNREAD } from "./tree.ts";
 
 /** A snapshot time long after every ctime here, so that no file is fresh. */
 const LATER = Date.now() + 3_600_000;
@@ -230,4 +230,18 @@ void test("a file read short of the size it shows gives no bytes, as one cut whi
   const short = "/sys/devices/system/cpu/online";
   if (existsSync(short)) assert.equal(capped(short), undefined);
   scratch((root) => assert.deepEqual(capped(join(root, "a.json")), Buffer.from("{}\n")));
+});
+
+void test("a name not in UTF-8 is an entry of its own, never read, beside names read alike", () => {
+  scratch((root) => {
+    // U+FFFD, which a lossy reading of 0xFF gives, and the name 0xFF's own key would reach.
+    writeFileSync(join(root, "d", "\uFFFD"), "a");
+    writeFileSync(join(root, "d", "\xFF\uFFFD"), "b");
+    writeFileSync(Buffer.from(join(root, "d", "\xFF"), "latin1"), "c");
+    const names = [...snapshot(root)].filter(([path]) => /^d\/[^b]/u.test(path));
+    assert.deepEqual(
+      names.map(([, { digest }]) => digest).sort(),
+      [sha256("a"), sha256("b"), UNREAD].sort(),
+    );
+  });
 });
