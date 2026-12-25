@@ -54,7 +54,7 @@ export function itemOf(
   return { ref, repo, number, identity, elsewhere, names };
 }
 
-export const PLAN_MOVES = "a local plan may move its rounds here";
+const PLAN_MOVES = "a local plan may move its rounds here";
 
 /** `evaluate_plan_refsw` moves a local plan's rounds to the change its commits became. It takes a
  * plan based on the one tip the remote's `HEAD` names, under a checkout that has moved past it:
@@ -73,7 +73,7 @@ export function transferTip(where: Where): string | undefined {
   return tip;
 }
 
-export const movesFrom = (row: Row, tip: string): boolean =>
+const movesFrom = (row: Row, tip: string): boolean =>
   row["event"] === "implementation" && row["base"] === tip;
 
 export function deferPlanTransfer(rows: readonly Row[], tip: string | undefined): void {
