@@ -179,6 +179,19 @@ type GroupArgs = {
   unp: string;
 };
 
+const planSeed = (g: GroupArgs, info: M.ModelInfo): Plan => {
+  if (g.ma === undefined) deferNow("ungrouped --group seed needs Python");
+  const gn = g.ga ?? (info.cid || "default");
+  const seeded = M.makeSeedGroup(gn, info.cid, g.indiv, g.untilIn, g.note, g.hit === undefined);
+  const out = `${g.prov} (${gn}): ${g.indiv ? "individually " : ""}exhausted until ${g.untilIn}${g.unp}`;
+  return okP(
+    { status: str(g.p?.get("status")) || "ok", groups: [seeded] },
+    [],
+    out,
+    g.ga ?? info.cid,
+  );
+};
+
 function planGroup(g: GroupArgs): Plan {
   const info = M.resolveModelInfo(g.cat, g.prov, g.ma);
   if (info.amb && g.ga === undefined)
@@ -189,18 +202,7 @@ function planGroup(g: GroupArgs): Plan {
       ],
     };
   const ex = maps(g.p?.get("groups"));
-  if (ex.length === 0) {
-    if (g.ma === undefined) deferNow("ungrouped --group seed needs Python");
-    const gn = g.ga ?? (info.cid || "default");
-    const seeded = M.makeSeedGroup(gn, info.cid, g.indiv, g.untilIn, g.note, g.hit === undefined);
-    const out = `${g.prov} (${gn}): ${g.indiv ? "individually " : ""}exhausted until ${g.untilIn}${g.unp}`;
-    return okP(
-      { status: str(g.p?.get("status")) || "ok", groups: [seeded] },
-      [],
-      out,
-      g.ga ?? info.cid,
-    );
-  }
+  if (ex.length === 0) return planSeed(g, info);
   if (ex.some((e) => R.nonIso(str(e.get("exhausted_until") ?? e.get("resets_at")))))
     deferNow("non-offset reset");
   const [cm, cf]: [M.FvMap[], P.YamlFieldValue[]] = [[], []];
