@@ -72,6 +72,21 @@ const validSeg = (val: string, label: string): string => {
   return val;
 };
 
+/** Extended harness detection (design §2.1): explicit, env override, then runtime signals. */
+export function detectDiscoveryHarness(env: Env, explicit?: string): string | undefined {
+  const direct = trimOpt(explicit) ?? trimOpt(env.AGENT_ORCHESTRATION_HARNESS);
+  if (direct !== undefined) return direct;
+  if (trimOpt(env.T3CODE_THREAD_ID) !== undefined) return "t3";
+  if (trimOpt(env.CODEX_THREAD_ID) !== undefined) return "codex";
+  if (trimOpt(env.CLAUDECODE) !== undefined) return "claude";
+  const keys = Object.keys(env).filter((k) => trimOpt(env[k]) !== undefined);
+  return keys.some((k) => k.startsWith("ANTIGRAVITY_"))
+    ? "antigravity"
+    : keys.some((k) => k.startsWith("GEMINI_CLI"))
+      ? "gemini"
+      : undefined;
+}
+
 /** Cache path: AO_DISCOVERY_FILE or $XDG_STATE_HOME/agent-orchestration/discovery/<h>[.<env>].json. */
 export function discoveryCachePath(opts: {
   harness: string;
@@ -240,6 +255,20 @@ export function buildDiscoveryCache(opts: {
     providers,
     pairs,
   };
+}
+
+/** Whether cache is within TTL and matches current assets_providers_hash. */
+export function isDiscoveryCacheFresh(
+  cache: DiscoveryCache,
+  opts: { now?: Date | undefined; assets?: YamlMap | undefined } = {},
+): boolean {
+  const ms = Date.parse(cache.captured_at);
+  return (
+    Number.isFinite(ms) &&
+    cache.ttl_seconds > 0 &&
+    (opts.now ?? new Date()).getTime() - ms <= cache.ttl_seconds * 1000 &&
+    (opts.assets === undefined || cache.assets_providers_hash === assetsProvidersHash(opts.assets))
+  );
 }
 
 const validCacheShape = (r: Record<string, unknown>): boolean =>
