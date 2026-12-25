@@ -1,31 +1,23 @@
 // #617 twin replay T2: each call runs once on Python and once on the engine, each in its own box
 // over its own copy, and gets one verdict: answered equal, deferred without writing, deferred but
-// wrote, diverged, not reproducible, or equal on Python's turn. A call the engine answered
-// otherwise runs on Python once
+// wrote, diverged, or not reproducible. A call the engine answered otherwise runs on Python once
 // more, over a third copy from the same start, unless its first run was cut; when every difference
 // is a mark Python's two runs show otherwise, the call is not reproducible rather than diverged.
 // The second run's later window normalizes only that run. `--now` is pinned to
 // one instant where the form takes it; elsewhere the call's window lets the normalizer hide its
 // times. After each call the other copies are made Python's again on the touched paths, so every
-// call starts from equal copies. Both sides name the default assets file, so a ledger write that
-// `--now` alone would skip happens on the copies. On a chain the engine's copy is never made
-// Python's again: Python runs on it on every other call, and after each call the engine hands
-// over, so each engine reads what the other wrote, and an id either side showed or wrote in an
-// earlier call, in a name or a link's target too, counts as found. The time each side takes is
-// summed by phase and given after each call, with how many runs were cut. The work folder goes
-// away. Both sides run with `AO_NO_DAEMON=1`,
+// call starts from equal copies. The work folder goes away. Both sides run with `AO_NO_DAEMON=1`,
 // so neither asks the real daemon, and real folders behind links are copied and covered at the
 // folders they lead to. The engine side runs on Node, or as the native binary given. The binary
 // gets, as the launcher would name it, a copy of the skill folder around `orch` whose
 // `scripts/orch.py` only exits 97, so a call it hands to Python is deferred.
-import {
-  cpSync,
-  existsSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  writeFileSync,
-} from "node:fs";
+// Both sides name the default assets file, so a ledger write that `--now` alone would skip
+// happens on the copies. On a chain the engine's copy is never made Python's again: Python runs
+// on it on every other call, where an equal answer is equal on Python's turn, and after each call
+// the engine hands over, so each engine reads what the other wrote; what either side showed or
+// wrote counts as found (`ids.ts`). The time each side takes is summed by phase and given after
+// each call, with how many runs were cut.
+import { cpSync, existsSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
 
@@ -34,7 +26,7 @@ import { bwrapWorks, inBox, REFUSAL, type Copy, type Ran, type Real } from "./bo
 import { compareCall, type Difference, type Side } from "./compare.ts";
 import { removeWorkdir, resync, workdir, type Workdir } from "./copies.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
-import type { Window } from "./normalize.ts";
+import { addIds, found, named, remember, scanTmp, tooBig } from "./ids.ts";
 import { same, snapshot, touched, type Tree } from "./tree.ts";
 
 export interface Call {
@@ -161,35 +153,7 @@ export function verdictOf(
   return { verdict, differences };
 }
 
-/** The window from `start` to now, for Python's second run; null where `--now` is pinned. */
-const since = (window: Window | null, start: number): Window | null =>
-  window && { start, end: Date.now() };
-
-const FOUND = /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}/giu;
-/** The UUIDs in `text`, in lower case, by a pattern with no boundary: in a name, a link's target or
- *  a binary file an id may sit next to `_`, a letter or a hex digit, where the normalizer's word
- *  boundaries see none. A found id only keeps its value, so finding more only makes calls differ. */
-const found = (text: string): string[] => [...text.matchAll(FOUND)].map(([id]) => id.toLowerCase());
-
-/** Adds the UUIDs in `paths` of `tree`, in their files and in their links' targets to `ids`: the
- *  ones a later call finds. A link is read, never followed. */
-function addIds(ids: Set<string>, root: string, tree: Tree, paths: Iterable<string>): void {
-  for (const path of paths) {
-    const [kind, full] = [tree.get(path)?.kind, join(root, path)];
-    const link = () => (kind === "link" ? readlinkSync(full) : "");
-    const held = kind === "file" ? readFileSync(full, "latin1") : link();
-    for (const id of found(`${path}\n${held}`)) ids.add(id);
-  }
-}
-
-/** Adds to `ids` the UUIDs each of `sides` showed or wrote: on a chain, where no copy is made the
- *  other's again, a later call finds them. */
-export function remember(ids: Set<string>, sides: readonly Side[]): void {
-  for (const { root, before, after, stdout, stderr } of sides) {
-    addIds(ids, root, after, touched(before, after));
-    for (const id of found(`${stdout}\n${stderr}`)) ids.add(id);
-  }
-}
+const unread = (path: string): Difference => ({ where: "tree", path, what: "content" });
 
 interface State {
   readonly options: ReplayOptions;
@@ -202,6 +166,9 @@ interface State {
   readonly takes: Map<string, boolean>;
   readonly chain: boolean;
   readonly spent: Record<Phase, number>;
+  /** Each side's TMPDIR as last scanned, and the files no scan read. */
+  readonly tmps: Map<string, Tree>;
+  readonly skipped: string[];
   python: Tree;
   engine: Tree;
   /** How many calls ran so far. */
@@ -286,9 +253,12 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     reran: false,
   } as const;
   if (!existsSync(cwd)) return { ...unreached, differences: [] };
+  // What every run of the call printed, Python's too, even one cut or with no answer.
+  const heard: string[] = [];
   const run: Runner = (copy, line, env = state.env) => {
     const call = { cwd, env: { ...env, AO_NO_DAEMON: "1" }, command: line, words };
     const ran = inBox(copy, state.real, call, state.limit);
+    heard.push(ran.stdout, ran.stderr);
     if (!ran.started && ran.exit === -1) state.cut++;
     return ran;
   };
@@ -302,13 +272,21 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     state.takes.set(command, pinned);
   }
   const argv = pinNow(words, pinned, options.now);
-  for (const id of found([cwd, ...argv].join("\n"))) ids.add(id);
+  for (const id of found(named([cwd, ...argv], cwd))) ids.add(id);
   const start = Date.now();
   const ran = timed(state, "python", () => onPython(work.python, argv));
   // A box that never started Python (its folder is not in the box) leaves nothing to compare.
   if (!ran.started && ran.exit !== -1) return { ...unreached, differences: [] };
   const pythonAfter = snapshot(work.python.root, state.python);
   const { output, after: engineAfter, unchanged, handed } = engineSide(state, run, onPython, argv);
+  const wrote = touched(state.python, pythonAfter);
+  const theirsTouched = touched(state.engine, engineAfter);
+  // A file too big to read may hold an id this or a later call shows: none of them is compared.
+  state.skipped.push(...tooBig(work.python.root, pythonAfter, wrote));
+  state.skipped.push(...tooBig(work.engine.root, engineAfter, theirsTouched));
+  const blind = [...new Set(state.skipped)].map(unread);
+  const comparing: typeof compareCall = (...given) =>
+    blind.length > 0 ? blind : compareCall(...given);
   const window = pinned ? null : { start, end: Date.now() };
   const ours = { root: work.python.root, before: state.python, after: pythonAfter, ...ran };
   const theirs = ({ stdout, stderr, exit }: EngineOutput): Side => ({
@@ -319,26 +297,26 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     stderr,
     exit: exit ?? -1,
   });
-  const compared = (answered: EngineOutput) => compareCall(ours, theirs(answered), window, ids);
+  const compared = (answered: EngineOutput) => comparing(ours, theirs(answered), window, ids);
   let result = verdictOf(output, unchanged, compared, handed);
   let again: string[] = [];
   // A first run cut tells nothing about what Python repeats, so its divergence stands.
   const reran = result.verdict === "diverged" && output?.deferred === false && ran.started;
   if (reran) {
     const second = secondRun(state, onPython, argv, (steady) =>
-      compareCall(ours, theirs(output), window, ids, steady, since(window, start)),
+      comparing(ours, theirs(output), window, ids, steady, window && { start, end: Date.now() }),
     );
     again = second.touched;
     if (second.left?.length === 0)
       result = { verdict: "not reproducible", differences: result.differences };
   }
-  const wrote = touched(state.python, pythonAfter);
-  const theirsTouched = touched(state.engine, engineAfter);
-  const silent = { deferred: false, exit: null, stdout: "", stderr: "" };
-  if (state.chain) remember(ids, [ours, theirs({ ...silent, ...output })]);
+  const said = { deferred: false, exit: null, stdout: heard.join("\n"), stderr: "" };
+  if (state.chain) state.skipped.push(...remember(ids, [theirs(said)]));
   else resync(work.python.root, work.engine.root, [...new Set([...wrote, ...theirsTouched])]);
   resync(work.python.root, work.again.root, [...new Set([...wrote, ...again])]);
-  addIds(ids, work.python.root, pythonAfter, wrote);
+  state.skipped.push(...addIds(ids, work.python.root, pythonAfter, wrote));
+  for (const { tmp } of [work.python, work.engine, work.again])
+    state.skipped.push(...scanTmp(ids, state.tmps, tmp));
   state.python = pythonAfter;
   state.engine = snapshot(work.engine.root, engineAfter);
   return { command, ...result, pinned, wrote: wrote.length, reran };
@@ -367,16 +345,18 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       env,
       limit: options.timeoutMs ?? 60_000,
       stub,
-      ids: new Set(found(Object.values(env).join("\n"))),
+      ids: new Set(found(named([...Object.values(env), ...Object.values(real), work.root], "/"))),
       takes: new Map(),
       chain: options.chain === true,
       spent: { python: 0, engine: 0, again: 0, rest: 0 },
+      tmps: new Map(),
+      skipped: [],
       python,
       engine: snapshot(work.engine.root),
       turns: 0,
       cut: 0,
     };
-    addIds(state.ids, work.python.root, python, python.keys());
+    state.skipped.push(...addIds(state.ids, work.python.root, python, [...python.keys()]));
     const rows: Row[] = [];
     for (const call of calls) {
       rows.push(replayCall(state, call));
