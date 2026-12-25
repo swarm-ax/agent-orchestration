@@ -91,7 +91,7 @@ export function childEnv(
   return { ...env, ...extra };
 }
 
-const orchPassThrough = ["LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ"];
+const orchPassThrough = ["LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "AO_OFFLINE"];
 
 // The real CLI and MCP server behind the shims get the sandbox settings and only these locale
 // variables: the harness's own environment (API keys, CODEX_HOME, CLAUDE_CONFIG_DIR, …) must
@@ -114,6 +114,7 @@ function overrides(root: string, path: string): Record<string, string> {
     TMPDIR: join(root, "tmp"),
     PATH: path,
     AO_NO_DAEMON: "1",
+    AO_OFFLINE: "1",
     // Never look for a repository above the sandbox: a temp directory inside a checkout would
     // otherwise make git commands resolve (and contact) that checkout's remote.
     GIT_CEILING_DIRECTORIES: dirname(root),

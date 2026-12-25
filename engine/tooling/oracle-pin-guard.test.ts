@@ -9,52 +9,99 @@ import { checkOraclePins, needsOraclePin, releasedCommands } from "./oracle-pin-
 
 const engineRoot = fileURLToPath(new URL("..", import.meta.url));
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+const RELEASED = ["check", "item", "log"];
+const ORCH_DECL = 'const orch = "skills/agent-orchestration/scripts/orch.py";';
 
-function makeFixture(released: string, testBody: string): string {
+function makeFixture(launcherLine: string, testBody: string, dirPrefix = "engine/src"): string {
   const dir = mkdtempSync(join(tmpdir(), "oracle-pin-guard-"));
   mkdirSync(join(dir, "skills/agent-orchestration/scripts"), { recursive: true });
-  mkdirSync(join(dir, "engine/src"), { recursive: true });
+  mkdirSync(join(dir, dirPrefix), { recursive: true });
   writeFileSync(
     join(dir, "skills/agent-orchestration/scripts/orch-launcher.sh"),
-    `#!/bin/sh\nRELEASED='${released}'\n`,
+    `#!/bin/sh\n${launcherLine}\n`,
   );
-  writeFileSync(join(dir, "engine/src/sample.process.test.ts"), testBody);
+  writeFileSync(join(dir, dirPrefix, "sample.process.test.ts"), testBody);
   return dir;
 }
 
-void test("releasedCommands reads RELEASED from orch-launcher.sh", () => {
+void test("releasedCommands reads RELEASED and fails closed when missing or malformed", (t) => {
   const commands = releasedCommands(repoRoot);
   assert.ok(commands.includes("check"));
   assert.ok(commands.includes("item"));
   assert.ok(commands.includes("log"));
+  const emptyDir = makeFixture("RELEASED=''", "");
+  const doubleQuoted = makeFixture('RELEASED="check"', "");
+  const indented = makeFixture("  RELEASED='check'", "");
+  const missing = makeFixture("OTHER='check'", "");
+  t.after(() => {
+    for (const dir of [emptyDir, doubleQuoted, indented, missing])
+      rmSync(dir, { recursive: true, force: true });
+  });
+  assert.deepEqual(releasedCommands(emptyDir), []);
+  for (const bad of [doubleQuoted, indented, missing]) {
+    assert.throws(() => releasedCommands(bad), /RELEASED/u);
+    assert.throws(() => checkOraclePins(join(bad, "engine"), bad), /RELEASED/u);
+  }
 });
 
-void test("flags unpinned process tests spawning orch.py with a RELEASED command", (t) => {
-  const unpinned = [
-    'const orch = "skills/agent-orchestration/scripts/orch.py";',
-    'spawnSync("python3", ["-I", orch, "item", "ready"], { env: { PATH: "" } });',
+void test("flags unpinned process tests in src and tooling without tripping git or kind FPs", (t) => {
+  const unpinned = `${ORCH_DECL}\nspawnSync("python3", ["-I", orch, "item", "ready"], { env: { PATH: "" } });`;
+  const pinned = `${ORCH_DECL}\nspawnSync("python3", ["-I", orch, "item", "ready"], { env: { _AO_HANDED_OFF: "1" } });`;
+  const indirect = `${ORCH_DECL}\nconst py = (cmd: string) => spawnSync("python3", ["-I", orch, cmd], { env: {} });\npy("log");`;
+  const gitFalsePositive = [
+    ORCH_DECL,
+    'spawnSync("git", ["log", "-n", "1"]);',
+    'spawnSync("python3", ["-I", orch, "select"], { env: {} });',
   ].join("\n");
-  const pinned = [
-    'const orch = "skills/agent-orchestration/scripts/orch.py";',
-    'spawnSync("python3", ["-I", orch, "item", "ready"], { env: { _AO_HANDED_OFF: "1" } });',
+  const kindFalsePositive = [
+    ORCH_DECL,
+    'const run = (cmd: string) => spawnSync("python3", ["-I", orch, cmd], { env: {} });',
+    'const spec = { kind: "check" };',
+    'run("select");',
   ].join("\n");
-  const indirect = [
-    'const orch = "skills/agent-orchestration/scripts/orch.py";',
-    'const py = (cmd: string) => spawnSync("python3", ["-I", orch, cmd], { env: {} });',
-    'py("log");',
-  ].join("\n");
-  const dir1 = makeFixture("check item log", unpinned);
-  const dir2 = makeFixture("check item log", pinned);
-  const dir3 = makeFixture("check item log", indirect);
-  const dir4 = makeFixture("", unpinned);
+  const dirSrc = makeFixture("RELEASED='check item log'", unpinned, "engine/src");
+  const dirTooling = makeFixture("RELEASED='check item log'", unpinned, "engine/tooling");
+  const dirPinned = makeFixture("RELEASED='check item log'", pinned, "engine/src");
+  const dirIndirect = makeFixture("RELEASED='check item log'", indirect, "engine/src");
+  const dirEmpty = makeFixture("RELEASED=''", unpinned, "engine/src");
   t.after(() => {
-    for (const dir of [dir1, dir2, dir3, dir4]) rmSync(dir, { recursive: true, force: true });
+    for (const dir of [dirSrc, dirTooling, dirPinned, dirIndirect, dirEmpty])
+      rmSync(dir, { recursive: true, force: true });
   });
-  assert.equal(checkOraclePins(join(dir1, "engine"), dir1).length, 1);
-  assert.deepEqual(checkOraclePins(join(dir2, "engine"), dir2), []);
-  assert.equal(checkOraclePins(join(dir3, "engine"), dir3).length, 1);
-  assert.deepEqual(checkOraclePins(join(dir4, "engine"), dir4), []);
+  assert.equal(checkOraclePins(join(dirSrc, "engine"), dirSrc).length, 1);
+  assert.equal(checkOraclePins(join(dirTooling, "engine"), dirTooling).length, 1);
+  assert.deepEqual(checkOraclePins(join(dirPinned, "engine"), dirPinned), []);
+  assert.equal(checkOraclePins(join(dirIndirect, "engine"), dirIndirect).length, 1);
+  assert.deepEqual(checkOraclePins(join(dirEmpty, "engine"), dirEmpty), []);
   assert.equal(needsOraclePin(unpinned, ["select"]), false);
+  assert.equal(needsOraclePin(gitFalsePositive, RELEASED), false);
+  assert.equal(needsOraclePin(kindFalsePositive, RELEASED), false);
+});
+
+void test("documents the six known heuristic gaps that currently go undetected", () => {
+  const gaps: [string, string][] = [
+    [
+      "sh -c template string",
+      `${ORCH_DECL}\nspawnSync("sh", ["-c", \`python3 \${orch} item ready\`]);`,
+    ],
+    ["execSync", `${ORCH_DECL}\nexecSync(\`python3 \${orch} log --event select\`);`],
+    ["command in const", `${ORCH_DECL}\nconst cmd = "item";\nspawnSync("python3", [orch, cmd]);`],
+    [
+      "command as 2nd arg of helper",
+      `${ORCH_DECL}\nconst run = (_n: string, cmd: string) => spawnSync("python3", [orch, cmd]);\nrun("case", "item");`,
+    ],
+    [
+      "join(scripts, orch.py)",
+      'const orch = join(scripts, "orch.py");\nspawnSync("python3", [orch, "item"]);',
+    ],
+    [
+      "command >240 chars from spawn",
+      `${ORCH_DECL}\nspawnSync("python3", ["-I", orch, ${`"${"a".repeat(250)}"`}, "item"]);`,
+    ],
+  ];
+  for (const [label, sample] of gaps) {
+    assert.equal(needsOraclePin(sample, RELEASED), false, `known gap changed: ${label}`);
+  }
 });
 
 void test("repository process tests pass checkOraclePins", () => {

@@ -5,27 +5,25 @@ import { fileURLToPath } from "node:url";
 const SPAWN_RE = /\b(?:spawn|spawnSync|execFile|execFileSync|subprocess\.run)\b/u;
 const DYN_ORCH_RE =
   /(?:\borch(?:\.pathname|\.lead)?|scripts\/orch\.py["']?)\s*,\s*(?:\.\.\.)?[a-zA-Z_$]/u;
+const GLOBS = ["src/**/*.process.test.ts", "tooling/**/*.process.test.ts"];
 
 export function releasedCommands(repoRoot: string): string[] {
-  const launcher = readFileSync(
-    join(repoRoot, "skills/agent-orchestration/scripts/orch-launcher.sh"),
-    "utf8",
-  );
-  const match = /^RELEASED='([^']*)'/mu.exec(launcher);
-  return (match?.[1] ?? "").trim().split(/\s+/u).filter(Boolean);
+  const path = join(repoRoot, "skills/agent-orchestration/scripts/orch-launcher.sh");
+  const match = /^RELEASED='([^']*)'$/mu.exec(readFileSync(path, "utf8"));
+  if (match === null) throw new Error("orch-launcher.sh: missing or malformed RELEASED='...' line");
+  return (match[1] ?? "").trim().split(/\s+/u).filter(Boolean);
 }
 
 export function needsOraclePin(source: string, released: readonly string[]): boolean {
-  if (released.length === 0 || !source.includes("scripts/orch.py") || !SPAWN_RE.test(source)) {
+  if (released.length === 0 || !source.includes("scripts/orch.py") || !SPAWN_RE.test(source))
     return false;
-  }
   const alt = released.map((word) => word.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|");
   const spawnCmd = new RegExp(
-    `\\b(?:spawn|spawnSync|execFile|execFileSync|subprocess\\.run)\\([^;]{0,240}["'](?:${alt})["']`,
+    `\\b(?:spawn|spawnSync|execFile|execFileSync|subprocess\\.run)\\(\\s*(?!["']git["'])[^;]{0,240}["'](?:${alt})["']`,
     "u",
   );
   const cmdArg = new RegExp(
-    `(?:\\(\\s*["'](?:${alt})["']\\s*[,)]|\\[\\s*["'](?:${alt})["']\\s*[,\\]]|\\b(?:command|cmd|kind)\\s*:\\s*["'](?:${alt})["'])`,
+    `(?:\\(\\s*["'](?:${alt})["']\\s*[,)]|\\[\\s*["'](?:${alt})["']\\s*[,\\]]|\\b(?:command|cmd)\\s*:\\s*["'](?:${alt})["'])`,
     "u",
   );
   return spawnCmd.test(source) || (DYN_ORCH_RE.test(source) && cmdArg.test(source));
@@ -38,7 +36,7 @@ export function checkOraclePins(
   const released = releasedCommands(repoRoot);
   if (released.length === 0) return [];
   const errors: string[] = [];
-  for (const file of globSync("src/**/*.process.test.ts", { cwd: engineRoot }).sort()) {
+  for (const file of globSync(GLOBS, { cwd: engineRoot }).sort()) {
     const source = readFileSync(join(engineRoot, file), "utf8");
     if (!source.includes("_AO_HANDED_OFF") && needsOraclePin(source, released)) {
       errors.push(
