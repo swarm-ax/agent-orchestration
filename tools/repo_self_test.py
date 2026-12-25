@@ -396,6 +396,12 @@ def self_test_cases():
                     _write(r, "tools/done-when-exempt.json", '{"skills/agent-orchestration/references/harnesses.md": ["Ranking"]}')), None),
         ("stale done-when exemption", "done-when",
          lambda r: _write(r, "tools/done-when-exempt.json", '{"skills/agent-orchestration/references/harnesses.md": ["Gone"]}'), None),
+        ("hardcoded current skill version in ts test", "test-skill-version",
+         lambda r: _write(r, "engine/src/sample.process.test.ts", 'const v = "1.0.0";\n'), None),
+        ("hardcoded current skill version single-quoted in ts test", "test-skill-version",
+         lambda r: _write(r, "engine/src/sample.test.ts", "const v = '1.0.0';\n"), None),
+        ("older fixture versions in ts test are allowed", None,
+         lambda r: _write(r, "engine/src/sample.test.ts", 'const a = "0.144.0";\nconst b = "1.2.3";\n'), None),
         ("no skills at all", "skills", lambda r: os.remove(os.path.join(r, "skills/agent-orchestration/SKILL.md")), None),
     ]
 
