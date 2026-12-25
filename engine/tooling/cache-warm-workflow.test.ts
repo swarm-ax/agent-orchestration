@@ -37,10 +37,19 @@ function readPathBlock(text: string, keyValue: string): string {
     .join("\n");
 }
 
+function stepScript(src: string, id: string): string {
+  const match = new RegExp(
+    `id: ${id}\\n(?:\\s+working-directory: [^\\n]+\\n)?        run: \\|\\n([\\s\\S]*?)\\n      - `,
+    "u",
+  ).exec(src);
+  return match?.[1] ?? "";
+}
+
 function checkCacheWarm(
   warm: string,
   typescript: string,
   native: string,
+  validate: string,
   rulesetRaw: string,
 ): void {
   const ruleset = JSON.parse(rulesetRaw) as {
@@ -52,7 +61,8 @@ function checkCacheWarm(
       .flatMap((r) => r.parameters?.required_status_checks?.map((c) => c.context) ?? []),
   );
 
-  // Trigger scope: push to main only; no push trigger on the suite workflows.
+  // Trigger scope: push to main only on cache-warm; no push trigger on typescript or validate.
+  // native-engine.yml intentionally keeps push: main to write native-toolchain-* / native-compiler-*.
   const warmOn = /\non:\n([\s\S]*?)\n\n/u.exec(warm)?.[1] ?? "";
   assert.match(
     warmOn,
@@ -60,7 +70,7 @@ function checkCacheWarm(
     "cache-warm must run only on push: main",
   );
   assert.doesNotMatch(typescript, /\n  push:/u, "typescript.yml must not trigger on push");
-  assert.doesNotMatch(native, /\n  push:/u, "native-engine.yml must not trigger on push");
+  assert.doesNotMatch(validate, /\n  push:/u, "validate.yml must not trigger on push");
 
   // Safety, permissions, concurrency, and no heavy work or out-of-scope caches.
   const warmCode = warm
@@ -143,13 +153,19 @@ function checkCacheWarm(
     assert.match(restore, /\n          lookup-only: true\b/u, "cache checks must use lookup-only");
   }
 
-  // Apt digest producer must match native-engine.yml.
-  const aptScript = (src: string): string =>
-    /id: apt-packages\n        run: \|\n([\s\S]*?)\n      - name:/u.exec(src)?.[1] ?? "";
-  assert.ok(aptScript(native) !== "", "native-engine.yml apt-packages script missing");
+  // Locate-pnpm and apt digest producer scripts must match their source workflows.
+  const pnpmExpected = stepScript(typescript, "pnpm-paths");
+  assert.ok(pnpmExpected !== "", "typescript.yml pnpm-paths script missing");
   assert.equal(
-    aptScript(warm),
-    aptScript(native),
+    stepScript(warm, "pnpm-paths"),
+    pnpmExpected,
+    "pnpm-paths script must match typescript.yml",
+  );
+  const aptExpected = stepScript(native, "apt-packages");
+  assert.ok(aptExpected !== "", "native-engine.yml apt-packages script missing");
+  assert.equal(
+    stepScript(warm, "apt-packages"),
+    aptExpected,
     "apt-packages script must match native-engine.yml",
   );
 }
@@ -157,10 +173,11 @@ function checkCacheWarm(
 const WARM = READ(".github/workflows/cache-warm.yml");
 const TYPESCRIPT = READ(".github/workflows/typescript.yml");
 const NATIVE = READ(".github/workflows/native-engine.yml");
+const VALIDATE = READ(".github/workflows/validate.yml");
 const RULESET = READ(".github/rulesets/main-merge-queue.json");
 
 void test("cache-warm.yml matches typescript.yml and native-engine.yml cache contracts", () => {
-  checkCacheWarm(WARM, TYPESCRIPT, NATIVE, RULESET);
+  checkCacheWarm(WARM, TYPESCRIPT, NATIVE, VALIDATE, RULESET);
 });
 
 void test("cache-warm contract rejects drifted keys, extra caches, and check collisions", () => {
@@ -173,6 +190,7 @@ void test("cache-warm contract rejects drifted keys, extra caches, and check col
         ),
         TYPESCRIPT,
         NATIVE,
+        VALIDATE,
         RULESET,
       ),
     /pnpm restore and save keys/u,
@@ -183,6 +201,7 @@ void test("cache-warm contract rejects drifted keys, extra caches, and check col
         WARM.replace("key: native-apt-ubuntu-22.04-", "key: native-apt-ubuntu-latest-"),
         TYPESCRIPT,
         NATIVE,
+        VALIDATE,
         RULESET,
       ),
     /native-apt restore and save keys/u,
@@ -193,18 +212,43 @@ void test("cache-warm contract rejects drifted keys, extra caches, and check col
         `${WARM}\n          key: native-toolchain-ubuntu-22.04-X64-test\n`,
         TYPESCRIPT,
         NATIVE,
+        VALIDATE,
         RULESET,
       ),
     /native-toolchain/u,
   );
   assert.throws(
     () =>
-      checkCacheWarm(WARM.replace("\n  warm:\n", "\n  typescript:\n"), TYPESCRIPT, NATIVE, RULESET),
+      checkCacheWarm(
+        WARM.replace("\n  warm:\n", "\n  typescript:\n"),
+        TYPESCRIPT,
+        NATIVE,
+        VALIDATE,
+        RULESET,
+      ),
     /job id collides/u,
   );
   assert.throws(
-    () => checkCacheWarm(WARM, `${TYPESCRIPT}\n  push:\n    branches: [main]\n`, NATIVE, RULESET),
+    () =>
+      checkCacheWarm(
+        WARM,
+        `${TYPESCRIPT}\n  push:\n    branches: [main]\n`,
+        NATIVE,
+        VALIDATE,
+        RULESET,
+      ),
     /typescript\.yml must not trigger on push/u,
+  );
+  assert.throws(
+    () =>
+      checkCacheWarm(
+        WARM,
+        TYPESCRIPT,
+        NATIVE,
+        `${VALIDATE}\n  push:\n    branches: [main]\n`,
+        RULESET,
+      ),
+    /validate\.yml must not trigger on push/u,
   );
   assert.throws(
     () =>
@@ -215,8 +259,31 @@ void test("cache-warm contract rejects drifted keys, extra caches, and check col
         ),
         TYPESCRIPT,
         NATIVE,
+        VALIDATE,
         RULESET,
       ),
     /cache save must run only on miss/u,
+  );
+  assert.throws(
+    () =>
+      checkCacheWarm(
+        WARM.replace("metadata=$(pnpm config get cache-dir)", "metadata=/tmp/drift"),
+        TYPESCRIPT,
+        NATIVE,
+        VALIDATE,
+        RULESET,
+      ),
+    /pnpm-paths script must match/u,
+  );
+  assert.throws(
+    () =>
+      checkCacheWarm(
+        WARM.replace("for package in bubblewrap strace;", "for package in bubblewrap;"),
+        TYPESCRIPT,
+        NATIVE,
+        VALIDATE,
+        RULESET,
+      ),
+    /apt-packages script must match/u,
   );
 });

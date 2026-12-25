@@ -108,6 +108,8 @@ jobs:
           if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- \
             '.claude/settings.json' \
             '.codex/config.toml' \
+            '.github/rulesets/main-merge-queue.json' \
+            '.github/workflows/cache-warm.yml' \
             '.github/workflows/engine-release.yml' \
             '.github/workflows/native-engine.yml' \
             '.github/workflows/typescript.yml' \

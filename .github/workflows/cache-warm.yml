@@ -1,10 +1,9 @@
 name: Main cache warm
-# Keeps refs/heads/main build caches populated for pull_request and merge_group runs
-# without re-running the TypeScript or native-engine test suites on push to main.
-# GitHub scopes caches by ref, so writes from gh-readonly-queue/* cannot feed PRs
-# or later merge groups; only this job writes these keys on main when they miss.
-# Scope: only pnpm-with-metadata-* and native-apt-ubuntu-22.04-* (proven restored
-# from refs/heads/main). native-toolchain-* and native-compiler-* are a separate follow-up.
+# Keeps pnpm-with-metadata-* and native-apt-ubuntu-22.04-* populated on refs/heads/main
+# for pull_request and merge_group runs without re-running the TypeScript suite on push
+# to main. GitHub scopes caches by ref, so writes from gh-readonly-queue/* cannot feed
+# PRs or later merge groups. native-engine.yml retains push: main for its own
+# native-toolchain-* and native-compiler-* caches.
 on:
   push:
     branches: [main]
