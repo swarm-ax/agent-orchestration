@@ -283,5 +283,101 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
       "--available",
       `@${relCache}`,
     ]);
+
+    // F1: AO_ENGINE=ts + fresh t3 cache + slice_overrides.{escalate,launch}: python must disable beforeRun guard in Node and native
+    const ovBothAssets = join(dir, "override-both.yaml");
+    writeFileSync(
+      ovBothAssets,
+      `preferences:\n  runtime:\n    engine: ts\n    slice_overrides:\n      escalate: python\n      launch: python\n${SIBLING_ASSETS}`,
+      "utf8",
+    );
+    const launchSpec = join(dir, "ov.launch.yaml");
+    writeFileSync(launchSpec, "role: implementer\ntask: test\n", "utf8");
+    const tsOvEnv = isoEnv(dir, ovBothAssets, binDir, {
+      T3CODE_THREAD_ID: "t-f1",
+      AO_ENGINE: "ts",
+    });
+    for (const [eLabel, entry] of [
+      ["cli.ts", CLI],
+      ["native.ts", NATIVE],
+    ] as const) {
+      rmSync(logFile, { force: true });
+      const rEsc = spawnSync(
+        process.execPath,
+        [
+          entry,
+          "escalate",
+          "--role",
+          "implementer",
+          "--ref",
+          "x",
+          "--current",
+          "codex:gpt-6-2-sol@low",
+          "--cause",
+          "status",
+          "--available",
+          "codex:gpt-6-2-sol",
+        ],
+        { cwd: dir, encoding: "utf8", env: tsOvEnv },
+      );
+      assert.equal(
+        rEsc.status,
+        0,
+        `F1 ${eLabel} escalate: stdout=${rEsc.stdout} stderr=${rEsc.stderr}`,
+      );
+      assert.equal(existsSync(logFile), true, `F1 ${eLabel} escalate must reach Python`);
+
+      rmSync(logFile, { force: true });
+      const rLch = spawnSync(
+        process.execPath,
+        [entry, "launch", "--available", "codex:gpt-6-2-sol", launchSpec],
+        { cwd: dir, encoding: "utf8", env: tsOvEnv },
+      );
+      assert.equal(
+        rLch.status,
+        0,
+        `F1 ${eLabel} launch: stdout=${rLch.stdout} stderr=${rLch.stderr}`,
+      );
+      assert.equal(existsSync(logFile), true, `F1 ${eLabel} launch must reach Python`);
+    }
+
+    // F2: AO_ENGINE=ts AO_OFFLINE=1 + expired cache + deferring TS handler (`board`) runs bridge ONCE (note printed once)
+    writeDiscoveryCache(
+      relCache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        assets: parseYaml(SIBLING_ASSETS) as YamlMap,
+        now: new Date("2020-01-01T00:00:00.000Z"),
+        providers: [
+          { id: "claude", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "claude_extra", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
+    );
+    rmSync(logFile, { force: true });
+    const rBoard = spawnSync(process.execPath, [CLI, "board"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: isoEnv(dir, unpinned, binDir, {
+        T3CODE_THREAD_ID: "t-f2",
+        AO_ENGINE: "ts",
+        AO_OFFLINE: "1",
+      }),
+    });
+    assert.equal(rBoard.status, 0, `F2 board: stdout=${rBoard.stdout} stderr=${rBoard.stderr}`);
+    const noteMatches =
+      rBoard.stderr.split("using expired t3 discovery cache under AO_OFFLINE=1").length - 1;
+    assert.equal(
+      noteMatches,
+      1,
+      `F2 board printed offline note ${noteMatches} times: ${rBoard.stderr}`,
+    );
+    assert.deepEqual(JSON.parse(readFileSync(logFile, "utf8")), [
+      "board",
+      "--available",
+      `@${relCache}`,
+    ]);
   });
 });
