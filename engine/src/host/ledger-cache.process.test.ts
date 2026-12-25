@@ -21,7 +21,9 @@ import {
   type LedgerSummarySpec,
 } from "./ledger-cache.ts";
 
+const SETTLED = { nowNs: () => BigInt(Date.now()) * 1_000_000n + 10_000_000_000n };
 const SPEC: LedgerSummarySpec = {
+  strict: true,
   keptEvents: ["select", "review-round", "complete", "capacity"],
   unrankedEvents: ["filing", "report"],
 };
@@ -30,12 +32,13 @@ const WORKER = `
 import { loadArchiveSummaries, persistArchiveSummaries } from ${JSON.stringify(resolve(import.meta.dirname, "ledger-cache.ts"))};
 const [archive, home, cache, ready, go, tag] = process.argv.slice(1);
 const env = { HOME: home, XDG_CACHE_HOME: cache };
-const spec = { keptEvents: ["select", "review-round", "complete", "capacity"], unrankedEvents: ["filing", "report"] };
-const loaded = loadArchiveSummaries([archive], spec, env);
+const spec = { strict: true, keptEvents: ["select", "review-round", "complete", "capacity"], unrankedEvents: ["filing", "report"] };
+const settled = { nowNs: () => BigInt(Date.now()) * 1_000_000n + 10_000_000_000n };
+const loaded = loadArchiveSummaries([archive], spec, env, settled);
 import { writeFileSync, existsSync } from "node:fs";
 writeFileSync(ready, tag);
 while (!existsSync(go)) {}
-const wrote = persistArchiveSummaries(loaded.pending, env);
+const wrote = persistArchiveSummaries(loaded.pending, env, settled);
 console.log(JSON.stringify({ tag, wrote, rows: loaded.rows.length, lines: loaded.line_count }));
 `;
 
@@ -118,7 +121,7 @@ void test("two concurrent writers produce one valid mode 0600 cache file with no
     const cacheFile = cachePathForArchive(archive, env);
     assert.ok(cacheFile !== undefined && existsSync(cacheFile));
     assert.equal(statSync(cacheFile).mode & 0o777, 0o600);
-    const warm = loadArchiveSummaries([archive], SPEC, env);
+    const warm = loadArchiveSummaries([archive], SPEC, env, SETTLED);
     assert.equal(warm.hits, 1);
     assert.equal(warm.misses, 0);
     assert.equal(warm.rows.length, 2);
@@ -197,9 +200,9 @@ print(json.dumps(results))
       events: string[];
     }[];
     const env = { HOME: home, XDG_CACHE_HOME: cache };
-    const tsCold = loadArchiveSummaries([a1, a2], SPEC, env);
-    assert.equal(persistArchiveSummaries(tsCold.pending, env), 2);
-    const tsWarm = loadArchiveSummaries([a1, a2], SPEC, env);
+    const tsCold = loadArchiveSummaries([a1, a2], SPEC, env, SETTLED);
+    assert.equal(persistArchiveSummaries(tsCold.pending, env, SETTLED), 2);
+    const tsWarm = loadArchiveSummaries([a1, a2], SPEC, env, SETTLED);
     assert.equal(tsWarm.hits, 2);
     assert.equal(tsWarm.line_count, (pyRes[0]?.line_count ?? 0) + (pyRes[1]?.line_count ?? 0));
     assert.equal(
@@ -229,7 +232,7 @@ void test("F3: FIFO archive is refused without blocking", () => {
     const code = `
 import { loadArchiveSummary } from ${JSON.stringify(resolve(import.meta.dirname, "ledger-cache.ts"))};
 try {
-  loadArchiveSummary(process.argv[1], { keptEvents: ["select"], unrankedEvents: [] }, { HOME: process.argv[2], XDG_CACHE_HOME: process.argv[3] });
+  loadArchiveSummary(process.argv[1], { strict: true, keptEvents: ["select"], unrankedEvents: [] }, { HOME: process.argv[2], XDG_CACHE_HOME: process.argv[3] });
   process.exit(1);
 } catch {
   process.exit(0);
