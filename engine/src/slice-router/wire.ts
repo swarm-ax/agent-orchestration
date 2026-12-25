@@ -161,7 +161,7 @@ function optedIn(
   argv: readonly string[],
   env: Env,
   read: ReadBytes,
-): { assets: unknown; engine: RuntimeSettings["engine"] } | undefined {
+): { assets: unknown; engine: RuntimeSettings["engine"]; released: boolean } | undefined {
   if (argv.some(lossy) || lossyEnvironment()) return undefined; // the bridge refuses with its message
   const home = env.HOME ?? "";
   if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
@@ -169,7 +169,10 @@ function optedIn(
   if (loaded === undefined) return undefined;
   const settings = runtimeSettings(loaded.assets, env);
   if (settings.error !== null || settings.engine === "python") return undefined;
-  return { assets: loaded.assets, engine: settings.engine };
+  const released =
+    env._AO_RELEASED === "1" &&
+    runtimeSettings(loaded.assets, { ...env, _AO_RELEASED: undefined }).engine === "python";
+  return { assets: loaded.assets, engine: settings.engine, released };
 }
 
 /** What one call knows once routed: whether the engine answers it and whether it is compared. */
@@ -309,14 +312,23 @@ async function answer(
 function gate(
   argv: readonly string[],
   options: WireOptions,
-  at: { env: Env; cwd: string; hybrid: boolean; followed: boolean; started: number },
+  at: {
+    env: Env;
+    cwd: string;
+    hybrid: boolean;
+    released: boolean;
+    followed: boolean;
+    started: number;
+  },
 ): Pick<Call, "answers" | "shadow" | "held" | "record"> {
   const { env, cwd, hybrid } = at;
   const stage = approved(argv);
   const proven = options.proven ?? PROVEN;
   const answers = !hybrid || (stage && proven.has(argv[0] ?? ""));
   const turn =
-    hybrid && !at.followed ? due(env, argv, cwd, options.random ?? Math.random, proven) : undefined;
+    hybrid && !at.followed && !at.released
+      ? due(env, argv, cwd, options.random ?? Math.random, proven)
+      : undefined;
   const shadow = turn === "compare";
   const record = (outcome: Outcome) => {
     if (!hybrid) return;
@@ -345,7 +357,14 @@ export async function runPorted(
   const hybrid = loaded.engine === "hybrid";
   const cwd = options.cwd ?? process.cwd();
   const followed = follow !== undefined;
-  const call = gate(argv, options, { env, cwd, hybrid, followed, started });
+  const call = gate(argv, options, {
+    env,
+    cwd,
+    hybrid,
+    released: loaded.released,
+    followed,
+    started,
+  });
   const { answers, shadow, held, record } = call;
   if (!answers && !shadow) {
     record({ defer: held });

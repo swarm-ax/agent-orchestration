@@ -191,6 +191,85 @@ class DirectCall(unittest.TestCase):
         nested = self.orch("--help", AO_ENGINE="hybrid", _AO_LAUNCHER_PID="stale")
         self.assertEqual(nested.stdout, b"[1][--help]\n")
 
+    def test_empty_engine_hands_off_only_released_commands_and_fails_open(self):
+        self.fake(ECHO + "exit 7\n")
+        (self.scripts / "orch_core.py").write_text("import sys\ndef main():\n    print('py', *sys.argv[1:])\n    return 0\n")
+        for env in ({}, {"AO_ENGINE": ""}):
+            with self.subTest("released check hands off", env=env):
+                self.log.unlink(missing_ok=True)
+                result = self.orch("check", "--full", **env)
+                self.assertEqual((result.stdout, result.stderr, result.returncode), (b"[1][check][--full]\n", b"", 7))
+        for command, env in (("item", {}), ("log", {}), ("select", {}), ("item", {"AO_ENGINE": ""})):
+            with self.subTest("unreleased command stays in Python", command=command, env=env):
+                self.log.unlink(missing_ok=True)
+                result = self.orch(command, "--help", **env)
+                self.assertEqual((result.returncode, result.stdout), (0, f"py {command} --help\n".encode()), result.stderr)
+                self.assertEqual(self.launches(), [])
+        for env in ({}, {"AO_ENGINE": ""}):
+            with self.subTest("empty argv stays in Python", env=env):
+                self.log.unlink(missing_ok=True)
+                result = self.orch(**env)
+                self.assertEqual((result.returncode, result.stdout), (0, b"py\n"))
+                self.assertEqual(self.launches(), [])
+        with self.subTest("inherited _AO_RELEASED cannot hand off an unreleased command"):
+            self.assert_python(self.orch("--help", _AO_RELEASED="1"))
+        with self.subTest("AO_ENGINE=python and AO_NATIVE=0 keep released check in Python"):
+            for env in ({"AO_ENGINE": "python"}, {"AO_NATIVE": "0"}):
+                self.log.unlink(missing_ok=True)
+                result = self.orch("check", "--help", **env)
+                self.assertEqual((result.returncode, result.stdout), (0, b"py check --help\n"), result.stderr)
+                self.assertEqual(self.launches(), [])
+        launcher_sh = self.scripts / "orch-launcher.sh"
+        original = launcher_sh.read_text(encoding="utf-8")
+        with self.subTest("deleting the last word from RELEASED stops hand-off for check and empty argv"):
+            launcher_sh.write_text(original.replace("RELEASED='check'", "RELEASED=''"), encoding="utf-8")
+            self.log.unlink(missing_ok=True)
+            self.assertEqual(self.orch("check", "--help").stdout, b"py check --help\n")
+            self.assertEqual(self.orch().stdout, b"py\n")
+            self.assertEqual(self.launches(), [])
+        for case in ("non-UTF-8", "unreadable", "missing"):
+            with self.subTest("unusable orch-launcher.sh stays in Python", case=case):
+                self.log.unlink(missing_ok=True)
+                if case == "non-UTF-8":
+                    launcher_sh.write_bytes(b"\xff\xfeRELEASED='check'\n")
+                elif case == "unreadable":
+                    launcher_sh.write_text(original, encoding="utf-8")
+                    launcher_sh.chmod(0)
+                else:
+                    launcher_sh.unlink(missing_ok=True)
+                try:
+                    self.assertEqual(self.orch("check", "--help").stdout, b"py check --help\n")
+                    self.assertEqual(self.launches(), [])
+                finally:
+                    if launcher_sh.exists():
+                        launcher_sh.chmod(0o644)
+
+    def test_an_isolated_oracle_call_never_reaches_the_engine_binary(self):
+        # A trap binary proves run_cli stays in Python even when AO_ENGINE is unset for a released command.
+        trap = self.root / "trap-engine"
+        trap.write_text("#!/bin/sh\nexit 97\n")
+        trap.chmod(0o755)
+        assets = self.root / "assets.yaml"
+        assets.write_text("version: 1\n", encoding="utf-8")
+        env = {"HOME": str(self.root), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "AO_BIN_PATH": str(trap),
+               "AO_OFFLINE": "1", "PYTHONPATH": str(ROOT)}
+        # Without the oracle pin, a direct call to a released command reaches the trap binary (exit 97).
+        direct = subprocess.run([sys.executable, SCRIPTS / "orch.py", "check", "--assets", assets],
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        self.assertEqual(direct.returncode, 97, direct.stderr)
+        # Through tests._isolation.run_cli, the oracle pin keeps the call in Python.
+        probe = (
+            "from tests._isolation import isolate_module, run_cli\n"
+            "import sys\n"
+            "isolate_module()\n"
+            "res = run_cli(sys.argv[1], 'check', '--assets', sys.argv[2], capture_output=True, text=True)\n"
+            "sys.stdout.write(res.stdout); sys.stderr.write(res.stderr); sys.exit(res.returncode)\n"
+        )
+        oracle = subprocess.run([sys.executable, "-c", probe, str(SCRIPTS / "orch.py"), str(assets)],
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertEqual(oracle.returncode, 0, oracle.stdout + oracle.stderr)
+        self.assertIn("ok: catalog and assets valid", oracle.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

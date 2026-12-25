@@ -35,20 +35,20 @@ if __name__ == "__main__":
     # AO_PYTHON_CLI naming this file marks a launcher's child that lost them. Text the engine refuses as lossy
     # (U+FFFD or bytes that are not UTF-8, lossy in engine/src/dispatcher.ts) stays in Python.
     _answer = os.environ.pop("_AO_LAUNCHER_PID", None) in (str(os.getpid()), str(os.getppid()))
+    _engine, _launcher = os.environ.get("AO_ENGINE") or "", os.path.join(os.path.dirname(__file__), "orch")
     if not os.environ.pop("_AO_HANDED_OFF", None) and not _answer and os.environ.get("AO_NATIVE") != "0" \
-            and (os.environ.get("AO_ENGINE") or "python") != "python":
-        import shutil
-
-        _launcher = os.path.join(os.path.dirname(__file__), "orch")
-        _cli = os.environ.get("AO_PYTHON_CLI")
-        _text = "\0".join([__file__, *sys.argv[1:], *os.environ, *os.environ.values()])
-        if os.path.isfile(_launcher) and os.access(_launcher, os.X_OK) and shutil.which("python3") \
-                and not (_cli and (_cli == __file__ or os.path.realpath(_cli) == os.path.realpath(__file__))) \
-                and "\ufffd" not in _text and _text == _text.encode(errors="ignore").decode():
-            try:
-                os.execve(_launcher, [_launcher, *sys.argv[1:]], {**os.environ, "_AO_HANDED_OFF": "1"})
-            except (OSError, ValueError):
-                pass
+            and _engine != "python" and os.path.isfile(_launcher) and os.access(_launcher, os.X_OK):
+        try:
+            if not _engine and sys.argv[1:2]:
+                with open(_launcher + "-launcher.sh", encoding="utf-8") as _f:
+                    _engine = sys.argv[1] in next((line[10:-1].split() for line in (row.rstrip("\r\n") for row in _f) if line.startswith("RELEASED='") and line.endswith("'")), ())
+            if _engine:
+                _cli, _text = os.environ.get("AO_PYTHON_CLI"), "\0".join([__file__, *sys.argv[1:], *os.environ, *os.environ.values()])
+                if not (_cli and (_cli == __file__ or os.path.realpath(_cli) == os.path.realpath(__file__))) \
+                        and "\ufffd" not in _text and _text == _text.encode(errors="ignore").decode() and __import__("shutil").which("python3"):
+                    os.execve(_launcher, [_launcher, *sys.argv[1:]], {**os.environ, "_AO_HANDED_OFF": "1"})
+        except (OSError, ValueError):
+            pass
     if sys.argv[1:] in (["-h"], ["--help"]):
         _load_sibling("orch_cli", "orch_cli.py").build_parser(lazy=True).print_help()
         sys.exit(0)

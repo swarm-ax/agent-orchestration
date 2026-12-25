@@ -163,3 +163,68 @@ await test("hybrid leaves a form of a later stage, followed commands included, t
     assert.equal(log.loads, 0, argv.join(" "));
   }
 });
+
+await test("_AO_RELEASED=1 answers proven check without comparison, while explicit hybrid keeps comparison", async () => {
+  const checkDispatch: Dispatch = () => ({
+    status: "handled",
+    exitCode: 0,
+    stdout: "ok: engine\n",
+    stderr: "",
+  });
+  let pythonRuns = 0;
+  const python = () => {
+    pythonRuns += 1;
+    return { code: 0, stdout: Buffer.from("ok: engine\n"), stderr: Buffer.from("") };
+  };
+  const stateEnv = { ...env, XDG_STATE_HOME: "/nonexistent" };
+
+  const ordinary = harness({
+    read: () => undefined,
+    env: { ...stateEnv, _AO_RELEASED: "1" },
+    load: () => Promise.resolve(checkDispatch),
+    python,
+    random: () => 0,
+  });
+  assert.equal(await runPorted(["check"], ordinary.options), 0);
+  assert.deepEqual([ordinary.log.out, pythonRuns], ["ok: engine\n", 0]);
+
+  const older = harness({
+    read: () => undefined,
+    env: { ...stateEnv, _AO_RELEASED: "1" },
+    load: () => Promise.resolve(checkDispatch),
+    proven: new Set(),
+    python,
+    random: () => 0,
+  });
+  assert.equal(await runPorted(["check"], older.options), undefined);
+  assert.deepEqual([older.log.loads, pythonRuns], [0, 0]);
+
+  const pinnedHybrid = harness({
+    read: engine("hybrid"),
+    env: { ...stateEnv, _AO_RELEASED: "1", AO_ENGINE_SHADOW: "1" },
+    load: () => Promise.resolve(checkDispatch),
+    python,
+    random: () => 0,
+  });
+  assert.equal(await runPorted(["check"], pinnedHybrid.options), 0);
+  assert.deepEqual([pinnedHybrid.log.out, pythonRuns], ["ok: engine\n", 1]);
+
+  const envHybrid = harness({
+    read: () => undefined,
+    env: { ...stateEnv, AO_ENGINE: "hybrid", _AO_RELEASED: "1", AO_ENGINE_SHADOW: "1" },
+    load: () => Promise.resolve(checkDispatch),
+    python,
+    random: () => 0,
+  });
+  assert.equal(await runPorted(["check"], envHybrid.options), 0);
+  assert.deepEqual([envHybrid.log.out, pythonRuns], ["ok: engine\n", 2]);
+
+  for (const over of [
+    { read: engine("python"), env: { ...stateEnv, _AO_RELEASED: "1" } },
+    { read: () => undefined, env: { ...stateEnv, AO_ENGINE: "python", _AO_RELEASED: "1" } },
+  ]) {
+    const blocked = harness({ ...over, load: () => Promise.resolve(checkDispatch), python });
+    assert.equal(await runPorted(["check"], blocked.options), undefined);
+    assert.equal(blocked.log.loads, 0);
+  }
+});

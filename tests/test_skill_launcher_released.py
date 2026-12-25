@@ -1,0 +1,156 @@
+"""Released commands in `orch-launcher.sh` route to the engine by default without exporting `AO_ENGINE` (#618)."""
+
+import hashlib
+import shutil
+import subprocess
+import sys
+import unittest
+
+from tests import test_skill_launcher as base
+
+
+class ReleasedCommands(unittest.TestCase):
+    def setUp(self):
+        base.Launcher.setUp(self)
+        shutil.copy(base.SKILL / "catalog.yaml", self.root / "catalog.yaml")
+        (self.root / "assets").mkdir(exist_ok=True)
+        shutil.copy(base.SKILL / "assets/assets.example.yaml", self.root / "assets/assets.example.yaml")
+        self.payload.write_text(
+            '#!/bin/sh\n[ "$1" != --self-check ] || exit 0\n'
+            'printf "engine|released=%s|engine=%s|%s\\n" "${_AO_RELEASED:-}" "${AO_ENGINE:-}" "$*"\n'
+        )
+        sha = hashlib.sha256(self.payload.read_bytes()).hexdigest()
+        self.final = self.cache / "1.2.3" / f"{base.TARGET}-{sha[:12]}" / "orch"
+        (self.scripts / "engine.txt").write_text(f"1.2.3 {base.TARGET} {sha}\n")
+        self.assertEqual(base.Launcher.call(self, "install").returncode, 0)
+        self.clean_env = {k: v for k, v in self.env.items() if k != "AO_ENGINE"}
+
+    def call(self, *args, **env):
+        return subprocess.run(
+            [*self.shell, self.launcher, *args],
+            env=self.clean_env | env,
+            cwd=self.root,
+            capture_output=True,
+            timeout=20,
+        )
+
+    def test_released_check_sets_signal_without_exporting_ao_engine(self):
+        for name, shell in base.SHELLS.items():
+            with self.subTest(shell=name):
+                self.shell = shell
+                result = self.call("check", "--full")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b"engine|released=1|engine=|check --full\n")
+
+    def test_commands_off_list_and_inherited_signal_stay_in_python(self):
+        probe_py = self.scripts / "orch.py"
+        probe_py.write_text(
+            'import os, sys\nprint(f"python|released={os.environ.get(\'_AO_RELEASED\', \'\')}|{sys.argv[1:]}")\n'
+        )
+        for name, shell in base.SHELLS.items():
+            self.shell = shell
+            for argv in (["item", "p", "i-1"], ["log", "--event", "select"], ["select"], []):
+                for extra in ({}, {"_AO_RELEASED": "1"}):
+                    with self.subTest(shell=name, argv=argv, extra=extra):
+                        result = self.call(*argv, **extra)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout, f"python|released=|{argv}\n".encode())
+
+    def test_ao_engine_python_and_native_zero_override_released_check(self):
+        probe_py = self.scripts / "orch.py"
+        probe_py.write_text(
+            'import os, sys\nprint(f"python|released={os.environ.get(\'_AO_RELEASED\', \'\')}|{sys.argv[1:]}")\n'
+        )
+        for extra in (
+            {"AO_ENGINE": "python"},
+            {"AO_ENGINE": "python", "_AO_RELEASED": "1"},
+            {"AO_NATIVE": "0"},
+            {"AO_NATIVE": "0", "_AO_RELEASED": "1"},
+        ):
+            with self.subTest(extra=extra):
+                result = self.call("check", **extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b"python|released=|['check']\n")
+
+    def test_no_binary_offline_answers_via_python_with_same_output(self):
+        self.final.unlink()
+        self.final.with_name("orch.verified").unlink()
+        assets = self.root / "assets.yaml"
+        assets.write_text("version: 1\n", encoding="utf-8")
+        expected = subprocess.run(
+            [sys.executable, self.scripts / "orch.py", "check", "--assets", assets],
+            env=self.clean_env | {"AO_OFFLINE": "1", "_AO_HANDED_OFF": "1"},
+            cwd=self.root,
+            capture_output=True,
+            timeout=20,
+        )
+        actual = self.call("check", "--assets", assets, AO_OFFLINE="1")
+        self.assertEqual(
+            (actual.returncode, actual.stdout, actual.stderr),
+            (expected.returncode, expected.stdout, expected.stderr),
+        )
+        self.assertIn(b"ok: catalog and assets valid", actual.stdout)
+
+    def test_deleting_check_from_released_rolls_back_check_and_guards_empty_argv(self):
+        probe_py = self.scripts / "orch.py"
+        probe_py.write_text(
+            'import os, sys\nprint(f"python|released={os.environ.get(\'_AO_RELEASED\', \'\')}|{sys.argv[1:]}")\n'
+        )
+        launcher_sh = self.scripts / "orch-launcher.sh"
+        launcher_sh.write_text(
+            launcher_sh.read_text(encoding="utf-8").replace("RELEASED='check'", "RELEASED=''"),
+            encoding="utf-8",
+        )
+        for name, shell in base.SHELLS.items():
+            self.shell = shell
+            for argv in (["check"], []):
+                with self.subTest(shell=name, argv=argv):
+                    result = self.call(*argv)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, f"python|released=|{argv}\n".encode())
+
+    def test_direct_orch_py_hands_off_check_but_keeps_unreleased_commands_in_python(self):
+        (self.scripts / "orch_core.py").write_text("import sys\ndef main():\n    print('py', *sys.argv[1:])\n    return 0\n")
+        assets = self.root / "assets.yaml"
+        assets.write_text("version: 1\n", encoding="utf-8")
+        direct_check = subprocess.run(
+            [sys.executable, self.scripts / "orch.py", "check", "--assets", assets],
+            env=self.clean_env | {"AO_OFFLINE": "1"},
+            cwd=self.root,
+            capture_output=True,
+            timeout=20,
+        )
+        self.assertEqual(direct_check.returncode, 0, direct_check.stderr)
+        self.assertEqual(
+            direct_check.stdout,
+            f"engine|released=1|engine=|check --assets {assets}\n".encode(),
+        )
+        for command in ("item", "log", "select"):
+            with self.subTest(command=command):
+                direct_other = subprocess.run(
+                    [sys.executable, self.scripts / "orch.py", command, "--help"],
+                    env=self.clean_env | {"AO_OFFLINE": "1"},
+                    cwd=self.root,
+                    capture_output=True,
+                    timeout=20,
+                )
+                self.assertEqual(direct_other.returncode, 0, direct_other.stderr)
+                self.assertEqual(direct_other.stdout, f"py {command} --help\n".encode())
+
+    def test_host_pin_to_python_downloads_nothing_and_prints_no_ao_engine_action(self):
+        self.final.unlink()
+        self.final.with_name("orch.verified").unlink()
+        (self.root / "log").unlink(missing_ok=True)
+        assets = self.root / ".config/agent-orchestration/assets.yaml"
+        assets.parent.mkdir(parents=True, exist_ok=True)
+        assets.write_text("version: 1\npreferences:\n  runtime:\n    engine: python\n", encoding="utf-8")
+        result = self.call("check")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(b"ok: catalog and assets valid", result.stdout)
+        self.assertNotIn(b"AO_ENGINE", result.stdout + result.stderr)
+        self.assertNotIn(b"action:", result.stderr)
+        self.assertFalse((self.root / "log").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

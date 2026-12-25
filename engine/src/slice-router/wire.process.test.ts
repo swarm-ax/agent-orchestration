@@ -128,6 +128,44 @@ await test("under hybrid, a later stage and a python slice override run the brid
   expectBridge(["operator-turn", "acquire", "--owner", "t-1"], { AO_ENGINE: "hybrid" });
   const pinned = `${engine("hybrid")}    slice_overrides:\n      classify: python\n`;
   expectBridge(["classify", ...rubric], {}, pinned);
+  const checkOverride = "preferences:\n  runtime:\n    slice_overrides:\n      check: python\n";
+  expectBridge(["check"], { AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "0" }, checkOverride);
+  expectBridge(["check"], { _AO_RELEASED: "1" }, checkOverride);
+});
+
+await test("_AO_RELEASED=1 answers check without Python and respects python pins", () => {
+  const clean = "version: 1\n";
+  expectHandled(["check"], { _AO_RELEASED: "1", AO_ENGINE_RECORD: "0" }, clean);
+  expectBridge(["check"], { _AO_RELEASED: "1" }, engine("python"));
+  expectBridge(["check"], { _AO_RELEASED: "1", AO_ENGINE: "python" }, clean);
+});
+
+await test("the real launcher with a python pin answers check in Python with no AO_ENGINE action line", () => {
+  const launcher = join(root, "skills/agent-orchestration/scripts/orch");
+  const dir = sandbox(`version: 1\n${engine("python")}`);
+  try {
+    const wrapper = join(dir.bin, "fake-engine");
+    writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`);
+    chmodSync(wrapper, 0o755);
+    const shared = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      AO_OFFLINE: "1",
+      AO_BIN_PATH: wrapper,
+    };
+    const expected = run(orch.file, [...orch.lead, "check"], dir, {
+      PATH: shared.PATH,
+      _AO_HANDED_OFF: "1",
+    });
+    const actual = run("/bin/sh", [launcher, "check"], dir, shared);
+    assert.deepEqual(
+      [actual.status, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    assert.equal(actual.stdout.includes("AO_ENGINE"), false, actual.stdout);
+    assert.equal(actual.stderr.includes("AO_ENGINE"), false, actual.stderr);
+  } finally {
+    dir.done();
+  }
 });
 
 await test("a Slice C command is handled in TypeScript on an empty host", () => {
