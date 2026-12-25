@@ -158,6 +158,7 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_unit_shards.py", "contracts/vectors.json"),
             ("tests/test_unit_shards.py", "node_modules/.bin/node"),
             ("tests/test_unit_shards.py", "npm/packages.json"),
+            ("tests/test_unit_shards.py", "src/state-store/lineage-pack.ts"),
             ("tests/test_unit_shards.py", "tooling/projection-parity.ts"),
             ("tests/test_engine_workflow.py", "src/daemon-http.ts"),
             ("tests/test_engine_workflow.py", "src/new-module/config.json"),
@@ -169,8 +170,6 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_native_coverage_workflow.py", "tooling/native-build.ts"),
             ("tests/test_validation_key.py", "src/changed.ts"),
             ("tests/test_slice3b2_lineage_ratchet.py", "src"),
-            ("tests/test_slice3b2_lineage_ratchet.py", "src/state-store"),
-            ("tests/test_slice3b2_lineage_ratchet.py", "src/state-store/lineage-pack.ts"),
         }
         missing = set()
         for path in unit_shards.git_paths(ROOT, "ls-files", "--cached", "--others", "--exclude-standard",

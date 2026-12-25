@@ -7,20 +7,29 @@ import {
   lstatSync,
   openSync,
   readSync,
-  realpathSync,
   renameSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
-import type { LockDbHandle } from "../../index-store/locks.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
+import {
+  checkHostIdCreatable,
+  ensureDirs,
+  hostIdPath,
+  moveHostIdLocked,
+  prepareLedgerDir,
+  resolveLedgerDir,
+} from "./host-dir.ts";
 import { archivesOf, suffixesOf } from "./reader.ts";
+
+export { prepareLedgerDir, resolveLedgerDir };
 
 /** `DECISION_BYTES` in orch_ledger.py: where an active ledger rotates unless the assets say else. */
 export const ROTATE_BYTES = 2 * 1024 * 1024;
@@ -44,18 +53,92 @@ export const LEDGER_LOCK = ".write.lock.sqlite";
 /** A failure after the first byte was attempted: the row may exist, so it is never a `defer`. */
 export class AppendFailed extends Error {}
 
-/** The host identity Python stamps on every row; the first write on a host creates it, so defer. */
-export function hostId(env: Env): string {
-  const forced = env.AO_HOST_ID ?? "";
-  if (forced !== "") return ID.test(forced) ? forced : deferNow("host id needs Python");
-  const xdg = env.XDG_STATE_HOME ?? "";
-  const home = env.HOME ?? "";
-  const state = xdg === "" ? (home === "" ? "" : join(home, ".local", "state")) : xdg;
-  const path = join(state, "agent-orchestration", "host-id");
-  if (!isAbsolute(state) || isAbsent(path)) return deferNow("host id is created by Python");
+export type PreparedHostId = { readonly value: string | undefined; readonly ensure: () => string };
+
+function readHostValue(path: string): string | undefined {
   const text = textOf(readBounded(path, 256), 256);
   const value = text?.endsWith("\n") === true ? text.slice(0, -1) : text;
-  return value !== undefined && ID.test(value) ? value : deferNow("host id needs Python");
+  return value !== undefined && ID.test(value) ? value : undefined;
+}
+
+const readExistingHostId = (path: string): string =>
+  readHostValue(path) ?? deferNow("host id needs Python");
+
+function writeAllBytes(fd: number, bytes: Buffer): void {
+  for (let at = 0; at < bytes.length;) {
+    const done = writeSync(fd, bytes, at);
+    if (done <= 0) throw new Error("write returned no progress");
+    at += done;
+  }
+}
+
+function writeTempHostId(dir: string, candidate: string): string {
+  const tag = `${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+  const temp = join(dir, `.host-id-${tag}`);
+  const fd = openSync(
+    temp,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    writeAllBytes(fd, Buffer.from(`${candidate}\n`, "utf8"));
+    fsyncSync(fd);
+  } finally {
+    release(fd);
+  }
+  return temp;
+}
+
+function ensureHostIdAt(path: string): string {
+  if (!isAbsent(path)) return readExistingHostId(path);
+  const flock = checkHostIdCreatable(path);
+  const dir = dirname(path);
+  markWrite(path);
+  ensureDirs(dir, 0o700);
+  const temp = writeTempHostId(dir, crypto.randomUUID().replaceAll("-", ""));
+  let moved = false;
+  let failure: unknown;
+  try {
+    moved = moveHostIdLocked(flock, path, temp);
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    unlinkSync(temp);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") failure ??= error;
+  }
+  if (failure !== undefined || !moved) throw new AppendFailed("creating the host id failed");
+  return (
+    readHostValue(path) ??
+    (() => {
+      throw new AppendFailed("host id is unavailable after creation");
+    })()
+  );
+}
+
+export function prepareHostId(env: Env): PreparedHostId {
+  const forced = env.AO_HOST_ID ?? "";
+  if (forced !== "") {
+    if (!ID.test(forced)) return deferNow("host id needs Python");
+    return { value: forced, ensure: () => forced };
+  }
+  const path = hostIdPath(env);
+  if (!isAbsent(path)) {
+    const value = readExistingHostId(path);
+    return { value, ensure: () => value };
+  }
+  checkHostIdCreatable(path);
+  return { value: undefined, ensure: () => ensureHostIdAt(path) };
+}
+
+export function hostLine(env: Env, makeLine: (host: string) => string): string | (() => string) {
+  const host = prepareHostId(env);
+  if (host.value !== undefined) return makeLine(host.value);
+  const marker = crypto.randomUUID().replaceAll("-", "");
+  const line = makeLine(marker);
+  const needle = `"host_id":"${marker}"`;
+  return () => line.replaceAll(needle, `"host_id":"${host.ensure()}"`);
 }
 
 function exists(path: string): boolean {
@@ -76,7 +159,7 @@ function allow(path: string, mode: number): void {
 
 /** Rollup files beside `real`: only Python reads or extends a ledger that retention has compacted. */
 export const rolledUp = (real: string): boolean =>
-  suffixesOf(real).some((suffix) => suffix.startsWith(".rollup"));
+  isAbsent(dirname(real)) ? false : suffixesOf(real).some((suffix) => suffix.startsWith(".rollup"));
 
 function requireSingle(real: string): void {
   if (!isAbsent(real + ".order") || !isAbsent(real + ".usage.jsonl"))
@@ -92,8 +175,9 @@ export const hasOddArchive = (real: string): boolean =>
  * ledger due to rotate is a surprise unless the caller `rotates`.
  */
 export function ledgerPath(ledger: string, rotates = false): string {
-  const folder = realpathSync(dirname(ledger));
+  const { realDir: folder, missing } = resolveLedgerDir(dirname(ledger));
   const real = join(folder, basename(ledger));
+  if (missing) return real;
   const found = exists(real);
   requireSingle(real);
   if (!rotates && (lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= ROTATE_BYTES)
@@ -123,7 +207,7 @@ function openPlain(path: string): number {
  * write, and a release that fails is ignored: the row may be on disk, so it cannot end in a retry.
  */
 export function withLedgerLock<T>(real: string, work: () => T): T {
-  let held: LockDbHandle;
+  let held: ReturnType<typeof holdLockDb>;
   try {
     held = holdLockDb(real + LEDGER_LOCK);
   } catch {
@@ -192,11 +276,7 @@ function writeRow(fd: number, line: string, path: string): void {
   const bytes = Buffer.from((broken ? "\n" : "") + line);
   markWrite(path);
   try {
-    for (let at = 0; at < bytes.length;) {
-      const done = writeSync(fd, bytes, at);
-      if (done <= 0) throw new Error("write returned no progress");
-      at += done;
-    }
+    writeAllBytes(fd, bytes);
   } catch (error) {
     throw new AppendFailed(`writing the row failed: ${(error as Error).message}`);
   }
@@ -222,17 +302,31 @@ const release = (fd: number): void => {
  */
 export function appendLine(
   real: string,
-  line: string,
+  lineOf: string | (() => string),
   durable: boolean,
   guard?: () => void,
   ready?: () => void,
   rotateAt?: number,
 ): void {
+  if (isAbsent(dirname(real))) {
+    guard?.();
+    prepareLedgerDir(real);
+  }
   const fd = withLedgerLock(real, () => {
     guard?.();
     const opened = openLedger(real, durable, rotateAt);
     try {
       ready?.();
+      let line = "";
+      if (typeof lineOf === "function") {
+        try {
+          line = lineOf();
+        } catch (error) {
+          throw error instanceof AppendFailed
+            ? error
+            : new AppendFailed(`preparing the row failed: ${(error as Error).message}`);
+        }
+      } else line = lineOf;
       writeRow(opened, line, real);
       return opened;
     } catch (error) {
