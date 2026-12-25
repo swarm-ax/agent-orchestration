@@ -71,6 +71,9 @@ void test("parseLiveProbeArgv parses supported flags and defers unsupported ones
     ["--idempotency-key", "k"],
     ["--init", "--init"],
     ["--assets", ""],
+    ["--ledger", ""],
+    ["--ledger="],
+    ["--ledger", " "],
     ["--unknown"],
     ["positional"],
     ["--"],
@@ -92,6 +95,8 @@ void test("inferProbe matches orch_harness.infer_probe rules", () => {
     config_dir: "~/.c",
   });
   assert.equal(inferProbe(yamlMap("id: work\npolicy: avoid\nprobe:\n  kind: claude\n")), undefined);
+  assert.throws(() => inferProbe(yamlMap("id: work\nprobe:\n  kind: 5\n")));
+  assert.throws(() => inferProbe(yamlMap("id: work\nprobe:\n  kind: true\n")));
 });
 
 void test("seedDefaultProviders detects codex dir, claude credentials, and agy", () => {
@@ -340,4 +345,83 @@ void test("durability preference and quota-sample sink/advisory are honored", (t
   assert.ok(
     res.stdout.includes("advisory: quota history could not be saved; restore ledger access"),
   );
+});
+
+void test("F1 & F2 regressions: empty --ledger and prototype/non-string probe.kind", (t) => {
+  const home = sandbox(t);
+  const nested = join(home, "never-created", "assets.yaml");
+  const touched: string[] = [];
+  const baseOps = nodeAssetsFileOps();
+  const spyOps: AssetsFileOps = {
+    ...baseOps,
+    mkdirp: (dir) => {
+      touched.push(`mkdirp:${dir}`);
+      baseOps.mkdirp(dir);
+    },
+    writeStaged: (dir, bytes, dur) => {
+      touched.push(`write:${dir}`);
+      return baseOps.writeStaged(dir, bytes, dur);
+    },
+  };
+
+  for (const args of [
+    ["--init", "--assets", nested, "--now", NOW, "--ledger", ""],
+    ["--init", "--assets", nested, "--now", NOW, "--ledger="],
+    ["--init", "--assets", nested, "--now", NOW, "--ledger", " "],
+  ]) {
+    const r = runLiveProbeCommand(args, {
+      env: makeEnv(home),
+      home,
+      ops: spyOps,
+      hasAgy: () => false,
+    });
+    assert.equal(r.status, "defer", `expected defer for ${JSON.stringify(args)}`);
+  }
+  assert.deepEqual(touched, []);
+
+  // F2: kind: toString and kind: constructor must not invoke Object.prototype methods.
+  const protoFile = join(home, "proto-assets.yaml");
+  writeFileSync(
+    protoFile,
+    [
+      "version: 1",
+      "updated: 2026-12-24T00:00:00+00:00",
+      "providers:",
+      "  - id: p1",
+      "    probe:",
+      "      kind: toString",
+      "  - id: p2",
+      "    probe:",
+      "      kind: constructor",
+      "",
+    ].join("\n"),
+    { mode: 0o600 },
+  );
+  const protoRes = runLiveProbeCommand(["--assets", protoFile, "--now", NOW], {
+    env: makeEnv(home),
+    home,
+    samplers: {},
+    hasAgy: () => false,
+  });
+  assert.equal(protoRes.status, "handled");
+  assert.equal(protoRes.exitCode, 0);
+  assert.ok(protoRes.stdout.includes("p1: unverified (unknown probe kind toString)"));
+  assert.ok(protoRes.stdout.includes("p2: unverified (unknown probe kind constructor)"));
+
+  // F2: non-string truthy probe.kind (5, true) defers cleanly before lock/write.
+  for (const kindVal of ["5", "true"]) {
+    const badFile = join(home, `bad-${kindVal}.yaml`);
+    const body = `version: 1\nupdated: 2026-12-24T00:00:00+00:00\nproviders:\n  - id: x\n    probe:\n      kind: ${kindVal}\n`;
+    writeFileSync(badFile, body, { mode: 0o600 });
+    const badRes = runLiveProbeCommand(["--assets", badFile, "--now", NOW], {
+      env: makeEnv(home),
+      home,
+      ops: spyOps,
+      samplers: {},
+      hasAgy: () => false,
+    });
+    assert.equal(badRes.status, "defer", `expected defer for kind: ${kindVal}`);
+    assert.equal(readFileSync(badFile, "utf8"), body);
+  }
+  assert.deepEqual(touched, []);
 });

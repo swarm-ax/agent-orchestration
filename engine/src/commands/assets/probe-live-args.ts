@@ -62,21 +62,15 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
     const f = eq < 0 ? tok : tok.slice(0, eq);
     if (!STRS.has(f) || s.has(f)) deferNow("flag");
     const v = eq < 0 ? argv[++i] : tok.slice(eq + 1);
-    if (v === undefined || v.startsWith("-") || (f === "--assets" && strip(v) === ""))
-      deferNow("val");
+    if (v === undefined || v.startsWith("-")) deferNow("val");
+    if ((f === "--assets" || f === "--ledger") && strip(v) === "") deferNow("val");
     s.set(f, v);
   }
-  const [assets, now, provider, ledger] = [
-    s.get("--assets"),
-    s.get("--now"),
-    s.get("--provider"),
-    s.get("--ledger"),
-  ];
   return {
-    assets,
-    now,
-    provider,
-    ledger,
+    assets: s.get("--assets"),
+    now: s.get("--now"),
+    provider: s.get("--provider"),
+    ledger: s.get("--ledger"),
     init: b.has("--init"),
     fresh: b.has("--fresh"),
     full: b.has("--full"),
@@ -105,10 +99,16 @@ export function yamlToPlain(v: YamlValue | undefined): unknown {
   return out;
 }
 
+const pyTruthy = (v: YamlValue | undefined): boolean =>
+  Array.isArray(v) ? v.length > 0 : v instanceof Map ? v.size > 0 : Boolean(v);
+
 export function inferProbe(pool: YamlMap): Record<string, unknown> | undefined {
   if (strOf(pool, "policy") === "avoid") return undefined;
   const pr = pool.get("probe");
-  if (isMap(pr) && has(strOf(pr, "kind"))) return yamlToPlain(pr) as Record<string, unknown>;
+  if (isMap(pr) && pyTruthy(pr.get("kind"))) {
+    if (typeof pr.get("kind") !== "string") deferNow("non-string probe.kind");
+    return yamlToPlain(pr) as Record<string, unknown>;
+  }
   const badPol = pool.has("policy") && typeof pool.get("policy") !== "string";
   if (Boolean(pool.get("pay_per_use")) || badPol) return undefined;
   const id = (strOf(pool, "id") ?? "").toLowerCase();
@@ -119,13 +119,12 @@ export function seedDefaultProviders(env: Env, home: string, probes: EnvProbes):
   const cx = has(env.CODEX_HOME) ? env.CODEX_HOME : "~/.codex";
   const cl = has(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : "~/.claude";
   const out: YamlMap[] = [];
-  const add = (id: string, p: [string, YamlValue][]) =>
-    out.push(
-      new Map<string, YamlValue>([
-        ["id", id],
-        ["probe", new Map(p)],
-      ]),
-    );
+  const add = (id: string, p: [string, YamlValue][]) => {
+    const m: YamlMap = new Map();
+    m.set("id", id);
+    m.set("probe", new Map(p));
+    out.push(m);
+  };
   if (probes.dirExists(expandUser(cx, home))) add("codex", [["kind", "codex"]]);
   if (probes.fileExists(join(expandUser(cl, home), ".credentials.json")))
     add("claude", [
@@ -164,7 +163,7 @@ export function sampleTargets(
     const [pid, cfg] = [strOf(x, "id"), inferProbe(x)];
     if (!has(pid) || cfg === undefined) continue;
     const kind = typeof cfg["kind"] === "string" ? cfg["kind"] : "";
-    const fn = samplers?.[kind];
+    const fn = samplers !== undefined && Object.hasOwn(samplers, kind) ? samplers[kind] : undefined;
     if (fn === undefined) {
       if (BUILTIN.has(kind)) deferNow(`sampler '${kind}'`);
       acts.push({ ok: false, text: `${pid}: unverified (unknown probe kind ${kind})` });
