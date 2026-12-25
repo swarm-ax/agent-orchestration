@@ -114,7 +114,7 @@ function requireReadable(roots: readonly string[]): void {
 }
 
 /** A stop the call can decide before the ledger is read, which costs most of the load. */
-export type Early = (host: Pick<SelectHost, "assets" | "plansDir">, ledger: string) => void;
+export type Early = (host: Pick<SelectHost, "assets" | "plansDir">) => void;
 
 function read(env: RoutingEnv, repoDir: string, early: Early | undefined): SelectHost {
   const given = env.assetsPath;
@@ -135,9 +135,9 @@ function read(env: RoutingEnv, repoDir: string, early: Early | undefined): Selec
   const catalog =
     local?.catalog ?? models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined);
   const folder = dirname(path);
-  const [plansDir, active] = [join(folder, "plans"), join(folder, "ledger.jsonl")];
-  early?.({ assets, plansDir }, active);
-  const mark = markOf(active);
+  const plansDir = join(folder, "plans");
+  early?.({ assets, plansDir });
+  const mark = markOf(join(folder, "ledger.jsonl"));
   const ledger = ledgerRows(folder, env.env);
   return {
     assets,

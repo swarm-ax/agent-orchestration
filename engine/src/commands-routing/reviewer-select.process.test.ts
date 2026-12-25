@@ -400,20 +400,11 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     reason: "ref form needs the claim rules",
   },
   ...[false, true].map((archive) => ({
-    name: `a local plan that could move here, before the ledger is read whole${archive ? ", from an archive" : ""}`,
+    name: `a local plan that could move here${archive ? ", from an archive" : ""}`,
     moved: true,
-    damaged: {
-      line: '{"event":"implementation","repo":"orchard","base":"$TIP"}\n{"event":"usage", broken',
-      archive,
-    },
+    damaged: { line: '{"event":"implementation","repo":"orchard","base":"$TIP"}', archive },
     reason: "a local plan may move its rounds here",
   })),
-  {
-    name: "a torn line that quotes the remote tip",
-    moved: true,
-    damaged: { line: '{"event":"implementation","base":"$TIP"' },
-    reason: "ledger row needs Python",
-  },
   {
     name: "an owner question over a range",
     plan: planOf("yes: ship it?", "pending").replace("#7", "#1-#2 and #5-#9"),
