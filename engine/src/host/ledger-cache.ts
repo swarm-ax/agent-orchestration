@@ -1,0 +1,400 @@
+import { Buffer, isUtf8 } from "node:buffer";
+import { createHash, randomBytes } from "node:crypto";
+import * as fs from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import process from "node:process";
+
+import { BRACKETS } from "../commands/ledger/reader.ts";
+import { parseJson } from "../commands/selection/io.ts";
+import { strip as pyStrip } from "../core/yaml.ts";
+import type { Row } from "./ledger.ts";
+
+export const LEDGER_SUMMARY_FORMAT = 1;
+const ANCHOR_BYTES = 4096;
+const CHUNK_BYTES = 256 * 1024;
+const MAX_CACHE_BYTES = 128 * 1024 * 1024;
+const EVENT_KEY = Buffer.from('"event"');
+const GAP: ReadonlySet<number> = new Set([0x20, 0x09, 0x3a]);
+const { O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
+let writeSeq = 0;
+
+type Env = Readonly<Record<string, string | undefined>>;
+export type LedgerSummarySpec = {
+  readonly keptEvents: readonly string[];
+  readonly unrankedEvents: readonly string[];
+};
+export type ArchiveKey = {
+  readonly size: string;
+  readonly dev: string;
+  readonly ino: string;
+  readonly mtimeNs: string;
+  readonly format: number;
+  readonly anchorHash: string;
+};
+type Acc = {
+  rows: Row[];
+  unranked: Row[];
+  line_count: number;
+  strict_invalid: boolean;
+  retained_chars: number;
+};
+export type ArchiveSummary = Readonly<Acc> & {
+  readonly key: ArchiveKey;
+  readonly version: string;
+};
+export type PendingArchiveWrite = {
+  readonly archivePath: string;
+  readonly summary: ArchiveSummary;
+};
+export type LoadedArchive = {
+  readonly archivePath: string;
+  readonly summary: ArchiveSummary;
+  readonly hit: boolean;
+  readonly pending?: PendingArchiveWrite;
+};
+export type ArchiveBatch = Acc & {
+  readonly hits: number;
+  readonly misses: number;
+  readonly pending: readonly PendingArchiveWrite[];
+};
+export type LoadOptions = { readonly stopOnInvalid?: boolean };
+
+const isObj = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
+const isInt = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const sha256 = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex");
+const mkAcc = (): Acc => ({
+  rows: [],
+  unranked: [],
+  line_count: 0,
+  strict_invalid: false,
+  retained_chars: 0,
+});
+const statStamp = (s: fs.BigIntStats): string => `${s.size}:${s.dev}:${s.ino}:${s.mtimeNs}`;
+
+export function summaryVersion(spec: LedgerSummarySpec): string {
+  const s = (e: readonly string[]) => [...new Set(e)].sort();
+  return sha256(
+    JSON.stringify([LEDGER_SUMMARY_FORMAT, s(spec.keptEvents), s(spec.unrankedEvents)]),
+  );
+}
+
+export function ledgerCacheDir(env: Env = process.env): string | undefined {
+  for (const [raw, suffix] of [
+    [env.XDG_CACHE_HOME ?? "", ""],
+    [env.HOME ?? "", ".cache"],
+  ] as const) {
+    const base = pyStrip(raw);
+    if (base !== "" && isAbsolute(base))
+      return join(base, suffix, "agent-orchestration", "ledger-summary");
+  }
+  return undefined;
+}
+
+export function cachePathForArchive(
+  archivePath: string,
+  env: Env = process.env,
+): string | undefined {
+  const dir = ledgerCacheDir(env);
+  if (dir === undefined) return undefined;
+  let canonical = archivePath;
+  try {
+    canonical = join(fs.realpathSync(dirname(archivePath)), basename(archivePath));
+  } catch {
+    canonical = archivePath;
+  }
+  return join(dir, `${sha256(canonical)}.json`);
+}
+
+const validRows = (value: unknown, allowed: ReadonlySet<unknown>): value is Row[] =>
+  Array.isArray(value) && value.every((item) => isObj(item) && allowed.has(item.event));
+
+function computeAnchor(fd: number, size: number): string {
+  const length = Math.min(ANCHOR_BYTES, size);
+  const hash = createHash("sha256");
+  if (length === 0) return hash.digest("hex");
+  const chunk = Buffer.allocUnsafe(length);
+  for (const pos of [0, size - length]) {
+    for (let done = 0; done < length;) {
+      const read = fs.readSync(fd, chunk, done, length - done, pos + done);
+      if (read <= 0) throw new Error("unexpected EOF while reading archive anchor");
+      done += read;
+    }
+    hash.update(chunk);
+  }
+  return hash.digest("hex");
+}
+
+const keyMatches = (raw: unknown, exp: ArchiveKey): boolean =>
+  isObj(raw) &&
+  raw.format === exp.format &&
+  raw.anchorHash === exp.anchorHash &&
+  (["size", "dev", "ino", "mtimeNs"] as const).every((k) => raw[k] === exp[k]);
+
+function parseCachedEntry(
+  cacheFile: string,
+  key: ArchiveKey,
+  version: string,
+  kept: ReadonlySet<unknown>,
+  unranked: ReadonlySet<unknown>,
+): ArchiveSummary | undefined {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(cacheFile, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const info = fs.fstatSync(fd);
+    if (!info.isFile() || info.size > MAX_CACHE_BYTES) return undefined;
+    const raw: unknown = JSON.parse(fs.readFileSync(fd, "utf8"));
+    if (
+      !isObj(raw) ||
+      raw.version !== version ||
+      !keyMatches(raw.key, key) ||
+      !isInt(raw.line_count) ||
+      !isInt(raw.retained_chars) ||
+      typeof raw.strict_invalid !== "boolean" ||
+      !validRows(raw.rows, kept) ||
+      !validRows(raw.unranked, unranked)
+    )
+      return undefined;
+    const { rows, unranked: aside, line_count, strict_invalid, retained_chars } = raw;
+    return { key, version, rows, unranked: aside, line_count, strict_invalid, retained_chars };
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function lineMayBeKept(
+  block: Buffer,
+  from: number,
+  to: number,
+  allNames: ReadonlySet<string>,
+): boolean {
+  for (let at = block.indexOf(EVENT_KEY, from); at >= 0 && at < to;) {
+    let next = at + EVENT_KEY.length;
+    while (next < to && GAP.has(block[next] ?? 0)) next++;
+    if (block[next] === 0x22) {
+      const end = block.indexOf(0x22, next + 1);
+      if (end > 0 && end < to && allNames.has(block.toString("latin1", next + 1, end))) return true;
+    }
+    at = block.indexOf(EVENT_KEY, next);
+  }
+  return false;
+}
+
+function lineNeedsSlowParse(line: string): boolean {
+  if (line.includes("\\") || (line.includes("{") && line.length >= BRACKETS)) return true;
+  let digits = 0;
+  for (let i = 0; i < line.length; i++) {
+    const code = line.charCodeAt(i);
+    if (code >= 48 && code <= 57) {
+      if (++digits >= 200) return true;
+    } else if (digits > 0 && (code === 69 || code === 101)) return true;
+    else digits = 0;
+  }
+  return false;
+}
+
+function processLine(
+  block: Buffer,
+  from: number,
+  to: number,
+  kept: ReadonlySet<unknown>,
+  unranked: ReadonlySet<unknown>,
+  allNames: ReadonlySet<string>,
+  acc: Acc,
+): void {
+  acc.line_count++;
+  const text = block.toString("utf8", from, to);
+  if (pyStrip(text) === "") return;
+  if (text.includes("\\u0000")) {
+    acc.strict_invalid = true;
+    return;
+  }
+  const slow = lineMayBeKept(block, from, to, allNames) || lineNeedsSlowParse(text);
+  let value: unknown;
+  try {
+    value = slow ? parseJson(text) : JSON.parse(text);
+  } catch {
+    acc.strict_invalid = true;
+    return;
+  }
+  if (!isObj(value)) {
+    acc.strict_invalid = true;
+    return;
+  }
+  if (!slow) return;
+  if (kept.has(value.event) || unranked.has(value.event)) {
+    acc.retained_chars += text.length;
+    (kept.has(value.event) ? acc.rows : acc.unranked).push(value);
+  }
+}
+
+function summarizeFd(
+  fd: number,
+  kept: ReadonlySet<unknown>,
+  unranked: ReadonlySet<unknown>,
+  allNames: ReadonlySet<string>,
+): Acc {
+  const acc = mkAcc();
+  let buffer = Buffer.allocUnsafe(CHUNK_BYTES);
+  let held = 0;
+  let offset = 0;
+  for (let read = 1; read > 0;) {
+    read = fs.readSync(fd, buffer, held, buffer.length - held, offset);
+    offset += read;
+    const end = held + read;
+    const cut = read === 0 ? end : buffer.subarray(0, end).lastIndexOf(0x0a) + 1;
+    if (cut > 0) {
+      const block = buffer.subarray(0, cut);
+      if (block.includes(0x0d)) throw new Error("ledger has carriage returns");
+      if (!isUtf8(block)) throw new Error("the ledger is not UTF-8");
+      for (let from = 0; from < block.length;) {
+        const nl = block.indexOf(0x0a, from);
+        const to = nl < 0 ? block.length : nl;
+        processLine(block, from, to, kept, unranked, allNames, acc);
+        from = to + 1;
+      }
+      buffer.copyWithin(0, cut, end);
+    }
+    held = end - cut;
+    if (held === buffer.length) {
+      const grown = Buffer.allocUnsafe(2 * held);
+      buffer.copy(grown);
+      buffer = grown;
+    }
+  }
+  return acc;
+}
+
+export function loadArchiveSummary(
+  archivePath: string,
+  spec: LedgerSummarySpec,
+  env: Env = process.env,
+): LoadedArchive {
+  const kept = new Set<unknown>(spec.keptEvents);
+  const unranked = new Set<unknown>(spec.unrankedEvents);
+  const allNames = new Set<string>([...spec.keptEvents, ...spec.unrankedEvents]);
+  const version = summaryVersion(spec);
+  const enabled = env.AO_LEDGER_CACHE !== "0";
+  const fd = fs.openSync(archivePath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const before = fs.fstatSync(fd, { bigint: true });
+    if (!before.isFile()) throw new Error("ledger segment is not a plain file");
+    const key: ArchiveKey = {
+      size: before.size.toString(),
+      dev: before.dev.toString(),
+      ino: before.ino.toString(),
+      mtimeNs: before.mtimeNs.toString(),
+      format: LEDGER_SUMMARY_FORMAT,
+      anchorHash: computeAnchor(fd, Number(before.size)),
+    };
+    const cacheFile = enabled ? cachePathForArchive(archivePath, env) : undefined;
+    const cached =
+      cacheFile !== undefined
+        ? parseCachedEntry(cacheFile, key, version, kept, unranked)
+        : undefined;
+    if (cached !== undefined) return { archivePath, summary: cached, hit: true };
+    const summary: ArchiveSummary = { key, version, ...summarizeFd(fd, kept, unranked, allNames) };
+    const stable =
+      enabled &&
+      cacheFile !== undefined &&
+      statStamp(before) === statStamp(fs.fstatSync(fd, { bigint: true }));
+    return {
+      archivePath,
+      summary,
+      hit: false,
+      ...(stable ? { pending: { archivePath, summary } } : {}),
+    };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function loadArchiveSummaries(
+  archivePaths: readonly string[],
+  spec: LedgerSummarySpec,
+  env: Env = process.env,
+  options: LoadOptions = {},
+): ArchiveBatch {
+  const pending: PendingArchiveWrite[] = [];
+  const acc = mkAcc();
+  let hits = 0;
+  let misses = 0;
+  for (const archivePath of archivePaths) {
+    const { hit, pending: item, summary } = loadArchiveSummary(archivePath, spec, env);
+    if (hit) hits++;
+    else misses++;
+    if (item !== undefined) pending.push(item);
+    for (const row of summary.rows) acc.rows.push(row);
+    for (const row of summary.unranked) acc.unranked.push(row);
+    acc.line_count += summary.line_count;
+    acc.retained_chars += summary.retained_chars;
+    if (summary.strict_invalid) {
+      acc.strict_invalid = true;
+      if (options.stopOnInvalid === true) break;
+    }
+  }
+  return { ...acc, hits, misses, pending };
+}
+
+function writeOneSummary(dir: string, target: string, summary: ArchiveSummary): boolean {
+  const tmp = join(
+    dir,
+    `.ledger-summary.${process.pid}.${++writeSeq}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  let fd: number | undefined;
+  let ok = false;
+  try {
+    const data = Buffer.from(JSON.stringify(summary) + "\n", "utf8");
+    fd = fs.openSync(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+    fs.fchmodSync(fd, 0o600);
+    for (let at = 0; at < data.length;) {
+      const done = fs.writeSync(fd, data, at, data.length - at);
+      if (done <= 0) throw new Error("short write to ledger cache");
+      at += done;
+    }
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmp, target);
+    ok = true;
+  } catch {
+    ok = false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        ok = false;
+      }
+    }
+  }
+  return ok;
+}
+
+export function persistArchiveSummaries(
+  pending: readonly PendingArchiveWrite[],
+  env: Env = process.env,
+): number {
+  if (pending.length === 0 || env.AO_LEDGER_CACHE === "0") return 0;
+  const dir = ledgerCacheDir(env);
+  if (dir === undefined) return 0;
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    return 0;
+  }
+  let written = 0;
+  for (const item of pending) {
+    const target = cachePathForArchive(item.archivePath, env);
+    if (target !== undefined && writeOneSummary(dir, target, item.summary)) written++;
+  }
+  return written;
+}
