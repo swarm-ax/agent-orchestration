@@ -11,6 +11,7 @@
     "tooling/policy-native-probe.ts",
     "tooling/write-guard-native-probe.ts",
     "tooling/parity/tick-runs-native-probe.ts",
+    "src/commands/shared/namespace.ts!",
     "tooling/test-timing/rules.ts",
     "**/*.test.ts"
   ],
