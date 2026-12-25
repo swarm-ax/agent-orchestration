@@ -391,7 +391,7 @@ class JsonlStore(StorageBackend):
         """A small append to the locked file can leave a prepared result valid."""
         if before == after:
             return True
-        if invalidates is None or len(before) != len(after):
+        if invalidates is None or not isinstance(before, tuple) or not isinstance(after, tuple) or len(before) != len(after):
             return False
         for (name, old), (current, new) in zip(before, after):
             if name != current:

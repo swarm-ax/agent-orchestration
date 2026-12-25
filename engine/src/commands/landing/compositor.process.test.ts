@@ -133,7 +133,7 @@ def op_reval(c):
     buf, stable = io.StringIO(), [False]
     try:
         base_mod.bounded_file_lock, base_mod.ledger_revision = fl, fr
-        cap_m.refresh_locked_scope, snap_m.invalidate_active, snap_m.active_for, rtr._active_state = (lambda _c: False), (lambda _p: None), (lambda _p: None), (lambda _c: None)
+        cap_m.refresh_locked_scope, snap_m.invalidate_active, snap_m.active_for, rtr._active_state = (lambda _c, _inv=None: False), (lambda _p: None), (lambda _p: None), (lambda _c: None)
         with contextlib.redirect_stdout(buf):
             rc = base_mod.recheck_ledger_before_execution(core, a, "/tmp/l.jsonl", on_stable=lambda: stable.__setitem__(0, True))
     finally:
@@ -153,9 +153,12 @@ def op_check(c):
     rtr, snap_m, cap_m = core._sibling_module("orch_identity_shadow_router"), core._sibling_module("orch_ledger_snapshot"), core._sibling_module("orch_review_cap")
     orig = (lc._landing_inputs, lc._landing_policy, lc._checked_reviews, base_mod.reviews_lock, base_mod.ledger_revision, cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, snap_m.ledger_snapshot)
     class Snap:
+        _loaded = False
+        _revision = None
         def refresh_if_changed(self, _s): return c["snap_changed"]
+        def advance_if_unaffected(self, _s, _inv=None): return not c["snap_changed"]
         def invalidate(self): pass
-        def ensure_loaded(self, _s): pass
+        def ensure_loaded(self, _s): self._revision = base_mod.ledger_revision(_s)
     @contextlib.contextmanager
     def fs(_p): yield Snap()
     @contextlib.contextmanager
@@ -166,14 +169,14 @@ def op_check(c):
     def fi(_c, _a): return c["in_rc"] if c["in_rc"] is not None else argparse.Namespace(gate=gate, prepared=None, replay=a, clearing=c["clearing"], item=None)
     def fp(_c, _a, _p):
         if c["pol_rc"] is not None: gate.last_reason = "pol-hold"; return c["pol_rc"]
-        return argparse.Namespace(assets={}, repo="github.com/o/r", ledger_path="/tmp/l.jsonl")
+        return argparse.Namespace(assets={}, raw_assets={}, repo="github.com/o/r", ref="PR-1", ledger_path="/tmp/l.jsonl", names=set(), trusted_names=set(), aliases={}, legacy_item=None, attestation=None)
     def fc(_c, _a, _p, _pol):
         if c["chk_rc"] != 0: return gate.hold("rev-hold", "hold landing; bad rev")
         print("action: land now"); return 0
     try:
         lc._landing_inputs, lc._landing_policy, lc._checked_reviews = fi, fp, fc
         base_mod.reviews_lock, base_mod.ledger_revision = fl, (lambda _s: "rev-x")
-        cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, snap_m.ledger_snapshot = (lambda _c: c["scope_ref"]), (lambda *_a, **_k: c["admit_hold"]), (lambda _c, _a, _p, _pol, rc: rc), fs
+        cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, snap_m.ledger_snapshot = (lambda _c, _inv=None: c["scope_ref"]), (lambda *_a, **_k: c["admit_hold"]), (lambda _c, _a, _p, _pol, rc: rc), fs
         with contextlib.redirect_stdout(buf): rc = lc._check_landing(core, a)
     finally:
         (lc._landing_inputs, lc._landing_policy, lc._checked_reviews, base_mod.reviews_lock, base_mod.ledger_revision, cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, snap_m.ledger_snapshot) = orig

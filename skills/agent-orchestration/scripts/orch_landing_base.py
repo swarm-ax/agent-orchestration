@@ -462,7 +462,7 @@ def recheck_ledger_before_execution(core, a, ledger_path, *, deadline=None, on_s
             router.configure_context(core, force_refresh=True)
         if snap := snap_mod.active_for(ledger_path):
             snap.ensure_loaded(store)
-        a._landing_evidence_revision = snap._revision if snap else ledger_revision(store)
+        a._landing_evidence_revision = snap._revision if snap else current_rev
         if refresh_inv := vars(a).get("_refresh_landing_invalidates"):
             a._landing_invalidates = refresh_inv()
         if hold_rc := a._revalidate_ledger_decision():
