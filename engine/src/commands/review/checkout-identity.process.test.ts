@@ -179,6 +179,29 @@ void test("policyAtCommit and repoNameAtCommit match _load_repo_policy(base_tip=
       }
       assert.deepEqual(ours, py[index], `commit ${index} (${commit})`);
     }
+
+    // F2: missing policy blob / subtree raises PyValueError instead of UTF-8 error.
+    const realGit = checkoutGit({ cwd: repo, env: GIT_ENV });
+    const missingBlobGit = (args: readonly string[]) =>
+      args[0] === "cat-file" && args[1] === "blob"
+        ? { code: 128, stdout: "", stderr: "", text: "", stdoutBytes: new Uint8Array() }
+        : realGit(args);
+    assert.throws(
+      () => policyAtCommit(repo, cDot, missingBlobGit),
+      (err: unknown) =>
+        err instanceof Error &&
+        err.message === "fetch the exact live base commit and its tree from the trusted remote",
+    );
+    const missingSubtreeGit = (args: readonly string[]) =>
+      args[0] === "ls-tree" && args.includes("orchestration.md")
+        ? { code: 128, stdout: "", stderr: "", text: "", stdoutBytes: new Uint8Array() }
+        : realGit(args);
+    assert.throws(
+      () => policyAtCommit(repo, cDot, missingSubtreeGit),
+      (err: unknown) =>
+        err instanceof Error &&
+        err.message === "fetch the exact live base commit and its tree from the trusted remote",
+    );
   });
 });
 
@@ -215,6 +238,23 @@ void test("checkoutIdentity and repoNameLog match Python across renames, baseTip
     commitAll(unreadable, "init");
     chmodSync(join(unreadable, "AGENTS.md"), 0o000);
 
+    const linkedMain = join(top, "linked-main");
+    initRepo(linkedMain);
+    writeFileSync(join(linkedMain, "README.md"), "# l\n");
+    commitAll(linkedMain, "init");
+    const linkedWt = join(top, "linked-wt");
+    gitRun(linkedMain, "worktree", "add", "-q", "-b", "wt-branch", linkedWt, "HEAD");
+
+    const pctRepo = join(top, "pct-repo");
+    initRepo(pctRepo, "git@github.com:org/100%repo.git");
+    writeFileSync(join(pctRepo, "README.md"), "# p\n");
+    commitAll(pctRepo, "init");
+
+    const badPortRepo = join(top, "bad-port-repo");
+    initRepo(badPortRepo, "ssh://git@host:abc/org/portrepo.git");
+    writeFileSync(join(badPortRepo, "README.md"), "# b\n");
+    commitAll(badPortRepo, "init");
+
     const aliases = { "old-name": "canonical-old", "wt-123": "mapped-wt" };
     const cases: readonly [string, string | null, Record<string, string>, boolean, string][] = [
       [repo, null, {}, false, "HEAD"],
@@ -226,6 +266,9 @@ void test("checkoutIdentity and repoNameLog match Python across renames, baseTip
       [suspicious, null, aliases, true, "HEAD"],
       [suspicious, null, {}, true, "HEAD"],
       [unreadable, null, {}, false, "HEAD"],
+      [linkedWt, null, {}, true, "HEAD"],
+      [pctRepo, null, {}, true, "HEAD"],
+      [badPortRepo, null, {}, true, "HEAD"],
     ];
 
     try {

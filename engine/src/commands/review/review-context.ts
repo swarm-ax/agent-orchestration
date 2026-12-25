@@ -1,13 +1,7 @@
 // #617 P4b: `orch_outcomes.review_context` and `orch_review_rounds._review_history_context`.
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
-import {
-  itemOf,
-  reviewContextOf,
-  text as rowText,
-  type Canonical,
-  type Row,
-} from "../../outcomes/entry.ts";
+import { itemOf, reviewContextOf, text, type Canonical, type Row } from "../../outcomes/entry.ts";
 import { orchCommand } from "../landing/command.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
 import { isDict, pyJsonLoads, type PyJson } from "../landing/forge/py-json.ts";
@@ -17,14 +11,14 @@ import { deferralReason } from "../shared/result.ts";
 import { Defer } from "./report-text.ts";
 
 export type ReviewContextInput = {
-  readonly path: string;
-  readonly aliases: Aliases;
-  readonly row: Row;
-  readonly now: number;
-  readonly canonical: Canonical;
-  readonly assets: YamlMap;
+  path: string;
+  aliases: Aliases;
+  row: Row;
+  now: number;
+  canonical: Canonical;
+  assets: YamlMap;
 };
-class AccessStop extends Error {}
+class Stop extends Error {}
 const plain = (v: PyJson): unknown =>
   Array.isArray(v)
     ? v.map(plain)
@@ -32,73 +26,65 @@ const plain = (v: PyJson): unknown =>
       ? Object.fromEntries([...v].map(([k, x]) => [k, plain(x)]))
       : v;
 
-function readContextRows(path: string, aliases: Aliases, repo: string, ref: string): Row[] {
+function readRows(path: string, aliases: Aliases, repo: string, ref: string): Row[] {
   const rows: Row[] = [];
-  const fail = (kind: string, reason: string): never => {
-    throw kind === "access" || kind === "unreachable" ? new AccessStop(reason) : new Defer(reason);
+  const fail = (k: string, m: string): never => {
+    throw k === "access" || k === "unreachable" ? new Stop(m) : new Defer(m);
   };
   try {
-    for (const { text } of ledgerLines(path, { stable: true, fail })) {
-      let parsed: PyJson;
+    for (const { text: line } of ledgerLines(path, { stable: true, fail })) {
+      let v: PyJson;
       try {
-        parsed = pyJsonLoads(text);
-      } catch (error) {
-        if (error instanceof JsonDecodeError) continue;
-        throw error;
+        v = pyJsonLoads(line);
+      } catch (e) {
+        if (e instanceof JsonDecodeError) continue;
+        throw e;
       }
-      if (!isDict(parsed)) continue;
-      const row = plain(parsed) as Row;
-      const item = itemOf(aliases, row);
+      if (!isDict(v)) continue;
+      const r = plain(v) as Row;
+      const it = itemOf(aliases, r);
       const orphan =
-        row.event === "select-receipt" &&
-        (row.ref === null || row.ref === undefined) &&
-        aliasRepo(rowText(row, "repo"), aliases) === repo;
-      if ((item?.repo === repo && item.ref === ref) || orphan) rows.push(row);
+        r.event === "select-receipt" &&
+        (r.ref === null || r.ref === undefined) &&
+        aliasRepo(text(r, "repo"), aliases) === repo;
+      if ((it?.repo === repo && it.ref === ref) || orphan) rows.push(r);
     }
-  } catch (error) {
-    if (!(error instanceof AccessStop)) throw error;
+  } catch (e) {
+    if (!(e instanceof Stop)) throw e;
   }
   return rows;
 }
 
-/** `orch_outcomes.review_context`: inherits attempt context once for a new review turn. */
-export function reviewContext(input: ReviewContextInput): Row {
-  const [item, model] = [itemOf(input.aliases, input.row), rowText(input.row, "implementer")];
-  if (item === undefined || model === null) return {};
-  const raw = preference(input.assets, "history.continuation_hours");
-  const continuationHours = typeof raw === "number" && Number.isInteger(raw) && raw > 0 ? raw : 24;
+export function reviewContext(i: ReviewContextInput): Row {
+  const [it, model] = [itemOf(i.aliases, i.row), text(i.row, "implementer")];
+  if (!it || model === null) return {};
+  const h = preference(i.assets, "history.continuation_hours");
+  const hrs = typeof h === "number" && Number.isInteger(h) && h > 0 ? h : 24;
   try {
-    const rows = readContextRows(input.path, input.aliases, item.repo, item.ref);
-    const opts = {
-      aliases: input.aliases,
-      canonical: input.canonical,
-      now: input.now,
-      continuationHours,
-    };
-    return reviewContextOf(rows, opts, item, model);
-  } catch (error) {
-    const reason = deferralReason(error);
-    if (reason !== undefined) throw new Defer(reason);
-    throw error;
+    return reviewContextOf(
+      readRows(i.path, i.aliases, it.repo, it.ref),
+      { aliases: i.aliases, canonical: i.canonical, now: i.now, continuationHours: hrs },
+      it,
+      model,
+    );
+  } catch (e) {
+    const why = deferralReason(e);
+    if (why !== undefined) throw new Defer(why);
+    throw e;
   }
 }
 
-/** `orch_review_rounds._review_history_context`: warns and returns `{}` on non-defer errors. */
 export function reviewHistoryContext(
-  input: ReviewContextInput & { readonly commandArgs: Row },
+  i: ReviewContextInput & { commandArgs: Row },
   emit: (line: string) => void,
 ): Row {
   try {
-    return reviewContext(input);
-  } catch (error) {
-    if (error instanceof Defer) throw error;
-    const cmd = orchCommand(
-      input.commandArgs,
-      "ledger-check",
-      ["--ledger", input.path],
-      ["assets"],
+    return reviewContext(i);
+  } catch (e) {
+    if (e instanceof Defer) throw e;
+    emit(
+      `advisory: implementer history context unavailable. Run ${orchCommand(i.commandArgs, "ledger-check", ["--ledger", i.path], ["assets"])}`,
     );
-    emit(`advisory: implementer history context unavailable. Run ${cmd}`);
     return {};
   }
 }

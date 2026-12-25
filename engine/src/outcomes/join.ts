@@ -371,15 +371,13 @@ export function reviewContextOf(
   item: Item,
   model: string,
 ): Row {
-  const attempt = foldLedger(ledger, options).targetFor(item, model);
-  if (attempt === undefined) return {};
-  const out: Row = {};
-  const entries: readonly (readonly [string, string | null])[] = [
-    ["implementer_effort", attempt.rung[2]],
-    ["implementer_run", attempt.run ?? attempt.selection],
-    ["complexity", attempt.complexity],
-    ["risk", attempt.risk],
+  const a = foldLedger(ledger, options).targetFor(item, model);
+  if (!a) return {};
+  const pairs: [string, string | null][] = [
+    ["implementer_effort", a.rung[2]],
+    ["implementer_run", a.run ?? a.selection],
+    ["complexity", a.complexity],
+    ["risk", a.risk],
   ];
-  for (const [key, value] of entries) if (value !== null) out[key] = value;
-  return out;
+  return Object.fromEntries(pairs.filter(([, v]) => v !== null));
 }
