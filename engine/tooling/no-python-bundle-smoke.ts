@@ -1,18 +1,8 @@
+// Watches repoRoot (top-level .git/node_modules), workDir, tmpDir, stage/bin/trap-bin, tmpdir(),
+// /dev/shm, /var/tmp, and real HOME with a fail-closed 100k-entry cap. /run is not watched.
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import {
-  accessSync,
-  chmodSync,
-  constants,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
@@ -27,184 +17,206 @@ import {
 } from "./no-python-bundle-smoke-cases.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
-const defaultLauncher = join(repoRoot, "skills/agent-orchestration/scripts/orch");
-const defaultBundle = join(repoRoot, "skills/agent-orchestration/scripts/engine.mjs");
-const USAGE =
-  "Usage: node engine/tooling/no-python-bundle-smoke.ts [--bundle <path>] [--launcher <path>]";
+const USAGE = "Usage: node engine/tooling/no-python-bundle-smoke.ts [--bundle P] [--launcher P]";
 const MIN_TOOLS =
   "sh bash git dirname readlink uname stat cat grep sed awk cut tr wc mktemp mv rm mkdir rmdir chmod cp ln touch date find env id busybox sha256sum shasum sleep head tail".split(
     " ",
   );
 const TIMEOUT_MS = 20_000;
-const PY_TB = "Traceback (most recent call last):";
-const PY_DISP = "Cannot run Python dispatcher:";
-
 type Verdict = "pass" | "xfail" | "xpass" | "fail";
-
-interface Sandbox {
-  scratch: string;
-  binDir: string;
-  trapDir: string;
-  marker: string;
-  homeDir: string;
-  tmpDir: string;
-  workDir: string;
-  staged: string;
-  baseEnv: NodeJS.ProcessEnv;
-  fullRoots: readonly string[];
-  shallowRoots: readonly string[];
-  realHome: string | undefined;
-  skip: ReadonlySet<string>;
-}
+type Sb = ReturnType<typeof setupSandbox>;
 
 function parseArgs(argv: readonly string[]): { bundle: string; launcher: string; help: boolean } {
-  let bundle = defaultBundle;
-  let launcher = defaultLauncher;
+  let bundle = join(repoRoot, "skills/agent-orchestration/scripts/engine.mjs");
+  let launcher = join(repoRoot, "skills/agent-orchestration/scripts/orch");
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === "--help" || arg === "-h") return { bundle, launcher, help: true };
-    if (arg !== "--bundle" && arg !== "--launcher") {
-      throw new Error(`Unknown arg: ${arg ?? ""}\n${USAGE}`);
+    const a = argv[i];
+    if (a === "--help" || a === "-h") return { bundle, launcher, help: true };
+    const v = argv[i + 1];
+    if ((a !== "--bundle" && a !== "--launcher") || v === undefined || v === "") {
+      throw new Error(`Invalid arg: ${a ?? ""}\n${USAGE}`);
     }
-    const val = argv[i + 1];
-    if (val === undefined || val === "") throw new Error(`Missing value for ${arg}\n${USAGE}`);
-    if (arg === "--bundle") bundle = resolve(val);
-    else launcher = resolve(val);
+    if (a === "--bundle") bundle = resolve(v);
+    else launcher = resolve(v);
     i += 1;
   }
   return { bundle, launcher, help: false };
 }
 
-function assertFile(path: string, label: string): void {
-  accessSync(path, constants.R_OK);
-  const info = statSync(path);
-  if (!info.isFile() || info.size === 0) throw new Error(`${label} is missing or empty: ${path}`);
+function hashDir(root: string, out = new Map<string, string>()): Map<string, string> {
+  if (!fs.existsSync(root)) return out;
+  const info = fs.lstatSync(root);
+  if (info.isSymbolicLink()) return out.set(root, `l:${info.mode}`);
+  if (info.isDirectory()) {
+    out.set(root, `d:${info.mode}`);
+    for (const e of fs.readdirSync(root)) hashDir(join(root, e), out);
+    return out;
+  }
+  const sha = createHash("sha256").update(fs.readFileSync(root)).digest("hex");
+  return out.set(root, `f:${info.mode}:${info.size}:${sha}`);
 }
 
-function buildBin(binDir: string, trapDir: string, marker: string): void {
-  mkdirSync(binDir, { recursive: true });
-  mkdirSync(trapDir, { recursive: true });
-  symlinkSync(process.execPath, join(binDir, "node"));
-  const dirs = (process.env.PATH ?? "/usr/bin:/bin").split(":").filter((d) => d !== "");
+function hashProtected(sb: Sb): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const d of [sb.stageDir, sb.binDir, sb.trapDir]) hashDir(d, out);
+  return out;
+}
+
+function setupSandbox(scratch: string, bundle: string, launcher: string) {
+  const binDir = join(scratch, "bin"),
+    trapDir = join(scratch, "trap-bin"),
+    stageDir = join(scratch, "stage"),
+    homeDir = join(scratch, "home"),
+    tmpDir = join(scratch, "tmp"),
+    workDir = join(scratch, "work");
+  const marker = join(scratch, "python-called.log");
+  for (const d of [binDir, trapDir, homeDir, tmpDir, workDir]) fs.mkdirSync(d, { recursive: true });
+  fs.symlinkSync(process.execPath, join(binDir, "node"));
+  const pathDirs = (process.env.PATH ?? "/usr/bin:/bin").split(":").filter(Boolean);
   for (const tool of MIN_TOOLS) {
-    const target = dirs
+    const hit = pathDirs
       .map((d) => join(d, tool))
-      .find((c) => {
-        try {
-          accessSync(c, constants.X_OK);
-          return statSync(c).isFile();
-        } catch {
-          return false;
-        }
-      });
-    if (target !== undefined) symlinkSync(target, join(binDir, tool));
+      .find((c) => fs.existsSync(c) && fs.statSync(c).isFile());
+    if (hit !== undefined) fs.symlinkSync(hit, join(binDir, tool));
   }
   const trap = `#!/bin/sh\nprintf '%s %s\\n' "$0" "$*" >>"${marker}"\nprintf 'python trap\\n' >&2\nexit 127\n`;
   for (const name of ["python3", "python"]) {
-    const p = join(trapDir, name);
-    writeFileSync(p, trap);
-    chmodSync(p, 0o755);
+    fs.writeFileSync(join(trapDir, name), trap);
+    fs.chmodSync(join(trapDir, name), 0o755);
   }
-}
-
-function stageSkill(scratch: string, bundle: string, launcher: string): string {
-  const skillDir = join(scratch, "stage", "skills", "agent-orchestration");
+  fs.writeFileSync(marker, "");
+  const skillDir = join(stageDir, "skills/agent-orchestration");
   const scriptsDir = join(skillDir, "scripts");
-  mkdirSync(scriptsDir, { recursive: true });
+  fs.mkdirSync(scriptsDir, { recursive: true });
   const srcScripts = dirname(launcher);
   const staged = join(scriptsDir, "orch");
-  copyFileSync(launcher, staged);
-  chmodSync(staged, 0o755);
-  for (const name of ["orch-launcher.sh", "engine.txt", "engine-node.txt"]) {
-    const src = join(srcScripts, name);
-    if (existsSync(src)) copyFileSync(src, join(scriptsDir, name));
+  fs.copyFileSync(launcher, staged);
+  fs.chmodSync(staged, 0o755);
+  for (const f of ["orch-launcher.sh", "engine.txt", "engine-node.txt"]) {
+    if (fs.existsSync(join(srcScripts, f)))
+      fs.copyFileSync(join(srcScripts, f), join(scriptsDir, f));
   }
-  copyFileSync(bundle, join(scriptsDir, "engine.mjs"));
-  for (const name of ["catalog.yaml", "assets", "references"]) {
-    const src = join(dirname(srcScripts), name);
-    if (existsSync(src)) symlinkSync(src, join(skillDir, name));
+  fs.copyFileSync(bundle, join(scriptsDir, "engine.mjs"));
+  for (const f of ["catalog.yaml", "assets", "references"]) {
+    const src = join(dirname(srcScripts), f);
+    if (fs.existsSync(src)) fs.symlinkSync(src, join(skillDir, f));
   }
-  return staged;
-}
-
-function setupSandbox(scratch: string, bundle: string, launcher: string): Sandbox {
-  const binDir = join(scratch, "bin");
-  const trapDir = join(scratch, "trap-bin");
-  const marker = join(scratch, "python-called.log");
-  const homeDir = join(scratch, "home");
-  const tmpDir = join(scratch, "tmp");
-  const workDir = join(scratch, "work");
-  for (const d of [homeDir, tmpDir, workDir]) mkdirSync(d, { recursive: true });
-  buildBin(binDir, trapDir, marker);
-  const staged = stageSkill(scratch, bundle, launcher);
-  const baseEnv: NodeJS.ProcessEnv = {
-    PATH: binDir,
-    HOME: homeDir,
-    TMPDIR: tmpDir,
-    AO_OFFLINE: "1",
-    LC_ALL: "C",
-  };
   return {
     scratch,
     binDir,
     trapDir,
+    stageDir,
     marker,
     homeDir,
     tmpDir,
     workDir,
     staged,
-    baseEnv,
-    fullRoots: [repoRoot, workDir, tmpDir],
-    shallowRoots: [...new Set([tmpdir(), "/dev/shm"])],
+    stagedBundle: join(scriptsDir, "engine.mjs"),
+    baseEnv: { PATH: binDir, HOME: homeDir, TMPDIR: tmpDir, AO_OFFLINE: "1", LC_ALL: "C" },
+    roots: [...new Set([repoRoot, workDir, tmpDir, tmpdir(), "/dev/shm", "/var/tmp"])],
     realHome: process.env.HOME,
-    skip: new Set<string>([scratch, homeDir, marker]),
+    skip: new Set([scratch, homeDir, marker]),
   };
 }
 
-function fatalReasons(
+function markerIssue(marker: string): string | undefined {
+  if (!fs.existsSync(marker)) return "tampered trap marker (deleted)";
+  if (!fs.lstatSync(marker).isFile()) return "tampered trap marker (not a regular file)";
+  const text = fs.readFileSync(marker, "utf8").trim();
+  return text === "" ? undefined : `attempted to run Python: ${text}`;
+}
+
+function findRecord(dir: string, cmd: string): { stage?: unknown; defer?: unknown } | undefined {
+  if (!fs.existsSync(dir)) return undefined;
+  for (const name of fs.readdirSync(dir)) {
+    const full = join(dir, name);
+    if (fs.lstatSync(full).isDirectory()) {
+      const hit = findRecord(full, cmd);
+      if (hit !== undefined) return hit;
+    } else if (name.endsWith(".jsonl")) {
+      for (const line of fs.readFileSync(full, "utf8").split(/\r?\n/u)) {
+        if (line.trim() === "") continue;
+        const row = JSON.parse(line) as { command?: string; stage?: unknown; defer?: unknown };
+        if (row.command === cmd) return row;
+      }
+    }
+  }
+  return undefined;
+}
+
+function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): string | undefined {
+  const xf = entry.xfail;
+  if (xf === undefined) return undefined;
+  const probeHome = fs.mkdtempSync(join(sb.scratch, "probe-"));
+  try {
+    spawnSync(process.execPath, [sb.stagedBundle, ...args], {
+      cwd: entry.cwd ?? sb.workDir,
+      env: {
+        ...sb.baseEnv,
+        ...entry.env,
+        HOME: probeHome,
+        AO_ENGINE: "hybrid",
+        AO_PYTHON_CLI: join(sb.workDir, "missing.py"),
+      },
+      encoding: "utf8",
+      timeout: TIMEOUT_MS,
+    });
+    const rec = findRecord(join(probeHome, ".local/state/agent-orchestration"), entry.command);
+    if (rec === undefined) return "xfail reason mismatch (no hybrid record)";
+    if (rec.stage !== xf.hybridStage || rec.defer !== xf.hybridDefer) {
+      return `xfail reason mismatch (got stage=${String(rec.stage)} defer=${JSON.stringify(rec.defer)})`;
+    }
+    return undefined;
+  } finally {
+    fs.rmSync(probeHome, { recursive: true, force: true });
+  }
+}
+
+function checkFatal(
   run: SpawnSyncReturns<string>,
   combined: string,
   marker: string,
   leaks: readonly string[],
+  snapErr: string | undefined,
 ): string[] {
-  const fatal: string[] = [];
-  if (run.error !== undefined) fatal.push(`spawn error: ${run.error.message}`);
-  if (run.status === null) fatal.push("process terminated by signal or timeout");
-  if (combined.includes(PY_TB)) fatal.push("printed Python traceback");
-  if (combined.includes("\n    at ")) fatal.push("printed JS stack trace");
-  const trapLog = existsSync(marker) ? readFileSync(marker, "utf8").trim() : "";
-  if (trapLog !== "") fatal.push(`attempted to run Python: ${trapLog}`);
-  if (leaks.length > 0) fatal.push(`wrote outside HOME: ${leaks.slice(0, 5).join(", ")}`);
-  return fatal;
+  const out: string[] = [];
+  if (snapErr !== undefined) out.push(snapErr);
+  if (run.error !== undefined) out.push(`spawn error: ${run.error.message}`);
+  if (run.status === null) out.push("process terminated by signal or timeout");
+  if (combined.includes("Traceback (most recent call last):")) out.push("printed Python traceback");
+  if (combined.includes("\n    at ")) out.push("printed JS stack trace");
+  const bad = markerIssue(marker);
+  if (bad !== undefined) out.push(bad);
+  if (leaks.length > 0) out.push(`wrote outside HOME: ${leaks.slice(0, 5).join(", ")}`);
+  return out;
 }
 
-function contractReasons(
+function checkContract(
   entry: CommandCase,
   run: SpawnSyncReturns<string>,
   combined: string,
-  homeDir: string,
+  home: string,
 ): string[] {
-  const reasons: string[] = [];
-  if (run.status !== entry.expectedExit) {
-    reasons.push(`exit ${run.status ?? "null"}, expected ${entry.expectedExit}`);
-  }
-  if (entry.expectOutput !== "" && !combined.includes(entry.expectOutput)) {
-    reasons.push(`missing output: ${JSON.stringify(entry.expectOutput)}`);
-  }
-  if (combined.includes(PY_DISP)) reasons.push("fell back to missing Python dispatcher");
+  const out: string[] = [];
+  if (run.status !== entry.expectedExit) out.push(`exit ${run.status ?? "null"}`);
+  if (entry.expectOutput !== "" && !combined.includes(entry.expectOutput))
+    out.push("missing output");
+  if (combined.includes("Cannot run Python dispatcher:")) out.push("Python dispatcher fallback");
   for (const rel of entry.expectHomeFiles ?? []) {
-    if (!existsSync(join(homeDir, rel))) reasons.push(`missing HOME file: ${rel}`);
+    if (!fs.existsSync(join(home, rel))) out.push(`missing HOME file: ${rel}`);
   }
-  return reasons;
+  return out;
 }
 
-function reportRow(
+function report(
+  sb: Sb,
   entry: CommandCase,
+  args: readonly string[],
   run: SpawnSyncReturns<string>,
-  combined: string,
   fatal: readonly string[],
   contract: readonly string[],
 ): Verdict {
+  const combined = `${run.stdout}${run.stderr}`;
   if (fatal.length > 0) {
     console.error(`FAIL ${entry.command}: ${fatal.join("; ")} | ${firstLine(combined)}`);
     return "fail";
@@ -222,45 +234,57 @@ function reportRow(
     console.log(`xpass: remove the xfail for ${entry.command} (${xf.reason})`);
     return "xpass";
   }
-  if (run.status === xf.exit && run.stdout === xf.stdout && run.stderr === xf.stderr) {
+  const sigOk = run.status === xf.exit && run.stdout === xf.stdout && run.stderr === xf.stderr;
+  const mismatch = sigOk ? verifyHybrid(sb, entry, args) : "xfail signature mismatch";
+  if (mismatch === undefined) {
     console.log(`XFAIL ${entry.command}: ${xf.reason}`);
     return "xfail";
   }
-  console.error(`FAIL ${entry.command}: xfail signature mismatch | ${firstLine(combined)}`);
+  console.error(`FAIL ${entry.command}: ${mismatch} | ${firstLine(combined)}`);
   return "fail";
 }
 
-function runRow(sb: Sandbox, entry: CommandCase, ledger: string): Verdict {
-  const before = snapshotAll(sb.fullRoots, sb.shallowRoots, sb.realHome, sb.skip);
+function runRow(sb: Sb, entry: CommandCase, ledger: string, prot: Map<string, string>): Verdict {
+  const before = snapshotAll(sb.roots, sb.realHome, sb.skip);
   const args = [entry.command, ...entry.args.map((a) => a.replaceAll("{ledger}", ledger))];
-  const runEnv: NodeJS.ProcessEnv = {
-    ...sb.baseEnv,
-    ...entry.env,
-    PATH: entry.xfail === undefined ? `${sb.binDir}:${sb.trapDir}` : sb.binDir,
-  };
   const run = spawnSync("sh", [sb.staged, ...args], {
     cwd: entry.cwd ?? sb.workDir,
-    env: runEnv,
+    env: {
+      ...sb.baseEnv,
+      ...entry.env,
+      PATH: entry.xfail === undefined ? `${sb.binDir}:${sb.trapDir}` : sb.binDir,
+    },
     input: entry.stdin,
     encoding: "utf8",
     timeout: TIMEOUT_MS,
   });
+  const after = snapshotAll(sb.roots, sb.realHome, sb.skip);
+  const leaks = [...diffMaps(before.map, after.map), ...diffMaps(prot, hashProtected(sb))];
   const combined = `${run.stdout}${run.stderr}`;
-  const leaks = diffMaps(before, snapshotAll(sb.fullRoots, sb.shallowRoots, sb.realHome, sb.skip));
-  const fatal = fatalReasons(run, combined, sb.marker, leaks);
-  const contract = contractReasons(entry, run, combined, sb.homeDir);
-  return reportRow(entry, run, combined, fatal, contract);
+  return report(
+    sb,
+    entry,
+    args,
+    run,
+    checkFatal(run, combined, sb.marker, leaks, before.error ?? after.error),
+    checkContract(entry, run, combined, sb.homeDir),
+  );
 }
 
 function runSmoke(bundle: string, launcher: string): number {
   const major = Number(process.versions.node.split(".")[0]);
-  if (!Number.isInteger(major) || major < 26) {
+  if (!Number.isInteger(major) || major < 26)
     throw new Error(`Node 26+ required (v${process.versions.node})`);
+  for (const [p, label] of [
+    [bundle, "bundle"],
+    [launcher, "launcher"],
+  ] as const) {
+    fs.accessSync(p, fs.constants.R_OK);
+    const info = fs.statSync(p);
+    if (!info.isFile() || info.size === 0) throw new Error(`${label} is missing or empty: ${p}`);
   }
-  assertFile(bundle, "bundle");
-  assertFile(launcher, "launcher");
-  const scratch = mkdtempSync(join(tmpdir(), "ao-no-python-"));
-  const cleanup = () => rmSync(scratch, { recursive: true, force: true });
+  const scratch = fs.mkdtempSync(join(tmpdir(), "ao-no-python-"));
+  const cleanup = () => fs.rmSync(scratch, { recursive: true, force: true });
   const onSignal = () => {
     cleanup();
     process.exitCode = 130;
@@ -279,9 +303,10 @@ function runSmoke(bundle: string, launcher: string): number {
       console.error(`FAIL sandbox: Python must not be on PATH (found: ${probe.stdout.trim()})`);
       return 1;
     }
+    const prot = hashProtected(sb);
     const ledger = join(sb.homeDir, "ledger.jsonl");
     const counts: Record<Verdict, number> = { pass: 0, xfail: 0, xpass: 0, fail: 0 };
-    for (const entry of COMMANDS) counts[runRow(sb, entry, ledger)] += 1;
+    for (const entry of COMMANDS) counts[runRow(sb, entry, ledger, prot)] += 1;
     console.log(
       `no-python bundle smoke (node v${process.versions.node}): ${counts.pass} pass, ${counts.xfail} xfail, ${counts.xpass} xpass, ${counts.fail} fail`,
     );

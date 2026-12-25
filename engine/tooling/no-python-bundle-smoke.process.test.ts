@@ -69,7 +69,7 @@ await test("F3: rejects xfail row whose real hybrid reason differs", () => {
       'import { mkdirSync, appendFileSync } from "node:fs"; import { join } from "node:path";\n' +
         'if (process.env.AO_ENGINE === "hybrid") {\n' +
         '  const d = join(process.env.HOME ?? "", ".local/state/agent-orchestration");\n' +
-        '  mkdirSync(d, { recursive: true });\n' +
+        "  mkdirSync(d, { recursive: true });\n" +
         '  appendFileSync(join(d, "slice.jsonl"), JSON.stringify({ command: process.argv[2], stage: 99, defer: "wrong" }) + "\\n");\n' +
         '}\nconsole.error("Cannot run Python dispatcher: spawn python3 ENOENT");\nprocess.exitCode = 1;\n',
     );
