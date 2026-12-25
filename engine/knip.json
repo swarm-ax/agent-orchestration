@@ -2,6 +2,8 @@
   "entry": [
     "src/*/entry.ts!",
     "src/commands/assets/entry.ts!",
+    "src/commands/assets/failure-args.ts!",
+    "src/commands/assets/failure-ledger.ts!",
     "src/commands/assets/followups-edit.ts!",
     "src/native.ts!",
     "src/index-store/fixture.ts",
