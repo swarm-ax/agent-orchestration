@@ -8,6 +8,18 @@ import { importTable } from "./projection.ts";
 import { blankIndentedHeadings, extractPlanRepo, lookupByRef } from "./queries.ts";
 
 const clock = nextClock("test", 10);
+// Scan growth is checked as the ratio of the CPU time of an input to that of 1/SCAN_STEP of it. A linear scan costs
+// about SCAN_STEP times as much, up to 3x that on the largest inputs (JIT and GC: 14x to 47x measured on cores pinned
+// under 2x oversubscription). A quadratic scan that rescans the prefix per candidate costs 48x to 230x depending on the
+// input, and 190x or more on its worst input in every run. The limit is the geometric middle of the worst linear run
+// (47) and the weakest quadratic run (190).
+const SCAN_STEP = 16;
+const SCAN_RATIO_LIMIT = 95;
+// The engine scans several times faster than Python, so the inputs are made SCAN_SCALE times larger than the sizes
+// below (make(1 / SCAN_SCALE)) to keep the small side above timer and JIT noise.
+const SCAN_SCALE = 4;
+const SCAN_MIN_CPU_MS = 20;
+const SCAN_MAX_CPU_MS = 1000;
 
 function item(values: Record<string, string>): PlanItem {
   return {
@@ -351,47 +363,87 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     ).matches.map((m) => m.id),
     ["a"],
   );
-  for (const [sample, expected] of [
-    ['[issue](https://github.com/acme/alpha/issues/42 "Title")', ["a"]],
-    ['[issue](https://github.com/acme/alpha/issues/42 "a)b")', ["a"]],
-    ["[issue](https://github.com/acme/alpha/issues/42", []],
-    ["[#42](https://gitlab.example/acme/alpha?project=acme/alpha #42)", []],
-    ["[".repeat(5000), []],
-    ["[".repeat(5000) + "]", []],
-    ["[a](x ".repeat(1000), []],
-    ["[x](<".repeat(8000), []],
-    ["[x](<".repeat(8000) + ">", []],
-    ["[x](a".repeat(8000), []],
-    ["[x](a".repeat(8000) + ")", []],
-    ["[x](a()".repeat(8000), []],
-    ["[x](a (".repeat(4000) + ")", []],
-    ["[x](a".repeat(32000) + " ".repeat(32000) + "z", []],
-    ["[x](a (".repeat(32000) + ")" + " ".repeat(32000) + "z", []],
-    ["[x] ".repeat(4000), []],
-    ["`".repeat(20000), []],
-    ["[`".repeat(8000) + "]", []],
-    ["[[".repeat(8000), []],
-    ["[a".repeat(8000) + "]", []],
-    ['[a](x "`") '.repeat(2000) + "[b `c`]", []],
-    ["[fix [a](https://x.com/ ".repeat(4000) + "](https://gitlab/z)", []],
-    ["[fix [a](https://x.com/ b".repeat(4000) + "]", []],
-    ["[fix [a](https://x.com/ ".repeat(4000) + ")".repeat(4000), []],
-    ["a/b#1 ".repeat(64000), []],
-    ["github.com/a/b#1 ".repeat(32000), []],
-    ["https://gitlab/a/b ".repeat(32000), []],
-    ["https://example.com/" + ")".repeat(40000), []],
-    ["https://example.com/" + "]".repeat(40000), []],
-    ["https://example.com/" + "}".repeat(40000), []],
-  ] as const) {
-    const start = performance.now();
-    const got = lookupByRef(
+  const cpuMs = (sample: string) => {
+    const start = process.cpuUsage();
+    const ids = lookupByRef(
       { a: item({ state: "pending", item: "Work", prIssue: sample }) },
       "acme/alpha#42",
       ["a"],
       "other/beta",
     ).matches.map((m) => m.id);
-    const elapsedMs = performance.now() - start;
-    assert.ok(elapsedMs < 500, `slow scan (${elapsedMs.toFixed(1)}ms) on ${sample.slice(0, 40)}`);
-    assert.deepEqual(got, [...expected], sample.slice(0, 40));
+    const used = process.cpuUsage(start);
+    return { ms: (used.user + used.system) / 1000, ids };
+  };
+  // Best of 3 CPU times per side, small and full interleaved so that both see the same load; stops early when the
+  // full scan alone is over SCAN_MAX_CPU_MS, which the caller then fails.
+  const measure = (full: string, small: string) => {
+    let fullMs = Infinity;
+    let smallMs = Infinity;
+    let ids: string[] = [];
+    for (let run = 0; run < 3; run++) {
+      smallMs = Math.min(smallMs, cpuMs(small).ms);
+      const scanned = cpuMs(full);
+      fullMs = Math.min(fullMs, scanned.ms);
+      ids = scanned.ids;
+      if (fullMs > SCAN_MAX_CPU_MS) break;
+    }
+    return { fullMs, smallMs, ids };
+  };
+  const cases = [
+    [() => '[issue](https://github.com/acme/alpha/issues/42 "Title")', ["a"]],
+    [() => '[issue](https://github.com/acme/alpha/issues/42 "a)b")', ["a"]],
+    [() => "[issue](https://github.com/acme/alpha/issues/42", []],
+    [() => "[#42](https://gitlab.example/acme/alpha?project=acme/alpha #42)", []],
+    [(size: number) => "[".repeat(5000 / size), []],
+    [(size: number) => "[".repeat(5000 / size) + "]", []],
+    [(size: number) => "[a](x ".repeat(1000 / size), []],
+    [(size: number) => "[x](<".repeat(8000 / size), []],
+    [(size: number) => "[x](<".repeat(8000 / size) + ">", []],
+    [(size: number) => "[x](a".repeat(8000 / size), []],
+    [(size: number) => "[x](a".repeat(8000 / size) + ")", []],
+    [(size: number) => "[x](a()".repeat(8000 / size), []],
+    [(size: number) => "[x](a (".repeat(4000 / size) + ")", []],
+    [(size: number) => "[x](a".repeat(32000 / size) + " ".repeat(32000 / size) + "z", []],
+    [(size: number) => "[x](a (".repeat(32000 / size) + ")" + " ".repeat(32000 / size) + "z", []],
+    [(size: number) => "[x] ".repeat(4000 / size), []],
+    [(size: number) => "`".repeat(20000 / size), []],
+    [(size: number) => "[`".repeat(8000 / size) + "]", []],
+    [(size: number) => "[[".repeat(8000 / size), []],
+    [(size: number) => "[a".repeat(8000 / size) + "]", []],
+    [(size: number) => '[a](x "`") '.repeat(2000 / size) + "[b `c`]", []],
+    [(size: number) => "[fix [a](https://x.com/ ".repeat(4000 / size) + "](https://gitlab/z)", []],
+    [(size: number) => "[fix [a](https://x.com/ b".repeat(4000 / size) + "]", []],
+    [
+      (size: number) => "[fix [a](https://x.com/ ".repeat(4000 / size) + ")".repeat(4000 / size),
+      [],
+    ],
+    [(size: number) => "a/b#1 ".repeat(64000 / size), []],
+    [(size: number) => "github.com/a/b#1 ".repeat(32000 / size), []],
+    [(size: number) => "https://gitlab/a/b ".repeat(32000 / size), []],
+    [(size: number) => "https://example.com/" + ")".repeat(40000 / size), []],
+    [(size: number) => "https://example.com/" + "]".repeat(40000 / size), []],
+    [(size: number) => "https://example.com/" + "}".repeat(40000 / size), []],
+  ] as const;
+  // Untimed warm-up, so that the JIT has compiled the scanner before the first timed scan.
+  for (const [make] of cases) {
+    cpuMs(make(8 / SCAN_SCALE));
+    cpuMs(make(8 / SCAN_SCALE));
+  }
+  for (const [make, expected] of cases) {
+    const sample = make(1 / SCAN_SCALE);
+    const { fullMs, smallMs, ids } = measure(sample, make(SCAN_STEP / SCAN_SCALE));
+    assert.ok(
+      fullMs <= SCAN_MAX_CPU_MS,
+      `scan used ${fullMs.toFixed(0)} ms CPU (over ${SCAN_MAX_CPU_MS} ms): not linear on ${sample.slice(0, 40)}`,
+    );
+    assert.deepEqual(ids, [...expected], sample.slice(0, 40));
+    // One ratio, at most 6 scans per input, no retry. Inputs too cheap to time are not checked.
+    if (fullMs >= SCAN_MIN_CPU_MS) {
+      const ratio = fullMs / Math.max(smallMs, 0.1);
+      assert.ok(
+        ratio < SCAN_RATIO_LIMIT,
+        `${SCAN_STEP}x the input took ${ratio.toFixed(1)}x the CPU on ${sample.slice(0, 40)}`,
+      );
+    }
   }
 });

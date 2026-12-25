@@ -261,16 +261,23 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         self.assertEqual(empty.returncode, 0, empty.stdout + empty.stderr)
         self.assertIn("report", empty.stdout)
 
+    # The scan-growth check compares the CPU time of an input with that of 1/SCAN_STEP of it. A linear scan costs about
+    # SCAN_STEP times as much (10x to 24x measured on cores pinned under 2x oversubscription), a quadratic scan that
+    # rescans the prefix per candidate 53x to 200x. The limit is the geometric middle of the two ranges.
+    SCAN_STEP = 16
+    SCAN_RATIO_LIMIT = 36
+    SCAN_MIN_CPU = 0.02
+
     @staticmethod
     def _scan_cpu(qmod, sample):
-        """CPU time of a scan of `sample` and the matched IDs; a slow scan is repeated twice and the best kept."""
+        """Best CPU time of 3 scans of `sample` (one when the first is already over a second) and the matched IDs."""
         best = None
         for _ in range(3):
             t0 = time.process_time()
             got = [r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": sample}], "acme/alpha#42", default_repo="other/beta")]
             elapsed = time.process_time() - t0
             best = elapsed if best is None else min(best, elapsed)
-            if best < 0.25:
+            if best > 1.0:
                 break
         return best, got
 
@@ -423,6 +430,7 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             (lambda size: "[fix [a](https://x.com/ b" * (4000 // size) + "]", []),
             (lambda size: "[fix [a](https://x.com/ " * (4000 // size) + ")" * (4000 // size), []),
             (lambda size: "a/b#1 " * (64000 // size), []),
+            (lambda size: "github.com/a/b#1 " * (32000 // size), []),
             (lambda size: "https://example.com/" + ")" * (40000 // size), []),
             (lambda size: "https://example.com/" + "]" * (40000 // size), []),
             (lambda size: "https://example.com/" + "}" * (40000 // size), []),
@@ -431,12 +439,12 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             elapsed, got = self._scan_cpu(qmod, sample)
             self.assertLess(elapsed, 1.0, f"scan used {elapsed:.3f}s CPU on {sample[:40]!r}")
             self.assertEqual(got, expected_ids, sample[:40])
-            # A slow runner scales both sides of a ratio, so linear growth is checked as one:
-            # a quarter of the input must cost over an eighth of the full scan (linear is a quarter,
-            # quadratic a sixteenth). A scan too cheap to time is not checked.
-            if elapsed >= 0.05:
-                quarter, _ = self._scan_cpu(qmod, make(4))
-                self.assertLess(elapsed, 8 * max(quarter, 0.005), f"4x the input took {elapsed / max(quarter, 0.005):.1f}x the CPU on {sample[:40]!r}")
+            # Best-of-3 CPU times, one ratio, at most 6 scans per input and no retry. Inputs under SCAN_MIN_CPU are too
+            # cheap to time and are not checked.
+            if elapsed >= self.SCAN_MIN_CPU:
+                small, _ = self._scan_cpu(qmod, make(self.SCAN_STEP))
+                ratio = elapsed / max(small, 1e-4)
+                self.assertLess(ratio, self.SCAN_RATIO_LIMIT, f"{self.SCAN_STEP}x the input took {ratio:.1f}x the CPU on {sample[:40]!r}")
 
         for idx, (cell, extra_tail) in enumerate((
             ('[acme/alpha#42](https://gitlab/team/app "Bug")', ""),
