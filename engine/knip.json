@@ -15,6 +15,7 @@
     "src/lifecycle-hook-cli.ts!",
     "src/commands/assets/transaction.ts!",
     "tooling/guard/pre-tool-use.mjs!",
+    "tooling/ci-edit-reuse.ts",
     "tooling/projection-parity.ts",
     "tooling/daemon-client-probe.ts",
     "tooling/policy-native-probe.ts",
