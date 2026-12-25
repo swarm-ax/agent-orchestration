@@ -130,7 +130,10 @@ function sandbox(spec: Case): Sandbox {
     const tip = spec.head === "here" ? git("rev-parse", "HEAD") : before;
     git("update-ref", "refs/remotes/origin/main", tip);
     git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-    for (const row of spec.rows ?? []) if (row.base === "$TIP") row.base = tip;
+    for (const row of spec.rows ?? []) {
+      if (row.base === "$TIP") row.base = tip;
+      if (row.head === "$HEAD") row.head = git("rev-parse", "HEAD");
+    }
     const written = (spec.rows ?? []).map((row) => `${JSON.stringify(row)}\n`);
     writeFileSync(join(home, "ledger.jsonl"), written.join(""));
   }
@@ -415,7 +418,11 @@ const deferred: readonly Defer[] = [
   {
     name: "a local plan that could move here",
     call: { ref: PULL },
-    rows: [implementation("$TIP")],
+    rows: ["implementation", "review-round"].map((event) => ({
+      ...implementation("$TIP"),
+      event,
+      head: "$HEAD",
+    })),
     head: "before",
     reason: "a local plan may move its rounds here",
   },

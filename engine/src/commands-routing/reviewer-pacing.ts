@@ -55,6 +55,25 @@ export function partitions(pool: YamlMap): boolean {
   );
 }
 
+/** `_window_seconds` of a monthly window: back to the same day of the month before, or to that
+ * month's last day, on the calendar of the reset's own offset. `resets` has parsed already. */
+function monthly(resets: string): number | undefined {
+  const text = strip(resets);
+  const [year, month, day] = [text.slice(0, 4), text.slice(5, 7), text.slice(8, 10)].map(Number);
+  if (year === 1 && month === 1) return undefined;
+  const previous = new Date(0);
+  // Day zero is the last day of the month before.
+  previous.setUTCFullYear(year ?? 0, (month ?? 0) - 1, 0);
+  return Math.max(previous.getUTCDate(), day ?? 0) * DAY;
+}
+
+function length(label: string, resets: YamlValue | undefined): number | undefined {
+  if (label === "monthly") return typeof resets === "string" ? monthly(resets) : undefined;
+  const match = DURATION.exec(label);
+  if (match === null) return undefined;
+  return Number(match[1]) * (SECONDS[match[2] ?? ""] ?? 0) * 1000;
+}
+
 type Reading = {
   used: number;
   duration: number;
@@ -72,13 +91,11 @@ function reading(scope: YamlMap, window: YamlMap, now: models.Now): Reading | un
   const given = window.get("window");
   const raw = typeof given === "string" ? strip(given).toLowerCase() : "";
   const label = ALIASES.get(raw) ?? raw;
-  if (label === "monthly") deferNow("a monthly window");
   const reset = models.parseTime(window.get("resets_at"), now);
   const at = window.has("observed_at") ? window.get("observed_at") : scope.get("observed_at");
   const observed = models.parseTime(at, now);
-  const match = DURATION.exec(label);
-  if (reset === undefined || observed === undefined || match === null) return undefined;
-  const duration = Number(match[1]) * (SECONDS[match[2] ?? ""] ?? 0) * 1000;
+  const duration = length(label, window.get("resets_at"));
+  if (reset === undefined || observed === undefined || duration === undefined) return undefined;
   const unprobed = models.truthy(scope.get("unprobed"));
   return { used, duration, reset, observed, unprobed };
 }

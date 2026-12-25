@@ -77,8 +77,11 @@ type Case = {
   locked?: boolean;
   /** A checkout at `../other` whose `AGENTS.md` cannot be read. */
   broken?: "mode" | "directory" | "dangling";
-  /** A remote `HEAD` the checkout has moved past; `$TIP` in a row or line is its commit. */
+  /** A remote `HEAD` the checkout has moved past; `$TIP` in a row or line is its commit, `$HEAD`
+   * the checkout's and `$SIDE` one outside its history. */
   moved?: boolean;
+  /** A second remote whose `HEAD` names the checkout's commit. */
+  forked?: boolean;
   /** More of the call's environment, for both sides. */
   env?: Record<string, string>;
   /** Files under the home, beside the assets. */
@@ -136,8 +139,9 @@ function sandbox(spec: Case): Sandbox {
   writeFileSync(join(home, "assets.yaml"), spec.assets ?? ASSETS);
   const env = environment(home);
   spawnSync("git", ["init", "-q"], { cwd: work, env });
-  const tip = spec.moved === true ? movedPast(work, env) : "";
-  const tipped = (text: string): string => text.replaceAll("$TIP", tip);
+  const commits = spec.moved === true ? movedPast(work, env, spec.forked === true) : {};
+  const tipped = (text: string): string =>
+    Object.entries(commits).reduce((out, [name, sha]) => out.replaceAll(name, sha), text);
   const rows = (spec.rows ?? []).map((row) => tipped(`${JSON.stringify(row)}\n`));
   const damaged = spec.damaged === undefined ? "" : tipped(`${spec.damaged.line}\n`);
   const archived = spec.damaged?.archive === true;
@@ -162,7 +166,11 @@ function sandbox(spec: Case): Sandbox {
 }
 
 /** The commit `origin/HEAD` names, left one behind the checkout's own `HEAD`. */
-function movedPast(cwd: string, env: Record<string, string | undefined>): string {
+function movedPast(
+  cwd: string,
+  env: Record<string, string | undefined>,
+  forked: boolean,
+): Record<string, string> {
   const git = (...args: string[]): string =>
     spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], {
       cwd,
@@ -174,7 +182,13 @@ function movedPast(cwd: string, env: Record<string, string | undefined>): string
   git("update-ref", "refs/remotes/origin/main", tip);
   git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   git("commit", "-q", "--allow-empty", "-m", "work");
-  return tip;
+  const head = git("rev-parse", "HEAD");
+  if (forked) {
+    git("update-ref", "refs/remotes/fork/main", head);
+    git("symbolic-ref", "refs/remotes/fork/HEAD", "refs/remotes/fork/main");
+  }
+  const side = git("commit-tree", `${tip}^{tree}`, "-p", tip, "-m", "side");
+  return { $TIP: tip, $HEAD: head, $SIDE: side };
 }
 
 function breakPolicy(
@@ -254,7 +268,80 @@ function both(spec: Case) {
   }
 }
 
+const stamp = (hours: number): string =>
+  `${new Date(Date.now() + hours * 3_600_000).toISOString().slice(0, 19)}+00:00`;
+
+/** A Codex pool with one monthly window, its reset written as given. */
+const monthlyPool = (used: number, resets: string | undefined): string =>
+  `${ASSETS}    windows:\n      - {window: monthly, used_percent: ${used}, observed_at: "${stamp(-0.1)}"${
+    resets === undefined ? "" : `, resets_at: ${resets}`
+  }}\n`;
+
+const granting = (...entries: string[]): string =>
+  `${ASSETS}preferences:\n  approved_emergency:\n${entries.map((entry) => `    - ${entry}\n`).join("")}`;
+const HARD = "{complexity: [hard, frontier], risk: [high]}";
+const OFFERS = ["--available", "claude:claude-fable-5-2,codex:gpt-6-2-sol"];
+const reviewed = (implemented: string, seen: string, base = "$TIP"): readonly Row[] => [
+  { event: "implementation", ...planned(implemented, base) },
+  { ...round(0, "cut-a"), base, head: seen },
+];
+const planned = (head: string, base: string): Row => {
+  const { event: _event, round: _round, outcome: _outcome, ...row } = round(0, "cut-a");
+  return { ...row, base, head };
+};
+
 export const answered: readonly Case[] = [
+  ...[
+    ["near its reset", 30, `"${stamp(24)}"`],
+    ["early in its month", 5, `"${stamp(24 * 27)}"`],
+    ["with a reset date", 30, `"${stamp(48).slice(0, 10)}"`],
+    ["without a reset", 30, undefined],
+    ["with a reset that is no date", 30, '"soon"'],
+    ["with a reset past a month's end", 30, '"2027-02-30T00:00:00+00:00"'],
+  ].map(([label, used, resets]) => ({
+    name: `a monthly window ${String(label)}`,
+    assets: monthlyPool(Number(used), resets === undefined ? undefined : String(resets)),
+  })),
+  ...[
+    ["for an offered model", granting("claude-fable-5-2")],
+    ["for one of its efforts", granting("claude-fable-5-2@max")],
+    ["for a pool's models", granting('"claude:*"')],
+    ["for another pool's models", granting('"gm:*"')],
+    ["on this call", granting("{target: claude-fable-5-2, when: {risk: [low]}}")],
+    ["off this call", granting(`{target: claude-fable-5-2, when: ${HARD}}`)],
+    ["Python drops", granting("claude-fable-9", "{target: claude-fable-5-2, tier: fast}")],
+  ].flatMap(([label, assets]) =>
+    ["standard", "hard"].map((complexity) => ({
+      name: `an approval ${String(label)} at ${complexity} work`,
+      assets: String(assets),
+      args: [...ROLE, "--ref", "#7", ...OFFERS, "--complexity", complexity],
+    })),
+  ),
+  { name: "past a local plan: no remote HEAD", rows: reviewed("$HEAD", "$HEAD", "a".repeat(40)) },
+  {
+    name: "past a local plan: two remote HEADs",
+    moved: true,
+    forked: true,
+    rows: reviewed("$HEAD", "$HEAD"),
+  },
+  {
+    name: "past a local plan: an implementation with no review",
+    moved: true,
+    rows: reviewed("$HEAD", "$HEAD").slice(0, 1),
+  },
+  {
+    name: "past a local plan: a review on another base",
+    moved: true,
+    rows: [
+      ...reviewed("$HEAD", "$HEAD").slice(0, 1),
+      ...reviewed("$HEAD", "$HEAD", "$HEAD").slice(1),
+    ],
+  },
+  {
+    name: "past a local plan: an implementation outside this history",
+    moved: true,
+    rows: reviewed("$SIDE", "$SIDE"),
+  },
   { name: "a floor row" },
   { name: "the role left implicit", args: ["--ref", "#7"] },
   { name: "a receipt with a rubric", args: [...ROLE, "--ref", "item-1", ...RECEIPT] },
@@ -402,9 +489,18 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
   ...[false, true].map((archive) => ({
     name: `a local plan that could move here${archive ? ", from an archive" : ""}`,
     moved: true,
-    damaged: { line: '{"event":"implementation","repo":"orchard","base":"$TIP"}', archive },
+    rows: reviewed("$HEAD", "$HEAD"),
+    damaged: {
+      line: '{"event":"review-round","repo":"orchard","base":"$TIP","head":"$HEAD"}',
+      archive,
+    },
     reason: "a local plan may move its rounds here",
   })),
+  {
+    name: "an expired approval",
+    assets: granting("{target: claude-fable-5-2, until: 2026-01-01T00:00:00+00:00}"),
+    reason: "a pending grant",
+  },
   {
     name: "an owner question over a range",
     plan: planOf("yes: ship it?", "pending").replace("#7", "#1-#2 and #5-#9"),

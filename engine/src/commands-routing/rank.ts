@@ -157,10 +157,14 @@ export function quota(
   return { pool, group, state: state.status };
 }
 
-export function catalogSkip(found: Model | undefined, ladder: boolean): string | undefined {
+export function catalogSkip(
+  found: Model | undefined,
+  ladder: boolean,
+  approved = false,
+): string | undefined {
   if (found === undefined)
     return "not in catalog -> research once (references/research-unrated.md)";
-  if (found.get("cost") === "emergency") return "emergency, skipped";
+  if (found.get("cost") === "emergency" && !approved) return "emergency, skipped";
   if (ladder && found.get("coordinator") === true)
     return "coordinator mode excluded: adds a second coordinator under yours";
   if (found.get("rating") === "unrated")

@@ -8,7 +8,7 @@ import { type Scan, scanItem } from "../commands-dispatch/verdict-state.ts";
 import { capAction } from "../commands/review/report-lines.ts";
 import { repoNamer, requireRoot } from "./record-identity.ts";
 import type { SelectHost } from "./select-host.ts";
-import { deferPlanTransfer, type Item, itemOf, transferTip } from "./select-subject.ts";
+import { deferPlanChain, type Item, itemOf, transferTip } from "./select-subject.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export type HeldCall = { ref: string; repo?: string; repoDir?: string };
@@ -61,6 +61,8 @@ export type HeldItem = {
   item: Item;
   /** `transferTip` of the call's checkout, for an item with a number. */
   tip: string | undefined;
+  /** Where git answers about that tip. */
+  where: Parameters<typeof transferTip>[0];
   /** Python reads the repository policy only for its own repository or a named checkout. */
   own: boolean;
 };
@@ -83,14 +85,14 @@ export function heldItem(
   requireNoPause(host.plansDir, ref, item.number, label);
   const tip = item.number === undefined ? undefined : transferTip(where);
   const own = inside || (call.repo ?? "") === "" || repo === named("");
-  return { root, repo, item, tip, own };
+  return { root, repo, item, tip, where, own };
 }
 
 function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): SelectHold {
   const { ref } = call;
   const inside = (call.repoDir ?? "") !== "";
   const { root, repo, item, own } = at;
-  deferPlanTransfer(host.rows, at.tip);
+  deferPlanChain(host.rows, at.tip, at.where);
   // No order matters between the two: only `rows` holds rounds.
   const rows = [...host.rows, ...host.unranked].map((row) => ({ row }));
   const { rounds, round, other } = scanItem(rows, false, item);
