@@ -18,6 +18,9 @@ import { oneCallPlan } from "./once-plan.ts";
 import type { OneCallInput, OneCallPorts } from "./once-ports.ts";
 import { landingRetry } from "./queue-text.ts";
 
+const isStop = (value: OneCallInput["current"] | LandingStop): value is LandingStop =>
+  !(value instanceof Map);
+
 /** `gate.passed()`, after the queue or merge printed its outcome. */
 const PASSED: LandingStop = { rc: 0, action: null, recorded: null, lastReason: null, passed: true };
 
@@ -51,7 +54,7 @@ function execute(
     throw error;
   }
   // A ledger recheck that held.
-  if ("rc" in done) return done;
+  if (isStop(done)) return done;
   if (plan.advice !== null) {
     const advice = ports.landingAdvice(a, plan.head, plan.advice);
     if (advice !== "")

@@ -21,7 +21,11 @@ const isIndex = (key: string): boolean => INDEX.test(key) && Number(key) < 2 ** 
 /** Whether a JSON object holds an array index as a key, which a JavaScript object lists first. */
 function reordered(value: PyJson): boolean {
   if (isList(value)) return value.some(reordered);
-  return isDict(value) && [...value].some(([key, item]) => isIndex(key) || reordered(item));
+  if (!isDict(value)) return false;
+  for (const [key, item] of value) {
+    if (isIndex(key) || reordered(item)) return true;
+  }
+  return false;
 }
 
 /** A `ReadJson` value as `json.loads` gave it: its integers stay ints, other numbers are floats. */
@@ -43,7 +47,9 @@ function plain(value: PyJson): Json {
   if (value instanceof PyInt) throw new Defer("the core's range holds ints as JS numbers");
   if (isList(value)) return value.map(plain);
   if (!isDict(value)) return value;
-  return Object.fromEntries([...value].map(([key, item]) => [key, plain(item)]));
+  const entries: [string, Json][] = [];
+  for (const [key, item] of value) entries.push([key, plain(item)]);
+  return Object.fromEntries(entries);
 }
 
 /** The checked read as the core's range: the range check made its fields text, a bool and refs. */

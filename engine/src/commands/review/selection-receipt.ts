@@ -105,7 +105,9 @@ function score(value: PyJson, escalation: boolean): boolean {
   if (!numeric(capability) && !(escalation && capability === null)) return false;
   if (!value.has("measured_cost")) return true;
   const cost = value.get("measured_cost");
-  return Array.isArray(cost) && cost.every(numeric);
+  if (!Array.isArray(cost)) return false;
+  for (const item of cost as readonly PyJson[]) if (!numeric(item)) return false;
+  return true;
 }
 
 /** The rung, its candidates in order without repeats, and a score for each. */

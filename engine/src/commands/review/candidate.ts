@@ -56,7 +56,7 @@ function fields(bytes: Buffer, separator: number): Buffer[] {
 
 /** The changed paths of `diff-tree -z` output, with each new mode and object ID. */
 function changes(raw: Buffer): Entry[] {
-  const body = raw.at(-1) === 0 ? raw.subarray(0, -1) : raw;
+  const body = raw.length > 0 && raw[raw.length - 1] === 0 ? raw.subarray(0, -1) : raw;
   const parts = raw.length === 0 ? [] : fields(body, 0);
   if (parts.length % 2) throw new Unreadable();
   const entries: Entry[] = [];

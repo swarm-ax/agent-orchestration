@@ -62,7 +62,8 @@ function landingView(text: string): { view: string; numbers: boolean } | undefin
     return undefined;
   }
   if (assets !== null && !(assets instanceof Map)) return undefined;
-  const map: YamlMap = assets ?? new Map();
+  let map: YamlMap = new Map();
+  if (assets instanceof Map) map = assets;
   const numbers = { seen: false };
   const values = [...READ.map((key) => preference(map, key)), map.get("harnesses") ?? undefined];
   return {

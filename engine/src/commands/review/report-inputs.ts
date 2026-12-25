@@ -16,7 +16,8 @@ import { REVIEW_BLOCKING_CLASSES } from "./report.ts";
 import { runKey } from "./resolutions.ts";
 import { need, pyEquals, PythonRaises } from "./values.ts";
 
-const BLOCKING: readonly string[] = REVIEW_BLOCKING_CLASSES;
+const BLOCKING: string[] = [];
+for (const kind of REVIEW_BLOCKING_CLASSES) BLOCKING.push(kind);
 export const UNKNOWN_RUNG = "<provider:model@effort>";
 
 export interface InputHooks {

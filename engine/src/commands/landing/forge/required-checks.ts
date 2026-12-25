@@ -79,12 +79,16 @@ function outcome(read: () => string[]): Outcome {
 
 /** Whether both reads lead Python the same way: the same names returned, the same failed checks,
  * or a pending hold either way, which only names its checks once the deadline passes. */
+function holdKind(hold: Outcome["hold"]): "none" | "pending" | "failed" {
+  if (hold === undefined) return "none";
+  return hold instanceof PendingRequiredChecks ? "pending" : "failed";
+}
+
 function same(x: Outcome, y: Outcome): boolean {
   if (x.hold instanceof PendingRequiredChecks && y.hold instanceof PendingRequiredChecks)
     return true;
   return (
-    x.hold?.constructor === y.hold?.constructor &&
-    JSON.stringify(x.names) === JSON.stringify(y.names)
+    holdKind(x.hold) === holdKind(y.hold) && JSON.stringify(x.names) === JSON.stringify(y.names)
   );
 }
 
