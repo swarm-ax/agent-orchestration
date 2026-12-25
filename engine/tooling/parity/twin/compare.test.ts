@@ -388,6 +388,75 @@ void test("with Python's second run, only a mark its two runs show otherwise is 
   assert.deepEqual(found, STDOUT, "ids the call found");
 });
 
+void test("with Python's second run unlike its first but for how its marks show, none is excused", () => {
+  const s = START / 1000;
+  const at = (fraction: string, run: Run = {}): Run => ({
+    ...run,
+    stdout: `at ${s}.${fraction}\n`,
+  });
+  const [first, engine] = [at("123456"), at("5")];
+  assert.deepEqual(twice(first, engine, at("1")), [], "a second run alike but for its marks");
+  const kept = (text: string | Uint8Array, mode?: number) => ({
+    write: put("plans/kept", text, mode),
+  });
+  const filed = (run: Run) => [at("123456", run), at("5", run)] as const;
+  const dir: Write = (root) => {
+    mkdirSync(join(root, "plans", "kept"));
+  };
+  const drop: Write = (root) => {
+    rmSync(join(root, "plans", "p.md"));
+  };
+  const iso = `${new Date(START + 250).toISOString().slice(0, -1)}+00:00`;
+  const rows: [string, Run, Run, Run][] = [
+    ["an exit", first, engine, at("1", { exit: 1 })],
+    ["an exit and a literal", first, engine, { stdout: `error at ${s}.1\n`, exit: 1 }],
+    ["a literal", first, engine, { stdout: `error at ${s}.1\n` }],
+    ["stderr", first, engine, at("1", { stderr: "warned\n" })],
+    ["a file only the second run wrote", first, engine, at("1", kept("a\n"))],
+    ["a file only the second run removed", first, engine, at("1", { write: drop })],
+    ["a file the second run lacks", ...filed(kept("a\n")), at("1")],
+    ["a file the second run kept", ...filed({ write: drop }), at("1")],
+    ["a mode", ...filed(kept("a\n", 0o600)), at("1", kept("a\n", 0o644))],
+    ["bytes", ...filed(kept(new Uint8Array([0xff, 1]))), at("1", kept(new Uint8Array([0xff, 2])))],
+    ["a literal of a file", ...filed(kept("a\n")), at("1", kept("b\n"))],
+    ["a folder", ...filed(kept("a\n")), at("1", { write: dir })],
+    [
+      "a mark for a literal",
+      line(`at ${s}.123456 by x`),
+      line(`at ${s}.5 by x`),
+      line(`at ${s}.1 by ${U1}`),
+    ],
+    [
+      "a mark of another unit",
+      line(`${s}.123456 ${s}.25`),
+      line(`${s}.5 ${s}.25`),
+      line(`${s}.1 ${iso}`),
+    ],
+    [
+      "a second mark shown alike",
+      line(`${s}.123456 ${s}.25`),
+      line(`${s}.5 ${s}.5`),
+      line(`${s}.1 ${s}.25`),
+    ],
+    [
+      "a mark only the engine shows otherwise",
+      line(`${s}.25 ${s}.123456`),
+      line(`${s}.25 ${s}.5`),
+      line(`${s}.1 ${s}.123456`),
+    ],
+  ];
+  for (const [what, python, other, again] of rows)
+    assert.deepEqual(twice(python, other, again), STDOUT, what);
+  const two = twice(line(`${s}.123456 ${s}.25`), line(`${s}.5 ${s}.25`), line(`${s}.1 ${s}.75`));
+  assert.deepEqual(two, [], "marks Python's two runs show otherwise");
+});
+
+void test("a JSON pid is hidden only as an integer without leading zeros", () => {
+  assert.deepEqual(compare(line('{"pid":4242}'), line('{"pid":0}')), []);
+  for (const other of ["007", "-1", "1.5", "1e3", '"007"'])
+    assert.deepEqual(compare(line('{"pid":4242}'), line(`{"pid":${other}}`)), STDOUT, other);
+});
+
 void test("with Python's second run, a final newline, an empty text and a line end still count", () => {
   const out = (stdout: string) => ({ stdout });
   const rows = [
@@ -466,4 +535,26 @@ void test("with Python's second run, each side numbers its ids in step across wh
     content("plans/b.txt"),
     "a broken file after a file that matches",
   );
+  const [one, two] = [
+    files(`id=${U1}\n`, `x=${U3} y=${U1}\n`),
+    files(`id=${U2}\n`, `x=${U4} y=${U5}\n`),
+  ];
+  const lacking = { write: put("plans/b.txt", `x=${U6} y=${U7}\n`) };
+  assert.deepEqual(compare(one, two, null, new Set(), lacking), [
+    { where: "tree", path: "plans/b.txt", what: "content", line: 1 },
+  ]);
+  const b = "plans/b.txt";
+  const [shown, other] = [
+    side(`${U1}\n`, b, `x=${U3} y=${U1}\n`),
+    side(`${U2}\n`, b, `x=${U4} y=${U5}\n`),
+  ];
+  const silent = side("none\n", b, `x=${U6} y=${U7}\n`);
+  assert.deepEqual(
+    compare(shown, other, null, new Set(), silent),
+    content(b),
+    "an id stdout showed",
+  );
+  const again = side(`${U8}\n`, out, ran(U5));
+  const reused = compare(first, side(`${U1}\n`, out, ran(U1)), null, new Set(), again);
+  assert.deepEqual(reused, content(out), "an id both sides show alike, reused in a file");
 });

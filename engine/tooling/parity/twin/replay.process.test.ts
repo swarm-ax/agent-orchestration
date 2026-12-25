@@ -85,17 +85,20 @@ exec python3 -I "$AO_PYTHON_CLI" "$@"
 // from its environment, or a fresh id, fails with exit 3, writes a fresh id into its copy, and
 // dials the daemon unless told not to. It also prints a random token between two fixed lines, keeps
 // one in a file, drops a file with a random name, lists the dropped files, prints its time later on
-// the third copy, counts its calls in its copy, stalls on the third copy, stalls on its own copy for
-// `cutfirst`, and prints its time only after a pause on the third copy for `ahead`. Its engine
+// the third copy, counts its calls in its copy, prints its time at 5 decimals and stalls on the
+// third copy after printing it at 6 for `slow`, stalls on its own copy for `cutfirst`, and prints
+// its time only after a pause on the third copy for `ahead`. Its engine
 // prints the time or a fresh id, fails alike, defers the write, and dials alike; it prints its own
-// token, after the wrong last line for `badtoken`, keeps its own, answers `drop`, `slow`, `late`
-// and `bump` otherwise without writing, lists one file too many, answers `cutfirst` as the third
+// token, after the wrong last line for `badtoken`, keeps its own, answers `drop`, `late` and
+// `bump` otherwise without writing, lists one file too many, answers `cutfirst` as the third
 // copy does, and prints a time three seconds ahead for `ahead`. For `summary`, Python writes its
 // time in seconds into a worktrees summary, at 5 decimals and at 6 on the third copy, and the engine
 // writes it in milliseconds. For `emptied`, Python keeps a token and the engine an empty file.
 // Python prints its time in seconds: for `handed` at 6 decimals when told it was handed off and at 1
 // otherwise, and for `marked`, when told so, at 5 decimals and at 6 after a pause on the third
-// copy; the engine prints its own at 1 decimal.
+// copy; the engine prints its own at 1 decimal, as for `slow` and `peek`. For `stash`, Python's
+// first and second runs each leave their own file; for `peek`, Python prints which of the two it
+// finds and its time, at 5 decimals and at 6 on the third copy, and the engine the first alone.
 const STAMPS = `import datetime, os, secrets, socket, sys, time, uuid
 command, *rest = sys.argv[1:]
 if rest == ["--now"]:
@@ -144,8 +147,9 @@ elif command == "bump":
         out.write(str(count + 1))
 elif command == "slow":
     if os.environ["TMPDIR"].endswith("again.tmp"):
+        print("%.6f" % time.time(), flush=True)
         time.sleep(30)
-    print("x")
+    print("%.5f" % time.time())
 elif command == "cutfirst":
     if os.environ["TMPDIR"].endswith("python.tmp"):
         time.sleep(30)
@@ -164,6 +168,11 @@ elif command == "marked":
     if digits == 6:
         time.sleep(1.5)
     print("%.*f" % (digits, time.time()) if os.environ.get("_AO_HANDED_OFF") == "1" else "unmarked")
+elif command == "stash":
+    open(os.path.join(config, "second" if os.environ["TMPDIR"].endswith("again.tmp") else "first"), "w").close()
+elif command == "peek":
+    digits = 6 if os.environ["TMPDIR"].endswith("again.tmp") else 5
+    print(*[os.path.exists(os.path.join(config, name)) for name in ("first", "second")], "%.*f" % (digits, time.time()))
 elif command == "summary":
     digits = 6 if os.environ["TMPDIR"].endswith("again.tmp") else 5
     with open(os.path.join(state, ".worktrees-ab.json"), "w") as out:
@@ -189,9 +198,10 @@ const config = process.env.HOME + "/.config/agent-orchestration";
 const token = randomBytes(16).toString("hex");
 answers.token = [0, "held\\n" + token + "\\nend\\n"];
 answers.badtoken = [0, "held\\n" + token + "\\nother\\n"];
-answers.handed = answers.marked = [0, (Date.now() / 1000).toFixed(1) + "\\n"];
+answers.handed = answers.marked = answers.slow = [0, (Date.now() / 1000).toFixed(1) + "\\n"];
+answers.stash = [0, ""];
+answers.peek = [0, "True False " + answers.slow[1]];
 answers.drop = [0, "not dropped\\n"];
-answers.slow = [0, "y\\n"];
 answers.late = [0, "never\\n"];
 answers.bump = [0, "0\\n"];
 answers.cutfirst = [0, "x\\n"];
@@ -277,12 +287,12 @@ void test("a replay writes only into its copies and compares each call", () =>
     // The third call rewrites the plan on both sides: it is equal only if the resync carried
     // Python's owner thread over, and its Updated column only if both had the same --now.
     assert.deepEqual(
-      rows.map((row) => [row.command, row.verdict, row.pinned, row.wrote > 0]),
+      rows.map((row) => [row.command, row.verdict, row.pinned, row.wrote > 0, row.reran]),
       [
-        ["classify", "answered equal", false, false],
-        ["item", "deferred without writing", true, true],
-        ["item", "answered equal", true, true],
-        ["board", "no working folder", false, false],
+        ["classify", "answered equal", false, false, false],
+        ["item", "deferred without writing", true, true, false],
+        ["item", "answered equal", true, true, false],
+        ["board", "no working folder", false, false, false],
       ],
     );
   }));
@@ -461,6 +471,8 @@ void test("a time Python does not repeat is not reproducible; a random value sti
       ["summary"],
       ["handed"],
       ["marked"],
+      ["stash"],
+      ["peek"],
     ].map((argv) => ({ argv, cwd: fixture.work }));
     const options = { ...fixture.options, orch, engine: [process.execPath, engine] };
     const rows = replayed(fixture, calls, options);
@@ -474,7 +486,8 @@ void test("a time Python does not repeat is not reproducible; a random value sti
     // prints or keeps is no mark, so it diverges, as an emptied file does. Both of Python's runs are
     // told they were handed off, so neither prints the engine's precision; `marked` is not
     // reproducible because Python's two runs print its time at two precisions, the second after the
-    // first window, where only the second run's own window reads it as a time.
+    // first window, where only the second run's own window reads it as a time. `peek`'s second run
+    // finds only the file the first run of `stash` left: the third copy was made Python's again.
     const where = (differences: Row["differences"]) =>
       differences.map((at) => ("line" in at ? `${at.where} ${at.line}` : `${at.where}`));
     assert.deepEqual(
@@ -493,11 +506,13 @@ void test("a time Python does not repeat is not reproducible; a random value sti
         ["summary", "diverged", ["tree 1"]],
         ["handed", "diverged", ["stdout 1"]],
         ["marked", "not reproducible", ["stdout 1"]],
+        ["stash", "diverged", ["tree"]],
+        ["peek", "not reproducible", ["stdout 1"]],
       ],
     );
   }));
 
-void test("a first or second Python run cut at its time limit leaves the call diverged", () =>
+void test("a Python run cut at its time limit leaves the call diverged; a cut first one runs once", () =>
   inFakeHome((fixture) => {
     const [orch, engine] = [join(fixture.top, "stamps.py"), join(fixture.top, "stamps.mjs")];
     writeFileSync(orch, STAMPS);
@@ -512,10 +527,10 @@ void test("a first or second Python run cut at its time limit leaves the call di
     const rows = replayed(fixture, calls, options);
     if (rows !== undefined)
       assert.deepEqual(
-        rows.map((row) => [row.verdict, row.differences]),
+        rows.map((row) => [row.verdict, row.reran, row.differences]),
         [
-          ["diverged", [{ where: "stdout", line: 1 }]],
-          ["diverged", [{ where: "exit" }, { where: "stdout", line: 1 }]],
+          ["diverged", true, [{ where: "stdout", line: 1 }]],
+          ["diverged", false, [{ where: "exit" }, { where: "stdout", line: 1 }]],
         ],
       );
   }));
