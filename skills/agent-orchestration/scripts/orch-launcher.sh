@@ -117,10 +117,12 @@ background() {
   while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir=${dir%/*}; done
   [ -w "${dir:-/}" ] || return 0
   if ! wanted; then
-    if [ -n "$what" ]; then
-      [ "$1" != check ] || printf 'action: the launcher cannot read %s, so it downloads no engine. %s and rerun scripts/orch check\n' "$what" "$edit" >&2
-    elif [ "$choice" = ask ] && { asked || [ "$1" = check ]; }; then
-      tell "the pinned engine is not installed and $setting is ask; set it to auto to download it in the background"
+    if [ -n "${AO_ENGINE:-}" ]; then
+      if [ -n "$what" ]; then
+        [ "$1" != check ] || printf 'action: the launcher cannot read %s, so it downloads no engine. %s and rerun scripts/orch check\n' "$what" "$edit" >&2
+      elif [ "$choice" = ask ] && { asked || [ "$1" = check ]; }; then
+        tell "the pinned engine is not installed and $setting is ask; set it to auto to download it in the background"
+      fi
     fi
     return 0
   fi
@@ -457,7 +459,8 @@ skill_main() {
     Linux-aarch64|Linux-arm64) host=linux-arm64-musl ;;
     Darwin-arm64) host=darwin-arm64 ;;
     *)
-      printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
+      [ -z "${AO_ENGINE:-}" ] && [ "${1:-}" != install ] ||
+        printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
       [ "${1:-}" != install ] || exit 0
       python_cli "$@" ;;
   esac

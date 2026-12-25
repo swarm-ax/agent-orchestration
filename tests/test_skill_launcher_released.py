@@ -151,6 +151,61 @@ class ReleasedCommands(unittest.TestCase):
         self.assertNotIn(b"action:", result.stderr)
         self.assertFalse((self.root / "log").exists())
 
+    def test_miss_on_unreadable_assets_or_ask_is_silent_without_ao_engine_but_unchanged_with_hybrid(self):
+        (self.scripts / "orch_core.py").write_text("import sys\ndef main():\n    print('py', *sys.argv[1:])\n    return 0\n")
+        self.final.unlink()
+        self.final.with_name("orch.verified").unlink()
+        assets = self.root / ".config/agent-orchestration/assets.yaml"
+        assets.parent.mkdir(parents=True, exist_ok=True)
+        cases = (
+            ("quoted pin", 'version: 1\npreferences:\n  runtime:\n    engine: "python"\n', b"the launcher cannot read"),
+            ("flow style", "version: 1\npreferences:\n  runtime: {engine: python}\n", b"the launcher cannot read"),
+            ("model id with engine", "version: 1\nproviders:\n  - id: p\n    groups:\n      - name: g\n        models: [engine-a]\n", b"the launcher cannot read"),
+            ("ask", "version: 1\npreferences:\n  runtime:\n    engine_install: ask\n", b"is ask; set it to auto"),
+        )
+        for label, text, expected in cases:
+            with self.subTest(label=label):
+                (self.root / "log").unlink(missing_ok=True)
+                (self.final.parent / ".asked").unlink(missing_ok=True)
+                assets.write_text(text, encoding="utf-8")
+                via_launcher = self.call("check")
+                self.assertEqual((via_launcher.returncode, via_launcher.stdout, via_launcher.stderr), (0, b"py check\n", b""))
+                via_direct = subprocess.run(
+                    [sys.executable, self.scripts / "orch.py", "check"],
+                    env=self.clean_env,
+                    cwd=self.root,
+                    capture_output=True,
+                    timeout=20,
+                )
+                self.assertEqual((via_direct.returncode, via_direct.stdout, via_direct.stderr), (0, b"py check\n", b""))
+                self.assertFalse((self.root / "log").exists())
+                self.assertFalse((self.final.parent / ".asked").exists())
+                via_hybrid = self.call("check", AO_ENGINE="hybrid")
+                self.assertEqual((via_hybrid.returncode, via_hybrid.stdout), (0, b"py check\n"))
+                self.assertIn(b"action:", via_hybrid.stderr)
+                self.assertIn(expected, via_hybrid.stderr)
+
+    def test_unpublished_platform_is_silent_on_released_check_and_direct_handoff(self):
+        (self.scripts / "orch_core.py").write_text("import sys\ndef main():\n    print('py', *sys.argv[1:])\n    return 0\n")
+        uname = self.bin / "uname"
+        for system, arch in (("Darwin", "x86_64"), ("Linux", "riscv64")):
+            with self.subTest(system=system, arch=arch):
+                uname.write_text(f"#!/bin/sh\necho {system} {arch}\n")
+                uname.chmod(0o755)
+                via_launcher = self.call("check")
+                self.assertEqual((via_launcher.returncode, via_launcher.stdout, via_launcher.stderr), (0, b"py check\n", b""))
+                via_direct = subprocess.run(
+                    [sys.executable, self.scripts / "orch.py", "check"],
+                    env=self.clean_env,
+                    cwd=self.root,
+                    capture_output=True,
+                    timeout=20,
+                )
+                self.assertEqual((via_direct.returncode, via_direct.stdout, via_direct.stderr), (0, b"py check\n", b""))
+                via_hybrid = self.call("check", AO_ENGINE="hybrid")
+                self.assertEqual((via_hybrid.returncode, via_hybrid.stdout), (0, b"py check\n"))
+                self.assertIn(b"no engine build", via_hybrid.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
