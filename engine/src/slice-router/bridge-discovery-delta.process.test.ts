@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -9,6 +17,64 @@ import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "../host/discovery.ts";
 import { applyDiscoveryBridge, prepareBridgeArgv } from "./bridge-discovery.ts";
 import { runPorted } from "./wire.ts";
+
+const UNPINNED_ASSETS_YAML = `providers:
+  - id: claude
+    type: subscription
+    models: [claude-opus-5-5]
+  - id: codex
+    type: subscription
+    models: [gpt-6-2-sol]
+harnesses:
+  t3:
+    providers:
+      claude: [claude-opus-5-5]
+      codex: [gpt-6-2-sol]
+  codex:
+    providers:
+      codex: [gpt-6-2-sol]
+`;
+
+function makePythonShim(dir: string): { binDir: string; logFile: string } {
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const logFile = join(dir, "py-argv.json");
+  const shim = join(binDir, "python3");
+  writeFileSync(
+    shim,
+    `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const idx = args.findIndex((a) => a === "--cli" || a.endsWith("orch.py"));
+const cmdArgs = idx >= 0 ? args.slice(idx + 1) : args;
+fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(cmdArgs));
+process.stdout.write("shim-ok\\n");
+`,
+    "utf8",
+  );
+  chmodSync(shim, 0o755);
+  return { binDir, logFile };
+}
+
+function isoEnv(
+  dir: string,
+  assets: string,
+  extra: Record<string, string | undefined> = {},
+): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {
+    ...process.env,
+    HOME: dir,
+    XDG_STATE_HOME: join(dir, "state"),
+    XDG_CONFIG_HOME: join(dir, "config"),
+    XDG_CACHE_HOME: join(dir, "cache"),
+    AGENT_ORCHESTRATION_ASSETS: assets,
+    ...extra,
+  };
+  for (const [k, v] of Object.entries(extra)) {
+    if (v === undefined) delete out[k];
+  }
+  return out;
+}
 
 const ENGINE_ROOT = resolve(import.meta.dirname, "../..");
 const ASSETS_YAML = `preferences:
@@ -267,13 +333,22 @@ void test("B2a §5.5: bridge probe advisory save never holds and RELEASED check 
     assert.ok(errText.startsWith("note:"), errText);
     assert.ok(!errText.includes("scripts/orch discover"), errText);
 
+    const unpinnedAssets = join(dir, "assets-unpinned.yaml");
+    writeFileSync(unpinnedAssets, UNPINNED_ASSETS_YAML, "utf8");
     let beforeRunCalled = false;
     let outText = "";
     const rcCheck = await runPorted(["check", "--available", `@${badCaps}`], {
       native: false,
       node: true,
-      env: { ...t3Env, AO_ENGINE: undefined, _AO_RELEASED: "1" },
+      env: {
+        ...t3Env,
+        AGENT_ORCHESTRATION_ASSETS: unpinnedAssets,
+        AO_ENGINE: undefined,
+        _AO_RELEASED: "1",
+      },
       cwd: dir,
+      random: () => 1,
+      python: () => ({ code: 0, stdout: Buffer.from("ok: check\n"), stderr: Buffer.alloc(0) }),
       beforeRun: (argv, ctx) => {
         beforeRunCalled = true;
         return applyDiscoveryBridge(argv, ctx);
@@ -296,19 +371,17 @@ void test("B2a §5.5: bridge probe advisory save never holds and RELEASED check 
   });
 });
 
-void test("B2a F1 & F2 through main: check is byte-identical on disk/stderr and --available inserts before --", async () => {
+void test("B2a F1, F2/X3, X4 through main: released check untouched and --available inserts before --", async () => {
   await withTemp((dir, assets, assetsMap) => {
     const cli = join(ENGINE_ROOT, "src/cli.ts");
-    const state = join(dir, "state");
-    const releasedEnv: Record<string, string | undefined> = {
-      ...process.env,
-      HOME: dir,
-      XDG_STATE_HOME: state,
-      AGENT_ORCHESTRATION_ASSETS: assets,
+    const unpinnedAssets = join(dir, "assets-unpinned.yaml");
+    writeFileSync(unpinnedAssets, UNPINNED_ASSETS_YAML, "utf8");
+    const { binDir, logFile } = makePythonShim(dir);
+    const releasedEnv = isoEnv(dir, unpinnedAssets, {
       T3CODE_THREAD_ID: "t-f1-1",
       _AO_RELEASED: "1",
-    };
-    delete releasedEnv.AO_ENGINE;
+      AO_ENGINE: undefined,
+    });
 
     const cache = discoveryCachePath({ harness: "t3", env: releasedEnv });
     const pairsFile = join(dir, "pairs.txt");
@@ -346,7 +419,7 @@ void test("B2a F1 & F2 through main: check is byte-identical on disk/stderr and 
     assert.equal(rBogus.status, 2);
     assert.equal(existsSync(cache), false);
 
-    // F2: fresh cache + launch --no-probe -- <spec> inserts --available before --
+    // F2 / X3: fresh cache + launch --no-probe -- <spec> inserts --available BEFORE --
     writeDiscoveryCache(
       cache,
       buildDiscoveryCache({
@@ -361,16 +434,118 @@ void test("B2a F1 & F2 through main: check is byte-identical on disk/stderr and 
     );
     const spec = join(dir, "a.launch.yaml");
     writeFileSync(spec, "role: implementer\ncomplexity: low\nrisk: low\ntask: test\n", "utf8");
-    const hybridEnv: Record<string, string | undefined> = { ...releasedEnv, AO_ENGINE: "hybrid" };
-    delete hybridEnv._AO_RELEASED;
-    const rLaunch = spawnSync(
-      process.execPath,
-      [cli, "launch", "--no-probe", "--dry-run", "--", spec],
-      { cwd: dir, encoding: "utf8", env: hybridEnv },
+    const shimHybridEnv = isoEnv(dir, assets, {
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      T3CODE_THREAD_ID: "t-f1-1",
+      AO_ENGINE: "hybrid",
+      _AO_RELEASED: undefined,
+    });
+    const rLaunch = spawnSync(process.execPath, [cli, "launch", "--no-probe", "--", spec], {
+      cwd: dir,
+      encoding: "utf8",
+      env: shimHybridEnv,
+    });
+    assert.equal(rLaunch.status, 0, `stdout=${rLaunch.stdout} stderr=${rLaunch.stderr}`);
+    const launchArgs = JSON.parse(readFileSync(logFile, "utf8")) as string[];
+    assert.deepEqual(launchArgs, ["launch", "--no-probe", "--available", `@${cache}`, "--", spec]);
+  });
+});
+
+void test("X1 & X2 through cli.ts and native.ts: invalid cache segment passes through; injection and holds fire end-to-end", async () => {
+  await withTemp(async (dir, assets, assetsMap) => {
+    const cli = join(ENGINE_ROOT, "src/cli.ts");
+    const native = join(ENGINE_ROOT, "src/native.ts");
+    const { binDir, logFile } = makePythonShim(dir);
+    const baseShim = {
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      AO_ENGINE: "hybrid",
+      _AO_RELEASED: undefined,
+      T3CODE_THREAD_ID: undefined,
+      T3_ENVIRONMENT_ID: undefined,
+      AGENT_ORCHESTRATION_HARNESS: undefined,
+    };
+
+    // X1: invalid harness / environmentId / --harness segment must not throw; passes through to Python
+    for (const [label, extra, args] of [
+      [
+        "space in AGENT_ORCHESTRATION_HARNESS",
+        { AGENT_ORCHESTRATION_HARNESS: "my harness" },
+        ["escalate", "--ref", "item-1"],
+      ],
+      [
+        "colon in T3_ENVIRONMENT_ID",
+        { T3CODE_THREAD_ID: "t-x1", T3_ENVIRONMENT_ID: "env:1" },
+        ["escalate", "--ref", "item-1"],
+      ],
+      ["slash in --harness", {}, ["--harness", "a/b", "escalate", "--ref", "item-1"]],
+    ] as const) {
+      rmSync(logFile, { force: true });
+      const r = spawnSync(process.execPath, [cli, ...args], {
+        cwd: dir,
+        encoding: "utf8",
+        env: isoEnv(dir, assets, { ...baseShim, ...extra }),
+      });
+      assert.equal(r.status, 0, `${label}: stdout=${r.stdout} stderr=${r.stderr}`);
+      assert.deepEqual(JSON.parse(readFileSync(logFile, "utf8")), [...args], label);
+    }
+
+    // X2: end-to-end injection and holds via cli.ts and native.ts (kills M8, M9, M10, M11)
+    const t3Env = isoEnv(dir, assets, { ...baseShim, T3CODE_THREAD_ID: "t-x2" });
+    const cache = discoveryCachePath({ harness: "t3", env: t3Env });
+    writeDiscoveryCache(
+      cache,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        assets: assetsMap,
+        providers: [
+          { id: "claude", can_run_child: true, models: ["claude-opus-5-5"] },
+          { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+        ],
+      }),
     );
-    assert.ok(
-      !rLaunch.stderr.includes("unrecognized arguments: --available"),
-      `stdout=${rLaunch.stdout} stderr=${rLaunch.stderr}`,
-    );
+
+    for (const [label, entry] of [
+      ["cli.ts", cli],
+      ["native.ts", native],
+    ] as const) {
+      rmSync(logFile, { force: true });
+      const rInj = spawnSync(process.execPath, [entry, "escalate", "--ref", "item-1"], {
+        cwd: dir,
+        encoding: "utf8",
+        env: t3Env,
+      });
+      assert.equal(rInj.status, 0, `${label} inject: ${rInj.stderr}`);
+      assert.deepEqual(
+        JSON.parse(readFileSync(logFile, "utf8")),
+        ["escalate", "--ref", "item-1", "--available", `@${cache}`],
+        `${label} inject argv`,
+      );
+
+      rmSync(logFile, { force: true });
+      const rHold = spawnSync(
+        process.execPath,
+        [entry, "escalate", "--ref", "item-1", "--available", "claude:claude-opus-5-5"],
+        { cwd: dir, encoding: "utf8", env: { ...t3Env, AO_ENGINE: "ts" } },
+      );
+      assert.equal(rHold.status, 1, `${label} hold: stdout=${rHold.stdout} stderr=${rHold.stderr}`);
+      assert.ok(rHold.stdout.includes("codex"), rHold.stdout);
+      assert.equal(existsSync(logFile), false, `${label} hold must not run Python`);
+    }
+
+    let loadCalled = false;
+    const rcHold = await runPorted(["board"], {
+      native: false,
+      node: true,
+      env: { ...t3Env, AO_ENGINE: "ts" },
+      cwd: dir,
+      beforeRun: () => ({ status: "exit", code: 1 }),
+      load: () => {
+        loadCalled = true;
+        return Promise.resolve(() => ({ status: "handled", exitCode: 0, stdout: "", stderr: "" }));
+      },
+    });
+    assert.equal(rcHold, 1);
+    assert.equal(loadCalled, false);
   });
 });

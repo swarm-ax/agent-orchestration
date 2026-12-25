@@ -47,13 +47,7 @@ function splitLeadingHarness(argv: readonly string[]): {
 
 export function applyDiscoveryBridge(
   argv: readonly string[],
-  opts: {
-    env: DiscoveryEnv;
-    cwd: string;
-    read?: ReadBytes | undefined;
-    stdout?: ((text: string) => void) | undefined;
-    stderr?: ((text: string) => void) | undefined;
-  },
+  opts: BridgeOptions & { env: DiscoveryEnv; cwd: string },
 ): BridgeArgvResult {
   const { command, subArgv, globalHarness } = splitLeadingHarness(argv);
   if (command === undefined || command === "check") return { status: "run", argv: [...argv] };

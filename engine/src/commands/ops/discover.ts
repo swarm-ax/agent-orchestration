@@ -24,10 +24,9 @@ import {
 } from "../../host/discovery.ts";
 
 const MAX_STDIN_BYTES = 1024 * 1024;
-const SOURCES: ReadonlySet<string> = new Set(["cli", "hook", "file", "declared", "manual"]);
+const SOURCES: ReadonlySet<string> = new Set("cli hook file declared manual".split(" "));
 const USAGE =
   "usage: orch discover --from <path|-> [--harness ID] [--environment-id ID] [--source cli|hook|file|declared|manual] [--replace] [--assets PATH]\n";
-
 export type DiscoverResult = { exitCode: number; stdout: string; stderr: string };
 function readStdinBounded(): string | undefined {
   const chunks: Buffer[] = [];
@@ -51,7 +50,6 @@ const fail = (message: string, actionLine: string): DiscoverResult => ({
   stdout: `error: ${message}\naction: ${actionLine}\n`,
   stderr: "",
 });
-
 const VALUED_FLAGS = new Set("--from --harness --environment-id --source --assets".split(" "));
 const SWITCH_FLAGS = new Set(["--replace", "-h", "--help"]);
 const errArg = (m: string, a: string) => ({ ok: false as const, res: fail(m, a) });
