@@ -1,6 +1,6 @@
 // B7a P8a reporting & projection (`project_landing`, `checked_reviews`, `land_one_call`).
 import { isAscii, isPrintable } from "../../commands-dispatch/pycompat.ts";
-import { pythonRegex } from "../../parity/regex.ts";
+import { pythonRegex as rx } from "../../parity/regex.ts";
 import { truthy } from "../review/projection.ts";
 import { Defer, pySplit } from "../review/report-text.ts";
 import * as ld from "./entry.ts";
@@ -24,33 +24,26 @@ export type CheckedReviewsGate = {
   protocolReminder?: AdvisoryProducer | null | undefined;
   deferReminder: (producer: AdvisoryProducer, prefix?: string) => void;
 };
-export type OneCallReportPorts = {
-  readonly out: Emit;
-  readonly reviewFix: (a: ld.LandArgs, h: string) => string;
-};
+type Fix = (a: ld.LandArgs, h: string) => string;
+export type OneCallReportPorts = { readonly out: Emit; readonly reviewFix: Fix };
 
 export const REMINDER_UNAVAILABLE = "reminder unavailable; retry on the next run";
 const P = String.raw`(?:'[^']*'|[^\s;|&<>]+)`;
-const SECRET = pythonRegex(
+const SECRET = rx(
   String.raw`\b(?:(?:token|secret|password)\s*[=:]|(?:gh[pousr]_|github_pat_|sk-|AKIA)\w{8,})`,
   "i",
 );
-const GIT_STEP = pythonRegex(
-  String.raw`^\d+\. git -C ${P} (?=(?:range-diff|diff|(?:--no-replace-objects )?show)(?: |\$))`,
+const GIT_STEP = rx(
+  String.raw`^\d+\. git -C ${P} (?=(?:range-diff|diff|(?:--no-replace-objects )?show)(?: |$))`,
 );
-const PLAN_STEP = pythonRegex(
-  String.raw`^\d+\. orch\.py (?:--harness \S+ )?land-check --plan(?: |\$)`,
-);
-const PLAN_FLAG = pythonRegex(
+const PLAN_STEP = rx(String.raw`^\d+\. orch\.py (?:--harness \S+ )?land-check --plan(?: |$)`);
+const PLAN_FLAG = rx(
   String.raw` --(?:adapter|forge-state|write-receipt|receipt|attestation) ${P}(?= |$)`,
   "g",
 );
-const ORCH_FLAG = pythonRegex(
-  String.raw` --(?:repo|repo-dir|ledger|assets|catalog) (?:'[^']*'|\S+)`,
-  "g",
-);
-const RAW_PATH = pythonRegex(String.raw`(?:^|[\s='"(])(?:/|~/|[A-Za-z]:\\)`);
-const NON_PRINT = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}\p{Zs}]`);
+const ORCH_FLAG = rx(String.raw` --(?:repo|repo-dir|ledger|assets|catalog) (?:'[^']*'|\S+)`, "g");
+const RAW_PATH = rx(String.raw`(?:^|[\s='"(])(?:/|~/|[A-Za-z]:\\)`);
+const NON_PRINT = rx(String.raw`[\p{C}\p{Zl}\p{Zp}\p{Zs}]`);
 const PLAN_OMIT = ["operation", "adapter", "forge_state", "target", "merge_method"];
 
 /** `orch_gate_projection.project_landing(rc, run=None, *, approved=False)`. */
@@ -60,17 +53,14 @@ export function projectLanding(
   approved = false,
 ): DecisionProjection {
   const [ok, land] = [rc === 0, rc === 0 && approved];
-  const hasRun = run !== null && run !== "";
-  const [pendingObligations, evidenceUsed] = [ok ? [] : ["landing"], land && hasRun ? [run] : []];
-  const typedNextAction: LandingAction = !ok ? "hold" : land ? "land" : "done";
-  const [reviewState, attempt] = [!ok ? "held" : land ? "approved" : "settled", land ? run : null];
+  const evidenceUsed = land && run !== null && run !== "" ? [run] : [];
   return {
-    reviewState,
-    pendingObligations,
+    reviewState: !ok ? "held" : land ? "approved" : "settled",
+    pendingObligations: ok ? [] : ["landing"],
     evidenceUsed,
-    typedNextAction,
+    typedNextAction: !ok ? "hold" : land ? "land" : "done",
     permission: land,
-    attempt,
+    attempt: land ? run : null,
     exitCode: rc,
   };
 }
@@ -109,7 +99,7 @@ export function runIsolatedAdvisories(dec: DecisionProjection, advisories: AdvLi
 export const formatReminders = (d: DecisionProjection, ps: AdvList, pre = ""): Strs =>
   runIsolatedAdvisories(d, ps).map((l) => (l === REMINDER_UNAVAILABLE ? "advisory: " : pre) + l);
 
-/** `orch_landing_report.checked_reviews`: keeps reminders before the action, silent on `Defer`. */
+/** `orch_landing_report.checked_reviews`: computes all reminders before emitting, silent on `Defer`. */
 export function checkedReviews<G extends CheckedReviewsGate>(
   gate: G,
   out: Emit,
@@ -119,24 +109,26 @@ export function checkedReviews<G extends CheckedReviewsGate>(
   const pend: Array<readonly [number, AdvisoryProducer, string]> = [];
   const prev = gate.deferReminder;
   gate.deferReminder = (p, pre = "advisory: ") => void pend.push([cap.length, p, pre]);
-  let [off, deferred] = [0, false];
+  let [off, deferred, flushed] = [0, false, false];
   try {
     const rc = decide((l) => void cap.push(l));
     const cur = gate.landingDecision ?? null;
     const dec = cur !== null && rc === cur.exitCode ? cur : projectLanding(rc);
-    formatReminders(dec, [gate.protocolReminder], "advisory: ").forEach(out);
+    const lines = [...formatReminders(dec, [gate.protocolReminder], "advisory: ")];
     for (const [pos, p, pre] of pend) {
-      cap.slice(off, pos).forEach(out);
+      lines.push(...cap.slice(off, pos), ...formatReminders(dec, [p], pre));
       off = pos;
-      formatReminders(dec, [p], pre).forEach(out);
     }
+    lines.push(...cap.slice(off));
+    flushed = true;
+    lines.forEach(out);
     return dec.exitCode;
   } catch (err) {
     if (err instanceof Defer) deferred = true;
     throw err;
   } finally {
     gate.deferReminder = prev;
-    if (!deferred) cap.slice(off).forEach(out);
+    if (!deferred && !flushed) cap.slice(off).forEach(out);
   }
 }
 
@@ -146,20 +138,20 @@ function oneCallRetry(
   manual: boolean,
   rc: number,
   raw: string,
-  ports: OneCallReportPorts,
+  reviewFix: Fix,
 ): readonly [string, string] {
   let [det, retry] = [raw, ld.optStr(w, "_landing_recovery") ?? ""];
   const obs = w["_observed_landing"];
   if (Array.isArray(obs) && obs.length === 2 && !det.startsWith("removed from the merge queue")) {
     const [st, head] = [String(obs[0]), String(obs[1])];
-    if (retry === "" && w["head"] === head) retry = ports.reviewFix(w, head);
+    if (retry === "" && w["head"] === head) retry = reviewFix(w, head);
     det = `${st} head ${head} could not be confirmed against the reviewed range; ${det}`;
   }
   if (manual) {
     retry = ld.landCheckCommand(w, [], ["operation", "target"]);
     if (rc === 0) {
-      const land = local["_manual_land"];
-      if (typeof land === "string" && land !== "") retry = pySplit(land).join(" ");
+      if (typeof local["_manual_land"] === "string" && local["_manual_land"] !== "")
+        retry = pySplit(local["_manual_land"]).join(" ");
       det = "no live forge adapter; use the repository landing process after local preflight";
     }
   }
@@ -175,20 +167,16 @@ function oneCallRetry(
 }
 
 /** `orch_landing_report.land_one_call`: buffers output & args so `Defer` leaves zero side effects. */
-export function landOneCall(
+export function landOneCall<R extends OneCallReportPorts>(
   a: Ns,
-  ports: OneCallReportPorts,
+  ports: R,
   check: (a: Ns, emit: Emit) => number,
 ): number {
   const work: Ns = { ...a, _landing_recovery: null, _observed_landing: null };
   const ref = ld.optStr(work, "ref");
   const item = !ld.given(work, "target") && ref !== undefined ? ld.parseForgeItem(ref) : undefined;
   if (item !== undefined) work["target"] = `${item.repo}#${item.itemId}`;
-  const manual = !(
-    ld.given(work, "adapter") ||
-    ld.given(work, "forge_state") ||
-    ld.given(work, "clear_followup")
-  );
+  const manual = !["adapter", "forge_state", "clear_followup"].some((k) => ld.given(work, k));
   const lines: string[] = [];
   const local: Ns = manual ? { ...work, operation: null, target: null } : work;
   let rc: number;
@@ -201,27 +189,16 @@ export function landOneCall(
   }
   Object.assign(a, work);
   const last = lines.at(-1);
+  const done = last === "queued" || last === "merged";
   if (
     last !== undefined &&
-    (((last === "queued" || last === "merged") && rc === 0) ||
-      (rc === 3 && last.includes("preferences.review.repo_transfers")))
+    ((done && rc === 0) || (rc === 3 && last.includes("preferences.review.repo_transfers")))
   )
     return (lines.forEach(ports.out), rc);
-  const pop = lines.pop();
-  const s =
-    pop === undefined
-      ? "landing preflight failed"
-      : pop.startsWith("action: ")
-        ? pop.slice(8)
-        : pop;
+  const pop = lines.pop() ?? "landing preflight failed";
+  const s = pop.startsWith("action: ") ? pop.slice(8) : pop;
   lines.forEach(ports.out);
-  const [det, retry] = oneCallRetry(
-    work,
-    local,
-    manual,
-    rc,
-    s.startsWith("hold landing; ") ? s.slice(14) : s,
-    ports,
-  );
+  const raw = s.startsWith("hold landing; ") ? s.slice(14) : s;
+  const [det, retry] = oneCallRetry(work, local, manual, rc, raw, ports.reviewFix);
   return (ports.out(`held: ${det}; action: ${retry}`), 3);
 }

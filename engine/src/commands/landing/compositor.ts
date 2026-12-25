@@ -19,12 +19,9 @@ type Pre = CompositorPreflight;
 type Pol = CompositorPolicy;
 type Ctx = readonly [Ns, Pre, Pol];
 type Entries = readonly Entry[];
-type CapRes = {
-  readonly stopped: number | null;
-  readonly recovery: Str;
-  readonly final: ld.FinalRange | null;
-};
-type CapPair = readonly [Str, ld.FinalRange | null];
+type Range = ld.FinalRange | null;
+type CapRes = { readonly stopped: number | null; readonly recovery: Str; readonly final: Range };
+type CapPair = readonly [Str, Range];
 
 export type CompositorGate = cr.CheckedReviewsGate & {
   lastReason: Str;
@@ -42,12 +39,10 @@ export type CompositorPolicy = {
   readonly repo: Str;
   readonly ledgerPath: string;
 };
-export type SnapshotHandle = {
+export type SnapshotHandle = Record<"invalidate" | "ensureLoaded", () => void> & {
   readonly refreshIfChanged: () => boolean;
-  readonly invalidate: () => void;
-  readonly ensureLoaded: () => void;
 };
-export type EvidenceWithCapResult<E = unknown> = readonly [E | number, Str, ld.FinalRange | null];
+export type EvidenceWithCapResult<E = unknown> = readonly [E | number, Str, Range];
 export type CompositorPorts<E = unknown, A = unknown> = {
   readonly out: Emit;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -60,6 +55,7 @@ export type CompositorPorts<E = unknown, A = unknown> = {
   readonly withSnapshot: <T>(path: string, work: (snap: SnapshotHandle) => T) => T;
   readonly landingInputs: (a: Ns) => Pre | number;
   readonly landingPolicy: (a: Ns, pre: Pre) => Pol | number;
+  readonly precheck?: (ctx: Ctx) => void;
   readonly reportGithubCi?: (replay: ld.LandArgs, prep: Prep, dl: number | undefined) => void;
   readonly prepareReviewsLockDir?: (path: string) => void;
   readonly refreshLockedScope: () => boolean;
@@ -75,7 +71,14 @@ export type CompositorPorts<E = unknown, A = unknown> = {
 };
 
 type Ports<E, A> = CompositorPorts<E, A>;
+type Stop = ld.LandingStop;
 const noteHold = (a: Ns, r: Str, rc: number): number => ((a["_last_hold_reason"] = r), rc);
+const heldStop = (rc: number, lastReason: Str): Stop => ({
+  rc,
+  action: null,
+  recorded: null,
+  lastReason,
+});
 
 /** `orch_landing_check._review_evidence_with_cap`. */
 export function reviewEvidenceWithCap<E, A>(
@@ -104,13 +107,16 @@ export function decideReviews<E, A>(ctx: Ctx, p: Ports<E, A>, emit: Emit): numbe
 }
 
 /** `orch_landing_check._revalidate_ledger_decision` (Architect #52 point 3). */
-export function revalidateLedgerDecision<E, A>(ctx: Ctx, p: Ports<E, A>): ld.LandingStop | null {
+export function revalidateLedgerDecision<E, A>(
+  ctx: Ctx,
+  p: Ports<E, A>,
+  emit: Emit = p.out,
+): ld.LandingStop | null {
   const [a, pre, pol] = ctx;
   const msg = p.admissionHold(pol.repo, pol.ledgerPath);
   if (msg !== null && msg !== "") {
-    noteHold(a, "review-identity", 3);
-    p.out(`action: ${msg}`);
-    return { rc: 3, action: null, recorded: null, lastReason: "review-identity" };
+    emit(`action: ${msg}`);
+    return heldStop(noteHold(a, "review-identity", 3), "review-identity");
   }
   const buf: string[] = [];
   a["_revalidate_only"] = true;
@@ -121,18 +127,32 @@ export function revalidateLedgerDecision<E, A>(ctx: Ctx, p: Ports<E, A>): ld.Lan
     a["_revalidate_only"] = false;
   }
   if (rc === 0) return null;
-  buf.forEach(p.out);
-  noteHold(a, pre.gate.lastReason, rc);
-  return { rc, action: null, recorded: null, lastReason: pre.gate.lastReason };
+  buf.forEach(emit);
+  return heldStop(noteHold(a, pre.gate.lastReason, rc), pre.gate.lastReason);
 }
 
-function lockSnapshot<E, A>(
+function precheckDefer<E, A>(ctx: Ctx, p: Ports<E, A>): void {
+  const [a, pre, pol] = ctx;
+  const gate: CompositorGate = { ...pre.gate, deferReminder: () => undefined, hold: () => 3 };
+  const probe: Ctx = [{ ...a }, { ...pre, gate }, pol];
+  p.precheck?.(probe);
+  try {
+    const entries = p.readReviewEntries(pol.ledgerPath);
+    if (pre.item !== null && ld.oneCall(a)) p.linkedRecovery?.(probe, entries);
+    p.capLandingRecovery(probe, entries);
+  } catch (err) {
+    if (err instanceof Defer) throw err;
+  }
+}
+
+function lockSnap<E, A>(
   ctx: Ctx,
   snap: SnapshotHandle,
   p: Ports<E, A>,
   dl?: number,
 ): number | null {
   const [a, pre, pol] = ctx;
+  const holdErr = (r: string, m: string) => noteHold(a, r, pre.gate.hold(r, ld.HOLD + m));
   try {
     p.prepareReviewsLockDir?.(pol.ledgerPath);
     return p.recheck.lock(dl, () => {
@@ -148,49 +168,58 @@ function lockSnapshot<E, A>(
     });
   } catch (err) {
     if (err instanceof PyTimeoutError || err instanceof ld.LandingTimeout)
-      return noteHold(
-        a,
-        "checks-pending",
-        pre.gate.hold("checks-pending", "hold landing; wait-checks budget expired"),
-      );
+      return holdErr("checks-pending", "wait-checks budget expired");
     if (err instanceof PyOSError)
-      return noteHold(
-        a,
-        "review-ledger",
-        pre.gate.hold("review-ledger", "hold landing; restore access to the review ledger"),
-      );
+      return holdErr("review-ledger", "restore access to the review ledger");
     throw err;
   }
 }
 
-/** `orch_landing_check._check_landing`. */
+/** `orch_landing_check._check_landing`: works on a shallow copy so `Defer` leaves `a` unmutated. */
 export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
-  const path = p.defaultLedgerPath(a);
-  if (a["wait_checks"] === true && ld.oneCall(a) && (a["_wait_checks_deadline"] ?? null) === null)
-    a["_wait_checks_deadline"] = p.monotonic() + waitChecksConfig(p.env)[2];
-  const dl =
-    typeof a["_wait_checks_deadline"] === "number" ? a["_wait_checks_deadline"] : undefined;
+  const work: Ns = { ...a };
+  const [path, wait, rawDl] = [
+    p.defaultLedgerPath(work),
+    work["wait_checks"] === true,
+    work["_wait_checks_deadline"] ?? null,
+  ];
+  if (wait && rawDl !== null && typeof rawDl !== "number")
+    throw new Defer("bad wait-checks deadline");
+  if (wait && ld.oneCall(work) && rawDl === null)
+    work["_wait_checks_deadline"] = p.monotonic() + waitChecksConfig(p.env)[2];
+  const wdl = work["_wait_checks_deadline"];
+  const dl = typeof wdl === "number" ? wdl : undefined;
   const run = (): number =>
     p.withSnapshot(path, (snap) => {
-      const pre = p.landingInputs(a);
+      const pre = p.landingInputs(work);
       if (typeof pre === "number") return cr.projectLanding(pre).exitCode;
-      const pol = p.landingPolicy(a, pre);
+      const pol = p.landingPolicy(work, pre);
       if (typeof pol === "number")
-        return noteHold(a, pre.gate.lastReason, cr.projectLanding(pol).exitCode);
-      const ghCi =
-        pre.prepared !== null && a["adapter"] === "github" && !ld.given(a, "forge_state");
-      if (ghCi && preference(pol.assets, "landing.github_check_evidence") === true)
+        return noteHold(work, pre.gate.lastReason, cr.projectLanding(pol).exitCode);
+      const ctx: Ctx = [work, pre, pol];
+      precheckDefer(ctx, p);
+      const gh =
+        pre.prepared !== null && work["adapter"] === "github" && !ld.given(work, "forge_state");
+      if (gh && preference(pol.assets, "landing.github_check_evidence") === true)
         p.reportGithubCi?.(pre.replay, pre.prepared, dl);
-      const ctx: Ctx = [a, pre, pol];
       if (!pre.clearing) {
-        const hold = lockSnapshot(ctx, snap, p, dl);
+        const hold = lockSnap(ctx, snap, p, dl);
         if (hold !== null) return hold;
-        a["_revalidate_ledger_decision"] = () => revalidateLedgerDecision(ctx, p);
       }
-      const rc = cr.checkedReviews(pre.gate, p.out, (emit) => decideReviews(ctx, p, emit));
-      return noteHold(a, pre.gate.lastReason, rc);
+      const rc = cr.checkedReviews(pre.gate, p.out, (emit) => {
+        if (!pre.clearing)
+          work["_revalidate_ledger_decision"] = () => revalidateLedgerDecision(ctx, p, emit);
+        return decideReviews(ctx, p, emit);
+      });
+      return noteHold(work, pre.gate.lastReason, rc);
     });
-  return p.withGitDeadline !== undefined ? p.withGitDeadline(dl, run) : run();
+  try {
+    const rc = p.withGitDeadline !== undefined ? p.withGitDeadline(dl, run) : run();
+    return (Object.assign(a, work), rc);
+  } catch (err) {
+    if (!(err instanceof Defer)) Object.assign(a, work);
+    throw err;
+  }
 }
 
 /** `orch_landing_check.land_check_cmd`: top-level `land-check` dispatch (`--plan` defers silently). */
@@ -200,8 +229,6 @@ export function landCheckCmd<E, A>(a: Ns, p: Ports<E, A>): number {
   if (a["status"] === true) return p.queueStatus(a);
   if (a["plan"] === true) throw new Defer("land-check --plan is not ported");
   if (ld.oneCall(a))
-    return cr.landOneCall(a, { out: p.out, reviewFix: p.reviewFix }, (ns, emit) =>
-      checkLanding(ns, { ...p, out: emit }),
-    );
+    return cr.landOneCall(a, p, (ns, emit) => checkLanding(ns, { ...p, out: emit }));
   return checkLanding(a, p);
 }
