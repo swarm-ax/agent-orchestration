@@ -26,6 +26,10 @@ const RELEASE_PINS: readonly PinRule[] = [
     /^\s*(node\s+tooling\/native-build\.ts(?:[^\n\\]|\\(?!\n))*(?:\\\n(?:[^\n\\]|\\(?!\n))*)*)/gmu,
   ],
   [
+    "build-node-bundle-cmd",
+    /^\s*(node\s+tooling\/build-node-bundle\.ts(?:[^\n\\]|\\(?!\n))*(?:\\\n(?:[^\n\\]|\\(?!\n))*)*)/gmu,
+  ],
+  [
     "compiler-env",
     /^\s*(?:export\s+)?((?:AO_BUILD_|ZIG_|SCRIPTC_|CC|CXX|CFLAGS|LDFLAGS)\w*=[^\n]+)/gmu,
   ],
