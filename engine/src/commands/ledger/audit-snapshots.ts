@@ -1,5 +1,4 @@
-// Read-only thread snapshot inspection for `ledger-check` (`_snapshots` in orch_snapshot.py and
-// `_ledger_active_attempts` in orch_ledger_audit.py). Non-exact shapes defer silently.
+// Read-only thread snapshot inspection for `ledger-check`; non-exact shapes defer silently.
 import { isUtf8 } from "node:buffer";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,24 +26,23 @@ const SUSPICIOUS = pythonRegex(
 const isObj = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 const nonEmpty = (v: unknown): v is string => typeof v === "string" && pyStrip(v) !== "";
-const plainPlan = (name: string): string =>
-  name.length > 50 || Array.from(name).length !== name.length
-    ? deferNow("snapshot plan label needs Python")
-    : name;
+const plainPlan = (n: string): string =>
+  n.length > 50 || Array.from(n).length !== n.length ? deferNow("snapshot plan label") : n;
 
 type SnapThread = { id: string; ref: string; state: string; role: string };
 type Snap = { repo: string; threads: SnapThread[] };
 
 function parseThread(raw: unknown): SnapThread | undefined {
   if (!isObj(raw)) return undefined;
-  const { id, ref, state, role, work_type: wt, wait_kind: wk } = raw;
+  const { id, ref, state, role, work_type: wt } = raw;
+  const ok = (k: string, s: ReadonlySet<string>): boolean =>
+    typeof raw[k] === "string" && s.has(raw[k]);
   if (!nonEmpty(id) || !nonEmpty(ref) || !nonEmpty(state) || typeof role !== "string")
     return undefined;
-  if ((!OPEN.has(state) && !CLOSED.has(state)) || !ROLES.has(role)) return undefined;
+  if (!ok("role", ROLES) || (!OPEN.has(state) && !CLOSED.has(state))) return undefined;
   if (Object.hasOwn(raw, "work_type") && (typeof wt !== "string" || !WORK_TYPE.test(wt)))
     return undefined;
-  if (Object.hasOwn(raw, "wait_kind") && (typeof wk !== "string" || !WAIT_KINDS.has(wk)))
-    return undefined;
+  if (Object.hasOwn(raw, "wait_kind") && !ok("wait_kind", WAIT_KINDS)) return undefined;
   if (
     ["notifies", "pending_work"].some((k) => Object.hasOwn(raw, k) && typeof raw[k] !== "boolean")
   )
@@ -66,17 +64,17 @@ function parseSnapshot(value: unknown): Snap | undefined {
     ids.add(thread.id);
     threads.push(thread);
   }
-  if (Object.hasOwn(value, "owner_thread")) {
+  if (Object.hasOwn(value, "owner_thread"))
     if (typeof owner !== "string") deferNow("snapshot owner_thread needs Python");
-    if (!ids.has(owner)) return undefined;
-  }
+    else if (!ids.has(owner)) return undefined;
   if (Object.hasOwn(value, "signals")) {
     if (!Array.isArray(signals)) return undefined;
-    for (const s of signals) {
-      if (typeof s !== "string") return undefined;
-      if (NON_ASCII.test(s)) deferNow("non-ASCII snapshot signal needs Python");
-      if (!SIGNAL_ASCII.test(s)) return undefined;
-    }
+    for (const s of signals)
+      if (
+        typeof s !== "string" ||
+        (NON_ASCII.test(s) ? deferNow("non-ASCII signal") : !SIGNAL_ASCII.test(s))
+      )
+        return undefined;
   }
   return { repo, threads };
 }
@@ -89,8 +87,7 @@ function readSnapshotFile(path: string): Snap | undefined {
   try {
     data = JSON.parse(text);
   } catch {
-    if (NAN_INF.test(text)) deferNow("snapshot constant needs Python");
-    return undefined;
+    return NAN_INF.test(text) ? deferNow("snapshot constant needs Python") : undefined;
   }
   return parseSnapshot(data);
 }

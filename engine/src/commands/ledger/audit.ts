@@ -49,6 +49,15 @@ const capped = (items: readonly string[], limit: number, full: boolean): string[
     ? [...items]
     : [...items.slice(0, limit), `… ${items.length - limit} more (rerun with --full)`];
 
+const openLabel = (mapped: string | undefined, name: string, role: string): string => {
+  if (mapped !== undefined) {
+    checkLabel(mapped, 50);
+    if (mapped !== pyStrip(mapped) || mapped.includes("/") || mapped.includes("\\"))
+      deferNow("alias repo key needs Python");
+  }
+  return `${mapped ?? "?"}/${name} (${role})`;
+};
+
 /** `_ledger_gaps`: each reason with its rows, in order, including optional thread snapshots. */
 function gapScan(
   full: boolean,
@@ -92,7 +101,7 @@ function gapScan(
     let open = opens.get(key);
     if (open === undefined) {
       if (event !== "select") return;
-      open = { label: `${mapped ?? "?"}/${name} (${role})`, rows: [] };
+      open = { label: openLabel(mapped, name, role), rows: [] };
       keep(key.length + open.label.length);
       opens.set(key, open);
     }
@@ -119,12 +128,14 @@ function gapScan(
 }
 
 const dayOf = (at: Date): number => Date.UTC(at.getFullYear(), at.getMonth(), at.getDate());
-const clockOf = (at: Date): number =>
-  ((at.getHours() * 60 + at.getMinutes()) * 60 + at.getSeconds()) * 1000 + at.getMilliseconds();
+const clockUs = (at: Date, us: bigint): bigint =>
+  BigInt((at.getHours() * 60 + at.getMinutes()) * 60 + at.getSeconds()) * 1_000_000n +
+  (((us % 1_000_000n) + 1_000_000n) % 1_000_000n);
 
 /** `_ledger_daily` in the local zone: today's rows against yesterday's up to the same time. */
 function dropScan(now: Date, keep: Keep, repoKey: (name: string) => string) {
   const nowUs = BigInt(now.getTime()) * 1000n;
+  const nowClock = clockUs(now, nowUs);
   const today = dayOf(now);
   const counts = new Map<string, { total: number[]; friction: number[] }>();
   const add = (row: Row): void => {
@@ -134,7 +145,7 @@ function dropScan(now: Date, keep: Keep, repoKey: (name: string) => string) {
     if (parsed === undefined) return;
     const { date: at, us } = parsed;
     const age = Math.round((today - dayOf(at)) / 86_400_000);
-    if (us > nowUs || age > 1 || clockOf(at) > clockOf(now)) return;
+    if (us > nowUs || age > 1 || clockUs(at, us) > nowClock) return;
     const day = age === 0 ? 1 : 0;
     const raw = repoOf(row);
     const repo = raw === undefined ? undefined : repoKey(raw);
