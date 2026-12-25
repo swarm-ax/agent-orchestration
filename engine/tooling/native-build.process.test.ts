@@ -29,7 +29,12 @@ function checkout(t: TestContext, version: string) {
   for (const name of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json"])
     writeFileSync(join(engine, name), "{}");
   writeFileSync(join(engine, "tooling", "cross", "pnpm-lock.yaml"), "");
-  for (const file of ["native-build.ts", "scratch-root.ts"])
+  for (const file of [
+    "native-build.ts",
+    "scratch-root.ts",
+    "build-identity.ts",
+    "build-node-bundle.ts",
+  ])
     copyFileSync(new URL(`./${file}`, import.meta.url), join(engine, "tooling", file));
   writeFileSync(join(skill, "SKILL.md"), `---\nname: x\nmetadata:\n${version}\n---\n`);
   const bin = join(root, "bin");

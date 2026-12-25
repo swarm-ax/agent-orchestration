@@ -312,6 +312,8 @@ jobs:
               ':(glob)engine/**/pnpm-lock.yaml'
               'engine/pnpm-workspace.yaml'
               'engine/tsconfig.json'
+              'engine/tooling/build-identity.ts'
+              'engine/tooling/build-node-bundle.ts'
               'engine/tooling/cross/'
               'engine/tooling/native-build*'
               'engine/tooling/scratch-root.ts'

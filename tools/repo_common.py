@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 
@@ -40,6 +41,45 @@ CHANGELOG_PATH = SKILL_PATH + "references/changelog.md"
 ARCHIVE_PREFIX = SKILL_PATH + "references/changelog-archive-"
 VERSIONS_PATH = "tools/versions.json"
 FRAGMENT_PATH = re.compile(r"changes/[a-z0-9][a-z0-9._-]*\.md")
+# An engine-change marker (#842): an empty file named after the engine's source hash. It ships with the
+# skill so an update sees the new engine, needs no fragment, and no Python test or gate replay reads it.
+ENGINE_MARKER = re.compile(re.escape(SKILL_PATH) + r"engine-changes/[0-9a-f]{12,64}")
+
+
+def _marker_object(root, path, ref):
+    """'empty' for an empty regular 100644 file, None when absent, else 'other'. ref=None reads the working tree."""
+    if ref is not None:
+        out = subprocess.run(["git", "ls-tree", "-z", "--long", "--end-of-options", ref, "--", path], cwd=root,
+                             capture_output=True, check=True, timeout=30).stdout
+        if not out:
+            return None
+        meta, _, name = out.partition(b"\t")
+        mode, kind, _, size = meta.split()  # ls-tree --long: mode type object size
+        return "empty" if (mode, kind, size, name) == (b"100644", b"blob", b"0", os.fsencode(path) + b"\0") else "other"
+    full = os.path.join(root, path)
+    try:
+        info = os.lstat(full)
+    except FileNotFoundError:  # only a missing entry is absent; an unreadable or non-folder parent raises
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o111 or info.st_size or os.path.realpath(full) != os.path.join(
+            os.path.realpath(root), path):
+        return "other"
+    with open(full, "rb") as fh:  # an unreadable file raises: not inert
+        return "other" if fh.read(1) else "empty"
+
+
+def engine_marker_inert(root, path, base, head=None):
+    """True only for adding an empty regular marker or deleting one since the merge base of base and head (head=None:
+    the working tree, against HEAD). Fails closed."""
+    if ENGINE_MARKER.fullmatch(path) is None:
+        return False
+    try:
+        start = subprocess.run(["git", "merge-base", "--", base, head or "HEAD"], cwd=root, capture_output=True,
+                               check=True, timeout=30).stdout.decode("ascii").strip()
+        old, new = _marker_object(root, path, start), _marker_object(root, path, head)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return (new == "empty" and old in (None, "empty")) or (new is None and old == "empty")
 
 
 ORCH_SCRIPTS = SKILL_PATH + "scripts/"

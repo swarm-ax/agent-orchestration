@@ -235,7 +235,7 @@ export async function register(cases: readonly Case[]): Promise<void> {
         assert.equal(result.status, "handled", JSON.stringify(result));
         const run = spawnSync(orch.file, [...orch.lead, ...spec.args], {
           cwd: real.work,
-          env: real.env,
+          env: { ...real.env, _AO_HANDED_OFF: "1" },
           encoding: "utf8",
           timeout: 60_000,
         });

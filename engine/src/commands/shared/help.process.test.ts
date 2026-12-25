@@ -72,7 +72,7 @@ function engine(command: Command, argv: string[], vars: Vars = {}, tty = false) 
 function python(command: Command, argv: string[], vars: Vars) {
   const run = spawnSync(orch.file, [...orch.lead, command, ...argv], {
     cwd: box,
-    env: { ...baseEnv, PYTHONDONTWRITEBYTECODE: "1", ...vars },
+    env: { ...baseEnv, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1", ...vars },
     encoding: "utf8",
   });
   return { status: "handled", exitCode: run.status, stdout: run.stdout, stderr: run.stderr };

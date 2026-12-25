@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 import re
 import time
-from .repo_common import ARCHIVE_PREFIX, CHANGELOG_PATH, FRAGMENT_PATH, SKILL_PATH, VERSIONS_PATH, load_json, read_text, sh
+from .repo_common import (ARCHIVE_PREFIX, CHANGELOG_PATH, FRAGMENT_PATH, SKILL_PATH, VERSIONS_PATH, engine_marker_inert,
+                          load_json, read_text, sh)
 from .repo_lint import LIMITS, limits_for, line_count
 from .repo_markdown import check_changelog_pointers, split_frontmatter
 
@@ -389,7 +390,8 @@ def check_base(root, report, base, run, head=None, *, merge_group=False):
             notes = git_files(root, run, head, SKILL_PATH + "references", "changes")
             check_changelog_pointers(report, notes, read)
         cfg = json.loads(git_output(root, run, "show", f"{merge_base}:{VERSIONS_PATH}"))
-        guarded = any(path.startswith(tuple(cfg["guarded_paths"])) for path in changed)
+        guarded = any(path.startswith(tuple(cfg["guarded_paths"])) and not engine_marker_inert(root, path, merge_base, head)
+                      for path in changed)
         fragment_paths = sorted(path for path in changed if path.startswith("changes/"))
         if not guarded and not fragment_paths:
             return False

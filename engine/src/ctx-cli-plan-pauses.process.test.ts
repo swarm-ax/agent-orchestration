@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import process from "node:process";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -30,7 +31,7 @@ function python(
   const result = spawnSync(
     "python3",
     ["-I", orch, "item", "ready", file, "--assets", join(root, "assets.yaml"), "--json"],
-    { encoding: "utf8" },
+    { encoding: "utf8", env: { ...process.env, _AO_HANDED_OFF: "1" } },
   );
   if (result.status !== 0) return { status: result.status, json: "" };
   const data = (JSON.parse(result.stdout) as { data: Shape }).data;
@@ -195,7 +196,7 @@ void test("plan ready matches Python for dispatch receipts and pending reservati
   const custom = spawnSync(
     "python3",
     ["-I", orch, "item", "ready", file, "--assets", configured, "--json"],
-    { encoding: "utf8" },
+    { encoding: "utf8", env: { ...process.env, _AO_HANDED_OFF: "1" } },
   );
   const data = (JSON.parse(custom.stdout) as { data: Shape }).data;
   assert.deepEqual(await typescript(file, custom.stdout), {

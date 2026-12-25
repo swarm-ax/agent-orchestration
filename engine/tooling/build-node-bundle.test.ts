@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { ENGINE_INPUT_FILES, inputDigest, resolveBuildStamp } from "./build-identity.ts";
+import { BUNDLE_OPTIONS, hasCheckoutPath } from "./build-node-bundle.ts";
+
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+const workflowPath = join(repoRoot, ".github", "workflows", "engine-release.yml");
+
+function makeEngineFixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "ao-bundle-identity-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const engine = join(root, "engine");
+  const skill = join(root, "skills", "agent-orchestration");
+  mkdirSync(join(engine, "src"), { recursive: true });
+  mkdirSync(join(engine, "tooling", "guard"), { recursive: true });
+  mkdirSync(join(engine, "tooling", "cross"), { recursive: true });
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(engine, "src", "native.ts"), "export const ok = 1;\n");
+  writeFileSync(join(engine, "tooling", "guard", "hook.ts"), "export const guard = 1;\n");
+  for (const file of ENGINE_INPUT_FILES) {
+    writeFileSync(join(engine, file), `fixture:${file}\n`);
+  }
+  writeFileSync(join(skill, "SKILL.md"), '---\nname: x\nmetadata:\n  version: "1.2.3"\n---\n');
+  return { root, engine };
+}
+
+await test("BUNDLE_OPTIONS builds native.ts as non-minified Node 26 ESM with node: externals", () => {
+  assert.deepEqual(BUNDLE_OPTIONS.entryPoints, ["src/native.ts"]);
+  assert.equal(BUNDLE_OPTIONS.bundle, true);
+  assert.equal(BUNDLE_OPTIONS.minify, false);
+  assert.equal(BUNDLE_OPTIONS.platform, "node");
+  assert.equal(BUNDLE_OPTIONS.format, "esm");
+  assert.equal(BUNDLE_OPTIONS.target, "node26");
+  assert.deepEqual(BUNDLE_OPTIONS.external, ["node:*"]);
+  assert.equal(BUNDLE_OPTIONS.sourcemap, false);
+});
+
+await test("inputDigest changes when lockfile, bundler config, build script, or source changes", (t) => {
+  const { engine } = makeEngineFixture(t);
+  const baseline = inputDigest(engine);
+  assert.match(baseline, /^[0-9a-f]{64}$/u);
+  assert.equal(inputDigest(engine), baseline);
+
+  const covered = [
+    "pnpm-lock.yaml",
+    "package.json",
+    "tooling/build-node-bundle.ts",
+    "tooling/build-identity.ts",
+    "tooling/native-build.ts",
+    "tsconfig.json",
+    "pnpm-workspace.yaml",
+    "tooling/cross/pnpm-lock.yaml",
+    "src/native.ts",
+    "tooling/guard/hook.ts",
+  ];
+  for (const file of covered) {
+    const full = join(engine, file);
+    const before = readFileSync(full, "utf8");
+    writeFileSync(full, before + "\nchanged\n");
+    const after = inputDigest(engine);
+    assert.notEqual(after, baseline, `expected ${file} to change inputDigest`);
+    writeFileSync(full, before);
+    assert.equal(inputDigest(engine), baseline, `expected restoring ${file} to restore digest`);
+  }
+});
+
+await test("resolveBuildStamp validates inputs and falls back to inputDigest outside git", (t) => {
+  const { engine } = makeEngineFixture(t);
+  const digest = inputDigest(engine);
+  assert.deepEqual(resolveBuildStamp(digest, engine, {}), {
+    engineVersion: "1.2.3",
+    sourceTree: digest,
+  });
+  const explicitTree = "a".repeat(40);
+  assert.deepEqual(
+    resolveBuildStamp(digest, engine, {
+      AO_BUILD_ENGINE_VERSION: "2.0.0",
+      AO_BUILD_SOURCE_TREE: explicitTree,
+    }),
+    { engineVersion: "2.0.0", sourceTree: explicitTree },
+  );
+  assert.throws(
+    () => resolveBuildStamp(digest, engine, { AO_BUILD_ENGINE_VERSION: "bad" }),
+    /Invalid AO_BUILD_ENGINE_VERSION/u,
+  );
+  assert.throws(
+    () => resolveBuildStamp(digest, engine, { AO_BUILD_SOURCE_TREE: "bad" }),
+    /Invalid AO_BUILD_SOURCE_TREE/u,
+  );
+});
+
+await test("engine-release.yml builds, self-checks, attests, manifests, and publishes the Node bundle", () => {
+  const workflow = readFileSync(workflowPath, "utf8");
+  const jobs = workflow.split("\njobs:\n")[1] ?? "";
+  const jobNames = [...jobs.matchAll(/^  ([\w-]+):$/gmu)].map((match) => match[1]);
+  assert.deepEqual(jobNames, ["release"]);
+
+  assert.match(workflow, /^permissions:\n  contents: read\n/mu);
+  assert.match(
+    jobs,
+    /    permissions:\n      contents: write\n      id-token: write\n      attestations: write\n/u,
+  );
+
+  const buildStep =
+    workflow.split("- name: Build the Node 26 bundle")[1]?.split("\n      - name:")[0] ?? "";
+  assert.ok(buildStep.length > 0, "missing Build the Node 26 bundle step");
+  assert.doesNotMatch(buildStep, /^\s*if:/mu, "Build the Node 26 bundle must not have an if: gate");
+
+  const buildIdx = workflow.indexOf(
+    'node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"',
+  );
+  assert.ok(buildIdx > 0, "missing build-node-bundle.ts step in engine-release.yml");
+
+  const checkStep =
+    workflow
+      .split("- name: Check the stamp of the host binary and Node 26 bundle")[1]
+      ?.split("\n      - name:")[0] ?? "";
+  assert.ok(checkStep.length > 0, "missing stamp check step in engine-release.yml");
+  assert.doesNotMatch(checkStep, /::warning::/u, "stamp checks must fail, not warn");
+  for (const comparison of [
+    String.raw`\[ "\$clean" = "\$spoofed" \]`,
+    String.raw`\[ "\$bundle_clean" = "\$bundle_spoofed" \]`,
+    String.raw`\[ "\$bundle_clean" = "\$clean" \]`,
+  ]) {
+    assert.match(
+      checkStep,
+      new RegExp(`${comparison} \\|\\| \\{ echo "::error::[^"]+"; exit 1; \\}`, "u"),
+    );
+  }
+  assert.match(checkStep, /"\$bundle" --self-check/u);
+  assert.match(
+    checkStep,
+    /AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "\$node_bin" "\$bundle" --self-check/u,
+  );
+
+  const manifestIdx = workflow.indexOf('--node "$ASSETS/agent-orchestration-node.mjs"');
+  assert.ok(manifestIdx > buildIdx, "release-manifest.ts must receive --node after bundle build");
+
+  const attestStep =
+    workflow.split("- name: Attest the build provenance")[1]?.split("\n      - name:")[0] ?? "";
+  assert.ok(attestStep.length > 0, "missing Attest the build provenance step");
+  const attestIdx = workflow.indexOf("- name: Attest the build provenance");
+  assert.ok(attestIdx > buildIdx, "attestation must run after bundle build");
+  const subjectMatch = /subject-path:\s*(.+)/u.exec(attestStep);
+  assert.ok(subjectMatch !== null, "missing subject-path in attestation step");
+  const subjectPath = (subjectMatch[1] ?? "").trim();
+  const coversBundle =
+    subjectPath === "${{ env.ASSETS }}/*" || subjectPath.includes("agent-orchestration-node.mjs");
+  assert.ok(
+    coversBundle,
+    `attest-build-provenance subject-path (${subjectPath}) must cover agent-orchestration-node.mjs`,
+  );
+
+  const publishStep = workflow.split("- name: Publish the GitHub Release")[1] ?? "";
+  assert.match(publishStep, /gh release create "\$GITHUB_REF_NAME" "\$ASSETS"\/\*/u);
+  assert.match(publishStep, /jq -er '\.node\.sha256' "\$ASSETS\/manifest\.json"/u);
+  assert.match(publishStep, /agent-orchestration-node\.mjs sha256:/u);
+});
+
+await test("copying engine fixture to a second path gives the same inputDigest", (t) => {
+  const { root, engine } = makeEngineFixture(t);
+  const copyRoot = join(root, "relocated-copy");
+  cpSync(engine, copyRoot, { recursive: true });
+  assert.equal(inputDigest(engine), inputDigest(copyRoot));
+});
+
+await test("hasCheckoutPath avoids short-root false positives while catching leaked checkout paths", () => {
+  const clean = [
+    'const label = "/repository";',
+    'const flag = "/word";',
+    "const path = `${engine}/src/${name}`;",
+    'const ref = "src/native.ts";',
+  ].join("\n");
+  for (const root of ["/repo/engine", "/w/engine", "/src/engine"]) {
+    assert.equal(hasCheckoutPath(clean, root), false, `false positive for ${root}`);
+  }
+  assert.equal(hasCheckoutPath('const a = "/repo/engine/src/native.ts";', "/repo/engine"), true);
+  assert.equal(hasCheckoutPath('const b = "/w/skills/catalog.yaml";', "/w/engine"), true);
+  assert.equal(hasCheckoutPath("// file:///src/engine/src/main.ts", "/src/engine"), true);
+});

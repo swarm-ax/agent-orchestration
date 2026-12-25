@@ -15,8 +15,9 @@ export const TARGETS = PACKAGES.platforms.map(({ name }) =>
   name.slice(PACKAGES.wrapper.name.length + 1),
 );
 const USAGE =
-  "usage: node tooling/release-manifest.ts <version> <source_tree> <release url> <output dir> <target>=<binary>...";
+  "usage: node tooling/release-manifest.ts <version> <source_tree> <release url> <output dir> [--node <bundle>] <target>=<binary>...";
 const ASSET_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]*$/u;
+const MAX_BYTES = 256 * 1024 * 1024;
 
 type Release = {
   version: string;
@@ -25,10 +26,25 @@ type Release = {
   baseUrl: string;
   /** The built executable of every published target. */
   binaries: ReadonlyMap<string, string>;
+  node?: string | undefined;
 };
 
+function assetEntry(
+  label: string,
+  path: string,
+  baseUrl: string,
+  names: Set<string>,
+): { url: string; sha256: string; bytes: number } {
+  const name = basename(path);
+  if (!ASSET_NAME.test(name) || names.has(name))
+    throw new Error(`${path}: the file name of ${label} is not a unique, plain asset name`);
+  names.add(name);
+  const content = readFileSync(path);
+  return { url: `${baseUrl}/${name}`, sha256: sha256(content), bytes: content.length };
+}
+
 /** The `manifest.json` and `engine.txt` of a release, checked with the parsers of the installer. */
-export function releaseFiles({ version, sourceTree, baseUrl, binaries }: Release): {
+export function releaseFiles({ version, sourceTree, baseUrl, binaries, node }: Release): {
   manifest: string;
   pins: string;
 } {
@@ -41,16 +57,27 @@ export function releaseFiles({ version, sourceTree, baseUrl, binaries }: Release
   const names = new Set<string>();
   const assets: Record<string, { url: string; sha256: string; bytes: number }> = {};
   for (const target of TARGETS) {
-    const path = binaries.get(target) ?? "";
-    const name = basename(path);
-    if (!ASSET_NAME.test(name) || names.has(name))
-      throw new Error(`${path}: the file name of ${target} is not a unique, plain asset name`);
-    names.add(name);
-    const content = readFileSync(path);
-    const url = `${baseUrl}/${name}`;
-    assets[target] = { url, sha256: sha256(content), bytes: content.length };
+    assets[target] = assetEntry(target, binaries.get(target) ?? "", baseUrl, names);
   }
-  const document = { engine_version: version, release_tag: tag, source_tree: sourceTree, assets };
+  const nodeAsset = node === undefined ? undefined : assetEntry("node", node, baseUrl, names);
+  if (nodeAsset !== undefined) {
+    const parsedUrl = URL.parse(nodeAsset.url);
+    if (
+      parsedUrl?.protocol !== "https:" ||
+      parsedUrl.username + parsedUrl.password !== "" ||
+      parsedUrl.href !== nodeAsset.url
+    )
+      throw new Error(`Invalid manifest field: node.url`);
+    if (nodeAsset.bytes < 1 || nodeAsset.bytes > MAX_BYTES)
+      throw new Error(`Invalid manifest field: node.bytes`);
+  }
+  const document = {
+    engine_version: version,
+    release_tag: tag,
+    source_tree: sourceTree,
+    assets,
+    ...(nodeAsset === undefined ? {} : { node: nodeAsset }),
+  };
   const manifest = JSON.stringify(document, null, 2) + "\n";
   const pins = Object.entries(assets)
     .map(([target, asset]) => `${version} ${target} ${asset.sha256}\n`)
@@ -63,16 +90,24 @@ export function releaseFiles({ version, sourceTree, baseUrl, binaries }: Release
 }
 
 function main(args: string[]): void {
-  const [version = "", sourceTree = "", baseUrl = "", out = "", ...pairs] = args;
+  const [version = "", sourceTree = "", baseUrl = "", out = "", ...rest] = args;
+  let node: string | undefined;
   const binaries = new Map<string, string>();
-  for (const pair of pairs) {
-    const split = pair.indexOf("=");
-    const target = pair.slice(0, split);
-    if (split < 1 || binaries.has(target)) throw new Error(`Invalid argument ${pair}\n${USAGE}`);
-    binaries.set(target, pair.slice(split + 1));
+  for (let index = 0; index < rest.length; index++) {
+    const item = rest[index] ?? "";
+    if (item === "--node") {
+      const value = rest[++index] ?? "";
+      if (value === "" || node !== undefined) throw new Error(`Invalid argument ${item}\n${USAGE}`);
+      node = value;
+      continue;
+    }
+    const split = item.indexOf("=");
+    const target = item.slice(0, split);
+    if (split < 1 || binaries.has(target)) throw new Error(`Invalid argument ${item}\n${USAGE}`);
+    binaries.set(target, item.slice(split + 1));
   }
-  if (out === "" || pairs.length === 0) throw new Error(USAGE);
-  const { manifest, pins } = releaseFiles({ version, sourceTree, baseUrl, binaries });
+  if (out === "" || binaries.size === 0) throw new Error(USAGE);
+  const { manifest, pins } = releaseFiles({ version, sourceTree, baseUrl, binaries, node });
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "manifest.json"), manifest);
   writeFileSync(join(out, "engine.txt"), pins);

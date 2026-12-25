@@ -47,7 +47,7 @@ class BridgeCase(unittest.TestCase):
         self.ledger = self.home / "led/ledger"
         self.ledger.parent.mkdir()
         self.assets("")
-        self.env = {**os.environ, "HOME": str(self.home), "AO_NO_DAEMON": "1",
+        self.env = {**os.environ, "HOME": str(self.home), "AO_NO_DAEMON": "1", "_AO_HANDED_OFF": "1",
                     "AGENT_ORCHESTRATION_ASSETS": str(self.home / "assets.yaml")}
 
     def assets(self, text):

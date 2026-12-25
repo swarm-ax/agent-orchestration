@@ -537,6 +537,7 @@ for (const spec of cases) {
           AGENT_ORCHESTRATION_ASSETS: join(theirs.home, "assets.yaml"),
           LANG: "C.UTF-8",
           PYTHONDONTWRITEBYTECODE: "1",
+          _AO_HANDED_OFF: "1",
         },
       });
       assert.equal(swap(actual.stdout, mine.dir), swap(expected.stdout, theirs.dir));

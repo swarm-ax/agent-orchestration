@@ -127,6 +127,7 @@ const env = {
   // A harness may export its own engine choice; a test names the engine it needs.
   AO_ENGINE: undefined,
   AO_NATIVE: undefined,
+  AO_OFFLINE: "1",
   TMPDIR: scratch,
   TMP: scratch,
   TEMP: scratch,

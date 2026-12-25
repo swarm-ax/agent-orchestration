@@ -128,6 +128,8 @@ await test("a cli sandbox records through bin and the skill copy; an mcp sandbox
     assert.ok(String(cli.env.PATH).startsWith(`${at(cli, "bin")}:${at(cli, "inner")}:`));
     assert.equal(cli.env.HOME, at(cli, "home"));
     assert.equal(cli.env.AO_NO_DAEMON, "1");
+    assert.equal(cli.env.AO_OFFLINE, "1");
+    assert.equal(readConfig(at(cli, "record.json")).env.AO_OFFLINE, "1");
     assert.equal(cli.env.GIT_CEILING_DIRECTORIES, dirname(cli.root));
     assert.equal(cli.env.AO_MCP, undefined);
     assert.equal(cli.env.AGENT_ORCHESTRATION_ASSETS, undefined);
@@ -193,8 +195,14 @@ await test("the trial environment drops AO_*, AGENT_ORCHESTRATION_* and every GI
 
 await test("the real CLI behind the shims sees only the sandbox settings and locale variables", () => {
   const env = orchEnv(
-    { LANG: "C", API_KEY: "k", CODEX_HOME: "/real/codex", CLAUDE_CONFIG_DIR: "/real/claude" },
+    {
+      LANG: "C",
+      AO_OFFLINE: "1",
+      API_KEY: "k",
+      CODEX_HOME: "/real/codex",
+      CLAUDE_CONFIG_DIR: "/real/claude",
+    },
     { HOME: "/sandbox/home" },
   );
-  assert.deepEqual(env, { LANG: "C", HOME: "/sandbox/home" });
+  assert.deepEqual(env, { LANG: "C", AO_OFFLINE: "1", HOME: "/sandbox/home" });
 });

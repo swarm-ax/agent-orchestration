@@ -66,7 +66,12 @@ function fixture(t: TestContext) {
     TMPDIR: tmpdir(),
   };
   const python = (args: string[], input?: string) =>
-    run("python3", ["-I", orch, ...args, "--assets", assets], env, input);
+    run(
+      "python3",
+      ["-I", orch, ...args, "--assets", assets],
+      { ...env, _AO_HANDED_OFF: "1" },
+      input,
+    );
   return { file, env, python };
 }
 

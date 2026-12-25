@@ -268,6 +268,7 @@ for (const spec of cases) {
           AGENT_ORCHESTRATION_ASSETS: env.assetsPath,
           LANG: "C.UTF-8",
           PYTHONDONTWRITEBYTECODE: "1",
+          _AO_HANDED_OFF: "1",
         },
       });
       assert.equal(actual.status, "handled", JSON.stringify(actual));

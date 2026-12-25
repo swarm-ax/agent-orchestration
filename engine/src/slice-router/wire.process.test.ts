@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -137,16 +138,84 @@ await test("under hybrid, a later stage and a python slice override run the brid
   expectBridge(["operator-turn", "acquire", "--owner", "t-1"], { AO_ENGINE: "hybrid" });
   const pinned = `${engine("hybrid")}    slice_overrides:\n      classify: python\n`;
   expectBridge(["classify", ...rubric], {}, pinned);
-  const checkOverride = "preferences:\n  runtime:\n    slice_overrides:\n      check: python\n";
+  const checkOverride =
+    "preferences:\n  runtime:\n    slice_overrides:\n      check: python\n      item: python\n      log: python\n";
   expectBridge(["check"], { AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "0" }, checkOverride);
   expectBridge(["check"], { _AO_RELEASED: "1" }, checkOverride);
+  expectBridge(["item", "p.md", "a", "--note", "n"], { AO_ENGINE: "hybrid" }, checkOverride);
+  expectBridge(["item", "p.md", "a", "--note", "n"], { _AO_RELEASED: "1" }, checkOverride);
+  expectBridge(
+    ["log", "--event", "friction", "--ref", "r", "--note", "n"],
+    { AO_ENGINE: "hybrid" },
+    checkOverride,
+  );
+  expectBridge(
+    ["log", "--event", "friction", "--ref", "r", "--note", "n"],
+    { _AO_RELEASED: "1" },
+    checkOverride,
+  );
 });
 
-await test("_AO_RELEASED=1 answers check without Python and respects python pins", () => {
+await test("_AO_RELEASED=1 answers check, item and log without Python and respects python pins", () => {
   const clean = "version: 1\n";
   expectHandled(["check"], { _AO_RELEASED: "1" }, clean);
-  expectBridge(["check"], { _AO_RELEASED: "1" }, engine("python"));
-  expectBridge(["check"], { _AO_RELEASED: "1", AO_ENGINE: "python" }, clean);
+  for (const args of [
+    ["check"],
+    ["item", "p.md", "a", "--note", "n"],
+    ["log", "--event", "friction", "--ref", "r", "--note", "n"],
+  ]) {
+    expectBridge(args, { _AO_RELEASED: "1" }, engine("python"));
+    expectBridge(args, { _AO_RELEASED: "1", AO_ENGINE: "python" }, clean);
+  }
+  const dir = sandbox(clean);
+  try {
+    const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const gitBin = join(dir.home, "git-only");
+    mkdirSync(gitBin);
+    symlinkSync(git, join(gitBin, "git"));
+    const plan =
+      "# Plan\n\n## Current state\nOwner thread: t-1\n\n" +
+      "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |\n" +
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n" +
+      "| a | First | pending | #1 | no |  | old |  |  |\n";
+    writeFileSync(join(dir.cwd, "p.md"), plan);
+    const itemRun = viaCli(
+      ["item", "p.md", "a", "--note", "new", "--now", "2026-03-02T12:00:00+00:00"],
+      dir,
+      { PATH: gitBin, _AO_RELEASED: "1" },
+    );
+    assert.equal(itemRun.status, 0, itemRun.stderr);
+    assert.equal(itemRun.stderr.includes(bridgeFailure), false, itemRun.stderr);
+    assert.equal(readFileSync(join(dir.cwd, "p.md"), "utf8").includes("| new |"), true);
+
+    const logRun = viaCli(
+      [
+        "log",
+        "--event",
+        "friction",
+        "--ledger",
+        "ledger.jsonl",
+        "--repo",
+        "r",
+        "--ref",
+        "i-1",
+        "--note",
+        "n",
+      ],
+      dir,
+      { PATH: gitBin, AO_HOST_ID: "test-host", _AO_RELEASED: "1" },
+    );
+    assert.equal(logRun.status, 0, logRun.stderr);
+    assert.equal(logRun.stderr.includes(bridgeFailure), false, logRun.stderr);
+    const ledgerRow = JSON.parse(readFileSync(join(dir.cwd, "ledger.jsonl"), "utf8").trim()) as {
+      event?: string;
+      ref?: string;
+    };
+    assert.deepEqual([ledgerRow.event, ledgerRow.ref], ["friction", "i-1"]);
+    assert.equal(existsSync(join(dir.home, ".local/state/agent-orchestration")), false);
+  } finally {
+    dir.done();
+  }
 });
 
 await test("released check through the launcher leaves no engine-calls record while explicit hybrid records", () => {
