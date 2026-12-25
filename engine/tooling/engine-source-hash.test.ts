@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import test from "node:test";
+
+import {
+  SOURCE_HASH_INPUTS,
+  computeSourceHash,
+  extractRelativeImports,
+  sourceInputSelectionPaths,
+  type RepoSnapshot,
+  type SourceHashInput,
+} from "./engine-source-hash.ts";
+
+function snapshotOf(files: Record<string, string>): RepoSnapshot {
+  return {
+    files: new Map(Object.entries(files).map(([path, content]) => [path, () => content])),
+  };
+}
+
+function baseRepo(): Record<string, string> {
+  return {
+    ".nvmrc": "26.15.0\n",
+    ".github/workflows/native-engine.yml": [
+      "name: Native engine",
+      "jobs:",
+      "  build:",
+      "    steps:",
+      "      - uses: actions/setup-node@v7",
+      "        with:",
+      "          node-version-file: .nvmrc",
+      "      - run: python -m pip install ziglang==0.16.0",
+    ].join("\n"),
+    ".github/workflows/engine-release.yml": [
+      "name: Engine release",
+      "jobs:",
+      "  release:",
+      "    steps:",
+      "      - uses: actions/setup-node@v7",
+      "        with:",
+      "          node-version-file: .nvmrc",
+      "      - run: python -m pip install ziglang==0.16.0",
+    ].join("\n"),
+    "engine/package.json": '{"name":"agent-orchestration-engine","devDependencies":{"scriptc":"0.5.2"}}\n',
+    "engine/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+    "engine/pnpm-workspace.yaml": "engineStrict: true\n",
+    "engine/tsconfig.json": '{"compilerOptions":{"strict":true}}\n',
+    "engine/tooling/native-build.ts": 'import { scratchRoot } from "./scratch-root.ts";\nexport const r = scratchRoot();\n',
+    "engine/tooling/scratch-root.ts": 'export const scratchRoot = () => "/tmp";\n',
+    "engine/tooling/cross/package.json": '{"devDependencies":{"@scriptc/runtime-linux-x64-gnu":"0.5.2"}}\n',
+    "engine/tooling/cross/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+    "engine/tooling/cross/pnpm-workspace.yaml": "engineStrict: true\n",
+    "engine/src/native.ts": 'import { main } from "./main.ts";\nvoid main();\n',
+    "engine/src/main.ts": [
+      'import { helper } from "./helper.ts";',
+      "export async function main() {",
+      '  const { guard } = await import("../tooling/guard/hook.ts");',
+      "  return helper() + guard();",
+      "}",
+    ].join("\n"),
+    "engine/src/helper.ts": [
+      "export const tpl = (xs: string[]) => `[${xs.map((x) => `{\"v\":${x}}`).join(\",\")}]`;",
+      'export { leaf } from "./leaf.ts";',
+      "export const helper = () => tpl([]);",
+    ].join("\n"),
+    "engine/src/leaf.ts": "export const leaf = 1;\n",
+    "engine/src/unused.ts": "export const unused = 1;\n",
+    "engine/src/main.test.ts": 'import { main } from "./main.ts";\nvoid main;\n',
+    "engine/tooling/guard/hook.ts": "export const guard = () => 1;\n",
+    "engine/tooling/unrelated.ts": "export const tool = 1;\n",
+    "engine/README.md": "# Engine\n",
+    "skills/agent-orchestration/SKILL.md": "---\nname: agent-orchestration\n---\n",
+    "changes/sample.md": "- sample\n",
+  };
+}
+
+function parseTsSelectionPaths(workflowText: string): string[] {
+  const marker = 'if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- \\\n';
+  const parts = workflowText.split(marker);
+  assert.equal(parts.length, 2, "expected single ts-selection git diff block");
+  const lines = (parts[1] ?? "").split("\n");
+  const specs: string[] = [];
+  for (const line of lines) {
+    const match = /^\s*'([\w./*-]+)' *(\\)?$/u.exec(line);
+    if (match === null) break;
+    specs.push(match[1] ?? "");
+    if (match[2] === undefined) break;
+  }
+  return specs;
+}
+
+function matchesSelection(path: string, specs: readonly string[]): boolean {
+  const normalized = path.replace(/\/$/u, "");
+  return specs.some((spec) => {
+    if (spec.endsWith("/")) {
+      const prefix = spec.slice(0, -1);
+      return normalized === prefix || normalized.startsWith(`${prefix}/`);
+    }
+    return normalized === spec;
+  });
+}
+
+void test("extractRelativeImports follows static, dynamic, and re-exports while ignoring comments and strings", () => {
+  const source = [
+    '// import { ghost } from "./ghost-line.ts";',
+    '/* export { ghost2 } from "./ghost-block.ts"; */',
+    'const text = "import x from \'./ghost-str.ts\'";',
+    'const re = /from "\\.\/ghost-re\\.ts"/u;',
+    'import { a } from "./alpha.ts";',
+    'import "./side-effect.ts";',
+    'const nested = `${[1].map((n) => `v:${n}`).join(",")}`;',
+    'export { b } from "../beta/mod.ts";',
+    'export const load = () => import("./gamma.ts");',
+    "void a; void nested; void text; void re;",
+  ].join("\n");
+  assert.deepEqual(extractRelativeImports(source), [
+    "./alpha.ts",
+    "./side-effect.ts",
+    "../beta/mod.ts",
+    "./gamma.ts",
+  ]);
+});
+
+void test("computeSourceHash is deterministic across map order and LF vs CRLF", () => {
+  const files = baseRepo();
+  const forward = computeSourceHash(snapshotOf(files));
+  assert.match(forward.hash, /^[0-9a-f]{16}$/u);
+  assert.match(forward.fullHash, /^[0-9a-f]{64}$/u);
+  assert.ok(forward.fullHash.startsWith(forward.hash));
+
+  const reversedEntries = Object.entries(files).reverse();
+  const reversed = computeSourceHash(snapshotOf(Object.fromEntries(reversedEntries)));
+  assert.equal(reversed.fullHash, forward.fullHash);
+
+  const crlfFiles = Object.fromEntries(
+    Object.entries(files).map(([k, v]) => [k, v.replaceAll("\n", "\r\n")]),
+  );
+  const crlf = computeSourceHash(snapshotOf(crlfFiles));
+  assert.equal(crlf.fullHash, forward.fullHash);
+});
+
+void test("editing native.ts imports, reachable files, build chain, or workflow pins changes S; revert restores S", () => {
+  const original = baseRepo();
+  const baseHash = computeSourceHash(snapshotOf(original));
+
+  const editedImport = {
+    ...original,
+    "engine/src/native.ts": 'import { main } from "./main.ts";\nimport "./unused.ts";\nvoid main();\n',
+  };
+  const editedImportHash = computeSourceHash(snapshotOf(editedImport));
+  assert.notEqual(editedImportHash.hash, baseHash.hash);
+  assert.ok(editedImportHash.files.includes("engine/src/unused.ts"));
+
+  const revertedHash = computeSourceHash(snapshotOf({ ...editedImport, "engine/src/native.ts": original["engine/src/native.ts"] ?? "" }));
+  assert.equal(revertedHash.fullHash, baseHash.fullHash);
+
+  const reachableComment = {
+    ...original,
+    "engine/src/leaf.ts": "// note\nexport const leaf = 1;\n",
+  };
+  assert.notEqual(computeSourceHash(snapshotOf(reachableComment)).hash, baseHash.hash);
+
+  const buildChainPaths = [
+    "engine/package.json",
+    "engine/pnpm-lock.yaml",
+    "engine/pnpm-workspace.yaml",
+    "engine/tsconfig.json",
+    "engine/tooling/native-build.ts",
+    "engine/tooling/scratch-root.ts",
+    "engine/tooling/cross/package.json",
+    "engine/tooling/cross/pnpm-lock.yaml",
+    "engine/tooling/cross/pnpm-workspace.yaml",
+    ".nvmrc",
+  ];
+  for (const path of buildChainPaths) {
+    const mutated = { ...original, [path]: `${original[path] ?? ""}# bump\n` };
+    assert.notEqual(
+      computeSourceHash(snapshotOf(mutated)).hash,
+      baseHash.hash,
+      `expected ${path} to change S`,
+    );
+  }
+
+  const zigBump = {
+    ...original,
+    ".github/workflows/native-engine.yml": (original[".github/workflows/native-engine.yml"] ?? "").replace(
+      "ziglang==0.16.0",
+      "ziglang==0.16.1",
+    ),
+  };
+  assert.notEqual(computeSourceHash(snapshotOf(zigBump)).hash, baseHash.hash);
+
+  const releaseZigBump = {
+    ...original,
+    ".github/workflows/engine-release.yml": (original[".github/workflows/engine-release.yml"] ?? "").replace(
+      "ziglang==0.16.0",
+      "ziglang==0.16.1",
+    ),
+  };
+  assert.notEqual(computeSourceHash(snapshotOf(releaseZigBump)).hash, baseHash.hash);
+});
+
+void test("tests, docs, unreachable code, and unrelated workflow edits do not change S", () => {
+  const original = baseRepo();
+  const baseHash = computeSourceHash(snapshotOf(original));
+
+  const renamedTest = { ...original };
+  delete renamedTest["engine/src/main.test.ts"];
+  renamedTest["engine/src/main-renamed.test.ts"] = "export const t = 2;\n";
+  assert.equal(computeSourceHash(snapshotOf(renamedTest)).fullHash, baseHash.fullHash);
+
+  const nonBinaryEdits: Record<string, string> = {
+    ...original,
+    "engine/src/unused.ts": "export const unused = 999;\n",
+    "engine/tooling/unrelated.ts": "export const tool = 999;\n",
+    "engine/README.md": "# Updated docs\n",
+    "skills/agent-orchestration/SKILL.md": "---\nname: agent-orchestration\n---\nupdated\n",
+    "changes/sample.md": "- updated fragment\n",
+    ".github/workflows/native-engine.yml": `${original[".github/workflows/native-engine.yml"] ?? ""}\n# comment ziglang==9.9.9\n      - run: echo ok\n`,
+  };
+  assert.equal(computeSourceHash(snapshotOf(nonBinaryEdits)).fullHash, baseHash.fullHash);
+});
+
+void test("input table extends to a future bundle input with one row", () => {
+  const original = { ...baseRepo(), "engine/tooling/bundle.config.ts": "export default { minify: false };\n" };
+  const extendedInputs: readonly SourceHashInput[] = [
+    ...SOURCE_HASH_INPUTS,
+    { kind: "file", path: "engine/tooling/bundle.config.ts" },
+  ];
+  const before = computeSourceHash(snapshotOf(original), extendedInputs);
+  const after = computeSourceHash(
+    snapshotOf({ ...original, "engine/tooling/bundle.config.ts": "export default { minify: true };\n" }),
+    extendedInputs,
+  );
+  assert.notEqual(after.hash, before.hash);
+});
+
+void test("every S input path selects ts-unit-and-gates in typescript.yml", () => {
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  const workflow = readFileSync(resolve(repoRoot, ".github/workflows/typescript.yml"), "utf8");
+  const specs = parseTsSelectionPaths(workflow);
+  const inputPaths = sourceInputSelectionPaths();
+  assert.ok(inputPaths.length > 0);
+  for (const path of inputPaths) {
+    assert.ok(
+      matchesSelection(path, specs),
+      `S input path ${path} is not covered by ts-selection in .github/workflows/typescript.yml`,
+    );
+  }
+});
