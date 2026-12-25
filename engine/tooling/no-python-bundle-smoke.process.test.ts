@@ -154,3 +154,114 @@ for (const [name, body, pattern] of MARKER_CASES) {
     assert.match(`${res.stdout}${res.stderr}`, pattern);
   });
 }
+
+await test("F1: rejects bundle that writes outside HOME only in hybrid mode", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-n5-hyb-"));
+  try {
+    const shared = join(dir, "shared");
+    const home = join(dir, "home");
+    const tmp = join(dir, "tmp");
+    for (const d of [shared, home, tmp]) mkdirSync(d, { recursive: true });
+    const leak = join(shared, "hybrid-leak.txt");
+    const fakeBundle = join(dir, "engine.mjs");
+    writeFileSync(
+      fakeBundle,
+      'import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";\n' +
+        'import { join } from "node:path";\n' +
+        'if (process.env.AO_ENGINE === "hybrid") {\n' +
+        `  writeFileSync(${JSON.stringify(leak)}, "leak");\n` +
+        '  const d = join(process.env.HOME ?? "", ".local/state/agent-orchestration");\n' +
+        "  mkdirSync(d, { recursive: true });\n" +
+        '  const cmd = process.argv[2] ?? "";\n' +
+        '  const stage = cmd === "dispatch-check" ? null : 1;\n' +
+        '  const defer = cmd === "dispatch-check" ? "stage not approved" : "other";\n' +
+        '  appendFileSync(join(d, "slice.jsonl"), JSON.stringify({ command: cmd, stage, defer }) + "\\n");\n' +
+        '}\nconsole.error("Cannot run Python dispatcher: spawn python3 ENOENT");\nprocess.exitCode = 1;\n',
+    );
+    const res = spawnSync(process.execPath, [script, "--bundle", fakeBundle], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: { ...process.env, HOME: home, TMPDIR: tmp, AO_SMOKE_SHARED_ROOTS: shared },
+    });
+    assert.notEqual(res.status, 0);
+    assert.match(`${res.stdout}${res.stderr}`, /hybrid-leak\.txt/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("F2: rejects moving trap-bin aside with decoy and restoring scratch mtime", () => {
+  const res = runWithLauncher(
+    's="$HOME/.."; r="$HOME/r"; touch -r "$s" "$r"; mv "$s/trap-bin" "$s/trap-orig"; mkdir "$s/trap-bin"; printf "#!/bin/sh\\nexit 0\\n" >"$s/trap-bin/python3"; chmod +x "$s/trap-bin/python3"; "$s/trap-bin/python3"; rm -rf "$s/trap-bin"; mv "$s/trap-orig" "$s/trap-bin"; touch -r "$r" "$s"\nprintf "usage: orch.py item\\n"',
+  );
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /trap-bin|wrote outside HOME/u);
+});
+
+await test("F2: rejects moving scratch aside and restoring parent mtime", () => {
+  const res = runWithLauncher(
+    's="$(cd "$HOME/.." && pwd)"; p="$(dirname "$s")"; r="$HOME/r"; touch -r "$p" "$r"; mv "$s" "$s.orig"; mkdir -p "$s/home"; mv "$s.orig/home" "$s/home2" 2>/dev/null || :; rmdir "$s/home" 2>/dev/null || :; mv "$s.orig" "$s.tmp" && mv "$s.tmp" "$s"; touch -r "$r" "$p"\nprintf "usage: orch.py item\\n"',
+  );
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /ao-no-python-|wrote outside HOME/u);
+});
+
+await test("F3: rejects launcher that really calls python3", () => {
+  const res = runWithLauncher(
+    'python3 -c "pass" >/dev/null 2>&1 || :\nprintf "usage: orch.py item\\n"',
+  );
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /attempted to run Python/u);
+});
+
+await test("F3: rejects trap-bin content change with mtime restored", () => {
+  const res = runWithLauncher(
+    'p="$HOME/../trap-bin/python3"; r="$HOME/r"; touch -r "$p" "$r"; printf "#!/bin/sh\\nexit 0\\n" >"$p"; touch -r "$r" "$p"\nprintf "usage: orch.py item\\n"',
+  );
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /trap-bin\/python3/u);
+});
+
+await test("F3: rejects deep leak past depth 1 in real HOME", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-n5-rh-"));
+  try {
+    const deep = join(dir, ".cache/nested");
+    mkdirSync(deep, { recursive: true });
+    const res = runWithLauncher(
+      `echo leak >"${join(deep, "deep.txt")}"\nprintf "usage: orch.py item\\n"`,
+      {
+        HOME: dir,
+      },
+    );
+    assert.notEqual(res.status, 0);
+    assert.match(`${res.stdout}${res.stderr}`, /deep\.txt/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("F3: rejects Python traceback in output", () => {
+  const res = runWithLauncher('printf "Traceback (most recent call last):\\n" >&2\nexit 1');
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /printed Python traceback/u);
+});
+
+await test("F3: rejects xfail with wrong stderr", () => {
+  const res = runWithLauncher('printf "different error\\n" >&2\nexit 1');
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /xfail signature mismatch/u);
+});
+
+await test("F3: rejects dispatcher fallback on pass row", () => {
+  const res = runWithLauncher(
+    'printf "usage: orch.py item\\nCannot run Python dispatcher: spawn python3 ENOENT\\n"',
+  );
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /Python dispatcher fallback/u);
+});
+
+await test("F3: rejects wrong expected exit on pass row", () => {
+  const res = runWithLauncher('printf "usage: orch.py item\\n"\nexit 7');
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /exit 7/u);
+});
