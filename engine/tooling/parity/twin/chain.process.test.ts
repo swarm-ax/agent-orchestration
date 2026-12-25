@@ -21,13 +21,17 @@ const ASSETS = "version: 1\nupdated: 2026-11-20T09:00:00+00:00\npreferences: {}\
 // its time for `rand`, at 5 decimals and at 6 on the third copy, and hangs for `hang`. It keeps
 // `PINNED` for `pin`, keeps a new id for `note` and `twist`, prints `STEADY` for `steady`, and a
 // new id for the other commands that show one, after the id it is given for `pair`. It names a
-// file or a folder by a new id, or aims a link at one, for `flag`, `dir` and `lnk`, aims a link at
-// the path it is given for `out`, and shows those names or that target.
+// file or a folder by a new id after `_`, aims a link at one, or keeps one in a SQLite catalog, for
+// `flag`, `dir`, `lnk` and `cat`, aims a link at the path it is given for `out`, and shows those ids
+// alone. It shows the id after `_` in its argument, its `AO_TWIN_TAG` or its cwd for `arg`, `tag`
+// and `here`.
 const PINNED = "16fd2706-8baf-433b-82eb-8c7fada847da";
 const CONSTANT = "3b241101-e2bb-4255-8caf-4136c566a962";
 const STEADY = "c56a4180-65aa-42ec-a945-5fd21dec0538";
 const OUTSIDE = "9a2f3c4d-1e5b-4a6c-9d7e-8f0a1b2c3d4e";
-const PYTHON = `import json, os, sys, time, uuid
+const [ARG, TAG] = ["0f8fad5b-d9cb-469f-a165-70867728950e", "7c9e6679-7425-40de-944b-e07fc1f90ae7"];
+const HERE = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
+const PYTHON = `import json, os, sqlite3, sys, time, uuid
 if os.environ.get("_AO_HANDED_OFF") != "1":
     sys.exit("not handed off")
 command, *rest = sys.argv[1:]
@@ -61,17 +65,33 @@ elif command == "foreign":
 elif command == "steady":
     print("${STEADY}")
 elif command == "flag":
-    open(home + fresh + ".flag", "w").close()
+    open(home + "job_" + fresh + ".txt", "w").close()
 elif command == "dir":
-    os.mkdir(home + "d-" + fresh)
+    os.mkdir(home + "d_" + fresh)
 elif command in ("lnk", "out"):
-    os.symlink(fresh if command == "lnk" else rest[0], home + command + ".lnk")
+    os.symlink("to_" + fresh if command == "lnk" else rest[0], home + command + ".lnk")
+elif command == "cat":
+    db = sqlite3.connect(home + "ids.catalog.sqlite")
+    db.execute("create table t (id text)")
+    db.execute("insert into t values (?)", (fresh,))
+    db.commit()
+    db.close()
+elif command == "say":
+    open(home + "said", "w").write(fresh.replace("-", ""))
+    print("say_" + fresh.upper())
+elif command == "said":
+    print(uuid.UUID(open(home + "said").read()))
 elif command == "flags":
-    print(*[name for name in os.listdir(home) if name.endswith(".flag")])
+    print(*[name[4:-4] for name in os.listdir(home) if name.startswith("job_")])
 elif command == "dirs":
-    print(*[name for name in os.listdir(home) if name.startswith("d-")])
+    print(*[name[2:] for name in os.listdir(home) if name.startswith("d_")])
 elif command == "target":
-    print(os.readlink(home + "lnk.lnk"))
+    print(os.readlink(home + "lnk.lnk")[3:])
+elif command == "cats":
+    print(sqlite3.connect(home + "ids.catalog.sqlite").execute("select id from t").fetchone()[0])
+elif command in ("arg", "tag", "here"):
+    given = {"arg": rest and rest[0], "tag": os.environ.get("AO_TWIN_TAG", ""), "here": os.getcwd()}
+    print(given[command].rsplit("_", 1)[1])
 elif command == "outside":
     print(fresh)
 `;
@@ -79,8 +99,10 @@ elif command == "outside":
 // over, shows its own copy's rows, and prints its time at 6 decimals. For the id Python keeps it
 // keeps a new one; where Python prints a new id it prints its own kept one (in mixed case for
 // `mixed`), Python's `PINNED`, or one constant id, and a new id where Python prints `STEADY`. It
-// names and aims its own by its own new ids, and shows `OUTSIDE` for `outside`.
+// names, aims and keeps its own by its own new ids, shows `OUTSIDE` for `outside`, and a new id
+// where Python shows the id it was given.
 const ENGINE = `import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 const [command, given] = JSON.parse(process.argv[2]);
 const home = process.env.HOME + "/.config/agent-orchestration/";
@@ -94,10 +116,15 @@ const shown = {
   const: () => "${CONSTANT}",
   steady: () => randomUUID(),
   last: () => kept("notes.jsonl"),
-  flags: () => readdirSync(home).filter((name) => name.endsWith(".flag")).join(" "),
-  dirs: () => readdirSync(home).filter((name) => name.startsWith("d-")).join(" "),
-  target: () => readlinkSync(home + "lnk.lnk"),
+  flags: () => readdirSync(home).filter((name) => name.startsWith("job_")).map((name) => name.slice(4, -4)).join(" "),
+  dirs: () => readdirSync(home).filter((name) => name.startsWith("d_")).map((name) => name.slice(2)).join(" "),
+  target: () => readlinkSync(home + "lnk.lnk").slice(3),
+  cats: () => new DatabaseSync(home + "ids.catalog.sqlite").prepare("select id from t").get().id,
+  said: () => readFileSync(home + "said", "utf8").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-"),
   outside: () => "${OUTSIDE}",
+  arg: () => randomUUID(),
+  tag: () => randomUUID(),
+  here: () => randomUUID(),
 };
 let out = { deferred: true, exit: null, stdout: "", stderr: "" };
 if (command === "add" || command === "skew") {
@@ -112,12 +139,18 @@ if (command === "add" || command === "skew") {
 } else if (command === "pin" || command === "twist") {
   add(command === "pin" ? "keys.jsonl" : "notes.jsonl", { key: randomUUID(), twisted: command === "twist" || undefined });
   out = answer("");
-} else if (["flag", "dir", "lnk", "out"].includes(command)) {
+} else if (["flag", "dir", "lnk", "out", "cat", "say"].includes(command)) {
   const id = randomUUID();
-  if (command === "flag") writeFileSync(home + id + ".flag", "");
-  else if (command === "dir") mkdirSync(home + "d-" + id);
-  else symlinkSync(command === "lnk" ? id : given, home + command + ".lnk");
-  out = answer("");
+  if (command === "flag") writeFileSync(home + "job_" + id + ".txt", "");
+  else if (command === "say") writeFileSync(home + "said", id.replaceAll("-", ""));
+  else if (command === "dir") mkdirSync(home + "d_" + id);
+  else if (command === "cat") {
+    const db = new DatabaseSync(home + "ids.catalog.sqlite");
+    db.exec("create table t (id text)");
+    db.prepare("insert into t values (?)").run(id);
+    db.close();
+  } else symlinkSync(command === "lnk" ? "to_" + id : given, home + command + ".lnk");
+  out = answer(command === "say" ? "say_" + id.toUpperCase() + "\\n" : "");
 } else if (command in shown) out = answer(shown[command]() + "\\n");
 process.stdout.write(JSON.stringify(out));
 `;
@@ -242,25 +275,44 @@ void test("on a chain an id either side showed or kept before keeps its value on
     );
   }));
 
-void test("on a chain an id in a name or a link's target is found, and no link is followed", () =>
+void test("on a chain an id in a name, a link's target, a catalog or after `_` on stdout is found", () =>
   inFakeHome((options, top, work) => {
     // The link out of the copies leads to a file that holds an id: only following it finds that id.
     const outside = join(top, "outside.txt");
     writeFileSync(outside, `${OUTSIDE}\n`);
     const lines = [`out ${outside}`, "outside", "flag", "flags", "dir", "dirs", "lnk", "target"];
-    const calls = lines.flatMap((line) => [line, "noop"]).slice(0, -1);
-    // Each side names a file or a folder, or aims a link, by its own new id, so the call differs,
-    // and so does a later call that shows that name or target.
+    const calls = [...lines, "cat", "cats", "say", "said"]
+      .flatMap((line) => [line, "noop"])
+      .slice(0, -1);
+    // Each side names a file or a folder after `_`, or aims a link, by its own new id, so the call
+    // differs, and so does a later call that shows that id alone. A catalog compares by existence
+    // and mode only, so the call that keeps an id there is equal; the one that shows it differs. In
+    // the catalog's row the id comes right after its type byte, a `U`. `say` prints its id after `_`,
+    // in upper case, and keeps it without dashes, where no scan finds it, for `said` to show.
     const rows = [
       "out answered equal",
       "outside answered equal",
       "flag diverged",
       "flags diverged",
     ];
-    const expected = [...rows, "dir diverged", "dirs diverged", "lnk diverged", "target diverged"];
+    const links = ["lnk diverged", "target diverged", "cat answered equal", "cats diverged"];
+    const said = ["say diverged", "said diverged"];
+    const expected = [...rows, "dir diverged", "dirs diverged", ...links, ...said];
     assert.deepEqual(
       verdicts(options, top, work, calls, true),
       expected.flatMap((row) => [row, "noop equal on Python's turn"]).slice(0, -1),
+    );
+  }));
+
+void test("an id next to `_` in the call's argument, environment or cwd is found", () =>
+  inFakeHome((options, top, work) => {
+    const cwd = join(dirname(work), `w_${HERE}`);
+    mkdirSync(cwd);
+    const env = { ...options.env, AO_TWIN_TAG: `x_${TAG}` };
+    // Python shows the id it was given, the engine a new one; without a chain too.
+    assert.deepEqual(
+      verdicts({ ...options, env }, top, cwd, [`arg job_${ARG}`, "tag", "here"], false),
+      ["arg diverged", "tag diverged", "here diverged"],
     );
   }));
 
