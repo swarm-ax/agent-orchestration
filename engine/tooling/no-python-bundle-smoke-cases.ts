@@ -130,11 +130,8 @@ export function snapshotAll(
 }
 
 export function diffMaps(a: Map<string, string>, b: Map<string, string>): string[] {
-  const out = [...b].filter(([k, v]) => a.get(k) !== v).map(([k]) => k);
-  for (const k of a.keys()) if (!b.has(k)) out.push(k);
-  return out.toSorted();
+  return [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k) !== b.get(k)).toSorted();
 }
-
 export const firstLine = (s: string): string =>
   (
     s

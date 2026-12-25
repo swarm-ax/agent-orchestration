@@ -57,9 +57,10 @@ function hashDir(root: string, out = new Map<string, string>()): Map<string, str
 }
 
 function hashProtected(sb: Sb): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const d of [sb.stageDir, sb.binDir, sb.trapDir]) hashDir(d, out);
-  return out;
+  return [sb.stageDir, sb.binDir, sb.trapDir].reduce(
+    (m, d) => hashDir(d, m),
+    new Map<string, string>(),
+  );
 }
 
 function setupSandbox(scratch: string, bundle: string, launcher: string) {
@@ -101,6 +102,13 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
     const src = join(dirname(srcScripts), f);
     if (fs.existsSync(src)) fs.symlinkSync(src, join(skillDir, f));
   }
+  const skip = new Set([scratch, homeDir, marker]);
+  if (
+    process.env.GITHUB_ACTIONS === "true" &&
+    process.env.HOME !== undefined &&
+    process.env.HOME !== ""
+  )
+    skip.add(join(process.env.HOME, "actions-runner/extracted/_diag"));
   return {
     scratch,
     binDir,
@@ -115,7 +123,7 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
     baseEnv: { PATH: binDir, HOME: homeDir, TMPDIR: tmpDir, AO_OFFLINE: "1", LC_ALL: "C" },
     roots: [...new Set([repoRoot, workDir, tmpDir, tmpdir(), "/dev/shm", "/var/tmp"])],
     realHome: process.env.HOME,
-    skip: new Set([scratch, homeDir, marker]),
+    skip,
   };
 }
 
@@ -275,20 +283,17 @@ function runSmoke(bundle: string, launcher: string): number {
   const major = Number(process.versions.node.split(".")[0]);
   if (!Number.isInteger(major) || major < 26)
     throw new Error(`Node 26+ required (v${process.versions.node})`);
-  for (const [p, label] of [
+  for (const [p, l] of [
     [bundle, "bundle"],
     [launcher, "launcher"],
   ] as const) {
     fs.accessSync(p, fs.constants.R_OK);
-    const info = fs.statSync(p);
-    if (!info.isFile() || info.size === 0) throw new Error(`${label} is missing or empty: ${p}`);
+    if (!fs.statSync(p).isFile() || fs.statSync(p).size === 0)
+      throw new Error(`${l} missing or empty: ${p}`);
   }
   const scratch = fs.mkdtempSync(join(tmpdir(), "ao-no-python-"));
   const cleanup = () => fs.rmSync(scratch, { recursive: true, force: true });
-  const onSignal = () => {
-    cleanup();
-    process.exitCode = 130;
-  };
+  const onSignal = () => (cleanup(), (process.exitCode = 130));
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
   try {
