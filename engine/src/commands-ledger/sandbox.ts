@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import { isAbsent, requireNoAssetsOrLedger } from "../commands/shared/sandbox.ts";
 import type { LedgerEnv } from "./types.ts";
 
+export { isAbsent };
+
 /**
  * The oracle reads assets.yaml, the plans directory and the ledger (and its segments) next to it
  * before it decides anything. Only a sandbox where none of them exists has one fixed outcome, so
