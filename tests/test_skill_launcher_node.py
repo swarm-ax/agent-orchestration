@@ -108,6 +108,10 @@ class NodeBundleRoute(unittest.TestCase):
         self.assertEqual(self.call("x"), self.hit())
 
     def test_stdin_passthrough_to_node_bundle(self):
+        self.node_shim.write_text(
+            FAKE_NODE.replace('if [ "${1:-}" = --version ]; then\n', 'if [ "${1:-}" = --version ]; then\n  cat >/dev/null\n')
+        )
+        self.node_shim.chmod(0o755)
         read_fd, write_fd = os.pipe()
         os.write(write_fd, b"hello-from-stdin")
         os.close(write_fd)
@@ -213,6 +217,27 @@ class NodeBundleRoute(unittest.TestCase):
         stdout, stderr, code = self.call("x", AO_OFFLINE="1")
         self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
         self.assertNotIn(b"bundle:", stdout)
+        bad_before_pin = (
+            ("quoted engine_install before pin", RUNTIME + '    engine_install: "auto"\n    engine: python\n'),
+            ("repeated engine_install before pin", RUNTIME + "    engine_install: auto\n    engine_install: auto\n    engine: python\n"),
+            ("quoted value with engine comment before pin", RUNTIME + '    foo: "x" # engine\n    engine: python\n'),
+        )
+        for label, text in bad_before_pin:
+            with self.subTest(label):
+                self.assets.write_text(text, encoding="utf-8")
+                stdout, stderr, code = self.call("x", AO_OFFLINE="1")
+                self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
+                self.assertNotIn(b"bundle:", stdout)
+                self.assertNotIn(b"Node 26+", stderr)
+        self.assets.write_text(RUNTIME + "    engine: python\n", encoding="utf-8")
+        self.assets.chmod(0)
+        self.addCleanup(self.assets.chmod, 0o600)
+        if not os.access(self.assets, os.R_OK):
+            stdout, stderr, code = self.call("x", AO_OFFLINE="1")
+            self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
+            self.assertNotIn(b"bundle:", stdout)
+            self.assertNotIn(b"Node 26+", stderr)
+        self.assets.chmod(0o600)
         self.assets.write_text(RUNTIME + "    engine: python\n", encoding="utf-8")
         stdout, stderr, code = self.call("x", AO_ENGINE="ts", AO_NATIVE="0")
         self.assertEqual((stdout, stderr, code), (self.expected_bundle("x", reason="disabled"), b"", 0))
@@ -255,8 +280,12 @@ class NodeBundleRoute(unittest.TestCase):
         self.assertIn(b"no engine build", stderr)
         self.assertEqual(self.mirror.requests, 0)
 
-    def test_bundle_absent_or_unreadable_is_inert(self):
+    def test_bundle_absent_empty_or_unreadable_is_inert(self):
         self.bundle.unlink()
+        stdout, stderr, code = self.call("x", AO_OFFLINE="1")
+        self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
+        self.assertNotIn(b"Node 26+", stderr)
+        self.bundle.write_text("")
         stdout, stderr, code = self.call("x", AO_OFFLINE="1")
         self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
         self.assertNotIn(b"Node 26+", stderr)
@@ -267,6 +296,33 @@ class NodeBundleRoute(unittest.TestCase):
             stdout, stderr, code = self.call("x", AO_OFFLINE="1")
             self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
             self.assertNotIn(b"Node 26+", stderr)
+
+    def test_python_wins_over_bundle_when_pin_missing_or_marker_invalid(self):
+        self.lock_dir()
+        self.final.write_text("bad\n")
+        stdout, stderr, code = self.call("--help", PATH=self.with_python, AO_ENGINE="ts")
+        self.assertEqual((stdout, code), (self.expected[0], 0))
+        self.assertIn(b"repair the engine cache", stderr)
+        self.assertNotIn(b"bundle:", stdout)
+        self.reset_cache()
+        (self.scripts / "engine.txt").unlink()
+        stdout, stderr, code = self.call("--help", PATH=self.with_python, AO_ENGINE="ts")
+        self.assertEqual((stdout, stderr, code), self.expected)
+
+    def test_inherited_node_reason_cleared_on_python_and_native_routes(self):
+        cli = self.scripts / "orch.py"
+        cli.write_text('import os\nprint("py-reason=" + os.environ.get("_AO_NODE_REASON", ""))\n')
+        stdout, stderr, code = self.call(
+            "x", PATH=self.with_python, AO_ENGINE="python", _AO_NODE_REASON="forged",
+        )
+        self.assertEqual((stdout, stderr, code), (b"py-reason=\n", b"", 0))
+        custom = self.root / "env-bin"
+        custom.write_text('#!/bin/sh\necho "native-reason=${_AO_NODE_REASON:-}"\n')
+        custom.chmod(0o755)
+        stdout, stderr, code = self.call(
+            "x", AO_BIN_PATH=str(custom), _AO_NODE_REASON="forged",
+        )
+        self.assertEqual((stdout, stderr, code), (b"native-reason=\n", b"", 0))
 
     def test_retry_backoff_missing_pin_and_prerelease_version(self):
         self.lock_dir()
@@ -289,10 +345,12 @@ class NodeBundleRoute(unittest.TestCase):
         self.assertEqual(self.call("x"), (self.expected_bundle("x", reason="blocked"), b"", 0))
         self.assets.unlink()
         (self.scripts / "engine.txt").unlink()
-        self.assertEqual(
-            self.call("x", FAKE_NODE_VERSION="v26.0.0-rc.1"),
-            (self.expected_bundle("x", reason="absent"), b"", 0),
-        )
+        for ver in ("v26.0.0-rc.1", "v27.0.0", "v100.0.0"):
+            with self.subTest(version=ver):
+                self.assertEqual(
+                    self.call("x", FAKE_NODE_VERSION=ver),
+                    (self.expected_bundle("x", reason="absent"), b"", 0),
+                )
 
     def test_each_posix_shell_runs_node_route(self):
         for name, shell in base.SHELLS.items():

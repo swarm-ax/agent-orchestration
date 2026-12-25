@@ -52,24 +52,25 @@ read_assets_runtime() {
   if [ -z "$assets" ]; then what=assets.yaml edit='Set HOME or AGENT_ORCHESTRATION_ASSETS'; return 1; fi
   [ -e "$assets" ] || [ -h "$assets" ] || return 0
   what=$assets
-  [ -f "$assets" ] || return 1
+  if [ ! -f "$assets" ]; then engine_pin=python; return 1; fi
   # Every line naming either word in any form: the YAML readers take a key
   # only from the text of one grep line, never from escapes.
   lines=$(LC_ALL=C grep -n -E -e '(^|[^[:alnum:]_])engine(_install)?([^[:alnum:]_]|$)' -- "$assets" 2>/dev/null)
-  case $? in 0) ;; 1) what=; return 0 ;; *) return 1 ;; esac
-  case $lines in [0-9]*) ;; *) return 1 ;; esac # grep shows no line of a binary file
+  case $? in 0) ;; 1) what=; return 0 ;; *) engine_pin=python; return 1 ;; esac
+  case $lines in [0-9]*) ;; *) engine_pin=python; return 1 ;; esac # grep shows no line of a binary file
   edit='Write engine_install and engine at most once each as a plain line such as "engine_install: auto", name them elsewhere only in comments with no quote before them, keep those lines printable ASCII within 512 bytes,'
   # The readers also end a line at CR, VT, FF, NEL or U+2028 and strip Unicode
   # spaces, so only a printable ASCII line reads the same here. Split by IFS:
   # a pattern over a long line takes quadratic time.
   ascii=' !"#$%&'\''()*+,./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~-'
   case $- in *f*) glob= ;; *) glob=1; set -f ;; esac
-  seen= bad= bad_text= IFS='
+  seen= bad= IFS='
 '
   for line in $lines; do
     text=${line#*:}
-    [ "${#text}" -le 512 ] || { bad=${line%%:*} bad_text=$text; break; }
-    case $text in *[!"$ascii"]*) bad=${line%%:*} bad_text=$text; break ;; esac
+    if [ "${#text}" -gt 512 ]; then bad=${bad:-${line%%:*}} engine_pin=python; break; fi
+    case $text in *[!"$ascii"]*) bad=${bad:-${line%%:*}} engine_pin=python; break ;; esac
+    raw=$text
     text=${text#"${text%%[! ]*}"}
     text=${text%% \#*}
     text=${text%"${text##*[! ]}"}
@@ -82,24 +83,22 @@ read_assets_runtime() {
       *[\"\']*|*engine*) key=unread ;;
       *) continue ;; # named only in the comment
     esac
-    case "$seen $key" in *unread*|*install*install*|*engine*engine*) bad=${line%%:*} bad_text=$text; break ;; esac
-    seen="$seen $key"
-  done
-  unset IFS
-  [ -z "$glob" ] || set +f
-  if [ -n "$bad" ]; then
-    if [ "${#bad_text}" -gt 512 ]; then
-      engine_pin=python
-    else
-      scan=$bad_text
+    if [ -z "$bad" ]; then
+      case "$seen $key" in *unread*|*install*install*|*engine*engine*) bad=${line%%:*} ;; esac
+      seen="$seen $key"
+    fi
+    if [ "$key" = unread ] && [ -z "$engine_pin" ]; then
+      scan=$raw
       while :; do
         case $scan in *engine_install*) scan="${scan%%engine_install*} ${scan#*engine_install}" ;; *) break ;; esac
       done
       case $scan in *engine*) engine_pin=python ;; esac
     fi
-    what="line $bad of $assets"
-    return 1
-  fi
+    if [ -n "$bad" ] && [ "$engine_pin" = python ]; then break; fi
+  done
+  unset IFS
+  [ -z "$glob" ] || set +f
+  [ -z "$bad" ] || { what="line $bad of $assets"; return 1; }
   what=
   [ -z "$choice" ]
 }
@@ -125,7 +124,7 @@ python_pinned() {
 }
 
 has_bundle() {
-  [ -f "$scripts/engine.mjs" ] && [ -r "$scripts/engine.mjs" ]
+  [ -f "$scripts/engine.mjs" ] && [ -r "$scripts/engine.mjs" ] && [ -s "$scripts/engine.mjs" ]
 }
 
 # Check Node >= 26 before loading scripts/engine.mjs: older Node fails while
@@ -141,7 +140,7 @@ node_ok() {
     node_bin=$(command -v node 2>/dev/null) || node_bin=
   fi
   [ -n "$node_bin" ] || { node_need='Node 26+ is not available'; return 1; }
-  node_ver=$(LC_ALL=C "$node_bin" --version 2>/dev/null) || node_ver=
+  node_ver=$(LC_ALL=C "$node_bin" --version </dev/null 2>/dev/null) || node_ver=
   case $node_ver in
     v[0123456789]*.[0123456789]*.[0123456789]*)
       case $node_ver in
@@ -594,6 +593,7 @@ RELEASED='check'
 skill_main() {
   # exec keeps $$: orch.py is this process or the engine's child, never asked to hand off again.
   export AO_PYTHON_CLI="$scripts/orch.py" _AO_LAUNCHER_PID=$$
+  unset _AO_NODE_REASON
   held=false
   background=false
   probe=false
