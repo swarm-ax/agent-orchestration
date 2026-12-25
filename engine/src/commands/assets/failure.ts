@@ -1,0 +1,150 @@
+import { cleanRef } from "../../projection/clean-ref.ts";
+import { markWrite } from "../../slice-router/wrote.ts";
+import { ledgerAt, ledgerBeside } from "../ledger/common.ts";
+import { logAssets, namedLedger } from "../ledger/log-assets.ts";
+import { repoOf } from "../ledger/log-repo.ts";
+import * as res from "../shared/result.ts";
+import * as fa from "./failure-args.ts";
+import * as fl from "./failure-ledger.ts";
+import * as fp from "./failure-policy.ts";
+import { handleRefusalFailure } from "./failure-refusal.ts";
+
+const mayWrite = (p: fa.Parsed, env: fa.FailureEnv): [boolean, string | undefined] => {
+  const has =
+    (p.ledger ?? "") !== "" ||
+    (p.assets ?? "") !== "" ||
+    (env.env.AGENT_ORCHESTRATION_ASSETS ?? "") !== "";
+  if (p.dryRun) return [false, undefined];
+  return p.now !== undefined && p.now !== "" && !has
+    ? [false, fp.SKIP_NOW_NOTE]
+    : [true, undefined];
+};
+
+const resolveId = (
+  env: fa.FailureEnv,
+  repoDir: string,
+  repoKey: (n: string) => string,
+  capped: boolean,
+  role: string | undefined,
+): { repo: string; role: string } | res.CommandResult => {
+  const repo = repoOf("", { cwd: repoDir, env: env.env }, repoKey);
+  if (repo === "" || repo === "unknown")
+    return res.handled(1, [
+      "action: set Repo-name in repo policy or pass --repo <item checkout> with a known name, then rerun failure",
+    ]);
+  if (capped && role === undefined) res.deferNow("instance-limit active_role needs Python");
+  return role === undefined
+    ? res.handled(1, [
+        "action: rerun failure with --role set to the role recorded on the selection receipt",
+      ])
+    : { repo, role };
+};
+
+const writeRow = (
+  env: fa.FailureEnv,
+  target: { real: string; rotateAt: number },
+  row: Record<string, unknown>,
+  lines: string[],
+  skipNote: string | undefined,
+): res.CommandResult => {
+  fl.preflightSeal(env);
+  markWrite(target.real);
+  try {
+    fl.appendRow(target.real, row, env, target.rotateAt, true);
+  } catch (e) {
+    if (res.deferralReason(e) !== undefined) throw e;
+    lines.splice(skipNote !== undefined ? 1 : 0, 0, fp.WRITE_FAIL_NOTE);
+  }
+  return res.handled(0, lines);
+};
+
+const prependSkip = (out: res.CommandResult, skipNote: string | undefined): res.CommandResult =>
+  out.status === "handled" && skipNote !== undefined
+    ? res.handled(out.exitCode, [skipNote, ...out.stdout.split("\n").slice(0, -1)], out.stderr)
+    : out;
+
+export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): res.CommandResult {
+  return res.guarded(() => {
+    const p = fa.parseArgs(argv);
+    const [now, text, ref] = [
+      fa.nowOf(p.now, env),
+      p.message.split(fp.WS_RE).filter(Boolean).join(" "),
+      cleanRef(p.ref ?? "") ?? "item",
+    ];
+    if (p.assets !== undefined && p.assets.startsWith("~"))
+      res.deferNow("~ in --assets needs Python");
+    const [dispAssets, assetsPath] = [
+      p.assets ?? env.assetsPath,
+      p.assets === undefined ? env.assetsPath : fa.resolveFrom(env.cwd, p.assets),
+    ];
+    const repoDir = fa.resolveRepoDir(env.cwd, p.repo, env.env);
+    const { known, notes, err } = fp.loadPolicyKnown(
+      p.known,
+      p.repo,
+      repoDir,
+      fa.resolveRepoDir(repoDir, undefined, env.env),
+    );
+    if (err !== undefined) return err;
+    fa.checkLocalCat(assetsPath);
+    const view = logAssets(env.cwd, assetsPath, env.env, false);
+    const named = namedLedger(p.ledger ?? "", env.cwd);
+    const target = named === undefined ? ledgerBeside(view, true) : ledgerAt(view, named);
+    const pool = fp.providerConfig(view.assets, view.pool, p.provider);
+    const ctx: fp.Ctx = { env, view, p, pool, now, file: assetsPath, disp: dispAssets, text, ref };
+    const [clsRes, family] = fp.classify(ctx, known);
+    const [evidence, capped] = [
+      fa.failureEvidence(p.message, text),
+      fp.configuredCaps(view.assets),
+    ];
+    const id = resolveId(env, repoDir, view.repoKey, capped, p.role);
+    if ("status" in id) return id;
+    const [write, skipNote] = mayWrite(p, env);
+    const bad = fp.unreadableProvider(pool);
+    if (
+      clsRes.cls === "refusal" ||
+      fl.refusalRecorded(target.real, id.repo, ref, id.role, p.runId)
+    ) {
+      return prependSkip(
+        handleRefusalFailure({
+          ledgerReal: target.real,
+          ledgerLimit: target.rotateAt,
+          env,
+          argv: ["failure", ...argv],
+          nowIso: now.ts,
+          repo: id.repo,
+          ref,
+          role: id.role,
+          provider: p.provider,
+          model: p.model,
+          runId: p.runId,
+          family,
+          evidence,
+          writeFriction: write,
+          capped,
+          ...fp.refusalOpts(view.assets),
+          longRunning: p.longRunning,
+          full: p.full,
+          unreadable: bad,
+          assetsPath: dispAssets,
+          hasSelect: false,
+        }),
+        skipNote,
+      );
+    }
+    const seen =
+      clsRes.cls === "rate-limit"
+        ? []
+        : fl.priorFailures(target.real, ref, id.repo, id.role, capped);
+    const n =
+      clsRes.cls === "rate-limit"
+        ? fl.priorRateLimits(target.real, id.repo, ref, id.role)
+        : seen.length;
+    const lines = [
+      ...(skipNote !== undefined ? [skipNote] : []),
+      ...fp.actionLines(ctx, [id.repo, id.role, clsRes, notes, capped, bad, seen, n]),
+    ];
+    return write
+      ? writeRow(env, target, fp.frictionRow(ctx, id.repo, clsRes.cls, evidence), lines, skipNote)
+      : res.handled(0, lines);
+  });
+}
