@@ -375,3 +375,19 @@ await test("F3: rejects JS stack trace in output", () => {
   assert.notEqual(res.status, 0);
   assert.match(`${res.stdout}${res.stderr}`, /printed JS stack trace/u);
 });
+
+await test("F-E: rejects absolute-path /usr/bin/python3 call inside a row", () => {
+  const res = runWithLauncher(
+    'if [ "$1" = item ]; then /usr/bin/python3 -c "pass" >/dev/null 2>&1 || :; printf "usage: orch.py item\\n"; exit 0; fi\nprintf "Cannot run Python dispatcher: spawn python3 ENOENT\\n" >&2\nexit 1',
+  );
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /attempted to run Python|sitecustomize|tampered/u);
+});
+
+await test("F-E: rejects detached child left running after row exits", () => {
+  const res = runWithLauncher(
+    'if [ "$1" = item ]; then ( sleep 3; /usr/bin/python3 -c "pass" ) >/dev/null 2>&1 & printf "usage: orch.py item\\n"; exit 0; fi\nprintf "Cannot run Python dispatcher: spawn python3 ENOENT\\n" >&2\nexit 1',
+  );
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}${res.stderr}`, /leftover process|attempted to run Python/u);
+});
