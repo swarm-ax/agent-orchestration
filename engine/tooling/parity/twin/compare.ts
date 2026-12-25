@@ -6,9 +6,10 @@
 // Python's two runs agree on is compared: an exit, line, path or entry they leave otherwise is not.
 // A line that is JSON in both of Python's runs is compared field by field, through objects and
 // arrays, where they agree: it is parsed as written, then its keys, strings and numbers are
-// normalized one by one. A key both of Python's runs hold, and a kind of value both keep, must stay
-// in the engine's. A file both of Python's runs leave as text, or both as other bytes,
-// differs when the engine leaves it the other way. Python's second run is normalized with its own,
+// normalized one by one. A key both of Python's runs hold, a kind of value both keep (a time the
+// normalizer rewrites keeps its unit), and a line both hold must stay in the engine's. A file both
+// of Python's runs leave as text, or both as other bytes, differs when the engine leaves it the
+// other way. Python's second run is normalized with its own,
 // later window, and the first runs with theirs.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,13 +54,19 @@ function parsed(line: string | undefined): unknown {
   }
 }
 
-/** A number the normalizer rewrites, as it shows it: a kind of its own, apart from any string. */
+/** A number the normalizer rewrites, by its unit (`s`, `ms` or `pid`) and as it shows it: each unit
+ *  a kind of its own, apart from any string, number or other unit. */
 class NumberMark {
+  readonly unit: string;
   readonly shown: string;
-  constructor(shown: string) {
+  constructor(unit: string, shown: string) {
+    this.unit = unit;
     this.shown = shown;
   }
 }
+
+/** A time the normalizer rewrites whole, in seconds or milliseconds, with its precision. */
+const TIME_MARK = /^<now:(s|ms)\d+>$/u;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" &&
@@ -67,10 +74,10 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   !Array.isArray(value) &&
   !(value instanceof NumberMark);
 
-/** A JSON value's kind: `null`, `array`, `rewritten number` for a `NumberMark`, or what `typeof`
- *  gives; `symbol` for a line not JSON. */
+/** A JSON value's kind: `null`, `array`, `rewritten` and its unit for a `NumberMark`, or what
+ *  `typeof` gives; `symbol` for a line not JSON. */
 const kindOf = (value: unknown): string => {
-  if (value instanceof NumberMark) return "rewritten number";
+  if (value instanceof NumberMark) return `rewritten ${value.unit}`;
   return value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
 };
 
@@ -104,13 +111,16 @@ interface Shown {
 }
 
 /** A parsed JSON value as the normalizer would show it: keys and strings normalized as text, and a
- *  number it would rewrite (a time in the window, a JSON `pid` of digits) a `NumberMark`. */
+ *  number it would rewrite whole (a time in the window, a JSON `pid` of digits) a `NumberMark`. A
+ *  number it would rewrite only in part, such as a negative time, stays as written. */
 function shownJson(value: unknown, normalizer: Normalizer, key = ""): unknown {
   if (typeof value === "string") return normalizer.text(value);
   if (typeof value === "number") {
     const written = String(value);
-    const shown = key === "pid" && /^\d+$/u.test(written) ? "<pid>" : normalizer.text(written);
-    return shown === written ? value : new NumberMark(shown);
+    if (key === "pid" && /^\d+$/u.test(written)) return new NumberMark("pid", "<pid>");
+    const shown = normalizer.text(written);
+    const unit = TIME_MARK.exec(shown)?.[1];
+    return unit === undefined ? value : new NumberMark(unit, shown);
   }
   if (Array.isArray(value)) return value.map((item) => shownJson(item, normalizer));
   if (!isRecord(value)) return value;
@@ -121,7 +131,8 @@ function shownJson(value: unknown, normalizer: Normalizer, key = ""): unknown {
 }
 
 /** The first line, counted from 1, where the texts differ once normalized and `steady` agrees with
- *  `left`, or, for a line JSON as written in both, agrees on what differs; 0 when there is none.
+ *  `left`: on the line, on whether it is there at all, or, for a line JSON as written in both, on
+ *  what differs; 0 when there is none.
  *  Each side's normalizer reads its text even when the texts match, so the ids each side mints stay
  *  numbered in step across its streams and files. */
 function firstLine(left: Shown, right: Shown, steady = left): number {
@@ -137,9 +148,12 @@ function firstLine(left: Shown, right: Shown, steady = left): number {
     const value = parsed(raw[at]?.[index]);
     return value === NOT_JSON ? value : shownJson(value, side.normalizer);
   };
+  const has = (lines: readonly string[], index: number) => index < lines.length;
   for (let index = 0; index < Math.max(one.length, two.length); index++) {
     if (one[index] === two[index]) continue;
     if (one[index] === three[index]) return index + 1;
+    const held = has(one, index);
+    if (held === has(three, index) && held !== has(two, index)) return index + 1;
     const [mine, other, again] = [left, right, steady].map((side, at) => json(at, index, side));
     // A second run's line that is not JSON matches no field of the first's, so it masks the line.
     if (mine !== NOT_JSON && differsWhereSteady(mine, other, again)) return index + 1;
