@@ -172,6 +172,29 @@ void test("F2 counterexamples: regex after ), export default regex, division aft
   }
 });
 
+void test("D1: extractRelativeImports fails closed on syntax errors while clean files parse", () => {
+  const broken: readonly [string, string][] = [
+    ["unclosed-paren", 'export const x = (;\nimport { dep } from "./dep.ts";\n'],
+    ["unterminated-string", 'const s = "unterminated\nimport { dep } from "./dep.ts";\n'],
+    [
+      "bad-type-annotation",
+      'function foo(a: : string) { return 1; }\nimport { dep } from "./dep.ts";\n',
+    ],
+  ];
+  for (const [label, src] of broken) {
+    const file = `engine/src/${label}.ts`;
+    assert.throws(
+      () => extractRelativeImports(src, file),
+      (err: unknown) =>
+        err instanceof Error && err.message.includes(file) && err.message.length > file.length,
+      `${label}: expected parse error naming ${file}`,
+    );
+  }
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  const nativeSrc = readFileSync(resolve(repoRoot, "engine/src/native.ts"), "utf8");
+  assert.ok(extractRelativeImports(nativeSrc, "engine/src/native.ts").length > 0);
+});
+
 void test("computeSourceHash is deterministic across map order and LF vs CRLF", () => {
   const files = baseRepo();
   const forward = computeSourceHash(snapshotOf(files));
@@ -283,8 +306,11 @@ void test("editing native.ts imports, reachable files, build chain, or workflow 
       "    steps:",
       "      - run: |",
       '          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global"',
-      "          for target in linux-x64-musl darwin-arm64; do",
-      '            node tooling/native-build.ts "$target" "$ASSETS/bin-$target"',
+      '          node tooling/native-build.ts linux-x64-gnu "$ASSETS/agent-orchestration-linux-x64-gnu" \\',
+      '            --coverage-out "$coverage"',
+      "          for target in linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64; do",
+      '            node tooling/native-build.ts "$target" "$ASSETS/agent-orchestration-$target" \\',
+      '              --skip-coverage "$coverage"',
       "          done",
     ].join("\n"),
   };
@@ -306,7 +332,10 @@ void test("editing native.ts imports, reachable files, build chain, or workflow 
         ...withRunsOn,
         ".github/workflows/engine-release.yml": withRunsOn[
           ".github/workflows/engine-release.yml"
-        ].replace("linux-x64-musl darwin-arm64", "linux-x64-musl linux-arm64-gnu darwin-arm64"),
+        ].replace(
+          "linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64",
+          "linux-x64-musl darwin-arm64",
+        ),
       }),
     ).hash,
     runsOnBase.hash,
@@ -317,10 +346,23 @@ void test("editing native.ts imports, reachable files, build chain, or workflow 
         ...withRunsOn,
         ".github/workflows/engine-release.yml": withRunsOn[
           ".github/workflows/engine-release.yml"
-        ].replace('"$ASSETS/bin-$target"', '"$ASSETS/bin-$target" --skip-coverage'),
+        ].replace('--coverage-out "$coverage"', '--coverage-out "$coverage" --extra-host-flag'),
       }),
     ).hash,
     runsOnBase.hash,
+    "continuation line of first native-build.ts invocation must change S",
+  );
+  assert.notEqual(
+    computeSourceHash(
+      snapshotOf({
+        ...withRunsOn,
+        ".github/workflows/engine-release.yml": withRunsOn[
+          ".github/workflows/engine-release.yml"
+        ].replace('--skip-coverage "$coverage"', '--skip-coverage "$coverage" --extra-cross-flag'),
+      }),
+    ).hash,
+    runsOnBase.hash,
+    "continuation line of second native-build.ts invocation must change S",
   );
   assert.notEqual(
     computeSourceHash(

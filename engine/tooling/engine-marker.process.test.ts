@@ -493,6 +493,39 @@ void test("F7/F8: readGitBlobs rejects missing/non-blob, two-commit revert passe
   assert.match(dirtyWrite.output, /commit first/u);
 });
 
+void test("D3: write mode fails closed with exit 2 when headHash already exists as a valid marker in base", (t) => {
+  const root = initFixtureRepo(t);
+  git(root, "checkout", "-qb", "feat/v2", "main");
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v2";\n' });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "v2");
+  assert.equal(runEngineMarker(root, { check: false, baseRef: "origin/main" }).exitCode, 0);
+  git(root, "add", ".");
+  git(root, "commit", "--amend", "--no-edit", "-q");
+  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v3";\n' });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "v3");
+  assert.equal(runEngineMarker(root, { check: false, baseRef: "origin/main" }).exitCode, 0);
+  git(root, "add", ".");
+  git(root, "commit", "--amend", "--no-edit", "-q");
+  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+
+  git(root, "checkout", "-qb", "feat/back-to-v2", "origin/main");
+  writeFiles(root, { "engine/src/main.ts": 'export const main = () => "v2";\n' });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "edit back to v2 without removing M_v3");
+  const checkRes = evaluateMarker(root, { baseRef: "origin/main" });
+  assert.equal(checkRes.status, "missing");
+  const writeRes = runEngineMarker(root, { check: false, baseRef: "origin/main" });
+  assert.equal(writeRes.exitCode, 2);
+  assert.equal(
+    writeRes.output,
+    `marker ${checkRes.headHash} already exists in the base: remove a superseded marker or add a change that gives a new S`,
+  );
+});
+
 void test("fast-gates reports warning-only would-hold=0/1/1 with exit codes 0, 1, 2 and blocks on required gates", async () => {
   const mkCmd = (code: number, msg = "") =>
     `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
