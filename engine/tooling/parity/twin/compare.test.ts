@@ -1,7 +1,8 @@
 // #617 twin replay T1: the comparison of one call's Python and engine runs, each over its own copy
 // that started equal: exit code, stdout and stderr by line, and every path either side touched.
 // Given Python's second run, only what Python's two runs agree on is compared: a JSON line field
-// by field, and a file's kind of bytes.
+// by field, read before the normalizer rewrites it, where a key or a kind of value both of Python's
+// runs keep must stay; and a file's kind of bytes.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -329,7 +330,129 @@ void test("with Python's second run, a JSON line is compared field by field wher
   ]);
   assert.deepEqual(json("tok aa", "broken", "tok bb"), [], "a line that is not JSON");
   assert.deepEqual(json("tok aa", '{"a":1}', "tok bb"), [], "JSON only from the engine");
-  assert.deepEqual(json('"aa"', "broken", '"bb"'), [], "a JSON scalar the two runs differ on");
+  assert.deepEqual(json('"aa"', '"cc"', '"bb"'), [], "a JSON scalar the two runs differ on");
+  assert.deepEqual(json('"aa"', "broken", '"bb"'), [{ where: "stdout", line: 1 }], "not JSON");
+  assert.deepEqual(json('{"n":1}', '{"n":1,"t":"z"}', '{"n":1,"t":"y"}'), [], "a key one run has");
+  assert.deepEqual(json('[1,"x"]', '"ab"', '[1,"y"]'), [{ where: "stdout", line: 1 }], "no array");
+});
+
+/** Python's `json.dumps` of a flat object with its default separators. */
+const pyJson = (value: Record<string, unknown>): string =>
+  `{${Object.entries(value)
+    .map(([key, item]) => `${JSON.stringify(key)}: ${JSON.stringify(item)}`)
+    .join(", ")}}\n`;
+
+void test("with Python's second run, a key or a kind of value both its runs keep must stay", () => {
+  const times = { acquired_at: NOW, expires_at: "2026-12-24T11:00:00+00:00" };
+  const at = "operator-turn.json";
+  const file = (digest?: string | null) => ({
+    write: put(
+      at,
+      pyJson({
+        ...times,
+        fingerprint: "f1",
+        operation: "deploy",
+        owner: "t-1",
+        ...(digest === undefined ? {} : { token_sha256: digest }),
+      }),
+    ),
+  });
+  const [aa, bb, cc] = ["a", "b", "c"].map((digit) => digit.repeat(64));
+  const content = [{ where: "tree", path: at, what: "content", line: 1 }];
+  assert.deepEqual(compare(file(aa), file(), WINDOW, new Set(), file(bb)), content, "no digest");
+  assert.deepEqual(compare(file(aa), file(null), WINDOW, new Set(), file(bb)), content, "null");
+  assert.deepEqual(compare(file(aa), file(cc), WINDOW, new Set(), file(bb)), [], "another digest");
+  const view = (token?: string, acquired = NOW) => ({
+    stdout: pyJson({
+      ...times,
+      acquired_at: acquired,
+      decision: "action: run work",
+      owner: "t-1",
+      state: "held",
+      ...(token === undefined ? {} : { token }),
+    }),
+  });
+  assert.deepEqual(compare(view("aa"), view(), WINDOW, new Set(), view("bb")), [
+    { where: "stdout", line: 1 },
+  ]);
+  const later = new Date(START + 700).toISOString();
+  assert.deepEqual(compare(view("aa"), view("cc", later), WINDOW, new Set(), view("bb")), []);
+  const line = (text: string) => ({ stdout: `${text}\n` });
+  const json = (one: string, two: string, three: string) =>
+    compare(line(one), line(two), null, new Set(), line(three));
+  assert.deepEqual(
+    json('{"toString":"a","n":1}', '{"n":1}', '{"toString":"b","n":1}'),
+    [{ where: "stdout", line: 1 }],
+    "a key named as one every object inherits",
+  );
+  for (const other of ["0", "{}", "[]", "null", "true"])
+    assert.deepEqual(
+      json('{"t":"x"}', `{"t":${other}}`, '{"t":"y"}'),
+      [{ where: "stdout", line: 1 }],
+      `a value of another kind: ${other}`,
+    );
+  assert.deepEqual(json('{"t":"x"}', '{"t":"z"}', '{"t":"y"}'), [], "a value of the same kind");
+  assert.deepEqual(json('{"t":"x"}', '{"t":0}', '{"t":null}'), [], "Python's runs differ in kind");
+  assert.deepEqual(
+    json('{"t":"x","n":1}', '{"n":1}', '{"t":null,"n":1}'),
+    [{ where: "stdout", line: 1 }],
+    "a key both of Python's runs hold, in two kinds",
+  );
+  assert.deepEqual(
+    json('{"__proto__":{"x":1},"t":"a"}', '{"t":"c"}', '{"__proto__":{"y":1},"t":"b"}'),
+    [{ where: "stdout", line: 1 }],
+    "a key every object inherits, held by both of Python's runs",
+  );
+  assert.deepEqual(json('{"t":{"a":1}}', '{"t":null}', '{"t":{"a":2}}'), [
+    { where: "stdout", line: 1 },
+  ]);
+});
+
+void test("with Python's second run, a JSON line the normalizer rewrites is compared by field", () => {
+  const at = ".worktrees-ab.json";
+  const summary = (time: string) => ({
+    write: put(at, `{"repo":"ab","at":${time},"min_idle_hours":24,"count":0,"eligible":[]}\n`),
+  });
+  const seconds = (fraction: string) => summary(`${START / 1000}.${fraction}`);
+  const [first, steady] = [seconds("12345"), seconds("234567")];
+  const content = [{ where: "tree", path: at, what: "content", line: 1 }];
+  const broken = { write: put(at, '{"broken":true}\n') };
+  assert.deepEqual(compare(first, broken, WINDOW, new Set(), steady), content, "broken");
+  assert.deepEqual(compare(first, summary("5"), WINDOW, new Set(), steady), content, "a time out");
+  assert.deepEqual(compare(first, seconds("5"), WINDOW, new Set(), steady), [], "its own time");
+  const lease = (pid: number, state: string, token: string) => ({
+    stdout: `{"pid":${pid},"state":"${state}","token":"${token}"}\n`,
+  });
+  const [ours, kept] = [lease(1001, "held", "aa"), lease(1003, "held", "bb")];
+  assert.deepEqual(compare(ours, lease(1002, "BROKEN", "cc"), null, new Set(), kept), [
+    { where: "stdout", line: 1 },
+  ]);
+  assert.deepEqual(compare(ours, lease(1002, "held", "cc"), null, new Set(), kept), [], "pid");
+  const same = lease(1001, "held", "bb");
+  assert.deepEqual(compare(ours, lease(1002, "held", "cc"), null, new Set(), same), [], "one pid");
+  const line = (text: string) => ({ stdout: `${text}\n` });
+  const json = (one: string, two: string, three: string) =>
+    compare(line(one), line(two), WINDOW, new Set(), line(three));
+  const s = START / 1000;
+  assert.deepEqual(
+    json(
+      `{"at":${s}.12345,"t":"aa"}`,
+      `{"at":"${s}.34567","t":"cc"}`,
+      `{"at":${s}.23456,"t":"bb"}`,
+    ),
+    [{ where: "stdout", line: 1 }],
+    "a time written as a string",
+  );
+  assert.deepEqual(
+    json(`{"at":[${s}.12345],"t":"aa"}`, '{"at":[5],"t":"cc"}', `{"at":[${s}.23456],"t":"bb"}`),
+    [{ where: "stdout", line: 1 }],
+    "a time out of the window in an array",
+  );
+  assert.deepEqual(
+    json(`{"${U1}":1,"t":"aa"}`, `{"${U3}":1,"t":"cc"}`, `{"${U2}":1,"t":"bb"}`),
+    [],
+    "keys the call made",
+  );
 });
 
 void test("with Python's second run, the engine's file of another kind of bytes differs", () => {
