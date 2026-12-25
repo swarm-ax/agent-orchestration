@@ -39,15 +39,29 @@ class EngineMarkers(unittest.TestCase):
                 unit_shards.select_shards(root, unit_shards.changed_unit_paths(root, base), {}, 2) == [],
                 not gate_diff.replay_needed(root, base))
 
-    def committed(self, root):
+    def committed(self, root, base="HEAD~1"):
         git(root, "add", "-A")
         git(root, "commit", "-qm", "change")
         body = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False)  # outside the repo: not a change
         body.close()
         self.addCleanup(os.remove, body.name)
         lines = []
-        rc = repo.cmd_check_pr(root, "HEAD~1", body.name, out=lines.append)
-        return (not fragment_errors(root, "HEAD~1", "HEAD"), rc == 0, lines)
+        rc = repo.cmd_check_pr(root, base, body.name, out=lines.append)
+        return (not fragment_errors(root, base, "HEAD"), rc == 0, lines)
+
+    def diverged(self, marker_text):
+        """A merge base with a marker, then a base branch `adv` that deletes it; the PR branch is checked out."""
+        root = self.fixture(lambda r: write(r, MARKER, marker_text))
+        git(root, "checkout", "-q", "-b", "adv")
+        git(root, "rm", "-q", MARKER)
+        git(root, "commit", "-qm", "base advances")
+        git(root, "checkout", "-q", "-")
+        return root
+
+    def worktree_case(self, before, change, sites=3):
+        root = self.fixture(before)
+        change(root)
+        self.assertEqual(self.outcomes(root)[:sites], (False,) * sites)
 
     def assert_case(self, change, inert, *, before=None, committed=True, worktree=True):
         root = self.fixture(before)
@@ -118,6 +132,57 @@ class EngineMarkers(unittest.TestCase):
         for change in (lambda r: write(r, MARKER, ""), lambda r: os.remove(os.path.join(r, MARKER))):
             with self.subTest(change=change):
                 self.assert_case(change, False, before=before)
+
+    def test_diverged_base_emptied_non_empty_marker_is_not_inert(self):
+        root = self.diverged("text\n")
+        write(root, MARKER, "")
+        self.assertEqual(self.outcomes(root, "adv"), (False, False, False))
+        write(root, repo.FIX_FRAGMENT_PATH, repo.FIX_FRAGMENT)
+        guard, check_pr, lines = self.committed(root, "adv")
+        self.assertEqual((guard, check_pr), (True, False), lines)
+        self.assertIn("error: check-pr: expected one ## Generality section", lines)
+
+    def test_diverged_base_deleting_an_empty_marker_is_inert(self):
+        root = self.diverged("")
+        os.remove(os.path.join(root, MARKER))
+        self.assertEqual(self.outcomes(root, "adv"), (True, True, True))
+        guard, check_pr, lines = self.committed(root, "adv")
+        self.assertEqual((guard, check_pr), (True, True), lines)
+        self.assertEqual(self.outcomes(root, "adv"), (True, True, True))
+
+    def test_empty_marker_replaced_by_a_dangling_symlink_is_not_inert(self):
+        def change(root):
+            os.remove(os.path.join(root, MARKER))
+            os.symlink(os.path.join(root, "missing"), os.path.join(root, MARKER))
+        self.assert_case(change, False, before=lambda r: write(r, MARKER, ""))
+
+    def test_marker_under_a_symlinked_folder_is_not_inert(self):
+        target = tempfile.mkdtemp()
+        self.addCleanup(lambda: (os.remove(os.path.join(target, os.path.basename(MARKER))), os.rmdir(target)))
+        write(target, os.path.basename(MARKER), "")
+
+        def change(root):  # the folder turns into an ignored symlink to an empty marker elsewhere
+            folder = os.path.join(root, os.path.dirname(MARKER))
+            os.remove(os.path.join(root, MARKER))
+            os.rmdir(folder)
+            os.symlink(target, folder)
+            with open(os.path.join(root, ".git", "info", "exclude"), "a", encoding="utf-8") as fh:
+                fh.write("/" + os.path.dirname(MARKER) + "\n")
+        self.worktree_case(lambda r: write(r, MARKER, ""), change)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a mode-000 folder")
+    def test_marker_in_an_unreadable_folder_is_not_inert(self):
+        def change(root):
+            folder = os.path.join(root, os.path.dirname(MARKER))
+            write(root, MARKER, "text\n")
+            os.chmod(folder, 0)
+            self.addCleanup(os.chmod, folder, 0o755)
+        # Guard and shards only: `git diff --` lists no path in an unreadable folder (exit 0), so the gate replay
+        # never sees one, marker or not.
+        self.worktree_case(lambda r: write(r, MARKER, ""), change, sites=2)
+
+    def test_mode_only_change_of_an_empty_marker_is_not_inert(self):
+        self.assert_case(lambda r: os.chmod(os.path.join(r, MARKER), 0o755), False, before=lambda r: write(r, MARKER, ""))
 
     def test_marker_with_a_guarded_edit_still_needs_the_skill_body(self):
         root = self.fixture()
