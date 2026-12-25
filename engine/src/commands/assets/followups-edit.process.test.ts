@@ -531,6 +531,11 @@ const deferredCases: Case[] = [
     "providers:\nfollowups:\n  - kind: resume\n    ref: r1\n    needs: any\nfollowups:\n  - kind: ui-review\n    ref: r2\n    needs: ui-ux-review\n",
     addA,
   ),
+  dcase(
+    "defer-dup-followups-float",
+    "providers:\nfollowups:\n  - kind: resume\n    ref: r1\n    needs: any\n    x: 3\nfollowups:\n  - kind: resume\n    ref: r1\n    needs: any\n    x: 3.0\n",
+    addA,
+  ),
   dcase("defer-dup-provider-id", "providers:\n  - id: Foo\n  - id: foo\nfollowups: []\n", addA),
   dcase(
     "defer-harness-providers",

@@ -331,6 +331,19 @@ function joinWithTrailingNewline(lines: readonly string[]): string {
   return `${joined}\n`;
 }
 
+function followupsOutsideSection(original: readonly string[], raw: YamlValue[]): boolean {
+  const definitions = original.filter(
+    (line) =>
+      !line.startsWith(" ") &&
+      ["followups", '"followups"', "'followups'"].includes(strip(splitKey(stripComment(line))[0])),
+  ).length;
+  if (definitions > 1) return true;
+  const span = followupsSpan(original);
+  const section =
+    span === undefined ? undefined : parseYaml(original.slice(span[0], span[1]).join("\n"));
+  return !(section instanceof Map) || !pyEqual(section.get("followups"), raw);
+}
+
 function validateDocument(
   text: string,
   original: readonly string[],
@@ -360,13 +373,8 @@ function validateDocument(
     };
   if (hasMultilineFlowFollowups(original))
     return { status: "defer", reason: "multi-line flow followups" };
-  if (Array.isArray(raw) && raw.length > 0) {
-    const span = followupsSpan(original);
-    const section =
-      span === undefined ? undefined : parseYaml(original.slice(span[0], span[1]).join("\n"));
-    if (!(section instanceof Map) || !pyEqual(section.get("followups"), raw))
-      return { status: "defer", reason: "followups outside the editable section" };
-  }
+  if (Array.isArray(raw) && raw.length > 0 && followupsOutsideSection(original, raw))
+    return { status: "defer", reason: "followups outside the editable section" };
   if (hasUnexactFollowupNumber(original))
     return { status: "defer", reason: "numeric literal formatting" };
   return { ok: true, assets, lines: [...original], rawFollowups: raw ?? [] };
