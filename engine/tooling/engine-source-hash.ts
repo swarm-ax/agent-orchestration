@@ -37,6 +37,7 @@ const FIXED =
 export const SOURCE_HASH_INPUTS: readonly SourceHashInput[] = [
   { kind: "closure", entry: "engine/src/native.ts" },
   { kind: "closure", entry: "engine/tooling/native-build.ts" },
+  { kind: "closure", entry: "engine/tooling/build-node-bundle.ts" },
   {
     kind: "prefix",
     prefix: "engine/tooling/cross/",

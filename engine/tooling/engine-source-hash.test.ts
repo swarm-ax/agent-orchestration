@@ -49,6 +49,8 @@ function baseRepo(): Record<string, string> {
     "engine/tsconfig.json": '{"compilerOptions":{"strict":true}}\n',
     "engine/tooling/native-build.ts":
       'import { scratchRoot } from "./scratch-root.ts";\nexport const r = scratchRoot();\n',
+    "engine/tooling/build-node-bundle.ts":
+      'import { scratchRoot } from "./scratch-root.ts";\nexport const b = scratchRoot();\n',
     "engine/tooling/scratch-root.ts": 'export const scratchRoot = () => "/tmp";\n',
     "engine/tooling/cross/package.json":
       '{"devDependencies":{"@scriptc/runtime-linux-x64-gnu":"0.5.2"}}\n',
@@ -243,6 +245,7 @@ void test("editing native.ts imports, reachable files, build chain, or workflow 
     "engine/pnpm-workspace.yaml",
     "engine/tsconfig.json",
     "engine/tooling/native-build.ts",
+    "engine/tooling/build-node-bundle.ts",
     "engine/tooling/scratch-root.ts",
     "engine/tooling/cross/package.json",
     "engine/tooling/cross/pnpm-lock.yaml",
@@ -452,6 +455,13 @@ void test("SOURCE_HASH_INPUTS, ts-selection, and native-selection agree on all S
   ];
   assert.ok(realHash.files.length > 0);
   const coveredByS = new Set([...realHash.files, ...workflowPinPaths]);
+
+  for (const entry of ["engine/tooling/native-build.ts", "engine/tooling/build-node-bundle.ts"]) {
+    assert.ok(
+      SOURCE_HASH_INPUTS.some((input) => input.kind === "closure" && input.entry === entry),
+      `build entry ${entry} must be a closure entry in SOURCE_HASH_INPUTS`,
+    );
+  }
 
   const tsFile = ".github/workflows/typescript.yml";
   const nativeFile = ".github/workflows/native-engine.yml";
