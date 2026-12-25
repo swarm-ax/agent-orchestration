@@ -1,0 +1,176 @@
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, posix } from "node:path";
+
+type PinRule = readonly [string, RegExp, boolean?];
+export type SourceHashInput =
+  | { kind: "closure"; entry: string }
+  | { kind: "file"; path: string }
+  | { kind: "prefix"; prefix: string; exclude?: RegExp }
+  | { kind: "workflow-pins"; path: string; extractors: readonly PinRule[] };
+export type RepoSnapshot = { readonly files: ReadonlyMap<string, () => string> };
+export type SourceHashResult = { hash: string; fullHash: string; files: readonly string[] };
+
+const WORKFLOW_PINS: readonly PinRule[] = [
+  ["ziglang", /\bziglang==(\$\{\{[^}]*\}\}|[^\s"'`#]+)/gu, true],
+  ["node-version", /^\s*node-version:\s*["']?([^"'\s#]+)["']?/gmu],
+  ["node-version-file", /^\s*node-version-file:\s*["']?([^"'\s#]+)["']?/gmu],
+  ["runs-on", /^\s*runs-on:\s*["']?([^"'\n#]+?)["']?\s*$/gmu],
+];
+const RELEASE_PINS: readonly PinRule[] = [
+  ...WORKFLOW_PINS,
+  ["build-targets", /\bfor\s+target\s+in\s+([^;\n]+)/gu],
+  [
+    "native-build-cmd",
+    /^\s*(node\s+tooling\/native-build\.ts(?:[^\n\\]|\\(?!\n))*(?:\\\n(?:[^\n\\]|\\(?!\n))*)*)/gmu,
+  ],
+  [
+    "compiler-env",
+    /^\s*(?:export\s+)?((?:AO_BUILD_|ZIG_|SCRIPTC_|CC|CXX|CFLAGS|LDFLAGS)\w*=[^\n]+)/gmu,
+  ],
+];
+const FIXED =
+  "engine/package.json engine/pnpm-lock.yaml engine/pnpm-workspace.yaml engine/tsconfig.json .nvmrc".split(
+    " ",
+  );
+export const SOURCE_HASH_INPUTS: readonly SourceHashInput[] = [
+  { kind: "closure", entry: "engine/src/native.ts" },
+  { kind: "closure", entry: "engine/tooling/native-build.ts" },
+  {
+    kind: "prefix",
+    prefix: "engine/tooling/cross/",
+    exclude: /(?:^|\/)node_modules\/|\.test\.[^/]+$/u,
+  },
+  ...FIXED.map((path): SourceHashInput => ({ kind: "file", path })),
+  { kind: "workflow-pins", path: ".github/workflows/native-engine.yml", extractors: WORKFLOW_PINS },
+  { kind: "workflow-pins", path: ".github/workflows/engine-release.yml", extractors: RELEASE_PINS },
+];
+
+type AstNode = { type: string; [key: string]: unknown };
+type OxcResult = {
+  program: AstNode;
+  errors: readonly { message: string }[];
+  module: {
+    staticImports: readonly { moduleRequest: { value: string } }[];
+    staticExports: readonly { entries: readonly { moduleRequest: { value: string } | null }[] }[];
+    dynamicImports: readonly unknown[];
+  };
+};
+type ParseSyncFn = (file: string, src: string) => OxcResult;
+
+const SOURCE_EXT = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/u;
+const knipPkg = realpathSync(join(import.meta.dirname, "../node_modules/knip/package.json"));
+const { parseSync } = createRequire(knipPkg)("oxc-parser") as { parseSync: ParseSyncFn };
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const isRel = (s: string | undefined): s is string =>
+  s !== undefined && (s.startsWith("./") || s.startsWith("../"));
+const isNode = (v: unknown): v is AstNode =>
+  typeof v === "object" && v !== null && typeof (v as AstNode).type === "string";
+
+function readDynamicSpec(node: unknown): string | undefined {
+  if (!isNode(node)) return undefined;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type !== "TemplateLiteral") return undefined;
+  const ex = node.expressions as unknown[] | undefined;
+  const qs = node.quasis as unknown[] | undefined;
+  if (ex?.length !== 0 || qs?.length !== 1 || !isNode(qs[0])) return undefined;
+  const val = qs[0].value as { cooked?: string | null; raw?: string } | undefined;
+  return val?.cooked ?? val?.raw;
+}
+
+function walkDynamic(v: unknown, specs: string[]): void {
+  if (Array.isArray(v)) {
+    for (const item of v as unknown[]) walkDynamic(item, specs);
+    return;
+  }
+  if (!isNode(v)) return;
+  if (v.type === "ImportExpression") {
+    const spec = readDynamicSpec(v.source);
+    if (isRel(spec)) specs.push(spec);
+  }
+  for (const child of Object.values(v)) walkDynamic(child, specs);
+}
+
+export function extractRelativeImports(source: string, filename = "file.ts"): string[] {
+  const { program, module: mod, errors } = parseSync(filename, source);
+  if (errors.length > 0) throw new Error(`parse error in ${filename}: ${errors[0]?.message ?? ""}`);
+  const specs: string[] = [];
+  for (const imp of mod.staticImports)
+    if (isRel(imp.moduleRequest.value)) specs.push(imp.moduleRequest.value);
+  for (const exp of mod.staticExports)
+    for (const e of exp.entries)
+      if (isRel(e.moduleRequest?.value)) specs.push(e.moduleRequest.value);
+  if (mod.dynamicImports.length > 0) walkDynamic(program, specs);
+  return specs;
+}
+
+function extractWorkflowPins(path: string, src: string, rules: readonly PinRule[]): string[] {
+  const cleaned = src.replaceAll("\r\n", "\n").replaceAll(/(?:^|[ \t])#[^\n]*/gmu, "");
+  return rules.map(([name, pattern, noDynamic]) => {
+    const matches = [...cleaned.matchAll(new RegExp(pattern.source, pattern.flags))];
+    const vals = [
+      ...new Set(
+        matches.map((m) => (m[1] ?? "").replaceAll(/\\\n\s*/gu, " ").trim()).filter(Boolean),
+      ),
+    ].sort(cmp);
+    const dyn = noDynamic === true ? vals.find((v) => v.includes("$")) : undefined;
+    if (dyn !== undefined) throw new Error(`dynamic ${name} pin in ${path}: ${dyn}`);
+    return `pin\0${path}\0${name}\0${vals.join(",")}`;
+  });
+}
+
+function walkClosure(entry: string, snapshot: RepoSnapshot, collected: Set<string>): void {
+  const queue = snapshot.files.has(entry) ? [entry] : [];
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    if (cur === undefined || collected.has(cur)) continue;
+    collected.add(cur);
+    const reader = SOURCE_EXT.test(cur) ? snapshot.files.get(cur) : undefined;
+    if (reader === undefined) continue;
+    for (const spec of extractRelativeImports(reader(), cur)) {
+      const target = posix.normalize(posix.join(posix.dirname(cur), spec));
+      if (snapshot.files.has(target) && !collected.has(target)) queue.push(target);
+    }
+  }
+}
+
+export function sourceInputSelectionPaths(inputs = SOURCE_HASH_INPUTS): string[] {
+  return [
+    ...new Set(
+      inputs.map((i) => (i.kind === "closure" ? i.entry : i.kind === "prefix" ? i.prefix : i.path)),
+    ),
+  ].sort(cmp);
+}
+
+export function computeSourceHash(
+  snapshot: RepoSnapshot,
+  inputs = SOURCE_HASH_INPUTS,
+): SourceHashResult {
+  const fileSet = new Set<string>();
+  const pinSet = new Set<string>();
+  for (const input of inputs) {
+    if (input.kind === "closure") walkClosure(input.entry, snapshot, fileSet);
+    else if (input.kind === "file" && snapshot.files.has(input.path)) fileSet.add(input.path);
+    else if (input.kind === "prefix") {
+      for (const p of snapshot.files.keys())
+        if (p.startsWith(input.prefix) && !(input.exclude?.test(p) ?? false)) fileSet.add(p);
+    } else if (input.kind === "workflow-pins") {
+      const r = snapshot.files.get(input.path);
+      if (r !== undefined)
+        for (const pin of extractWorkflowPins(input.path, r(), input.extractors)) pinSet.add(pin);
+    }
+  }
+  const files = [...fileSet].sort(cmp);
+  const outer = createHash("sha256").update("ao-engine-source-hash-v1\n");
+  for (const f of files) {
+    const r = snapshot.files.get(f);
+    if (r === undefined) continue;
+    outer.update(
+      `file\0${f}\0${createHash("sha256").update(r().replaceAll("\r\n", "\n"), "utf8").digest("hex")}\n`,
+    );
+  }
+  for (const pin of [...pinSet].sort(cmp)) outer.update(`${pin}\n`);
+  const fullHash = outer.digest("hex");
+  return { hash: fullHash.slice(0, 16), fullHash, files };
+}
