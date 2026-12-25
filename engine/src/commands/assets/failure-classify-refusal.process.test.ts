@@ -15,6 +15,7 @@ import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { holdLockDb } from "../shared/lock-db.ts";
 import { deferralReason } from "../shared/result.ts";
 import {
   capabilityFailure,
@@ -555,4 +556,64 @@ print(json.dumps({
   assert.equal(scanned.attemptsBy.get("claude"), 1);
   assert.equal(scanned.attemptsBy.get(undefined), 1);
   assert.deepEqual([...scanned.refused], ["claude"]);
+});
+
+const refusalInput = (box: ReturnType<typeof sandbox>, ledgerReal: string) => ({
+  ledgerReal,
+  ledgerLimit: 0,
+  env: box.env,
+  argv: ["orch.py", "failure", "--ref", "item-1"],
+  nowIso: NOW_ISO,
+  repo: "demo",
+  ref: "item-1",
+  role: "implementer",
+  provider: "claude",
+  model: undefined,
+  runId: "run-1",
+  family: "anthropic",
+  evidence: { error_excerpt: "refused", error_hash: "h1" },
+  writeFriction: true,
+  capped: false,
+  retries: 1,
+  reword: false,
+  maxFamilies: 2,
+  longRunning: false,
+  full: false,
+  unreadable: false,
+  assetsPath: box.assetsPath,
+  hasSelect: false,
+});
+
+await test("handleRefusalFailure defers before it creates a ledger folder or a lock", (t) => {
+  const box = sandbox(t);
+  // The ledger's write lock name would exceed NAME_MAX.
+  const missing = join(box.home, "missing");
+  const long = join(missing, `${"l".repeat(240)}.jsonl`);
+  assert.equal(handleRefusalFailure(refusalInput(box, long)).status, "defer");
+  assert.equal(existsSync(missing), false, "parent folder created");
+
+  // An ordered ledger is one only Python appends to.
+  writeFileSync(`${box.ledger}.order`, "");
+  assert.equal(handleRefusalFailure(refusalInput(box, box.ledger)).status, "defer");
+  assert.equal(existsSync(refusalsLockPath(box.ledger)), false, "refusals lock created");
+});
+
+await test("handleRefusalFailure answers a ledger that changed under its lock with a rerun action", (t) => {
+  const box = sandbox(t);
+  const res = handleRefusalFailure({
+    ...refusalInput(box, box.ledger),
+    lockOpts: {
+      hold: (path, wait) => {
+        writeFileSync(box.ledger, "{bad json\n");
+        return holdLockDb(path, wait);
+      },
+    },
+  });
+  assert.equal(res.status, "handled", JSON.stringify(res));
+  assert.equal(res.exitCode, 1);
+  assert.equal(
+    res.stdout,
+    `action: ledger changed during write; check ${box.ledger} and rerun orch.py failure --ref item-1\n`,
+  );
+  assert.equal(readFileSync(box.ledger, "utf8"), "{bad json\n");
 });
