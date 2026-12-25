@@ -25,15 +25,18 @@ const GIT_STATE: ReadonlyArray<readonly string[]> = [
 const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
 type EnvMap = Readonly<Record<string, string | undefined>>;
 type Tuple = readonly [number, number, number, number, number, number];
-type RefTree = { dirs: [string, Tuple, ReadonlySet<string>][]; nodes: [string, Tuple | string][] };
+type RefNode = readonly [string, Tuple | string];
 
+const NO_THROW: { readonly bigint: false; readonly throwIfNoEntry: false } = {
+  bigint: false,
+  throwIfNoEntry: false,
+};
 const hasStr = (v: string | undefined): v is string => v !== undefined && v !== "";
-const statOpt = (p: string) => fs.statSync(p, { throwIfNoEntry: false });
-const lstatOpt = (p: string) => fs.lstatSync(p, { throwIfNoEntry: false });
+const statOpt = (p: string) => fs.statSync(p, NO_THROW);
+const lstatOpt = (p: string) => fs.lstatSync(p, NO_THROW);
 const statTuple = (s: fs.Stats): Tuple => [s.mode, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs];
 const sameTuple = (s: fs.Stats | undefined, e: Tuple): boolean =>
   s !== undefined &&
-  !s.isSymbolicLink() &&
   s.mode === e[0] &&
   s.dev === e[1] &&
   s.ino === e[2] &&
@@ -75,38 +78,38 @@ function nodeVal(path: string): Tuple | string {
   }
 }
 
-function captureTree(dir: string, tree: RefTree): void {
+function captureTree(dir: string, nodes: RefNode[]): boolean {
   try {
     const ds = lstatOpt(dir);
-    if (ds?.isDirectory() !== true) return void tree.nodes.push([dir, nodeVal(dir)]);
-    const names = new Set<string>();
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      names.add(e.name);
-      const full = join(dir, e.name);
-      if (e.isDirectory()) captureTree(full, tree);
-      else tree.nodes.push([full, nodeVal(full)]);
+    if (ds?.isSymbolicLink() === true && statOpt(dir)?.isDirectory() === true) return false;
+    if (ds?.isDirectory() !== true) {
+      nodes.push([dir, nodeVal(dir)]);
+      return true;
     }
-    tree.dirs.push([dir, statTuple(ds), names]);
+    nodes.push([dir, statTuple(ds)]);
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, e.name);
+      if (e.isSymbolicLink()) {
+        if (statOpt(full)?.isDirectory() === true) return false;
+        nodes.push([full, nodeVal(full)]);
+      } else if (e.isDirectory()) {
+        if (!captureTree(full, nodes)) return false;
+      } else nodes.push([full, nodeVal(full)]);
+    }
+    return true;
   } catch {
-    tree.nodes.push([dir, "unreadable"]);
+    return false;
   }
 }
 
-function sameDir([d, exp, names]: RefTree["dirs"][number]): boolean {
-  const s = lstatOpt(d);
-  if (s?.isDirectory() !== true || !sameTuple(s, exp)) return false;
-  const cur = fs.readdirSync(d);
-  return cur.length === names.size && cur.every((n) => names.has(n));
-}
-
-function sameTree(tree: RefTree): boolean {
+function sameNodes(nodes: readonly RefNode[]): boolean {
   try {
-    return (
-      tree.dirs.every(sameDir) &&
-      tree.nodes.every(([p, exp]) =>
-        typeof exp === "string" ? nodeVal(p) === exp : sameTuple(lstatOpt(p), exp),
-      )
-    );
+    for (const [p, exp] of nodes) {
+      if (typeof exp === "string") {
+        if (nodeVal(p) !== exp) return false;
+      } else if (!sameTuple(lstatOpt(p), exp)) return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -209,14 +212,21 @@ export function captureInputs(
   extra: readonly string[] = [],
 ): { snapshot: string; unchanged: () => boolean } {
   const plans = roots.map((r) => gitPlanFor(r, env));
-  const tree: RefTree = { dirs: [], nodes: [] };
-  for (const plan of plans) {
+  const nodes: RefNode[] = [];
+  for (const [i, plan] of plans.entries()) {
     if (plan === undefined) continue;
+    const sub: RefNode[] = [];
     const dirs = plan.gitDir === plan.commonDir ? [plan.commonDir] : [plan.commonDir, plan.gitDir];
+    let ok = true;
     for (const dir of dirs) {
-      tree.nodes.push([join(dir, "packed-refs"), nodeVal(join(dir, "packed-refs"))]);
-      captureTree(join(dir, "refs"), tree);
+      sub.push([join(dir, "packed-refs"), nodeVal(join(dir, "packed-refs"))]);
+      if (!captureTree(join(dir, "refs"), sub)) {
+        ok = false;
+        break;
+      }
     }
+    if (ok) for (const n of sub) nodes.push(n);
+    else plans[i] = undefined;
   }
   const files = [...cacheFile(env, cwd), ...extra];
   const home = dirname(assetsPath);
@@ -232,12 +242,18 @@ export function captureInputs(
       const plan = plans[i];
       if (plan === undefined || statOpt(join(plan.commonDir, "reftable")) !== undefined)
         for (const args of GIT_STATE) seen.push(git({ cwd: root, env }, [...args]).stdout);
-      else seen.push(textOf(join(plan.gitDir, "HEAD")), ...plan.cfgs.map(textOf));
+      else
+        seen.push(
+          textOf(join(root, ".git")),
+          textOf(join(plan.gitDir, "commondir")),
+          textOf(join(plan.gitDir, "HEAD")),
+          ...plan.cfgs.map(textOf),
+        );
     }
     return JSON.stringify(seen);
   };
   const snapshot = snap();
-  return { snapshot, unchanged: () => snap() === snapshot && sameTree(tree) };
+  return { snapshot, unchanged: () => snap() === snapshot && sameNodes(nodes) };
 }
 
 export const inputsOf = (assetsPath: string, roots: readonly string[], env: EnvMap): string =>

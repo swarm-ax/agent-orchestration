@@ -12,19 +12,18 @@ import { preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import type { Item } from "./select-subject.ts";
 
-const SHORTHAND: ReadonlySet<string> = new Set(["select", "select-receipt", "select-floor"]);
+const SHORTHAND: readonly string[] = ["select", "select-receipt", "select-floor"];
 const PARENTS = ["parent_row_id", "amendment_of", "amends", "parent_digest"] as const;
 const CAP_KEYS = ["field", "capability_field", "mismatches", "missing"] as const;
-const CAP_ENDED: ReadonlySet<unknown> = new Set(["ok", "rework"]);
+const CAP_ENDED: readonly string[] = ["ok", "rework"];
 const POS_INT = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 
-type ActiveCooldowns = { providers: ReadonlySet<string>; models: ReadonlySet<string> };
 export type SelectTailContext = {
   item?: Item | undefined;
   tip?: string | undefined;
   observedRuns?: readonly string[] | undefined;
   linkedIssues?: readonly string[] | undefined;
-  cooldowns?: ActiveCooldowns | undefined;
+  hasCooldown?: boolean | undefined;
   attempt?: number | undefined;
 };
 export type SelectTailTarget = SelectTailContext & {
@@ -44,7 +43,7 @@ const configured = (v: unknown): boolean =>
     ? v.size > 0
     : Array.isArray(v)
       ? v.length > 0
-      : present(v) && (typeof v !== "object" || Object.keys(v as object).length > 0);
+      : present(v) && (typeof v !== "object" || v === null || Object.keys(v).length > 0);
 const rowStrings = (v: unknown): string[] =>
   typeof v === "string"
     ? [v]
@@ -55,10 +54,19 @@ const rowStrings = (v: unknown): string[] =>
 function isPureShorthand(ref: unknown, id: unknown): boolean {
   if (typeof ref !== "string" || typeof id !== "object" || id === null || Array.isArray(id))
     return false;
-  const o = id as Record<string, unknown>;
-  const d = typeof o.item_id === "string" ? o.item_id : "";
-  const ok = ref === `#${d}` && POS_INT.test(d) && o.version === 1 && o.kind === "unverified";
-  return ok && o.item_kind === "unknown" && o.claim === "" && Object.keys(o).length === 5;
+  const entries = Object.entries(id);
+  if (entries.length !== 5) return false;
+  const o = new Map<string, unknown>(entries);
+  const d = o.get("item_id");
+  return (
+    typeof d === "string" &&
+    ref === `#${d}` &&
+    POS_INT.test(d) &&
+    o.get("version") === 1 &&
+    o.get("kind") === "unverified" &&
+    o.get("item_kind") === "unknown" &&
+    o.get("claim") === ""
+  );
 }
 
 const runForms = (raw: string): string[] => {
@@ -69,22 +77,14 @@ const runForms = (raw: string): string[] => {
 const hitRun = (v: unknown, runs: ReadonlySet<string>): boolean =>
   v !== undefined && v !== null && (typeof v !== "string" || runForms(v).some((f) => runs.has(f)));
 
-function namesPaused(row: TailRow, cd: ActiveCooldowns): boolean {
-  const { provider, model } = row;
-  if (typeof provider !== "string" || typeof model !== "string") return false;
-  if (!cd.providers.has(provider.trim().toLowerCase())) return false;
-  const head = model.includes(":") ? model.slice(model.indexOf(":") + 1) : model;
-  return head
-    .split("/")
-    .some((_, i, p) => cd.models.has(p.slice(i).join("/").trim().toLowerCase()));
-}
-
 /** Isolated F4 predicate: select-only invalidation for cooldown-clearing `complete` rows and
  * capability-evidence `failure`/`friction`/`dispatch-check` rows. */
-function selectOutcomeInvalidates(row: TailRow, cd?: ActiveCooldowns): boolean {
+function selectOutcomeInvalidates(row: TailRow, hasCooldown?: boolean): boolean {
   const ev = row.event;
   if (ev === "complete")
-    return cd !== undefined && CAP_ENDED.has(row.outcome) && namesPaused(row, cd);
+    return (
+      hasCooldown === true && typeof row.outcome === "string" && CAP_ENDED.includes(row.outcome)
+    );
   if (ev === "failure" || ev === "friction") return CAP_KEYS.some((k) => Object.hasOwn(row, k));
   return ev === "dispatch-check" && (nonEmpty(row.mismatches) || nonEmpty(row.missing));
 }
@@ -136,11 +136,11 @@ export function selectInvalidates(t: SelectTailTarget): TailInvalidates {
   return (row: TailRow): boolean => {
     const clean =
       typeof row.event === "string" &&
-      SHORTHAND.has(row.event) &&
+      SHORTHAND.includes(row.event) &&
       isPureShorthand(row.ref, row.ref_identity);
     return (
       base(clean ? { ...row, ref_identity: undefined } : row) ||
-      selectOutcomeInvalidates(row, t.cooldowns) ||
+      selectOutcomeInvalidates(row, t.hasCooldown) ||
       selectSpecificInvalidates(row, t, runs)
     );
   };

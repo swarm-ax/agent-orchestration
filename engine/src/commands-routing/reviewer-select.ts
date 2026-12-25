@@ -65,7 +65,7 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
     tip: at?.tip,
     observedRuns: held.roundRuns,
     linkedIssues: held.linkedIssues,
-    cooldowns: pick.cooldowns,
+    hasCooldown: pick.hasCooldown,
     attempt,
   });
   saveArchiveCache(host.pending, env.env);

@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -24,16 +25,8 @@ import { runSelect, type RoutingEnv, type RoutingResult } from "./entry.ts";
 
 const BASE_ASSETS =
   "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n";
-const NO_AVAIL = [
-  "--role",
-  "reviewer",
-  "--implementer",
-  "claude-opus-5-5",
-  "--complexity",
-  "standard",
-  "--risk",
-  "low",
-];
+const NO_AVAIL =
+  "--role reviewer --implementer claude-opus-5-5 --complexity standard --risk low".split(" ");
 const REVIEW_ARGS = [...NO_AVAIL, "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"];
 const PULL = "github.com/acme/orchard#7";
 const TS = pythonRegex('"ts":"[^"]*"', "g");
@@ -92,6 +85,9 @@ type Setup = {
   includeFile?: string;
   discovery?: readonly string[];
   offersContent?: string;
+  symlinkHeads?: boolean;
+  worktree?: boolean;
+  extraBranch?: string;
 };
 
 const makeEnv = (home: string, withHarness: boolean): Record<string, string | undefined> => ({
@@ -179,30 +175,53 @@ function createBox(setup: Setup = {}): Box {
     gitRun(work, env, "add", "AGENTS.md");
     gitRun(work, env, "commit", "-q", "-m", "init");
   }
+  if (setup.extraBranch !== undefined) gitRun(work, env, "branch", setup.extraBranch);
+  if (setup.symlinkHeads === true) {
+    const ext = join(root, "ext-heads");
+    cpSync(join(work, ".git", "refs", "heads"), ext, { recursive: true });
+    mkdirSync(join(ext, "sub"), { recursive: true });
+    rmSync(join(work, ".git", "refs", "heads"), { recursive: true, force: true });
+    symlinkSync(ext, join(work, ".git", "refs", "heads"));
+  }
+  let checkout = work;
+  if (setup.worktree === true) {
+    checkout = join(root, "wt");
+    gitRun(work, env, "worktree", "add", "-q", "-b", "wt-branch", checkout);
+  }
   if (setup.includeFile !== undefined)
     writeFileSync(join(work, ".git", "extra.cfg"), setup.includeFile);
   if (setup.gitConfigExtra !== undefined)
     appendFileSync(join(work, ".git", "config"), setup.gitConfigExtra);
-  const cachePath = discoveryCachePath({ harness: "t3", env, cwd: work });
-  if (setup.discovery !== undefined) writeCache(cachePath, env, work, assetsPath, setup.discovery);
+  const cachePath = discoveryCachePath({ harness: "t3", env, cwd: checkout });
+  if (setup.discovery !== undefined)
+    writeCache(cachePath, env, checkout, assetsPath, setup.discovery);
   const offersFile = join(home, "offers.txt");
   if (setup.offersContent !== undefined) writeFileSync(offersFile, setup.offersContent);
   return {
     root,
     home,
-    work,
+    work: checkout,
     ledger,
     cachePath,
     offersFile,
-    env: { cwd: work, assetsPath, repoRoot: work, env },
+    env: { cwd: checkout, assetsPath, repoRoot: checkout, env },
   };
 }
 
-function cloneBox(box: Box, withHarness: boolean): Box {
+function cloneBox(box: Box, setup: Setup = {}): Box {
   const root = `${box.root}-fresh`;
-  cpSync(box.root, root, { recursive: true });
-  const [home, work] = [join(root, "home"), join(root, "work")];
-  const env = makeEnv(home, withHarness);
+  cpSync(box.root, root, { recursive: true, verbatimSymlinks: false });
+  const [home, work] = [join(root, "home"), join(root, setup.worktree === true ? "wt" : "work")];
+  if (setup.worktree === true) {
+    const dot = readFileSync(join(work, ".git"), "utf8").replaceAll(box.root, root);
+    writeFileSync(join(work, ".git"), dot);
+  }
+  if (setup.symlinkHeads === true) {
+    const heads = join(root, "work", ".git", "refs", "heads");
+    rmSync(heads, { recursive: true, force: true });
+    symlinkSync(join(root, "ext-heads"), heads);
+  }
+  const env = makeEnv(home, setup.discovery !== undefined);
   return {
     root,
     home,
@@ -245,6 +264,14 @@ const REWRITE = '[url "https://github.com/other/"]\n\tinsteadOf = https://github
 const noAvail = () => [...NO_AVAIL, "--ref", "#101", "--run-id", "auto"];
 const discSetup = { discovery: ["claude:claude-opus-5-5", "codex:gpt-6-2-sol"] };
 
+const makeAltGit = (b: Box, name: string): string => {
+  const alt = join(b.root, name);
+  mkdirSync(alt, { recursive: true });
+  gitRun(alt, b.env.env, "init", "-q");
+  gitRun(alt, b.env.env, "remote", "add", "origin", "https://github.com/other/orchard.git");
+  return join(alt, ".git");
+};
+
 const MATRIX: readonly Cell[] = [
   cell(
     "F1: local branch declaring foreign Repo-name invalidates",
@@ -273,6 +300,44 @@ const MATRIX: readonly Cell[] = [
         createPolicyCommit(b, "grove"),
       ),
     { setup: { rows: [FOREIGN_GROVE], initialCommit: true } },
+  ),
+  cell(
+    "D3: symlinked refs/heads subdir branch declaring foreign Repo-name invalidates",
+    PULL,
+    1,
+    (b) =>
+      void gitRun(
+        b.work,
+        b.env.env,
+        "update-ref",
+        "refs/heads/sub/old-history",
+        createPolicyCommit(b, "grove"),
+      ),
+    { setup: { rows: [FOREIGN_GROVE], initialCommit: true, symlinkHeads: true } },
+  ),
+  cell(
+    "D3: worktree .git file retargeted concurrently invalidates",
+    PULL,
+    1,
+    (b) => writeFileSync(join(b.work, ".git"), `gitdir: ${makeAltGit(b, "alt-repo")}\n`),
+    { setup: { initialCommit: true, worktree: true } },
+  ),
+  cell(
+    "D3: worktree commondir retargeted concurrently invalidates",
+    PULL,
+    1,
+    (b) => {
+      const gitDir = readFileSync(join(b.work, ".git"), "utf8").trim().slice(7).trim();
+      writeFileSync(join(gitDir, "commondir"), `${makeAltGit(b, "alt-common")}\n`);
+    },
+    { setup: { initialCommit: true, worktree: true } },
+  ),
+  cell(
+    "D4: deleting an existing loose branch invalidates via dir mtime/ctime",
+    PULL,
+    1,
+    (b) => void gitRun(b.work, b.env.env, "update-ref", "-d", "refs/heads/temp-branch"),
+    { setup: { initialCommit: true, extraBranch: "temp-branch" } },
   ),
   cell("F2: global ~/.gitconfig created concurrently rewrites remote URL", PULL, 1, (b) =>
     writeFileSync(join(b.home, ".gitconfig"), REWRITE),
@@ -402,40 +467,24 @@ const MATRIX: readonly Cell[] = [
     "#101",
     0,
     appendRows({ event: "usage", n: 1 }),
-    {
-      setup: { rawLedger: '{"event":"usage", broken\n' },
-    },
+    { setup: { rawLedger: '{"event":"usage", broken\n' } },
   ),
   cell(
     "F5: malformed prior archive snapshot defers consistently",
     "#101",
     0,
     appendRows({ event: "usage", n: 1 }),
-    {
-      setup: { archive: '{"event":"usage", broken\n' },
-    },
+    { setup: { archive: '{"event":"usage", broken\n' } },
   ),
 ];
 
 for (const entry of MATRIX) {
   await test(`§6.1 inputs matrix: ${entry.name}`, () => {
     const fastBox = createBox(entry.setup);
-    const freshBox = cloneBox(fastBox, entry.setup?.discovery !== undefined);
+    const freshBox = cloneBox(fastBox, entry.setup);
     try {
-      const fastArgv = entry.argv?.(fastBox) ?? [
-        ...REVIEW_ARGS,
-        "--ref",
-        entry.ref,
-        "--run-id",
-        "auto",
-      ];
-      const freshArgv = entry.argv?.(freshBox) ?? [
-        ...REVIEW_ARGS,
-        "--ref",
-        entry.ref,
-        "--run-id",
-        "auto",
-      ];
+      const argvOf = (b: Box) =>
+        entry.argv?.(b) ?? [...REVIEW_ARGS, "--ref", entry.ref, "--run-id", "auto"];
       const state = { reloads: 0, mutated: false };
       const fastEnv: RoutingEnv = {
         ...fastBox.env,
@@ -451,12 +500,12 @@ for (const entry of MATRIX) {
           },
         },
       };
-      const fast = normalize(runSelect(fastArgv, fastEnv));
+      const fast = normalize(runSelect(argvOf(fastBox), fastEnv));
       if (entry.expectReloads === 1)
         assert.equal(state.mutated, true, `cell never reached beforeLock: ${entry.name}`);
       if (!state.mutated) entry.mutate(fastBox);
       entry.mutate(freshBox);
-      const fresh = normalize(runSelect(freshArgv, freshBox.env));
+      const fresh = normalize(runSelect(argvOf(freshBox), freshBox.env));
 
       assert.equal(state.reloads, entry.expectReloads, `reload_count mismatch for ${entry.name}`);
       assert.deepEqual(fast, fresh, `fast(S0->S1) diverged from fresh(S1) for ${entry.name}`);

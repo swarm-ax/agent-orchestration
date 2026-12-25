@@ -61,13 +61,13 @@ const makeEnv = (home: string): Record<string, string | undefined> => ({
 
 type Box = { root: string; ledger: string; env: RoutingEnv };
 
-function createBox(rows: readonly Record<string, unknown>[] = []): Box {
+function createBox(rows: readonly Record<string, unknown>[] = [], assets = BASE_ASSETS): Box {
   const root = mkdtempSync(join(tmpdir(), "select-tail-f4-"));
   const [home, work] = [join(root, "home"), join(root, "work")];
   mkdirSync(join(home, "plans"), { recursive: true });
   mkdirSync(work, { recursive: true });
   const assetsPath = join(home, "assets.yaml");
-  writeFileSync(assetsPath, BASE_ASSETS);
+  writeFileSync(assetsPath, assets);
   const ledger = join(home, "ledger.jsonl");
   writeFileSync(ledger, rows.map(jsonLine).join(""));
   const env = makeEnv(home);
@@ -94,16 +94,19 @@ function cloneBox(box: Box): Box {
 const normalize = (res: RoutingResult): RoutingResult =>
   res.kind === "defer" ? res : { ...res, stdout: masked(res.stdout) };
 
-const capCodex = (): Record<string, unknown> => ({
+const cap = (provider: string, model: string): Record<string, unknown> => ({
   event: "capacity",
   ts: isoOffset(-5),
   until: isoOffset(60),
-  provider: "codex",
-  model: "gpt-6-2-sol",
+  provider,
+  model,
 });
+const capCodex = (): Record<string, unknown> => cap("codex", "gpt-6-2-sol");
 
 type Cell = {
   name: string;
+  assets?: string;
+  argv?: readonly string[];
   initial?: readonly Record<string, unknown>[];
   rows: readonly Record<string, unknown>[];
   expectReloads: 0 | 1;
@@ -127,6 +130,90 @@ const MATRIX: readonly Cell[] = [
     expectReloads: 1,
   },
   {
+    name: "D2: pool id with underscore clears active cooldown on foreign complete ok",
+    assets:
+      "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex_pool\n    status: ok\n",
+    argv: [
+      "--role",
+      "reviewer",
+      "--available",
+      "claude:claude-opus-5-5,codex_pool:gpt-6-2-sol",
+      "--implementer",
+      "claude-opus-5-5",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "#101",
+      "--run-id",
+      "auto",
+    ],
+    initial: [cap("codex_pool", "gpt-6-2-sol")],
+    rows: [
+      {
+        event: "complete",
+        ts: isoOffset(-1),
+        repo: "other-repo",
+        ref: "#999",
+        provider: "codex_pool",
+        model: "gpt-6-2-sol",
+        outcome: "ok",
+      },
+    ],
+    expectReloads: 1,
+  },
+  {
+    name: "D2: model spelled with dot clears active cooldown on foreign complete ok",
+    initial: [capCodex()],
+    rows: [
+      {
+        event: "complete",
+        ts: isoOffset(-1),
+        repo: "other-repo",
+        ref: "#999",
+        provider: "codex",
+        model: "gpt-6.2-sol",
+        outcome: "ok",
+      },
+    ],
+    expectReloads: 1,
+  },
+  {
+    name: "D2: provider alias clears active cooldown on foreign complete ok",
+    assets:
+      "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n    aliases: [alt-codex]\n",
+    initial: [cap("alt-codex", "gpt-6-2-sol")],
+    rows: [
+      {
+        event: "complete",
+        ts: isoOffset(-1),
+        repo: "other-repo",
+        ref: "#999",
+        provider: "alt-codex",
+        model: "gpt-6-2-sol",
+        outcome: "ok",
+      },
+    ],
+    expectReloads: 1,
+  },
+  {
+    name: "D2: foreign complete rework clears active cooldown",
+    initial: [capCodex()],
+    rows: [
+      {
+        event: "complete",
+        ts: isoOffset(-1),
+        repo: "other-repo",
+        ref: "#999",
+        provider: "codex",
+        model: "gpt-6-2-sol",
+        outcome: "rework",
+      },
+    ],
+    expectReloads: 1,
+  },
+  {
     name: "F4 negative: foreign complete ok without active cooldown keeps 0 reloads",
     rows: [
       {
@@ -142,7 +229,7 @@ const MATRIX: readonly Cell[] = [
     expectReloads: 0,
   },
   {
-    name: "F4 negative: foreign complete ok for non-paused model keeps 0 reloads",
+    name: "F4 positive: foreign complete ok while any cooldown is active reloads safely",
     initial: [capCodex()],
     rows: [
       {
@@ -155,7 +242,7 @@ const MATRIX: readonly Cell[] = [
         outcome: "ok",
       },
     ],
-    expectReloads: 0,
+    expectReloads: 1,
   },
   {
     name: "F4 negative: foreign complete failed for paused model keeps 0 reloads",
@@ -272,8 +359,9 @@ const MATRIX: readonly Cell[] = [
 
 for (const entry of MATRIX) {
   await test(`§6.1 F4 matrix: ${entry.name}`, () => {
-    const fastBox = createBox(entry.initial);
+    const fastBox = createBox(entry.initial, entry.assets);
     const freshBox = cloneBox(fastBox);
+    const argv = entry.argv ?? REVIEW_ARGS;
     try {
       const appendAll = (ledger: string) => {
         for (const row of entry.rows) appendFileSync(ledger, jsonLine(row));
@@ -293,10 +381,10 @@ for (const entry of MATRIX) {
           },
         },
       };
-      const fast = normalize(runSelect(REVIEW_ARGS, fastEnv));
+      const fast = normalize(runSelect(argv, fastEnv));
       assert.equal(state.mutated, true, `cell never reached beforeLock: ${entry.name}`);
       appendAll(freshBox.ledger);
-      const fresh = normalize(runSelect(REVIEW_ARGS, freshBox.env));
+      const fresh = normalize(runSelect(argv, freshBox.env));
 
       assert.equal(state.reloads, entry.expectReloads, `reload_count mismatch for ${entry.name}`);
       assert.deepEqual(fast, fresh, `fast(S0->S1) diverged from fresh(S1) for ${entry.name}`);
