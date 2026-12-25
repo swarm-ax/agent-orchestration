@@ -94,6 +94,12 @@ const answers: Spec[] = [
     home: { ".worktrees-abc.json": "{}\n" },
   },
   {
+    name: "worktree summary with no advice",
+    plans: PLANS,
+    git: true,
+    home: { SUMMARY: "{}" },
+  },
+  {
     name: "quiet conversation state",
     plans: {
       ...PLANS,
@@ -190,11 +196,19 @@ const adversarial: Spec[] = [
     defers: "forge cache needs Python",
   },
   {
-    name: "worktree advisory",
+    name: "stale worktree advisory",
     plans: PLANS,
     git: true,
-    home: { SUMMARY: "{}" },
-    defers: "worktree advisory needs Python",
+    home: {
+      SUMMARY: JSON.stringify({
+        repo: "placeholder",
+        at: 0,
+        min_idle_hours: 24,
+        count: 1,
+        eligible: ["0123456789abcdef"],
+      }),
+    },
+    python: "refresh worktree eligibility",
   },
   {
     name: "conversation state beside no plan",

@@ -309,3 +309,59 @@ await test("a claim another tick makes while this one waits for the lock is not 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+await test("a reset while waiting for the lock defers instead of dropping quality rows", async () => {
+  const { existsSync } = await import("node:fs");
+  const { guardDefer } = await import("../../../tooling/parity/write-guard.ts");
+  const { tryLockDb } = await import("../shared/lock-db.ts");
+  const dir = mkdtempSync(join(tmpdir(), "tick-quality-race-"));
+  const home = join(dir, "home");
+  const plans = join(home, "plans");
+  const state = join(plans, ".conversations.tick.json");
+  const lock = state + ".lock.sqlite";
+  mkdirSync(plans, { recursive: true });
+  mkdirSync(join(dir, "work"));
+  writeFileSync(join(home, "assets.yaml"), "preferences:\n  ledger:\n    usage_enabled: true\n");
+  writeFileSync(join(plans, "p.md"), plan("owner-1", [row("a-1", "t-1")]));
+  writeFileSync(
+    join(dir, "work/s.json"),
+    JSON.stringify({
+      threads: [
+        {
+          id: "t-1",
+          status: "idle",
+          last_run_outcome: "unknown",
+          last_activity_at: "2026-03-04T01:00:00Z",
+        },
+      ],
+    }),
+  );
+  const key = '["owner-1", "t-1"]';
+  writeFileSync(state, claimed(key, "2026-03-04"));
+  const env = {
+    cwd: join(dir, "work"),
+    assetsPath: join(home, "assets.yaml"),
+    home,
+    env: { PATH: process.env.PATH, TZ: process.env.TZ, HOME: join(dir, "user") },
+  };
+  const holder = spawn("python3", ["-B", "-c", CLAIMER, lock, state, '{"days": {}}\n'], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  try {
+    await new Promise((done) => holder.stdout.once("data", done));
+    const tickArgs = ["--snapshot", "s.json", ...NOW];
+    const result = guardDefer(["tick", ...tickArgs], () => runTick(tickArgs, env));
+    assert.deepEqual(result, {
+      status: "defer",
+      reason: "stalled claims with the usage ledger on need Python",
+    });
+    assert.equal(readFileSync(state, "utf8"), '{"days": {}}\n');
+    assert.equal(existsSync(join(home, "ledger.jsonl")), false);
+    const reacquired = tryLockDb(lock);
+    assert.ok(reacquired !== undefined);
+    reacquired.release();
+  } finally {
+    holder.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

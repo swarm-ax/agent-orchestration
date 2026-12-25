@@ -275,7 +275,7 @@ await test("the batch tick defers on an empty home folder", () => {
   }
 });
 
-await test("the batch tick defers on its own checkout's worktree summary", () => {
+await test("the batch tick answers on its own checkout's worktree summary", () => {
   const dir = mkdtempSync(join(tmpdir(), "tick-host-"));
   try {
     const home = join(dir, "home");
@@ -288,22 +288,25 @@ await test("the batch tick defers on its own checkout's worktree summary", () =>
     writeFileSync(join(home, "plans/p.md"), plan());
     const assets = join(home, "assets.yaml");
     const vars = { PATH: process.env.PATH, HOME: home, LANG: "C.UTF-8", TZ: process.env.TZ };
-    // Python's own function names the summary this checkout would read.
     const where = spawnSync("python3", ["-I", "-c", LOCATION, scripts, assets], {
       cwd: work,
       env: vars,
       encoding: "utf8",
     });
     assert.equal(where.status, 0, where.stderr);
-    writeFileSync(where.stdout.trim(), "{}\n");
+    writeFileSync(where.stdout.trim(), "{}\n", { mode: 0o600 });
     const result = runTick(["--snapshot", "s.json", ...NOW], {
       cwd: work,
       assetsPath: assets,
       home,
       env: vars,
     });
-    assert.deepEqual(result, { status: "defer", reason: "worktree summary needs Python" });
-    assert.deepEqual(readdirSync(join(home, "plans")), ["p.md"], "a deferral must not write");
+    assert.deepEqual(result, {
+      status: "handled",
+      exitCode: 0,
+      stdout: "conversations: 1 healthy\naction: none\n",
+      stderr: "",
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
