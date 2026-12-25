@@ -16,8 +16,8 @@ export type RecordedCall = {
   repo?: string;
   repoDir?: string;
   /** `auto` is not resolved yet. */
-  runId?: string;
-  rubric?: string;
+  runId?: string | undefined;
+  rubric?: string | undefined;
 };
 
 /** What the record reads of the ranked pick. */
@@ -35,7 +35,7 @@ export type RecordedPick = {
   /** The action line before the bind suffix. */
   action: string;
   /** Set when Python would also record a follow-up in the assets. */
-  followup?: { needs: string };
+  followup?: { needs: string } | undefined;
   /** Set when the cap advisory about another repository's round is printed. */
   shadowed?: boolean;
 };

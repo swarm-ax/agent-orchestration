@@ -27,11 +27,7 @@ function pendingApproval(assets: YamlMap): boolean {
  * `selection_notes` after the ranked offer's own advisories, which are the pick's notes. Python's
  * reviewer path never reaches `_due_lines` (only the implementer paths do), so nothing is due.
  */
-export function ledgerLines(
-  _call: object,
-  host: Pick<SelectHost, "assets" | "now">,
-  _pick: object,
-): { due: string[]; selection: string[] } {
+export function ledgerLines(host: Pick<SelectHost, "assets" | "now">): string[] {
   let note: string | undefined;
   try {
     note = staleNote(host.assets, host.now);
@@ -39,5 +35,5 @@ export function ledgerLines(
     return deferNow(`ledger lines: ${error instanceof Error ? error.message : "unread state"}`);
   }
   if (pendingApproval(host.assets)) deferNow("ledger lines: a pending approval");
-  return { due: [], selection: note === undefined ? [] : [note] };
+  return note === undefined ? [] : [note];
 }

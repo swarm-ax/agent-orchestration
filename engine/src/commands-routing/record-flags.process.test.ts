@@ -31,7 +31,7 @@ const stays = (name: string, args: string[], reason: string): Case => ({
 const empty = "an empty path needs Python";
 
 const deferred: Case[] = [
-  stays("a real reviewer call", item, "--ref needs Python"),
+  stays("an item call with a UI task", item, "--ui needs Python"),
   stays("a repository", ["--repo=orchard"], "--repo needs Python"),
   stays("a checkout", ["--repo-dir", "."], "--repo-dir needs Python"),
   stays("a receipt", ["--run-id", "auto"], "--run-id needs Python"),

@@ -7,7 +7,7 @@ import { skillVersion } from "../commands/ops/usage-store.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
 import { underReviewsLock } from "../commands/review/reviews-lock.ts";
-import { rowsSince, type Mark } from "./ledger-mark.ts";
+import { inputsOf, rowsSince, type Mark } from "./ledger-mark.ts";
 import { overtaken } from "./record-state.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
@@ -18,6 +18,9 @@ export type Target = {
   assets: SelectHost["assets"];
   env: Readonly<Record<string, string | undefined>>;
   mark: Mark;
+  /** `inputsOf` the checkouts, as the host read them. */
+  roots: readonly string[];
+  inputs: string;
   /** Python holds the lock for the whole call, so no gate appears there between check and row. */
   ungated: () => void;
 };
@@ -35,15 +38,21 @@ function late({ ledger, mark }: Target, run: string): string | undefined {
 export function append(target: Target, row: Row, run: string | undefined): boolean {
   const { ledger, assetsPath, env } = target;
   const assets = { map: target.assets, text: readFileSync(assetsPath, "utf8") };
+  const unchanged = (): void => {
+    if (inputsOf(assetsPath, target.roots, env) !== target.inputs)
+      deferNow("the host changed meanwhile");
+  };
   const writer = reviewWriter(ledger, assets, { env, skillVersion: skillVersion() });
   writer.check();
   try {
     if (run === undefined) {
+      unchanged();
       writer(row, () => undefined);
       return true;
     }
     const held = underReviewsLock(realpathSync.native(ledger), undefined, () => {
       target.ungated();
+      unchanged();
       return writer(row, () => late(target, run));
     });
     if (held !== undefined) deferNow(held);

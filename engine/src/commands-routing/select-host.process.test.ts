@@ -72,7 +72,6 @@ const ACTIVE = [
   row("implementation", { model: "m" }),
   row("instance-hold", { role: "implementer" }),
   "",
-  "[1]",
   row("friction", { failure_class: "context-cap", usd: 1.5 }),
 ];
 const lines = (rows: string[]): string => rows.map((line) => line + "\n").join("");

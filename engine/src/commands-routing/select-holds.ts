@@ -45,6 +45,15 @@ function capHold(
   return capAction({ ref }, canonical, repo, { on_cap: options.on_cap }, checkout);
 }
 
+function requireSayableRounds(own: boolean, kind: unknown, other: boolean): void {
+  if (other) deferNow("another repository's row has an advisory of its own");
+  if (own && kind === "unverified") deferNow("an unverified number's own rounds print an advisory");
+}
+
+function requireUnmarked(rounds: number): void {
+  if (rounds > 0) deferNow("an unverified number's own rounds mark the row");
+}
+
 function held(call: HeldCall, host: SelectHost, env: RoutingEnv): SelectHold {
   const { ref } = call;
   // Python cuts a cleaned ref at 64 characters and advises on what then differs.
@@ -61,15 +70,16 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv): SelectHold {
   // No order matters between the two: only `rows` holds rounds.
   const rows = [...host.rows, ...host.unranked].map((row) => ({ row }));
   const { rounds, round, other } = scanItem(rows, false, item);
-  if (other) deferNow("another repository's row has an advisory of its own");
-  if (rounds.length > 0 && item.identity["kind"] === "unverified")
-    deferNow("an unverified number's own rounds print an advisory");
+  const { kind, external } = item.identity;
+  requireSayableRounds(rounds.length > 0, kind, other);
   const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
   const shadowed = round ? true : undefined;
   // Python reads the repository policy only for its own repository or a named checkout.
   const own = inside || (call.repo ?? "") === "" || repo === named("");
   const scope = { ref, repo, own, checkout: inside ? root : undefined };
   const hold = capHold(rounds, host.assets, { ...env, repoRoot: root }, scope);
+  // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
+  if (hold === undefined && external === "unverified") requireUnmarked(rounds.length);
   // One literal with every key: natively a spread copies the object.
   return { hold, advisories, shadowed };
 }

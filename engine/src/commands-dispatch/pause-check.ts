@@ -33,7 +33,19 @@ function planText(path: string): string | undefined {
   }
 }
 
-const spells = (value: string): RegExp => pythonRegex(String.raw`(?<![0-9])0*${value}(?![0-9])`);
+export const spells = (value: string): RegExp =>
+  pythonRegex(String.raw`(?<![0-9])0*${value}(?![0-9])`);
+
+/** Every plan of the folder with its text. */
+export function planTexts(folder: string): { name: string; path: string; text: string }[] {
+  const found: { name: string; path: string; text: string }[] = [];
+  for (const name of plansEntries(folder)?.filter(planFile) ?? []) {
+    const path = join(folder, name);
+    const text = planText(path);
+    if (text !== undefined) found.push({ name, path, text });
+  }
+  return found;
+}
 
 /** Whether the paused plan at `path` could hold the item: a pull request's `number`, or the one a
  * ref names, or a label. */
@@ -74,10 +86,8 @@ export function requireNoPause(
   const wanted = label?.toLowerCase();
   const spelled = (text: string): boolean =>
     named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted));
-  for (const name of plansEntries(folder)?.filter(planFile) ?? []) {
-    const path = join(folder, name);
-    const text = planText(path);
-    if (text === undefined || !text.includes(MARKER)) continue;
+  for (const { name, path, text } of planTexts(folder)) {
+    if (!text.includes(MARKER)) continue;
     let keys: string[];
     try {
       keys = pauseView(text).keys;

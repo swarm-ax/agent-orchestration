@@ -8,13 +8,14 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -401,7 +402,7 @@ const deferred: readonly Defer[] = [
 const listing = (dir: string): string =>
   readdirSync(dir, { recursive: true })
     .map((name) => {
-      const info = statSync(join(dir, String(name)));
+      const info = lstatSync(join(dir, String(name)));
       return info.isFile() ? `${String(name)} ${info.size} ${info.mtimeMs}` : String(name);
     })
     .toSorted()
@@ -425,6 +426,15 @@ for (const spec of deferred)
 
 const line = (row: object): string => `${JSON.stringify(row)}\n`;
 const ROUND = line({ ts: "2026-01-01T00:00:00+00:00", event: "review-round", ref: "item-2" });
+/** One more line of the file, as a concurrent writer of its format would leave it. */
+function changed(path: string): void {
+  mkdirSync(join(path, ".."), { recursive: true });
+  if (path.endsWith("HEAD")) return writeFileSync(path, "ref: refs/heads/elsewhere\n");
+  if (path.endsWith("packed-refs"))
+    return writeFileSync(path, `${"a".repeat(40)} refs/remotes/origin/main\n`);
+  appendFileSync(path, path.endsWith("config") ? "[x]\n\ty = z\n" : "\n# changed\n");
+}
+
 const appendedSince: readonly [string, (ledger: string) => void, string | undefined][] = [
   [
     "a selection took the run ID",
@@ -468,14 +478,78 @@ const appendedSince: readonly [string, (ledger: string) => void, string | undefi
     (l) => appendFileSync(l, line({ event: "capacity" })),
     "a round, cap or cooldown was recorded meanwhile",
   ],
+  ...["implementation", "self-review", "complete", "select", "select-receipt"].map(
+    (event): (typeof appendedSince)[number] => [
+      `identity evidence: ${event}`,
+      (l) => appendFileSync(l, line({ event })),
+      "a round, cap or cooldown was recorded meanwhile",
+    ],
+  ),
+  ["a line that is no object", (l) => appendFileSync(l, "123\n"), "ledger row needs Python"],
+  ...(
+    [
+      ["the assets changing", "home/assets.yaml"],
+      ["the checkout policy changing", "work/AGENTS.md"],
+      ["a policy file appearing", "work/.agents/orchestration.md"],
+      ["the git config changing", "work/.git/config"],
+      ["the git HEAD changing", "work/.git/HEAD"],
+      ["a remote ref changing", "work/.git/packed-refs"],
+    ] as const
+  ).map(([name, file]): (typeof appendedSince)[number] => [
+    name,
+    (l) => changed(join(l, "../..", file)),
+    "the host changed meanwhile",
+  ]),
+  [
+    "a line of one byte-order mark",
+    (l) => appendFileSync(l, "\ufeff\n"),
+    "ledger row needs Python",
+  ],
+  ...(
+    [
+      ["a plan being written", (home) => changed(join(home, "plans/p.md"))],
+      ["a local catalog appearing", (home) => changed(join(home, "catalog.local.yaml"))],
+      [
+        "a policy path turning into a directory",
+        (home) => mkdirSync(join(home, "../other/.agents/orchestration.md"), { recursive: true }),
+      ],
+      [
+        "a policy path turning into a dangling link",
+        (home) => {
+          mkdirSync(join(home, "../other"));
+          symlinkSync("nowhere", join(home, "../other/AGENTS.md"));
+        },
+      ],
+    ] as const satisfies ReadonlyArray<readonly [string, (home: string) => unknown]>
+  ).map(([name, change]): (typeof appendedSince)[number] => [
+    name,
+    (l) => void change(join(l, "..")),
+    "the host changed meanwhile",
+  ]),
   ["a usage row", (l) => appendFileSync(l, line({ event: "usage" })), undefined],
 ];
+
+await test("record after the host's read: a ledger whose last line was not ended", () => {
+  const box = sandbox({ name: "open", home: { "ledger.jsonl": '{"event":"usage"}' } });
+  try {
+    const host = loadSelectHost(box.env);
+    const result = guarded(() => {
+      recordSelection({ ...BASE, runId: "run-1" }, host, PICK, box.env);
+      return handled(0, []);
+    });
+    assert.equal(result.kind === "defer" ? result.reason : "handled", "ledger row needs Python");
+    assert.equal(readFileSync(join(box.root, "home/ledger.jsonl"), "utf8"), '{"event":"usage"}');
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
 
 for (const [name, change, reason] of appendedSince)
   await test(`record after the host's read: ${name}`, () => {
     const box = sandbox({ name, home: { "ledger.jsonl": line({ event: "usage" }) } });
     try {
-      const host = loadSelectHost(box.env);
+      // The second checkout is one the writer's own policy check never reads.
+      const host = loadSelectHost(box.env, "../other");
       change(join(box.root, "home/ledger.jsonl"));
       // The locks a deferred record leaves are Python's own.
       const unlocked = () =>
@@ -493,6 +567,22 @@ for (const [name, change, reason] of appendedSince)
       rmSync(box.root, { recursive: true, force: true });
     }
   });
+
+await test("record after the host's read: a floor row too is not written over a changed host", () => {
+  const box = sandbox({ name: "floor", home: { "ledger.jsonl": "" } });
+  try {
+    const host = loadSelectHost(box.env);
+    changed(join(box.root, "work/AGENTS.md"));
+    const result = guarded(() => {
+      recordSelection(BASE, host, PICK, box.env);
+      return handled(0, []);
+    });
+    assert.equal(result.kind === "defer" ? result.reason : "handled", "the host changed meanwhile");
+    assert.equal(readFileSync(join(box.root, "home/ledger.jsonl"), "utf8"), "");
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
 
 await test("runInputs: a run ID and rubric the record accepts", () => {
   const box = sandbox({ name: "" });
