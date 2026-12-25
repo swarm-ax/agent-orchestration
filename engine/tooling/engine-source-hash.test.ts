@@ -467,3 +467,73 @@ void test("RELEASE_PINS extracts build-node-bundle.ts command with flags and con
     "unrelated lines around multiline bundle command must not change S",
   );
 });
+
+void test("RELEASE_PINS tracks build-node-bundle.ts regardless of command prefix or preceding continuation", () => {
+  const rel = ".github/workflows/engine-release.yml";
+  const wrap = (cmd: string) => ({
+    ...baseRepo(),
+    [rel]: [
+      "name: Engine release",
+      "jobs:",
+      "  release:",
+      "    runs-on: ubuntu-22.04",
+      "    steps:",
+      "      - run: |",
+      cmd,
+    ].join("\n"),
+  });
+  const variants: readonly [string, string][] = [
+    [
+      "X1 chained mkdir",
+      '          mkdir -p "$ASSETS" && node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"',
+    ],
+    [
+      "X2 pnpm exec",
+      '          pnpm exec node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"',
+    ],
+    [
+      "cd engine",
+      '          cd engine && node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"',
+    ],
+    [
+      "dot-slash tooling",
+      '          node ./tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"',
+    ],
+    [
+      "node flag",
+      '          node --no-warnings tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"',
+    ],
+    [
+      "env prefix and engine path",
+      '          NODE_ENV=production node engine/tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"',
+    ],
+    [
+      "continuation before and after",
+      '          mkdir -p "$ASSETS" && \\\n            node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs" \\\n            --minify',
+    ],
+  ];
+  for (const [label, cmd] of variants) {
+    const base = wrap(cmd);
+    const baseHash = computeSourceHash(snapshotOf(base)).hash;
+    const mutated = wrap(cmd.replace("agent-orchestration-node.mjs", "other-bundle.mjs"));
+    assert.notEqual(
+      computeSourceHash(snapshotOf(mutated)).hash,
+      baseHash,
+      `${label}: changing bundle output must change S`,
+    );
+  }
+  const withLookalike = wrap(
+    '          node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"',
+  );
+  const lookalikeHash = computeSourceHash(snapshotOf(withLookalike)).hash;
+  assert.equal(
+    computeSourceHash(
+      snapshotOf({
+        ...withLookalike,
+        [rel]: `${withLookalike[rel]}\n          echo build-node-bundle.ts.bak\n`,
+      }),
+    ).hash,
+    lookalikeHash,
+    "lookalike filename must not match build-node-bundle-cmd",
+  );
+});

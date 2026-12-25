@@ -171,6 +171,44 @@ void test("selection coverage fails when an S input is missing from ts-selection
       /missing from native-selection/u,
     );
   }
+  const extraBuildPath = "engine/tooling/extra-build.ts";
+  assert.throws(
+    () =>
+      assertSelectionCoverage(
+        sInputs,
+        covered,
+        [...sInputs, extraBuildPath],
+        fullSpecs,
+        fullSpecs,
+        [...buildSpecs, extraBuildPath],
+      ),
+    /native_build path engine\/tooling\/extra-build\.ts .* not covered by SOURCE_HASH_INPUTS/u,
+  );
+  const extraWorkflow = ".github/workflows/other.yml";
+  assert.throws(
+    () =>
+      assertSelectionCoverage(
+        sInputs,
+        covered,
+        sInputs,
+        [...fullSpecs, extraWorkflow],
+        fullSpecs,
+        buildSpecs,
+      ),
+    /workflow path \.github\/workflows\/other\.yml .* not covered by SOURCE_HASH_INPUTS/u,
+  );
+  assert.throws(
+    () =>
+      assertSelectionCoverage(
+        sInputs,
+        covered,
+        sInputs,
+        fullSpecs,
+        [...fullSpecs, extraWorkflow],
+        buildSpecs,
+      ),
+    /workflow path \.github\/workflows\/other\.yml .* not covered by SOURCE_HASH_INPUTS/u,
+  );
 });
 
 void test("SOURCE_HASH_INPUTS, ts-selection, and native-selection agree on all S inputs and native build paths", () => {
