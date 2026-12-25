@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync } from "node:fs";
 import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -45,6 +45,9 @@ await test("Node fallback probes JSON objects within the input limit", () => {
   for (const [input, status] of [
     ['{"event":"probe"}', 0],
     ["[]", 1],
+    ["null", 1],
+    ['"x"', 1],
+    ["1", 1],
     ["{", 1],
     ["{}", 0],
     ["{}".padEnd(16_384), 0],
@@ -56,6 +59,17 @@ await test("Node fallback probes JSON objects within the input limit", () => {
       encoding: "utf8",
     });
     assert.deepEqual([result.status, result.stdout, result.stderr], [status, "", ""]);
+  }
+  // A directory on fd 0 triggers EISDIR (a non-EAGAIN read error) on both Linux and macOS.
+  const dirFd = openSync(".", "r");
+  try {
+    const result = spawnSync(process.execPath, [fileURLToPath(cli), "hook", "probe"], {
+      stdio: [dirFd, "pipe", "pipe"],
+      encoding: "utf8",
+    });
+    assert.deepEqual([result.status, result.stdout, result.stderr], [1, "", ""]);
+  } finally {
+    closeSync(dirFd);
   }
 });
 
