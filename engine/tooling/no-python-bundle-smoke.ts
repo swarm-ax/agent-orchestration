@@ -19,7 +19,7 @@ import {
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
 const USAGE = "Usage: node engine/tooling/no-python-bundle-smoke.ts [--bundle P] [--launcher P]";
 const MIN_TOOLS =
-  "sh bash git dirname readlink uname stat cat grep sed awk cut tr wc mktemp mv rm mkdir rmdir chmod cp ln touch date find env id busybox sha256sum shasum sleep head tail";
+  "sh bash dirname readlink uname stat cat grep sed awk cut tr wc mktemp mv rm mkdir rmdir chmod cp ln touch date find env id busybox sha256sum shasum sleep head tail";
 const TIMEOUT_MS = 20_000;
 type Verdict = "pass" | "xfail" | "xpass" | "fail";
 type Sb = ReturnType<typeof setupSandbox>;

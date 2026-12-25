@@ -72,7 +72,7 @@ void test("baseline: real launcher and bundle pass with isolated shared roots", 
   try {
     assert.equal(ctx.res.status, 0, ctx.out);
     assert.match(ctx.out, /PASS self-check:/u);
-    assert.match(ctx.out, /PASS item:/u);
+    assert.match(ctx.out, /XFAIL item:/u);
     assert.match(ctx.out, /PASS select:/u);
   } finally {
     cleanup(ctx.root);
@@ -83,12 +83,12 @@ void test("case 1: python3 by name in PATH fails with ENOENT", () => {
   const dir = makeTmp("ao-c1-");
   const launcher = makeFakeLauncher(
     dir,
-    `if [ "$1" = "item" ]; then python3 -c "print(1)"; exit $?; fi\nexec sh "${defaultLauncher}" "$@"`,
+    `if [ "$1" = "select" ]; then python3 -c "print(1)"; exit $?; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const ctx = runSmoke({ launcher });
   try {
     assert.equal(ctx.res.status, 1, ctx.out);
-    assert.match(ctx.out, /FAIL item:/u);
+    assert.match(ctx.out, /FAIL select:/u);
     assert.match(ctx.out, /exit 127/u);
   } finally {
     cleanup(ctx.root);
@@ -101,12 +101,12 @@ void test("case 2: absolute path to absent python3 fails with ENOENT", () => {
   const absent = join(dir, "usr/bin/python3");
   const launcher = makeFakeLauncher(
     dir,
-    `if [ "$1" = "item" ]; then "${absent}" -c "print(1)"; exit $?; fi\nexec sh "${defaultLauncher}" "$@"`,
+    `if [ "$1" = "select" ]; then "${absent}" -c "print(1)"; exit $?; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const ctx = runSmoke({ launcher });
   try {
     assert.equal(ctx.res.status, 1, ctx.out);
-    assert.match(ctx.out, /FAIL item:/u);
+    assert.match(ctx.out, /FAIL select:/u);
     assert.match(ctx.out, /exit 127/u);
   } finally {
     cleanup(ctx.root);
@@ -118,12 +118,12 @@ void test("case 3: python3 with -I -E -S and env -u PYTHONPATH fails with ENOENT
   const dir = makeTmp("ao-c3-");
   const launcher = makeFakeLauncher(
     dir,
-    `if [ "$1" = "item" ]; then env -u PYTHONPATH python3 -I -E -S -c "print(1)"; exit $?; fi\nexec sh "${defaultLauncher}" "$@"`,
+    `if [ "$1" = "select" ]; then env -u PYTHONPATH python3 -I -E -S -c "print(1)"; exit $?; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const ctx = runSmoke({ launcher });
   try {
     assert.equal(ctx.res.status, 1, ctx.out);
-    assert.match(ctx.out, /FAIL item:/u);
+    assert.match(ctx.out, /FAIL select:/u);
     assert.match(ctx.out, /exit 127/u);
   } finally {
     cleanup(ctx.root);
@@ -136,7 +136,7 @@ void test("case 4: detached child in new session cannot run Python", async () =>
   const witness = join(dir, "witness");
   const launcher = makeFakeLauncher(
     dir,
-    `if [ "$1" = "item" ]; then ( sleep 0.1; python3 -c "open('${witness}','w').write('ran')" ) >/dev/null 2>&1 & echo "usage: orch.py item"; exit 0; fi\nexec sh "${defaultLauncher}" "$@"`,
+    `if [ "$1" = "select" ]; then ( sleep 0.1; python3 -c "open('${witness}','w').write('ran')" ) >/dev/null 2>&1 & echo "orch.py select: error: the following arguments are required:" >&2; exit 2; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const ctx = runSmoke({ launcher });
   try {
@@ -160,7 +160,7 @@ void test("case 5: process chain ending in python3 cannot run Python", async () 
   );
   const launcher = makeFakeLauncher(
     dir,
-    `if [ "$1" = "item" ]; then sh "${step}" 5 >/dev/null 2>&1 & echo "usage: orch.py item"; exit 0; fi\nexec sh "${defaultLauncher}" "$@"`,
+    `if [ "$1" = "select" ]; then sh "${step}" 5 >/dev/null 2>&1 & echo "orch.py select: error: the following arguments are required:" >&2; exit 2; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const ctx = runSmoke({ launcher });
   try {
@@ -244,7 +244,7 @@ void test("case 8a: rejects write to shared root outside HOME", () => {
   fs.mkdirSync(shared, { recursive: true });
   const launcher = makeFakeLauncher(
     dir,
-    `if [ "$1" = "item" ]; then echo x >"${join(shared, "leak")}"; echo "usage: orch.py item"; exit 0; fi\nexec sh "${defaultLauncher}" "$@"`,
+    `if [ "$1" = "select" ]; then echo x >"${join(shared, "leak")}"; echo "orch.py select: error: the following arguments are required:" >&2; exit 2; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const ctx = runSmoke({ launcher, env: { AO_SMOKE_SHARED_ROOTS: shared } });
   try {
@@ -268,7 +268,7 @@ void test("case 8b: rejects same-size overwrite with restored mtime in real HOME
   fs.utimesSync(ref, old, old);
   const launcher = makeFakeLauncher(
     dir,
-    `if [ "$1" = "item" ]; then printf 'bbb' >"${target}"; touch -r "${ref}" "${target}"; echo "usage: orch.py item"; exit 0; fi\nexec sh "${defaultLauncher}" "$@"`,
+    `if [ "$1" = "select" ]; then printf 'bbb' >"${target}"; touch -r "${ref}" "${target}"; echo "orch.py select: error: the following arguments are required:" >&2; exit 2; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const ctx = runSmoke({
     launcher,
@@ -338,12 +338,12 @@ void test("contract: rejects wrong exit code on pass row", () => {
   const dir = makeTmp("ao-exit-");
   const launcher = makeFakeLauncher(
     dir,
-    `if [ "$1" = "item" ]; then echo "usage: orch.py item"; exit 7; fi\nexec sh "${defaultLauncher}" "$@"`,
+    `if [ "$1" = "select" ]; then echo "orch.py select: error: the following arguments are required:" >&2; exit 7; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const ctx = runSmoke({ launcher });
   try {
     assert.equal(ctx.res.status, 1, ctx.out);
-    assert.match(ctx.out, /FAIL item: exit 7/u);
+    assert.match(ctx.out, /FAIL select: exit 7/u);
   } finally {
     cleanup(ctx.root);
     cleanup(dir);
@@ -370,7 +370,7 @@ void test("contract: rejects Python traceback and JS stack trace", () => {
   const dir = makeTmp("ao-tb-");
   const launcher = makeFakeLauncher(
     dir,
-    `if [ "$1" = "item" ]; then echo "Traceback (most recent call last):" >&2; echo "usage: orch.py item"; exit 0; fi\nexec sh "${defaultLauncher}" "$@"`,
+    `if [ "$1" = "select" ]; then echo "Traceback (most recent call last):" >&2; echo "orch.py select: error: the following arguments are required:" >&2; exit 2; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const ctx = runSmoke({ launcher });
   try {

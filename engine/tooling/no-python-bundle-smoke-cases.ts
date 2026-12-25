@@ -24,6 +24,11 @@ const xf = (reason: string, hybridStage: number | null, hybridDefer: string) => 
   hybridDefer,
 });
 const ASSETS_XF = xf("missing assets.yaml (#618 comment 8067915324, lane 5)", 1, "other");
+const ITEM_GIT_XF = xf(
+  "engine calls git rev-parse --show-toplevel before item --help; defers when git is absent (#842, node:26.15.0-slim)",
+  null,
+  "other",
+);
 const DISPATCH_XF = xf("not in released bundle until 0.145.0 (#1976)", null, "stage not approved");
 const TOP_ONLY = new Set(["node_modules", ".git"]);
 const LOG_ARGS =
@@ -41,7 +46,13 @@ export const COMMANDS: readonly CommandCase[] = [
     xfail: ASSETS_XF,
   },
   { command: "check", args: [], expectedExit: 0, expectOutput: "", xfail: ASSETS_XF },
-  { command: "item", args: ["--help"], expectedExit: 0, expectOutput: "usage: orch.py item" },
+  {
+    command: "item",
+    args: ["--help"],
+    expectedExit: 0,
+    expectOutput: "usage: orch.py item",
+    xfail: ITEM_GIT_XF,
+  },
   {
     command: "dispatch-check",
     args: ["--ref", "smoke-1"],
