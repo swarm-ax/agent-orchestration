@@ -6,7 +6,11 @@ import { entriesOf, retention, type Row } from "../../host/ledger.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { deferNow } from "../shared/result.ts";
+import { createReceiptScan, receiptTtlHours, rowStamp } from "./audit-receipts.ts";
+import { snapshotAttempts } from "./audit-snapshots.ts";
 import { flagStamp } from "./clock.ts";
+
+export { receiptTtlHours };
 
 /** `REPO_OPTIONAL_EVENTS`: rows no audit looks at. */
 const REPO_OPTIONAL =
@@ -41,9 +45,15 @@ const capped = (items: readonly string[], limit: number, full: boolean): string[
     ? [...items]
     : [...items.slice(0, limit), `… ${items.length - limit} more (rerun with --full)`];
 
-/** `_ledger_gaps` over a ledger without thread snapshots: each reason with its rows, in order. */
-function gapScan(full: boolean, keep: Keep) {
+/** `_ledger_gaps`: each reason with its rows, in order, including optional thread snapshots. */
+function gapScan(
+  full: boolean,
+  keep: Keep,
+  repoKey: (name: string) => string,
+  plansDir: string | undefined,
+) {
   const opens = new Map<string, { label: string; rows: number[] }>();
+  const selections = new Set<string>();
   const findings = new Map<string, Finding>();
   const note = (reason: string, detail: string): void => {
     let found = findings.get(reason);
@@ -56,6 +66,7 @@ function gapScan(full: boolean, keep: Keep) {
   const add = (pos: number, row: Row): void => {
     const at = `row ${pos + 1}`;
     const repo = repoOf(row);
+    const mapped = repo === undefined ? undefined : repoKey(repo);
     if (suspicious(repo))
       note("row(s) with suspicious repo", `${at}: ${repo ?? "<missing or path>"}`);
     const { event, ref } = row;
@@ -69,11 +80,15 @@ function gapScan(full: boolean, keep: Keep) {
       if (event === "select") note("select(s) without item ref", at);
       return;
     }
-    const key = JSON.stringify([repo, name, role]);
+    const key = JSON.stringify([mapped, name, role]);
+    if (event === "select") {
+      keep(key.length);
+      selections.add(key);
+    }
     let open = opens.get(key);
     if (open === undefined) {
       if (event !== "select") return;
-      open = { label: `${repo ?? "?"}/${name} (${role})`, rows: [] };
+      open = { label: `${mapped ?? "?"}/${name} (${role})`, rows: [] };
       keep(key.length + open.label.length);
       opens.set(key, open);
     }
@@ -83,8 +98,17 @@ function gapScan(full: boolean, keep: Keep) {
     } else if (!missing && open.rows.pop() !== undefined) keep(-8);
   };
   const done = (): Map<string, Finding> => {
-    for (const { label, rows } of opens.values())
-      for (const pos of rows) note("select(s) without complete", `row ${pos + 1}: ${label}`);
+    const active =
+      plansDir === undefined
+        ? new Map<string, number>()
+        : snapshotAttempts(plansDir, selections, repoKey, note);
+    for (const [key, { label, rows }] of opens) {
+      const orphaned = Math.max(0, rows.length - (active.get(key) ?? 0));
+      for (let i = 0; i < orphaned; i++) {
+        const pos = rows[i];
+        if (pos !== undefined) note("select(s) without complete", `row ${pos + 1}: ${label}`);
+      }
+    }
     return findings;
   };
   return { add, done };
@@ -95,17 +119,19 @@ const clockOf = (at: Date): number =>
   ((at.getHours() * 60 + at.getMinutes()) * 60 + at.getSeconds()) * 1000 + at.getMilliseconds();
 
 /** `_ledger_daily` in the local zone: today's rows against yesterday's up to the same time. */
-function dropScan(now: Date, keep: Keep) {
+function dropScan(now: Date, keep: Keep, repoKey: (name: string) => string) {
   const today = dayOf(now);
   const counts = new Map<string, { total: number[]; friction: number[] }>();
   const add = (row: Row): void => {
     if (row.ts === undefined) return;
     if (typeof row.ts !== "string") deferNow("row stamp needs Python");
-    const at = new Date(flagStamp(row.ts));
+    const at = rowStamp(row.ts);
+    if (at === undefined) return;
     const age = Math.round((today - dayOf(at)) / 86_400_000);
     if (at.getTime() > now.getTime() || age > 1 || clockOf(at) > clockOf(now)) return;
     const day = age === 0 ? 1 : 0;
-    const repo = repoOf(row);
+    const raw = repoOf(row);
+    const repo = raw === undefined ? undefined : repoKey(raw);
     for (const key of repo === undefined || suspicious(repo) ? [""] : ["", repo]) {
       let count = counts.get(key);
       if (count === undefined) {
@@ -140,21 +166,34 @@ export function requireDailyDefaults(assets: YamlMap): void {
   if (preference(assets, "ledger.daily_timezone") !== undefined) deferNow("time zone needs Python");
 }
 
+export type AuditOptions = {
+  repoKey?: (name: string) => string;
+  ttlHours?: number;
+  plansDir?: string;
+};
+
 /** The lines `ledger-check` prints for the ledger in `folder`. */
-export function auditLines(folder: string, now: Date, full: boolean): string[] {
+export function auditLines(
+  folder: string,
+  now: Date,
+  full: boolean,
+  options: AuditOptions = {},
+): string[] {
   const keep = retention();
-  const gaps = gapScan(full, keep);
-  const daily = dropScan(now, keep);
+  const repoKey = options.repoKey ?? ((name) => name);
+  const gaps = gapScan(full, keep, repoKey, options.plansDir);
+  const daily = dropScan(now, keep, repoKey);
+  const receipts = createReceiptScan(now, options.ttlHours ?? 24, keep);
   for (const [pos, row] of entriesOf(folder)) {
+    receipts.add(pos, row);
     const { event } = row;
-    if (event === "select-receipt" || row.worker_run !== undefined)
-      deferNow("selection receipts need Python");
     if (typeof event === "string" && REPO_OPTIONAL.includes(event)) continue;
     gaps.add(pos, row);
     daily.add(row);
   }
   const findings = [...gaps.done()];
   const drops = daily.done();
+  const receiptFindings = receipts.done();
   const lines = findings.flatMap(([reason, { count, shown }]) => [
     `ledger: ${count} ${reason}`,
     ...(full || count <= 1 ? shown : [...shown, `… ${count - 1} more (rerun with --full)`]).map(
@@ -162,6 +201,7 @@ export function auditLines(folder: string, now: Date, full: boolean): string[] {
     ),
   ]);
   lines.push(...capped(drops, 10, full).map((drop) => `ledger: ${drop}`));
+  lines.push(...capped(receiptFindings, 10, full).map((finding) => `ledger: ${finding}`));
   const count = findings.reduce((sum, [, found]) => sum + found.count, 0);
   const actions: string[] = [];
   if (count > 0)
@@ -169,6 +209,10 @@ export function auditLines(folder: string, now: Date, full: boolean): string[] {
       `backfill ${count} ledger gap(s) and map suspicious names via preferences.ledger.repo_aliases`,
     );
   if (drops.length > 0) actions.push(`investigate ${drops.length} daily ledger drop(s)`);
+  if (receiptFindings.length > 0)
+    actions.push(
+      "inspect the listed ledger rows and rerun select with a fresh --run-id for any pending dispatch",
+    );
   lines.push(actions.length > 0 ? `action: ${actions.join("; ")}` : "ok: no ledger gaps found");
   if (!lines.every((line) => line.isWellFormed())) deferNow("lone surrogate");
   return lines;
