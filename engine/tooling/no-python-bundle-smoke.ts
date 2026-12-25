@@ -45,19 +45,26 @@ function parseArgs(argv: readonly string[]): { bundle: string; launcher: string;
 
 function hashDir(root: string, out = new Map<string, string>()): Map<string, string> {
   if (!fs.existsSync(root)) return out;
-  const info = fs.lstatSync(root);
-  if (info.isSymbolicLink()) return out.set(root, `l:${info.mode}`);
+  const info = fs.lstatSync(root, { bigint: true });
+  const id = `${info.mode}:${info.ino}:${info.ctimeNs}`;
+  if (info.isSymbolicLink()) return out.set(root, `l:${id}`);
   if (info.isDirectory()) {
-    out.set(root, `d:${info.mode}`);
+    out.set(root, `d:${id}`);
     for (const e of fs.readdirSync(root)) hashDir(join(root, e), out);
     return out;
   }
   const sha = createHash("sha256").update(fs.readFileSync(root)).digest("hex");
-  return out.set(root, `f:${info.mode}:${info.size}:${sha}`);
+  return out.set(root, `f:${id}:${info.size}:${sha}`);
 }
 
-const hashProtected = (sb: Sb): Map<string, string> =>
-  [sb.stageDir, sb.binDir, sb.trapDir].reduce((m, d) => hashDir(d, m), new Map<string, string>());
+function hashProtected(sb: Sb): Map<string, string> {
+  const m = [sb.stageDir, sb.binDir, sb.trapDir].reduce(
+    (a, d) => hashDir(d, a),
+    new Map<string, string>(),
+  );
+  const s = fs.lstatSync(sb.scratch, { bigint: true });
+  return m.set(sb.scratch, `d:${s.mode}:${s.ino}:${s.ctimeNs}`);
+}
 
 function setupSandbox(scratch: string, bundle: string, launcher: string) {
   const binDir = join(scratch, "bin"),
@@ -158,7 +165,7 @@ function findRecord(dir: string, cmd: string): { stage?: unknown; defer?: unknow
 function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): string | undefined {
   const xf = entry.xfail;
   if (xf === undefined) return undefined;
-  const probeHome = fs.mkdtempSync(join(sb.scratch, "probe-"));
+  const probeHome = fs.mkdtempSync(join(sb.homeDir, ".probe-"));
   try {
     spawnSync(process.execPath, [sb.stagedBundle, ...args], {
       cwd: entry.cwd ?? sb.workDir,
@@ -214,12 +221,11 @@ function checkContract(e: CommandCase, run: SpawnSyncReturns<string>, c: string,
 }
 
 function report(
-  sb: Sb,
   entry: CommandCase,
-  args: readonly string[],
   run: SpawnSyncReturns<string>,
   fatal: readonly string[],
   contract: readonly string[],
+  mismatch: string | undefined,
 ): Verdict {
   const combined = `${run.stdout}${run.stderr}`;
   if (fatal.length > 0) {
@@ -239,8 +245,6 @@ function report(
     console.error(`FAIL ${entry.command}: ${contract.join("; ")} | ${firstLine(combined)}`);
     return "fail";
   }
-  const sigOk = run.status === xf.exit && run.stdout === xf.stdout && run.stderr === xf.stderr;
-  const mismatch = sigOk ? verifyHybrid(sb, entry, args) : "xfail signature mismatch";
   if (mismatch === undefined) {
     console.log(`XFAIL ${entry.command}: ${xf.reason}`);
     return "xfail";
@@ -263,17 +267,19 @@ function runRow(sb: Sb, entry: CommandCase, ledger: string, prot: Map<string, st
     encoding: "utf8",
     timeout: TIMEOUT_MS,
   });
+  const combined = `${run.stdout}${run.stderr}`;
+  const contract = checkContract(entry, run, combined, sb.homeDir);
+  const xf = entry.xfail;
+  const mismatch =
+    xf === undefined || contract.length === 0
+      ? undefined
+      : run.status === xf.exit && run.stdout === xf.stdout && run.stderr === xf.stderr
+        ? verifyHybrid(sb, entry, args)
+        : "xfail signature mismatch";
   const after = snapshotAll(sb.roots, sb.realHome, sb.skip);
   const leaks = [...diffMaps(before.map, after.map), ...diffMaps(prot, hashProtected(sb))];
-  const combined = `${run.stdout}${run.stderr}`;
-  return report(
-    sb,
-    entry,
-    args,
-    run,
-    checkFatal(run, combined, sb, leaks, before.error ?? after.error),
-    checkContract(entry, run, combined, sb.homeDir),
-  );
+  const fatal = checkFatal(run, combined, sb, leaks, before.error ?? after.error);
+  return report(entry, run, fatal, contract, mismatch);
 }
 
 function runSmoke(bundle: string, launcher: string): number {
@@ -285,8 +291,8 @@ function runSmoke(bundle: string, launcher: string): number {
     [launcher, "launcher"],
   ] as const) {
     fs.accessSync(p, fs.constants.R_OK);
-    if (!fs.statSync(p).isFile() || fs.statSync(p).size === 0)
-      throw new Error(`${l} missing or empty: ${p}`);
+    const st = fs.statSync(p);
+    if (!st.isFile() || st.size === 0) throw new Error(`${l} missing or empty: ${p}`);
   }
   const scratch = fs.mkdtempSync(join(tmpdir(), "ao-no-python-"));
   const cleanup = () => fs.rmSync(scratch, { recursive: true, force: true });
@@ -306,9 +312,8 @@ function runSmoke(bundle: string, launcher: string): number {
       return 1;
     }
     const prot = hashProtected(sb);
-    const ledger = join(sb.homeDir, "ledger.jsonl");
     const counts: Record<Verdict, number> = { pass: 0, xfail: 0, xpass: 0, fail: 0 };
-    for (const entry of COMMANDS) counts[runRow(sb, entry, ledger, prot)] += 1;
+    for (const e of COMMANDS) counts[runRow(sb, e, join(sb.homeDir, "ledger.jsonl"), prot)] += 1;
     console.log(
       `no-python bundle smoke (node v${process.versions.node}): ${counts.pass} pass, ${counts.xfail} xfail, ${counts.xpass} xpass, ${counts.fail} fail`,
     );

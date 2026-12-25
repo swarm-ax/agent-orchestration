@@ -25,6 +25,12 @@ const DISPATCH = {
   stdout: "",
   stderr: "Cannot run Python dispatcher: spawn python3 ENOENT\n",
 };
+const ASSETS_XF = {
+  reason: "missing assets.yaml (#618 comment 8067915324, lane 5)",
+  ...DISPATCH,
+  hybridStage: 1,
+  hybridDefer: "other",
+};
 const MAX_ENTRIES = 100_000;
 const TOP_ONLY = new Set(["node_modules", ".git"]);
 const LOG_ARGS =
@@ -39,25 +45,9 @@ export const COMMANDS: readonly CommandCase[] = [
     expectedExit: 0,
     expectOutput: "",
     expectHomeFiles: ["ledger.jsonl"],
-    xfail: {
-      reason: "missing assets.yaml (#618 comment 8067915324, lane 5)",
-      ...DISPATCH,
-      hybridStage: 1,
-      hybridDefer: "other",
-    },
+    xfail: ASSETS_XF,
   },
-  {
-    command: "check",
-    args: [],
-    expectedExit: 0,
-    expectOutput: "",
-    xfail: {
-      reason: "missing assets.yaml (#618 comment 8067915324, lane 5)",
-      ...DISPATCH,
-      hybridStage: 1,
-      hybridDefer: "other",
-    },
-  },
+  { command: "check", args: [], expectedExit: 0, expectOutput: "", xfail: ASSETS_XF },
   {
     command: "item",
     args: ["--help"],
