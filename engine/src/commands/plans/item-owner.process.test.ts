@@ -7,8 +7,9 @@ const FIELDS = ["Owner thread: t-1", "Repo: o/r"];
 const ASSETS = { "assets.yaml": "providers: []\n" };
 const ASKS = `${HEAD} Asked at | Rejected decisions |`;
 const ASKS_SEP = `${SEP} --- | --- |`;
-const asking = (owner: string, asked: string, rejected = ""): string =>
-  `${row("a", "First", "pending", owner)} ${asked} | ${rejected} |`;
+const asking = (owner: string, asked: string, rejected = "", state = "pending"): string =>
+  `${row("a", "First", state, owner)} ${asked} | ${rejected} |`;
+const STAMP = "2026-01-01T00:00:00.000000+00:00";
 const ask = (name: string, args: string[], more: Partial<Case> = {}): Case => ({
   name: `needs owner ${name}`,
   args: ["p.md", "a", ...args, ...NOW],
@@ -66,10 +67,36 @@ const cases: Case[] = [
     defers: true,
     reason: "--needs-owner with --no-needs-owner",
   }),
-  ask("reopening a done row defers", ["--state", "pending", "--needs-owner", "pick"], {
+  ask("reopening a done row with a question", ["--state", "pending", "--needs-owner", "pick"], {
     files: { "p.md": plan([row("a", "First", "done")], FIELDS) },
-    defers: true,
-    reason: "reopening owner question writes local asked_at",
+  }),
+  ask(
+    "reopening a done row that asks it with a stamp",
+    ["--state", "pending", "--needs-owner", "pick"],
+    {
+      ...inTable([asking("yes: pick", STAMP, "r", "done")]),
+    },
+  ),
+  ask("not given, reopening a done row that asks one", ["--state", "pending"], {
+    files: { "p.md": plan([row("a", "First", "done", "yes: pick")], FIELDS) },
+  }),
+  ask("not given, reopening a done row that asks one with a stamp", ["--state", "blocked"], {
+    ...inTable([asking("yes: pick", STAMP, "r", "done")]),
+  }),
+  ask("not given, reopening a done row that asks none", ["--state", "pending"], {
+    ...inTable([asking("no", STAMP, "r", "done")]),
+  }),
+  ask("cleared while reopening a done row", ["--state", "pending", "--no-needs-owner"], {
+    ...inTable([asking("yes: pick", STAMP, "r", "done")]),
+  }),
+  ask("not given, a done row that asks one stays done", ["--state", "done", "--note", "n"], {
+    ...inTable([asking("yes: pick", STAMP, "r", "done")]),
+  }),
+  ask("not given, a state change on a row that asks one", ["--state", "blocked"], {
+    ...inTable([asking("yes: pick", STAMP, "r")]),
+  }),
+  ask("not given, a note on a done row that asks one", ["--note", "n"], {
+    ...inTable([asking("yes: pick", STAMP, "r", "done")]),
   }),
 ];
 
