@@ -131,7 +131,17 @@ export function runDiscover(
       "pass structured discovery JSON (with providers[]) to scripts/orch discover --from <file>",
     );
   const envId = extractFlag(argv, "--environment-id") ?? opts.env.T3_ENVIRONMENT_ID;
-  const assets = tryLoadAssetsMap(opts.env, opts.cwd, extractFlag(argv, "--assets"));
+  const assetsArg = extractFlag(argv, "--assets");
+  const hasAssets = hasFlag(argv, "--assets");
+  const assets =
+    hasAssets && (assetsArg === undefined || assetsArg.trim() === "")
+      ? undefined
+      : tryLoadAssetsMap(opts.env, opts.cwd, assetsArg);
+  if (hasAssets && assets === undefined)
+    return fail(
+      `cannot read assets file ${assetsArg ?? ""}`.trimEnd(),
+      "pass a readable YAML file to --assets and rerun discover",
+    );
   let cachePath: string;
   let candidate: ReturnType<typeof disc.buildDiscoveryCache>;
   try {

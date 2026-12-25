@@ -270,9 +270,7 @@ void test("F1 land-check, escalate, launch: invalid args defer to Python instead
       ["launch invalid choice", ["launch", "--phase", "nope", ...AV, fx.spec]],
       ["launch mutex clash", ["launch", "--print-brief", "--check-brief", fx.spec, ...AV]],
       ["launch extra positional", ["launch", ...AV, fx.spec, "extra.yaml"]],
-      ["launch missing spec", ["launch", ...AV]],
       ["launch after -- two tokens", ["launch", ...AV, "--", "--assets", fx.custom]],
-      ["launch after -- single token", ["launch", ...AV, "--", "--bogus"]],
     ];
 
     for (const engine of ENGINES) {

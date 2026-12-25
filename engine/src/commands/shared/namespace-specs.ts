@@ -12,31 +12,17 @@ export type Action = Extra & {
   readonly kind: Kind;
 };
 export type CommandSpec = {
-  readonly command: "scope" | "review-round" | "land-check" | "select" | "escalate" | "launch";
+  readonly command: "scope" | "review-round" | "land-check";
   readonly usageTail: string;
   readonly hasCheckoutAlias: boolean;
-  readonly optionalPositional?: true;
   readonly actions: readonly Action[];
   readonly exclusive: readonly (readonly string[])[];
 };
 
 const ROLES: readonly string[] = ["implementer", "reviewer", "orchestrator"];
-const TIERS: readonly string[] = ["trivial", "standard", "hard", "frontier"];
 const RISKS: readonly string[] = ["low", "medium", "high"];
-const COORD: readonly string[] = ["0", "1", "2"];
-const CAUSES: readonly string[] = ["rework", "findings", "status"];
 const MERGE_METHODS: readonly string[] = ["squash", "merge", "rebase"];
 const REVIEW_RESULTS: readonly string[] = ["clean", "findings", "regression", "design-gap"];
-const SURFACE_RULES: readonly string[] = [
-  "owner-steers",
-  "other-repo",
-  "stacked",
-  "phases",
-  "children",
-  "hours",
-  "bounded-work",
-  "harness",
-];
 const PATH: Extra = { path: true };
 const REQ: Extra = { required: true };
 const INT: Extra = { int: true };
@@ -173,80 +159,6 @@ export const LAND_CHECK_SPEC: CommandSpec = {
     s("--ledger", "ledger", PATH),
     s("--clear-followup", "clear_followup"),
     s("--entry", "entry"),
-    IDEM,
-  ],
-};
-
-const ss = (flags: string, extra: Extra = {}): Action[] =>
-  flags.split(" ").map((f) => s(f, f.slice(2).replaceAll("-", "_"), extra));
-const bs = (flags: string): Action[] =>
-  flags.split(" ").map((f) => b(f, f.slice(2).replaceAll("-", "_")));
-
-export const SELECT_SPEC: CommandSpec = {
-  command: "select",
-  usageTail: " [--repo-dir DIR]",
-  hasCheckoutAlias: false,
-  exclusive: [],
-  actions: [
-    ...COMMON,
-    ...ss(
-      "--base --head --run-id --rubric --repo --available --override --reason --prefer-family --ref --implementer --current",
-    ),
-    ...ss("--repo-dir --plan --plans-dir --ledger", PATH),
-    ...bs("--final-review --ui --fail-on-low"),
-    s("--surface-rule", "surface_rule", { choices: SURFACE_RULES }),
-    s("--role", "role", { choices: ROLES }),
-    s("--complexity", "complexity", { choices: TIERS }),
-    s("--risk", "risk", RISK),
-    s("--coordination", "coordination", { int: true, choices: COORD }),
-    s("--fallback", "fallback", { choices: ["proceed", "defer", "ask"] }),
-    s("--below-tier", "below_tier", { choices: ["stage", "wait", "proceed"] }),
-    s("--phase", "phase", { choices: ["plan", "review", "supervise"] }),
-    { flags: ["--paths"], dest: "paths", kind: "extend", path: true },
-    ap("--exclude-provider", "exclude_provider"),
-    IDEM,
-  ],
-};
-
-export const ESCALATE_SPEC: CommandSpec = {
-  command: "escalate",
-  usageTail: "",
-  hasCheckoutAlias: false,
-  exclusive: [],
-  actions: [
-    ...COMMON,
-    ...ss("--repo-name --implementer --run-id --to"),
-    ...ss("--ref --current --available", REQ),
-    s("--ledger", "ledger", PATH),
-    ...bs("--dry-run --approved"),
-    s("--role", "role", { required: true, choices: ROLES }),
-    s("--cause", "cause", { required: true, choices: CAUSES }),
-    s("--findings", "findings", INT),
-    s("--complexity", "complexity", { choices: TIERS }),
-    s("--risk", "risk", RISK),
-    s("--coordination", "coordination", { int: true, choices: COORD }),
-    IDEM,
-  ],
-};
-
-export const LAUNCH_SPEC: CommandSpec = {
-  command: "launch",
-  usageTail: "",
-  hasCheckoutAlias: false,
-  optionalPositional: true,
-  exclusive: [["print_brief", "check_brief"]],
-  actions: [
-    ...COMMON,
-    ...ss(
-      "--parent --ref --run-id --head --available --conversation-language --harness --resume --codex-profile --run-resume",
-    ),
-    ...ss("--plans-dir --check-brief --ledger --out", PATH),
-    ...bs("--print-brief --doc-review --no-doc-review --no-probe"),
-    s("--brief-role", "brief_role", { choices: ROLES }),
-    s("--phase", "phase", { choices: ["prepare", "implement"] }),
-    s("--review-required", "review_required", { choices: ["yes", "no"] }),
-    { flags: ["--paths"], dest: "paths", kind: "extend", path: true },
-    ap("--exclude-provider", "exclude_provider"),
     IDEM,
   ],
 };

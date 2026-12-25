@@ -2,10 +2,10 @@ import * as fs from "node:fs";
 import process from "node:process";
 
 import { shellQuote } from "../commands-dispatch/pycompat.ts";
-import { isGuardedCommandValid } from "../commands/shared/namespace.ts";
-import type { ReadBytes, YamlMap, YamlValue } from "../core/entry.ts";
+import type { ReadBytes, YamlValue } from "../core/entry.ts";
 import { lossy, lossyEnvironment } from "../dispatcher.ts";
 import { admitDiscovery, tryLoadAssetsMap, type DiscoveryEnv } from "../host/discovery-guard.ts";
+import { hasProvenArgparseError, looksLikeOption } from "./bridge-argparse.ts";
 import { runtimeSettings } from "./router.ts";
 
 export type BridgeArgvResult =
@@ -18,32 +18,37 @@ export type BridgeOptions = {
   stdout?: ((text: string) => void) | undefined;
   stderr?: ((text: string) => void) | undefined;
 };
-
+type Opts = BridgeOptions & { env: DiscoveryEnv; cwd: string };
+type Ctx = {
+  argv: readonly string[];
+  subArgv: readonly string[];
+  cmd: string;
+  globalHarness: string | undefined;
+  assetsArg: string | undefined;
+};
 const MAX_ASSETS_BYTES = 1024 * 1024;
-const BRIDGE_COMMANDS: ReadonlySet<string> = new Set(
+const BRIDGE = new Set(
   "select launch escalate defer exhaust rebalance land-check followups probe pause board report review-round".split(
     " ",
   ),
 );
-
-function toPlain(value: YamlValue): unknown {
-  if (value instanceof Map) {
+const run = (argv: readonly string[]): BridgeArgvResult => ({ status: "run", argv: [...argv] });
+function toPlain(v: YamlValue): unknown {
+  if (v instanceof Map) {
     const out: [string, unknown][] = [];
-    for (const [k, v] of value) out.push([k, toPlain(v)]);
+    for (const [k, x] of v) out.push([k, toPlain(x)]);
     return Object.fromEntries(out);
   }
-  return Array.isArray(value) ? value.map(toPlain) : value;
+  return Array.isArray(v) ? v.map(toPlain) : v;
 }
-
 /** Regular-file reader matching `wire.ts`: `undefined` on ENOENT, throws on dirs/FIFOs/unreadable. */
 function readAssetsBytes(full: string): Uint8Array | undefined {
+  const ok = (s: fs.Stats) => s.isFile() && s.size <= MAX_ASSETS_BYTES;
   let fd: number | undefined;
   try {
-    const s = fs.statSync(full);
-    if (!s.isFile() || s.size > MAX_ASSETS_BYTES) throw new Error("assets path is not readable");
+    if (!ok(fs.statSync(full))) throw new Error("assets path is not readable");
     fd = fs.openSync(full, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-    const f = fs.fstatSync(fd);
-    if (!f.isFile() || f.size > MAX_ASSETS_BYTES) throw new Error("assets path is not readable");
+    if (!ok(fs.fstatSync(fd))) throw new Error("assets path is not readable");
     return fs.readFileSync(fd);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
@@ -52,185 +57,131 @@ function readAssetsBytes(full: string): Uint8Array | undefined {
     if (fd !== undefined) fs.closeSync(fd);
   }
 }
-
-function splitLeadingHarness(argv: readonly string[]): {
-  command?: string | undefined;
-  subArgv: readonly string[];
-  globalHarness?: string | undefined;
-} {
+function splitLeadingHarness(argv: readonly string[]) {
   let i = 0;
   let globalHarness: string | undefined;
   while (i < argv.length) {
     const t = argv[i] ?? "";
     const eq = t.indexOf("=");
     const name = eq < 0 ? t : t.slice(0, eq);
-    if (name.startsWith("--") && name.length >= 4 && "--harness".startsWith(name)) {
-      globalHarness = eq >= 0 ? t.slice(eq + 1) : argv[i + 1];
-      i += eq >= 0 ? 1 : 2;
-      continue;
-    }
-    break;
+    if (!name.startsWith("--") || name.length < 4 || !"--harness".startsWith(name)) break;
+    if (eq < 0 && (argv[i + 1] === undefined || looksLikeOption(argv[i + 1] ?? ""))) break;
+    globalHarness = eq >= 0 ? t.slice(eq + 1) : argv[i + 1];
+    i += eq >= 0 ? 1 : 2;
   }
-  return { command: argv[i], subArgv: argv.slice(i + 1), globalHarness };
+  return { cmd: argv[i], subArgv: argv.slice(i + 1), globalHarness };
 }
-
-function scanAssetsFlag(
-  argv: readonly string[],
-): { present: false } | { present: true; path: string | undefined } {
-  let seen = false;
-  let path: string | undefined;
+function scanAssetsFlag(argv: readonly string[]): string | null | undefined {
+  let out: string | null | undefined;
   for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
     const t = argv[i] ?? "";
     const eq = t.indexOf("=");
     const name = eq < 0 ? t : t.slice(0, eq);
     if (!name.startsWith("--") || name.length < 4 || !"--assets".startsWith(name)) continue;
-    seen = true;
     const raw = eq >= 0 ? t.slice(eq + 1) : argv[i + 1];
-    if (eq < 0 && (raw === undefined || raw.startsWith("-")))
-      return { present: true, path: undefined };
+    if (eq < 0 && (raw === undefined || looksLikeOption(raw))) return null;
     if (eq < 0) i++;
-    path = raw !== undefined && raw.trim() !== "" ? raw : undefined;
+    out = raw !== undefined && raw.trim() !== "" ? raw : null;
   }
-  return seen ? { present: true, path } : { present: false };
+  return out;
 }
-
 let lastWire:
   | { argv: readonly string[]; env: DiscoveryEnv; cwd: string; res: BridgeArgvResult }
   | undefined;
-
-function bridgeGate(
-  argv: readonly string[],
-  command: string | undefined,
-  env: DiscoveryEnv,
-  cwd: string,
-  read: ReadBytes,
-): { skip: true } | { skip: false; assets: YamlMap } {
-  if (
-    command === undefined ||
-    !BRIDGE_COMMANDS.has(command) ||
-    argv.some(lossy) ||
-    lossyEnvironment()
-  )
-    return { skip: true };
-  const assets = tryLoadAssetsMap(env, cwd, undefined, read);
-  if (assets === undefined) return { skip: true };
+function bridgeGate(argv: readonly string[], cmd: string | undefined, opts: Opts, read: ReadBytes) {
+  if (cmd === undefined || !BRIDGE.has(cmd) || argv.some(lossy) || lossyEnvironment())
+    return undefined;
+  const assets = tryLoadAssetsMap(opts.env, opts.cwd, undefined, read);
+  if (assets === undefined) return undefined;
   const prefs = assets.get("preferences");
   const rt = prefs instanceof Map ? prefs.get("runtime") : undefined;
   const ov = rt instanceof Map ? rt.get("slice_overrides") : undefined;
   if (ov !== undefined && ov !== null) {
-    if (!(ov instanceof Map)) return { skip: true };
-    const pin = ov.get(command);
-    if (pin !== undefined && pin !== "native" && pin !== "node") return { skip: true };
+    if (!(ov instanceof Map)) return undefined;
+    const pin = ov.get(cmd);
+    if (pin !== undefined && pin !== "native" && pin !== "node") return undefined;
   }
-  const settings = runtimeSettings(toPlain(assets), env);
-  if (settings.error !== null || settings.engine === "python") return { skip: true };
-  return { skip: false, assets };
+  const settings = runtimeSettings(toPlain(assets), opts.env);
+  return settings.error !== null || settings.engine === "python" ? undefined : assets;
 }
-
 const emit = (fn: ((t: string) => void) | undefined, fd: 1 | 2, s: string): void => {
   if (fn !== undefined) fn(s);
   else if (s !== "") fs.writeSync(fd, s);
 };
-
 function withAssetsFlag(stdout: string, assetsArg: string | undefined): string {
   if (assetsArg === undefined) return stdout;
   const opt = ` --assets ${shellQuote(assetsArg)}`;
-  const marker = "scripts/orch discover ";
   return stdout
     .split("\n")
     .map((line) => {
-      if (!line.startsWith("action: ")) return line;
-      const at = line.indexOf(marker);
+      const at = line.startsWith("action: ") ? line.indexOf("scripts/orch discover ") : -1;
       if (at < 0) return line;
       const end = line.indexOf(")", at);
       if (end >= 0) return `${line.slice(0, end)}${opt}${line.slice(end)}`;
       const rep = line.indexOf("--replace", at);
-      if (rep < 0) return line;
-      const after = rep + "--replace".length;
-      return `${line.slice(0, after)}${opt}${line.slice(after)}`;
+      return rep < 0 ? line : `${line.slice(0, rep + 9)}${opt}${line.slice(rep + 9)}`;
     })
     .join("\n");
 }
-
 function applyAdmitted(
-  argv: readonly string[],
-  command: string,
-  globalHarness: string | undefined,
-  assetsArg: string | undefined,
+  ctx: Ctx,
   admitted: ReturnType<typeof admitDiscovery>,
-  opts: BridgeOptions & { env: DiscoveryEnv; cwd: string },
+  opts: Opts,
 ): BridgeArgvResult {
-  const parseEnv = { cwd: opts.cwd, home: opts.env.HOME };
   if (admitted.kind === "held") {
-    if (!isGuardedCommandValid(command, argv, parseEnv, false))
-      return { status: "run", argv: [...argv] };
-    emit(opts.stdout, 1, withAssetsFlag(admitted.stdout, assetsArg));
+    if (hasProvenArgparseError(ctx.cmd, ctx.subArgv, false)) return run(ctx.argv);
+    emit(opts.stdout, 1, withAssetsFlag(admitted.stdout, ctx.assetsArg));
     emit(opts.stderr, 2, admitted.stderr);
     return { status: "exit", code: admitted.exitCode };
   }
-  if (admitted.kind !== "admitted") return { status: "run", argv: [...argv] };
+  if (admitted.kind !== "admitted") return run(ctx.argv);
   const injects = admitted.event === "admit_cache" && admitted.cachePath !== undefined;
   if (
     (injects || admitted.offlineNote !== undefined) &&
-    !isGuardedCommandValid(command, argv, parseEnv, true)
+    hasProvenArgparseError(ctx.cmd, ctx.subArgv, true)
   )
-    return { status: "run", argv: [...argv] };
+    return run(ctx.argv);
   if (admitted.offlineNote !== undefined) emit(opts.stderr, 2, admitted.offlineNote);
-  if (!injects) return { status: "run", argv: [...argv] };
+  if (!injects) return run(ctx.argv);
   const needPrefix =
     admitted.harness !== undefined &&
     admitted.harness !== "t3" &&
-    globalHarness === undefined &&
+    ctx.globalHarness === undefined &&
     (opts.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "";
-  const sep = argv.indexOf("--");
+  const sep = ctx.argv.indexOf("--");
+  const av = ["--available", `@${admitted.cachePath}`];
   const next =
-    sep < 0
-      ? [...argv, "--available", `@${admitted.cachePath}`]
-      : [...argv.slice(0, sep), "--available", `@${admitted.cachePath}`, ...argv.slice(sep)];
-  return {
-    status: "run",
-    argv: next,
-    ...(needPrefix ? { pythonPrefix: ["--harness", admitted.harness as string] } : {}),
-  };
+    sep < 0 ? [...ctx.argv, ...av] : [...ctx.argv.slice(0, sep), ...av, ...ctx.argv.slice(sep)];
+  return needPrefix
+    ? { status: "run", argv: next, pythonPrefix: ["--harness", admitted.harness as string] }
+    : { status: "run", argv: next };
 }
-
-function runBridge(
-  argv: readonly string[],
-  opts: BridgeOptions & { env: DiscoveryEnv; cwd: string },
-): BridgeArgvResult {
-  const { command, subArgv, globalHarness } = splitLeadingHarness(argv);
+function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
+  const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
   const read = opts.read ?? readAssetsBytes;
-  const gate = bridgeGate(argv, command, opts.env, opts.cwd, read);
-  if (gate.skip || command === undefined) return { status: "run", argv: [...argv] };
+  const defAssets = bridgeGate(argv, cmd, opts, read);
+  if (defAssets === undefined || cmd === undefined) return run(argv);
   const flag = scanAssetsFlag(subArgv);
-  const assetsArg = flag.present ? flag.path : undefined;
-  const assets = !flag.present
-    ? gate.assets
-    : assetsArg === undefined
-      ? undefined
-      : tryLoadAssetsMap(opts.env, opts.cwd, assetsArg, read);
-  if (assets === undefined) return { status: "run", argv: [...argv] };
+  if (flag === null) return run(argv);
+  const assets = flag === undefined ? defAssets : tryLoadAssetsMap(opts.env, opts.cwd, flag, read);
+  if (assets === undefined) return run(argv);
+  const { env, cwd } = opts;
   const admitted = admitDiscovery({
-    command,
+    command: cmd,
     argv: subArgv,
-    env: opts.env,
-    cwd: opts.cwd,
+    env,
+    cwd,
     globalHarness,
     assets,
     read,
   });
-  return applyAdmitted(argv, command, globalHarness, assetsArg, admitted, opts);
+  return applyAdmitted({ argv, subArgv, cmd, globalHarness, assetsArg: flag }, admitted, opts);
 }
-
-export function applyDiscoveryBridge(
-  argv: readonly string[],
-  opts: BridgeOptions & { env: DiscoveryEnv; cwd: string },
-): BridgeArgvResult {
+export function applyDiscoveryBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
   const res = runBridge(argv, opts);
   lastWire = { argv, env: opts.env, cwd: opts.cwd, res };
   return res;
 }
-
 export function prepareBridgeArgv(
   argv: readonly string[],
   opts: BridgeOptions = {},
