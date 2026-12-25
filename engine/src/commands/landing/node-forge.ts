@@ -36,7 +36,8 @@ export function minimalIdentityRouter(
   proj: string | null = null,
 ): ld.IdentityRouter {
   const tr = preference(assets, "review.repo_transfers");
-  if (tr === true || (typeof tr === "string" && tr !== ""))
+  const emptyMap = tr instanceof Map && tr.size === 0;
+  if (tr !== undefined && tr !== null && !emptyMap)
     throw new Defer("preferences.review.repo_transfers requires Python");
   const b = proj !== null && proj !== "" ? { resolvedProject: proj, labelConflict: false } : null;
   return { admissionHold: () => null, bundle: () => b };
@@ -122,7 +123,14 @@ export function nodeLandingAdapter(o: NodeLandingEnv, a: ld.LandArgs): ld.Landin
   const mk = (gh: f.GhContext) => f.landingAdapter(nodeForgePorts(o, gh), a);
   return {
     read: (t, att) => runWithGhRetry(o, (gh) => mk(gh).read(t, att)),
-    queue: (i, br) => runWithGhRetry(o, (gh) => mk(gh).queue(i, br)),
+    queue: (i, br) => {
+      try {
+        return runWithGhRetry(o, (gh) => mk(gh).queue(i, br));
+      } catch (e) {
+        if (e instanceof f.LandingRetry) return null;
+        throw e;
+      }
+    },
     queueRecovery: (i, br) => mk(nodeGhContext(o)).queueRecovery(i, br),
   };
 }

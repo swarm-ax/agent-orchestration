@@ -32,8 +32,11 @@ const txt = (v: unknown, w: string): string => {
 const ok = (v: unknown): boolean => v !== undefined && v !== null && v !== false && v !== "";
 const decl = (o: nf.NodeLandingEnv) => (o.declared !== undefined ? { declared: o.declared } : {});
 
-export const defaultRepoDir = (dir: string, env: nf.Env): string =>
-  wrapDefer(() => toplevel({ cwd: dir, env }) ?? dir);
+export const defaultRepoDir = (dir: string, env: nf.Env, cwd: string = process.cwd()): string => {
+  const base = cwd.startsWith("/") ? cwd : f.pyJoin(process.cwd(), cwd);
+  const abs = f.pyNormpath(f.pyJoin(base, f.expandUser(dir, env)));
+  return wrapDefer(() => toplevel({ cwd: abs, env }) ?? abs);
+};
 
 export function landingReviewFix(
   a: LandArgs,
@@ -67,7 +70,7 @@ export const nodeAdvicePorts = (o: nf.NodeLandingEnv): f.AdvicePorts => ({
     return res.assets;
   },
   policy: (dir) => wrapDefer(() => readPolicy(dir, () => [], false)),
-  repoDir: (dir) => defaultRepoDir(dir, o.env),
+  repoDir: (dir) => defaultRepoDir(dir, o.env, o.cwd),
 });
 
 export const hasForgeRepo =
@@ -90,7 +93,7 @@ const io = (o: nf.NodeLandingEnv) => ({
   files: f.nodeStateFiles(o.cwd),
   context: { env: o.env, cwd: o.cwd },
   out: o.out,
-  repoDir: (d: string) => defaultRepoDir(d, o.env),
+  repoDir: (d: string) => defaultRepoDir(d, o.env, o.cwd),
 });
 
 const adv = (o: nf.NodeLandingEnv) => {

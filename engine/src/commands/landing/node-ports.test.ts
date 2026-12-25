@@ -5,7 +5,6 @@
 // and real Node admission/queue/status/one-call/finish/preflight/adapter ports.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { parseYaml, type YamlMap } from "../../core/yaml.ts";
@@ -29,6 +28,7 @@ import {
   runWithGhRetry,
   type NodeLandingEnv,
 } from "./entry-p9a.ts";
+import { LandingError, queueEnabled } from "./entry.ts";
 import {
   attemptPath,
   githubMarkerPath,
@@ -58,8 +58,9 @@ const okExit = (stdout: string, status = 0, stderr = "") =>
   }) as const;
 const EMPTY_ASSETS = parseYaml("{}\n") as YamlMap;
 
+const join = (...parts: readonly string[]): string => parts.join("/");
 function withTempDir(t: test.TestContext): string {
-  const dir = mkdtempSync(join(resolve(process.env["TMPDIR"] ?? "/tmp"), "ao-p9a-unit-"));
+  const dir = mkdtempSync(`${process.env["TMPDIR"] ?? "/tmp"}/ao-p9a-unit-`);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -90,8 +91,116 @@ void test("minimal IdentityRouter core: no heavy identity layer, no evidence_sto
   const anon = minimalIdentityRouter(EMPTY_ASSETS, null);
   assert.equal(anon.bundle(), null);
 
-  const transfers = parseYaml("preferences:\n  review:\n    repo_transfers: true\n") as YamlMap;
-  assert.throws(() => minimalIdentityRouter(transfers, "owner/repo"), Defer);
+  // R1 F1: empty map {} and null admit; non-empty map, list, boolean (true/false), and string all defer.
+  const emptyMapAssets = parseYaml("preferences:\n  review:\n    repo_transfers: {}\n") as YamlMap;
+  assert.equal(
+    minimalIdentityRouter(emptyMapAssets, "owner/repo").admissionHold("owner/repo"),
+    null,
+  );
+  const nullAssets = parseYaml("preferences:\n  review:\n    repo_transfers: null\n") as YamlMap;
+  assert.equal(minimalIdentityRouter(nullAssets, "owner/repo").admissionHold("owner/repo"), null);
+
+  for (const yaml of [
+    'preferences:\n  review:\n    repo_transfers:\n      "github.com/a/b": "github.com/c/d"\n',
+    'preferences:\n  review:\n    repo_transfers:\n      - "x"\n',
+    "preferences:\n  review:\n    repo_transfers: true\n",
+    "preferences:\n  review:\n    repo_transfers: false\n",
+    'preferences:\n  review:\n    repo_transfers: "x"\n',
+  ]) {
+    const cfg = parseYaml(yaml) as YamlMap;
+    assert.throws(() => minimalIdentityRouter(cfg, "owner/repo"), Defer, yaml);
+  }
+});
+
+void test("R1 F2: nodeLandingAdapter.queue catches LandingRetry (signal-killed gh) and returns null through queueEnabled", () => {
+  const hooks: string[] = [];
+  const declared: string[] = [];
+  const opts: NodeLandingEnv = {
+    cwd: "/repo",
+    env: { PATH: "/bin" },
+    out: () => undefined,
+    exec: () => ({
+      kind: "exit",
+      status: Number.NaN,
+      stdout: new Uint8Array(),
+      stderr: new Uint8Array(),
+    }),
+    probe: () => "runs",
+    plain: () => true,
+    onGhLaunch: (req) => {
+      hooks.push(req.file);
+    },
+    declared: (reason) => {
+      declared.push(reason);
+    },
+  };
+  const item = { repo: "github.com/o/r", itemId: "12" };
+  const prepared = {
+    item,
+    state: {
+      repo: "github.com/o/r",
+      target: "github.com/o/r#12",
+      base: SHA_B,
+      base_ref: "main",
+      head: SHA_A,
+    },
+  };
+
+  // One-call mode: queueEnabled sees null from adapter.queue and throws LandingError with recovery (not uncaught LandingRetry).
+  const oneCallArgs = {
+    adapter: "github",
+    target: "github.com/o/r#12",
+    ref: "github.com/o/r#12",
+    risk: "low",
+    operation: "merge",
+  };
+  const oneCallAdapter = nodeLandingAdapter(opts, oneCallArgs);
+  assert.throws(
+    () =>
+      queueEnabled({
+        a: oneCallArgs,
+        replay: oneCallArgs,
+        assets: EMPTY_ASSETS,
+        policy: {},
+        prepared,
+        adapter: oneCallAdapter,
+        emit: () => undefined,
+      }),
+    (err: unknown) =>
+      err instanceof LandingError &&
+      err.message === "verify GitHub queue availability before landing" &&
+      err.recovery !== undefined,
+  );
+  assert.deepEqual(hooks, ["gh"]);
+  assert.equal(declared.length, 1);
+
+  // Receipt mode: queueEnabled sees null from adapter.queue, emits unavailable warning, and returns false.
+  const warnings: string[] = [];
+  const rcptArgs = {
+    adapter: "github",
+    target: "github.com/o/r#12",
+    ref: "github.com/o/r#12",
+    risk: "low",
+    write_receipt: "/tmp/r.json",
+  };
+  const rcptAdapter = nodeLandingAdapter(opts, rcptArgs);
+  assert.equal(
+    queueEnabled({
+      a: rcptArgs,
+      replay: rcptArgs,
+      assets: EMPTY_ASSETS,
+      policy: {},
+      prepared,
+      adapter: rcptAdapter,
+      emit: (line) => {
+        warnings.push(line);
+      },
+    }),
+    false,
+  );
+  assert.equal(warnings.length, 1);
+  const [warn] = warnings;
+  assert.ok(warn !== undefined && warn.startsWith("warning: GitHub queue detection unavailable."));
 });
 
 void test("F1: gh process failure holds as LandingRetry (like G3.5), and hook fires ONLY after launching gh", () => {

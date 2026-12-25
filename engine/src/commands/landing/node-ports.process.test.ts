@@ -14,7 +14,9 @@ import { Defer } from "../review/report-text.ts";
 import { appendMergeChainChecked } from "./entry-p8b.ts";
 import {
   createRevalidatedChainState,
+  defaultRepoDir,
   landingReviewFix,
+  nodeAdmissionPorts,
   nodeForgeCall,
   nodeMergeChainPorts,
 } from "./entry-p9a.ts";
@@ -35,7 +37,7 @@ const SHA_B = "b".repeat(40);
 const SHA_C = "c".repeat(40);
 
 const ORACLE = String.raw`
-import argparse, contextlib, io, json, sys
+import argparse, contextlib, io, json, os, sys
 sys.path.insert(0, "skills/agent-orchestration/scripts")
 import orch
 core = orch._review_outcome.args[0]
@@ -105,6 +107,13 @@ for op in req:
             out.append({"err": "LandingRetry", "msg": str(exc)})
         finally:
             landing.subprocess.run = orig_run
+    elif kind == "default_repo_dir":
+        prev = os.getcwd()
+        os.chdir(op["cwd"])
+        try:
+            out.append(core._default_repo_dir(op["dir"]))
+        finally:
+            os.chdir(prev)
 print(json.dumps(out))
 `;
 
@@ -126,7 +135,11 @@ void test("differential parity against Python for landingReviewFix, F1, F3, and 
   mkdirSync(join(dir, "py-led"), { recursive: true });
   mkdirSync(join(dir, "ts-led"), { recursive: true });
 
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: dir };
+  const workDir = join(dir, "outside-git");
+  const homeDir = join(dir, "home");
+  mkdirSync(join(workDir, "sub"), { recursive: true });
+  mkdirSync(join(homeDir, "x"), { recursive: true });
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: homeDir };
   const fixCases = [
     {
       a: { assets: join(dir, "assets.yaml") },
@@ -162,10 +175,12 @@ void test("differential parity against Python for landingReviewFix, F1, F3, and 
     ledger: join(dir, "py-led", "ledger.jsonl"),
   };
 
+  const repoDirCases = [".", "sub", "~/x"] as const;
   const ops: Record<string, unknown>[] = [
     ...fixCases.map((c) => ({ kind: "review_fix", ...c })),
     { kind: "f3_queue", a: pyQueueArgs, current: currentObj },
     { kind: "f1_gh_fail" },
+    ...repoDirCases.map((d) => ({ kind: "default_repo_dir", cwd: workDir, dir: d })),
   ];
 
   const pyOut = runOracle(ops, env);
@@ -259,7 +274,19 @@ void test("differential parity against Python for landingReviewFix, F1, F3, and 
   assert.equal(tsF1.message, pyF1.msg);
   assert.deepEqual(hooks, ["gh"]);
 
-  // 4. P8b merge-chain revalidatedChainState + nodeMergeChainPorts end-to-end check.
+  // 4. R1 F3 parity: defaultRepoDir & nodeAdmissionPorts.repoDir match Python _default_repo_dir outside git.
+  const admPorts = nodeAdmissionPorts(
+    { cwd: workDir, env: { HOME: homeDir, PATH: process.env["PATH"] }, out: () => undefined },
+    { ref: "PR-1", risk: "low" },
+    { decided: "", read: () => "" },
+  );
+  for (const d of repoDirCases) {
+    const pyDir = pyOut[idx++] as string;
+    assert.equal(defaultRepoDir(d, { HOME: homeDir, PATH: process.env["PATH"] }, workDir), pyDir);
+    assert.equal(admPorts.repoDir(d), pyDir);
+  }
+
+  // 5. P8b merge-chain revalidatedChainState + nodeMergeChainPorts end-to-end check.
   const chainLedger = join(dir, "chain", "ledger.jsonl");
   const tracker = createRevalidatedChainState({});
   tracker.onRevalidatedChainState([{ merges: ["c1"], review_run: "r0" }, SHA_C, "r1"]);
