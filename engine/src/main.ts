@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { readSync } from "node:fs";
 import process from "node:process";
 
-import { dispatch } from "./dispatcher.ts";
+import { dispatch, dispatchAndWait } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
 import { reviewStream } from "./reviews.ts";
 import { prepareBridgeArgv } from "./slice-router/bridge-discovery.ts";
@@ -108,7 +108,19 @@ async function runCommand(
   const done = await ported?.(argv);
   if (done !== undefined) return done;
   const prepared = prepareBridgeArgv(argv);
-  return prepared.status === "exit" ? prepared.code : dispatch(prepared.argv, undefined, native);
+  if (prepared.status === "exit") return prepared.code;
+  if (prepared.afterSuccess !== undefined) {
+    const code = await dispatchAndWait(prepared.argv, native);
+    if (code === 0) {
+      try {
+        prepared.afterSuccess();
+      } catch {
+        // Advisory post-handoff work (cache save or stderr note) must never alter Python's exit code.
+      }
+    }
+    return code;
+  }
+  return dispatch(prepared.argv, undefined, native);
 }
 
 /** `ported` runs a command in TypeScript when the settings opt in (`slice-router/wire.ts`). */

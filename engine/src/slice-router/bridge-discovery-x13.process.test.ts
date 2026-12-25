@@ -229,7 +229,9 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
           env: relEnv,
         });
         assert.ok(!r.stdout.includes("discover"), `${eLabel} ${args[0]}: ${r.stdout}`);
-        assert.ok(!r.stderr.includes("discover"), `${eLabel} ${args[0]}: ${r.stderr}`);
+        // `check` may explain a skipped save in a `note:`; it never names a discover action.
+        const other = r.stderr.split("\n").filter((l) => !l.startsWith("note: skipped saving"));
+        assert.ok(!other.join("\n").includes("discover"), `${eLabel} ${args[0]}: ${r.stderr}`);
         assert.equal(existsSync(relCache), false, `${eLabel} ${args[0]} must not write cache`);
       }
     }

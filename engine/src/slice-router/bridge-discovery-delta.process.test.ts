@@ -391,7 +391,11 @@ void test("B2a F1, F2/X3, X4 through main: released check untouched and --availa
       encoding: "utf8",
       env: releasedEnv,
     });
-    assert.ok(!rPairs.stderr.includes("skipped saving discovery cache"), rPairs.stderr);
+    assert.equal(
+      rPairs.stderr.includes("skipped saving discovery cache"),
+      rPairs.status === 0,
+      rPairs.stderr,
+    );
     assert.equal(existsSync(cache), false);
 
     const capsFile = join(dir, "cap.json");
