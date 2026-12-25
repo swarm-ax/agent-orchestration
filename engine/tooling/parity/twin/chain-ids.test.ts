@@ -13,7 +13,7 @@ import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
 import { compareCall, type Side } from "./compare.ts";
-import { remember } from "./replay.ts";
+import { remember } from "./ids.ts";
 import { snapshot, type Tree } from "./tree.ts";
 
 /** A seeded generator of numbers in [0, 1), so a failing chain can be run again. */
