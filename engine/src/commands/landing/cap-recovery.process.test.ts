@@ -11,7 +11,11 @@ import { runGit, spawnExec } from "../../core/entry.ts";
 import { reviewGit } from "../review/refs.ts";
 import { clearsCapUnexecuted, evaluateCapRecovery } from "./cap-recovery.ts";
 
-function makeRepo(): { dir: string; env: Record<string, string>; run: (...args: string[]) => string } {
+function makeRepo(): {
+  dir: string;
+  env: Record<string, string>;
+  run: (...args: string[]) => string;
+} {
   const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "ao-cap-rec-"));
   const home = join(root, "home");
   const dir = join(root, "repo");
@@ -28,7 +32,14 @@ function makeRepo(): { dir: string; env: Record<string, string>; run: (...args: 
   const init = runGit(spawnExec, ["init", "-q", "-b", "main", dir], { cwd: root, env });
   assert.equal(init.code, 0, init.text);
   const run = (...args: string[]): string => {
-    const res = runGit(spawnExec, args, { cwd: dir, env });
+    const res = runGit(
+      spawnExec,
+      ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],
+      {
+        cwd: dir,
+        env,
+      },
+    );
     assert.equal(res.code, 0, `git ${args.join(" ")}: ${res.text}`);
     return res.stdout.trim();
   };
@@ -59,7 +70,7 @@ function makeInput(dir: string, final: Record<string, unknown>, base: string, he
   };
 }
 
-test("case a: clean rebase without conflicts is accepted as today", () => {
+void test("case a: clean rebase without conflicts is accepted as today", () => {
   const repo = makeRepo();
   try {
     const b0 = commitFile(repo, "app.txt", "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n", "base");
@@ -68,10 +79,18 @@ test("case a: clean rebase without conflicts is accepted as today", () => {
     repo.run("checkout", "-q", "main");
     const b1 = commitFile(repo, "app.txt", "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8-main\n", "main");
     repo.run("checkout", "-qb", "pr-rebased", b1);
-    const h1 = commitFile(repo, "app.txt", "l1\nl2-pr\nl3\nl4\nl5\nl6\nl7\nl8-main\n", "pr-rebased");
+    const h1 = commitFile(
+      repo,
+      "app.txt",
+      "l1\nl2-pr\nl3\nl4\nl5\nl6\nl7\nl8-main\n",
+      "pr-rebased",
+    );
 
     const git = reviewGit(spawnExec, { cwd: repo.dir, env: repo.env });
-    const res = evaluateCapRecovery(git, makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land" }, b1, h1));
+    const res = evaluateCapRecovery(
+      git,
+      makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land" }, b1, h1),
+    );
     assert.equal(res.kind, "a");
     assert.equal(res.decision, "accept");
     assert.equal(res.requiredReview, "none");
@@ -80,13 +99,18 @@ test("case a: clean rebase without conflicts is accepted as today", () => {
   }
 });
 
-test("case b: conflict-confined rebase resolution is accepted with restricted cross-family final review", () => {
+void test("case b: conflict-confined rebase resolution is accepted with restricted cross-family final review", () => {
   const repo = makeRepo();
   try {
     const baseText = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
     const b0 = commitFile(repo, "app.txt", baseText, "base");
     repo.run("checkout", "-qb", "pr");
-    const h0 = commitFile(repo, "app.txt", baseText.replace("l2", "l2-pr").replace("l9", "l9-pr"), "pr");
+    const h0 = commitFile(
+      repo,
+      "app.txt",
+      baseText.replace("l2", "l2-pr").replace("l9", "l9-pr"),
+      "pr",
+    );
     repo.run("checkout", "-q", "main");
     const b1 = commitFile(repo, "app.txt", baseText.replace("l2", "l2-main"), "main");
     repo.run("checkout", "-qb", "pr-rebased", b1);
@@ -101,20 +125,27 @@ test("case b: conflict-confined rebase resolution is accepted with restricted cr
     const git = reviewGit(spawnExec, { cwd: repo.dir, env: repo.env });
     const res = evaluateCapRecovery(
       git,
-      makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land", implementer: "gpt-5" }, b1, h1),
+      makeInput(
+        repo.dir,
+        { base: b0, head: h0, cap_decision: "land", implementer: "gpt-5" },
+        b1,
+        h1,
+      ),
     );
     assert.equal(res.kind, "b");
     assert.equal(res.decision, "restricted-final-review");
     assert.equal(res.requiredReview, "restricted-cross-family");
     assert.deepEqual(res.conflictedPaths, ["app.txt"]);
-    assert.match(res.action, /select\b.*--final-review/);
-    assert.match(res.action, /CROSS_FAMILY_OFFERS/);
+    assert.ok(
+      (res.action ?? "").includes("select") && (res.action ?? "").includes("--final-review"),
+    );
+    assert.ok((res.action ?? "").includes("CROSS_FAMILY_OFFERS"));
   } finally {
     rmSync(join(repo.dir, ".."), { recursive: true, force: true });
   }
 });
 
-test("case c (MANDATORY COUNTEREXAMPLE): same file with real conflict + unrelated hunk edit MUST be close-and-redesign", () => {
+void test("case c (MANDATORY COUNTEREXAMPLE): same file with real conflict + unrelated hunk edit MUST be close-and-redesign", () => {
   const repo = makeRepo();
   try {
     const baseText = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
@@ -133,17 +164,20 @@ test("case c (MANDATORY COUNTEREXAMPLE): same file with real conflict + unrelate
     );
 
     const git = reviewGit(spawnExec, { cwd: repo.dir, env: repo.env });
-    const res = evaluateCapRecovery(git, makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land" }, b1, h1));
+    const res = evaluateCapRecovery(
+      git,
+      makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land" }, b1, h1),
+    );
     assert.equal(res.kind, "c");
     assert.equal(res.decision, "close-and-redesign");
     assert.deepEqual(res.outsidePaths, ["app.txt"]);
-    assert.match(res.action, /--close-and-redesign/);
+    assert.ok((res.action ?? "").includes("--close-and-redesign"));
   } finally {
     rmSync(join(repo.dir, ".."), { recursive: true, force: true });
   }
 });
 
-test("case c: editing another file or sneaking an edit during clean rebase is close-and-redesign", () => {
+void test("case c: editing another file or sneaking an edit during clean rebase is close-and-redesign", () => {
   const repo = makeRepo();
   try {
     const b0 = commitFile(repo, "a.txt", "a1\na2\na3\n", "base-a");
@@ -162,7 +196,10 @@ test("case c: editing another file or sneaking an edit during clean rebase is cl
     const h1 = repo.run("rev-parse", "HEAD");
 
     const git = reviewGit(spawnExec, { cwd: repo.dir, env: repo.env });
-    const res = evaluateCapRecovery(git, makeInput(repo.dir, { base: b0Full, head: h0, cap_decision: "land" }, b1, h1));
+    const res = evaluateCapRecovery(
+      git,
+      makeInput(repo.dir, { base: b0Full, head: h0, cap_decision: "land" }, b1, h1),
+    );
     assert.equal(res.kind, "c");
     assert.equal(res.decision, "close-and-redesign");
     assert.deepEqual(res.outsidePaths, ["b.txt"]);
@@ -171,7 +208,7 @@ test("case c: editing another file or sneaking an edit during clean rebase is cl
   }
 });
 
-test("case d: same base with changed patch is close-and-redesign", () => {
+void test("case d: same base with changed patch is close-and-redesign", () => {
   const repo = makeRepo();
   try {
     const b0 = commitFile(repo, "app.txt", "l1\nl2\n", "base");
@@ -180,16 +217,19 @@ test("case d: same base with changed patch is close-and-redesign", () => {
     const h1 = commitFile(repo, "app.txt", "l1\nl2-v2\n", "pr-v2");
 
     const git = reviewGit(spawnExec, { cwd: repo.dir, env: repo.env });
-    const res = evaluateCapRecovery(git, makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land" }, b0, h1));
+    const res = evaluateCapRecovery(
+      git,
+      makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land" }, b0, h1),
+    );
     assert.equal(res.kind, "d");
     assert.equal(res.decision, "close-and-redesign");
-    assert.match(res.action, /--close-and-redesign/);
+    assert.ok((res.action ?? "").includes("--close-and-redesign"));
   } finally {
     rmSync(join(repo.dir, ".."), { recursive: true, force: true });
   }
 });
 
-test("case f: open UNEXECUTED requires a clean full cross-family review even after clean or conflict-confined rebase", () => {
+void test("case f: open UNEXECUTED requires a clean full cross-family review even after clean or conflict-confined rebase", () => {
   const repo = makeRepo();
   try {
     const baseText = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n";
@@ -209,7 +249,9 @@ test("case f: open UNEXECUTED requires a clean full cross-family review even aft
     assert.equal(res.requiredReview, "full-cross-family");
     assert.equal(res.underlyingCase, "b");
     assert.deepEqual(res.unexecuted, ["integration-tests"]);
-    assert.match(res.action, /select\b.*--final-review/);
+    assert.ok(
+      (res.action ?? "").includes("select") && (res.action ?? "").includes("--final-review"),
+    );
     // Restricted or same-family review cannot clear case f; clean full cross-family review does
     assert.equal(
       clearsCapUnexecuted(
@@ -230,7 +272,7 @@ test("case f: open UNEXECUTED requires a clean full cross-family review even aft
   }
 });
 
-test("special hold: base includes reviewed head routes to land-check recovery", () => {
+void test("special hold: base includes reviewed head routes to land-check recovery", () => {
   const repo = makeRepo();
   try {
     const b0 = commitFile(repo, "app.txt", "l1\n", "base");
@@ -239,10 +281,81 @@ test("special hold: base includes reviewed head routes to land-check recovery", 
     const h1 = commitFile(repo, "app.txt", "l1\nl2\nl3\nl4\n", "new-head");
 
     const git = reviewGit(spawnExec, { cwd: repo.dir, env: repo.env });
-    const res = evaluateCapRecovery(git, makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land" }, b1, h1));
+    const res = evaluateCapRecovery(
+      git,
+      makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land" }, b1, h1),
+    );
     assert.equal(res.kind, "hold");
     assert.equal(res.reason, "post-cap-base-includes-reviewed-head");
-    assert.match(res.action, /land-check/);
+    assert.ok((res.action ?? "").includes("land-check"));
+  } finally {
+    rmSync(join(repo.dir, ".."), { recursive: true, force: true });
+  }
+});
+
+void test("case c extra guards: adjacent edit, pure insertion outside conflict, unresolved markers, non-ancestor base", () => {
+  const repo = makeRepo();
+  try {
+    const baseText = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n";
+    const b0 = commitFile(repo, "app.txt", baseText, "base");
+    repo.run("checkout", "-qb", "pr");
+    const h0 = commitFile(repo, "app.txt", baseText.replace("l2", "l2-pr"), "pr");
+    repo.run("checkout", "-q", "main");
+    const b1 = commitFile(repo, "app.txt", baseText.replace("l2", "l2-main"), "main");
+
+    // Adjacent line l3 edited right next to l2 conflict -> case c
+    repo.run("checkout", "-qb", "adj", b1);
+    const hAdj = commitFile(
+      repo,
+      "app.txt",
+      baseText.replace("l2", "l2-both").replace("l3", "l3-edit"),
+      "adj",
+    );
+    // Pure insertion outside conflict -> case c
+    repo.run("checkout", "-qb", "ins", b1);
+    const hIns = commitFile(
+      repo,
+      "app.txt",
+      baseText.replace("l2", "l2-both") + "l9-inserted\n",
+      "ins",
+    );
+    // Leftover conflict markers -> case c
+    repo.run("checkout", "-qb", "unres", b1);
+    const hUnres = commitFile(
+      repo,
+      "app.txt",
+      `l1\n<<<<<<< ${b1}\nl2-main\n=======\nl2-pr\n>>>>>>> ${h0}\nl3\nl4\nl5\nl6\nl7\nl8\n`,
+      "unres",
+    );
+
+    const git = reviewGit(spawnExec, { cwd: repo.dir, env: repo.env });
+    for (const h of [hAdj, hIns, hUnres]) {
+      const r = evaluateCapRecovery(
+        git,
+        makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land" }, b1, h),
+      );
+      assert.equal(r.kind, "c");
+      assert.equal(r.decision, "close-and-redesign");
+    }
+
+    // Identical range (case e) without UNEXECUTED -> accept; with UNEXECUTED -> case f
+    const eRes = evaluateCapRecovery(
+      git,
+      makeInput(repo.dir, { base: b0, head: h0, cap_decision: "land" }, b0, h0),
+    );
+    assert.equal(eRes.kind, "e");
+    assert.equal(eRes.decision, "accept");
+    const fRes = evaluateCapRecovery(
+      git,
+      makeInput(
+        repo.dir,
+        { base: b0, head: h0, cap_decision: "land", unexecuted: ["smoke"] },
+        b0,
+        h0,
+      ),
+    );
+    assert.equal(fRes.kind, "f");
+    assert.equal(fRes.underlyingCase, "e");
   } finally {
     rmSync(join(repo.dir, ".."), { recursive: true, force: true });
   }

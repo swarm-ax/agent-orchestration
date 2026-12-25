@@ -1,6 +1,6 @@
 // Unit tests for #1894 cross-family final-review replacement projection (`cap-replacement.ts`):
-// covers cases 1-13 (including 6a, 6b, 7a, 7b), convergence invariant, state-machine matrix,
-// rollout flag defaulting off, and silent Defer on unsupported shapes.
+// covers cases 1-13 (including 6a, 6b, 7a, 7b), convergence invariant, 8x7 state-machine matrix,
+// rollout flag defaulting off, non-fresh worker guard, and silent Defer on unsupported shapes.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -13,22 +13,19 @@ import {
   planReplacementRound,
   projectCapSlot,
   SLOT_TRANSITIONS,
+  type ReplacementContext,
+  type WorkerState,
 } from "./cap-replacement.ts";
-import type { ReplacementContext, WorkerState } from "./cap-replacement.ts";
 
-const B = "1".repeat(40);
-const H1 = "a".repeat(40);
-const H2 = "b".repeat(40);
-const CYCLE = "cycle-1";
-const FAMILIES: Record<string, string> = {
+const [B, H1, H2, CYCLE] = ["1".repeat(40), "a".repeat(40), "b".repeat(40), "cycle-1"];
+const FAMS: Record<string, string> = {
   "gpt-5": "openai",
   "gpt-5-mini": "openai",
   "gemini-2.5-pro": "google",
   "claude-opus": "anthropic",
 };
-const resolveFamily = (model: unknown): string | undefined =>
-  typeof model === "string" ? FAMILIES[model] : undefined;
-
+const resolveFamily = (m: unknown) => (typeof m === "string" ? FAMS[m] : undefined);
+const hasAll = (text: string, ...parts: string[]) => parts.every((p) => text.includes(p));
 const ctx = (emitReplacement = true): ReplacementContext => ({
   a: { risk: "high" },
   root: "/tmp/repo",
@@ -37,8 +34,7 @@ const ctx = (emitReplacement = true): ReplacementContext => ({
   resolveFamily,
   emitReplacement,
 });
-
-const fallbackCap = (workerRun = "run-same-1") => ({
+const capRow = (workerRun = "run-same-1", extra: Record<string, unknown> = {}) => ({
   event: "review-cap",
   repo: "org/example",
   ref: "PR-42",
@@ -49,9 +45,9 @@ const fallbackCap = (workerRun = "run-same-1") => ({
   selection: "sel-same-1",
   worker_run: workerRun,
   ts: "2026-12-24T00:00:00Z",
+  ...extra,
 });
-
-const roundRow = (overrides: Record<string, unknown> = {}) => ({
+const roundRow = (extra: Record<string, unknown> = {}) => ({
   event: "review-round",
   repo: "org/example",
   ref: "PR-42",
@@ -66,381 +62,230 @@ const roundRow = (overrides: Record<string, unknown> = {}) => ({
   run_id: "run-same-1",
   result: "clean",
   cap_decision: "land",
-  ...overrides,
+  ...extra,
 });
+const claim = (
+  selection: string,
+  workerRun: string,
+  reviewerModel = "gemini-2.5-pro",
+  extra: Record<string, unknown> = {},
+) => ({
+  selection,
+  workerRun,
+  reviewerModel,
+  implementerModel: "gpt-5",
+  now: "2026-12-24T01:00:00Z",
+  ...extra,
+});
+const proj = (
+  caps: Record<string, unknown>[],
+  rounds: Record<string, unknown>[],
+  opts: { head?: string; obligationOpen?: boolean; workerStatus?: (w: string) => WorkerState } = {},
+) =>
+  projectCapSlot({
+    caps,
+    rounds,
+    base: B,
+    head: opts.head ?? H1,
+    obligationOpen: opts.obligationOpen ?? true,
+    resolveFamily,
+    workerStatus: opts.workerStatus,
+  });
 
-test("Case 1 + convergence: cross-family replacement supersedes same-family fallback on exact (base, head)", () => {
-  const caps = [fallbackCap()];
-  const rounds = [roundRow()];
-  const p0 = projectCapSlot({ caps, rounds, base: B, head: H1, obligationOpen: true, resolveFamily });
+void test("Case 1 + convergence: cross-family replacement supersedes same-family fallback on exact (base, head)", () => {
+  const [caps, rounds] = [[capRow()], [roundRow()]];
+  const p0 = proj(caps, rounds);
   assert.equal(p0.state, "fallback-open");
-
-  const bound = planReplacementDispatch(
-    p0,
-    {
-      selection: "sel-cross-1",
-      workerRun: "run-cross-1",
-      reviewerModel: "gemini-2.5-pro",
-      implementerModel: "gpt-5",
-      now: "2026-12-24T01:00:00Z",
-    },
-    ctx(true),
-  );
+  const bound = planReplacementDispatch(p0, claim("sel-cross-1", "run-cross-1"), ctx());
   assert.equal(bound.kind, "bound");
   assert.equal(bound.mode, "bind");
-  assert.equal(bound.row?.replaces_worker_run, "run-same-1");
-  assert.equal(bound.row?.worker_run, "run-cross-1");
+  assert.ok(bound.row !== undefined);
+  assert.equal(bound.row.replaces_worker_run, "run-same-1");
+  assert.equal(bound.row.worker_run, "run-cross-1");
 
-  const caps1 = [...caps, bound.row!];
-  const p1 = projectCapSlot({ caps: caps1, rounds, base: B, head: H1, obligationOpen: true, resolveFamily });
+  const caps1 = [...caps, bound.row];
+  const p1 = proj(caps1, rounds);
   assert.equal(p1.state, "replacement-bound-live");
-
-  const rec = planReplacementRound(
-    p1,
-    roundRow({ run_id: "run-cross-1", model: "gemini-2.5-pro", provider: "google", cap_decision: undefined }),
-    ctx(true),
-  );
+  const cross = roundRow({
+    run_id: "run-cross-1",
+    model: "gemini-2.5-pro",
+    provider: "google",
+    cap_decision: undefined,
+  });
+  const rec = planReplacementRound(p1, cross, ctx());
   assert.equal(rec.kind, "recorded");
   assert.equal(rec.capDecision, "land");
   assert.equal(rec.nextState, "satisfied");
 
-  const p2 = projectCapSlot({
-    caps: caps1,
-    rounds: [...rounds, rec.row],
-    base: B,
-    head: H1,
-    obligationOpen: true,
-    resolveFamily,
-  });
+  const p2 = proj(caps1, [...rounds, rec.row]);
   assert.equal(p2.state, "satisfied");
-  const land = evaluateReplacementLanding(p2, ctx(true));
+  const land = evaluateReplacementLanding(p2, ctx());
   assert.equal(land.kind, "allow");
   assert.equal(land.clearsPendingVerification, true);
 });
 
-test("Case 2: blocking cross-family replacement records close-and-redesign and supersedes earlier same-family land", () => {
+void test("Case 2: blocking cross-family replacement records close-and-redesign and supersedes earlier same-family land", () => {
   const caps = [
-    fallbackCap(),
-    { ...fallbackCap("run-cross-1"), selection: "sel-cross-1", replaces_worker_run: "run-same-1" },
+    capRow(),
+    capRow("run-cross-1", { selection: "sel-cross-1", replaces_worker_run: "run-same-1" }),
   ];
   const rounds = [roundRow()];
-  const p1 = projectCapSlot({ caps, rounds, base: B, head: H1, obligationOpen: true, resolveFamily });
-  const rec = planReplacementRound(
-    p1,
-    roundRow({
-      run_id: "run-cross-1",
-      model: "gemini-2.5-pro",
-      provider: "google",
-      result: "findings",
-      finding_classes: { security: 1 },
-      cap_decision: undefined,
-    }),
-    ctx(true),
-  );
+  const p1 = proj(caps, rounds);
+  const blocking = roundRow({
+    run_id: "run-cross-1",
+    model: "gemini-2.5-pro",
+    provider: "google",
+    result: "findings",
+    finding_classes: { security: 1 },
+    cap_decision: undefined,
+  });
+  const rec = planReplacementRound(p1, blocking, ctx());
   assert.equal(rec.kind, "recorded");
   assert.equal(rec.capDecision, "close-and-redesign");
   assert.equal(rec.nextState, "closed");
-  assert.match(rec.action ?? "", /--close-and-redesign/);
-
-  const p2 = projectCapSlot({ caps, rounds: [...rounds, rec.row], base: B, head: H1, obligationOpen: true, resolveFamily });
-  assert.equal(p2.state, "closed");
+  assert.ok(hasAll(rec.action ?? "", "--close-and-redesign"));
+  assert.equal(proj(caps, [...rounds, rec.row]).state, "closed");
 });
 
-test("Case 3: another same-family reviewer is rejected and points to select --final-review", () => {
-  const p0 = projectCapSlot({
-    caps: [fallbackCap()],
-    rounds: [roundRow()],
-    base: B,
-    head: H1,
-    obligationOpen: true,
-    resolveFamily,
-  });
-  const rej = planReplacementDispatch(
-    p0,
-    {
-      selection: "sel-same-2",
-      workerRun: "run-same-2",
-      reviewerModel: "gpt-5-mini",
-      implementerModel: "gpt-5",
-      now: "2026-12-24T01:00:00Z",
-    },
-    ctx(true),
-  );
+void test("Case 3: another same-family reviewer is rejected and points to select --final-review", () => {
+  const p0 = proj([capRow()], [roundRow()]);
+  const rej = planReplacementDispatch(p0, claim("sel-same-2", "run-same-2", "gpt-5-mini"), ctx());
   assert.equal(rej.kind, "rejected");
-  assert.match(rej.nextCommand, /select\b.*--final-review/);
+  assert.ok(hasAll(rej.nextCommand, "select", "--final-review"));
 });
 
-test("Case 4 & Case 12: already-satisfied cross-family or no open obligation refuses replacement and names land-check", () => {
-  const crossDone = projectCapSlot({
-    caps: [fallbackCap("run-cross-0")],
-    rounds: [roundRow({ run_id: "run-cross-0", model: "gemini-2.5-pro", provider: "google" })],
-    base: B,
-    head: H1,
-    obligationOpen: true,
-    resolveFamily,
-  });
+void test("Case 4 & Case 12: already-satisfied cross-family or no open obligation refuses replacement and names land-check", () => {
+  const crossDone = proj(
+    [capRow("run-cross-0")],
+    [roundRow({ run_id: "run-cross-0", model: "gemini-2.5-pro", provider: "google" })],
+  );
   assert.equal(crossDone.state, "satisfied");
   const r4 = planReplacementDispatch(
     crossDone,
-    {
-      selection: "sel-2",
-      workerRun: "run-cross-2",
-      reviewerModel: "claude-opus",
-      implementerModel: "gpt-5",
-      now: "2026-12-24T01:00:00Z",
-    },
-    ctx(true),
+    claim("sel-2", "run-cross-2", "claude-opus"),
+    ctx(),
   );
   assert.equal(r4.kind, "rejected");
-  assert.match(r4.nextCommand, /land-check/);
+  assert.ok(hasAll(r4.nextCommand, "land-check"));
 
-  // Case 12: same-family final with NO open obligation
-  const noOblig = projectCapSlot({
-    caps: [fallbackCap()],
-    rounds: [roundRow()],
-    base: B,
-    head: H1,
-    obligationOpen: false,
-    resolveFamily,
-  });
+  const noOblig = proj([capRow()], [roundRow()], { obligationOpen: false });
   assert.equal(noOblig.state, "satisfied");
-  const r12 = planReplacementDispatch(
-    noOblig,
-    {
-      selection: "sel-2",
-      workerRun: "run-cross-2",
-      reviewerModel: "gemini-2.5-pro",
-      implementerModel: "gpt-5",
-      now: "2026-12-24T01:00:00Z",
-    },
-    ctx(true),
-  );
+  const r12 = planReplacementDispatch(noOblig, claim("sel-2", "run-cross-2"), ctx());
   assert.equal(r12.kind, "rejected");
-  assert.match(r12.nextCommand, /land-check/);
+  assert.ok(hasAll(r12.nextCommand, "land-check"));
 });
 
-test("Case 5: terminal close-and-redesign cannot be overturned by cross-family review", () => {
-  const p = projectCapSlot({
-    caps: [fallbackCap()],
-    rounds: [roundRow({ cap_decision: "close-and-redesign", result: "regression" })],
-    base: B,
-    head: H1,
-    obligationOpen: true,
-    resolveFamily,
-  });
-  assert.equal(p.state, "closed");
-  const rej = planReplacementDispatch(
-    p,
-    {
-      selection: "sel-cross",
-      workerRun: "run-cross-1",
-      reviewerModel: "gemini-2.5-pro",
-      implementerModel: "gpt-5",
-      now: "2026-12-24T01:00:00Z",
-    },
-    ctx(true),
+void test("Case 5: terminal close-and-redesign cannot be overturned by cross-family review", () => {
+  const p = proj(
+    [capRow()],
+    [roundRow({ cap_decision: "close-and-redesign", result: "regression" })],
   );
+  assert.equal(p.state, "closed");
+  const rej = planReplacementDispatch(p, claim("sel-cross", "run-cross-1"), ctx());
   assert.equal(rej.kind, "rejected");
-  assert.match(rej.nextCommand, /--close-and-redesign/);
+  assert.ok(hasAll(rej.nextCommand, "--close-and-redesign"));
 });
 
-test("Case 6a & 6b: invalid shape rejected; UNEXECUTED held and cleared by same bound worker completing round", () => {
+void test("Case 6a & 6b: invalid shape rejected; UNEXECUTED held and cleared by same bound worker completing round", () => {
   const caps = [
-    fallbackCap(),
-    { ...fallbackCap("run-cross-1"), selection: "sel-cross-1", replaces_worker_run: "run-same-1" },
+    capRow(),
+    capRow("run-cross-1", { selection: "sel-cross-1", replaces_worker_run: "run-same-1" }),
   ];
   const rounds = [roundRow()];
-  const pBound = projectCapSlot({ caps, rounds, base: B, head: H1, obligationOpen: true, resolveFamily });
+  const pBound = proj(caps, rounds);
+  const crossBase = {
+    run_id: "run-cross-1",
+    model: "gemini-2.5-pro",
+    provider: "google",
+    cap_decision: undefined,
+  };
 
-  // 6a: dirty / delta / scope / wrong range rejected
-  for (const bad of [
-    { dirty: true },
-    { delta_from: H2 },
-    { scope: "range-diff" },
-    { head: H2 },
-  ]) {
-    const rej = planReplacementRound(
-      pBound,
-      roundRow({ run_id: "run-cross-1", model: "gemini-2.5-pro", provider: "google", cap_decision: undefined, ...bad }),
-      ctx(true),
-    );
+  for (const bad of [{ dirty: true }, { delta_from: H2 }, { scope: "range-diff" }, { head: H2 }]) {
+    const rej = planReplacementRound(pBound, roundRow({ ...crossBase, ...bad }), ctx());
     assert.equal(rej.kind, "rejected");
-    assert.match(rej.nextCommand, /review-round\b.*--base/);
+    assert.ok(hasAll(rej.nextCommand, "review-round", "--base"));
   }
 
-  // 6b: UNEXECUTED holds and names completing review-round for SAME bound worker
   const held = planReplacementRound(
     pBound,
-    roundRow({
-      run_id: "run-cross-1",
-      model: "gemini-2.5-pro",
-      provider: "google",
-      unexecuted: ["unit-shards"],
-      cap_decision: undefined,
-    }),
-    ctx(true),
+    roundRow({ ...crossBase, unexecuted: ["unit-shards"] }),
+    ctx(),
   );
   assert.equal(held.kind, "held-unexecuted");
   assert.equal(held.nextState, "replacement-unexecuted");
-  assert.match(held.nextCommand, /review-round\b.*run-cross-1/);
+  assert.ok(hasAll(held.nextCommand, "review-round", "run-cross-1"));
 
-  const roundsAfterHeld = [...rounds, held.row];
-  const pUnexec = projectCapSlot({
-    caps,
-    rounds: roundsAfterHeld,
-    base: B,
-    head: H1,
-    obligationOpen: true,
-    resolveFamily,
-    // Even if worker later ended, a binding with a recorded round CANNOT be displaced (7a/7b)
-    workerStatus: () => "ended",
-  });
+  const pUnexec = proj(caps, [...rounds, held.row], { workerStatus: () => "ended" });
   assert.equal(pUnexec.state, "replacement-unexecuted");
-  const noDisplace = planReplacementDispatch(
-    pUnexec,
-    {
-      selection: "sel-cross-2",
-      workerRun: "run-cross-2",
-      reviewerModel: "claude-opus",
-      implementerModel: "gpt-5",
-      now: "2026-12-24T02:00:00Z",
-    },
-    ctx(true),
-  );
-  assert.equal(noDisplace.kind, "rejected");
-  assert.match(noDisplace.nextCommand, /review-round\b.*run-cross-1/);
+  const noDisp = planReplacementDispatch(pUnexec, claim("sel-c2", "run-c2", "claude-opus"), ctx());
+  assert.equal(noDisp.kind, "rejected");
+  assert.ok(hasAll(noDisp.nextCommand, "review-round", "run-cross-1"));
 
-  // Same bound worker records completing clean round -> transitions to satisfied!
-  const done = planReplacementRound(
-    pUnexec,
-    roundRow({ run_id: "run-cross-1", model: "gemini-2.5-pro", provider: "google", cap_decision: undefined }),
-    ctx(true),
-  );
+  const done = planReplacementRound(pUnexec, roundRow(crossBase), ctx());
   assert.equal(done.kind, "recorded");
   assert.equal(done.capDecision, "land");
   assert.equal(done.nextState, "satisfied");
 });
 
-test("Case 7a & 7b: live worker cannot be displaced; unrecorded verified-ended worker can rebind", () => {
+void test("Case 7a & 7b: live worker cannot be displaced; unrecorded verified-ended worker can rebind", () => {
   const caps = [
-    fallbackCap(),
-    { ...fallbackCap("run-cross-1"), selection: "sel-cross-1", replaces_worker_run: "run-same-1" },
+    capRow(),
+    capRow("run-cross-1", { selection: "sel-cross-1", replaces_worker_run: "run-same-1" }),
   ];
   const rounds = [roundRow()];
 
-  // 7a: live worker -> exact replay succeeds, third pair rejected
-  const pLive = projectCapSlot({
-    caps,
-    rounds,
-    base: B,
-    head: H1,
-    obligationOpen: true,
-    resolveFamily,
-    workerStatus: (): WorkerState => "live",
-  });
+  const pLive = proj(caps, rounds, { workerStatus: () => "live" });
   assert.equal(pLive.state, "replacement-bound-live");
-  const replay = planReplacementDispatch(
-    pLive,
-    {
-      selection: "sel-cross-1",
-      workerRun: "run-cross-1",
-      reviewerModel: "gemini-2.5-pro",
-      implementerModel: "gpt-5",
-      now: "2026-12-24T01:00:00Z",
-    },
-    ctx(true),
-  );
+  const replay = planReplacementDispatch(pLive, claim("sel-cross-1", "run-cross-1"), ctx());
   assert.equal(replay.kind, "bound");
   assert.equal(replay.mode, "replay");
   assert.equal(replay.row, undefined);
 
   const third = planReplacementDispatch(
     pLive,
-    {
-      selection: "sel-cross-2",
-      workerRun: "run-cross-2",
-      reviewerModel: "claude-opus",
-      implementerModel: "gpt-5",
-      now: "2026-12-24T01:00:00Z",
-    },
-    ctx(true),
+    claim("sel-cross-2", "run-cross-2", "claude-opus"),
+    ctx(),
   );
   assert.equal(third.kind, "rejected");
-  assert.match(third.nextCommand, /--selection=sel-cross-1/);
-  assert.match(third.nextCommand, /--worker-run=run-cross-1/);
+  assert.ok(hasAll(third.nextCommand, "--selection=sel-cross-1", "--worker-run=run-cross-1"));
 
-  // 7b: unrecorded verified-ended/failed worker -> rebind accepted
   for (const status of ["ended", "failed"] as const) {
-    const pEnded = projectCapSlot({
-      caps,
-      rounds,
-      base: B,
-      head: H1,
-      obligationOpen: true,
-      resolveFamily,
-      workerStatus: () => status,
-    });
+    const pEnded = proj(caps, rounds, { workerStatus: () => status });
     assert.equal(pEnded.state, "replacement-bound-ended");
     const rebind = planReplacementDispatch(
       pEnded,
-      {
-        selection: "sel-cross-2",
-        workerRun: "run-cross-2",
-        reviewerModel: "claude-opus",
-        implementerModel: "gpt-5",
-        now: "2026-12-24T02:00:00Z",
-      },
-      ctx(true),
+      claim("sel-cross-2", "run-cross-2", "claude-opus"),
+      ctx(),
     );
     assert.equal(rebind.kind, "bound");
     assert.equal(rebind.mode, "rebind");
-    assert.equal(rebind.row?.replaces_worker_run, "run-cross-1");
-    assert.equal(rebind.row?.worker_run, "run-cross-2");
+    assert.ok(rebind.row !== undefined);
+    assert.equal(rebind.row.replaces_worker_run, "run-cross-1");
+    assert.equal(rebind.row.worker_run, "run-cross-2");
   }
 });
 
-test("Case 8, 9, 10, 11, 13: range moved, land-check direct command, concurrency, unknown family, rollout flag off", () => {
-  const caps = [fallbackCap()];
-  const rounds = [roundRow()];
+void test("Case 8, 9, 10, 11, 13: range moved, land-check direct command, concurrency, unknown family, rollout flag off, matrix", () => {
+  const [caps, rounds] = [[capRow()], [roundRow()]];
 
-  // Case 8: head moved -> route to cap-update
-  const pMoved = projectCapSlot({ caps, rounds, base: B, head: H2, obligationOpen: true, resolveFamily });
+  const pMoved = proj(caps, rounds, { head: H2 });
   assert.equal(pMoved.state, "range-moved");
-  assert.equal(evaluateReplacementLanding(pMoved, ctx(true)).kind, "route-cap-update");
+  assert.equal(evaluateReplacementLanding(pMoved, ctx()).kind, "route-cap-update");
 
-  // Case 9: land-check hold names select --final-review directly (not plain select)
-  const pOpen = projectCapSlot({ caps, rounds, base: B, head: H1, obligationOpen: true, resolveFamily });
-  const l9 = evaluateReplacementLanding(pOpen, ctx(true));
+  const pOpen = proj(caps, rounds);
+  const l9 = evaluateReplacementLanding(pOpen, ctx());
   assert.equal(l9.kind, "hold");
-  assert.match(l9.nextCommand, /select\b.*--final-review/);
+  assert.ok(hasAll(l9.nextCommand, "select", "--final-review"));
 
-  // Case 10: two concurrent claims serialized under lock -> exactly one binding appended
-  const ledgerCaps = [...caps];
+  const ledgerCaps: Record<string, unknown>[] = [...caps];
   let locks = 0;
   const ports = {
-    lock: <T>(work: () => T) => {
-      locks++;
-      return work();
-    },
+    lock: <T>(work: () => T) => (locks++, work()),
     readHistory: () => ({ caps: [...ledgerCaps], rounds }),
-    append: (row: Record<string, unknown>) => {
-      ledgerCaps.push(row as ReturnType<typeof fallbackCap>);
-    },
+    append: (row: Record<string, unknown>) => void ledgerCaps.push(row),
   };
   const c1 = claimReplacementLocked(
-    {
-      base: B,
-      head: H1,
-      obligationOpen: true,
-      claim: {
-        selection: "sel-a",
-        workerRun: "run-a",
-        reviewerModel: "gemini-2.5-pro",
-        implementerModel: "gpt-5",
-        now: "2026-12-24T01:00:00Z",
-      },
-      ctx: ctx(true),
-    },
+    { base: B, head: H1, obligationOpen: true, claim: claim("sel-a", "run-a"), ctx: ctx() },
     ports,
   );
   const c2 = claimReplacementLocked(
@@ -448,14 +293,8 @@ test("Case 8, 9, 10, 11, 13: range moved, land-check direct command, concurrency
       base: B,
       head: H1,
       obligationOpen: true,
-      claim: {
-        selection: "sel-b",
-        workerRun: "run-b",
-        reviewerModel: "claude-opus",
-        implementerModel: "gpt-5",
-        now: "2026-12-24T01:00:01Z",
-      },
-      ctx: ctx(true),
+      claim: claim("sel-b", "run-b", "claude-opus"),
+      ctx: ctx(),
     },
     ports,
   );
@@ -463,44 +302,37 @@ test("Case 8, 9, 10, 11, 13: range moved, land-check direct command, concurrency
   assert.equal(c1.kind, "bound");
   assert.equal(c2.kind, "rejected");
   assert.equal(ledgerCaps.length, 2);
-  assert.match(c2.nextCommand, /--worker-run=run-a/);
+  assert.ok(hasAll(c2.nextCommand, "--worker-run=run-a"));
 
-  // Case 11: unknown family is NEVER treated as cross-family
-  const r11 = planReplacementDispatch(
-    pOpen,
-    {
-      selection: "sel-unk",
-      workerRun: "run-unk",
-      reviewerModel: "mystery-model",
-      implementerModel: "gpt-5",
-      now: "2026-12-24T01:00:00Z",
-    },
-    ctx(true),
-  );
+  const r11 = planReplacementDispatch(pOpen, claim("sel-unk", "run-unk", "mystery-model"), ctx());
   assert.equal(r11.kind, "rejected");
-  assert.match(r11.action, /catalog\.local\.yaml|orch\.py check/);
+  assert.ok(r11.action.includes("catalog.local.yaml") || r11.action.includes("orch.py check"));
 
-  // Case 13: rollout flag defaults OFF and refuses to emit replaces_worker_run
   assert.equal(DEFAULT_EMIT_REPLACEMENT, false);
-  const r13 = planReplacementDispatch(
-    pOpen,
-    {
-      selection: "sel-c",
-      workerRun: "run-c",
-      reviewerModel: "gemini-2.5-pro",
-      implementerModel: "gpt-5",
-      now: "2026-12-24T01:00:00Z",
-    },
-    { a: {}, root: "/tmp/repo", repo: "org/example", ref: "PR-42", resolveFamily },
-  );
+  const noFlagCtx: ReplacementContext = {
+    a: {},
+    root: "/tmp/repo",
+    repo: "org/example",
+    ref: "PR-42",
+    resolveFamily,
+  };
+  const r13 = planReplacementDispatch(pOpen, claim("sel-c", "run-c"), noFlagCtx);
   assert.equal(r13.kind, "rejected");
   assert.equal(r13.code, "rollout-disabled");
 
-  // Transition table has every state x event cell
-  assert.equal(Object.keys(SLOT_TRANSITIONS).length, 8);
+  const states = Object.keys(SLOT_TRANSITIONS) as (keyof typeof SLOT_TRANSITIONS)[];
+  assert.equal(states.length, 8);
+  for (const s of states) assert.equal(Object.keys(SLOT_TRANSITIONS[s]).length, 7);
+  const nonFresh = planReplacementDispatch(
+    pOpen,
+    claim("sel-a", "run-a", "gemini-2.5-pro", { authorRuns: new Set(["run-a"]) }),
+    ctx(),
+  );
+  assert.equal(nonFresh.kind, "rejected");
+  assert.equal(nonFresh.code, "non-fresh-worker");
 });
 
-test("silent Defer on unsupported shapes before any lock or write", () => {
+void test("silent Defer on unsupported shapes before any lock or write", () => {
   let locked = false;
   assert.throws(
     () =>
@@ -509,20 +341,11 @@ test("silent Defer on unsupported shapes before any lock or write", () => {
           base: B,
           head: H1,
           obligationOpen: true,
-          claim: {
-            selection: "sel-1",
-            workerRun: "run-1",
-            reviewerModel: "gemini-2.5-pro",
-            implementerModel: "gpt-5",
-            now: "2026-12-24T01:00:00Z",
-          },
-          ctx: { ...ctx(true), ref: "PR-\u00e9" },
+          claim: claim("sel-1", "run-1"),
+          ctx: { ...ctx(), ref: "PR-\u00e9" },
         },
         {
-          lock: (work) => {
-            locked = true;
-            return work();
-          },
+          lock: (work) => ((locked = true), work()),
           readHistory: () => ({ caps: [], rounds: [] }),
           append: () => {
             throw new Error("must not write");

@@ -17,15 +17,16 @@ const B1 = "1".repeat(40);
 const H0 = "a".repeat(40);
 const H1 = "b".repeat(40);
 
-const mergedSample = (body = "line1\n<<<<<<< " + B1 + "\nmain\n=======\npr\n>>>>>>> " + H0 + "\nline3\n") =>
-  body;
+const mergedSample = (
+  body = "line1\n<<<<<<< " + B1 + "\nmain\n=======\npr\n>>>>>>> " + H0 + "\nline3\n",
+) => body;
 
-test("parseConflictSegments extracts fixed segments around valid merge-tree markers", () => {
+void test("parseConflictSegments extracts fixed segments around valid merge-tree markers", () => {
   const segs = parseConflictSegments(mergedSample(), B1, H0);
   assert.deepEqual(segs, [["line1\n"], ["line3\n"]]);
 });
 
-test("parseConflictSegments rejects files without markers or with spoofed labels", () => {
+void test("parseConflictSegments rejects files without markers or with spoofed labels", () => {
   assert.equal(parseConflictSegments("line1\nline2\n", B1, H0), undefined);
   const spoofed = "line1\n<<<<<<< other\nmain\n=======\npr\n>>>>>>> other\nline3\n";
   assert.equal(parseConflictSegments(spoofed, B1, H0), undefined);
@@ -33,14 +34,14 @@ test("parseConflictSegments rejects files without markers or with spoofed labels
   assert.equal(parseConflictSegments(unclosed, B1, H0), undefined);
 });
 
-test("confinedToConflicts accepts resolutions strictly inside conflict markers", () => {
+void test("confinedToConflicts accepts resolutions strictly inside conflict markers", () => {
   const merged = mergedSample();
   assert.equal(confinedToConflicts(merged, "line1\nmain+pr\nline3\n", B1, H0), true);
   assert.equal(confinedToConflicts(merged, "line1\nline3\n", B1, H0), true);
   assert.equal(confinedToConflicts(merged, "line1\nmain\npr\nline3\n", B1, H0), true);
 });
 
-test("confinedToConflicts rejects edits outside conflict markers and leftover markers", () => {
+void test("confinedToConflicts rejects edits outside conflict markers and leftover markers", () => {
   const merged = mergedSample();
   assert.equal(confinedToConflicts(merged, "line1-edited\nmain\nline3\n", B1, H0), false);
   assert.equal(confinedToConflicts(merged, "line1\nmain\nline3-edited\n", B1, H0), false);
@@ -48,7 +49,7 @@ test("confinedToConflicts rejects edits outside conflict markers and leftover ma
   assert.equal(confinedToConflicts(merged, merged, B1, H0), false);
 });
 
-test("confinedToConflicts handles multiple conflicts in one file accurately", () => {
+void test("confinedToConflicts handles multiple conflicts in one file accurately", () => {
   const merged = [
     "top",
     `<<<<<<< ${B1}`,
@@ -76,7 +77,7 @@ test("confinedToConflicts handles multiple conflicts in one file accurately", ()
   );
 });
 
-test("clearsCapUnexecuted requires clean full cross-family review on exact range", () => {
+void test("clearsCapUnexecuted requires clean full cross-family review on exact range", () => {
   const expected = { base: B1, head: H1, implementerFamily: "openai", reviewerFamily: "google" };
   const valid = {
     base: B1,
@@ -86,19 +87,10 @@ test("clearsCapUnexecuted requires clean full cross-family review on exact range
   };
   assert.equal(clearsCapUnexecuted(valid, expected), true);
   // Same-family cannot clear UNEXECUTED
-  assert.equal(
-    clearsCapUnexecuted(valid, { ...expected, reviewerFamily: "openai" }),
-    false,
-  );
+  assert.equal(clearsCapUnexecuted(valid, { ...expected, reviewerFamily: "openai" }), false);
   // Unknown family cannot clear UNEXECUTED
-  assert.equal(
-    clearsCapUnexecuted(valid, { ...expected, reviewerFamily: undefined }),
-    false,
-  );
-  assert.equal(
-    clearsCapUnexecuted(valid, { ...expected, implementerFamily: undefined }),
-    false,
-  );
+  assert.equal(clearsCapUnexecuted(valid, { ...expected, reviewerFamily: undefined }), false);
+  assert.equal(clearsCapUnexecuted(valid, { ...expected, implementerFamily: undefined }), false);
   // Restricted / delta / dirty / non-clean / still-unexecuted / wrong range cannot clear
   assert.equal(clearsCapUnexecuted({ ...valid, scope: "range-diff" }, expected), false);
   assert.equal(clearsCapUnexecuted({ ...valid, delta_from: H0 }, expected), false);
@@ -108,7 +100,7 @@ test("clearsCapUnexecuted requires clean full cross-family review on exact range
   assert.equal(clearsCapUnexecuted({ ...valid, base: B1.slice(0, 12) }, expected), false);
 });
 
-test("evaluateCapRecovery defers silently on unsupported shapes before touching git", () => {
+void test("evaluateCapRecovery defers silently on unsupported shapes before touching git", () => {
   let called = 0;
   const git = () => {
     called++;
@@ -139,9 +131,6 @@ test("evaluateCapRecovery defers silently on unsupported shapes before touching 
       }),
     Defer,
   );
-  assert.throws(
-    () => evaluateCapRecovery(git, { ...baseInput, ref: "PR-\u00e9" }),
-    Defer,
-  );
+  assert.throws(() => evaluateCapRecovery(git, { ...baseInput, ref: "PR-\u00e9" }), Defer);
   assert.equal(called, 0);
 });

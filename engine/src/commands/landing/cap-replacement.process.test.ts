@@ -47,18 +47,23 @@ function makeFixtureRepo(): {
     GIT_COMMITTER_NAME: "Test",
     GIT_COMMITTER_EMAIL: "test@example.com",
   };
-  assert.equal(runGit(spawnExec, ["init", "-q", "-b", "main", repoDir], { cwd: root, env }).code, 0);
+  assert.equal(
+    runGit(spawnExec, ["init", "-q", "-b", "main", repoDir], { cwd: root, env }).code,
+    0,
+  );
+  const gitOpts = { cwd: repoDir, env };
+  const id = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
   writeFileSync(join(repoDir, "a.txt"), "base\n", "utf8");
-  assert.equal(runGit(spawnExec, ["add", "a.txt"], { cwd: repoDir, env }).code, 0);
-  assert.equal(runGit(spawnExec, ["commit", "-qm", "base"], { cwd: repoDir, env }).code, 0);
-  const base = runGit(spawnExec, ["rev-parse", "HEAD"], { cwd: repoDir, env }).stdout.trim();
+  assert.equal(runGit(spawnExec, ["add", "a.txt"], gitOpts).code, 0);
+  assert.equal(runGit(spawnExec, [...id, "commit", "-qm", "base"], gitOpts).code, 0);
+  const base = runGit(spawnExec, ["rev-parse", "HEAD"], gitOpts).stdout.trim();
   writeFileSync(join(repoDir, "a.txt"), "pr\n", "utf8");
-  assert.equal(runGit(spawnExec, ["commit", "-qam", "pr"], { cwd: repoDir, env }).code, 0);
-  const head = runGit(spawnExec, ["rev-parse", "HEAD"], { cwd: repoDir, env }).stdout.trim();
+  assert.equal(runGit(spawnExec, [...id, "commit", "-qam", "pr"], gitOpts).code, 0);
+  const head = runGit(spawnExec, ["rev-parse", "HEAD"], gitOpts).stdout.trim();
   return { root, home, repoDir, base, head };
 }
 
-test("Case 13 mixed reader: Python standard cap path and cap_v1 handle replaces_worker_run safely without crashing or falsely approving", () => {
+void test("Case 13 mixed reader: Python standard cap path and cap_v1 handle replaces_worker_run safely without crashing or falsely approving", () => {
   const fx = makeFixtureRepo();
   try {
     const { root, home, repoDir, base, head } = fx;
@@ -108,7 +113,14 @@ test("Case 13 mixed reader: Python standard cap path and cap_v1 handle replaces_
           implementerModel: "gpt-5",
           now: "2026-12-24T01:00:00Z",
         },
-        ctx: { a: {}, root: repoDir, repo: "org/example", ref: "PR-42", resolveFamily, emitReplacement: true },
+        ctx: {
+          a: {},
+          root: repoDir,
+          repo: "org/example",
+          ref: "PR-42",
+          resolveFamily,
+          emitReplacement: true,
+        },
       },
       {
         lock: (work) => work(),
@@ -184,8 +196,21 @@ print(json.dumps({"rejected": isinstance(out, c.CapRejected)}))
     });
     const rec = planReplacementRound(
       pBound,
-      { ...sameRound, run_id: "run-cross-1", model: "gemini-2.5-pro", provider: "google", cap_decision: undefined },
-      { a: {}, root: repoDir, repo: "org/example", ref: "PR-42", resolveFamily, emitReplacement: true },
+      {
+        ...sameRound,
+        run_id: "run-cross-1",
+        model: "gemini-2.5-pro",
+        provider: "google",
+        cap_decision: undefined,
+      },
+      {
+        a: {},
+        root: repoDir,
+        repo: "org/example",
+        ref: "PR-42",
+        resolveFamily,
+        emitReplacement: true,
+      },
     );
     assert.equal(rec.kind, "recorded");
     const pDone = projectCapSlot({
@@ -196,7 +221,16 @@ print(json.dumps({"rejected": isinstance(out, c.CapRejected)}))
       obligationOpen: true,
       resolveFamily,
     });
-    assert.equal(evaluateReplacementLanding(pDone, { a: {}, root: repoDir, repo: "org/example", ref: "PR-42", resolveFamily }).kind, "allow");
+    assert.equal(
+      evaluateReplacementLanding(pDone, {
+        a: {},
+        root: repoDir,
+        repo: "org/example",
+        ref: "PR-42",
+        resolveFamily,
+      }).kind,
+      "allow",
+    );
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }
