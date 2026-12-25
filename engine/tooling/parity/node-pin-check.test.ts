@@ -77,7 +77,7 @@ await test("parseNodePinRow accepts one strict LF row and rejects malformed form
   }
 });
 
-await test("checkNodePin passes when versions match or engine.txt is absent with a local tag, and fails on lag", (t) => {
+await test("checkNodePin warns on lag without --base and passes when versions match or engine.txt is absent with a local tag", (t) => {
   const sameVersion = makeRepo(t, {
     pinText: `0.144.7 node ${BUNDLE_SHA}\n`,
     bundleText: BUNDLE_BODY,
@@ -87,16 +87,17 @@ await test("checkNodePin passes when versions match or engine.txt is absent with
   assert.equal(okSame.ok, true, okSame.error);
   assert.equal(okSame.version, "0.144.7");
   assert.equal(okSame.sha256, BUNDLE_SHA);
+  assert.equal(okSame.warning, undefined);
 
   const botLag = makeRepo(t, {
     pinText: `0.144.7 node ${BUNDLE_SHA}\n`,
     bundleText: BUNDLE_BODY,
     engineTxt: FIVE_ROWS("0.144.8"),
   });
-  const failLag = checkNodePin(botLag, () => ["0.144.7", "0.144.8"]);
-  assert.equal(failLag.ok, false);
+  const warnLag = checkNodePin(botLag, () => ["0.144.7", "0.144.8"]);
+  assert.equal(warnLag.ok, true, warnLag.error);
   assert.match(
-    failLag.error ?? "",
+    warnLag.warning ?? "",
     /gh release download engine-v0\.144\.8 -p agent-orchestration-node\.mjs.*engine-node\.txt/u,
   );
 
@@ -105,10 +106,10 @@ await test("checkNodePin passes when versions match or engine.txt is absent with
     bundleText: BUNDLE_BODY,
     engineTxt: FIVE_ROWS("0.144.7"),
   });
-  const failLead = checkNodePin(bundleLeads, () => ["0.144.7", "0.144.8"]);
-  assert.equal(failLead.ok, false);
+  const warnLead = checkNodePin(bundleLeads, () => ["0.144.7", "0.144.8"]);
+  assert.equal(warnLead.ok, true, warnLead.error);
   assert.match(
-    failLead.error ?? "",
+    warnLead.warning ?? "",
     /gh release download engine-v0\.144\.7 -p agent-orchestration-node\.mjs/u,
   );
 
@@ -118,7 +119,7 @@ await test("checkNodePin passes when versions match or engine.txt is absent with
   });
   const okNoTxt = checkNodePin(noEngineTxt, () => ["0.144.7"]);
   assert.equal(okNoTxt.ok, true);
-  assert.equal(okNoTxt.error, undefined);
+  assert.equal(okNoTxt.warning, undefined);
 
   const noEngineTxtUntagged = makeRepo(t, {
     pinText: `0.144.7 node ${BUNDLE_SHA}\n`,

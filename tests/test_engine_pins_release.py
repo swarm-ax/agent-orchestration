@@ -147,6 +147,10 @@ class EnginePins(unittest.TestCase):
         self.assertEqual(git(self.remote, "show", f"{head}:{NODE_PIN}"), node_pin("1.0.1", self.node_bytes))
         raw_bundle = subprocess.check_output(["git", "show", f"{head}:{NODE_BUNDLE}"], cwd=self.remote)
         self.assertEqual(raw_bundle, self.node_bytes)
+        self.assertTrue(
+            git(self.remote, "ls-tree", head, "--", NODE_BUNDLE).strip().startswith("100644 blob "),
+            git(self.remote, "ls-tree", head, "--", NODE_BUNDLE),
+        )
         self.assertEqual(git(self.root, "status", "--porcelain"), "")
         self.assertEqual(
             git(self.remote, "diff", "--name-only", self.sha, head).splitlines(),
@@ -201,8 +205,89 @@ class EnginePins(unittest.TestCase):
 
     def test_refuse_foreign_pin_branch(self):
         git(self.root, "push", "origin", f"HEAD:refs/heads/pin/{TAG}")
-        with self.assertRaisesRegex(ValueError, "unexpected pin commit"):
+        with self.assertRaisesRegex(ValueError, "unexpected pin commit") as ctx:
             self.publish()
+        msg = str(ctx.exception)
+        self.assertIn("action:", msg)
+        self.assertIn(NODE_BUNDLE, msg)
+        self.assertIn(NODE_PIN, msg)
+        self.assertIn(f"gh release download {TAG}", msg)
+        self.assertFalse(self.queued)
+
+    def test_pin_tree_and_blob_matches_bypass_autocrlf_filters(self):
+        from tools import repo_engine_release as rel_mod
+        crlf_bytes = b"export const bundle = 'line1\r\nline2\r\n';\n"
+        self.commit(".gitattributes", "* text=auto\n")
+        git(self.root, "config", "core.autocrlf", "true")
+        def autocrlf_run(argv, cwd):
+            if argv[0] == "git":
+                argv = ["git", "-c", "core.autocrlf=true", *argv[1:]]
+            return self.run_command(argv, cwd)
+        tree = rel_mod.pin_tree(
+            self.root, autocrlf_run, self.sha, "1.0.1", pins("1.0.1"), crlf_bytes, node_pin("1.0.1", crlf_bytes)
+        )
+        raw_bundle = subprocess.check_output(["git", "show", f"{tree}:{NODE_BUNDLE}"], cwd=self.root)
+        self.assertEqual(raw_bundle, crlf_bytes)
+        self.assertTrue(rel_mod.blob_matches(self.root, autocrlf_run, tree, NODE_BUNDLE, crlf_bytes))
+
+    def test_queue_pins_skips_only_when_all_three_files_match(self):
+        from tools import repo_engine_release as rel_mod
+        expected_pin = node_pin("1.0.1", self.node_bytes)
+        self.commit(PIN, pins("1.0.1"))
+        self.commit(NODE_PIN, expected_pin)
+        Path(self.root, NODE_BUNDLE).write_bytes(self.node_bytes)
+        git(self.root, "add", NODE_BUNDLE)
+        git(self.root, "commit", "-qm", "bundle")
+        git(self.root, "push", "-q", "origin", "trunk")
+        self.sha = git(self.root, "rev-parse", "HEAD").strip()
+        rel_mod.queue_pins(self.root, self.run_command, self.state, "1.0.1", self.sha,
+                           pins("1.0.1"), self.node_bytes, expected_pin)
+        self.assertFalse(self.has_remote_branch("pin/" + TAG))
+        self.assertFalse(any(c[:2] in (["git", "push"], ["gh", "pr"]) for c in self.calls))
+
+    def test_queue_pins_does_not_skip_when_node_bundle_differs(self):
+        from tools import repo_engine_release as rel_mod
+        expected_pin = node_pin("1.0.1", self.node_bytes)
+        self.commit(PIN, pins("1.0.1"))
+        self.commit(NODE_PIN, expected_pin)
+        Path(self.root, NODE_BUNDLE).write_bytes(b"export const stale = true;\n")
+        git(self.root, "add", NODE_BUNDLE)
+        git(self.root, "commit", "-qm", "stale bundle")
+        git(self.root, "push", "-q", "origin", "trunk")
+        self.sha = git(self.root, "rev-parse", "HEAD").strip()
+        rel_mod.queue_pins(self.root, self.run_command, self.state, "1.0.1", self.sha,
+                           pins("1.0.1"), self.node_bytes, expected_pin)
+        self.assertTrue(self.has_remote_branch("pin/" + TAG))
+        self.assertTrue(self.queued)
+
+    def test_queue_pins_does_not_skip_when_node_pin_differs(self):
+        from tools import repo_engine_release as rel_mod
+        expected_pin = node_pin("1.0.1", self.node_bytes)
+        self.commit(PIN, pins("1.0.1"))
+        self.commit(NODE_PIN, node_pin("1.0.0", self.node_bytes))
+        Path(self.root, NODE_BUNDLE).write_bytes(self.node_bytes)
+        git(self.root, "add", NODE_BUNDLE)
+        git(self.root, "commit", "-qm", "bundle")
+        git(self.root, "push", "-q", "origin", "trunk")
+        self.sha = git(self.root, "rev-parse", "HEAD").strip()
+        rel_mod.queue_pins(self.root, self.run_command, self.state, "1.0.1", self.sha,
+                           pins("1.0.1"), self.node_bytes, expected_pin)
+        self.assertTrue(self.has_remote_branch("pin/" + TAG))
+        self.assertTrue(self.queued)
+
+    def test_queue_pins_same_version_pin_on_base_gives_refresh_action(self):
+        from tools import repo_engine_release as rel_mod
+        self.commit(PIN, pins("1.0.1"))
+        with (patch.object(rel_mod, "release_version_at", return_value="1.0.1"),
+              self.assertRaises(ValueError) as ctx):
+            rel_mod.queue_pins(self.root, self.run_command, self.state, "1.0.1", self.sha,
+                               pins("1.0.1"), self.node_bytes, node_pin("1.0.1", self.node_bytes))
+        msg = str(ctx.exception)
+        self.assertIn("action:", msg)
+        self.assertIn(NODE_BUNDLE, msg)
+        self.assertIn(NODE_PIN, msg)
+        self.assertIn(f"gh release download {TAG}", msg)
+        self.assertFalse(self.has_remote_branch("pin/" + TAG))
         self.assertFalse(self.queued)
 
     def test_dry_run_can_show_attested_hashes_after_tag(self):

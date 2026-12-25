@@ -6,7 +6,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { gitEnv, verifyPinReleaseIfChanged } from "./node-pin-release.ts";
+import { gitEnv, isPinChanged, verifyPinReleaseIfChanged } from "./node-pin-release.ts";
 
 const PIN_REL = "skills/agent-orchestration/scripts/engine-node.txt";
 const BUNDLE_REL = "skills/agent-orchestration/scripts/engine.mjs";
@@ -28,6 +28,7 @@ export type NodePinResult = {
   ok: boolean;
   version?: string;
   sha256?: string;
+  warning?: string;
   error?: string;
 };
 
@@ -112,7 +113,7 @@ function readValidatedBundle(
   return { bytes, actual };
 }
 
-function driftError(pinVersion: string, binVersion: string): string {
+function driftMessage(pinVersion: string, binVersion: string): string {
   return `${PIN_REL} pins ${pinVersion} while ${ENGINE_TXT_REL} pins ${binVersion}; action: refresh with gh release download engine-v${binVersion} -p ${ASSET_NAME} -O ${BUNDLE_REL} && printf '%s node %s\\n' ${binVersion} "$(sha256sum ${BUNDLE_REL} | cut -d' ' -f1)" > ${PIN_REL}`;
 }
 
@@ -134,10 +135,11 @@ export function checkNodePin(
       error: `${PIN_REL} version ${row.version} matches neither ${ENGINE_TXT_REL} (${binVersion ?? "absent"}) nor any local engine-v* tag; action: pin a released engine version from ${ENGINE_TXT_REL} or an engine-v<version> tag, or run git fetch --tags origin`,
     };
   }
-  if (options.base !== undefined && options.base !== "") {
+  const hasBase = options.base !== undefined && options.base !== "";
+  if (hasBase) {
     const releaseError = verifyPinReleaseIfChanged(
       root,
-      options.base,
+      options.base ?? "",
       row.version,
       row.sha256,
       bundle.bytes,
@@ -147,7 +149,22 @@ export function checkNodePin(
     if (releaseError !== undefined) return { ok: false, error: releaseError };
   }
   if (binVersion !== undefined && row.version !== binVersion) {
-    return { ok: false, error: driftError(row.version, binVersion) };
+    const message = driftMessage(row.version, binVersion);
+    let pinChanged = false;
+    if (hasBase) {
+      try {
+        pinChanged = isPinChanged(root, options.base ?? "", [ENGINE_TXT_REL, PIN_REL, BUNDLE_REL]);
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    if (pinChanged) return { ok: false, error: message };
+    return {
+      ok: true,
+      version: row.version,
+      sha256: bundle.actual,
+      warning: message,
+    };
   }
   return {
     ok: true,
@@ -174,6 +191,7 @@ if (import.meta.main) {
     console.error(`error: node-pin-check: ${result.error}`);
     process.exitCode = 1;
   } else {
+    if (result.warning !== undefined) console.warn(`warning: node-pin-check: ${result.warning}`);
     console.log(`ok: node bundle pin verified (${result.version} ${result.sha256?.slice(0, 12)})`);
   }
 }

@@ -150,6 +150,15 @@ def preview_engine(root, run, state, out):
         out(f"  agent-orchestration-{target}: {previous} SHA-256 {current[target]}{pending}")
 
 
+def node_refresh_action(version):
+    return (
+        f"action: refresh {NODE_BUNDLE} and {NODE_PIN} with "
+        f"`gh release download engine-v{version} -p {NODE_ASSET} -O {NODE_BUNDLE} && "
+        f"printf '%s node %s\\n' {version} \"$(sha256sum {NODE_BUNDLE} | cut -d' ' -f1)\" > {NODE_PIN}` "
+        f"or rerun the updated pin tool (tools.repo_engine_release.publish_engine)"
+    )
+
+
 def blob_matches(root, run, rev, path, data):
     rc, oid = run(["git", "rev-parse", "--verify", "--quiet", f"{rev}:{path}"], root)
     if rc:
@@ -158,7 +167,7 @@ def blob_matches(root, run, rev, path, data):
         file = Path(directory, "blob")
         with file.open("wb") as handle:
             handle.write(data)
-        expected = git_output(root, run, "hash-object", str(file)).strip()
+        expected = git_output(root, run, "hash-object", "--no-filters", str(file)).strip()
     return oid.strip() == expected
 
 
@@ -183,7 +192,7 @@ def pin_tree(root, run, base, version, text, node_bytes, node_pin):
             file = Path(directory, "blob")
             with file.open("wb") as handle:
                 handle.write(data)
-            blob = git_output(root, run, "hash-object", "-w", str(file)).strip()
+            blob = git_output(root, run, "hash-object", "-w", "--no-filters", str(file)).strip()
             engine_step(root, run, *prefix, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
         return engine_step(root, run, *prefix, "write-tree")
 
@@ -196,7 +205,7 @@ def pin_branch(root, run, target, base, version, text, node_bytes, node_pin):
         head = existing[0]
         git_fetch(root, run, "--no-tags", "origin", ref)
         if git_output(root, run, "show", "-s", "--format=%P %T", head).split() != [base, tree]:
-            raise ValueError(f"reconcile origin/{target}: unexpected pin commit")
+            raise ValueError(f"reconcile origin/{target}: unexpected pin commit; {node_refresh_action(version)}")
         return head
     head = git_output(root, run, "commit-tree", tree, "-p", base, "-m", f"Pin engine {version}").strip()
     git_output(root, run, "push", "--no-follow-tags", "origin", f"{head}:{ref}")
@@ -220,7 +229,12 @@ def queue_pins(root, run, state, version, sha, text, node_bytes, node_pin):
     if current != git_output(root, run, "show", f"{sha}:{PIN}"):
         previous, _ = parse_pins(current)
         if tuple(map(int, previous.split("."))) >= tuple(map(int, version.split("."))):
-            raise ValueError(f"{PIN} already names {previous}, reconcile pins before retrying")
+            action = (
+                node_refresh_action(version)
+                if previous == version
+                else f"action: reconcile pins on {branch} before retrying"
+            )
+            raise ValueError(f"{PIN} already names {previous}; {action}")
         parent = git_output(root, run, "log", "-1", "--first-parent", "--format=%H", base, "--", PIN).strip()
     target = "pin/engine-v" + version
     head = pin_branch(root, run, target, parent, version, text, node_bytes, node_pin)
