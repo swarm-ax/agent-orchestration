@@ -218,7 +218,7 @@ void test("T10: v1/v2/v3 migrate atomically on writer while reader reports outda
         .prepare("SELECT schema_version, created_at_ms FROM meta WHERE singleton = 1")
         .get();
       assert.equal(meta?.schema_version, STATE_STORE_SCHEMA_VERSION);
-      assert.equal(meta?.created_at_ms, 10);
+      assert.equal(meta.created_at_ms, 10);
     } finally {
       writer.store.close();
     }
@@ -238,7 +238,7 @@ void test("T10: v1/v2/v3 migrate atomically on writer while reader reports outda
     assert.equal(delMig.store.db.prepare("PRAGMA journal_mode").get()?.journal_mode, "wal");
     const meta = delMig.store.db.prepare("SELECT schema_version, created_at_ms FROM meta").get();
     assert.equal(meta?.schema_version, STATE_STORE_SCHEMA_VERSION);
-    assert.equal(meta?.created_at_ms, 15);
+    assert.equal(meta.created_at_ms, 15);
   } finally {
     delMig.store.close();
   }
@@ -296,16 +296,18 @@ void test("T16: fast-path open runs neither journal_mode=WAL nor BEGIN IMMEDIATE
 
   // 1. Intercept DatabaseSync.prototype.exec during steady-state open.
   const executed: string[] = [];
-  const origExec = DatabaseSync.prototype.exec;
-  DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+  type SqliteProto = { exec: (sql: string) => void };
+  const proto: SqliteProto = DatabaseSync.prototype;
+  const { exec: origExec } = proto;
+  proto.exec = function (this: DatabaseSync, sql: string) {
     executed.push(sql);
-    return origExec.call(this, sql);
+    origExec.call(this, sql);
   };
   let steady: ReturnType<typeof openOrCreateLineageStore>;
   try {
     steady = openOrCreateLineageStore(dbPath, { nowMs: 2 });
   } finally {
-    DatabaseSync.prototype.exec = origExec;
+    proto.exec = origExec;
   }
   assert.equal(steady.kind, "ok");
   try {
