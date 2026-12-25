@@ -375,9 +375,9 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     const used = process.cpuUsage(start);
     return { ms: (used.user + used.system) / 1000, ids };
   };
-  // Best of 3 CPU times per side, small and full interleaved so that both see the same load; stops early only when
-  // every sample so far exceeded SCAN_MAX_CPU_MS and cumulative full-scan CPU reached SCAN_TOTAL_CPU_MS, so one slow
-  // sample does not fail the test while a truly slow scan cannot hang the suite.
+  // Best of 3 CPU times per side, small and full interleaved so that both see the same load; stops early after at
+  // least two samples when every sample so far exceeded SCAN_MAX_CPU_MS and cumulative full-scan CPU reached
+  // SCAN_TOTAL_CPU_MS, so one slow sample does not fail the test while a truly slow scan cannot hang the suite.
   const measure = (full: string, small: string) => {
     let fullMs = Infinity;
     let smallMs = Infinity;
@@ -389,7 +389,7 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
       fullMs = Math.min(fullMs, scanned.ms);
       totalFullMs += scanned.ms;
       ids = scanned.ids;
-      if (fullMs > SCAN_MAX_CPU_MS && totalFullMs >= SCAN_TOTAL_CPU_MS) break;
+      if (run > 0 && fullMs > SCAN_MAX_CPU_MS && totalFullMs >= SCAN_TOTAL_CPU_MS) break;
     }
     return { fullMs, smallMs, ids };
   };
