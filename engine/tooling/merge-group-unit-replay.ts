@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 export const FORCE_ALL_PREFIXES = ["skills/", "tools/", "tests/", ".github/"] as const;
@@ -314,30 +315,31 @@ async function main(argv: readonly string[]): Promise<void> {
         ? readNdjson<FailedJobsRecord>(failedPath).map((x) => [x.id, x.failed_units ?? []])
         : [],
     );
-    const workRoot = join(resolve(cloneSrc), "..", "replay-workers");
-    rmSync(workRoot, { recursive: true, force: true });
-    mkdirSync(workRoot, { recursive: true });
-    const count = Math.max(1, Number(argVal(argv, "--workers") ?? "4"));
-    const clones = Array.from({ length: count }, (_, i) => {
-      const dir = join(workRoot, `w${String(i)}`);
-      execFileSync("git", ["clone", "--quiet", "--shared", resolve(cloneSrc), dir]);
-      return dir;
-    });
-    let [cursor, done] = [0, 0];
+    const workRoot = mkdtempSync(join(tmpdir(), "ao-mg-replay-"));
     const results = Array.from<ReplayRunInput | undefined>({ length: runs.length });
-    await Promise.all(
-      clones.map(async (dir) => {
-        while (cursor < runs.length) {
-          const i = cursor++;
-          const run = runs[i];
-          if (!run) break;
-          results[i] = await replayOneInClone(dir, run, failedMap.get(run.id) ?? []);
-          if (++done % 100 === 0 || done === runs.length)
-            console.error(`replayed ${String(done)}/${String(runs.length)}`);
-        }
-      }),
-    );
-    rmSync(workRoot, { recursive: true, force: true });
+    try {
+      const count = Math.max(1, Number(argVal(argv, "--workers") ?? "4"));
+      const clones = Array.from({ length: count }, (_, i) => {
+        const dir = join(workRoot, `w${String(i)}`);
+        execFileSync("git", ["clone", "--quiet", "--shared", resolve(cloneSrc), dir]);
+        return dir;
+      });
+      let [cursor, done] = [0, 0];
+      await Promise.all(
+        clones.map(async (dir) => {
+          while (cursor < runs.length) {
+            const i = cursor++;
+            const run = runs[i];
+            if (!run) break;
+            results[i] = await replayOneInClone(dir, run, failedMap.get(run.id) ?? []);
+            if (++done % 100 === 0 || done === runs.length)
+              console.error(`replayed ${String(done)}/${String(runs.length)}`);
+          }
+        }),
+      );
+    } finally {
+      rmSync(workRoot, { recursive: true, force: true });
+    }
     records = results.filter((x): x is ReplayRunInput => x !== undefined);
     const outPath = argVal(argv, "--out");
     if (outPath !== undefined)

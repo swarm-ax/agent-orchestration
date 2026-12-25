@@ -76,6 +76,7 @@ jobs:
           AO_BASE: ${{ steps.diff-base.outputs.sha }}
         run: |
           args=(--all)
+          # Safe only while main's merge queue uses grouping_strategy: ALLGREEN (HEADGREEN would let a later entry mask a failing shard on an earlier entry); nightly-unit-suite.yml runs all shards daily to catch selector gaps.
           if [ "${AO_EVENT:-}" = merge_group ]; then
             if [[ "${AO_BASE:-}" =~ ^[0-9a-f]{40}$ ]] &&
               merge_base=$(git merge-base -- "$AO_BASE" HEAD 2>/dev/null); then

@@ -11,6 +11,14 @@ const NIGHTLY_YML = readFileSync(
   join(REPO_ROOT, ".github/workflows/nightly-unit-suite.yml"),
   "utf8",
 );
+const MERGE_QUEUE_RULESET = JSON.parse(
+  readFileSync(join(REPO_ROOT, ".github/rulesets/main-merge-queue.json"), "utf8"),
+) as {
+  readonly rules: readonly {
+    readonly type: string;
+    readonly parameters?: Record<string, unknown>;
+  }[];
+};
 
 function dedent(block: string): string {
   const lines = block.split("\n");
@@ -176,7 +184,73 @@ await test("validate.yml unit_selection uses PR selector for engine/changes on m
   }
 });
 
-await test("nightly-unit-suite.yml enforces fork guard, minimal permissions, and single tracking issue open/comment behavior", () => {
+await test("main merge queue ruleset enforces grouping_strategy ALLGREEN required for selective merge_group shards", () => {
+  const queueRule = MERGE_QUEUE_RULESET.rules.find((rule) => rule.type === "merge_queue");
+  assert.ok(queueRule !== undefined, "merge_queue rule missing from main-merge-queue.json");
+  assert.equal(queueRule.parameters?.grouping_strategy, "ALLGREEN");
+  assert.match(VALIDATE_YML, /grouping_strategy:\s*ALLGREEN/u);
+});
+
+await test("validate.yml unit_selection forces --all when a guarded file is renamed out of skills/", () => {
+  const { dir } = makeTempGitRepo();
+  try {
+    const baseWithSkill = commitFiles(dir, {
+      "skills/x/references/y.md": "pinned rule\n",
+    });
+    mkdirSync(join(dir, "docs"), { recursive: true });
+    execFileSync("git", ["mv", "skills/x/references/y.md", "docs/y.md"], { cwd: dir });
+    execFileSync("git", ["commit", "-qm", "rename skill ref to docs"], { cwd: dir });
+    const res = runSelectionScript(dir, {
+      AO_EVENT: "merge_group",
+      AO_BASE: baseWithSkill,
+    });
+    assert.equal(res.status, 0, res.stdout);
+    assert.equal(res.selectorArgs[1], "--all");
+    assert.equal(res.outputs.shards, '["1/4","2/4","3/4","4/4"]');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("nightly-unit-suite.yml report-failure if-condition triggers only on non-fork, non-cancelled real failure", () => {
+  const reportBlock = NIGHTLY_YML.split("\n  report-failure:\n")[1] ?? "";
+  const ifMatch = /^    if: \$\{\{ (.+) \}\}$/mu.exec(reportBlock);
+  assert.ok(ifMatch !== null, "report-failure if-condition not found");
+  assert.equal(
+    ifMatch[1],
+    "!cancelled() && !github.event.repository.fork && (needs.unit_selection.result != 'success' || needs.unit.result != 'success')",
+  );
+
+  const evalReportIf = (s: {
+    cancelled: boolean;
+    fork: boolean;
+    selection: "success" | "failure" | "cancelled";
+    unit: "success" | "failure" | "skipped" | "cancelled";
+  }) => !s.cancelled && !s.fork && (s.selection !== "success" || s.unit !== "success");
+
+  assert.equal(
+    evalReportIf({ cancelled: false, fork: false, selection: "success", unit: "failure" }),
+    true,
+  );
+  assert.equal(
+    evalReportIf({ cancelled: false, fork: false, selection: "failure", unit: "skipped" }),
+    true,
+  );
+  assert.equal(
+    evalReportIf({ cancelled: false, fork: false, selection: "success", unit: "success" }),
+    false,
+  );
+  assert.equal(
+    evalReportIf({ cancelled: true, fork: false, selection: "success", unit: "failure" }),
+    false,
+  );
+  assert.equal(
+    evalReportIf({ cancelled: false, fork: true, selection: "success", unit: "failure" }),
+    false,
+  );
+});
+
+await test("nightly-unit-suite.yml enforces fork guard, minimal permissions, and exact label+title oldest-issue dedup", () => {
   assert.doesNotMatch(NIGHTLY_YML, /pull_request/u);
   assert.match(NIGHTLY_YML, /schedule:\n\s+- cron:/u);
   for (const jobName of ["unit_selection", "unit", "report-failure"]) {
@@ -195,7 +269,12 @@ await test("nightly-unit-suite.yml enforces fork guard, minimal permissions, and
         "#!/usr/bin/env bash",
         'printf "%s\\n" "$*" >> "$FAKE_GH_LOG"',
         'if [ "$1" = "issue" ] && [ "$2" = "list" ]; then',
-        '  cat "$FAKE_ISSUES_JSON"',
+        '  label=""',
+        "  shift 2",
+        '  while [ "$#" -gt 0 ]; do',
+        '    if [ "$1" = "--label" ]; then label="$2"; shift 2; else shift; fi',
+        "  done",
+        '  jq -c --arg label "$label" \'[.[] | select($label == "" or any(.labels[]?; .name == $label)) | {number, title}]\' "$FAKE_ISSUES_JSON"',
         "  exit 0",
         "fi",
         'if [ "$1" = "label" ] && [ "$2" = "create" ]; then exit 0; fi',
@@ -207,13 +286,15 @@ await test("nightly-unit-suite.yml enforces fork guard, minimal permissions, and
     chmodSync(ghPath, 0o755);
 
     const script = extractReportFailureScript();
+    const title = "Nightly full Python unit suite failure";
+    const label = "nightly-unit-suite";
     const baseEnv = {
       ...process.env,
       PATH: `${dir}:${process.env.PATH ?? ""}`,
       GITHUB_REPOSITORY: "example/repo",
       GH_TOKEN: "dummy",
-      ISSUE_TITLE: "Nightly full Python unit suite failure",
-      ISSUE_LABEL: "nightly-unit-suite",
+      ISSUE_TITLE: title,
+      ISSUE_LABEL: label,
       RUN_URL: "https://github.com/example/repo/actions/runs/123",
       COMMIT_SHA: "a".repeat(40),
       EVENT_NAME: "schedule",
@@ -222,34 +303,59 @@ await test("nightly-unit-suite.yml enforces fork guard, minimal permissions, and
       SHARD_COUNT: "31",
     };
 
-    const logCreate = join(dir, "create.log");
-    const emptyJson = join(dir, "empty.json");
-    writeFileSync(emptyJson, "[]\n");
-    const rCreate = spawnSync("bash", ["-e", "-c", script], {
-      cwd: dir,
-      encoding: "utf8",
-      env: { ...baseEnv, FAKE_GH_LOG: logCreate, FAKE_ISSUES_JSON: emptyJson },
-    });
-    assert.equal(rCreate.status, 0, rCreate.stdout + rCreate.stderr);
-    const createCalls = readFileSync(logCreate, "utf8");
-    assert.match(createCalls, /^issue create /mu);
-    assert.doesNotMatch(createCalls, /^issue comment /mu);
+    const cases: readonly {
+      readonly name: string;
+      readonly issues: readonly {
+        readonly number: number;
+        readonly title: string;
+        readonly labels: readonly { readonly name: string }[];
+      }[];
+      readonly expectAction: "create" | number;
+    }[] = [
+      { name: "no open issues -> create", issues: [], expectAction: "create" },
+      {
+        name: "label without matching title -> create",
+        issues: [{ number: 10, title: "Unrelated nightly note", labels: [{ name: label }] }],
+        expectAction: "create",
+      },
+      {
+        name: "matching title without label -> create",
+        issues: [{ number: 11, title, labels: [] }],
+        expectAction: "create",
+      },
+      {
+        name: "two matching issues -> comment on oldest",
+        issues: [
+          { number: 50, title, labels: [{ name: label }] },
+          { number: 12, title, labels: [{ name: label }] },
+        ],
+        expectAction: 12,
+      },
+    ];
 
-    const logComment = join(dir, "comment.log");
-    const existingJson = join(dir, "existing.json");
-    writeFileSync(
-      existingJson,
-      JSON.stringify([{ number: 777, title: "Nightly full Python unit suite failure" }]) + "\n",
-    );
-    const rComment = spawnSync("bash", ["-e", "-c", script], {
-      cwd: dir,
-      encoding: "utf8",
-      env: { ...baseEnv, FAKE_GH_LOG: logComment, FAKE_ISSUES_JSON: existingJson },
-    });
-    assert.equal(rComment.status, 0, rComment.stdout + rComment.stderr);
-    const commentCalls = readFileSync(logComment, "utf8");
-    assert.match(commentCalls, /^issue comment 777 /mu);
-    assert.doesNotMatch(commentCalls, /^issue create /mu);
+    for (const [idx, item] of cases.entries()) {
+      const logFile = join(dir, `case-${String(idx)}.log`);
+      const jsonFile = join(dir, `case-${String(idx)}.json`);
+      writeFileSync(jsonFile, JSON.stringify(item.issues) + "\n");
+      const res = spawnSync("bash", ["-e", "-c", script], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...baseEnv, FAKE_GH_LOG: logFile, FAKE_ISSUES_JSON: jsonFile },
+      });
+      assert.equal(res.status, 0, `${item.name}: ${res.stdout}${res.stderr}`);
+      const calls = readFileSync(logFile, "utf8");
+      if (item.expectAction === "create") {
+        assert.match(calls, /^issue create /mu, item.name);
+        assert.doesNotMatch(calls, /^issue comment /mu, item.name);
+      } else {
+        assert.match(
+          calls,
+          new RegExp(`^issue comment ${String(item.expectAction)} `, "mu"),
+          item.name,
+        );
+        assert.doesNotMatch(calls, /^issue create /mu, item.name);
+      }
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
