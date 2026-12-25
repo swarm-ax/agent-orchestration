@@ -268,6 +268,16 @@ export const answered: readonly Case[] = [
     name: "a closed plan's open question",
     plan: planOf("yes: ship it?", "pending", "<!-- orch:closed 2026-01-01 -->"),
   },
+  {
+    name: "a reviewer pool with model_efforts by canonical id",
+    assets:
+      "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n    model_efforts:\n      gpt-6-2-sol: [low, high]\n",
+  },
+  {
+    name: "a reviewer pool with model_efforts by alias",
+    assets:
+      "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n    model_efforts:\n      gpt-6.2-sol: [high]\n",
+  },
 ];
 
 for (const spec of answered)
@@ -368,6 +378,12 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
   { name: "no risk", without: "--risk", reason: python },
   { name: "no complexity", without: "--complexity", reason: python },
   { name: "a blank ref", args: [...ROLE, "--ref", " "], reason: python },
+  {
+    name: "a reviewer pool with invalid model_efforts",
+    assets:
+      "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n    model_efforts: [low]\n",
+    reason: "the assets file needs the full check",
+  },
 ];
 
 for (const spec of deferred)

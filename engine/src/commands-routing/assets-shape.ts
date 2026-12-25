@@ -55,18 +55,18 @@ const group = shaped(
   ]),
   ["name", "models"],
 );
+const effortList: Check = (v) =>
+  listOf(oneOf(...EFFORTS))(v) && (v as YamlValue[]).every((e, i, all) => all.indexOf(e) === i);
+const modelEfforts: Check = (v) =>
+  v instanceof Map && [...v].every(([mid, list]) => strip(mid) !== "" && effortList(list));
 const provider = shaped(
   new Map([
     ["id", (value: YamlValue) => typeof value === "string" && poolId.test(value)],
     ["status", status],
     ["policy", policy],
     ["pay_per_use", oneOf(true, false)],
-    [
-      "efforts",
-      (v: YamlValue) =>
-        listOf(oneOf(...EFFORTS))(v) &&
-        (v as YamlValue[]).every((e, i, all) => all.indexOf(e) === i),
-    ],
+    ["efforts", effortList],
+    ["model_efforts", modelEfforts],
     ["exhausted_until", stamp],
     ["groups", listOf(group)],
   ]),
