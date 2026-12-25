@@ -11,13 +11,21 @@
 // `--now` alone would skip happens on the copies. On a chain the engine's copy is never made
 // Python's again: Python runs on it on every other call, and after each call the engine hands
 // over, so each engine reads what the other wrote, and an id either side showed or wrote in an
-// earlier call counts as found. The time each side takes is summed by phase and given after each
-// call, with how many runs were cut. The work folder goes away. Both sides run with `AO_NO_DAEMON=1`,
+// earlier call, in a name or a link's target too, counts as found. The time each side takes is
+// summed by phase and given after each call, with how many runs were cut. The work folder goes
+// away. Both sides run with `AO_NO_DAEMON=1`,
 // so neither asks the real daemon, and real folders behind links are copied and covered at the
 // folders they lead to. The engine side runs on Node, or as the native binary given. The binary
 // gets, as the launcher would name it, a copy of the skill folder around `orch` whose
 // `scripts/orch.py` only exits 97, so a call it hands to Python is deferred.
-import { cpSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
 
@@ -157,11 +165,15 @@ export function verdictOf(
 const since = (window: Window | null, start: number): Window | null =>
   window && { start, end: Date.now() };
 
-/** Adds the UUIDs in the files at `paths` of `tree` to `ids`: the ones a later call finds. */
+/** Adds the UUIDs in `paths` of `tree`, in their files and in their links' targets to `ids`: the
+ *  ones a later call finds. A link is read, never followed. */
 function addIds(ids: Set<string>, root: string, tree: Tree, paths: Iterable<string>): void {
-  for (const path of paths)
-    if (tree.get(path)?.kind === "file")
-      for (const id of uuids(readFileSync(join(root, path), "latin1"))) ids.add(id);
+  for (const path of paths) {
+    const [kind, full] = [tree.get(path)?.kind, join(root, path)];
+    const link = () => (kind === "link" ? readlinkSync(full) : "");
+    const held = kind === "file" ? readFileSync(full, "latin1") : link();
+    for (const id of uuids(`${path}\n${held}`)) ids.add(id);
+  }
 }
 
 /** Adds to `ids` the UUIDs each of `sides` showed or wrote: on a chain, where no copy is made the
