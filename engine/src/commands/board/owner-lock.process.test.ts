@@ -1,0 +1,322 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { guarded, handled } from "../selection/types.ts";
+import { runBoard, runSnapshot } from "./entry.ts";
+import { casCommit, casWrite, checkLockFile, findFlock, pyJson, pyRepr } from "./owner-lock.ts";
+import { parseJson, readState } from "./read.ts";
+
+// Parity and lock tests for board-1a: AO_BUILD_* build stamps against the checkout's Python,
+// and the POSIX `flock` CAS helper (`owner-lock.ts`).
+const root = new URL("../../../../", import.meta.url).pathname;
+const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
+const MTIME = new Date("2026-03-04T00:00:00.5Z");
+const NOW = "2026-03-04T05:06:07+00:00";
+const WIDE_HEAD =
+  "| ID | Item | State | PR / issue | Needs owner | Updated | Decisions | Asked at | Rejected decisions |\n|---|---|---|---|---|---|---|---|---|\n";
+const planText = (rows: string[], fields = ""): string =>
+  `# Plan\n\n## Current state (rewrite in place)\n\n${fields}\n\n${WIDE_HEAD}${rows.join("\n")}\n`;
+
+function writeAt(path: string, body: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, body, "utf8");
+  utimesSync(path, MTIME, MTIME);
+}
+
+type StampSpec = {
+  name: string;
+  cmd: "board" | "snapshot";
+  args: string[];
+  assets?: string | null;
+  files?: Record<string, string>;
+  plans?: Record<string, string>;
+  env: Record<string, string>;
+};
+
+function checkStamp(spec: StampSpec): void {
+  const box = mkdtempSync(join(tmpdir(), "board-1a-stamp-"));
+  try {
+    const home = join(box, "home");
+    const work = join(box, "work");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const assetsPath = join(home, "assets.yaml");
+    if (spec.assets !== null) writeAt(assetsPath, spec.assets ?? "providers: []\n");
+    for (const [name, body] of Object.entries(spec.plans ?? {}))
+      writeAt(join(home, "plans", name), body);
+    for (const [name, body] of Object.entries(spec.files ?? {})) writeAt(join(work, name), body);
+    const env = { PATH: process.env.PATH ?? "", HOME: home, LANG: "C.UTF-8", ...spec.env };
+    const args = spec.cmd === "board" ? [...spec.args, "--now", NOW] : spec.args;
+    const actual = (spec.cmd === "board" ? runBoard : runSnapshot)(args, {
+      cwd: work,
+      assetsPath,
+      home,
+      env,
+    });
+    const expected = spawnSync("python3", ["-I", orch, spec.cmd, ...args], {
+      cwd: work,
+      encoding: "utf8",
+      env: {
+        ...env,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        _AO_LAUNCHER_PID: String(process.pid),
+      },
+    });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, expected.status);
+    assert.equal(actual.stdout, expected.stdout);
+    assert.equal(actual.stderr, expected.stderr);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+}
+
+const generatedStamps: StampSpec[] = [
+  {
+    name: "board with AO_BUILD_* and assets",
+    cmd: "board",
+    args: [],
+    plans: {
+      "a.md": planText(["| a1 | One | pending | #1 | no | | | | |"], "Owner thread: owner-1"),
+    },
+    env: { AO_BUILD_ENGINE_VERSION: "0.145.0", AO_BUILD_SOURCE_TREE: "a".repeat(64) },
+  },
+  {
+    name: "board with AO_BUILD_* without assets",
+    cmd: "board",
+    args: [],
+    assets: null,
+    plans: {
+      "a.md": planText(["| a1 | One | pending | #1 | no | | | | |"]),
+    },
+    env: { AO_BUILD_ENGINE_VERSION: "0.145.0", AO_BUILD_SOURCE_TREE: "b".repeat(64) },
+  },
+  {
+    name: "board with empty AO_BUILD_*",
+    cmd: "board",
+    args: [],
+    env: { AO_BUILD_ENGINE_VERSION: "", AO_BUILD_SOURCE_TREE: "" },
+  },
+  {
+    name: "snapshot --from t3 with AO_BUILD_*",
+    cmd: "snapshot",
+    args: ["--from", "t3", "page.json"],
+    files: { "page.json": '{"total": 0, "threads": [], "nextCursor": null}\n' },
+    env: { AO_BUILD_ENGINE_VERSION: "0.145.0", AO_BUILD_SOURCE_TREE: "c".repeat(64) },
+  },
+];
+
+const realShapeStamps: StampSpec[] = [
+  {
+    name: "real-shape board --ack-version refusal with AO_BUILD_*",
+    cmd: "board",
+    args: ["--ack-version", "0.144.1"],
+    assets: "version: 1\nproviders: []\n",
+    plans: {
+      "harvest.md": planText(
+        ["| item-7 | Podar | pending | #7 | no | | | | |"],
+        "Owner thread: t-1",
+      ),
+    },
+    env: {
+      T3CODE_THREAD_ID: "t-1",
+      AO_BUILD_ENGINE_VERSION: "0.145.0",
+      AO_BUILD_SOURCE_TREE: "d".repeat(64),
+    },
+  },
+  {
+    name: "real-shape snapshot --from t3 --out with AO_BUILD_*",
+    cmd: "snapshot",
+    args: ["--from", "t3", "page.json", "--out", "out.json"],
+    assets: "version: 1\nproviders: []\n",
+    files: { "page.json": '{"total": 0, "threads": [], "nextCursor": null}\n' },
+    env: {
+      T3CODE_THREAD_ID: "t-1",
+      AO_BUILD_ENGINE_VERSION: "0.145.0",
+      AO_BUILD_SOURCE_TREE: "e".repeat(64),
+    },
+  },
+];
+
+void test("board-1a generated AO_BUILD_* parity cases", async (t) => {
+  for (const spec of generatedStamps) await t.test(spec.name, () => checkStamp(spec));
+});
+
+void test("board-1a real-shape AO_BUILD_* parity cases", async (t) => {
+  for (const spec of realShapeStamps) await t.test(spec.name, () => checkStamp(spec));
+});
+
+void test("owner-lock pyJson, pyRepr, readState, and parseJson", () => {
+  const defers = (fn: () => unknown) =>
+    guarded(() => {
+      fn();
+      return handled(0, []);
+    }).kind;
+  assert.equal(
+    pyJson({ b: "sí", a: [1, true, null] }, true),
+    '{"a": [1, true, null], "b": "s\\u00ed"}',
+  );
+  assert.equal(pyJson({ b: 1, a: 2 }, false), '{"b": 1, "a": 2}');
+  assert.equal(pyRepr(null), "None");
+  assert.equal(pyRepr(true), "True");
+  assert.equal(pyRepr(false), "False");
+  assert.equal(pyRepr(42), "42");
+  assert.equal(pyRepr("bad"), "'bad'");
+  assert.equal(pyRepr("it's"), '"it\'s"');
+  assert.equal(pyRepr(["a", { k: 1 }]), "['a', {'k': 1}]");
+  assert.equal(
+    defers(() => pyRepr("a'b\"c")),
+    "defer",
+  );
+  assert.equal(
+    defers(() => pyRepr("café")),
+    "defer",
+  );
+  assert.equal(
+    defers(() => pyJson(undefined)),
+    "defer",
+  );
+  const box = mkdtempSync(join(tmpdir(), "board-1a-json-"));
+  try {
+    const missing = readState(join(box, "nope.json"), "{}");
+    assert.equal(missing.exists, false);
+    assert.deepEqual(parseJson(missing.text), {});
+    assert.equal(
+      defers(() => parseJson("{bad")),
+      "defer",
+    );
+    assert.equal(
+      defers(() => parseJson('{"x": 1.5}')),
+      "defer",
+    );
+    symlinkSync("missing", join(box, "bad.lock"));
+    assert.equal(
+      defers(() => checkLockFile(join(box, "bad.lock"))),
+      "defer",
+    );
+    const fifo = join(box, "fifo.lock");
+    assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+    assert.equal(
+      defers(() => checkLockFile(fifo)),
+      "defer",
+    );
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("owner-lock casWrite handles absent, match, and concurrent retry", () => {
+  const box = mkdtempSync(join(tmpdir(), "board-1a-cas-"));
+  try {
+    const flock = findFlock();
+    const state = join(box, "state.json");
+    const initial = readState(state, "{}");
+    assert.equal(casWrite(flock, state, initial, '{"a": 1}\n'), "ok");
+    assert.equal(readFileSync(state, "utf8"), '{"a": 1}\n');
+    // Stale "absent" baseline must retry instead of overwriting.
+    assert.equal(casWrite(flock, state, initial, '{"stale": true}\n'), "retry");
+    assert.equal(readFileSync(state, "utf8"), '{"a": 1}\n');
+    const loaded = readState(state, "{}");
+    assert.equal(casWrite(flock, state, loaded, '{"a": 2}\n'), "ok");
+    assert.equal(casWrite(flock, state, loaded, '{"stale": true}\n'), "retry");
+    assert.equal(readFileSync(state, "utf8"), '{"a": 2}\n');
+    // casCommit re-reads on CAS mismatch and preserves concurrent updates.
+    let first = true;
+    const err = casCommit(
+      flock,
+      state,
+      "{}",
+      loaded,
+      parseJson(loaded.text),
+      (cur) => {
+        if (first) {
+          first = false;
+          writeFileSync(state, '{"a": 2, "other": 9}\n');
+        }
+        return pyJson({ ...cur, mine: 3 }, true) + "\n";
+      },
+      "failed",
+    );
+    assert.equal(err, undefined);
+    assert.equal(readFileSync(state, "utf8"), '{"a": 2, "mine": 3, "other": 9}\n');
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("owner-lock waits for a concurrent Python flock and merges both owners", async () => {
+  const box = mkdtempSync(join(tmpdir(), "board-1a-flock-"));
+  try {
+    const state = join(box, ".skill-versions.json");
+    const lock = state + ".lock";
+    writeFileSync(state, '{"owner-0": "0.145.0"}\n');
+    const flock = findFlock();
+    const raw = readState(state, "{}");
+    const loaded = parseJson(raw.text);
+    const holder = spawn(
+      "python3",
+      [
+        "-c",
+        [
+          "import fcntl, json, sys, time",
+          "state, lock = sys.argv[1:3]",
+          "with open(lock, 'a+b') as fh:",
+          "  fcntl.flock(fh.fileno(), fcntl.LOCK_EX)",
+          "  print('locked', flush=True)",
+          "  time.sleep(0.25)",
+          "  with open(state, encoding='utf-8') as src: data = json.load(src)",
+          "  data['owner-py'] = '0.145.0'",
+          "  with open(state, 'w', encoding='utf-8') as dst: json.dump(data, dst, sort_keys=True); dst.write('\\n')",
+        ].join("\n"),
+        state,
+        lock,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    await new Promise<void>((resolveReady, rejectReady) => {
+      let buf = "";
+      holder.stdout.on("data", (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        if (buf.includes("locked")) resolveReady();
+      });
+      holder.once("error", rejectReady);
+      holder.once("exit", (code) => {
+        if (!buf.includes("locked")) rejectReady(new Error(`holder exited early: ${code}`));
+      });
+    });
+    const err = casCommit(
+      flock,
+      state,
+      "{}",
+      raw,
+      loaded,
+      (cur) => pyJson({ ...cur, "owner-ts": "0.145.0" }, true) + "\n",
+      "failed",
+    );
+    const code = await new Promise<number | null>((resolveExit) =>
+      holder.once("exit", resolveExit),
+    );
+    assert.equal(code, 0);
+    assert.equal(err, undefined);
+    assert.deepEqual(JSON.parse(readFileSync(state, "utf8")), {
+      "owner-0": "0.145.0",
+      "owner-py": "0.145.0",
+      "owner-ts": "0.145.0",
+    });
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});

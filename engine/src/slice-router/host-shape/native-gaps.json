@@ -1,15 +1,5 @@
 [
   {
-    "args": ["board", "--ack-version", "0.144.1"],
-    "reason": "The binary carries its build stamps AO_BUILD_ENGINE_VERSION and AO_BUILD_SOURCE_TREE in its environment, and checkBoardCaller (commands/board/state.ts) does not allow them, so the call defers at steering variable.",
-    "owner": "Waves"
-  },
-  {
-    "args": ["snapshot", "--from", "t3", "page.json", "--out", "out.json"],
-    "reason": "The binary carries its build stamps AO_BUILD_ENGINE_VERSION and AO_BUILD_SOURCE_TREE in its environment, and checkBoardCaller (commands/board/state.ts) does not allow them, so the call defers at steering variable.",
-    "owner": "Waves"
-  },
-  {
     "args": ["review-round", "--self", "--ref", "item-7", "--run-id", "pass-1"],
     "reason": "review-round is in NODE_SLICES (slice-b-native.ts defers it to Python on the native binary) pending scriptc cleanup (#2015/#2023) and Wave 6 P10b native activation.",
     "owner": "#617 / Lane 5"
