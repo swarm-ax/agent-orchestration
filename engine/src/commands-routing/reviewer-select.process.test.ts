@@ -16,6 +16,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
 import type { RoutingEnv } from "./types.ts";
 
@@ -195,12 +196,16 @@ function both(spec: Case) {
       timeout: 60_000,
     });
     const before = ledger(port);
+    resetWrite();
     const result = runSelect(args, port.env);
+    // The launcher must not hand a call that wrote back to Python.
+    const marked = writeGuard(args) !== undefined;
     return {
       python: { code: done.status, stdout: masked(done.stdout), ledger: ledger(box) },
       result,
       before,
       after: ledger(port),
+      marked,
     };
   } finally {
     rmSync(box.root, { recursive: true, force: true });
@@ -241,7 +246,8 @@ export const answered: readonly Case[] = [
 
 for (const spec of answered)
   await test(`select answers ${spec.name}`, () => {
-    const { python, result, after } = both(spec);
+    const { python, result, before, after, marked } = both(spec);
+    assert.equal(marked, after !== before);
     assert.equal(result.kind === "defer" ? result.reason : undefined, undefined);
     if (result.kind === "defer") return;
     assert.deepEqual(
@@ -334,7 +340,8 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
 
 for (const spec of deferred)
   await test(`select defers ${spec.name}`, () => {
-    const { result, before, after } = both(spec);
+    const { result, before, after, marked } = both(spec);
+    assert.equal(marked, false);
     assert.equal(result.kind === "defer" ? result.reason : "handled", spec.reason);
     assert.equal(after, before);
   });
