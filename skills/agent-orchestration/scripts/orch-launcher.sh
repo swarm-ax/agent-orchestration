@@ -1,5 +1,9 @@
 tell() {
-  printf 'action: %s. Run sh "%s/orch" install on a connected host or follow references/no-python.md\n' "$1" "$scripts" >&2
+  if [ -n "${node_need:-}" ]; then
+    printf 'action: %s; %s. Run sh "%s/orch" install on a connected host or follow references/no-python.md\n' "$1" "$node_need" "$scripts" >&2
+  else
+    printf 'action: %s. Run sh "%s/orch" install on a connected host or follow references/no-python.md\n' "$1" "$scripts" >&2
+  fi
 }
 
 # An install that holds the lock records the reason (fields.ts) first.
@@ -42,18 +46,8 @@ due() {
   [ "$next" -le "$now" ] || [ "$next" -gt $((now + 3600)) ]
 }
 
-# Whether a miss may download (preferences.runtime.engine_install): AO_ENGINE_INSTALL,
-# else one grep of assets.yaml for the words engine_install and engine. No
-# setting is auto. Only the plain line `engine_install: auto` allows it and
-# `engine: python` forbids it; so does any line naming either word that is not
-# such a plain line or a comment, which sets what and edit for `check`.
-wanted() {
-  choice= what= edit='Make it a readable file' setting=preferences.runtime.engine_install
-  case ${AO_ENGINE_INSTALL:-} in
-    auto) return 0 ;;
-    ask|off) choice=$AO_ENGINE_INSTALL setting=AO_ENGINE_INSTALL; return 1 ;;
-    ?*) what=AO_ENGINE_INSTALL edit='Set it to auto, ask or off, or unset it,'; return 1 ;;
-  esac
+read_assets_runtime() {
+  choice= engine_pin= what= edit='Make it a readable file' setting=preferences.runtime.engine_install
   assets=${AGENT_ORCHESTRATION_ASSETS:-${HOME:+$HOME/.config/agent-orchestration/assets.yaml}}
   if [ -z "$assets" ]; then what=assets.yaml edit='Set HOME or AGENT_ORCHESTRATION_ASSETS'; return 1; fi
   [ -e "$assets" ] || [ -h "$assets" ] || return 0
@@ -62,7 +56,7 @@ wanted() {
   # Every line naming either word in any form: the YAML readers take a key
   # only from the text of one grep line, never from escapes.
   lines=$(LC_ALL=C grep -n -E -e '(^|[^[:alnum:]_])engine(_install)?([^[:alnum:]_]|$)' -- "$assets" 2>/dev/null)
-  case $? in 0) ;; 1) return 0 ;; *) return 1 ;; esac
+  case $? in 0) ;; 1) what=; return 0 ;; *) return 1 ;; esac
   case $lines in [0-9]*) ;; *) return 1 ;; esac # grep shows no line of a binary file
   edit='Write engine_install and engine at most once each as a plain line such as "engine_install: auto", name them elsewhere only in comments with no quote before them, keep those lines printable ASCII within 512 bytes,'
   # The readers also end a line at CR, VT, FF, NEL or U+2028 and strip Unicode
@@ -70,12 +64,12 @@ wanted() {
   # a pattern over a long line takes quadratic time.
   ascii=' !"#$%&'\''()*+,./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~-'
   case $- in *f*) glob= ;; *) glob=1; set -f ;; esac
-  seen= bad= IFS='
+  seen= bad= bad_text= IFS='
 '
   for line in $lines; do
     text=${line#*:}
-    [ "${#text}" -le 512 ] || { bad=${line%%:*}; break; }
-    case $text in *[!"$ascii"]*) bad=${line%%:*}; break ;; esac
+    [ "${#text}" -le 512 ] || { bad=${line%%:*} bad_text=$text; break; }
+    case $text in *[!"$ascii"]*) bad=${line%%:*} bad_text=$text; break ;; esac
     text=${text#"${text%%[! ]*}"}
     text=${text%% \#*}
     text=${text%"${text##*[! ]}"}
@@ -83,19 +77,169 @@ wanted() {
       \#*) continue ;;
       'engine_install: auto') key=install ;;
       'engine_install: ask'|'engine_install: off') key=install choice=${choice:-${text#*: }} ;;
-      'engine: python') key=engine choice=python ;;
+      'engine: python') key=engine choice=python engine_pin=python ;;
       'engine: hybrid'|'engine: ts') key=engine ;;
       *[\"\']*|*engine*) key=unread ;;
       *) continue ;; # named only in the comment
     esac
-    case "$seen $key" in *unread*|*install*install*|*engine*engine*) bad=${line%%:*}; break ;; esac
+    case "$seen $key" in *unread*|*install*install*|*engine*engine*) bad=${line%%:*} bad_text=$text; break ;; esac
     seen="$seen $key"
   done
   unset IFS
   [ -z "$glob" ] || set +f
-  [ -z "$bad" ] || { what="line $bad of $assets"; return 1; }
+  if [ -n "$bad" ]; then
+    if [ "${#bad_text}" -gt 512 ]; then
+      engine_pin=python
+    else
+      scan=$bad_text
+      while :; do
+        case $scan in *engine_install*) scan="${scan%%engine_install*} ${scan#*engine_install}" ;; *) break ;; esac
+      done
+      case $scan in *engine*) engine_pin=python ;; esac
+    fi
+    what="line $bad of $assets"
+    return 1
+  fi
   what=
   [ -z "$choice" ]
+}
+
+# Whether a miss may download (preferences.runtime.engine_install): AO_ENGINE_INSTALL,
+# else one grep of assets.yaml for the words engine_install and engine. No
+# setting is auto. Only the plain line `engine_install: auto` allows it and
+# `engine: python` forbids it; so does any line naming either word that is not
+# such a plain line or a comment, which sets what and edit for `check`.
+wanted() {
+  choice= engine_pin= what= edit='Make it a readable file' setting=preferences.runtime.engine_install
+  case ${AO_ENGINE_INSTALL:-} in
+    auto) return 0 ;;
+    ask|off) choice=$AO_ENGINE_INSTALL setting=AO_ENGINE_INSTALL; return 1 ;;
+    ?*) what=AO_ENGINE_INSTALL edit='Set it to auto, ask or off, or unset it,'; return 1 ;;
+  esac
+  read_assets_runtime
+}
+
+python_pinned() {
+  read_assets_runtime || :
+  [ "$engine_pin" = python ]
+}
+
+has_bundle() {
+  [ -f "$scripts/engine.mjs" ] && [ -r "$scripts/engine.mjs" ]
+}
+
+# Check Node >= 26 before loading scripts/engine.mjs: older Node fails while
+# linking node:sqlite with an unclear error. AO_NODE overrides node when it is
+# an absolute path to a usable executable; otherwise it is ignored.
+node_ok() {
+  node_bin= node_ver= node_need=
+  has_bundle || return 1
+  if [ -n "${AO_NODE:-}" ]; then
+    case $AO_NODE in /*) if usable "$AO_NODE"; then node_bin=$AO_NODE; fi ;; esac
+  fi
+  if [ -z "$node_bin" ]; then
+    node_bin=$(command -v node 2>/dev/null) || node_bin=
+  fi
+  [ -n "$node_bin" ] || { node_need='Node 26+ is not available'; return 1; }
+  node_ver=$(LC_ALL=C "$node_bin" --version 2>/dev/null) || node_ver=
+  case $node_ver in
+    v[0123456789]*.[0123456789]*.[0123456789]*)
+      case $node_ver in
+        *[!0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._+-]*) ;;
+        *)
+          node_major=${node_ver#v}
+          node_major=${node_major%%.*}
+          node_minor=${node_ver#*.}
+          node_minor=${node_minor%%.*}
+          node_patch=${node_ver#*.*.}
+          node_patch=${node_patch%%[-+]*}
+          case $node_major:$node_minor:$node_patch in
+            :*|0*:*:*|*[!0123456789:]*|?????*:*:*|*:*:|*::*) ;;
+            *) if [ "$node_major" -ge 26 ]; then return 0; fi ;;
+          esac ;;
+      esac ;;
+  esac
+  if [ -z "$node_ver" ]; then
+    node_ver=unknown
+  else
+    case $node_ver in *[!0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._+-]*) node_ver=invalid ;; esac
+    [ "${#node_ver}" -le 32 ] || node_ver=invalid
+  fi
+  node_need="Node 26+ is required (found: $node_ver)"
+  return 1
+}
+
+run_node_exec() {
+  export _AO_NODE_REASON="$1"
+  shift
+  if [ -f "$root/engine/bridge.py" ]; then
+    AO_ENGINE_DIR=$root/engine
+    export AO_ENGINE_DIR
+  else
+    unset AO_ENGINE_DIR
+  fi
+  exec "$node_bin" "$scripts/engine.mjs" "$@"
+}
+
+# On a miss with no Python, answer on the Node 26 bundle instead of waiting.
+# Start the detached install when allowed so a later call gets the binary.
+try_node_miss() {
+  has_bundle || return 1
+  read_assets_runtime || :
+  [ "$engine_pin" != python ] || return 1
+  node_ok || return 1
+  node_reason=absent
+  if [ -n "${AO_OFFLINE:-}" ] || ! { command -v curl || command -v wget; } >/dev/null; then
+    node_reason=offline
+  elif ! clean_cache; then
+    node_reason=sandbox
+  else
+    dir=$entry
+    while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir=${dir%/*}; done
+    if [ ! -w "${dir:-/}" ]; then
+      node_reason=sandbox
+    else
+      if [ -n "${AO_ENGINE_INSTALL:-}" ]; then
+        if wanted; then want_ok=true; else want_ok=false; fi
+      elif [ -z "$what" ] && [ -z "$choice" ]; then
+        want_ok=true
+      else
+        want_ok=false
+      fi
+      if ! "$want_ok"; then
+        if [ -n "$what" ]; then
+          [ "${1:-}" != check ] || printf 'action: the launcher cannot read %s, so it downloads no engine. %s and rerun scripts/orch check\n' "$what" "$edit" >&2
+        elif [ "$choice" = ask ] && { asked || [ "${1:-}" = check ]; }; then
+          tell "the pinned engine is not installed and $setting is ask; set it to auto to download it in the background"
+        fi
+        node_reason=blocked
+      else
+        if due; then ready=true; else ready=false; fi
+        if [ -f "$entry/.told" ] && rm "$entry/.told" 2>/dev/null; then
+          case $reason in ''|*[!a-z_]*) reason=error ;; esac
+          tell "the background engine download failed ($reason)"
+        fi
+        if "$ready"; then
+          probe=true
+          if safe_cache 2>/dev/null; then
+            if [ ! -e "$entry/.install" ] || stale "$entry/.install"; then
+              spawn_install
+            fi
+            node_reason=absent
+          else
+            node_reason=sandbox
+          fi
+        else
+          case $reason in
+            offline) node_reason=offline ;;
+            sandbox) node_reason=sandbox ;;
+            *) node_reason=blocked ;;
+          esac
+        fi
+      fi
+    fi
+  fi
+  run_node_exec "$node_reason" "$@"
 }
 
 # Under ask, the one call that creates <entry>/.asked for this engine version
@@ -453,15 +597,28 @@ skill_main() {
   held=false
   background=false
   probe=false
+  node_need=
   arch=${platform#* }
   case "$os-$arch" in
     Linux-x86_64) host=linux-x64-musl ;;
     Linux-aarch64|Linux-arm64) host=linux-arm64-musl ;;
     Darwin-arm64) host=darwin-arm64 ;;
     *)
-      [ -z "${AO_ENGINE:-}" ] && [ "${1:-}" != install ] ||
+      if [ "${1:-}" = install ]; then
         printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
-      [ "${1:-}" != install ] || exit 0
+        exit 0
+      fi
+      unset _AO_RELEASED
+      if [ -z "${AO_ENGINE:-}" ] && [ -n "${1:-}" ] && [ -n "$RELEASED" ] && [ "${AO_NATIVE:-}" != 0 ]; then
+        case $1 in *' '*) ;; *) case " $RELEASED " in *" $1 "*) export _AO_RELEASED=1 ;; esac ;; esac
+      fi
+      case ${AO_ENGINE:-${_AO_RELEASED:-python}}:${AO_NATIVE:-} in
+        ts:0) if node_ok; then run_node_exec disabled "$@"; fi ;;
+        python:*|*:0|*:require) ;;
+        *) if ! has_python && has_bundle && ! python_pinned && node_ok; then run_node_exec unsupported "$@"; fi ;;
+      esac
+      [ -z "${AO_ENGINE:-}" ] ||
+        printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
       python_cli "$@" ;;
   esac
   required=false
@@ -477,7 +634,12 @@ skill_main() {
     if [ -z "${AO_ENGINE:-}" ] && [ -n "${1:-}" ] && [ -n "$RELEASED" ] && [ "${AO_NATIVE:-}" != 0 ]; then
       case $1 in *' '*) ;; *) case " $RELEASED " in *" $1 "*) export _AO_RELEASED=1 ;; esac ;; esac
     fi
-    case ${AO_ENGINE:-${_AO_RELEASED:-python}}:${AO_NATIVE:-} in python:*|*:0) python_cli "$@" ;; esac
+    case ${AO_ENGINE:-${_AO_RELEASED:-python}}:${AO_NATIVE:-} in
+      ts:0)
+        if node_ok; then run_node_exec disabled "$@"; fi
+        python_cli "$@" ;;
+      python:*|*:0) python_cli "$@" ;;
+    esac
     if [ "${AO_NATIVE:-}" = require ]; then unset AO_NATIVE; required=true; fi
     if [ -n "${AO_BIN_PATH:-}" ]; then
       case $AO_BIN_PATH in -*) ;; */*) usable "$AO_BIN_PATH" && run_native "$AO_BIN_PATH" "$@" ;; esac
@@ -499,13 +661,17 @@ skill_main() {
       fi
       verified 2>/dev/null && run_native "$native" "$@" 3<&-
       if [ -e "$native" ] || [ -h "$native" ]; then
-        if [ "$required" = true ] || ! has_python; then manual 'invalid engine marker'; fi
+        if [ "$required" = true ]; then manual 'invalid engine marker'; fi
+        if ! has_python; then
+          if has_bundle && ! python_pinned && node_ok; then run_node_exec blocked "$@" 3<&-; fi
+          manual 'invalid engine marker'
+        fi
         printf 'action: run sh "%s/orch" install to repair the engine cache\n' "$scripts" >&2
       elif [ "$required" = false ]; then
         if has_python; then
           background "${1:-}"
         else
-          wait_install "$@" 3<&-
+          try_node_miss "$@" 3<&- || wait_install "$@" 3<&-
         fi
       fi
       break
@@ -513,5 +679,8 @@ skill_main() {
   fi
   [ "$install" = false ] || manual 'no engine pin for this host'
   [ "$required" = false ] || manual 'AO_NATIVE=require needs a verified engine'
+  if ! has_python && has_bundle && ! python_pinned && node_ok; then
+    run_node_exec absent "$@"
+  fi
   python_cli "$@"
 }
