@@ -41,8 +41,8 @@ if [ "${NODE_CHECK_FD3:-}" = 1 ]; then
     printf 'fd3=closed\\n'
   fi
 fi
-printf 'bundle:%s|reason=%s|cli=%s|pid_match=%s|dir=%s|tag=%s|native=%s\\n' \
-  "$*" "${_AO_NODE_REASON:-}" "${AO_PYTHON_CLI:-}" "$pid_match" "${AO_ENGINE_DIR:-}" "${NODE_TAG:-path}" "${AO_NATIVE-unset}"
+printf 'bundle:%s|reason=%s|cli=%s|pid_match=%s|dir=%s|tag=%s|native=%s|engine=%s|home=%s\\n' \
+  "$*" "${_AO_NODE_REASON:-}" "${AO_PYTHON_CLI:-}" "$pid_match" "${AO_ENGINE_DIR:-}" "${NODE_TAG:-path}" "${AO_NATIVE-unset}" "${AO_ENGINE-unset}" "${HOME:+set}"
 [ -z "${NODE_STDERR:-}" ] || printf '%s\\n' "$NODE_STDERR" >&2
 exit "${NODE_EXIT:-0}"
 """
@@ -81,8 +81,8 @@ class NodeBundleRoute(unittest.TestCase):
         for name in ("bg.start", "bg.end", "node.log"):
             (self.root / name).unlink(missing_ok=True)
 
-    def expected_bundle(self, args="x", reason="absent", tag="path", native="unset"):
-        return f"bundle:{args}|reason={reason}|cli={self.scripts}/orch.py|pid_match=1|dir=|tag={tag}|native={native}\n".encode()
+    def expected_bundle(self, args="x", reason="absent", tag="path", native="unset", engine="ts", home="set"):
+        return f"bundle:{args}|reason={reason}|cli={self.scripts}/orch.py|pid_match=1|dir=|tag={tag}|native={native}|engine={engine}|home={home}\n".encode()
 
     def test_no_binary_no_python_node26_runs_bundle_and_starts_background_install(self):
         self.mirror.mode = "hold"
@@ -378,7 +378,7 @@ class NodeBundleRoute(unittest.TestCase):
     def test_released_check_without_ao_engine_suppresses_ask_and_cannot_read_notices(self):
         self.assets.write_text(RUNTIME + "    engine_install: ask\n", encoding="utf-8")
         stdout, stderr, code = self.call("check", AO_ENGINE="")
-        self.assertEqual((stdout, stderr, code), (self.expected_bundle("check", reason="blocked"), b"", 0))
+        self.assertEqual((stdout, stderr, code), (self.expected_bundle("check", reason="blocked", engine=""), b"", 0))
         self.assertFalse((self.entry / ".asked").exists())
         stdout, stderr, code = self.call("check", AO_ENGINE="ts")
         self.assertEqual((stdout, code, stderr.count(b"action:")), (self.expected_bundle("check", reason="blocked"), 0, 1))
@@ -386,7 +386,7 @@ class NodeBundleRoute(unittest.TestCase):
         self.reset_cache()
         self.assets.write_text(RUNTIME + '    engine_install: "auto"\n', encoding="utf-8")
         stdout, stderr, code = self.call("check", AO_ENGINE="")
-        self.assertEqual((stdout, stderr, code), (self.expected_bundle("check", reason="blocked"), b"", 0))
+        self.assertEqual((stdout, stderr, code), (self.expected_bundle("check", reason="blocked", engine=""), b"", 0))
         stdout, stderr, code = self.call("check", AO_ENGINE="ts")
         self.assertEqual((stdout, code, stderr.count(b"action:")), (self.expected_bundle("check", reason="blocked"), 0, 1))
         self.assertIn(b"cannot read", stderr)
