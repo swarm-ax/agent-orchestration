@@ -100,7 +100,7 @@ function resolveNowOffset(
   deferNow("--now needs the oracle");
 }
 
-function formatStatusNow(
+export function formatStatusNow(
   rawNow: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
 ): string {

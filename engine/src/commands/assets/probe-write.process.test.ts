@@ -76,14 +76,14 @@ function assertMatchesPython(
   const pyRes = runPythonProbe(argvFor(pyFile), makeEnv(pyHome));
   const enRes = runProbeCommand(argvFor(enFile), { env: makeEnv(enHome), home: enHome });
 
-  assert.equal(enRes.outcome, "handled", `${options?.label ?? "case"}: expected handled`);
+  assert.equal(enRes.status, "handled", `${options?.label ?? "case"}: expected handled`);
   assert.equal(enRes.exitCode, pyRes.exitCode, `${options?.label ?? "case"}: exitCode`);
+  assert.equal(enRes.stdout, pyRes.stdout, `${options?.label ?? "case"}: stdout`);
   assert.equal(
-    enRes.lines.length === 0 ? "" : `${enRes.lines.join("\n")}\n`,
-    pyRes.stdout,
-    `${options?.label ?? "case"}: stdout`,
+    readFileSync(enFile, "utf8"),
+    readFileSync(pyFile, "utf8"),
+    `${options?.label ?? "case"}: bytes`,
   );
-  assert.equal(readFileSync(enFile, "utf8"), readFileSync(pyFile, "utf8"), `${options?.label ?? "case"}: bytes`);
   assert.equal(modeOf(enFile), modeOf(pyFile), `${options?.label ?? "case"}: mode`);
 }
 
@@ -161,31 +161,31 @@ const UNSEEN_FOLLOWUP_ASSETS = [
   "",
 ].join("\n");
 
-test("differential: ok manual provider makes no write and matches Python", (t) => {
+await test("differential: ok manual provider makes no write and matches Python", (t) => {
   assertMatchesPython(t, OK_MANUAL_ASSETS, (f) => ["--assets", f, "--now", NOW], {
     label: "ok-manual",
   });
 });
 
-test("differential: clears expired provider lockout and preserves unexpired", (t) => {
+await test("differential: clears expired provider lockout and preserves unexpired", (t) => {
   assertMatchesPython(t, EXPIRED_PROVIDER_ASSETS, (f) => ["--assets", f, "--now", NOW], {
     label: "expired-provider",
   });
 });
 
-test("differential: clears expired group lockout and individual model locks", (t) => {
+await test("differential: clears expired group lockout and individual model locks", (t) => {
   assertMatchesPython(t, EXPIRED_GROUP_ASSETS, (f) => ["--assets", f, "--now", NOW], {
     label: "expired-group",
   });
 });
 
-test("differential: stamps unseen followup seen_at via K2c editFollowups", (t) => {
+await test("differential: stamps unseen followup seen_at via K2c editFollowups", (t) => {
   assertMatchesPython(t, UNSEEN_FOLLOWUP_ASSETS, (f) => ["--assets", f, "--now", NOW], {
     label: "unseen-followup",
   });
 });
 
-test("differential: --provider and --full flags match Python", (t) => {
+await test("differential: --provider and --full flags match Python", (t) => {
   assertMatchesPython(
     t,
     EXPIRED_PROVIDER_ASSETS,
@@ -194,7 +194,7 @@ test("differential: --provider and --full flags match Python", (t) => {
   );
 });
 
-test("under-lock recomputation survives concurrent update to another provider", (t) => {
+await test("under-lock recomputation survives concurrent update to another provider", (t) => {
   const home = sandbox(t);
   const file = join(home, "assets.yaml");
   writeFileSync(file, EXPIRED_PROVIDER_ASSETS, { mode: 0o600 });
@@ -223,14 +223,14 @@ test("under-lock recomputation survives concurrent update to another provider", 
     ops,
   });
 
-  assert.equal(res.outcome, "handled");
+  assert.equal(res.status, "handled");
   assert.equal(res.exitCode, 0);
   const finalText = readFileSync(file, "utf8");
-  assert.match(finalText, /manual-alpha[\s\S]*status: ok/);
-  assert.match(finalText, /status_note: concurrent-exhaust-update/);
+  assert.ok(finalText.indexOf("manual-alpha") < finalText.indexOf("status: ok"));
+  assert.ok(finalText.includes("status_note: concurrent-exhaust-update"));
 });
 
-test("injected account sample merges into fresh under-lock provider", (t) => {
+await test("injected account sample merges into fresh under-lock provider", (t) => {
   const home = sandbox(t);
   const file = join(home, "assets.yaml");
   const initial = [
@@ -280,18 +280,18 @@ test("injected account sample merges into fresh under-lock provider", (t) => {
     samples,
   });
 
-  assert.equal(res.outcome, "handled");
+  assert.equal(res.status, "handled");
   assert.equal(res.exitCode, 3);
   const finalText = readFileSync(file, "utf8");
-  assert.match(finalText, /status: low/);
-  assert.match(finalText, /used_percent: 91/);
-  assert.match(finalText, /window: 5h/);
-  assert.match(finalText, /resets_at: 2026-12-25T15:00:00\+00:00/);
-  assert.match(finalText, /manual-beta\n    status: low/);
-  assert.ok(res.lines.some((line) => line.includes("manual-alpha: low (91% of 5h, resets 2026-12-25T15:00:00+00:00)")));
+  assert.ok(finalText.includes("status: low"));
+  assert.ok(finalText.includes("used_percent: 91"));
+  assert.ok(finalText.includes("window: 5h"));
+  assert.ok(finalText.includes("resets_at: 2026-12-25T15:00:00+00:00"));
+  assert.ok(finalText.includes("manual-beta\n    status: low"));
+  assert.ok(res.stdout.includes("manual-alpha: low (91% of 5h, resets 2026-12-25T15:00:00+00:00)"));
 });
 
-test("injected sample preserves live error exhaustion when probe shows no recovery", (t) => {
+await test("injected sample preserves live error exhaustion when probe shows no recovery", (t) => {
   const home = sandbox(t);
   const file = join(home, "assets.yaml");
   const initial = [
@@ -326,21 +326,49 @@ test("injected sample preserves live error exhaustion when probe shows no recove
     samples,
   });
 
-  assert.equal(res.outcome, "handled");
+  assert.equal(res.status, "handled");
   assert.equal(res.exitCode, 4);
   const finalText = readFileSync(file, "utf8");
-  assert.match(finalText, /status: exhausted/);
-  assert.match(finalText, /exhausted_until: 2026-12-25T18:00:00\+00:00/);
+  assert.ok(finalText.includes("status: exhausted"));
+  assert.ok(finalText.includes("exhausted_until: 2026-12-25T18:00:00+00:00"));
 });
 
-test("defer-before-lock leaves argv unmutated, zero output, and creates no lockfile", (t) => {
-  const deferCases: ReadonlyArray<{ label: string; content?: string; argv: (f: string) => string[] }> = [
-    { label: "--init", content: OK_MANUAL_ASSETS, argv: (f) => ["--init", "--assets", f, "--now", NOW] },
-    { label: "--fresh", content: OK_MANUAL_ASSETS, argv: (f) => ["--fresh", "--assets", f, "--now", NOW] },
-    { label: "--capabilities", content: OK_MANUAL_ASSETS, argv: (f) => ["--capabilities", "--assets", f, "--now", NOW] },
-    { label: "--idempotency-key", content: OK_MANUAL_ASSETS, argv: (f) => ["--idempotency-key", "k1", "--assets", f, "--now", NOW] },
-    { label: "--available", content: OK_MANUAL_ASSETS, argv: (f) => ["--available", "claude:opus", "--assets", f, "--now", NOW] },
-    { label: "invalid --now", content: OK_MANUAL_ASSETS, argv: (f) => ["--assets", f, "--now", "not-a-date"] },
+await test("defer-before-lock leaves argv unmutated, zero output, and creates no lockfile", (t) => {
+  const deferCases: ReadonlyArray<{
+    label: string;
+    content?: string;
+    argv: (f: string) => string[];
+  }> = [
+    {
+      label: "--init",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--init", "--assets", f, "--now", NOW],
+    },
+    {
+      label: "--fresh",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--fresh", "--assets", f, "--now", NOW],
+    },
+    {
+      label: "--capabilities",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--capabilities", "--assets", f, "--now", NOW],
+    },
+    {
+      label: "--idempotency-key",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--idempotency-key", "k1", "--assets", f, "--now", NOW],
+    },
+    {
+      label: "--available",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--available", "claude:opus", "--assets", f, "--now", NOW],
+    },
+    {
+      label: "invalid --now",
+      content: OK_MANUAL_ASSETS,
+      argv: (f) => ["--assets", f, "--now", "not-a-date"],
+    },
     { label: "missing assets file", argv: (f) => ["--assets", f, "--now", NOW] },
     {
       label: "live probe required",
@@ -383,13 +411,17 @@ test("defer-before-lock leaves argv unmutated, zero output, and creates no lockf
     const snapshotArgv = [...argv];
 
     const res = runProbeCommand(argv, { env: makeEnv(home), home });
-    assert.equal(res.outcome, "defer", `${c.label}: expected defer`);
+    assert.equal(res.status, "defer", `${c.label}: expected defer`);
     assert.deepEqual(argv, snapshotArgv, `${c.label}: argv mutated`);
-    assert.deepEqual(readdirSync(home).filter((n) => n.includes(".lock")), [], `${c.label}: lockfile created`);
+    assert.deepEqual(
+      readdirSync(home).filter((n) => n.includes(".lock")),
+      [],
+      `${c.label}: lockfile created`,
+    );
   }
 });
 
-test("contention on lock K returns exit 1 with single action line", (t) => {
+await test("contention on lock K returns exit 1 with single action line", (t) => {
   const home = sandbox(t);
   const file = join(home, "assets.yaml");
   writeFileSync(file, EXPIRED_PROVIDER_ASSETS, { mode: 0o600 });
@@ -401,10 +433,10 @@ test("contention on lock K returns exit 1 with single action line", (t) => {
       home,
       wait: { timeout: 20, min: 5, max: 10 },
     });
-    assert.equal(res.outcome, "handled");
+    assert.equal(res.status, "handled");
     assert.equal(res.exitCode, 1);
-    assert.equal(res.lines.length, 1);
-    assert.match(res.lines[0] ?? "", /^action: another orch call is changing /);
+    assert.equal(res.stdout.trimEnd().split("\n").length, 1);
+    assert.ok(res.stdout.startsWith("action: another orch call is changing "));
     assert.equal(existsSync(assetsLockPath(target)), true);
   });
 });
