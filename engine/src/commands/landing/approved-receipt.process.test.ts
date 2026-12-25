@@ -12,10 +12,8 @@ import {
   type ChainState,
   type MergeChainPorts,
 } from "./entry-p8b.ts";
-import { PyOSError, PyUnicodeError, PyValueError } from "./forge/errors.ts";
-import { nodeStateFiles } from "./forge/state-files.ts";
-import type { Reminder } from "./ports.ts";
-import { hold } from "./stop.ts";
+import { hold, type Reminder } from "./entry.ts";
+import { nodeStateFiles, PyOSError, PyUnicodeError, PyValueError } from "./forge/entry.ts";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
 const NOW = { ms: Date.UTC(2026, 11, 24, 12, 30, 45), offsetMinutes: 0 };
@@ -131,7 +129,9 @@ function genAdjOps(rng: () => number, count: number): Record<string, unknown>[] 
         note: "Guard checks invariant",
         actor_role: pick(rng, roles),
       }));
-      const row: Record<string, unknown> = { run_id: pick(rng, ["r1", "r2", "r3", "bad id", null]) };
+      const row: Record<string, unknown> = {
+        run_id: pick(rng, ["r1", "r2", "r3", "bad id", null]),
+      };
       if (rng() < 0.7) row["_adjudications"] = adjs;
       if (rng() < 0.4) row["resolves"] = [pick(rng, ["r1", "r2", "bad resolve"])];
       return row;
@@ -140,7 +140,11 @@ function genAdjOps(rng: () => number, count: number): Record<string, unknown>[] 
   });
 }
 
-function genChainOps(rng: () => number, count: number, ledgerPath: string): Record<string, unknown>[] {
+function genChainOps(
+  rng: () => number,
+  count: number,
+  ledgerPath: string,
+): Record<string, unknown>[] {
   return Array.from({ length: count }, () => {
     const hasRev = rng() < 0.55;
     const chain: Record<string, unknown> = {
@@ -170,7 +174,7 @@ function genChainOps(rng: () => number, count: number, ledgerPath: string): Reco
   });
 }
 
-test("differential: 1,600 seeded adj + merge-chain ops match Python with 0 divergences", () => {
+void test("differential: 1,600 seeded adj + merge-chain ops match Python with 0 divergences", () => {
   const dir = mkdtempSync("/dev/shm/ao-p8b-rcpt-");
   const ledgerPath = join(dir, "ledger.jsonl");
   writeFileSync(ledgerPath, "");

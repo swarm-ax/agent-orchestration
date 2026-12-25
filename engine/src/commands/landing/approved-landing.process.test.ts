@@ -13,9 +13,8 @@ import {
   buildReceiptInputs,
   type ApprovedLandingPorts,
 } from "./entry-p8b.ts";
+import { hold, type JsonObject, type Prepared } from "./entry.ts";
 import { nodeStateFiles } from "./forge/state-files.ts";
-import type { JsonObject, Prepared } from "./ports.ts";
-import { hold } from "./stop.ts";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
 const NOW = { ms: Date.UTC(2026, 11, 24, 12, 30, 45), offsetMinutes: 0 };
@@ -137,7 +136,41 @@ ops = json.load(open(sys.argv[1], encoding="utf-8"))
 sys.stdout.write(json.dumps([op_approved(op) for op in ops]))
 `;
 
-function genApprovedOps(rng: () => number, count: number, ledgerPath: string, adpPath: string): Record<string, unknown>[] {
+function genParsed(rng: () => number): Record<string, unknown> {
+  const parsed: Record<string, unknown> = {};
+  if (rng() < 0.5) parsed["Review-attest"] = pick(rng, ["reviewer", "orchestrator-with-run-id"]);
+  if (rng() < 0.5) parsed["High risk"] = ["auth/**"];
+  if (rng() < 0.6) parsed["Land"] = "gh pr merge --squash";
+  if (rng() < 0.4) parsed["Merge-queue"] = "on";
+  if (rng() < 0.4) parsed["Merge-queue-checks"] = pick(rng, ["auto", "in-queue", null]);
+  if (rng() < 0.3) parsed["Merged-result check"] = ["pytest"];
+  if (rng() < 0.3) parsed["Merged-result env"] = ["CI"];
+  return parsed;
+}
+
+function genQualifying(rng: () => number): unknown {
+  const qualKind = pick(rng, ["none", "review", "exception"]);
+  if (qualKind === "none") return null;
+  if (qualKind === "review")
+    return { author: { role: "implementer" }, review: { run_id: pick(rng, ["r1", "", null]) } };
+  return {
+    author: { role: "implementer" },
+    exception: {
+      repo: "org/repo",
+      ref: "pr-42",
+      base: BASES[0],
+      head: HEADS[0],
+      approval: "https://ex",
+    },
+  };
+}
+
+function genApprovedOps(
+  rng: () => number,
+  count: number,
+  ledgerPath: string,
+  adpPath: string,
+): Record<string, unknown>[] {
   const catA = {
     models: [
       { id: "alpha-one", family: "alpha", provider: "p1", rating: 60 },
@@ -161,24 +194,8 @@ function genApprovedOps(rng: () => number, count: number, ledgerPath: string, ad
       { event: "review-round", run_id: "r2", result: "clean" },
     ];
     const readyIdx = pick(rng, [[0], [0, 1], []]);
-    const qualKind = pick(rng, ["none", "review", "exception"]);
-    const qualifying =
-      qualKind === "none"
-        ? null
-        : qualKind === "review"
-          ? { author: { role: "implementer" }, review: { run_id: pick(rng, ["r1", "", null]) } }
-          : {
-              author: { role: "implementer" },
-              exception: { repo: "org/repo", ref: "pr-42", base: BASES[0], head: HEADS[0], approval: "https://ex" },
-            };
-    const parsed: Record<string, unknown> = {};
-    if (rng() < 0.5) parsed["Review-attest"] = pick(rng, ["reviewer", "orchestrator-with-run-id"]);
-    if (rng() < 0.5) parsed["High risk"] = ["auth/**"];
-    if (rng() < 0.6) parsed["Land"] = "gh pr merge --squash";
-    if (rng() < 0.4) parsed["Merge-queue"] = "on";
-    if (rng() < 0.4) parsed["Merge-queue-checks"] = pick(rng, ["auto", "in-queue", null]);
-    if (rng() < 0.3) parsed["Merged-result check"] = ["pytest"];
-    if (rng() < 0.3) parsed["Merged-result env"] = ["CI"];
+    const qualifying = genQualifying(rng);
+    const parsed = genParsed(rng);
     const hasChain = rng() < 0.35;
     return {
       a: {
@@ -201,7 +218,9 @@ function genApprovedOps(rng: () => number, count: number, ledgerPath: string, ad
         : null,
       policy_source: pick(rng, [".agents/orchestration.md", null]),
       assets: {
-        preferences: { review: { attest: pick(rng, ["reviewer", "orchestrator-with-run-id", "invalid"]) } },
+        preferences: {
+          review: { attest: pick(rng, ["reviewer", "orchestrator-with-run-id", "invalid"]) },
+        },
       },
       harness: pick(rng, ["codex", "claude", null]),
       parsed,
@@ -219,7 +238,12 @@ function genApprovedOps(rng: () => number, count: number, ledgerPath: string, ad
       ready_idx: readyIdx,
       attested: readyIdx.map(() => (rng() < 0.5 ? { signal: { ok: true } } : null)),
       disclosure_rows: rng() < 0.12 ? [{ run_id: "r1", _adjudications: [adjObj] }] : [],
-      available: pick(rng, [null, [], ["p1:alpha-one"], ["p2:beta-one", "p1:alpha-one", "p3:unrated-one"]]),
+      available: pick(rng, [
+        null,
+        [],
+        ["p1:alpha-one"],
+        ["p2:beta-one", "p1:alpha-one", "p3:unrated-one"],
+      ]),
       catalog: pick(rng, [null, {}, catA]),
       head: HEADS[0],
       chain: hasChain ? { merges: [HEADS[1]] } : null,
@@ -229,7 +253,8 @@ function genApprovedOps(rng: () => number, count: number, ledgerPath: string, ad
       chain_hold: hasChain && rng() < 0.25,
       fu_catalog: pick(rng, [null, catA, { models: [] }]),
       fu_hold_hours: pick(rng, [0, 12, 24]),
-      fu_list: rng() < 0.45 ? [{ ref: "github.com/org/repo#42", kind: "resume", needs: "!alpha" }] : [],
+      fu_list:
+        rng() < 0.45 ? [{ ref: "github.com/org/repo#42", kind: "resume", needs: "!alpha" }] : [],
       fu_hold: rng() < 0.15 ? { ref: "current-task" } : null,
       fu_dec_hold: rng() < 0.35,
       fu_dec_action: pick(rng, ["land now", "land now; schedule wakeup at 14:00"]),
@@ -237,7 +262,7 @@ function genApprovedOps(rng: () => number, count: number, ledgerPath: string, ad
   });
 }
 
-test("differential: 2,000 seeded approvedLanding + receipt ops match Python with 0 divergences", () => {
+void test("differential: 2,000 seeded approvedLanding + receipt ops match Python with 0 divergences", () => {
   const dir = mkdtempSync("/dev/shm/ao-p8b-app-");
   const ledgerPath = join(dir, "ledger.jsonl");
   const adpPath = join(dir, "adapter.sh");
@@ -265,7 +290,9 @@ test("differential: 2,000 seeded approvedLanding + receipt ops match Python with
         const grants: Record<string, string> = {};
         const chainCalls: unknown[] = [];
         let passed = false;
-        let finished: { inputs: Record<string, unknown>; evidence: unknown; action: string } | null = null;
+        const finBox: {
+          val: { inputs: Record<string, unknown>; evidence: unknown; action: string } | null;
+        } = { val: null };
         const rows = c["rows"] as Record<string, unknown>[];
         const ready = (c["ready_idx"] as number[]).map((j) => rows[j] as Record<string, unknown>);
         const attested = new Map<Record<string, unknown>, unknown>();
@@ -275,12 +302,12 @@ test("differential: 2,000 seeded approvedLanding + receipt ops match Python with
         const prep: Prepared | null =
           c["prepared_state"] !== null
             ? {
-                item: { repo: "github.com/org/repo", itemId: "42", ref: "github.com/org/repo#42" },
+                item: { repo: "github.com/org/repo", itemId: "42" },
                 state: c["prepared_state"] as Prepared["state"],
               }
             : null;
         const ports: ApprovedLandingPorts = {
-          emit: (l) => lines.push(l),
+          emit: (l) => lines.push(...l.split("\n")),
           defer: () => undefined,
           realpath: (p) => fsFiles.realpath(p),
           setGrant: (k, v) => {
@@ -312,8 +339,9 @@ test("differential: 2,000 seeded approvedLanding + receipt ops match Python with
           },
           finishLanding: ({ repo, inputs, evidence, action, adapterAttestation }) => {
             passed = true;
-            finished = { inputs, evidence, action };
-            Object.assign(finished, { repo, att: adapterAttestation });
+            const rec = { inputs, evidence, action };
+            Object.assign(rec, { repo, att: adapterAttestation });
+            finBox.val = rec;
             return { rc: 0, action, recorded: null, lastReason: null, passed: true };
           },
           followupInputs: (cat) => ({
@@ -370,7 +398,9 @@ test("differential: 2,000 seeded approvedLanding + receipt ops match Python with
               qualifying: c["qualifying"] as never,
               ready,
             },
-            waivedVerification: (c["gate_inputs"] as Record<string, unknown>)["waived_verification"],
+            waivedVerification: (c["gate_inputs"] as Record<string, unknown>)[
+              "waived_verification"
+            ],
           },
           ports,
         );
@@ -384,21 +414,23 @@ test("differential: 2,000 seeded approvedLanding + receipt ops match Python with
             passed,
             manual_land: res.manualLand ?? null,
             reval: res.revalidatedChainState ? [...res.revalidatedChainState] : null,
-            finished,
+            finished: finBox.val,
             chain_calls: chainCalls,
           },
           expected[idx],
           `approved op ${idx}`,
         );
-        if (finished !== null) {
-          const fin = finished as { inputs: Record<string, unknown>; evidence: unknown; action: string };
+        const fin = finBox.val;
+        if (fin !== null) {
           assert.deepEqual(
             buildReceiptEvidence({
               qualifying: c["qualifying"] as never,
               ready,
               attested,
               rows,
-              waivedVerification: (c["gate_inputs"] as Record<string, unknown>)["waived_verification"],
+              waivedVerification: (c["gate_inputs"] as Record<string, unknown>)[
+                "waived_verification"
+              ],
               chain: c["chain"] as Record<string, unknown> | null,
             }),
             fin.evidence,
