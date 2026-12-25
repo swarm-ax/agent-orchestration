@@ -24,13 +24,6 @@ class GateDiff(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(gates.replay_path(path))
 
-    def test_engine_marker_alone_skips_replay(self):
-        self.assertFalse(gates.replay_path(f"{gates.SKILL}/engine-changes/0123456789ab"))
-        for path in (f"{gates.SKILL}/engine-changes/notes.md", f"{gates.SKILL}/engine-changes/0123456789ab/x",
-                     f"{gates.SKILL}/engine-changes/0123456789a"):
-            with self.subTest(path=path):
-                self.assertTrue(gates.replay_path(path))
-
     def test_replay_defaults_to_required(self):
         for path in ("unknown", "tools/future.py", "tests/fixtures/new-input.json",
                      "engine/../unknown", "engine//unknown",

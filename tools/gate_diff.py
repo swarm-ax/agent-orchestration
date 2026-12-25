@@ -43,7 +43,7 @@ def replay_path(path):
         return True
     # Replay runs the archived Python skill, with a synthetic Git checkout and
     # behaviour inputs. It never executes the engine or the repo's bin wrappers.
-    return not (path in NON_REPLAY_FILES or path.startswith(NON_REPLAY_TREES) or repo_common.engine_marker(path)
+    return not (path in NON_REPLAY_FILES or path.startswith(NON_REPLAY_TREES)
                 or (path.startswith(("docs/", "changes/")) and path.endswith(".md")))
 
 
@@ -58,7 +58,7 @@ def replay_needed(root, base):
             git(root, *diff, "--"),
             git(root, "ls-files", "--others", "--exclude-standard", "-z"),
         ))
-        return any(replay_path(path) for path in paths.decode().split("\0") if path)
+        return any(replay_path(p) and not repo_common.engine_marker_inert(root, p, start) for p in paths.decode().split("\0") if p)
     except (OSError, ValueError, subprocess.SubprocessError):
         return True
 
