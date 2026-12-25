@@ -14,6 +14,7 @@ import {
   handled,
   readArgs,
 } from "./result.ts";
+import { shorthandScope } from "./shorthand-scope.ts";
 import { finalCheckout, finalFlags } from "./verdict-range.ts";
 import { runVerdict } from "./verdict.ts";
 
@@ -89,9 +90,13 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   } catch {
     return deferNow("receipt state needs Python");
   }
-  return typeof found === "string"
-    ? handled(1, [action(found)])
-    : runVerdict(args, found, checkout);
+  if (typeof found === "string") return handled(1, [action(found)]);
+  if (!args.flags.has("--final-review")) {
+    const scoped = shorthandScope(ref, found, checkout);
+    if (scoped.status === "defer") deferNow(scoped.reason);
+    if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
+  }
+  return runVerdict(args, found, checkout);
 }
 
 export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {

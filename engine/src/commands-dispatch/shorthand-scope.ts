@@ -1,0 +1,188 @@
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { requireNoPlanTransfer } from "../commands-routing/select-subject.ts";
+import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
+import { repoOf, toplevel } from "../commands/ledger/log-repo.ts";
+import { ledgerLines } from "../commands/ledger/reader.ts";
+import { parseJson } from "../commands/selection/io.ts";
+import { preference, type YamlMap } from "../core/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { cleanRef } from "../projection/clean-ref.ts";
+
+const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
+const PLAIN_REF = pythonRegex(String.raw`^#?[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9._])?\Z`);
+const FLATTENED_ROUTE = pythonRegex(
+  String.raw`-(?:pull-requests|pulls?|merge_requests|issues)-`,
+  "i",
+);
+const SHORT_NUMBER = pythonRegex(String.raw`^(?:pr[-_]+|#)?0*([1-9][0-9]*|0)\Z`, "i");
+const DOUBTFUL_EDGE = pythonRegex(
+  String.raw`^[\s\x00-\x1f\x7f\u180e\ufeff]|[\s\x00-\x1f\x7f\u180e\ufeff]\Z`,
+);
+const SCOPE_REFUSAL = "pass the same --ref and repository used for select";
+
+type ScopeReceipt = {
+  row: Readonly<Record<string, unknown>>;
+  assets: YamlMap;
+  ledger: string;
+};
+
+type ScopeEnv = {
+  cwd: string;
+  repoRoot: string;
+  env?: Readonly<Record<string, string | undefined>> | undefined;
+};
+
+export type ShorthandScopeDecision =
+  | { status: "allow" }
+  | { status: "refuse"; message: string }
+  | { status: "defer"; reason: string };
+
+function defer(reason: string): never {
+  throw new Error(reason);
+}
+
+const hasDoubtfulTrimPath = (path: string): boolean =>
+  path
+    .split("/")
+    .some(
+      (segment) => segment !== "" && (segment.trim() !== segment || DOUBTFUL_EDGE.test(segment)),
+    );
+
+const ignoredEvent = (entry: Record<string, unknown>): boolean =>
+  entry.event === "gate" ||
+  entry.event === "usage" ||
+  entry.event === "quota-sample" ||
+  entry.component === "skill:agent-orchestration";
+
+const hasReceiptControl = (entry: Record<string, unknown>): boolean =>
+  Boolean(entry.cap_decision) ||
+  entry.blocking === true ||
+  Boolean(entry.pin) ||
+  Boolean(entry.pinned) ||
+  Boolean(entry.disputed_authorship) ||
+  Boolean(entry.author_conflict) ||
+  Boolean(entry.parent_conflict) ||
+  entry.result !== undefined ||
+  entry.findings !== undefined;
+
+const isPlainReceiptRow = (entry: Record<string, unknown>, runId: unknown): boolean => {
+  if (entry.event !== "select-receipt" || entry.run_id !== runId) return false;
+  if (hasReceiptControl(entry)) return false;
+  const identity = entry.ref_identity;
+  if (identity === undefined) return true;
+  return (
+    typeof identity === "object" &&
+    identity !== null &&
+    !Array.isArray(identity) &&
+    (identity as Record<string, unknown>).kind === "unverified"
+  );
+};
+
+function strings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (typeof value !== "object" || value === null) return [];
+  return Object.values(value).flatMap(strings);
+}
+
+function refMatcher(ref: string): (label: string) => boolean {
+  const digits = SHORT_NUMBER.exec(ref)?.[1];
+  if (digits !== undefined) {
+    const spelled = pythonRegex(String.raw`(?<![0-9])0*${digits}(?![0-9])`);
+    return (label) => spelled.test(label);
+  }
+  const stem = (ref.startsWith("#") ? ref.slice(1) : ref).toLowerCase();
+  return (label) => label.toLowerCase().includes(stem);
+}
+
+function labelMatches(
+  entryRef: unknown,
+  labels: readonly string[],
+  matches: (label: string) => boolean,
+): boolean {
+  if (typeof entryRef === "string" && cleanRef(entryRef) === null && matches("item")) return true;
+  return labels.some((label) => {
+    const cleaned = cleanRef(label);
+    return matches(label) || (cleaned !== null && matches(cleaned));
+  });
+}
+
+function implementationRow(entry: Record<string, unknown>): Record<string, unknown> {
+  const base = entry.base;
+  return typeof base === "string" ? { ...entry, base: base.trim().toLowerCase() } : entry;
+}
+
+function scanScopeLedger(
+  ledger: string,
+  receiptRunId: unknown,
+  ref: string,
+): Record<string, unknown>[] {
+  const matches = refMatcher(ref);
+  const implementations: Record<string, unknown>[] = [];
+  for (const { text } of ledgerLines(ledger, {})) {
+    const entry = parseJson(text) as Record<string, unknown> | null;
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry))
+      defer("ledger line needs Python");
+    if (entry.event === "identity-correction") defer("identity corrections need Python");
+    if (ignoredEvent(entry) || isPlainReceiptRow(entry, receiptRunId)) continue;
+    if (entry.event === "select-receipt" && entry.run_id === receiptRunId)
+      defer("receipt carries scope state");
+    if (entry.ref !== undefined && entry.ref !== null && typeof entry.ref !== "string")
+      defer("ledger ref needs Python");
+    const labels = [...strings(entry.ref), ...strings(entry.ref_identity)];
+    if (labels.some((label) => !ASCII.test(label) || label.includes("%")))
+      defer("ledger label needs Python");
+    if (labelMatches(entry.ref, labels, matches)) defer("other rows name the requested item");
+    if (entry.event === "implementation") implementations.push(implementationRow(entry));
+  }
+  return implementations;
+}
+
+function checkShorthandScope(
+  ref: string,
+  accepted: ScopeReceipt,
+  env: ScopeEnv,
+): ShorthandScopeDecision {
+  const { row, assets, ledger } = accepted;
+  if (row.exact_shorthand !== true) return { status: "allow" };
+  if (!PLAIN_REF.test(ref) || FLATTENED_ROUTE.test(ref)) defer("ref spelling needs Python");
+  if ((row.base ?? null) !== null || (row.head ?? null) !== null) defer("a final range receipt");
+  if (row.role === "orchestrator") defer("orchestrator receipt");
+  if (preference(assets, "review.repo_transfers") !== undefined) defer("repository transfers");
+  const vars = env.env ?? defer("no environment");
+  if (Object.keys(vars).some((name) => name.startsWith("GIT_")))
+    defer("git environment needs Python");
+  if (hasDoubtfulTrimPath(env.cwd) || hasDoubtfulTrimPath(env.repoRoot))
+    defer("checkout path needs Python");
+  const where = { cwd: env.cwd, env: vars };
+  const top = toplevel(where);
+  if (
+    realpathSync.native(top ?? resolve(env.cwd)) !==
+    realpathSync.native(resolve(env.cwd, env.repoRoot))
+  )
+    defer("checkout root needs Python");
+  const implementations = scanScopeLedger(ledger, row.run_id, ref);
+  if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
+  if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
+  const aliases = repoAliases(assets);
+  const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
+  return repoOf("", where, alias) === row.repo
+    ? { status: "allow" }
+    : { status: "refuse", message: SCOPE_REFUSAL };
+}
+
+export function shorthandScope(
+  ref: string,
+  accepted: ScopeReceipt,
+  env: ScopeEnv,
+): ShorthandScopeDecision {
+  try {
+    return checkShorthandScope(ref, accepted, env);
+  } catch (error) {
+    return {
+      status: "defer",
+      reason: error instanceof Error ? error.message : "shorthand scope needs Python",
+    };
+  }
+}
