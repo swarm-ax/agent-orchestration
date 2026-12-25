@@ -10,8 +10,10 @@
 // whole run of them that Python's second run showed. Nothing else is, and a second run unlike the
 // first excuses nothing. Python's second run is normalized with its own, later window, and the
 // first runs with theirs.
-// Given aliases, as on a chain whose copies keep their own ids, the engine's side reads its ids as
-// the ones they stand for, and each id both sides made, by its mark, is added to them.
+// On a chain, whose copies keep their own ids, the engine's side reads its ids as the ones they
+// stand for, but for one the call was given, and an id only Python's copy holds as none. Only a
+// call alike throughout, with no second run, pairs each id both sides made at the same place, and
+// an id paired before keeps its pair.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -152,11 +154,19 @@ function differences(sides: Sides, loose = false): Difference[] {
   });
 }
 
+/** On a chain: the ids the engine's copy made, each with the one Python's copy holds in its place,
+ *  and the ids the call was given. */
+export interface Chain {
+  readonly aliases: Map<string, string>;
+  readonly given: ReadonlySet<string>;
+}
+
 /** The differences of one call; `window` is null when both sides ran with the same `--now`, and
  *  `ids` holds the UUIDs the call found, as `uuids` gives them from the copy and the arguments.
  *  With `again`, Python's second run, alike to its first but for how its marks show, a mark the
- *  engine shows as that run does is excused; its `againWindow` normalizes only that run. With
- *  `aliases`, the engine's ids read as the ones they stand for, and the call's new pairs join them. */
+ *  engine shows as that run does is excused; its `againWindow` normalizes only that run. On a
+ *  `chain`, the engine's ids read as the ones they stand for, and a call alike throughout adds its
+ *  pairs. */
 export function compareCall(
   python: Side,
   engine: Side,
@@ -164,7 +174,7 @@ export function compareCall(
   ids: ReadonlySet<string>,
   again?: Side,
   againWindow: Window | null = window,
-  aliases?: Map<string, string>,
+  chain?: Chain,
 ): Difference[] {
   const normalizer = (span = window) => new Normalizer(span, ids);
   // How Python's second run differs from its first other than in how a mark shows.
@@ -174,13 +184,17 @@ export function compareCall(
       true,
     );
   const steady = again !== undefined && unlike(again).length === 0 ? again : undefined;
-  const [ours, theirs] = [normalizer(), new Normalizer(window, ids, aliases)];
+  // An id the call was given is one both sides must show as given.
+  const read = chain && new Map([...chain.aliases].filter(([, id]) => !chain.given.has(id)));
+  const [ours, theirs] = [normalizer(), new Normalizer(window, ids, read)];
   const found = differences([python, ours, engine, theirs, steady, normalizer(againWindow)]);
-  if (aliases === undefined) return found;
+  if (chain === undefined || again !== undefined || found.length > 0) return found;
+  // Alike throughout, each side's k-th new id first shows where the other's does.
   const marks = new Map([...ours.made].map(([id, mark]) => [mark, id]));
   for (const [id, mark] of theirs.made) {
     const stands = marks.get(mark);
-    if (stands !== undefined && stands !== id) aliases.set(id, stands);
+    if (stands !== undefined && stands !== id && !chain.aliases.has(id))
+      chain.aliases.set(id, stands);
   }
   return found;
 }

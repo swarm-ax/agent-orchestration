@@ -1,11 +1,11 @@
 // #617 twin replay T1: the rules that hide what two runs of one call cannot share, and nothing else.
 // A time counts only inside the call's window, and only for a form that takes no `--now`; it becomes
-// `<now:shape>`, which keeps its precision, zone and unit. A UUID, or a random key in its 32-digit
-// form (a version 4 UUID without dashes, as `idempotency_key` holds), that the call found (in the
-// copy or its arguments) keeps its value; one it made becomes `<id#k>` in the order one side first
-// shows it. On a chain, an id the engine's copy holds for one in Python's reads as Python's. A JSON
-// `pid` integer becomes `<pid>`. Each rule reads only the text the rules before it left, and what it
-// rewrites becomes a mark that keeps its unit.
+// `<now:shape>`, which keeps its precision, zone and unit. A UUID the call found (in the copy or its
+// arguments) keeps its value; one it made becomes `<id#k>` in the order one side first shows it. A
+// JSON `pid` integer becomes `<pid>`. Each rule reads only the text the rules before it left, and
+// what it rewrites becomes a mark that keeps its unit.
+// On a chain, an id the engine's copy holds for one in Python's reads as Python's, and one only
+// Python's copy holds as none.
 
 /** The call's run, in milliseconds since the epoch, from the first side's start to the last's end. */
 export interface Window {
@@ -16,9 +16,10 @@ export interface Window {
 const SLACK = 1000;
 const ISO = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})?/gu;
 const EPOCH = /\b1\d{9}(\d{3})?(\.\d{1,9})?\b/gu;
-const UUID =
-  /\b(?:[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}|[\da-f]{12}4[\da-f]{3}[89ab][\da-f]{15})\b/giu;
+const UUID = /\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/giu;
 const PID = /(?<="pid"\s*:\s*)(?:0|[1-9]\d*)(?![.\deE])/gu;
+/** What an id only Python's copy holds reads as on the engine's side. */
+const FOREIGN = "<foreign id>";
 
 /** A value the normalizer rewrote, by its unit (`s`, `ms`, `iso` and its zone, `id` or `pid`), and
  *  as it shows it. */
@@ -59,6 +60,7 @@ export class Normalizer {
   readonly #window: Window | null;
   readonly #found: ReadonlySet<string>;
   readonly #aliases: ReadonlyMap<string, string>;
+  readonly #foreign: ReadonlySet<string>;
 
   /** `found` holds, in lower case, the UUIDs the call did not make; `aliases` maps one this side's
    *  copy holds to the one it stands for. */
@@ -70,6 +72,7 @@ export class Normalizer {
     this.#window = window;
     this.#found = found;
     this.#aliases = aliases;
+    this.#foreign = new Set(aliases.values());
   }
 
   /** The UUIDs this side made, in lower case, with the mark each became. */
@@ -82,10 +85,13 @@ export class Normalizer {
     return window !== null && ms >= window.start - SLACK && ms <= window.end + SLACK;
   }
 
-  /** The id `id` stands for, in the case `id` shows, or `id` itself. */
+  /** The id `id` stands for, in its case, or `id` itself in mixed case or without one; an id another
+   *  stands for is foreign. */
   #alias(id: string): string {
-    const alias = this.#aliases.get(id.toLowerCase());
-    return alias === undefined || id === id.toLowerCase() ? (alias ?? id) : alias.toUpperCase();
+    const key = id.toLowerCase();
+    const alias = this.#aliases.get(key);
+    if (alias === undefined) return this.#foreign.has(key) ? FOREIGN : id;
+    return id === key ? alias : id === id.toUpperCase() ? alias.toUpperCase() : id;
   }
 
   #id(found: string): Mark | undefined {

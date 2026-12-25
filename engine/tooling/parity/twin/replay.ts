@@ -276,7 +276,9 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     state.takes.set(command, pinned);
   }
   const argv = pinNow(words, pinned, options.now);
-  for (const id of uuids(argv.join("\n"))) ids.add(id);
+  const given = new Set(uuids(argv.join("\n")));
+  for (const id of given) ids.add(id);
+  const chain = aliases && { aliases, given };
   const start = Date.now();
   const ran = timed(state, "python", () => onPython(work.python, argv));
   // A box that never started Python (its folder is not in the box) leaves nothing to compare.
@@ -294,14 +296,14 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     exit: exit ?? -1,
   });
   const compared = (answered: EngineOutput) =>
-    compareCall(ours, theirs(answered), window, ids, undefined, undefined, aliases);
+    compareCall(ours, theirs(answered), window, ids, undefined, undefined, chain);
   let result = verdictOf(output, unchanged, compared, handed);
   let again: string[] = [];
   // A first run cut tells nothing about what Python repeats, so its divergence stands.
   const reran = result.verdict === "diverged" && output?.deferred === false && ran.started;
   if (reran) {
     const second = secondRun(state, onPython, argv, (steady) =>
-      compareCall(ours, theirs(output), window, ids, steady, since(window, start), aliases),
+      compareCall(ours, theirs(output), window, ids, steady, since(window, start), chain),
     );
     again = second.touched;
     if (second.left?.length === 0)
