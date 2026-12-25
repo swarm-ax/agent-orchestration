@@ -46,6 +46,9 @@ export const PORTED_COMMANDS: readonly string[] = [
   "operator-turn",
 ];
 
+/** Release exclusions: ported commands kept on Node until their native compiler gaps clear. */
+export const NODE_SLICES: readonly string[] = ["review-round"];
+
 export type Env = Readonly<Record<string, string | undefined>>;
 
 export interface RouteContext {
@@ -169,7 +172,7 @@ export function routeCommands(commands: readonly string[], ctx: RouteContext): R
   const settings = runtimeSettings(ctx.assets, ctx.env);
   const split = splitOverrides(preference(ctx.assets, "runtime.slice_overrides"), known);
   const nativeOn = settings.native && ctx.nativeAvailable;
-  const sliced = resolveSlices(split.rest, ctx.nodeSlices, nativeOn, registry);
+  const sliced = resolveSlices(split.rest, ctx.nodeSlices ?? NODE_SLICES, nativeOn, registry);
   const warnings = settings.error === null ? sliced.warnings : [settings.error, ...sliced.warnings];
   const daemonAllowed = ctx.env.AO_NO_DAEMON !== "1";
   const routes: Record<string, CommandRoute> = {};

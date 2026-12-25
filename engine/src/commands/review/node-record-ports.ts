@@ -79,7 +79,7 @@ export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTur
       },
     );
   } catch (error) {
-    if (error instanceof h.Defer) throw error;
+    if (error instanceof h.Defer || h.deferralReason(error) !== undefined) throw error;
   } finally {
     dryRecord = false;
   }

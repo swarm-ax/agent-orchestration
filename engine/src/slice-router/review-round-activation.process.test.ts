@@ -16,10 +16,12 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import {
+  NODE_SLICES,
   PORTED_COMMANDS,
   SLICE_B_COMMANDS,
   dispatchSliceB,
   isSliceB,
+  routeCommand,
   type RouteContext,
   type SliceBContext,
 } from "./entry.ts";
@@ -94,13 +96,54 @@ const readRows = (ledger: string): Record<string, unknown>[] =>
         .filter((l) => l !== "")
         .map((l) => JSON.parse(l) as Record<string, unknown>);
 
-void test("PORTED_COMMANDS and SLICE_B_COMMANDS include review-round, and stages/shadow exclude it", () => {
+void test("PORTED_COMMANDS and SLICE_B_COMMANDS include review-round, NODE_SLICES excludes it from native, and stages/shadow exclude it", () => {
   assert.ok(PORTED_COMMANDS.includes("review-round"), "PORTED_COMMANDS must include review-round");
   assert.ok(
     (SLICE_B_COMMANDS as readonly string[]).includes("review-round"),
     "SLICE_B_COMMANDS must include review-round",
   );
   assert.equal(isSliceB("review-round"), true);
+  assert.ok(
+    NODE_SLICES.includes("review-round"),
+    "NODE_SLICES must include review-round while slice-b-native defers it",
+  );
+  assert.equal(NODE_SLICES.includes("scope"), false, "scope stays native");
+  const tsAssets = { preferences: { runtime: { engine: "ts" } } };
+  const both = routeCommand("review-round", {
+    assets: tsAssets,
+    env: {},
+    nativeAvailable: true,
+    nodeAvailable: true,
+  });
+  assert.equal(both.runtime, "node");
+  assert.ok(both.reason.includes("node_slices"), both.reason);
+  const forcedNative = routeCommand("review-round", {
+    assets: {
+      preferences: { runtime: { engine: "ts", slice_overrides: { "review-round": "native" } } },
+    },
+    env: {},
+    nativeAvailable: true,
+    nodeAvailable: true,
+  });
+  assert.equal(forcedNative.runtime, "node");
+  assert.ok(forcedNative.reason.includes("node_slices"), forcedNative.reason);
+  const nativeOnly = routeCommand("review-round", {
+    assets: tsAssets,
+    env: {},
+    nativeAvailable: true,
+    nodeAvailable: false,
+  });
+  assert.equal(nativeOnly.runtime, "python-bridge");
+  assert.ok(nativeOnly.reason.includes("node_slices"), nativeOnly.reason);
+  assert.equal(
+    routeCommand("scope", {
+      assets: tsAssets,
+      env: {},
+      nativeAvailable: true,
+      nodeAvailable: false,
+    }).runtime,
+    "native",
+  );
   assert.equal(approved(["review-round", "--self", "--ref", "PR-1", "--run-id", "s1"]), false);
   assert.equal(
     due(

@@ -22,6 +22,7 @@ import { captureDispatch, lossy, lossyEnvironment, type Captured } from "../disp
 import { failureNote } from "./failure-note.ts";
 import { recordCall, type Outcome } from "./record.ts";
 import {
+  NODE_SLICES,
   PORTED_COMMANDS,
   runtimeSettings,
   type Env,
@@ -70,6 +71,8 @@ export interface WireOptions extends Hosting {
   random?: () => number;
   /** For tests of the engine's own answer; defaults to the constant list in `stages.ts`. */
   proven?: ReadonlySet<string>;
+  /** Release exclusions: commands whose native build has a compiler gap. Defaults to `NODE_SLICES`. */
+  nodeSlices?: readonly string[];
 }
 
 const ported = new Set<string>(PORTED_COMMANDS);
@@ -377,6 +380,7 @@ export async function runPorted(
       env,
       nativeAvailable: options.native,
       nodeAvailable: options.node,
+      nodeSlices: options.nodeSlices ?? NODE_SLICES,
     };
     const handled = await answer(argv, options, { route, env, cwd, ...call });
     if (handled !== undefined) return handled;

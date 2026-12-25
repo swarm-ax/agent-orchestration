@@ -71,7 +71,7 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     try {
       w();
     } catch (e) {
-      if (e instanceof h.Defer) throw e;
+      if (e instanceof h.Defer || h.deferralReason(e) !== undefined) throw e;
     } finally {
       dry = false;
     }

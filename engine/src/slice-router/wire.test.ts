@@ -48,6 +48,7 @@ await test("a handled command writes its output and returns its exit code", asyn
     env,
     nativeAvailable: true,
     nodeAvailable: false,
+    nodeSlices: ["review-round"],
   });
 });
 

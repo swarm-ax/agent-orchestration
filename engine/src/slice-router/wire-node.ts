@@ -1,4 +1,5 @@
 import { dispatchAndWait } from "../dispatcher.ts";
+import { NODE_SLICES } from "./router.ts";
 import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
 /** Node source: Slice A, Slice B and Slice C. The handlers load only after the settings opt in. */
@@ -27,4 +28,4 @@ export const runNodePorted = (
   argv: readonly string[],
   more?: Partial<WireOptions>,
 ): Promise<number | undefined> =>
-  runPorted(argv, { native: false, node: true, load, follow, ...more });
+  runPorted(argv, { native: false, node: true, nodeSlices: NODE_SLICES, load, follow, ...more });

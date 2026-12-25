@@ -14,6 +14,10 @@ import {
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { parseReviewRound } from "../shared/namespace.ts";
+import { deferralReason, deferNow } from "../shared/result.ts";
+import { nodeCapDecideHooks, nodeRecordPorts, runNodeRecord } from "./entry.ts";
+
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
 const CLI = new URL("../../cli.ts", import.meta.url).pathname;
@@ -346,4 +350,146 @@ await test("R1 F2: unnormalized refs (feat/x, fix login) keep raw ref_identity.l
   ]);
   assert.equal(tsCol2.status, pyCol2.status);
   assert.equal(tsCol2.stdout, pyCol2.stdout);
+});
+
+await test("Check #67: dry-run catch rethrows Deferral (deferNow) before makedirs/lock in record and cap", () => {
+  const repo = makeRepo("c67-deferral");
+  const assetsYaml = "preferences:\n  review:\n    max_rounds: 1\n    on_cap: final-review\n";
+  const box = makeBox("c67-deferral", assetsYaml);
+  const missingDir = join(TEMP, "c67-uncreated-record");
+  const missingLedger = join(missingDir, "nested/ledger.jsonl");
+
+  const parsed = parseReviewRound(
+    [
+      "review-round",
+      "--ref",
+      "PR-67",
+      "--run-id",
+      "r1",
+      "--result",
+      "clean",
+      "--base",
+      repo.base,
+      "--head",
+      repo.head,
+      "--evidence",
+      "ev1",
+      "--repo-dir",
+      repo.cwd,
+      "--ledger",
+      missingLedger,
+      "--now",
+      "2026-12-25T10:00:00Z",
+    ],
+    { cwd: repo.cwd, home: box.env.HOME },
+  );
+  assert.equal(parsed.status, "ok");
+  const inp = {
+    path: missingLedger,
+    record: {
+      event: "review-round",
+      repo: "demo",
+      ref: "PR-67",
+      run_id: "r1",
+      role: "reviewer",
+      result: "clean",
+      base: repo.base,
+      head: repo.head,
+      dirty: false,
+      evidence: ["ev1"],
+    },
+    now: "2026-12-25T10:00:00Z",
+    selfLimit: 2,
+    aliases: new Map<string, string>(),
+    rebaseFrom: undefined,
+    mergeFrom: undefined,
+    options: { max_rounds: 1, max_self_passes: 2 },
+    adjudicate: false,
+    coordinates: { base: repo.base, head: repo.head },
+    writing: () => undefined,
+    beforeWrite: () => undefined,
+  };
+  const basePorts = nodeRecordPorts(inp, {
+    a: parsed.namespace,
+    repoDir: repo.cwd,
+    repo: "demo",
+    assets: { map: new Map(), text: assetsYaml },
+    env: box.env,
+    cwd: repo.cwd,
+    print: () => undefined,
+    retry: () => "",
+  });
+  let makedirsCalls = 0;
+  let lockCalls = 0;
+  let recordCaught: unknown;
+  try {
+    runNodeRecord(inp, {
+      ...basePorts,
+      makedirs: () => {
+        makedirsCalls++;
+      },
+      locks: {
+        lock: (_p, w) => {
+          lockCalls++;
+          return w();
+        },
+      },
+      entries: () => deferNow("simulated record Deferral"),
+    });
+  } catch (err) {
+    recordCaught = err;
+  }
+  assert.equal(
+    deferralReason(recordCaught),
+    "simulated record Deferral",
+    `expected Deferral to escape dry-run, got ${String(recordCaught)}`,
+  );
+  assert.equal(makedirsCalls, 0, "makedirs must never run on Deferral");
+  assert.equal(lockCalls, 0, "lock must never run on Deferral");
+  assert.equal(existsSync(missingDir), false, "record dir must not exist");
+
+  const capMissingDir = join(TEMP, "c67-uncreated-cap");
+  const capLedger = join(capMissingDir, "nested/ledger.jsonl");
+  const capParsed = parseReviewRound(
+    [
+      "review-round",
+      "--ref",
+      "PR-67",
+      "--cap",
+      "--repo-dir",
+      repo.cwd,
+      "--ledger",
+      capLedger,
+      "--now",
+      "2026-12-25T10:00:00Z",
+    ],
+    { cwd: repo.cwd, home: box.env.HOME },
+  );
+  assert.equal(capParsed.status, "ok");
+  const hooks = nodeCapDecideHooks(
+    {
+      a: capParsed.namespace,
+      root: repo.cwd,
+      repo: "demo",
+      ref: "PR-67",
+      path: capLedger,
+      assets: { map: new Map(), text: assetsYaml },
+      options: { max_rounds: 1, on_cap: "final-review" },
+      now: "2026-12-25T10:00:00Z",
+      out: { print: () => undefined, write: () => undefined, commit: () => undefined },
+    },
+    { env: box.env, cwd: repo.cwd, print: () => undefined },
+  );
+  let capCaught: unknown;
+  try {
+    hooks.lock(() => deferNow("simulated cap Deferral"));
+  } catch (err) {
+    capCaught = err;
+  }
+  assert.equal(
+    deferralReason(capCaught),
+    "simulated cap Deferral",
+    `expected cap Deferral to escape dry-run, got ${String(capCaught)}`,
+  );
+  assert.equal(existsSync(capMissingDir), false, "cap dir/lockfile must not exist on Deferral");
 });
