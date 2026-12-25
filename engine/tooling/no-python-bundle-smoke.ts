@@ -209,12 +209,14 @@ function main(): number {
   }
   const checkRoot = process.env.AO_SMOKE_SELF_CHECK_ROOT ?? "/";
   const checkPath = process.env.AO_SMOKE_SELF_CHECK_PATH ?? process.env.PATH ?? "/usr/bin:/bin";
-  const found = selfCheck(checkRoot, checkPath);
+  const found = selfCheck(checkRoot, checkPath, process.env.AO_SMOKE_SELF_CHECK_SH ?? "/bin/sh");
   if (found.length > 0) {
     console.error(`FAIL self-check: python interpreter present: ${found.join(", ")}`);
     return 1;
   }
-  console.log(`PASS self-check: no python interpreter in ${checkRoot} or PATH`);
+  console.log(
+    `PASS self-check: no python interpreter in ${checkRoot} (-xdev) or PATH (other mounts such as /__t are unreachable via sandbox PATH=binDir)`,
+  );
   const scratch = fs.mkdtempSync(join(tmpdir(), "ao-no-py-"));
   try {
     const sb = setupSandbox(scratch, args.bundle, args.launcher);

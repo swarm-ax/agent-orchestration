@@ -69,7 +69,7 @@ export const COMMANDS: readonly CommandCase[] = [
   },
 ];
 
-export function selfCheck(root: string, pathEnv: string): string[] {
+export function selfCheck(root: string, pathEnv: string, shBin = "/bin/sh"): string[] {
   const hits = new Set<string>();
   const f = spawnSync("find", [root, "-xdev", "-name", "python*", "-type", "f", "-perm", "/111"], {
     encoding: "utf8",
@@ -77,13 +77,19 @@ export function selfCheck(root: string, pathEnv: string): string[] {
     killSignal: "SIGKILL",
   });
   if (f.error) return [`find failed: ${f.error.message}`];
-  const c = spawnSync("/bin/sh", ["-c", 'for p in python python3; do command -v "$p"; done'], {
-    env: { PATH: pathEnv },
-    encoding: "utf8",
-    timeout: 5_000,
-    killSignal: "SIGKILL",
-  });
+  if (f.status !== 0)
+    return [`find exited ${String(f.status)}: ${firstLine(f.stderr) || "signal or timeout"}`];
+  const c = spawnSync(
+    shBin,
+    [
+      "-c",
+      'for p in python python3; do out=$(command -v "$p"); rc=$?; if [ "$rc" -eq 0 ]; then printf "%s\\n" "$out"; elif [ "$rc" -ne 1 ] && [ "$rc" -ne 127 ]; then exit "$rc"; fi; done',
+    ],
+    { env: { PATH: pathEnv }, encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL" },
+  );
   if (c.error) return [`command -v failed: ${c.error.message}`];
+  if (c.status !== 0)
+    return [`command -v exited ${String(c.status)}: ${firstLine(c.stderr) || "signal or timeout"}`];
   for (const line of `${f.stdout}\n${c.stdout}`.split(/\r?\n/u))
     if (line.trim() !== "") hits.add(line.trim());
   return [...hits].toSorted();

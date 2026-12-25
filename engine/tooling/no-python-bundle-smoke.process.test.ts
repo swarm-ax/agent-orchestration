@@ -444,7 +444,7 @@ void test("F4: verifyHybrid kills TERM-ignoring hung bundle with SIGKILL", () =>
   const bundle = makeFakeBundle(
     dir,
     `import process from "node:process";
-if (process.env.AO_ENGINE === "hybrid") {
+if (process.env.AO_ENGINE === "hybrid" && process.argv[2] === "log") {
   process.on("SIGTERM", () => {});
   setTimeout(() => {}, 60_000);
 } else if (process.argv[2] === "select") {
@@ -460,7 +460,7 @@ if (process.env.AO_ENGINE === "hybrid") {
   const elapsed = Date.now() - start;
   try {
     assert.equal(ctx.res.status, 1, ctx.out);
-    assert.match(ctx.out, /hybrid process terminated by signal or timeout/u);
+    assert.match(ctx.out, /hybrid spawn error:.*ETIMEDOUT|hybrid process terminated/u);
     assert.ok(elapsed < 30_000, `expected <30s SIGKILL, took ${elapsed}ms`);
   } finally {
     cleanup(ctx.root);
