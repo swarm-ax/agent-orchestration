@@ -342,5 +342,5 @@ def tail_invalidates(core, *, repos, refs, nums, aliases, assets, runs=()):
             return True
         run_vals = (*(row.get(k) for k in ("run_id", "worker_run", "selection", "review_run")), *(row["resolves"] if isinstance(row.get("resolves"), list) else ()))
         vals = [v for v in (ref_s, *(ri.get(k) for k in ("item_id", "local_id", "claim") if isinstance(ri, dict)), *(li or ())) if isinstance(v, str) and v]
-        return any(core._runs.key(v) in t_runs for v in run_vals) or (bool(t_nums) and any((m.lstrip("0") or "0") in t_nums for v in vals for m in re.findall(r"\d+", v))) or (core._alias_repo(repo, aliases) in t_repos and (ev == "retro" or not ref_s or any(k in t_refs for v in vals for k in (core._clean_ref(v), core._ledger_ref_key(v)) if k)))
+        return any(core._runs.key(v) in t_runs for v in run_vals) or (bool(t_nums) and any((m.lstrip("0") or "0") in t_nums for v in vals for m in re.findall(r"\d+", v))) or (core._alias_repo(repo, aliases) in t_repos and (ev == "retro" or not t_nums or not re.search(r"(?:^|[#/-])\d+(?:$|[/?#])", ref_s) or any(k in t_refs for v in vals for k in (core._clean_ref(v), core._ledger_ref_key(v)) if k)))
     return invalidates

@@ -430,7 +430,7 @@ def ledger_revision(store):
 def landing_invalidates(core, a, preflight, policy, snap):
     state = core._sibling_module("orch_identity_shadow_router")._active_state(core)
     refs = [r for r in (policy.ref, (policy.legacy_item or {}).get("ref"), *vars(a).get("_linked_issues", ()), *(preflight.prepared.state.get("linked_issues", ()) if preflight.prepared else ()), *(state.context.get("linked_issue_live_links") or () if state else ())) if isinstance(r, str) and r]
-    nums = {m for r in refs for m in re.findall(r"\d+", r.rpartition("#")[2] if "#" in r else r)}
+    nums = {m for r in refs for m in re.findall(r"(?:^|[#/-])(\d+)(?:$|[/?#])", r.rpartition("#")[2] if "#" in r else r)}
     runs = [(policy.attestation or {}).get("run_id"), *(it.entry.run_id for it in (state.bundle.snapshot.candidates if state and state.bundle else ()))]
     if snap and snap._loaded and nums:
         runs.extend(row.get(k) for _, row in snap._entries if any(m in nums for m in re.findall(r"\d+", str(row.get("ref") or ""))) for k in ("run_id", "worker_run", "selection", "review_run"))

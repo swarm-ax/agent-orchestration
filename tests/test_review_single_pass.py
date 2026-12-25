@@ -569,12 +569,39 @@ class TailInvalidatesAndLandingRecheckTest(LandingAdapterFixture, unittest.TestC
             with self.subTest(relevant=label):
                 self.assertTrue(inv(row))
 
-        # Non-numeric ref in same repo-alias group -> relevant
-        inv_non_num = adm.tail_invalidates(
-            orch, repos=("demo",), refs=("feature-x",), nums=(), aliases={"demo-old": "demo"}, assets={}, runs=(),
+        # Same-repo fail-closed rules: missing ref, empty-string ref, and ambiguous/non-numeric local refs (both directions)
+        for ev in ("select", "select-receipt", "retro", "review-round", "complete"):
+            with self.subTest(same_repo_no_ref=ev):
+                self.assertTrue(inv({"event": ev, "repo": "demo", "run_id": "other"}))
+                self.assertTrue(inv({"event": ev, "repo": "demo-old", "run_id": "other"}))
+            with self.subTest(same_repo_empty_ref=ev):
+                self.assertTrue(inv({"event": ev, "repo": "demo", "ref": "", "run_id": "other"}))
+                self.assertTrue(inv({"event": ev, "repo": "demo-old", "ref": "   ", "run_id": "other"}))
+        for ev in ("review-round", "complete", "dispatch-check", "review-cap", "implementation"):
+            with self.subTest(other_repo_missing_ref=ev):
+                self.assertTrue(inv({"event": ev, "repo": "other-repo", "run_id": "other"}))
+                self.assertTrue(inv({"event": ev, "repo": "other-repo", "ref": "", "run_id": "other"}))
+
+        # Ambiguous local refs in same repo (prefix-overlap feat/x vs feat/x2 both ways, and non-numeric local refs)
+        inv_fx2 = adm.tail_invalidates(
+            orch, repos=("demo",), refs=("feat/x2",), nums=("2",), aliases={"demo-old": "demo"}, assets={}, runs=(),
         )
-        self.assertTrue(inv_non_num({"event": "review-round", "repo": "demo-old", "ref": "feature-x"}))
-        self.assertFalse(inv_non_num({"event": "review-round", "repo": "demo-old", "ref": "feature-y"}))
+        inv_fx = adm.tail_invalidates(
+            orch, repos=("demo",), refs=("feat/x",), nums=(), aliases={"demo-old": "demo"}, assets={}, runs=(),
+        )
+        self.assertTrue(inv_fx2({"event": "review-round", "repo": "demo", "ref": "feat/x"}))
+        self.assertTrue(inv_fx2({"event": "review-round", "repo": "demo-old", "ref": "feat/x"}))
+        self.assertTrue(inv_fx({"event": "review-round", "repo": "demo", "ref": "feat/x2"}))
+        self.assertTrue(inv_fx({"event": "review-round", "repo": "demo-old", "ref": "feat/x2"}))
+        self.assertTrue(inv_fx({"event": "review-round", "repo": "demo-old", "ref": "feature-y"}))
+        self.assertTrue(inv_fx({"event": "review-round", "repo": "demo", "ref": "github.com/org/demo#999"}))
+        self.assertTrue(inv({"event": "review-round", "repo": "demo", "ref": "feat/x"}))
+        self.assertTrue(inv({"event": "review-round", "repo": "demo-old", "ref": "feat/x2"}))
+        self.assertFalse(inv_fx({"event": "review-round", "repo": "other-repo", "ref": "feature-y"}))
+        inv_ref_only = adm.tail_invalidates(
+            orch, repos=("demo",), refs=("github.com/org/demo#42", "github.com/org/demo#55"), nums=("42",), aliases={"demo-old": "demo"}, assets={}, runs=(),
+        )
+        self.assertTrue(inv_ref_only({"event": "review-round", "repo": "demo-old", "ref": "github.com/org/demo#55"}))
 
         # Branch C: globals, capacity*, unknown/missing/unhashable event -> relevant
         for ev in (*sorted(branch_c), "future-event", None, 123, []):
