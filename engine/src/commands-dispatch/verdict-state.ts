@@ -9,7 +9,7 @@ import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.t
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
 import { checkRetro, underRetroLock } from "./verdict-retro.ts";
-import { localSubjectOf, PULL, subjectOf, type Subject } from "./verdict-subject.ts";
+import { localSubjectOf, PULL, sameIdentity, subjectOf, type Subject } from "./verdict-subject.ts";
 
 export { checkRetro, underRetroLock };
 export type WorkerRole = "reviewer" | "implementer";
@@ -86,7 +86,7 @@ function spelled(row: Record<string, unknown>, names: Subject["names"]): boolean
 /** Whether the row names another repository, ref or identity than the subject's. */
 function differs(row: Record<string, unknown>, { repo, ref, identity }: Subject): boolean {
   if (row.repo !== repo || cleanRef(String(row.ref)) !== cleanRef(ref)) return true;
-  return JSON.stringify(row.ref_identity) !== JSON.stringify(identity);
+  return !sameIdentity(row.ref_identity, identity);
 }
 
 /** Keeps a round of the item, or its `review-cap` row for a caller that reads them. */
@@ -96,12 +96,18 @@ function keep(
   subject: Subject,
   rounds: PyObject[],
   caps: PyObject[] | undefined,
-): void {
+  allowSameOther: boolean,
+): boolean {
   const cap = row.event === "review-cap";
-  if ((cap && caps === undefined) || differs(row, subject))
+  if ((cap && caps === undefined) || differs(row, subject)) {
+    if (allowSameOther && subject.sameRow?.(row) === true) return false;
+    if (allowSameOther && caps === undefined && subject.unverifiedReceipt?.(row) === true)
+      return true;
     deferNow("other rows name the pull request");
+  }
   if (cap) caps?.push(parsedRow(source));
   if (row.event === "review-round") rounds.push(parsedRow(source));
+  return false;
 }
 
 /** What the ledger holds under the item. */
@@ -138,10 +144,11 @@ export function scanItem(
   run: unknown,
   subject: Subject,
   caps?: PyObject[],
+  allowSameOther = false,
 ): Scan {
   const rounds: PyObject[] = [];
   // An identity correction can make another repository's row stand for this pull request.
-  let [corrected, skipped] = [false, false];
+  let [corrected, skipped, unverifiedReceipt] = [false, false, false];
   // The events of the rows passed over that Python prints an advisory about.
   const passed = new Set<unknown>();
   for (const source of rows) {
@@ -158,8 +165,10 @@ export function scanItem(
       if (advised) passed.add(row.event);
       continue;
     }
-    keep(row, source, subject, rounds, caps);
+    const plain = keep(row, source, subject, rounds, caps, allowSameOther);
+    unverifiedReceipt ||= plain;
   }
+  if (unverifiedReceipt && rounds.length > 0) deferNow("other rows name the pull request");
   if (corrected && skipped) deferNow("identity corrections need Python");
   const round = passed.has("review-round");
   return { rounds, round, other: passed.size > (round ? 1 : 0) };
@@ -173,7 +182,7 @@ export function requireFreshPull(
   budget?: BudgetOptions,
   only: { events?: readonly string[] } = {},
 ): boolean {
-  const { rounds, round } = scanItem(fileRows(ledger, only), run, subject);
+  const { rounds, round } = scanItem(fileRows(ledger, only), run, subject, undefined, true);
   // A copy: natively an outcome item shares the two-key shape, and a narrowed subject would be one.
   if (budget !== undefined)
     requireUnderCap(rounds, { repo: subject.repo, ref: subject.ref }, budget);

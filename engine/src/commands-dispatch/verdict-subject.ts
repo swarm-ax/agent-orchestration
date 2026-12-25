@@ -2,10 +2,18 @@ import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { git, repoOf } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/entry.ts";
+import {
+  classifyOwnRow,
+  isPlainUnverifiedReceipt,
+  parseGithubRemote,
+  sameIdentity,
+} from "../host/other-identity.ts";
+import { otherItems } from "../host/other-items.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
-import { otherItems } from "./verdict-elsewhere.ts";
+
+export { sameIdentity };
 
 const ODD = pythonRegex(String.raw`^(?:pr[0-9]|#?0|item\Z)`, "i");
 
@@ -24,6 +32,8 @@ export type Subject = {
   /** For another repository's own item under the number: whether Python's advisory is about it.
    * `undefined` when the row could stand for this pull request. */
   elsewhere: (row: Record<string, unknown>) => boolean | undefined;
+  sameRow?: (row: Record<string, unknown>) => boolean;
+  unverifiedReceipt?: (row: Record<string, unknown>) => boolean;
 };
 
 /** The labels that spell the number, leading zeros and all. */
@@ -53,8 +63,16 @@ export function subjectOf(ref: string, repo: string, assets: YamlMap, env: Dispa
     item_id: number,
     proof: { fetch: `github.com/${path}` },
   };
-  const elsewhere = otherItems({ repo, number, alias, where });
-  return { ref, repo, names: numbered(number), identity, elsewhere };
+  const parsedRemotes = fetched.map(parseGithubRemote);
+  const remotes = parsedRemotes.every((item): item is string => item !== undefined)
+    ? new Set(parsedRemotes)
+    : undefined;
+  const elsewhere = otherItems({ repo, number, alias, where, ref, path, remotes });
+  const sameRow = (row: Record<string, unknown>): boolean =>
+    classifyOwnRow(row, { repo, ref, path, number });
+  const unverifiedReceipt = (row: Record<string, unknown>): boolean =>
+    isPlainUnverifiedReceipt(row, { repo, ref, number });
+  return { ref, repo, names: numbered(number), identity, elsewhere, sameRow, unverifiedReceipt };
 }
 
 export function localSubjectOf(

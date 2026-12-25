@@ -569,6 +569,48 @@
     "stage": 3
   },
   {
+    "args": [
+      "dispatch-check",
+      "--ref",
+      "github.com/maintainers/orchard#12",
+      "--selection",
+      "sel-fixture-1",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+      "--service-tier",
+      "default",
+      "--worker-run",
+      "run-1"
+    ],
+    "expect": "deferred: receipt state needs Python",
+    "stage": 3
+  },
+  {
+    "args": [
+      "dispatch-check",
+      "--ref",
+      "github.com/maintainers/orchard#12",
+      "--selection",
+      "sel-fixture-1",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "max",
+      "--service-tier",
+      "default",
+      "--worker-run",
+      "run-1"
+    ],
+    "expect": "deferred: receipt state needs Python",
+    "stage": 3
+  },
+  {
     "args": ["launch", "--check-brief", "brief.txt", "--brief-role", "implementer"],
     "expect": "handled",
     "stage": 3
