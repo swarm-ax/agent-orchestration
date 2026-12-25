@@ -20,10 +20,15 @@ export interface NodeCapRoundOptions extends NodeRoundOptions {
   readonly conflictConfined?: boolean;
 }
 type Opts = NodeCapRoundOptions;
-const DEFER_CAP = "adjudicate,dirty,idempotency_key,forge_state,brief,text_only".split(",");
+type RI = rev.RecordInput;
+type Strs = readonly string[];
+type SSet = ReadonlySet<string>;
+const DEFER_CAP =
+  "adjudicate,dirty,idempotency_key,forge_state,brief,text_only,delta_from,rebase_from".split(",");
 const once = (): never => h.defer("post_cap_fix_review=once is not ported");
 const asOpts = (o: rev.Row) => o as unknown as rev.ReviewOptions;
 const resList = (r: rev.Row) => (Array.isArray(r.resolves) ? (r.resolves as string[]) : []);
+const emptyRetry: rev.Retry = () => "";
 
 function deferCapFlags(a: rev.Row): void {
   for (const k of DEFER_CAP) if (h.isSet(a[k])) h.defer(`${k} is not ported`);
@@ -43,8 +48,7 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo): void {
   const { decision: d, final: f } = seen;
   if (f.cap_decision === "land" && h.isStr(t.a.head) && t.a.head !== f.head) {
     const b = rev.truthy(t.a.base) ? t.a.base : f.base;
-    if (st.patchHold(hc, ref, f, b, t.a.head) === undefined)
-      h.defer("updated_range_action is not ported");
+    if (st.patchHold(hc, ref, f, b, t.a.head) === undefined) h.defer("updated_range_action");
   }
   const pin = !rev.truthy(d) && t.options.on_cap === "final-review";
   const hasR = rev.truthy(t.a.base) || rev.truthy(t.a.head);
@@ -56,7 +60,7 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   const hc = { a: t.a, root: t.root, repo: t.repo, env: o.env, conf: o.conflictConfined };
   const io = st.capIo(t, o.cwd, o.env);
   return {
-    lock: (w) => (precheckDecide(t, hc, io), st.runCapLock(t.path, io.realpath, w)),
+    lock: (w) => (precheckDecide(t, hc, io), st.runCapLock(t.path, io.rp, w)),
     refreshScope: () => undefined,
     history: () => st.nodeCapHistory(t.path, t.repo, t.ref, io.al),
     correctionPolicy: (x) => x,
@@ -73,53 +77,62 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   };
 }
 
-function checkLinked(
-  inp: rev.RecordInput,
-  repo: string,
-  row: rev.Row,
-  runs: readonly string[],
-  o: Opts,
-  retry: rev.Retry,
-  names?: ReadonlySet<string>,
-) {
-  const [prRef, linkedIssues] = [String(inp.record.ref), o.linkedIssues ?? []];
-  const { path, aliases } = inp;
+function checkLinked(i: RI, row: rev.Row, runs: Strs, o: Opts, ry: rev.Retry, names?: SSet) {
+  const repo = h.isStr(i.record.repo) ? i.record.repo : "";
+  const [prRef, linkedIssues, { path, aliases }] = [String(i.record.ref), o.linkedIssues ?? [], i];
   const linked = lk.readLinkedIssueRows({ path, repo, prRef, linkedIssues, aliases, names });
-  const options = asOpts(inp.options);
-  return lk.validateLinkedResolutions({ turn: { ref: prRef, row }, runs, linked, options, retry });
+  const options = asOpts(i.options);
+  return lk.validateLinkedResolutions({
+    turn: { ref: prRef, row },
+    runs,
+    linked,
+    options,
+    retry: ry,
+  });
 }
 
-function precheckRecord(hc: st.HoldCtx, inp: rev.RecordInput, o: Opts): void {
-  if (rev.correctionEnabled(inp.options)) once();
-  const seen = st.nodeCapHistory(inp.path, hc.repo, inp.record.ref, inp.aliases);
-  const idx = seen.rounds.findIndex((r) => rev.sameRun(r.run_id, inp.record.run_id));
-  const prev = idx < 0 ? undefined : seen.rounds[idx];
-  const ref = String(inp.record.ref);
-  if (prev === undefined && h.isStr(inp.record.ref) && !portedRef(inp.record.ref))
-    h.defer("non-local ref_identity needs Python");
-  if (prev === undefined && seen.final.cap_decision === "land")
-    if (st.patchHold(hc, ref, seen.final, inp.record.base, inp.record.head) === undefined)
-      h.defer("selected_review is not ported");
-  const ex = resList(inp.record);
-  if (ex.length === 0) return;
-  const eff = { ...prev, ...inp.record };
-  if ((o.linkedIssues?.length ?? 0) > 0) checkLinked(inp, hc.repo, eff, ex, o, () => "");
-  else {
-    const [n, options, rows] = [
-      idx < 0 ? seen.rounds.length + 1 : idx + 1,
-      asOpts(inp.options),
-      seen.rounds,
-    ];
-    h.validateReviewEvidence({ effective: eff, n, rows, explicit: ex, options, retry: () => "" });
+function precheckPatch(r: rev.Row, seen: rev.CapHistory, opts: rev.ReviewOptions): void {
+  if (r.event !== "review-round" || rev.truthy(seen.decision)) return;
+  if (r.dirty !== false || !rev.truthy(r.base) || !rev.truthy(r.head)) return;
+  const p = seen.rounds.findLast((x) => !rev.truthy(x.cap_decision));
+  const key = p !== undefined && (rev.truthy(p.patch_id) || rev.truthy(p.budget_key));
+  if (!key || !rev.truthy(p.base) || !rev.truthy(p.head)) return;
+  let capped = false;
+  try {
+    capped = rev.ordinaryBudget(seen.rounds, { ...opts }).capped;
+  } catch {
+    return;
   }
+  if (!capped) h.defer("patch version comparison");
 }
 
-function capFlow(
-  hc: st.HoldCtx,
-  inp: rev.RecordInput,
-  retry: rev.Retry,
-  names: ReadonlySet<string>,
-): rev.CapHooks {
+function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
+  const r = inp.record;
+  if (rev.correctionEnabled(inp.options)) once();
+  if (h.isSet(inp.rebaseFrom) || h.isSet(r.delta_from)) h.defer("delta/rebase is not ported");
+  const seen = st.nodeCapHistory(inp.path, hc.repo, r.ref, inp.aliases);
+  const idx = seen.rounds.findIndex((x) => rev.sameRun(x.run_id, r.run_id));
+  const [prev, options, ref] = [
+    idx < 0 ? undefined : seen.rounds[idx],
+    asOpts(inp.options),
+    String(r.ref),
+  ];
+  if (prev !== undefined && rev.truthy(prev.cap_cycle)) once();
+  if (prev === undefined) {
+    if (h.isStr(r.ref) && !portedRef(r.ref)) h.defer("non-local ref_identity needs Python");
+    precheckPatch(r, seen, options);
+    const fin = seen.final;
+    if (fin.cap_decision === "land" && st.patchHold(hc, ref, fin, r.base, r.head) === undefined)
+      h.defer("selected_review is not ported");
+  }
+  const [effective, explicit, rows] = [{ ...prev, ...r }, resList(r), seen.rounds];
+  const n = idx < 0 ? rows.length + 1 : idx + 1;
+  if (explicit.length > 0 && (o.linkedIssues?.length ?? 0) > 0)
+    checkLinked(inp, effective, explicit, o, emptyRetry);
+  else h.validateReviewEvidence({ effective, n, rows, explicit, options, retry: emptyRetry });
+}
+
+function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.CapHooks {
   const key = (l: unknown) => rev.capRefKey(l) ?? null;
   const ar = { strict: true, roles: ["implementer", "orchestrator"], key };
   return {
@@ -157,7 +170,7 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
       const evidence: rev.TailHooks["evidence"] = (eff, t, v) => {
         const ex = resList(t.record);
         return ex.length > 0 && (o.linkedIssues?.length ?? 0) > 0
-          ? checkLinked(inp, repo, eff, ex, o, ctx.retry, names)
+          ? checkLinked(inp, eff, ex, o, ctx.retry, names)
           : br.tail.evidence(eff, t, v);
       };
       return rev.recordReview(inp, {

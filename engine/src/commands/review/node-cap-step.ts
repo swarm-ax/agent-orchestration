@@ -10,74 +10,60 @@ import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
 import { underReviewsLock } from "./reviews-lock.ts";
 
-export type HoldCtx = Readonly<{
-  a: land.LandArgs;
-  root: string;
-  repo: string;
-  env: h.Env;
-  conf?: boolean | undefined;
-}>;
-export type CapIo = Readonly<{
-  al: io.Aliases;
-  check: () => void;
-  realpath: (p: string) => string;
-  append: (r: rev.Row, ready: () => void) => void;
-}>;
+type LA = land.LandArgs;
+type RepCtx = rep.ReplacementContext;
 type Claim = Parameters<typeof rep.planReplacementDispatch>[1];
 type RH = Readonly<{ caps: readonly rev.Row[]; rounds: readonly rev.Row[] }>;
 type RR = Readonly<{ base: string; head: string }>;
 type RepOut = Readonly<{ projection: rep.SlotProjection; dispatch: rep.DispatchDecision }>;
+type Pin = readonly [string, string] | string;
+export type HoldCtx = { a: LA; root: string; repo: string; env: h.Env; conf?: boolean | undefined };
+export type CapIo = {
+  al: io.Aliases;
+  check: () => void;
+  rp: (p: string) => string;
+  append: (r: rev.Row, f: () => void) => void;
+};
 const FILES: readonly string[] = ["assets", "catalog", "ledger"];
 const CAP_EV: readonly string[] = ["review-round", "review-cap"];
+const BAD_ADJ = "remove injected dispositions from the raw review ledger and rerun land-check";
 const lowSha = (v: unknown) =>
   h.isStr(v) && rev.isCommitSha(v.toLowerCase()) ? v.toLowerCase() : null;
 
-export function capCmd(
-  a: land.LandArgs,
-  ref: unknown,
-  rp: unknown,
-  rt?: unknown,
-  ...x: string[]
-): string {
-  const f = ["--cap", "--ref", String(ref)];
-  if (h.isStr(rp)) f.push("--repo-name", rp);
-  if (h.isStr(rt)) f.push("--repo-dir", rt);
+export function capCmd(a: LA, r: unknown, p: unknown, d?: unknown, ...x: string[]): string {
+  const f = ["--cap", "--ref", String(r)];
+  if (h.isStr(p)) f.push("--repo-name", p);
+  if (h.isStr(d)) f.push("--repo-dir", d);
   return land.orchCommand(a, "review-round", [...f, ...x], FILES);
 }
 
-export function nodeCapHistory(
-  p: string,
-  repo: string,
-  ref: unknown,
-  al: io.Aliases,
-): rev.CapHistory {
-  const rk = rev.capRefKey(ref);
-  const sc: rev.Positioned<number>[] = [];
+const plainPath = (s: string): boolean => {
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    if (ch < 32 || ch > 126 || ch === 34 || ch === 92) return false;
+  }
+  return true;
+};
+
+export function nodeCapHistory(p: string, rp: string, rf: unknown, al: io.Aliases): rev.CapHistory {
+  const [rk, sc]: [unknown, rev.Positioned<number>[]] = [rev.capRefKey(rf), []];
   for (const [pos, raw] of rev.reviewEntries(p, { events: CAP_EV, strict: true })) {
     const r = rev.reviewRow(raw);
-    if (io.aliasRepo(r.repo, al) === repo && rev.capRefKey(r.ref) === rk) sc.push([pos, r]);
+    if (io.aliasRepo(r.repo, al) === rp && rev.capRefKey(r.ref) === rk) sc.push([pos, r]);
   }
   const [byRun, caps] = [new Map<string, rev.Row>(), [] as rev.Row[]];
   for (const [pos, r] of rev.historical(sc, { evidence: rev.roundEvidence })) {
     if (r.event === "review-cap") caps.push(r);
     else {
-      if (Object.hasOwn(r, "_adjudications"))
-        throw new io.forge.PyValueError(
-          "remove injected dispositions from the raw review ledger and rerun land-check",
-        );
-      if (rev.truthy(r.adjudication_ids))
-        h.defer("adjudicated rounds need the adjudication history");
-      const id = rev.runKey(r.run_id) ?? String(pos);
-      byRun.set(`${rev.capRefKey(r.ref) ?? "None"}\0${id}`, r);
+      if (Object.hasOwn(r, "_adjudications")) throw new io.forge.PyValueError(BAD_ADJ);
+      if (rev.truthy(r.adjudication_ids)) h.defer("adjudicated rounds need history");
+      byRun.set(`${rev.capRefKey(r.ref) ?? "None"}\0${rev.runKey(r.run_id) ?? String(pos)}`, r);
     }
   }
-  const rounds = [...byRun.values()];
-  const v1 = caps.some((c) => Object.hasOwn(c, "cap_v1"));
+  const [rounds, v1] = [[...byRun.values()], caps.some((c) => Object.hasOwn(c, "cap_v1"))];
+  const lv1 = [...caps].reverse().find((c) => Object.hasOwn(c, "cap_v1"));
   const dec =
-    (v1
-      ? (caps.find((c) => c.decision === "close-and-redesign") ??
-        [...caps].reverse().find((c) => Object.hasOwn(c, "cap_v1")))
-      : caps.at(-1)) ?? {};
+    (v1 ? (caps.find((c) => c.decision === "close-and-redesign") ?? lv1) : caps.at(-1)) ?? {};
   const fin = rev.truthy(dec.cap_v1)
     ? {}
     : (rounds.find((r) => rev.truthy(r.cap_decision) && rev.sameRun(r.run_id, dec.worker_run)) ??
@@ -91,65 +77,58 @@ export const evaluateNodeCapRecovery: typeof rec.evaluateCapRecovery = rec.evalu
 export function evaluateNodeCapReplacement(
   h0: RH,
   rng: RR,
-  ctx: rep.ReplacementContext,
-  claim: Claim,
+  ctx: RepCtx,
+  c: Claim,
   open = true,
 ): RepOut {
   const s = { ...h0, ...rng, obligationOpen: open, resolveFamily: ctx.resolveFamily };
-  const projection = rep.projectCapSlot(s);
-  const gated: rep.ReplacementContext = {
-    ...ctx,
-    emitReplacement: ctx.emitReplacement ?? rep.DEFAULT_EMIT_REPLACEMENT,
-  };
-  return { projection, dispatch: rep.planReplacementDispatch(projection, claim, gated) };
+  const [projection, emit] = [
+    rep.projectCapSlot(s),
+    ctx.emitReplacement ?? rep.DEFAULT_EMIT_REPLACEMENT,
+  ];
+  const gated: RepCtx = { ...ctx, emitReplacement: emit };
+  return { projection, dispatch: rep.planReplacementDispatch(projection, c, gated) };
 }
 
 export function patchHold(
   c: HoldCtx,
   ref: string,
-  final: rev.Row,
-  base: unknown,
-  head: unknown,
+  fin: rev.Row,
+  b: unknown,
+  hd: unknown,
 ): string | undefined {
   const close = capCmd(c.a, ref, c.repo, c.root, "--close-and-redesign");
-  if (!h.isStr(base) || !h.isStr(head)) return `run ${close}`;
+  if (!h.isStr(b) || !h.isStr(hd)) return `run ${close}`;
   const git = io.checkoutGit({ cwd: c.root, env: c.env });
-  const res = rec.evaluateCapRecovery(git, { ...c, ref, final, base, head });
+  const res = rec.evaluateCapRecovery(git, { ...c, ref, final: fin, base: b, head: hd });
   if (res.kind === "hold") {
     if (res.reason !== "post-cap-base-includes-reviewed-head")
-      return h.defer("post-cap range unavailable needs VersionObservation recovery");
+      return h.defer("post-cap range unavailable");
     const r = land.optStr(c.a, "risk") ?? "high";
-    const lc = land.orchCommand(
-      c.a,
-      "land-check",
-      ["--repo", c.root, "--repo-name", c.repo, "--ref", ref, "--risk", r, "--head", head],
-      [...FILES, "available"],
-    );
+    const f = ["--repo", c.root, "--repo-name", c.repo, "--ref", ref, "--risk", r, "--head", hd];
+    const lc = land.orchCommand(c.a, "land-check", f, [...FILES, "available"]);
     return `the supplied base includes the reviewed head, so recover the full range with ${lc}`;
   }
   if (res.kind === "a") return undefined;
   if (res.kind === "b" && c.conf === true) return res.action;
   if (res.kind === "f") return c.conf === true ? res.action : undefined;
   if (res.kind === "e") return `run ${close}`;
+  if (b !== fin.base) return h.defer("changed-base post-cap patch hold needs Python");
   const out = res.outsidePaths ?? [];
   const chg = out.length > 0 ? out : (res.conflictedPaths ?? []);
+  if (chg.some((k) => !plainPath(k))) return h.defer("non-ASCII diff path needs Python");
   return chg.length > 0
     ? `the PR patch changed after the cap (${chg.join(", ")}), so run ${close}`
     : `run ${close}`;
 }
 
-export function pinRange(
-  t: rev.CapTurn,
-  ref: string,
-  dec: rev.Row,
-  env: h.Env,
-): readonly [string, string] | string {
+export function pinRange(t: rev.CapTurn, ref: string, dec: rev.Row, env: h.Env): Pin {
   const retry = `run ${capCmd(t.a, ref, t.repo, t.root)} --base "$REVIEW_BASE" --head "$REVIEW_HEAD" with the current PR range`;
   const [start, head] = [lowSha(t.a.base), lowSha(t.a.head)];
   if (start === null || head === null) return retry;
   const git = io.checkoutGit({ cwd: t.root, env });
-  const valid = rev.reviewCommit(git, start) === start && rev.reviewCommit(git, head) === head;
-  const base = valid ? rev.uniqueMergeBase(git, start, head) : undefined;
+  const ok = rev.reviewCommit(git, start) === start && rev.reviewCommit(git, head) === head;
+  const base = ok ? rev.uniqueMergeBase(git, start, head) : undefined;
   if (base === undefined || base === head) return retry;
   const tip = io.nodeTarget(t.a, t.root, t.assets, env, () => undefined).tip;
   if (tip !== undefined && tip !== "" && git(["merge-base", "--is-ancestor", base, tip]).code !== 0)
@@ -162,9 +141,9 @@ export function pinRange(
   return [base, head];
 }
 
-export function runCapLock<T>(path: string, realpath: (p: string) => string, fn: () => T): T {
+export function runCapLock<T>(path: string, rp: (p: string) => string, fn: () => T): T {
   mkdirSync(dirname(resolve(path)), { recursive: true });
-  return underReviewsLock(realpath(path), undefined, fn);
+  return underReviewsLock(rp(path), undefined, fn);
 }
 
 export function capIo(t: rev.CapTurn, cwd: string, env: h.Env): CapIo {
@@ -174,5 +153,5 @@ export function capIo(t: rev.CapTurn, cwd: string, env: h.Env): CapIo {
     const held = w(io.decorateLocal(row), () => undefined, ready);
     if (held !== undefined) throw new io.forge.PyValueError(held);
   };
-  return { al, check: w.check, realpath: (p) => f.realpath(p), append };
+  return { al, check: w.check, rp: (p) => f.realpath(p), append };
 }
