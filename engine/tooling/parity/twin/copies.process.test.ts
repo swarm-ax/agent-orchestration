@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
@@ -52,14 +52,14 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** How a process may end: by a signal to its group, as a terminal sends Ctrl-C, or on its own. */
 const ENDS = ["SIGINT", "SIGTERM", "SIGHUP", "SIGKILL", "exit"] as const;
 
-/** A module that imports `workdir`, runs `body` and then exits 3. */
+/** A module that imports `workdir`, runs `body` and then ends on its own with exit code 3. */
 const script = (body: string) => `import childProcess from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { workdir } from ${JSON.stringify(join(import.meta.dirname, "copies.ts"))};
 ${body}
-process.exit(3);`;
+process.exitCode = 3;`;
 
 /** A body that makes a work folder, and ends the process by `end` at the `at`-th moment: just
  *  before or just after a call that makes a folder or a file or starts a process. A signal leaves
@@ -82,13 +82,21 @@ for (const [module, names] of calls)
 syncBuiltinESMExports();
 workdir(${JSON.stringify(real)}, ${JSON.stringify(scratch)});`;
 
-/** Runs `module` in a new process that leads its own group; resolves to its exit code or signal. */
-function ended(module: string): Promise<number | string | null> {
+/** Runs `module` in a new process that leads its own group; resolves to its exit code or signal,
+ *  or kills it and resolves to "still running" when it has not ended within 10 s. */
+async function ended(module: string): Promise<number | string | null> {
   const child = spawn(process.execPath, ["--input-type=module", "-e", module], {
     stdio: "ignore",
     detached: true,
   });
-  return new Promise((resolve) => child.on("exit", (code, signal) => resolve(signal ?? code)));
+  const exit = new Promise<number | string | null>((resolve) =>
+    child.on("exit", (code, signal) => resolve(signal ?? code)),
+  );
+  const running = () => child.exitCode === null && child.signalCode === null;
+  for (let tries = 0; tries < 200 && running(); tries++) await Promise.race([exit, wait(50)]);
+  if (!running()) return exit;
+  child.kill("SIGKILL");
+  return "still running";
 }
 
 /** The processes whose command line names `path`: the watchers of the work folders under it. */
@@ -120,6 +128,7 @@ void test("each copy starts as the real folders, in a private folder", () =>
   folders(async (real, scratch) => {
     const before = both(real.config, real.state);
     const work = workdir(real, scratch);
+    assert.deepEqual(readdirSync(scratch), [basename(work.root)], "the work folder, in scratch");
     const other = workdir(real, scratch);
     assert.notEqual(other.root, work.root, "another work folder");
     removeWorkdir(other);
