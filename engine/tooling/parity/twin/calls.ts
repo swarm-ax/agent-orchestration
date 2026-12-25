@@ -2,12 +2,15 @@
 // inside the window. Each `scripts/orch` in a tool call's command line gives the words the shell
 // would pass, up to the first operator; a here-document's body is input, not a call. A call the
 // shell would expand (a variable, a command substitution, a pattern) or that does not parse is
-// skipped, keeping the words before it so it is counted by command. A Codex `exec` cell's `cmd:`
-// template is read like a string, a variable when it holds `${`; a cell whose text calls orch but
-// gives no call is counted as unparsed. A cell call runs in the `workdir:` of its own object, a
-// variable when the cell computes it. The values stay in memory: nothing here writes.
-import { globSync, lstatSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+// skipped, keeping the words before it so it is counted by command. A Codex `exec` cell is read as
+// JavaScript: each object's `cmd` string or template is a command line, a variable when the
+// template holds `${…}`, run in the object's `workdir` string or template, a variable when the cell
+// computes it. A cell that does not parse never ran, and one whose text outside the commands read
+// calls orch but gives no call is counted as unparsed. The values stay in memory: nothing here
+// writes.
+import { globSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { isAbsolute, join, resolve } from "node:path";
 
 export type Reason = "variable" | "pattern" | "unparsed";
 export type Words = { readonly words: string[]; readonly skip?: Reason };
@@ -23,12 +26,16 @@ export interface Found {
 const STOP = new Set([";", "|", "&", "<", ">", "(", ")", "\n"]);
 const ESCAPED = new Set(["\\", '"', "$", "`", "\n"]);
 const ORCH = /scripts\/orch(?:\.py)?["']?[ \t]+/gu;
-const CMD = /\bcmd:\s*(?:("(?:[^"\\]|\\.)*")|`((?:[^`\\]|\\.)*)`)/gu;
 const HEREDOC = /(?<!<)<<(-?)[ \t]*(["']?)(\w+)\2/gu;
-const VALUE = /"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`|[^,{}"'`]*/u.source;
-const ENTRY = new RegExp(String.raw`(\w+)\s*:\s*(${VALUE})`, "gu");
-const AFTER = new RegExp(String.raw`\s*,\s*(\w+)\s*:\s*(${VALUE})`, "uy");
-const BEFORE = new RegExp(String.raw`((?:\s*\w+\s*:\s*(?:${VALUE})\s*,)*)\s*$`, "u");
+
+type Node = { readonly type: string; readonly start: number; readonly end: number } & Record<
+  string,
+  unknown
+>;
+type Parse = (name: string, text: string) => { program: Node; errors: readonly unknown[] };
+// The JavaScript parser the engine's tooling already has, through knip.
+const knip = realpathSync(join(import.meta.dirname, "../../../node_modules/knip/package.json"));
+const { parseSync } = createRequire(knip)("oxc-parser") as { parseSync: Parse };
 
 /** The double-quoted piece that opens at `at`: its value and its closing quote. */
 function doubleQuoted(text: string, open: number): { value: string; end: number } | Reason {
@@ -123,45 +130,80 @@ const record = (value: unknown): Record<string, unknown> =>
 const text = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;
 
-const unescaped = (template: string) =>
-  template.replaceAll(/\\(.)/gsu, (_, char: string) => (char === "n" ? "\n" : char));
-
-/** A `cmd:` string or template's calls; a template with `${` is a variable. */
-function cellCalls(quoted: string | undefined, template: string | undefined, home: string) {
-  if (template === undefined) {
-    try {
-      return orchCalls(String(JSON.parse(quoted ?? "")), home);
-    } catch {
-      return [];
-    }
-  }
-  const calls = orchCalls(unescaped(template), home);
-  return template.includes("${")
-    ? calls.map((call) => ({ ...call, skip: "variable" as const }))
-    : calls;
+/** Each node of the tree under `node`, parents first. */
+function* nodes(node: unknown): Generator<Node> {
+  if (typeof node !== "object" || node === null) return;
+  if (typeof (node as Node).type === "string") yield node as Node;
+  for (const value of Object.values(node)) yield* nodes(value);
 }
 
-/** The folder of the cell call whose `cmd:` spans `start` to `end`: the `workdir:` string or
- *  template of the same object against `cwd`, `cwd` without one, or undefined when computed. */
-function folderOf(given: string, start: number, end: number, cwd: string): string | undefined {
-  const entries = [...(BEFORE.exec(given.slice(0, start))?.[1] ?? "").matchAll(ENTRY)];
-  AFTER.lastIndex = end;
-  for (let entry = AFTER.exec(given); entry !== null; entry = AFTER.exec(given))
-    entries.push(entry);
-  const value = entries.find(([, key]) => key === "workdir")?.[2];
+/** The value of the object's last `name` property: null when a spread or a computed key may set
+ *  it, and undefined when nothing does. */
+function valueOf(object: Node, name: string): Node | null | undefined {
+  let found: Node | null | undefined;
+  for (const entry of object["properties"] as Node[]) {
+    const key = entry["key"] as Node | undefined;
+    if (entry.type !== "Property" || entry["computed"] === true) found = null;
+    else if ((key?.type === "Identifier" ? key["name"] : key?.["value"]) === name)
+      found = entry["value"] as Node;
+  }
+  return found;
+}
+
+/** A string literal's value, or a template's text with each `${…}` as written and whether it has
+ *  one; undefined for anything else. */
+function literal(node: Node, given: string): { text: string; variable: boolean } | undefined {
+  const value = node["value"];
+  if (node.type === "Literal")
+    return typeof value === "string" ? { text: value, variable: false } : undefined;
+  if (node.type !== "TemplateLiteral") return undefined;
+  // A template that is not tagged has no escape JavaScript cannot read, so it is always cooked.
+  const parts = (node["quasis"] as Node[]).map(
+    (quasi) => (quasi["value"] as { cooked: string }).cooked,
+  );
+  const holes = (node["expressions"] as Node[]).map(
+    ({ start, end }) => `\${${given.slice(start, end)}}`,
+  );
+  return {
+    text: parts.map((part, at) => (holes[at - 1] ?? "") + part).join(""),
+    variable: holes.length > 0,
+  };
+}
+
+/** The folder of an object's call: its `workdir` string or template, against `cwd` when that is
+ *  absolute; `cwd` without one; undefined when the cell computes it. */
+function folderOf(object: Node, cwd: string, given: string): string | undefined {
+  const value = valueOf(object, "workdir");
   if (value === undefined) return cwd;
-  if (value.startsWith("`") && !value.includes("${"))
-    return resolve(cwd, unescaped(value.slice(1, -1)));
-  try {
-    const folder: unknown = JSON.parse(value);
-    return typeof folder === "string" ? resolve(cwd, folder) : undefined;
-  } catch {
-    return undefined;
-  }
+  const folder = value === null ? undefined : literal(value, given);
+  if (folder === undefined || folder.variable) return undefined;
+  return isAbsolute(cwd) || isAbsolute(folder.text) ? resolve(cwd, folder.text) : "";
 }
 
-/** A Codex tool call's calls: JSON arguments, or `cmd:` strings and templates in an `exec` cell,
- *  which counts as unparsed when its text calls orch but gives no call. */
+/** An `exec` cell's calls, from each object's `cmd` string or template, in its folder. */
+function cellCalls(given: string, cwd: string, home: string): [Words, string][] {
+  const { program, errors } = parseSync("cell.js", given);
+  if (errors.length > 0) return [];
+  const calls: [Words, string][] = [];
+  let rest = given;
+  for (const node of nodes(program)) {
+    const value = node.type === "ObjectExpression" ? valueOf(node, "cmd") : undefined;
+    const line = value ? literal(value, given) : undefined;
+    if (!value || line === undefined) continue;
+    rest = rest.slice(0, value.start) + " ".repeat(value.end - value.start) + rest.slice(value.end);
+    const at = folderOf(node, cwd, given);
+    for (const call of orchCalls(line.text, home))
+      calls.push([
+        line.variable || at === undefined ? { ...call, skip: "variable" } : call,
+        at ?? cwd,
+      ]);
+  }
+  if (calls.length === 0 && rest.search(ORCH) >= 0)
+    calls.push([{ words: [], skip: "unparsed" }, cwd]);
+  return calls;
+}
+
+/** A Codex tool call's calls: JSON arguments, or an `exec` cell's. */
 function codexCalls(
   payload: Record<string, unknown>,
   cwd: string,
@@ -175,15 +217,7 @@ function codexCalls(
     const at = text(args["workdir"]) ?? cwd;
     return typeof line === "string" ? orchCalls(line, home).map((call) => [call, at]) : [];
   } catch {
-    const calls = [...given.matchAll(CMD)].flatMap((match): [Words, string][] => {
-      const at = folderOf(given, match.index, match.index + match[0].length, cwd);
-      return cellCalls(match[1], match[2], home).map((call) =>
-        at === undefined ? [{ ...call, skip: "variable" }, cwd] : [call, at],
-      );
-    });
-    if (calls.length === 0 && given.search(ORCH) >= 0)
-      calls.push([{ words: [], skip: "unparsed" }, cwd]);
-    return calls;
+    return cellCalls(given, cwd, home);
   }
 }
 
