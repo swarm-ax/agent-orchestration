@@ -2,32 +2,19 @@ import * as fs from "node:fs";
 import { resolve } from "node:path";
 
 import { ASSETS_ENV, assetsPath, loadAssets, type ReadBytes } from "../core/entry.ts";
-import type { YamlMap } from "../core/yaml.ts";
+import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
 import { checkDiscoveryIntegrity, type DiscoveryIntegrityIssue } from "./discovery-integrity.ts";
-import {
-  buildDiscoveryCache,
-  detectDiscoveryHarness,
-  discoveryCachePath,
-  isDiscoveryCacheFresh,
-  parseAvailableFileContent,
-  readDiscoveryCache,
-  writeDiscoveryCache,
-  type DiscoveryCache,
-} from "./discovery.ts";
+import * as disc from "./discovery.ts";
 
 export type AdmissionState = "pending" | "admitted" | "held";
-export type AdmissionEvent =
-  | "admit_inline"
-  | "admit_file"
-  | "admit_cache"
+type HeldEvent =
   | "hold_missing_cache"
   | "hold_subset_omission"
   | "hold_sibling_omission"
-  | "hold_cache_regression"
-  | "hold_invalid_input";
-
-const EMPTY_TRANSITIONS: Record<AdmissionEvent, AdmissionState | null> = {
+  | "hold_cache_regression";
+export type AdmissionEvent = "admit_inline" | "admit_file" | "admit_cache" | HeldEvent;
+const NONE: Record<AdmissionEvent, AdmissionState | null> = {
   admit_inline: null,
   admit_file: null,
   admit_cache: null,
@@ -35,7 +22,6 @@ const EMPTY_TRANSITIONS: Record<AdmissionEvent, AdmissionState | null> = {
   hold_subset_omission: null,
   hold_sibling_omission: null,
   hold_cache_regression: null,
-  hold_invalid_input: null,
 };
 export const DISCOVERY_ADMISSION_TRANSITIONS = {
   pending: {
@@ -46,29 +32,21 @@ export const DISCOVERY_ADMISSION_TRANSITIONS = {
     hold_subset_omission: "held",
     hold_sibling_omission: "held",
     hold_cache_regression: "held",
-    hold_invalid_input: "held",
   },
-  admitted: EMPTY_TRANSITIONS,
-  held: EMPTY_TRANSITIONS,
+  admitted: NONE,
+  held: NONE,
 } as const satisfies Record<AdmissionState, Record<AdmissionEvent, AdmissionState | null>>;
-
-export type AdmissionTransition =
+export function transitionAdmission(
+  s: AdmissionState,
+  e: AdmissionEvent,
+):
   | { ok: true; state: AdmissionState }
-  | { ok: false; error: "illegal-transition"; state: AdmissionState; event: AdmissionEvent };
-
-export function transitionAdmission(s: AdmissionState, e: AdmissionEvent): AdmissionTransition {
+  | { ok: false; error: "illegal-transition"; state: AdmissionState; event: AdmissionEvent } {
   const next: AdmissionState | null = DISCOVERY_ADMISSION_TRANSITIONS[s][e];
   return next === null
-    ? { ok: false, error: "illegal-transition", state: s, event: e }
-    : { ok: true, state: next };
+    ? ({ ok: false, error: "illegal-transition", state: s, event: e } as const)
+    : ({ ok: true, state: next } as const);
 }
-
-type HeldEvent =
-  | "hold_missing_cache"
-  | "hold_subset_omission"
-  | "hold_sibling_omission"
-  | "hold_cache_regression"
-  | "hold_invalid_input";
 export type DiscoveryEnv = Readonly<Record<string, string | undefined>>;
 export type DiscoveryAdmission =
   | {
@@ -77,138 +55,126 @@ export type DiscoveryAdmission =
       event: "admit_inline" | "admit_file" | "admit_cache";
       pairs?: string[] | undefined;
       cachePath?: string | undefined;
+      harness?: string | undefined;
       offlineNote?: string | undefined;
     }
   | { kind: "held"; state: "held"; event: HeldEvent; exitCode: 1; stdout: string; stderr: string }
   | { kind: "passthrough" };
-
 const MAX_BYTES = 1024 * 1024;
 const { O_NONBLOCK, O_RDONLY } = fs.constants;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-export const BRIDGE_DISCOVERY_COMMANDS: ReadonlySet<string> = new Set(
+const BRIDGE = new Set(
   "select launch escalate defer exhaust rebalance land-check followups probe pause board report review-round".split(
     " ",
   ),
 );
-export const GUARDED_DISCOVERY_COMMANDS: ReadonlySet<string> = new Set([
-  "select",
-  "launch",
-  "escalate",
-  "land-check",
-]);
-export const AUTOSAVE_DISCOVERY_COMMANDS: ReadonlySet<string> = new Set(["check", "probe"]);
-const SKIP_OMITTED: Readonly<Record<string, string>> = {
-  select: "--override",
-  defer: "--user-hold",
-  launch: "--check-brief",
-  probe: "--init",
-};
+const GUARDED = new Set("select launch escalate land-check".split(" "));
+const AUTOSAVE = new Set(["check", "probe"]);
+const EXCLUDE_OK = new Set(["select", "launch"]);
+const flagMatch = (t: string, n: string): boolean =>
+  t === n || (n.startsWith("--") && t.startsWith("--") && t.length >= 4 && n.startsWith(t));
 
-export function hasFlag(argv: readonly string[], name: string): boolean {
-  const pfx = `${name}=`;
-  for (const t of argv) {
-    if (t === "--") return false;
-    if (t === name || t.startsWith(pfx)) return true;
+const scanFlag = (argv: readonly string[], name: string): { seen: boolean; values: string[] } => {
+  let seen = false;
+  const values: string[] = [];
+  for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
+    const t = argv[i] ?? "";
+    const eq = t.indexOf("=");
+    if (!flagMatch(eq < 0 ? t : t.slice(0, eq), name)) continue;
+    seen = true;
+    const v = eq >= 0 ? t.slice(eq + 1) : argv[++i];
+    if (v !== undefined) values.push(v);
   }
-  return false;
-}
+  return { seen, values };
+};
+export const hasFlag = (argv: readonly string[], name: string): boolean =>
+  scanFlag(argv, name).seen;
 export const hasHelpFlag = (argv: readonly string[]): boolean =>
   hasFlag(argv, "-h") || hasFlag(argv, "--help");
-
-function extractAllFlags(argv: readonly string[], name: string): string[] {
-  const pfx = `${name}=`;
-  const out: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const t = argv[i] ?? "";
-    if (t === "--") break;
-    if (t === name) {
-      const next = argv[++i];
-      if (next !== undefined) out.push(next);
-    } else if (t.startsWith(pfx)) out.push(t.slice(pfx.length));
-  }
-  return out;
-}
 export const extractFlag = (argv: readonly string[], name: string): string | undefined =>
-  extractAllFlags(argv, name).at(-1);
-
+  scanFlag(argv, name).values.at(-1);
 export const missingCacheAction = (h: string | undefined): string =>
   `action: refresh ${h ?? "harness"} discovery once (save discovery output and run scripts/orch discover --harness ${h ?? "harness"} --from <file>), then rerun`;
-
-export const formatIntegrityIssues = (issues: readonly DiscoveryIntegrityIssue[]): string =>
-  issues.flatMap((i) => [`error: ${i.message}`, `action: ${i.action}`]).join("\n") + "\n";
-
+export const formatIntegrityIssues = (
+  issues: readonly DiscoveryIntegrityIssue[],
+  cmd?: string,
+  crossPath?: string,
+): string =>
+  issues
+    .flatMap((i) => {
+      const act =
+        crossPath !== undefined && i.code === "subset_omission"
+          ? `pass --available @${crossPath} (or include omitted: ${i.omitted.join(", ")}), or pass --exclude-provider <id> to narrow`
+          : cmd === undefined ||
+              EXCLUDE_OK.has(cmd) ||
+              (i.code !== "subset_omission" && i.code !== "sibling_omission")
+            ? i.action
+            : i.code === "subset_omission"
+              ? `rerun ${cmd} without --available to use full discovery (omitted: ${i.omitted.join(", ")})`
+              : `include sibling account(s) (${i.omitted.join(", ")}) or refresh discovery and rerun ${cmd}`;
+      return [`error: ${i.message}`, `action: ${act}`];
+    })
+    .join("\n") + "\n";
 export function canonicalProviderResolver(
   assets: YamlMap | undefined,
-  harness: string | undefined,
+  h: string | undefined,
 ): (id: string) => string {
   const map = new Map<string, string>();
-  const add = (a: unknown, id: string): void => {
-    if (typeof a === "string" && a.trim() !== "") map.set(casefold(a.trim()), id);
-  };
   const raw = assets?.get("providers");
   for (const e of Array.isArray(raw) ? (raw as unknown[]) : []) {
-    if (!(e instanceof Map)) continue;
-    const id: unknown = e.get("id");
-    if (typeof id !== "string" || id.trim() === "") continue;
-    const tid = id.trim();
+    const tid = e instanceof Map ? nonEmpty(e.get("id")) : undefined;
+    if (tid === undefined) continue;
     map.set(casefold(tid), tid);
-    const al: unknown = e.get("aliases");
-    if (Array.isArray(al)) for (const a of al) add(a, tid);
-    else if (al instanceof Map && harness !== undefined) {
-      const sc: unknown = al.get(harness) ?? al.get(casefold(harness));
-      for (const a of typeof sc === "string" ? [sc] : Array.isArray(sc) ? sc : []) add(a, tid);
+    const al: unknown = (e as YamlMap).get("aliases");
+    const sc: unknown =
+      al instanceof Map && h !== undefined ? (al.get(h) ?? al.get(casefold(h))) : al;
+    for (const a of typeof sc === "string" ? [sc] : Array.isArray(sc) ? sc : []) {
+      const ta = nonEmpty(a);
+      if (ta !== undefined) map.set(casefold(ta), tid);
     }
   }
   return (id: string): string => map.get(casefold(id.trim())) ?? id.trim();
 }
-
-function filterHarnessAllowlist(
+function filterAllowlist(
   pairs: readonly string[],
   assets: YamlMap | undefined,
-  harness: string | undefined,
+  h: string | undefined,
   canon: (id: string) => string,
 ): string[] {
   const hs = assets?.get("harnesses");
-  if (!(hs instanceof Map) || harness === undefined) return [...pairs];
-  let allowed: Set<string> | undefined;
-  for (const [k, v] of hs) {
-    if (casefold(k) !== casefold(harness)) continue;
-    const hp = v instanceof Map ? v.get("providers") : undefined;
-    if (hp instanceof Map) allowed = new Set([...hp.keys()].map(casefold));
-  }
-  return allowed === undefined
-    ? [...pairs]
-    : pairs.filter(
-        (p) => p.indexOf(":") > 0 && allowed.has(casefold(canon(p.slice(0, p.indexOf(":"))))),
-      );
+  if (!(hs instanceof Map) || h === undefined) return [...pairs];
+  let hp: unknown;
+  for (const [k, v] of hs)
+    if (casefold(k) === casefold(h)) hp = v instanceof Map ? v.get("providers") : undefined;
+  if (!(hp instanceof Map)) return [...pairs];
+  const ok = new Set([...hp.keys()].map(casefold));
+  return pairs.filter(
+    (p) => p.indexOf(":") > 0 && ok.has(casefold(canon(p.slice(0, p.indexOf(":"))))),
+  );
 }
 
-export function readBoundedUtf8File(filePath: string, cwd: string): string | undefined {
+function readRegular(full: string): Buffer | undefined {
   let fd: number | undefined;
   try {
-    const full = resolve(cwd, filePath);
-    const info = fs.statSync(full);
-    if (!info.isFile() || info.size > MAX_BYTES) return undefined;
+    const s = fs.statSync(full);
+    if (!s.isFile() || s.size > MAX_BYTES) return undefined;
     fd = fs.openSync(full, O_RDONLY | O_NONBLOCK);
-    const fi = fs.fstatSync(fd);
-    return fi.isFile() && fi.size <= MAX_BYTES ? utf8.decode(fs.readFileSync(fd)) : undefined;
+    const f = fs.fstatSync(fd);
+    return f.isFile() && f.size <= MAX_BYTES ? fs.readFileSync(fd) : undefined;
   } catch {
     return undefined;
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
 }
-
-const READ_BYTES: ReadBytes = (p) => {
+export const readBoundedUtf8File = (filePath: string, cwd: string): string | undefined => {
   try {
-    const s = fs.statSync(p);
-    return s.isFile() && s.size <= MAX_BYTES ? fs.readFileSync(p) : undefined;
+    const b = readRegular(resolve(cwd, filePath));
+    return b !== undefined ? utf8.decode(b) : undefined;
   } catch {
     return undefined;
   }
 };
-
 export function tryLoadAssetsMap(
   env: DiscoveryEnv,
   cwd: string,
@@ -216,126 +182,159 @@ export function tryLoadAssetsMap(
   read?: ReadBytes,
 ): YamlMap | undefined {
   try {
-    const home = env.HOME ?? "";
-    const target =
-      explicitPath !== undefined && explicitPath !== ""
-        ? resolve(cwd, explicitPath)
-        : home !== "" || (env[ASSETS_ENV] ?? "") !== ""
-          ? assetsPath(env, home)
+    const t =
+      nonEmpty(explicitPath) !== undefined
+        ? resolve(cwd, explicitPath as string)
+        : (env.HOME ?? "") !== "" || nonEmpty(env[ASSETS_ENV]) !== undefined
+          ? assetsPath(env, env.HOME ?? "")
           : undefined;
-    const loaded = target === undefined ? undefined : loadAssets(target, read ?? READ_BYTES);
+    const loaded = t === undefined ? undefined : loadAssets(t, read ?? readRegular);
     return loaded?.ok === true ? loaded.assets : undefined;
   } catch {
     return undefined;
   }
 }
 
-const holdWith = (event: HeldEvent, stdout: string): DiscoveryAdmission => {
-  transitionAdmission("pending", event);
-  return { kind: "held", state: "held", event, exitCode: 1, stdout, stderr: "" };
-};
-
-const issueEvent = (issues: readonly DiscoveryIntegrityIssue[]): HeldEvent =>
-  issues[0]?.code === "subset_omission"
-    ? "hold_subset_omission"
-    : issues[0]?.code === "sibling_omission"
-      ? "hold_sibling_omission"
-      : "hold_cache_regression";
-
-type Ctx = {
-  harness: string | undefined;
-  envId: string | undefined;
-  cachePath: string | undefined;
-  existing: DiscoveryCache | undefined;
-  assets: YamlMap | undefined;
-  canon: (id: string) => string;
-  excludeProviders: readonly string[];
-  env: DiscoveryEnv;
-  cwd: string;
-  now: Date;
-};
-
-function buildCtx(opts: {
-  argv: readonly string[];
-  env: DiscoveryEnv;
-  cwd: string;
-  assets?: YamlMap | undefined;
-  assetsFile?: string | undefined;
-  read?: ReadBytes | undefined;
-  now?: Date | undefined;
-}): Ctx {
-  const { argv, env, cwd } = opts;
-  const harness = detectDiscoveryHarness(env, extractFlag(argv, "--harness"));
-  const envId = extractFlag(argv, "--environment-id") ?? env.T3_ENVIRONMENT_ID;
-  const assets =
-    opts.assets ??
-    tryLoadAssetsMap(env, cwd, opts.assetsFile ?? extractFlag(argv, "--assets"), opts.read);
-  const cachePath =
-    harness !== undefined || (env.AO_DISCOVERY_FILE ?? "").trim() !== ""
-      ? discoveryCachePath({ harness: harness ?? "harness", environmentId: envId, env, cwd })
-      : undefined;
-  return {
-    harness,
-    envId,
-    cachePath,
-    existing: cachePath !== undefined ? readDiscoveryCache(cachePath) : undefined,
-    assets,
-    canon: canonicalProviderResolver(assets, harness),
-    excludeProviders: extractAllFlags(argv, "--exclude-provider"),
-    env,
-    cwd,
-    now: opts.now ?? new Date(),
-  };
-}
-
-function admitOmitted(command: string, argv: readonly string[], ctx: Ctx): DiscoveryAdmission {
-  const skipFlag = SKIP_OMITTED[command];
-  if (skipFlag !== undefined && hasFlag(argv, skipFlag)) return { kind: "passthrough" };
-  const isFresh =
-    ctx.existing !== undefined &&
-    isDiscoveryCacheFresh(ctx.existing, { now: ctx.now, assets: ctx.assets });
-  const offline = !isFresh && ctx.env.AO_OFFLINE === "1" && ctx.existing !== undefined;
-  const usable = isFresh || offline ? ctx.existing : undefined;
-  if (usable !== undefined && ctx.cachePath !== undefined) {
-    const pairs = filterHarnessAllowlist(usable.pairs, ctx.assets, ctx.harness, ctx.canon);
-    if (pairs.length > 0) {
-      transitionAdmission("pending", "admit_cache");
-      const note = offline
-        ? `note: using expired ${ctx.harness ?? usable.harness} discovery cache under AO_OFFLINE=1\n`
-        : undefined;
-      return {
-        kind: "admitted",
-        state: "admitted",
-        event: "admit_cache",
-        cachePath: ctx.cachePath,
-        pairs,
-        ...(note !== undefined ? { offlineNote: note } : {}),
-      };
-    }
+const PASS: DiscoveryAdmission = { kind: "passthrough" };
+const csv = (s: string): string[] =>
+  s
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+const nonEmpty = (v: unknown): string | undefined =>
+  typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
+const admitWith = (
+  event: "admit_inline" | "admit_file" | "admit_cache",
+  extra?: Partial<Extract<DiscoveryAdmission, { kind: "admitted" }>>,
+): DiscoveryAdmission => (
+  transitionAdmission("pending", event),
+  { kind: "admitted", state: "admitted", event, ...extra }
+);
+const holdWith = (event: HeldEvent, stdout: string): DiscoveryAdmission => (
+  transitionAdmission("pending", event),
+  { kind: "held", state: "held", event, exitCode: 1, stdout, stderr: "" }
+);
+type Ctx = ReturnType<typeof makeCtx>;
+function launchSpecMeta(
+  argv: readonly string[],
+  cwd: string,
+): { avail?: string | string[]; harness?: string } {
+  let spec: string | undefined;
+  for (let i = 0; i < argv.length && spec === undefined; i++) {
+    const t = argv[i] ?? "";
+    if (t === "--") spec = argv[i + 1];
+    else if (t.startsWith("-"))
+      i += !t.includes("=") && !flagMatch(t, "--dry-run") && !flagMatch(t, "--json") ? 1 : 0;
+    else spec = t;
   }
-  return command === "select"
-    ? holdWith("hold_missing_cache", missingCacheAction(ctx.harness) + "\n")
-    : { kind: "passthrough" };
+  try {
+    const text = spec === undefined ? undefined : readBoundedUtf8File(spec, cwd);
+    const doc = text === undefined ? undefined : parseYaml(text);
+    if (!(doc instanceof Map)) return {};
+    const av: unknown = doc.get("available");
+    const list = Array.isArray(av)
+      ? av.map(nonEmpty).filter((x): x is string => x !== undefined)
+      : [];
+    const avail = nonEmpty(av) ?? (list.length > 0 ? list : undefined);
+    const harness = nonEmpty(doc.get("harness"));
+    return {
+      ...(avail !== undefined ? { avail } : {}),
+      ...(harness !== undefined ? { harness } : {}),
+    };
+  } catch {
+    return {};
+  }
 }
 
-function admitFile(rawFile: string, autoSave: boolean, ctx: Ctx): DiscoveryAdmission {
-  const text = readBoundedUtf8File(rawFile, ctx.cwd);
-  const parsed = text === undefined ? undefined : parseAvailableFileContent(rawFile, text);
-  if (parsed === undefined || !parsed.ok) return { kind: "passthrough" };
-  const base = {
+function runIntegrity(
+  cmd: string,
+  ctx: Ctx,
+  harness: string | undefined,
+  offeredPairs?: readonly string[],
+  candidate?: disc.DiscoveryCache,
+  forCacheWrite?: boolean,
+): DiscoveryAdmission | undefined {
+  const res = checkDiscoveryIntegrity({
     assets: ctx.assets,
-    existingCache: ctx.existing,
+    existingCache: ctx.ex,
     now: ctx.now,
-    excludeProviders: ctx.excludeProviders,
+    excludeProviders: ctx.excl,
     canonicalProvider: ctx.canon,
-  };
-  const harness = parsed.capabilities
-    ? (ctx.harness ?? ctx.existing?.harness ?? "t3")
-    : ctx.harness;
-  const candidate =
+    harness,
+    ...(offeredPairs !== undefined ? { offeredPairs } : {}),
+    ...(candidate !== undefined ? { candidate, forCacheWrite } : {}),
+  });
+  if (res.ok) return undefined;
+  const c = res.issues[0]?.code;
+  const ev: HeldEvent =
+    c === "subset_omission"
+      ? "hold_subset_omission"
+      : c === "sibling_omission"
+        ? "hold_sibling_omission"
+        : "hold_cache_regression";
+  return holdWith(ev, formatIntegrityIssues(res.issues, cmd, ctx.cross ? ctx.path : undefined));
+}
+function skipOmitted(cmd: string, argv: readonly string[], ctx: Ctx): boolean {
+  if (cmd === "defer") return hasFlag(argv, "--user-hold");
+  if (cmd === "launch") return hasFlag(argv, "--check-brief") || ctx.cross;
+  if (cmd === "probe") return hasFlag(argv, "--init");
+  if (cmd === "exhaust")
+    return (
+      !["--self", "--complexity", "--risk", "--coordination"].some((f) => hasFlag(argv, f)) &&
+      extractFlag(argv, "--role") !== "orchestrator"
+    );
+  return (
+    cmd === "select" &&
+    hasFlag(argv, "--override") &&
+    extractFlag(argv, "--role") !== "reviewer" &&
+    !hasFlag(argv, "--implementer")
+  );
+}
+function cacheHit(ctx: Ctx): DiscoveryAdmission | undefined {
+  const { ex, path } = ctx;
+  if (ex === undefined || path === undefined) return undefined;
+  const fresh = disc.isDiscoveryCacheFresh(ex, { now: ctx.now, assets: ctx.assets });
+  const offline =
+    !fresh &&
+    ctx.env.AO_OFFLINE === "1" &&
+    (ctx.assets === undefined || ex.assets_providers_hash === disc.assetsProvidersHash(ctx.assets));
+  const pairs = fresh || offline ? filterAllowlist(ex.pairs, ctx.assets, ctx.h, ctx.canon) : [];
+  if (pairs.length === 0) return undefined;
+  const harness = ctx.h ?? ex.harness;
+  return admitWith("admit_cache", {
+    cachePath: path,
+    harness,
+    pairs,
+    ...(offline
+      ? { offlineNote: `note: using expired ${harness} discovery cache under AO_OFFLINE=1\n` }
+      : {}),
+  });
+}
+function admitOmitted(cmd: string, argv: readonly string[], ctx: Ctx): DiscoveryAdmission {
+  if (skipOmitted(cmd, argv, ctx)) return PASS;
+  if (cmd === "launch" && ctx.specAvail !== undefined) {
+    const sa = ctx.specAvail;
+    return typeof sa === "string" && sa.startsWith("@")
+      ? admitFile(cmd, sa.slice(1).trimStart(), false, ctx)
+      : (runIntegrity(cmd, ctx, ctx.h, typeof sa === "string" ? csv(sa) : sa) ??
+          admitWith("admit_inline"));
+  }
+  return (
+    cacheHit(ctx) ??
+    (cmd === "select" && !hasFlag(argv, "--override") && ctx.path !== undefined
+      ? holdWith("hold_missing_cache", missingCacheAction(ctx.h) + "\n")
+      : PASS)
+  );
+}
+function admitFile(cmd: string, rawFile: string, autoSave: boolean, ctx: Ctx): DiscoveryAdmission {
+  const text = readBoundedUtf8File(rawFile, ctx.cwd);
+  const parsed = text === undefined ? undefined : disc.parseAvailableFileContent(rawFile, text);
+  if (parsed === undefined || !parsed.ok) return PASS;
+  const h = parsed.capabilities ? (ctx.h ?? ctx.ex?.harness ?? "t3") : ctx.h;
+  const cand =
     parsed.capabilities && parsed.providers !== undefined
-      ? buildDiscoveryCache({
-          harness: harness ?? "t3",
+      ? disc.buildDiscoveryCache({
+          harness: h ?? "t3",
           environmentId: ctx.envId,
           source: "file",
           providers: parsed.providers,
@@ -343,58 +342,89 @@ function admitFile(rawFile: string, autoSave: boolean, ctx: Ctx): DiscoveryAdmis
           now: ctx.now,
         })
       : undefined;
-  const res = checkDiscoveryIntegrity(
-    candidate !== undefined
-      ? { ...base, harness, candidate, forCacheWrite: autoSave }
-      : { ...base, harness, offeredPairs: parsed.pairs },
-  );
-  if (!res.ok) return holdWith(issueEvent(res.issues), formatIntegrityIssues(res.issues));
-  if (candidate !== undefined && autoSave && ctx.cachePath !== undefined)
-    writeDiscoveryCache(ctx.cachePath, candidate);
-  transitionAdmission("pending", "admit_file");
-  return { kind: "admitted", state: "admitted", event: "admit_file", pairs: parsed.pairs };
+  const held =
+    cand !== undefined
+      ? runIntegrity(cmd, ctx, h, undefined, cand, autoSave)
+      : runIntegrity(cmd, ctx, h, parsed.pairs);
+  if (held !== undefined) return held;
+  let offlineNote: string | undefined;
+  if (cand !== undefined && autoSave && ctx.path !== undefined) {
+    try {
+      disc.writeDiscoveryCache(ctx.path, cand);
+    } catch (err) {
+      offlineNote = `note: could not save discovery cache to ${ctx.path} (${err instanceof Error ? err.message : String(err)}); continuing\n`;
+    }
+  }
+  return admitWith("admit_file", {
+    pairs: parsed.pairs,
+    ...(offlineNote !== undefined ? { offlineNote } : {}),
+  });
 }
-
-export function admitDiscovery(opts: {
+function makeCtx(opts: {
   command: string;
   argv: readonly string[];
   env: DiscoveryEnv;
   cwd: string;
+  globalHarness?: string | undefined;
   assets?: YamlMap | undefined;
   assetsFile?: string | undefined;
   read?: ReadBytes | undefined;
   now?: Date | undefined;
-}): DiscoveryAdmission {
+}) {
+  const { command, argv, env, cwd } = opts;
+  const sessionH = disc.detectDiscoveryHarness(env, opts.globalHarness);
+  const spec = command === "launch" ? launchSpecMeta(argv, cwd) : {};
+  const childH =
+    command === "launch" ? (extractFlag(argv, "--harness") ?? spec.harness) : undefined;
+  const cross =
+    childH !== undefined &&
+    (sessionH === undefined ? casefold(childH) !== "t3" : casefold(childH) !== casefold(sessionH));
+  const h = cross ? childH : sessionH;
+  const envId = extractFlag(argv, "--environment-id") ?? env.T3_ENVIRONMENT_ID;
+  const assets =
+    opts.assets ??
+    tryLoadAssetsMap(env, cwd, opts.assetsFile ?? extractFlag(argv, "--assets"), opts.read);
+  const path =
+    h !== undefined || (!cross && (env.AO_DISCOVERY_FILE ?? "").trim() !== "")
+      ? disc.discoveryCachePath({ harness: h ?? "harness", environmentId: envId, env, cwd })
+      : undefined;
+  return {
+    h,
+    envId,
+    path,
+    ex: path !== undefined ? disc.readDiscoveryCache(path) : undefined,
+    assets,
+    canon: canonicalProviderResolver(assets, h),
+    excl: scanFlag(argv, "--exclude-provider").values,
+    env,
+    cwd,
+    now: opts.now ?? new Date(),
+    cross,
+    specAvail: spec.avail,
+  };
+}
+export function admitDiscovery(opts: Parameters<typeof makeCtx>[0]): DiscoveryAdmission {
   const { command, argv } = opts;
-  if (hasHelpFlag(argv)) return { kind: "passthrough" };
-  const inBridge = BRIDGE_DISCOVERY_COMMANDS.has(command);
-  const guarded = GUARDED_DISCOVERY_COMMANDS.has(command);
-  const autoSave = AUTOSAVE_DISCOVERY_COMMANDS.has(command);
-  if (!inBridge && !guarded && !autoSave) return { kind: "passthrough" };
-  const available = extractFlag(argv, "--available");
-  if (available === undefined && !inBridge) return { kind: "passthrough" };
-  const ctx = buildCtx(opts);
-  if (available === undefined) return admitOmitted(command, argv, ctx);
-  if (available.startsWith("@")) {
-    const filePath = available.slice(1).trimStart();
-    return (!guarded && !autoSave) || filePath === ""
-      ? { kind: "passthrough" }
-      : admitFile(filePath, autoSave, ctx);
-  }
-  if (!guarded) return { kind: "passthrough" };
-  const res = checkDiscoveryIntegrity({
-    harness: ctx.harness,
-    assets: ctx.assets,
-    existingCache: ctx.existing,
-    now: ctx.now,
-    offeredPairs: available
-      .split(",")
-      .map((p) => p.trim())
-      .filter(Boolean),
-    excludeProviders: ctx.excludeProviders,
-    canonicalProvider: ctx.canon,
-  });
-  if (!res.ok) return holdWith(issueEvent(res.issues), formatIntegrityIssues(res.issues));
-  transitionAdmission("pending", "admit_inline");
-  return { kind: "admitted", state: "admitted", event: "admit_inline" };
+  const [inBridge, guarded, autoSave] = [
+    BRIDGE.has(command),
+    GUARDED.has(command),
+    AUTOSAVE.has(command),
+  ];
+  if (hasHelpFlag(argv) || (!inBridge && !guarded && !autoSave)) return PASS;
+  const av = extractFlag(argv, "--available");
+  if (
+    (av === undefined && !inBridge) ||
+    (av !== undefined && command === "select" && hasFlag(argv, "--override"))
+  )
+    return PASS;
+  const ctx = makeCtx(opts);
+  if (av === undefined) return admitOmitted(command, argv, ctx);
+  const f = av.slice(1).trimStart();
+  return av.startsWith("@")
+    ? (!guarded && !autoSave) || f === ""
+      ? PASS
+      : admitFile(command, f, autoSave, ctx)
+    : guarded
+      ? (runIntegrity(command, ctx, ctx.h, csv(av)) ?? admitWith("admit_inline"))
+      : PASS;
 }

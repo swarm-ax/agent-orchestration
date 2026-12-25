@@ -22,13 +22,10 @@ export {
 } from "./discovery-integrity.ts";
 export {
   admitDiscovery,
-  AUTOSAVE_DISCOVERY_COMMANDS,
-  BRIDGE_DISCOVERY_COMMANDS,
   canonicalProviderResolver,
   DISCOVERY_ADMISSION_TRANSITIONS,
   extractFlag,
   formatIntegrityIssues,
-  GUARDED_DISCOVERY_COMMANDS,
   hasFlag,
   hasHelpFlag,
   missingCacheAction,
@@ -37,7 +34,6 @@ export {
   tryLoadAssetsMap,
   type AdmissionEvent,
   type AdmissionState,
-  type AdmissionTransition,
   type DiscoveryAdmission,
   type DiscoveryEnv,
 } from "./discovery-guard.ts";
