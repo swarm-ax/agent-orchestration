@@ -325,13 +325,14 @@ function gate(
   const stage = approved(argv);
   const proven = options.proven ?? PROVEN;
   const answers = !hybrid || (stage && proven.has(argv[0] ?? ""));
+  const explicitHybrid = hybrid && !at.released;
   const turn =
-    hybrid && !at.followed && !at.released
+    explicitHybrid && !at.followed
       ? due(env, argv, cwd, options.random ?? Math.random, proven)
       : undefined;
   const shadow = turn === "compare";
   const record = (outcome: Outcome) => {
-    if (!hybrid) return;
+    if (!explicitHybrid) return;
     const noted = turn === undefined || shadow ? outcome : { ...outcome, shadow: turn };
     recordCall(env, argv, at.started, noted);
   };

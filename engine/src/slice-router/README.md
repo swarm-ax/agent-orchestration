@@ -58,8 +58,9 @@ other form goes straight to Python without starting the handler. A form is added
 cites its counts from `shadow-counts.ts`; nothing is promoted at run time. `ts` is unaffected. A
 compared call is answered by Python, proven or not (see Shadow comparison). When the launcher
 exports `_AO_RELEASED=1` for a command in `RELEASED` with neither `AO_ENGINE` nor
-`preferences.runtime.engine` set, the router selects `hybrid` without shadow comparison; hosts with
-an explicit `hybrid` pin or `AO_ENGINE=hybrid` keep their comparison.
+`preferences.runtime.engine` set, the router selects `hybrid` without shadow comparison or
+`engine-calls` recording; hosts with an explicit `hybrid` pin or `AO_ENGINE=hybrid` keep their
+comparison and recording.
 
 | Entry                           | Runner                             | Commands                            | Hosting                       |
 | ------------------------------- | ---------------------------------- | ----------------------------------- | ----------------------------- |
