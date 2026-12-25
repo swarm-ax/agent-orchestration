@@ -53,6 +53,7 @@ await test("log and usage from both runtimes on one ledger lose and repeat no ro
     HOME: dir,
     AGENT_ORCHESTRATION_ASSETS: join(dir, "assets.yaml"),
     AO_HOST_ID: "h",
+    _AO_HANDED_OFF: "1",
   };
   const argsOf = (index: number): string[] =>
     index % 2 === 0

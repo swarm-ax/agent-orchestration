@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -34,7 +35,7 @@ function pythonReady(plan: string, assets: string): { stdout: string; ready: unk
   const result = spawnSync(
     "python3",
     ["-I", orch, "item", "ready", plan, "--assets", assets, "--json"],
-    { encoding: "utf8" },
+    { encoding: "utf8", env: { ...process.env, _AO_HANDED_OFF: "1" } },
   );
   assert.equal(result.status, 0, result.stderr);
   const data = (JSON.parse(result.stdout) as { data: { ready: Record<string, unknown>[] } }).data;

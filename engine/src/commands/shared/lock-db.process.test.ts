@@ -196,6 +196,7 @@ for (const [name, args] of callers)
         PATH: process.env.PATH,
         HOME: dir,
         AGENT_ORCHESTRATION_ASSETS: join(dir, "assets.yaml"),
+        _AO_HANDED_OFF: "1",
       },
       stdio: ["ignore", "pipe", "inherit"],
     });

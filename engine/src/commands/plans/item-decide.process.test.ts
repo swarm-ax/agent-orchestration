@@ -462,6 +462,7 @@ for (const c of cases) {
           HOME: refBox.home,
           PATH,
           AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
+          _AO_HANDED_OFF: "1",
         },
       });
       const fds = openFds();
@@ -492,6 +493,7 @@ await test("umask 022, 077 and 000 match orch.py lockfile modes", { timeout: 100
           HOME: refBox.home,
           PATH,
           AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
+          _AO_HANDED_OFF: "1",
         },
       });
       const ts = runPlansItem(["p.md", "a", "--note", "u", ...NOW], envOf(box));
