@@ -189,6 +189,11 @@ const DIFF_CASES: readonly DiffCase[] = [
     argv: (f) => ["alpha", "ok", "--assets", f, "--now", "2026-12-25T05:06:07Z"],
   },
   {
+    label: "ok with --now negative zero offset normalizes to +00:00",
+    initial: RICH_FIXTURE,
+    argv: (f) => ["alpha", "ok", "--assets", f, "--now", "2026-12-25T05:06:07-00:00"],
+  },
+  {
     label: "ok with --now offset and microseconds",
     initial: RICH_FIXTURE,
     argv: (f) => ["alpha", "ok", "--assets", f, "--now", "2026-12-25T05:06:07.987654+02:00"],

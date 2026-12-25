@@ -83,6 +83,23 @@ function currentLocalIso(env: Readonly<Record<string, string | undefined>>): str
   );
 }
 
+function resolveNowOffset(
+  m: RegExpExecArray,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  if (m[8] !== undefined && m[9] !== undefined && m[10] !== undefined) {
+    const [oh, om] = [Number(m[9]), Number(m[10])];
+    if (oh > 23 || om > 59) deferNow("--now has invalid offset");
+    const sign = oh === 0 && om === 0 ? "+" : m[8];
+    return `${sign}${m[9]}:${m[10]}`;
+  }
+  if (m[8] === undefined && m[9] === undefined && m[10] === undefined) {
+    if (env.TZ !== process.env.TZ) deferNow("caller TZ differs from process TZ");
+    return localOffsetAt(new Date());
+  }
+  deferNow("--now needs the oracle");
+}
+
 function formatStatusNow(
   rawNow: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
@@ -103,18 +120,7 @@ function formatStatusNow(
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
   const [h, mi, s] = [Number(m[4]), Number(m[5]), Number(m[6] ?? "0")];
   if (!validDateTime(y, mo, d, h, mi, s)) deferNow("--now is not a valid time");
-  let offset: string;
-  if (m[8] !== undefined && m[9] !== undefined && m[10] !== undefined) {
-    const [oh, om] = [Number(m[9]), Number(m[10])];
-    if (oh > 23 || om > 59) deferNow("--now has invalid offset");
-    offset = `${m[8]}${m[9]}:${m[10]}`;
-  } else if (m[8] === undefined && m[9] === undefined && m[10] === undefined) {
-    if (env.TZ !== process.env.TZ) deferNow("caller TZ differs from process TZ");
-    offset = localOffsetAt(new Date());
-  } else {
-    deferNow("--now needs the oracle");
-  }
-  return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${pad2(s)}${offset}`;
+  return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${pad2(s)}${resolveNowOffset(m, env)}`;
 }
 
 function readStatusFlag(
