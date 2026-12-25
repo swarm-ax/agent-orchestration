@@ -41,8 +41,11 @@ export function capped(path: string): Buffer | undefined {
     closeSync(fd);
   }
 }
-const hashOf = (bytes?: Buffer): string => (bytes === undefined ? UNREAD : sha256(bytes));
-const fileHash = (path: string): string => hashOf(capped(path));
+const fileHash = (path: string, bytes = capped(path)): string => (bytes ? sha256(bytes) : UNREAD);
+/** A name as text; one not in UTF-8 as its bytes and a lone surrogate, which no UTF-8 name holds,
+ *  so it meets no other name. `snapshot` never reads it. */
+const nameOf = (raw: Buffer): string =>
+  Buffer.from(raw.toString()).equals(raw) ? raw.toString() : `${raw.toString("latin1")}\udcff`;
 const FRESH_MS = 1000;
 
 function kindOf(stat: BigIntStats): Kind {
@@ -59,6 +62,7 @@ export function snapshot(root: string, previous?: Tree, hash = fileHash, now = D
   const tree = new Map<string, Entry>();
   const recent = BigInt(now - FRESH_MS) * 1_000_000n;
   const add = (path: string): void => {
+    if (path.endsWith("\udcff")) throw new Error("a name not in UTF-8");
     const full = join(root, path);
     const stat = lstatSync(full, { bigint: true });
     const kind = kindOf(stat);
@@ -70,7 +74,7 @@ export function snapshot(root: string, previous?: Tree, hash = fileHash, now = D
     const fresh = stat.ctimeNs >= recent;
     tree.set(path, { kind, mode, mtime: stat.mtimeNs, ctime: stat.ctimeNs, digest, fresh });
     if (kind === "dir")
-      for (const name of readdirSync(full)) entry(path === "." ? name : `${path}/${name}`);
+      for (const raw of readdirSync(full, { encoding: "buffer" })) entry(join(path, nameOf(raw)));
   };
   // An entry that cannot be read, or a folder that cannot be listed, is in the tree as unread.
   function entry(path: string): void {

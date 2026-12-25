@@ -14,11 +14,11 @@ export const found = (text: string): string[] =>
   [...text.matchAll(FOUND)].map(([id]) => id.toLowerCase());
 
 /** Each link's target along `path`, a dangling one too, as a process walks it: name by name from
- *  `/`, a link read before a later `..` applies, at most 40 links. Each name of where it ends is in
- *  `path` or in one of them. */
-function leadsTo(path: string): string[] {
+ *  `/`, or from `from` if relative, a link read before a later `..` applies, at most 40 links; and
+ *  where it ends. Each name of that is in `from`, `path` or one of the targets. */
+function leadsTo(path: string, from = "/"): [string[], string] {
   const [names, targets] = [path.split("/"), [] as string[]];
-  let [at, links] = ["/", 40];
+  let [at, links] = [path.startsWith("/") ? "/" : from, 40];
   for (let name = names.shift(); name !== undefined && links > 0; name = names.shift()) {
     if (name === "..") at = dirname(at);
     if (name === "" || name === "." || name === "..") continue;
@@ -31,16 +31,18 @@ function leadsTo(path: string): string[] {
       at = join(at, name);
     }
   }
-  return targets;
+  return [targets, at];
 }
 
 /** Each of `texts`, and after its `=`, as given and with each link's target along the path it
- *  names from `cwd`. */
-export const named = (texts: readonly string[], cwd: string): string =>
-  texts
+ *  names; a relative one from where `cwd` leads, with 40 links of its own, as the kernel walks it. */
+export function named(texts: readonly string[], cwd: string): string {
+  const [, real] = leadsTo(cwd);
+  return texts
     .flatMap((text) => [text, text.slice(text.indexOf("=") + 1)])
-    .flatMap((text) => [text, ...leadsTo(text.startsWith("/") ? text : `${cwd}/${text}`)])
+    .flatMap((text) => [text, ...leadsTo(text, real)[0]])
     .join("\n");
+}
 
 /** Adds the UUIDs at `paths` of `tree` to `ids`: in each name, file read and link's target. */
 export function addIds(ids: Set<string>, root: string, tree: Tree, paths: string[]): void {

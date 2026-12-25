@@ -154,13 +154,11 @@ interface State {
   readonly real: Real;
   readonly work: Workdir;
   readonly env: Readonly<Record<string, string>>;
-  readonly limit: number;
   readonly stub: string;
   readonly ids: Set<string>;
   readonly takes: Map<string, boolean>;
-  readonly chain: boolean;
   readonly spent: Record<Phase, number>;
-  /** Each side's TMPDIR as last scanned, and the files no scan read. */
+  /** Each side's TMPDIR as last scanned, and the entries no scan read, from the start on. */
   readonly tmps: Map<string, Tree>;
   readonly skipped: string[];
   python: Tree;
@@ -201,11 +199,11 @@ type Again = (again: Side) => Difference[];
  *  as it was, and, on a chain, why Python answered on that copy instead. */
 function engineSide(state: State, run: Runner, onPython: OnPython, argv: readonly string[]) {
   const copy = state.work.engine;
-  const turn = state.chain && state.turns++ % 2 === 1;
+  const turn = state.options.chain === true && state.turns++ % 2 === 1;
   let output = turn ? undefined : timed(state, "engine", () => engineAnswer(state, run, argv));
   let after = snapshot(copy.root, state.engine);
   const unchanged = same(state.engine, after);
-  const deferred = state.chain && output?.deferred === true;
+  const deferred = state.options.chain === true && output?.deferred === true;
   const handed = turn ? "turn" : deferred ? "deferred" : undefined;
   if (deferred) {
     // Python on the engine's copy may undo what the engine left there, so that is scanned first.
@@ -239,7 +237,7 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const heard: string[] = [];
   const run: Runner = (copy, line, env = state.env) => {
     const call = { cwd, env: { ...env, AO_NO_DAEMON: "1" }, command: line, words };
-    const ran = inBox(copy, state.real, call, state.limit);
+    const ran = inBox(copy, state.real, call, options.timeoutMs ?? 60_000);
     heard.push(ran.stdout, ran.stderr);
     if (!ran.started && ran.exit === -1) state.cut++;
     return ran;
@@ -286,7 +284,7 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
       result = { verdict: "not reproducible", differences: result.differences };
   }
   const said = { deferred: false, exit: null, stdout: heard.join("\n"), stderr: "" };
-  if (state.chain) remember(ids, [theirs(said)]);
+  if (options.chain === true) remember(ids, [theirs(said)]);
   else resync(work.python.root, work.engine.root, [...new Set([...wrote, ...theirsTouched])]);
   resync(work.python.root, work.again.root, [...new Set([...wrote, ...again])]);
   addIds(ids, work.python.root, pythonAfter, wrote);
@@ -319,14 +317,12 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       real,
       work,
       env,
-      limit: options.timeoutMs ?? 60_000,
       stub,
       ids: new Set(found(named(given, "/"))),
       takes: new Map(),
-      chain: options.chain === true,
       spent: { python: 0, engine: 0, again: 0, rest: 0 },
       tmps: new Map(),
-      skipped: [],
+      skipped: notRead(python),
       python,
       engine: snapshot(work.engine.root),
       turns: 0,
