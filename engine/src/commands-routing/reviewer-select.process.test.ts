@@ -79,6 +79,8 @@ type Case = {
   broken?: "mode" | "directory" | "dangling";
   /** A remote `HEAD` the checkout has moved past; `$TIP` in a row or line is its commit. */
   moved?: boolean;
+  /** More of the call's environment, for both sides. */
+  env?: Record<string, string>;
   /** Files under the home, beside the assets. */
   home?: Record<string, string | Uint8Array>;
 };
@@ -156,7 +158,7 @@ function sandbox(spec: Case): Sandbox {
     writeFileSync(join(other, "AGENTS.md"), "## Orchestration\n\n- Repo-name: orchard\n");
   }
   if (spec.broken !== undefined) breakPolicy(join(root, "other"), spec.broken, env);
-  return { root, env: routing(root, env) };
+  return { root, env: routing(root, { ...env, ...spec.env }) };
 }
 
 /** The commit `origin/HEAD` names, left one behind the checkout's own `HEAD`. */
@@ -219,7 +221,8 @@ function both(spec: Case) {
   const root = `${box.root}-port`;
   try {
     cpSync(box.root, root, { recursive: true });
-    const port: Sandbox = { root, env: routing(root, environment(join(root, "home"))) };
+    const env = { ...environment(join(root, "home")), ...spec.env };
+    const port: Sandbox = { root, env: routing(root, env) };
     const at = REVIEW.indexOf(spec.without ?? "");
     const review = at < 0 ? REVIEW : REVIEW.toSpliced(at, 2);
     const args = [...review, ...(spec.args ?? [...ROLE, "--ref", "#7"])];
@@ -371,6 +374,12 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
   {
     name: "a usage row with a number past Python's digit limit",
     damaged: { line: `{"event":"usage","n":1${"0".repeat(4300)}}` },
+    reason: "non-finite JSON number",
+  },
+  {
+    name: "a usage row past a digit limit the environment lowers",
+    env: { PYTHONINTMAXSTRDIGITS: "640" },
+    damaged: { line: `{"event":"usage","n":1${"0".repeat(699)}}` },
     reason: "non-finite JSON number",
   },
   {

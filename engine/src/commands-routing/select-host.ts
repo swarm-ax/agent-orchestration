@@ -76,11 +76,15 @@ export type SelectHost = {
   inputs: string;
 };
 
-function ledgerRows(folder: string): Pick<SelectHost, "rows" | "unranked"> {
+function ledgerRows(folder: string, env: RoutingEnv["env"]): Pick<SelectHost, "rows" | "unranked"> {
   const hold = retention();
   const [rows, unranked]: [Row[], Row[]] = [[], []];
   // Every line is parsed: one Python cannot read holds the call.
-  const keeps = (event: unknown): boolean => KEPT.has(event) || ASIDE.has(event);
+  // Under another integer limit Python may refuse a row `JSON.parse` takes: read every row whole.
+  const keeps =
+    env["PYTHONINTMAXSTRDIGITS"] === undefined
+      ? (event: unknown): boolean => KEPT.has(event) || ASIDE.has(event)
+      : undefined;
   for (const [, row, chars] of entriesOf(folder, undefined, true, keeps)) {
     const event = row["event"];
     if (!KEPT.has(event) && !ASIDE.has(event)) continue;
@@ -134,7 +138,7 @@ function read(env: RoutingEnv, repoDir: string, early: Early | undefined): Selec
   const [plansDir, active] = [join(folder, "plans"), join(folder, "ledger.jsonl")];
   early?.({ assets, plansDir }, active);
   const mark = markOf(active);
-  const ledger = ledgerRows(folder);
+  const ledger = ledgerRows(folder, env.env);
   return {
     assets,
     catalog,
