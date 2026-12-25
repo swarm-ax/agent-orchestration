@@ -69,7 +69,8 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv): SelectHold {
   if (item.number !== undefined) requireNoPlanTransfer(host.rows, where);
   // No order matters between the two: only `rows` holds rounds.
   const rows = [...host.rows, ...host.unranked].map((row) => ({ row }));
-  const { rounds, round, other } = scanItem(rows, false, item);
+  // Own rows under another spelling pass; no `caps`, so a `review-cap` row stays Python's.
+  const { rounds, round, other } = scanItem(rows, false, item, undefined, true);
   const { kind, external } = item.identity;
   requireSayableRounds(rounds.length > 0, kind, other);
   const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];

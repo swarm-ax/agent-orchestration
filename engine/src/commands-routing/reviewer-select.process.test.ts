@@ -113,6 +113,23 @@ const proven = (at: number): Row => ({
   },
 });
 
+/** A row of the item under `ref`, with a proven identity of this kind. */
+const spelledAs = (event: string, ref: string, kind = "pr"): Row => ({
+  ...proven(0),
+  ...{ event, ref, run_id: `run-${event}` },
+  ref_identity: { ...(proven(0)["ref_identity"] as Row), kind },
+});
+
+/** A receipt whose number no remote proved. */
+const unproven: Row = {
+  event: "select-receipt",
+  ts: "2026-03-01T10:00:00+00:00",
+  repo: "orchard",
+  ref: "pr-7",
+  run_id: "run-u",
+  ref_identity: { version: 1, kind: "unverified", item_id: "7" },
+};
+
 /** A plan whose one open row names `#7`, with this "Needs owner" cell and state. */
 const planOf = (owner: string, state: string, closed = ""): string => `# P
 
@@ -250,6 +267,19 @@ export const answered: readonly Case[] = [
     args: [...ROLE, "--ref", PULL],
     rows: [...[0, 1, 2].map((at) => proven(at)), foreign],
   },
+  ...["complete", "select-receipt", "select", "dispatch-check", "implementation", "escalate"].map(
+    (event) => ({
+      name: `an own ${event} row under the web spelling`,
+      args: [...ROLE, "--ref", PULL],
+      rows: [spelledAs(event, "https://github.com/acme/orchard/pull/7")],
+    }),
+  ),
+  {
+    name: "an own row of the number proven as an issue",
+    args: [...ROLE, "--ref", PULL],
+    rows: [spelledAs("complete", "https://github.com/acme/orchard/issues/7", "issue")],
+  },
+  { name: "an unproven receipt of the number", args: [...ROLE, "--ref", PULL], rows: [unproven] },
   { name: "a stale follow-up note", assets: ASSETS + STALE },
   {
     name: "a reviewer of the author's family",
@@ -286,7 +316,22 @@ const PREFIXES = "preferences:\n  board:\n    state_prefixes:\n      needs-owner
 const owner = "an owner decision may be open for this ref";
 const python = "--ref needs Python";
 
+const elsewise = "other rows name the pull request";
+const WEB = "https://github.com/acme/orchard/pull/7";
+
 const deferred: ReadonlyArray<Case & { reason: string }> = [
+  ...["review-round", "review-cap"].map((event) => ({
+    name: `an own ${event} row under the web spelling`,
+    args: [...ROLE, "--ref", PULL],
+    rows: [spelledAs(event, WEB)],
+    reason: elsewise,
+  })),
+  {
+    name: "an unproven receipt beside a round",
+    args: [...ROLE, "--ref", PULL],
+    rows: [proven(0), unproven],
+    reason: elsewise,
+  },
   { name: "a question for the owner", plan: planOf("yes: ship it?", "pending"), reason: owner },
   { name: "a row waiting on the owner", plan: planOf("no", "needs owner"), reason: owner },
   {
