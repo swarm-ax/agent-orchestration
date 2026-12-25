@@ -11,7 +11,14 @@ import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
 
 const CATALOG = new URL("../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
-const RUNG = pythonRegex(String.raw`^([A-Za-z0-9._-]+):([^@\s]+)@(low|medium|high|xhigh)\Z`);
+const RUNG = pythonRegex(
+  String.raw`^([A-Za-z0-9._-]+):([^@\s]+)@(none|low|medium|high|xhigh|max|ultra)\Z`,
+);
+const WHEN_CHOICES: Record<string, readonly string[]> = {
+  complexity: ["trivial", "standard", "hard", "frontier"],
+  risk: ["low", "medium", "high"],
+  role: ["implementer", "reviewer", "orchestrator"],
+};
 
 export type Observed = Record<
   "provider" | "model" | "effort" | "tier" | "executed",
@@ -77,25 +84,49 @@ function requirePlainChecks(assets: YamlMap): void {
     deferNow("models.avoid needs Python");
 }
 
+function validWhen(when: YamlMap, context: Readonly<Record<string, unknown>>): boolean {
+  for (const [key, allowed] of when) {
+    const choices = WHEN_CHOICES[key];
+    if (choices === undefined || !Array.isArray(allowed) || allowed.length === 0) return false;
+    if (allowed.some((item) => typeof item !== "string" || !choices.includes(item))) return false;
+    const own = context[key];
+    if (typeof own !== "string" || !allowed.includes(own)) return false;
+  }
+  return true;
+}
+
 /** An `approved_emergency` grant of the model itself, for good, whose `when` the receipt meets. */
-function granted(assets: YamlMap, id: string, context: Readonly<Record<string, unknown>>): boolean {
+function granted(
+  assets: YamlMap,
+  provider: string,
+  id: string,
+  effort: string,
+  modelEmergency: boolean,
+  effortEmergency: boolean,
+  context: Readonly<Record<string, unknown>>,
+): boolean {
+  const matchesTarget = (target: unknown): boolean => {
+    if (typeof target !== "string") return false;
+    if (target === id) return true;
+    if (target.endsWith(":*")) {
+      const prefix = target.slice(0, -2);
+      return ALIAS.test(prefix) && canonicalPool(assets, prefix)[0] === provider;
+    }
+    return !modelEmergency && effortEmergency && target === `${id}@${effort}`;
+  };
   const entries = preference(assets, "approved_emergency");
   return (Array.isArray(entries) ? entries : []).some((entry) => {
-    if (!(entry instanceof Map)) return entry === id;
+    if (!(entry instanceof Map)) return matchesTarget(entry);
+    if (!matchesTarget(entry.get("target"))) return false;
+    if (entry.size === 1) return true;
     const when = entry.get("when");
-    if (entry.get("target") !== id || entry.size !== 2 || !(when instanceof Map)) return false;
-    let met = true;
-    for (const [key, allowed] of when) {
-      const own = ["complexity", "risk", "role"].includes(key) ? context[key] : undefined;
-      met &&= typeof own === "string" && Array.isArray(allowed) && allowed.includes(own);
-    }
-    return met;
+    return entry.size === 2 && when instanceof Map && validWhen(when, context);
   });
 }
 
 /** The catalog ID both spellings name, when nothing asks for an approval or avoids the model. */
 function approvedModel(
-  [chosen, mid, effort]: readonly [YamlMap | undefined, string, string],
+  [provider, chosen, mid, effort]: readonly [string, YamlMap | undefined, string, string],
   observed: { model: string; executed: string | null; requested: string | undefined },
   assets: YamlMap,
   assetsPath: string,
@@ -120,10 +151,15 @@ function approvedModel(
   const names = [mid, canonical, observed.model, asked];
   if (names.some(avoid) || modelPolicy(chosen, mid, want, undefined, () => false) === "avoid")
     deferNow("avoided model");
-  const gated = catalog.get("emergency_efforts");
-  const emergency =
-    want?.get("cost") === "emergency" || (Array.isArray(gated) && gated.includes(effort));
-  if (emergency && !granted(assets, canonical, context)) deferNow("emergency");
+  const rawGated = catalog.get("emergency_efforts");
+  const gated = Array.isArray(rawGated) ? rawGated : ["max", "ultra"];
+  const modelEmergency = want?.get("cost") === "emergency";
+  const effortEmergency = gated.includes(effort);
+  if (
+    (modelEmergency || effortEmergency) &&
+    !granted(assets, provider, canonical, effort, modelEmergency, effortEmergency, context)
+  )
+    deferNow("emergency");
   if (
     chosen !== undefined &&
     ![undefined, null, false].includes(chosen.get("pay_per_use") as boolean | null | undefined)
@@ -153,6 +189,6 @@ export function verified(
     deferNow("provider or effort differs or needs approval");
   const reported = executed ?? value(observed.model);
   const spoken = { model: reported, executed, requested: observed.model };
-  const model = approvedModel([chosen, mid, effort], spoken, assets, assetsPath, receipt);
+  const model = approvedModel([provider, chosen, mid, effort], spoken, assets, assetsPath, receipt);
   return { provider, model, effort, executed };
 }

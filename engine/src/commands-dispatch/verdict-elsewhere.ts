@@ -5,6 +5,7 @@ import type { git } from "../commands/ledger/log-repo.ts";
 import { runGit, spawnTextExec } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow } from "./result.ts";
+import { classifyOtherItem } from "./verdict-identity.ts";
 
 // The labels that name no repository by themselves, as `_claim` reads them: `N`, `pr N`, `#N`,
 // `name#N`, and the suffixed forms it claims nothing from.
@@ -86,25 +87,52 @@ interface Checkout {
   number: string;
   alias: (name: string) => string;
   where: Where;
+  ref?: string;
+  path?: string;
+  remotes?: ReadonlySet<string> | undefined;
 }
 
 /** For a row of another repository: whether Python's advisory is about it. `undefined` when the row
  * could stand for this pull request. */
-export function otherItems({ repo, number, alias, where }: Checkout) {
+export function otherItems({ repo, number, alias, where, ref, path, remotes }: Checkout) {
   const fold = (name: string): string => alias(name).toLowerCase();
   let names: Set<string> | undefined;
-  return (row: Record<string, unknown>): boolean | undefined => {
-    const { ref: label, repo: other, ref_identity: held, event } = row;
-    if (typeof other !== "string" || typeof label !== "string" || held !== undefined) return;
-    if (!PLAIN.test(other) || event === "review-cap") return;
+  const declaredNames = (): Set<string> => (names ??= new Set(declared(where).map(fold)));
+  const isForeign = (row: Record<string, unknown>): boolean => {
+    const other = row.repo;
+    if (typeof other !== "string" || !PLAIN.test(other)) return false;
     const own = fold(other);
-    if (own === fold(repo)) return;
+    return own !== fold(repo) && !declaredNames().has(own) && !tied(row, where);
+  };
+  const legacyShort = (row: Record<string, unknown>, label: string): boolean | undefined => {
+    const other = row.repo;
+    if (typeof other !== "string" || !PLAIN.test(other)) return undefined;
+    const own = fold(other);
+    if (own === fold(repo)) return undefined;
     const short = SHORT.exec(label);
     const named = short === null ? NAMED.exec(label) : null;
-    if (short === null && named === null && !SUFFIXED.test(label)) return;
-    if (named !== null && fold(named[1] ?? "") !== own) return;
-    names ??= new Set(declared(where).map(fold));
-    if (names.has(own) || tied(row, where)) return;
+    if (short === null && named === null && !SUFFIXED.test(label)) return undefined;
+    if (named !== null && fold(named[1] ?? "") !== own) return undefined;
+    if (declaredNames().has(own) || tied(row, where)) return undefined;
     return (short?.[1] ?? named?.[2]) === number;
+  };
+  return (row: Record<string, unknown>): boolean | undefined => {
+    const { ref: label, ref_identity: held, event } = row;
+    if (typeof label !== "string" || event === "review-cap") return;
+    if (held === undefined) {
+      const legacy = legacyShort(row, label);
+      if (legacy !== undefined) return legacy;
+    }
+    if (path === undefined || ref === undefined) return;
+    return classifyOtherItem(row, {
+      repo,
+      ref,
+      path,
+      number,
+      remotes,
+      fold,
+      isForeign,
+      isDeclared: (name) => declaredNames().has(name),
+    });
   };
 }

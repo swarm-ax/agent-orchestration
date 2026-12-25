@@ -34,7 +34,7 @@ export function claimSlot(
   now: string,
 ): { claim: Row; shadowed: boolean } {
   const caps: PyObject[] = [];
-  const { rounds, round } = scanItem(fileRows(ledger, {}), run, subject, caps);
+  const { rounds, round } = scanItem(fileRows(ledger, {}), run, subject, caps, true);
   // Python validates the rounds whatever their count; the decision, not the count, admits.
   capped(rounds, { repo: subject.repo, ref: subject.ref }, budget);
   const used = (row: PyObject): boolean => {

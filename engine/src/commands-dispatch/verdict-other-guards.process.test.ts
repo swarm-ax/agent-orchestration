@@ -1,0 +1,282 @@
+import { cleanRef } from "../projection/clean-ref.ts";
+import {
+  identity,
+  lines,
+  receipt,
+  ref,
+  round,
+  runCases,
+  type Case,
+  type Fields,
+} from "./verdict-harness.process.test.ts";
+
+const handedOff = { _AO_HANDED_OFF: "1" };
+const imp = (over: Fields = {}): Fields => receipt({ role: "implementer", ...over });
+const localId = (local: string, repo = "r"): Fields => ({
+  version: 1,
+  kind: "local",
+  namespace: repo,
+  local_id: local,
+});
+const unverifiedId = (itemId: string, claim = ""): Fields => ({
+  version: 1,
+  kind: "unverified",
+  item_kind: "unknown",
+  item_id: itemId,
+  claim,
+});
+const issueId = (repoPath = "o/r", itemId = "12"): Fields => ({
+  version: 1,
+  authority: "github.com",
+  repo_path: repoPath,
+  kind: "issue",
+  item_id: itemId,
+  proof: { fetch: `github.com/${repoPath}`, route: "issues" },
+});
+const prId = (repoPath: string, itemId: string, proof?: Fields): Fields => ({
+  version: 1,
+  authority: "github.com",
+  repo_path: repoPath,
+  kind: "pr",
+  item_id: itemId,
+  proof: proof ?? { fetch: `github.com/${repoPath}` },
+});
+const entry = (event: string, over: Fields = {}): Fields => ({
+  event,
+  ts: "2026-03-01T11:00:00+00:00",
+  repo: "r",
+  ref: cleanRef(ref),
+  run_id: "other-1",
+  role: "reviewer",
+  ...over,
+});
+
+const deferGuards: Case[] = [
+  {
+    name: "other-repo unverified row holding a commit of this checkout defers",
+    history: [],
+    ledger: lines(
+      receipt(),
+      entry("select", {
+        repo: "other",
+        ref: "#12",
+        head: "$HEAD",
+        ref_identity: unverifiedId("12", ""),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "other-repo unverified row under previously declared Repo-name defers",
+    history: ["other"],
+    ledger: lines(
+      receipt(),
+      entry("select", {
+        repo: "other",
+        ref: "#12",
+        ref_identity: unverifiedId("12", ""),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "other-repo forge row pointing at this checkout's remote defers",
+    ledger: lines(
+      receipt(),
+      round({ repo: "other", ref: "github.com/o/r#12", ref_identity: identity }),
+    ),
+    defers: true,
+    refused: true,
+    env: handedOff,
+  },
+  {
+    name: "other-repo legacy gh-cleaned matching this checkout's cleaned path defers",
+    ledger: lines(receipt(), entry("select", { repo: "other", ref: "github.com-o-r#12" })),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "other-repo unverified row whose claim names this repo defers",
+    ledger: lines(
+      receipt(),
+      entry("select", {
+        repo: "other",
+        ref: "#12",
+        ref_identity: unverifiedId("12", "r"),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "same-repo local implementation row defers for plan transfer safety",
+    ledger: lines(
+      receipt(),
+      entry("implementation", {
+        ref: "12-fix",
+        role: "implementer",
+        ref_identity: localId("12-fix"),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "same-repo review-round with issue-flattened ref defers",
+    ledger: lines(
+      receipt(),
+      round({ ref: "https-github.com-o-r-issues-12", ref_identity: issueId() }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "three same-repo review-rounds with reordered identity keys still hit cap and defer",
+    ledger: lines(
+      receipt(),
+      ...[0, 1, 2].map((at) =>
+        round({
+          ref: cleanRef(ref),
+          run_id: `reord-${at}`,
+          round: at + 1,
+          outcome: "findings",
+          ref_identity: {
+            proof: { fetch: "github.com/o/r" },
+            item_id: "12",
+            kind: "pr",
+            repo_path: "o/r",
+            authority: "github.com",
+            version: 1,
+          },
+        }),
+      ),
+    ),
+    defers: true,
+    refused: true,
+    env: handedOff,
+  },
+  {
+    name: "same-repo review-cap with issue-flattened ref defers",
+    ledger: lines(
+      receipt(),
+      entry("review-cap", {
+        ref: "https-github.com-o-r-issues-12",
+        decision: "final-review",
+        role: undefined,
+        ref_identity: issueId(),
+      }),
+    ),
+    defers: true,
+    refused: true,
+    env: handedOff,
+  },
+  {
+    name: "same-repo local row with external unverified flag defers",
+    ledger: lines(
+      receipt(),
+      entry("select", {
+        ref: "PR-12",
+        ref_identity: { ...localId("PR-12"), external: "unverified" },
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "same-repo row with amendment_of defers",
+    ledger: lines(
+      receipt(),
+      entry("select", {
+        ref: "12-fix",
+        amendment_of: "deadbeef",
+        ref_identity: localId("12-fix"),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "same-repo row with contradictory issue route on pr kind defers",
+    ledger: lines(
+      receipt(),
+      entry("select", {
+        ref: "https-github.com-o-r-issues-12",
+        ref_identity: prId("o/r", "12"),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "same-repo unverified row from implementer role under same PR number defers",
+    ledger: lines(
+      receipt(),
+      entry("select", {
+        role: "implementer",
+        ref: "#12",
+        ref_identity: unverifiedId("12", ""),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "same-repo unverified select-receipt beside a review-round defers",
+    ledger: lines(
+      imp(),
+      entry("select-receipt", {
+        ref: "#12",
+        role: "implementer",
+        ref_identity: unverifiedId("12", ""),
+      }),
+      round({ ref: cleanRef(ref) }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "same-repo pinned unverified select-receipt defers",
+    ledger: lines(
+      imp(),
+      entry("select-receipt", {
+        ref: "#12",
+        role: "implementer",
+        pin: true,
+        ref_identity: unverifiedId("12", ""),
+      }),
+    ),
+    defers: true,
+    refused: true,
+    env: handedOff,
+  },
+  {
+    name: "other-repo local PR-12 with external unverified under declared history defers",
+    history: ["other"],
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        repo: "other",
+        ref: "PR-12",
+        ref_identity: { ...localId("PR-12", "other"), external: "unverified" },
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+  {
+    name: "other-repo legacy flattened URL naming this checkout path defers",
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        repo: "other",
+        ref: "https:-github.com-o-r-pull-12",
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  },
+];
+
+await runCases(deferGuards);
