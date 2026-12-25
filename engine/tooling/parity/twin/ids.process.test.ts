@@ -1,0 +1,240 @@
+// #617 twin replay: the ids a call finds reach past what an answer shows. A process sees its cwd
+// and its real folders past the links on the way. A run cut, crashed or handed over still printed
+// what it printed. Each side's TMPDIR lasts from call to call, under a scratch folder that may hold
+// an id. A file too big to scan leaves no call equal from then on. Each id a later call shows here
+// is kept where no scan finds it, without its dashes, so only the rule under test can find it.
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import process from "node:process";
+import test from "node:test";
+
+import { bwrapWorks } from "./box.ts";
+import { replay, type ReplayOptions } from "./replay.ts";
+
+const [HERE, CONFIG] = [
+  "1b4e28ba-2fa1-41d2-883f-0016d3cca427",
+  "a8098c1a-f86e-41da-bd1a-00c04fd430c8",
+];
+const [SCRATCH, THERE] = [
+  "d9428888-122b-41b6-b8f3-9d3d4d0b5f3e",
+  "6fa459ea-ee8a-4ca4-894e-db77e160355e",
+];
+// Over the scan's cap and V8's longest string, as a hole that costs no disk.
+const BIG = 600 * 2 ** 20;
+// Python, run only when handed off, shows the id after `_` in its cwd, its config folder or the
+// folder after `=` in its argument past the links, keeps a new id and shows it before it hangs for
+// `hush`, writes `BIG` bytes for `big` and `flip` and none for `half`, and shows a new id for any
+// other command but `noop`, `same` and `stash`.
+const PYTHON = `import os, sys, time, uuid
+if os.environ.get("_AO_HANDED_OFF") != "1":
+    sys.exit("not handed off")
+command, *rest = sys.argv[1:]
+if rest == ["--now"]:
+    sys.exit(f"orch.py {command}: error: unrecognized arguments: --now")
+home = os.path.expanduser("~/.config/agent-orchestration/")
+fresh = str(uuid.uuid4())
+if command == "hush":
+    open(home + "kept", "w").write(fresh.replace("-", ""))
+    print(fresh, flush=True)
+    time.sleep(30)
+elif command == "here":
+    print(os.getcwd().rsplit("_", 1)[1])
+elif command == "real":
+    print(os.path.realpath(home).rsplit("_", 1)[1])
+elif command == "at":
+    print(os.path.realpath(rest[0].split("=", 1)[1]).rsplit("_", 1)[1])
+elif command in ("big", "half", "flip"):
+    with open(home + "big.bin", "wb") as out:
+        out.truncate(0 if command == "half" else ${BIG})
+elif command in ("same", "stash"):
+    print(command)
+elif command != "noop":
+    print(fresh)
+`;
+// Its engine keeps a new id and shows it on stderr before it crashes for `crash`, or on stdout
+// before it hands `defer` over, shows the id it kept for `kept`, keeps a new one in its TMPDIR for
+// `stash` and shows it for `unstash`, shows the id after `scratch_` in its TMPDIR, writes `BIG`
+// bytes for `big` and `half` and none for `flip`, hands `noop` over, and shows a new id for the
+// rest.
+const ENGINE = `import { randomUUID } from "node:crypto";
+import { readFileSync, truncateSync, writeFileSync } from "node:fs";
+const [command] = JSON.parse(process.argv[2]);
+const home = process.env.HOME + "/.config/agent-orchestration/";
+const answer = (stdout) => ({ deferred: false, exit: 0, stdout, stderr: "" });
+const id = randomUUID();
+const stashed = process.env.TMPDIR + "/stashed-id";
+if (command === "crash") {
+  writeFileSync(home + "kept", id.replaceAll("-", ""));
+  process.stderr.write(id + "\\n");
+  process.exit(1);
+}
+if (command === "stash") writeFileSync(stashed, id);
+if (command === "big" || command === "half") truncateSync((writeFileSync(home + "big.bin", ""), home + "big.bin"), ${BIG});
+if (command === "flip") writeFileSync(home + "big.bin", "");
+if (command === "defer") writeFileSync(home + "kept", id.replaceAll("-", ""));
+const shown = {
+  kept: () => readFileSync(home + "kept", "utf8").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-") + "\\n",
+  unstash: () => readFileSync(stashed, "utf8") + "\\n",
+  scratch: () => /scratch_([^/]+)/.exec(process.env.TMPDIR)[1] + "\\n",
+  same: () => "same\\n",
+  stash: () => "stash\\n",
+  big: () => "",
+  half: () => "",
+  flip: () => "",
+};
+const handed = { deferred: true, exit: null, stdout: command === "defer" ? id + "\\n" : "", stderr: "" };
+const out = ["noop", "defer"].includes(command) ? handed : answer(shown[command]?.() ?? id + "\\n");
+process.stdout.write(JSON.stringify(out));
+`;
+// A native binary that keeps a new id and shows it, then exits 97 for `loud` or hangs for `slow`,
+// shows the id it kept for `kept`, and hands the rest over.
+const NATIVE = `#!${process.execPath}
+const { randomUUID } = require("node:crypto");
+const { readFileSync, writeFileSync } = require("node:fs");
+const [command] = process.argv.slice(2);
+const home = process.env.HOME + "/.config/agent-orchestration/";
+if (command === "loud" || command === "slow") {
+  const id = randomUUID();
+  writeFileSync(home + "kept", id.replaceAll("-", ""));
+  process.stdout.write(id + "\\n");
+  if (command === "slow") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+} else if (command === "kept") {
+  process.stdout.write(readFileSync(home + "kept", "utf8").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-") + "\\n");
+  process.exit(0);
+}
+process.exit(97);
+`;
+
+/** `check` over a fake home with a work folder and the fixtures above, Python's in a skill folder;
+ *  removed afterwards. Nothing without a working bwrap, which the replay's own tests cover. */
+function inFakeHome(check: (options: ReplayOptions, top: string, work: string) => void): void {
+  if (!bwrapWorks()) return;
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-ids-"));
+  try {
+    const home = join(top, "home");
+    const real = {
+      config: join(home, ".config", "agent-orchestration"),
+      state: join(home, ".local", "state", "agent-orchestration"),
+    };
+    const [orch, engine, work] = [
+      join(top, "skill", "scripts", "orch.py"),
+      join(top, "e.mjs"),
+      join(top, "work"),
+    ];
+    for (const folder of [real.config, real.state, dirname(orch), work])
+      mkdirSync(folder, { recursive: true });
+    writeFileSync(orch, PYTHON);
+    writeFileSync(engine, ENGINE);
+    const scratch = join(top, "scratch");
+    mkdirSync(scratch);
+    const env = { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" };
+    const now = "2026-12-24T12:00:00+00:00";
+    const engineSide = [process.execPath, engine];
+    check({ real, env, now, scratch, orch, engine: engineSide, timeoutMs: 2000 }, top, work);
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+}
+
+/** The verdict of each of `lines`, a call each in `cwd`. */
+const verdicts = (options: ReplayOptions, cwd: string, lines: string[], chain: boolean) =>
+  replay(
+    lines.map((line) => ({ argv: line.split(" "), cwd })),
+    { ...options, chain },
+  ).map((row) => `${row.command} ${row.verdict}`);
+
+const turn = (chain: boolean) =>
+  chain ? "noop equal on Python's turn" : "noop deferred without writing";
+
+void test("an id where a link to the cwd or the config folder leads is found", () =>
+  inFakeHome((options, top) => {
+    const cwd = join(top, "w");
+    mkdirSync(join(top, `w_${HERE}`));
+    symlinkSync(`w_${HERE}`, cwd);
+    const config = options.real.config;
+    renameSync(config, join(dirname(config), `ao_${CONFIG}`));
+    symlinkSync(`ao_${CONFIG}`, config);
+    mkdirSync(join(top, `v_${THERE}`));
+    symlinkSync(`v_${THERE}`, join(top, "v"));
+    const lines = ["here", "noop", "real", "noop", `at --to=${join(top, "v")}`];
+    // Python shows the id past the link, the engine a new one, with a chain and without.
+    for (const chain of [false, true])
+      assert.deepEqual(verdicts(options, cwd, lines, chain), [
+        "here diverged",
+        turn(chain),
+        "real diverged",
+        turn(chain),
+        "at diverged",
+      ]);
+  }));
+
+void test("on a chain an id a run printed counts though the run gave no answer", () =>
+  inFakeHome((options, top, work) => {
+    const native = join(top, "native.cjs");
+    writeFileSync(native, NATIVE);
+    chmodSync(native, 0o755);
+    // The engine crashes after it shows an id on stderr, or shows one and hands the call over; the
+    // binary shows one and exits 97, or is cut at the time limit; Python, on its turn on the
+    // engine's copy, shows one and is cut. A later call where the engine shows that id and Python
+    // a new one differs.
+    const runs: [ReplayOptions, string[], string][] = [
+      [options, ["crash", "noop", "kept"], "crash diverged"],
+      [options, ["defer", "noop", "kept"], "defer deferred but wrote"],
+      [{ ...options, native }, ["loud", "noop", "kept"], "loud diverged"],
+      [{ ...options, native }, ["slow", "noop", "kept"], "slow diverged"],
+    ];
+    for (const [given, lines, first] of runs)
+      assert.deepEqual(verdicts(given, work, lines, true), [first, turn(true), "kept diverged"]);
+    assert.deepEqual(verdicts(options, work, ["noop", "hush", "kept"], true), [
+      "noop deferred without writing",
+      "hush diverged",
+      "kept diverged",
+    ]);
+  }));
+
+void test("an id a side kept in its TMPDIR, or in the scratch folder's name, is found", () =>
+  inFakeHome((options, top, work) => {
+    for (const chain of [false, true])
+      assert.deepEqual(verdicts(options, work, ["stash", "noop", "unstash"], chain), [
+        "stash answered equal",
+        turn(chain),
+        "unstash diverged",
+      ]);
+    const scratch = join(top, `scratch_${SCRATCH}`);
+    mkdirSync(scratch);
+    assert.deepEqual(verdicts({ ...options, scratch }, work, ["scratch"], false), [
+      "scratch diverged",
+    ]);
+  }));
+
+void test("a file too big to scan leaves no call equal from then on, from the start too", () =>
+  inFakeHome((options, _top, work) => {
+    // Both sides write the same bytes, so only the file the scan could not read sets them apart.
+    assert.deepEqual(verdicts(options, work, ["same", "big", "same", "same"], false), [
+      "same answered equal",
+      "big diverged",
+      "same diverged",
+      "same diverged",
+    ]);
+    // One side writes no bytes where the other writes `BIG`: the comparison would read both.
+    for (const command of ["half", "flip"])
+      assert.deepEqual(verdicts(options, work, [command], false), [`${command} diverged`]);
+    const big = join(options.real.config, "big.bin");
+    writeFileSync(big, "");
+    truncateSync(big, BIG);
+    assert.deepEqual(verdicts(options, work, ["same", "same"], true), [
+      "same diverged",
+      "same diverged",
+    ]);
+  }));

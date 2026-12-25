@@ -92,13 +92,14 @@ elif command == "cats":
 elif command in ("arg", "tag", "here"):
     given = {"arg": rest and rest[0], "tag": os.environ.get("AO_TWIN_TAG", ""), "here": os.getcwd()}
     print(given[command].rsplit("_", 1)[1])
-elif command == "outside":
+elif command in ("outside", "ownd", "kept", "keptm"):
     print(fresh)
 `;
 // Its engine adds the same rows, one field more for `skew` and `twist`, hands `later` and `hang`
 // over, shows its own copy's rows, and prints its time at 6 decimals. For the id Python keeps it
-// keeps a new one; where Python prints a new id it prints its own kept one (in mixed case for
-// `mixed`), Python's `PINNED`, or one constant id, and a new id where Python prints `STEADY`. It
+// keeps a new one; where Python prints a new id it prints its own kept one (its folder's for
+// `ownd`, the one it printed for `kept`, in mixed case for `mixed` and `keptm`), Python's
+// `PINNED`, or one constant id, and a new id where Python prints `STEADY`. It
 // names, aims and keeps its own by its own new ids, shows `OUTSIDE` for `outside`, and a new id
 // where Python shows the id it was given.
 const ENGINE = `import { randomUUID } from "node:crypto";
@@ -121,6 +122,9 @@ const shown = {
   target: () => readlinkSync(home + "lnk.lnk").slice(3),
   cats: () => new DatabaseSync(home + "ids.catalog.sqlite").prepare("select id from t").get().id,
   said: () => readFileSync(home + "said", "utf8").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-"),
+  ownd: () => readdirSync(home).find((name) => name.startsWith("d_")).slice(2),
+  kept: () => shown.said(),
+  keptm: () => shown.said().slice(0, 8).toUpperCase() + shown.said().slice(8),
   outside: () => "${OUTSIDE}",
   arg: () => randomUUID(),
   tag: () => randomUUID(),
@@ -280,15 +284,28 @@ void test("on a chain an id in a name, a link's target, a catalog or after `_` o
     // The link out of the copies leads to a file that holds an id: only following it finds that id.
     const outside = join(top, "outside.txt");
     writeFileSync(outside, `${OUTSIDE}\n`);
-    const lines = [`out ${outside}`, "outside", "flag", "flags", "dir", "dirs", "lnk", "target"];
-    const calls = [...lines, "cat", "cats", "say", "said"]
+    const lines = [
+      `out ${outside}`,
+      "outside",
+      "flag",
+      "flags",
+      "dir",
+      "ownd",
+      "dirs",
+      "lnk",
+      "target",
+    ];
+    const calls = [...lines, "cat", "cats", "say", "kept", "keptm", "said"]
       .flatMap((line) => [line, "noop"])
       .slice(0, -1);
     // Each side names a file or a folder after `_`, or aims a link, by its own new id, so the call
     // differs, and so does a later call that shows that id alone. A catalog compares by existence
     // and mode only, so the call that keeps an id there is equal; the one that shows it differs. In
     // the catalog's row the id comes right after its type byte, a `U`. `say` prints its id after `_`,
-    // in upper case, and keeps it without dashes, where no scan finds it, for `said` to show.
+    // in upper case, and keeps it without dashes, where no scan finds it, for `said` to show. Where
+    // Python shows a new id and the engine its own earlier one, from its folder's name (`ownd`) or
+    // its stream (`kept`, and in mixed case `keptm`), before it showed that id anywhere else, only
+    // the scan of the engine's side finds it.
     const rows = [
       "out answered equal",
       "outside answered equal",
@@ -296,8 +313,8 @@ void test("on a chain an id in a name, a link's target, a catalog or after `_` o
       "flags diverged",
     ];
     const links = ["lnk diverged", "target diverged", "cat answered equal", "cats diverged"];
-    const said = ["say diverged", "said diverged"];
-    const expected = [...rows, "dir diverged", "dirs diverged", ...links, ...said];
+    const said = ["say diverged", "kept diverged", "keptm diverged", "said diverged"];
+    const expected = [...rows, "dir diverged", "ownd diverged", "dirs diverged", ...links, ...said];
     assert.deepEqual(
       verdicts(options, top, work, calls, true),
       expected.flatMap((row) => [row, "noop equal on Python's turn"]).slice(0, -1),
