@@ -33,6 +33,7 @@ function probe(): number {
       }
       if (count === 0) break;
       length += count;
+      deadline = undefined;
     }
     const payload = input.toString("utf8", 0, length);
     if (Array.from(payload).length > probeLimit) return 1;

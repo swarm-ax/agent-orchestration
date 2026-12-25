@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -72,6 +73,71 @@ await test("Node fallback probes chunked and delayed stdin pipes without EAGAIN"
     const result = await probePipe(chunks, delayMs, initialDelayMs);
     assert.deepEqual([result.status, result.stdout, result.stderr], [expected, "", ""], label);
   }
+});
+
+function procCpuTicks(pid: number): number | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+    const utime = Number(fields[11]);
+    const stime = Number(fields[12]);
+    return Number.isFinite(utime) && Number.isFinite(stime) ? utime + stime : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+await test("Node fallback bounds silent stdin without busy-spinning and resets the deadline on progress", async () => {
+  const silent = () =>
+    new Promise<{
+      status: number | null;
+      stdout: string;
+      stderr: string;
+      elapsedMs: number;
+      cpuTicks: number | undefined;
+    }>((resolve, reject) => {
+      const start = performance.now();
+      const child = spawn(process.execPath, [fileURLToPath(cli), "hook", "probe"], {
+        stdio: ["pipe", "pipe", "pipe"],
+        timeout: 9_000,
+        killSignal: "SIGKILL",
+      });
+      let stdout = "";
+      let stderr = "";
+      let cpuTicks: number | undefined;
+      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+      child.stdin.on("error", () => {});
+      const sample = setInterval(() => {
+        if (child.pid === undefined) return;
+        const reading = procCpuTicks(child.pid);
+        if (reading !== undefined) cpuTicks = reading;
+      }, 500);
+      child.on("error", (error) => {
+        clearInterval(sample);
+        reject(error);
+      });
+      child.on("close", (status) => {
+        clearInterval(sample);
+        resolve({ status, stdout, stderr, elapsedMs: performance.now() - start, cpuTicks });
+      });
+    });
+
+  const [quiet, trickle] = await Promise.all([
+    silent(),
+    probePipe(["{", '"a":', '"ok"', "}"], 2_500),
+  ]);
+  assert.deepEqual([quiet.status, quiet.stdout, quiet.stderr], [1, "", ""]);
+  assert.ok(
+    quiet.elapsedMs >= 4_900 && quiet.elapsedMs <= 8_000,
+    `silent stdin exited after ${quiet.elapsedMs.toFixed(0)} ms`,
+  );
+  if (quiet.cpuTicks !== undefined) {
+    // 100 Hz ticks is the standard Linux USER_HZ; < 100 ticks (< 1 s CPU) rejects busy-spinning.
+    assert.ok(quiet.cpuTicks < 100, `silent stdin used ${quiet.cpuTicks} CPU ticks before exit`);
+  }
+  assert.deepEqual([trickle.status, trickle.stdout, trickle.stderr], [0, "", ""]);
 });
 
 await test("the CLI exits immediately on Windows with the supported platforms", () => {
