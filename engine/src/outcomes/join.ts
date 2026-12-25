@@ -262,6 +262,11 @@ class Join {
     } else if (active) close(attempt, stamp, "stall");
   }
 
+  targetFor(item: Item, model: string): Attempt | undefined {
+    const rung: Rung = [null, this.options.canonical(model), null];
+    return this.reviewTarget(item, rung, null, this.options.now);
+  }
+
   private reviewTarget(
     item: Item,
     rung: Rung,
@@ -328,8 +333,7 @@ function cleanReview(reviews: readonly Stamped[], latest: Row): boolean {
   return head !== null && allClean(same);
 }
 
-/** Python's `Evidence(...).attempts` over the ledger's rows in file order. */
-export function joinAttempts(ledger: Iterable<Row>, options: JoinOptions): Attempt[] {
+function foldLedger(ledger: Iterable<Row>, options: JoinOptions): Join {
   const { aliases, now } = options;
   const dated: Entry[] = [];
   const owners = new Map<string, Set<string>>();
@@ -353,5 +357,29 @@ export function joinAttempts(ledger: Iterable<Row>, options: JoinOptions): Attem
     if (item) join.fold(item, row, entry.pos, entry.stamp);
   }
   for (const attempt of join.attempts) join.active(attempt, now);
-  return join.attempts;
+  return join;
+}
+
+/** Python's `Evidence(...).attempts` over the ledger's rows in file order. */
+export const joinAttempts = (ledger: Iterable<Row>, options: JoinOptions): Attempt[] =>
+  foldLedger(ledger, options).attempts;
+
+/** `Attempt.context()` for the review target of `(item, model)` in `orch_outcomes.review_context`. */
+export function reviewContextOf(
+  ledger: Iterable<Row>,
+  options: JoinOptions,
+  item: Item,
+  model: string,
+): Row {
+  const attempt = foldLedger(ledger, options).targetFor(item, model);
+  if (attempt === undefined) return {};
+  const out: Row = {};
+  const entries: readonly (readonly [string, string | null])[] = [
+    ["implementer_effort", attempt.rung[2]],
+    ["implementer_run", attempt.run ?? attempt.selection],
+    ["complexity", attempt.complexity],
+    ["risk", attempt.risk],
+  ];
+  for (const [key, value] of entries) if (value !== null) out[key] = value;
+  return out;
 }

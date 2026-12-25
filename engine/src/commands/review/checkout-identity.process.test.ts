@@ -6,14 +6,16 @@ import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { spawnExec } from "../../core/entry.ts";
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
-import { PyValueError } from "../landing/forge/errors.ts";
 import {
   checkoutIdentity,
+  LedgerAccessError,
   policyAtCommit,
   refRows,
   repoNameAtCommit,
   repoNameLog,
+  reviewGit,
 } from "./entry.ts";
 import { answer, scratch } from "./inputs-harness.process.test.ts";
 import { python } from "./turn-harness.process.test.ts";
@@ -171,7 +173,8 @@ void test("policyAtCommit and repoNameAtCommit match _load_repo_policy(base_tip=
           ],
         ];
       } catch (error) {
-        if (error instanceof PyValueError) ours = ["ok", ["ValueError", error.message]];
+        if (error instanceof Error && error.message.startsWith("fetch the exact live base commit"))
+          ours = ["ok", ["ValueError", error.message]];
         else throw error;
       }
       assert.deepEqual(ours, py[index], `commit ${index} (${commit})`);
@@ -304,7 +307,7 @@ void test("refRows matches Python ref_rows for commit-verified repos, event filt
         body,
         cases.map((args) => ["ref_rows", args[0], args[1], args[2], repo, args[3], args[4]]),
       );
-      const git = checkoutGit({ cwd: repo, env: GIT_ENV });
+      const git = reviewGit(spawnExec, { cwd: repo, env: GIT_ENV, keepEnv: Object.keys(GIT_ENV) });
       for (const [index, [path, ref, initial, events, strict]] of cases.entries()) {
         const seen = new Set(initial);
         let ours: unknown;
@@ -312,7 +315,7 @@ void test("refRows matches Python ref_rows for commit-verified repos, event filt
           const rows = refRows(path, ref, seen, repo, { events, strict, git });
           ours = ["ok", ["ok", [...seen].sort(), rows.map(([pos]) => pos)]];
         } catch (error) {
-          if (error instanceof Error && error.name === "LedgerAccessError") ours = ["ok", ["OSError"]];
+          if (error instanceof LedgerAccessError) ours = ["ok", ["OSError"]];
           else throw error;
         }
         assert.deepEqual(ours, py[index], `case ${index}`);
