@@ -70,10 +70,10 @@ const cases: Case[] = [
     homeDirs: ["plans"],
     defers: true,
   }),
-  board("empty folder with an owner", ["--mine", "owner-1"], { ...folder, defers: true }),
+  board("empty folder with an owner", ["--mine", "owner-1"], { ...folder, mutates: true }),
   board("empty folder with an owner and claim nudges", ["--mine", "o", "--nudge"], {
     ...folder,
-    defers: true,
+    mutates: true,
   }),
   board("empty folder by a dotted path", ["--plans-dir", "./p"], { dirs: ["p"], defers: true }),
   board("empty folder by a path with dot-dot", ["--plans-dir", "p/../p"], {

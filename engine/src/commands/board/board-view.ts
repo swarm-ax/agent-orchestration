@@ -1,5 +1,6 @@
-// The text report of `board_cmd` over a plans folder that holds plans. Nudge offers, issue flow,
-// `--mine`, JSON and whatever needs the ledger, the forge, a write or an unported reader defer.
+// The text report of `board_cmd` over a plans folder that holds plans, including `--mine` and
+// `--ack-version`. Nudge offers, issue flow, JSON and whatever needs the ledger, the forge,
+// publishing or an unported reader defer.
 import { join, resolve } from "node:path";
 
 import {
@@ -13,10 +14,15 @@ import {
 } from "../../supervision/text.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
-import { noAlerts } from "./board-alerts.ts";
 import { answersOf, type Asked } from "./board-answers.ts";
 import { itemDecisions } from "./board-decisions.ts";
 import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
+import {
+  hasQualifiedRef,
+  prepareDelivery,
+  skillVersionNotes,
+  type OwnerOpts,
+} from "./owner-delivery.ts";
 import { absent, legacySnapshot, type BoardEnv } from "./sandbox.ts";
 import { checkBoardCaller, clock } from "./state.ts";
 
@@ -24,7 +30,13 @@ const STALE_HOURS = 24;
 const CLOSE_AFTER_DAYS = 2;
 
 type Status = { plan: Plan; rows: Row[]; path: string; age: number; stale: boolean };
-type Ctx = { now: number; parsed: Parsed; full: boolean; folded: StatePrefixes | undefined };
+type Ctx = {
+  now: number;
+  nowIso: string;
+  parsed: Parsed;
+  full: boolean;
+  folded: StatePrefixes | undefined;
+};
 type Line = { view: Status; row: Row; held: boolean };
 
 const capped = <T>(ctx: { full: boolean }, items: T[]): (T | string)[] =>
@@ -83,16 +95,23 @@ function ownerLine(full: boolean, view: Status, row: Row, asked: Asked, start: s
   return shown(line, PLAN_LINE_MAX - width(hint)) + hint;
 }
 
-function itemLine(full: boolean, { view, row, held }: Line, asked: Asked | undefined): string {
+function itemLine(
+  full: boolean,
+  { view, row, held }: Line,
+  asked: Asked | undefined,
+  reported: boolean,
+): string {
   const cell = cellOf(full);
   const who =
     asked?.reuse !== undefined
       ? "answer available, " + cell(asked.reuse)
-      : row.needs === true
-        ? "yes, " + cell(row.decision)
-        : row.needs === false
-          ? "no"
-          : `? (${cell(row.problem)})`;
+      : reported
+        ? "yes, already reported" + (full ? `: ${cell(row.decision)}` : "")
+        : row.needs === true
+          ? "yes, " + cell(row.decision)
+          : row.needs === false
+            ? "no"
+            : `? (${cell(row.problem)})`;
   const needs = row.group === "needs-owner";
   let line =
     `${cell(view.plan.slug)}: ${cell(row.item)} | ${cell(row.state)} | ${cell(row.ref)} | needs owner: ${who}` +
@@ -115,31 +134,42 @@ export function planBoard(
   folded: StatePrefixes | undefined,
   read: () => readonly Plan[],
   advisory?: string,
+  owner?: OwnerOpts,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
   if (names.some(legacySnapshot)) deferNow("legacy thread snapshots need Python");
   const forge = join(resolve(env.cwd, env.assetsPath, ".."), ".forge-states.json");
   if (!absent(forge)) deferNow("forge cache needs Python");
-  const now = seconds(clock(parsed, vars).stamp) ?? deferNow("time needs Python");
-  const ctx: Ctx = { now, parsed, full: parsed.flags.has("--full"), folded };
+  const nowIso = clock(parsed, vars).stamp;
+  const now = seconds(nowIso) ?? deferNow("time needs Python");
+  const ctx: Ctx = { now, nowIso, parsed, full: parsed.flags.has("--full"), folded };
   const all = read();
   const views = all
-    .filter((plan) => plan.span && !plan.closed)
+    .filter(
+      (plan) => plan.span && !plan.closed && (owner === undefined || plan.owner === owner.mine),
+    )
     .map((plan) => status(ctx, plan, join(pdir, plan.slug + ".md")));
   if (views.some((view) => view.plan.hasRepo)) deferNow("issue flow needs Python");
   if (views.some((view) => view.stale && view.plan.owner !== null))
     deferNow("nudge offers need Python");
-  noAlerts(pdir);
-  return report(ctx, all, views, advisory);
+  if (owner?.priorityEnabled === true && views.some((v) => hasQualifiedRef(v.rows)))
+    deferNow("backlog ranking needs Python");
+  return report(ctx, pdir, vars, all, views, advisory, owner);
 }
 
-type Counts = { due: number; reuse: boolean };
+type Counts = {
+  due: number;
+  unchanged: number;
+  reuse: boolean;
+  acknowledged: boolean;
+  acked: boolean;
+};
 
 const lacksTable = (view: Status): boolean =>
   view.plan.rows === undefined && view.plan.holds.length === 0;
 
-/** `_board_decision` without owner delivery: the one `action:` or `ok:` line. */
+/** `_board_decision`: the one `action:` or `ok:` line. */
 function decision(ctx: Ctx, views: readonly Status[], lines: readonly Line[], counts: Counts) {
   const due = views.filter((view) => closeDue(ctx, view)).length;
   const noTable = views.filter(lacksTable).length;
@@ -158,28 +188,78 @@ function decision(ctx: Ctx, views: readonly Status[], lines: readonly Line[], co
     ...(due > 0
       ? [`review ${due} finished plan(s) and run orch.py plan close <plan> --note TEXT`]
       : []),
+    ...(counts.acked ? ["read the skill update and follow the acknowledgement above"] : []),
   ];
-  return parts.length > 0
-    ? "action: " + parts.join("; ")
-    : `ok: ${lines.length} item(s) across ${views.length} plan(s); none needs the owner`;
+  if (parts.length > 0) return "action: " + parts.join("; ");
+  if (counts.acknowledged)
+    return `action: none; version acknowledged, ${counts.unchanged} unchanged owner decision(s) already reported`;
+  if (counts.unchanged > 0)
+    return `ok: ${counts.unchanged} unchanged owner decision(s) already reported`;
+  return `ok: ${lines.length} item(s) across ${views.length} plan(s); none needs the owner`;
+}
+
+function ownerSection(
+  ctx: Ctx,
+  vars: NodeJS.ProcessEnv,
+  pdir: string,
+  owner: OwnerOpts | undefined,
+  tracked: boolean,
+  needsOwner: readonly Line[],
+  commands: ReadonlyMap<string, string>,
+) {
+  if (owner === undefined) return undefined;
+  const ver = skillVersionNotes(vars, ctx.parsed, pdir, owner, tracked);
+  if (ver.kind === "exit") return { exit: ver.result };
+  const pending = needsOwner
+    .filter((l) => !commands.has(`${l.row.id} ${l.view.plan.slug}`))
+    .map((l) => ({ slug: l.view.plan.slug, row: l.row, held: l.held }));
+  const cap = ctx.full ? undefined : CAP;
+  const del = prepareDelivery(pdir, pending, ctx.now, ctx.nowIso, owner, cap);
+  if (del.kind === "exit") return { exit: del.result };
+  const hint = "acknowledge: rerun board with --full to show the acknowledgement command";
+  const ack = ver.ack === undefined ? undefined : "acknowledge: " + ver.ack;
+  const ackLine = ack === undefined ? [] : [!ctx.full && width(ack) > PLAN_LINE_MAX ? hint : ack];
+  return { ver, del, ackLine };
 }
 
 function report(
   ctx: Ctx,
+  pdir: string,
+  vars: NodeJS.ProcessEnv,
   all: readonly Plan[],
   views: readonly Status[],
   advisory?: string,
+  owner?: OwnerOpts,
 ): SelectionResult {
   const rows = views.flatMap((view) =>
     view.rows.map((row): Line => ({ view, row, held: view.plan.held.has(row.id) })),
   );
   const needsOwner = rows.filter(({ row }) => row.group === "needs-owner");
   const pending = needsOwner.filter((line) => !line.held);
-  const { asked, commands, days } = answersOf(ctx.parsed, all, views, pending);
+  const { asked, commands, days } = answersOf(
+    ctx.parsed,
+    all,
+    views,
+    pending.map(({ view, row }) => ({ view, row })),
+  );
   const cell = cellOf(ctx.full);
-  const ordered = [...needsOwner, ...rows.filter(({ row }) => row.group !== "needs-owner")];
+  const ageLines = views
+    .filter((view) => ctx.full || view.stale)
+    .map(
+      (view) =>
+        `${view.stale ? "stale" : "plan"}: ${cell(view.plan.slug)} | updated ${view.age < 1e4 ? view.age : deferNow("age form needs Python")}h ago` +
+        ` | 0 lagging | owner: ${cell(view.plan.owner)}`,
+    );
+  const nOwner = pending.length - commands.size;
+  const ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands);
+  if (ov !== undefined && "exit" in ov) return ov.exit;
+  const rank = (l: Line) =>
+    ov?.del.dueRows.has(l.row) === true ? 0 : l.row.group === "needs-owner" ? 1 : 2;
+  const ordered = [...rows].sort((a, b) => rank(a) - rank(b));
   const lines = [
-    ...ordered.map((line) => itemLine(ctx.full, line, asked.get(line.row))),
+    ...ordered.map((l) =>
+      itemLine(ctx.full, l, asked.get(l.row), ov?.del.reportedRows.has(l.row) ?? false),
+    ),
     ...views.filter(lacksTable).map((v) => `${cell(v.plan.slug)}: no Items table in Current state`),
   ];
   const apply = (command: string) =>
@@ -190,22 +270,33 @@ function report(
     ([day, count]) => `note: earlier decision ${day} may apply (${count} item(s))`,
   );
   const closing = views.filter((view) => closeDue(ctx, view)).map((view) => view.plan.slug);
-  const plans = views
-    .filter((view) => ctx.full || view.stale)
-    .map(
-      (view) =>
-        `${view.stale ? "stale" : "plan"}: ${cell(view.plan.slug)} | updated ${view.age < 1e4 ? view.age : deferNow("age form needs Python")}h ago` +
-        ` | 0 lagging | owner: ${cell(view.plan.owner)}`,
-    );
-  const due = pending.length - commands.size;
-  return handled(0, [
-    `board: ${views.length} plan(s), ${rows.length} item(s), ${due} need the owner`,
+  const verErr = ov?.ver.commit();
+  if (verErr !== undefined) return handled(1, ["action: " + verErr]);
+  const out = handled(0, [
+    `board: ${views.length} plan(s), ${rows.length} item(s), ${nOwner} need the owner`,
+    ...capped(ctx, ov?.ver.notes ?? []).map((note) => "note: " + note),
+    ...(ov?.ackLine ?? []),
     ...capped(ctx, closing).map((name) => `close due: ${cell(name)}`),
     ...capped(ctx, [...commands.values()]).map(apply),
     ...capped(ctx, earlier),
     ...capped(ctx, lines),
-    ...capped(ctx, plans),
+    ...capped(ctx, ageLines),
     ...(advisory === undefined ? [] : ["note: " + advisory]),
-    decision(ctx, views, rows, { due, reuse: commands.size > 0 }),
+    decision(ctx, views, rows, {
+      due: ov?.del.due ?? nOwner,
+      unchanged: ov?.del.unchanged ?? 0,
+      reuse: commands.size > 0,
+      acknowledged: owner?.ackVersion !== undefined,
+      acked: ov?.ver.ack !== undefined,
+    }),
   ]);
+  const delErr = ov?.del.commit();
+  if (delErr !== undefined)
+    return {
+      kind: "handled",
+      exitCode: 1,
+      stdout: out.kind === "handled" ? out.stdout : "",
+      stderr: `error: could not record owner question delivery: ${delErr}\n`,
+    };
+  return out;
 }
