@@ -14,7 +14,7 @@ import { budgetOptions, requireNoHold } from "./verdict-holds.ts";
 import type { Plan } from "./verdict-rows.ts";
 import { verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
-import { requireReviewer } from "./verdict-state.ts";
+import { checkRetro, requireWorker } from "./verdict-state.ts";
 import { record } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
@@ -22,7 +22,7 @@ type Args = ReturnType<typeof readArgs>;
 function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
   const vars = env.env ?? deferNow("no environment");
   if (args.flags.has("--observed") || args.flags.has("--resumed")) deferNow("observed or resumed");
-  const checked = requireReviewer(args, accepted, env);
+  const checked = requireWorker(args, accepted, env);
   const { assets, assetsPath, row, ledger } = accepted;
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
   const observed = {
@@ -39,6 +39,8 @@ function decide(args: Args, accepted: Accepted, env: DispatchEnv): Plan {
   requireNoHold(ledger, checked.subject);
   const { now, harness } = stampAndHarness(args, vars, env.cwd, assetsPath);
   const shadowed = shadowOf(ledger, row.run_id, checked.subject, budget, slot, now);
+  if (checked.role === "implementer")
+    checkRetro(ledger, checked.subject.repo, checked.subject.ref, assets);
   return { ...checked, now, settings, harness, budget, shadowed, slot };
 }
 

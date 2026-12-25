@@ -1,11 +1,13 @@
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
-// The pull request a ref names, proved by the checkout: what `_resolve_input` (orch_gate_identity_refs.py)
-// gives for a `github.com/owner/repo#N` ref that a fetch remote names.
+import { safeRef } from "../commands/ledger/attempt.ts";
 import { git, repoOf } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 import { otherItems } from "./verdict-elsewhere.ts";
+
+const ODD = pythonRegex(String.raw`^(?:pr[0-9]|#?0|item\Z)`, "i");
 
 // A lowercase github.com ref: the one spelling that needs no normalising to name its pull request.
 export const PULL = pythonRegex(
@@ -53,4 +55,22 @@ export function subjectOf(ref: string, repo: string, assets: YamlMap, env: Dispa
   };
   const elsewhere = otherItems({ repo, number, alias, where });
   return { ref, repo, names: numbered(number), identity, elsewhere };
+}
+
+export function localSubjectOf(
+  ref: string,
+  repo: string,
+  assets: YamlMap,
+  env: DispatchEnv,
+): Subject {
+  if (!safeRef(ref) || ODD.test(ref)) deferNow("ref form needs the claim rules");
+  const where = { cwd: env.cwd, env: env.env ?? deferNow("no environment") };
+  const aliases = repoAliases(assets);
+  const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
+  if (repoOf("", where, alias) !== repo) deferNow("the receipt is for another repository");
+  const identity = { version: 1, kind: "local", namespace: repo, local_id: ref };
+  const folded = ref.toLowerCase();
+  const names = (label: string): boolean =>
+    label.toLowerCase().includes(folded) || cleanRef(label)?.toLowerCase() === folded;
+  return { ref, repo, names, identity, elsewhere: () => undefined };
 }

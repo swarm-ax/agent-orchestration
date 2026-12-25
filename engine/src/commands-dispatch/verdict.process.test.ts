@@ -98,7 +98,7 @@ const cases: Case[] = [
   { name: "another repository", ledger: lines(receipt({ repo: "s" })), defers: true },
   { name: "unreadable rung tier", ledger: lines(receipt({ service_tier: "fast" })), defers: true },
   { name: "bound receipt", before: flags(), defers: true },
-  { name: "implementer", ledger: lines(receipt({ role: "implementer" })), defers: true },
+  { name: "implementer", ledger: lines(receipt({ role: "implementer" })) },
   { name: "range receipt", ledger: lines(receipt({ base: "a", head: "b" })), defers: true },
   { name: "shorthand receipt", ledger: lines(receipt({ exact_shorthand: true })), defers: true },
   { name: "another role", args: flags({ "--role": "implementer" }), defers: true },

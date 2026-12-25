@@ -10,7 +10,7 @@ import type { Accepted } from "./receipt-lookup.ts";
 import { action, type DispatchEnv, type DispatchResult, handled } from "./result.ts";
 import { claimSlot } from "./verdict-final.ts";
 import { boundRow, checkRow, type Plan } from "./verdict-rows.ts";
-import { requireFreshPull } from "./verdict-state.ts";
+import { checkRetro, requireFreshPull, underRetroLock } from "./verdict-state.ts";
 
 export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): DispatchResult {
   const { ledger, assets, assetsPath, row } = accepted;
@@ -30,12 +30,22 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
   const admit = (): undefined =>
     void requireFreshPull(ledger, row.run_id, plan.subject, undefined, select);
   try {
-    underReviewsLock(realpathSync.native(ledger), undefined, () => {
-      const { slot, subject, budget, now } = plan;
-      let claim;
-      if (slot === undefined) requireFreshPull(ledger, row.run_id, subject, budget);
-      else claim = claimSlot(ledger, row.run_id, subject, budget, slot, now).claim;
-      write(bound, admit, undefined, claim);
+    const real = realpathSync.native(ledger);
+    underReviewsLock(real, undefined, () => {
+      const { slot, subject, budget, now, role } = plan;
+      if (role === "implementer") {
+        requireFreshPull(ledger, row.run_id, subject, budget);
+        underRetroLock(real, () => {
+          checkRetro(ledger, subject.repo, subject.ref, assets);
+          write(bound, admit, undefined, undefined);
+          return true;
+        });
+      } else {
+        let claim;
+        if (slot === undefined) requireFreshPull(ledger, row.run_id, subject, budget);
+        else claim = claimSlot(ledger, row.run_id, subject, budget, slot, now).claim;
+        write(bound, admit, undefined, claim);
+      }
       return true;
     });
   } catch (error) {

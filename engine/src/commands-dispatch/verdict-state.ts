@@ -8,41 +8,64 @@ import { type Accepted, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
-import { subjectOf, type Subject } from "./verdict-subject.ts";
+import { checkRetro, underRetroLock } from "./verdict-retro.ts";
+import { localSubjectOf, PULL, subjectOf, type Subject } from "./verdict-subject.ts";
 
-/** The receipt, ref and run a plain reviewer of a range-less receipt has. */
-export function requireReviewer(
-  args: ReturnType<typeof readArgs>,
-  accepted: Accepted,
-  env: DispatchEnv,
-): { subject: Subject; receipt: PyObject; run: string } {
-  const { row } = accepted;
-  if (row.role !== "reviewer" || (flagValue(args, "--role") ?? row.role) !== row.role)
-    deferNow("only a reviewer verdict is ported");
-  if (row.exact_shorthand === true) deferNow("a shorthand receipt");
-  const range = finalRange(args);
+export { checkRetro, underRetroLock };
+export type WorkerRole = "reviewer" | "implementer";
+
+function requireRange(
+  role: WorkerRole,
+  row: Accepted["row"],
+  range: ReturnType<typeof finalRange>,
+): void {
+  if (role === "implementer" && (range !== undefined || Boolean(row.base) || Boolean(row.head)))
+    deferNow("a final-review implementer verdict");
   if (range === undefined) {
     if (Boolean(row.base) || Boolean(row.head)) deferNow("a final range receipt");
   } else if (row.base !== range.base || row.head !== range.head) {
     deferNow("the receipt names another range");
   }
+}
+
+/** The receipt, ref and run a plain reviewer of a range-less receipt has. */
+export function requireWorker(
+  args: ReturnType<typeof readArgs>,
+  accepted: Accepted,
+  env: DispatchEnv,
+): { role: WorkerRole; subject: Subject; receipt: PyObject; run: string } {
+  const { row } = accepted;
+  const role = row.role;
+  if (
+    (role !== "reviewer" && role !== "implementer") ||
+    (flagValue(args, "--role") ?? role) !== role
+  )
+    deferNow("only a worker verdict is ported");
+  if (row.exact_shorthand === true) deferNow("a shorthand receipt");
+  const range = finalRange(args);
+  requireRange(role, row, range);
   const ref = flagValue(args, "--ref") ?? "";
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
-  const subject = subjectOf(ref, repo, accepted.assets, where);
+  const subject =
+    PULL.exec(ref) !== null
+      ? subjectOf(ref, repo, accepted.assets, where)
+      : localSubjectOf(ref, repo, accepted.assets, where);
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
   const receipt = pyJsonLoads(accepted.line) as PyObject;
   const run = flagValue(args, "--worker-run") ?? "";
   // A final review with no turn is refused after every other check, as Python does.
   if (!isRunId(run) && (range === undefined || args.flags.has("--worker-run")))
     deferNow("worker run");
-  return { subject, receipt, run };
+  return { role, subject, receipt, run };
 }
 
 // A gate's record and the skill's own friction signal: no reader of this verdict admits by them.
 const signal = (row: Record<string, unknown>): boolean =>
   row.event === "gate" ||
+  row.event === "usage" ||
+  row.event === "quota-sample" ||
   (row.event === "friction" && row.component === "skill:agent-orchestration");
 
 /** Every string a parsed value holds, at any depth. */
