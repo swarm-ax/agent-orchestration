@@ -151,6 +151,39 @@ jobs:
         with: { python-version: "3.10" }
       - run: python3 -m compileall -q skills/agent-orchestration/scripts
 
+  cancel-obsolete-merge-groups:
+    # Cancel unfinished merge_group runs whose head commit is no longer in the live queue.
+    # Fetches the script from the default branch (never PR code) so the write token never runs candidate code.
+    if: github.event_name == 'merge_group'
+    name: Cancel obsolete merge-group runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_FILE: validate.yml
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ "$DEFAULT_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$DEFAULT_BRANCH" != *".."* ]] || exit 0
+          script=$(mktemp --suffix=.ts)
+          trap 'rm -f -- "$script"' EXIT
+          if ! timeout 10s gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/$GITHUB_REPOSITORY/contents/engine/tooling/cancel-obsolete-merge-groups.ts?ref=heads/$DEFAULT_BRANCH" \
+            >"$script"; then
+            echo "::notice::Could not load cancel-obsolete-merge-groups.ts from $DEFAULT_BRANCH; skipping"
+            exit 0
+          fi
+          node "$script"
+
   edited-metadata:
     if: github.event_name == 'pull_request' && ((github.event.action == 'edited' && github.event.changes.base == null) || github.event.action == 'ready_for_review')
     runs-on: ubuntu-latest
