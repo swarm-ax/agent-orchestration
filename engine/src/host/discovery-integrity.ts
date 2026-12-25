@@ -228,11 +228,13 @@ export function checkDiscoveryIntegrity(opts: {
         .filter((p) => p.indexOf(":") > 0)
         .map((p) => canon(p.slice(0, p.indexOf(":")).trim())),
     );
-    const disabled = new Set(
-      (fresh?.providers ?? []).filter((p) => !p.can_run_child).map((p) => canon(p.id)),
+    const unrunnable = new Set(
+      (fresh?.providers ?? [])
+        .filter((p) => !p.can_run_child || p.models.length === 0)
+        .map((p) => canon(p.id)),
     );
     push(checkSubset(offered, fresh, excluded, hSet, canon, harness ?? "harness"));
-    push(checkSiblings(offered, ap, hSet, new Set([...excluded, ...disabled])));
+    push(checkSiblings(offered, ap, hSet, new Set([...excluded, ...unrunnable])));
   }
   return issues.length === 0 ? { ok: true } : { ok: false, issues };
 }

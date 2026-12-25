@@ -202,27 +202,29 @@ void test("integrity checks catch subset omission, sibling accounts, and verifie
   );
 });
 
-void test("F1: inline pairs never demand a sibling disabled in the fresh cache", () => {
-  const cacheWithDisabledSibling = buildDiscoveryCache({
-    harness: "t3",
-    source: "file",
-    providers: [
-      { id: "pool_alpha_1", can_run_child: true, models: ["m1"] },
-      { id: "pool_alpha_2", can_run_child: false, models: ["m1"] },
-    ],
-    assets: twoSiblings,
-    now: T0,
-  });
-  assert.deepEqual(
-    checkDiscoveryIntegrity({
+void test("F1 & F7: inline pairs never demand a sibling disabled or with no models in fresh cache", () => {
+  for (const sibling of [
+    { id: "pool_alpha_2", can_run_child: false, models: ["m1"] },
+    { id: "pool_alpha_2", can_run_child: true, models: [] },
+  ]) {
+    const cache = buildDiscoveryCache({
       harness: "t3",
+      source: "file",
+      providers: [{ id: "pool_alpha_1", can_run_child: true, models: ["m1"] }, sibling],
       assets: twoSiblings,
-      existingCache: cacheWithDisabledSibling,
-      now: plusSec(60),
-      offeredPairs: ["pool_alpha_1:m1"],
-    }),
-    { ok: true },
-  );
+      now: T0,
+    });
+    assert.deepEqual(
+      checkDiscoveryIntegrity({
+        harness: "t3",
+        assets: twoSiblings,
+        existingCache: cache,
+        now: plusSec(60),
+        offeredPairs: ["pool_alpha_1:m1"],
+      }),
+      { ok: true },
+    );
+  }
 });
 
 void test("F2 & F6: harnesses.<h>.providers allowlist scopes siblings and cache omissions", () => {
@@ -258,7 +260,7 @@ harnesses:
     now: T0,
   });
 
-  // Single-provider harness allowlist: neither pool_alpha_2 nor pool_beta_1 is demanded.
+  // Single-provider harness allowlist: neither pool_alpha_2 nor pool_beta_1 is demanded (inline or candidate).
   assert.deepEqual(
     checkDiscoveryIntegrity({
       harness: "solo",
@@ -266,6 +268,22 @@ harnesses:
       existingCache: wideCache,
       now: plusSec(60),
       offeredPairs: ["pool_alpha_1:m1"],
+    }),
+    { ok: true },
+  );
+  assert.deepEqual(
+    checkDiscoveryIntegrity({
+      harness: "solo",
+      assets: scopedAssets,
+      existingCache: wideCache,
+      now: plusSec(120),
+      candidate: buildDiscoveryCache({
+        harness: "solo",
+        source: "file",
+        providers: [{ id: "pool_alpha_1", can_run_child: true, models: ["m1"] }],
+        assets: scopedAssets,
+        now: plusSec(120),
+      }),
     }),
     { ok: true },
   );
@@ -427,6 +445,31 @@ providers:
       existingCache: fullCache,
       now: plusSec(60),
       offeredPairs: ["pool_alpha_1:m1"],
+    }),
+    { ok: true },
+  );
+
+  // Older verified file candidate may overwrite a fresher unverified manual cache.
+  const freshManual = buildDiscoveryCache({
+    harness: "t3",
+    source: "manual",
+    providers: fullCache.providers,
+    assets: twoSiblings,
+    now: T0,
+  });
+  const olderVerified = buildDiscoveryCache({
+    harness: "t3",
+    source: "file",
+    providers: fullCache.providers,
+    assets: twoSiblings,
+    now: plusSec(-60),
+  });
+  assert.deepEqual(
+    checkDiscoveryIntegrity({
+      assets: twoSiblings,
+      existingCache: freshManual,
+      now: plusSec(60),
+      candidate: olderVerified,
     }),
     { ok: true },
   );
