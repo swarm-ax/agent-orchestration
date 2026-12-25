@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 from . import suite_weights
-from .repo_common import VERSIONS_PATH
+from .repo_common import VERSIONS_PATH, engine_marker_inert
 from .suite_weights import CPU_BUDGET, FRAGMENT_TESTS
 
 FALLBACK_COUNT = 24
@@ -80,8 +80,9 @@ def changed_unit_paths(root, base):
     commit = subprocess.check_output(
         ["git", "merge-base", "--", base, "HEAD"], cwd=root, stderr=subprocess.PIPE, timeout=30
     ).decode("ascii").strip()
-    return (git_paths(root, "diff", "--name-only", "--no-renames", "-z", commit, "--")
-            | git_paths(root, "ls-files", "--others", "--exclude-standard", "-z"))
+    paths = (git_paths(root, "diff", "--name-only", "--no-renames", "-z", commit, "--")
+             | git_paths(root, "ls-files", "--others", "--exclude-standard", "-z"))
+    return {path for path in paths if not engine_marker_inert(root, path, commit)}
 
 
 def test_file(path):
