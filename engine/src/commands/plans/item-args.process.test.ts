@@ -11,6 +11,33 @@ const on = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
 });
 
 const cases: Case[] = [
+  // --- a row the plan does not hold ---
+  on("a missing ID asks for --new", ["p.md", "zz", ...NOW]),
+  on("a missing ID with a state asks for --new", ["p.md", "zz", "--state", "done", ...NOW]),
+  on("a missing ID comes before a bad state", ["p.md", "zz", "--state", "nonsense", ...NOW]),
+  on("a missing generated ID asks for the right one", ["p.md", "i-0123abcd", "--note", "x"]),
+  on("a missing ID past 60 characters is cut", ["p.md", "z".repeat(70), "--note", "x"]),
+  on("a missing ID in a plan under the home folder", ["p.md", "zz", ...NOW], {
+    cwd: "home",
+    files: {},
+    home: { "assets.yaml": "providers: []\n", "p.md": base },
+  }),
+  on("a missing title Python adds without --new defers", ["p.md", "Brand new", "--note", "x"], {
+    defers: true,
+    reason: "missing item",
+  }),
+  // --- a lone `-`, which argparse reads as a value ---
+  on("a lone dash is a --ref value", ["p.md", "a", "--ref", "-", ...NOW]),
+  on("a lone dash after --ref= is a value", ["p.md", "a", "--ref=-", ...NOW]),
+  on("a lone dash as the ref of a new row", ["p.md", "New thing", "--new", "--ref", "-", ...NOW]),
+  on("a lone dash for another flag defers", ["p.md", "a", "--note", "-"], {
+    defers: true,
+    reason: "flag value needs argparse",
+  }),
+  on("a dash-led --ref value defers", ["p.md", "a", "--ref", "-x"], {
+    defers: true,
+    reason: "flag value needs argparse",
+  }),
   // --- words past <plan> <id-or-title> ---
   on("a third positional is unrecognized", ["p.md", "a", "b", "--state", "done", ...NOW]),
   on("two extra positionals are listed in order", ["p.md", "a", "c", "b"]),

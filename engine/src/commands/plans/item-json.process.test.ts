@@ -87,7 +87,9 @@ const cases: Case[] = [
     plan([row("a", "A")], ["<!-- orch:closed 2026-01-01T00:00:00+00:00 -->"]),
     { defers: true, reason: "item --json reads" },
   ),
-  one("read a missing row defers", ["zz"], base, { defers: true, reason: "missing item" }),
+  one("read a missing row", ["zz"], base),
+  one("read a missing generated row", ["i-0123abcd"], base),
+  one("read a missing title", ["Brand new"], base),
   one("read beside a short row defers", ["a"], plan([row("a", "A"), "| b | B |"]), {
     defers: true,
     reason: "item --json reads",
@@ -114,7 +116,7 @@ const cases: Case[] = [
     defers: true,
     reason: "invalid Thread harnesses",
   }),
-  one("missing row defers", ["zz", "--note", "x"], base, { defers: true }),
+  one("a missing row", ["zz", "--note", "x"], base),
   one("a blocked state outside a checkout", ["a", "--state", "blocked"], base),
   one(
     "non-canonical decisions defer",
