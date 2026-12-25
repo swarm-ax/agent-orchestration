@@ -1,8 +1,3 @@
-/**
- * Once-a-day stderr note when the TypeScript engine falls back to Python due to `handler failed`
- * (never on an expected defer). Atomic across parallel calls via `O_CREAT | O_EXCL` in the
- * router's private state folder.
- */
 import { closeSync, constants, openSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
@@ -38,14 +33,10 @@ function pruneOld(dir: string, today: string): void {
       }
     }
   } catch {
-    // Fail open: pruning never blocks the note or fallback.
+    return;
   }
 }
 
-/**
- * Returns the `note:` line once per UTC day per command when a handler fails before writing, or
- * `undefined` if already noted today or if the state directory is unavailable.
- */
 export function failureNote(env: Env, command: string): string | undefined {
   if (!safeCommand(command)) return undefined;
   try {

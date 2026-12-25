@@ -1,6 +1,3 @@
-// Native probe for the slice-router write guard (`write-guard-native.process.test.ts`): exercises
-// `runPorted` in a scriptc-compiled executable with pre-write defers, post-write defers across the
-// real shared write helpers, call-boundary flag resets and read-only shadow comparison.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
@@ -40,13 +37,11 @@ async function runCase(
 const readBytes = (path: string): Buffer => readFileSync(path);
 
 try {
-  // 1. Pre-write defer returns undefined and writes nothing to stderr.
   const [preCode, preErr] = await runCase(["item", "p.md", "a"], () => ({
     status: "defer",
     reason: "repeated flag",
   }));
 
-  // 2. Plan helper (replaceChecked) trips guard on post-write defer.
   const plan = join(dir, "p.md");
   writeFileSync(plan, "before\n");
   const [planCode, planErr] = await runCase(["item", plan, "a"], () => {
@@ -55,13 +50,11 @@ try {
     return { status: "defer", reason: "handler failed: post-write" };
   });
 
-  // 3. Reset between calls: a subsequent pre-write defer still returns undefined.
   const [resetCode, resetErr] = await runCase(["log"], () => ({
     status: "defer",
     reason: "repeated flag",
   }));
 
-  // 4. Ledger helper (appendLine) trips guard.
   const ledger = join(dir, "ledger.jsonl");
   writeFileSync(ledger, "");
   const [ledgerCode, ledgerErr] = await runCase(["log"], () => {
@@ -69,14 +62,12 @@ try {
     return { status: "defer", reason: "handler failed: post-write" };
   });
 
-  // 5. Snapshot/tick helper (writeAtomic) trips guard.
   const snap = join(dir, "s.json");
   const [snapCode, snapErr] = await runCase(["tick"], () => {
     writeAtomic(snap, "{}\n");
     return { status: "defer", reason: "handler failed: post-write" };
   });
 
-  // 6. Usage helper (appendUsage) trips guard.
   const usageLedger = join(dir, "usage.jsonl");
   writeFileSync(usageLedger, "");
   const [usageCode, usageErr] = await runCase(["usage"], () => {
@@ -89,7 +80,6 @@ try {
     return { status: "defer", reason: "handler failed: post-write" };
   });
 
-  // 7. Operator-turn helper (withTurn) trips guard.
   const state = join(dir, "turns", "r.json");
   const [turnCode, turnErr] = await runCase(["operator-turn", "acquire", "--resource", "r"], () => {
     withTurn(
@@ -103,7 +93,6 @@ try {
     return { status: "defer", reason: "handler failed: post-write" };
   });
 
-  // 8. State-files helper (atomicText and unlink) trips guard.
   const gateFile = join(dir, "ledger.jsonl.gates.json");
   const files = nodeStateFiles(dir);
   const [gateWriteCode, gateWriteErr] = await runCase(["dispatch-check"], () => {

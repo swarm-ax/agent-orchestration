@@ -244,7 +244,7 @@ function noteFailure(options: WireOptions, env: Env, command: string): void {
     if (options.stderr === undefined) note(message);
     else write(options.stderr, process.stderr, message);
   } catch {
-    // The note is optional: a closed stderr must not change Python's exit code.
+    return;
   }
 }
 

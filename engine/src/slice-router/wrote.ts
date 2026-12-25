@@ -1,26 +1,14 @@
-/**
- * Per-call state-write guard for the slice router (`wire.ts`). Shared write helpers call
- * `markWrite(path)` just before the first byte written or rename/unlink that mutates persistent
- * state. From that point on, `wire.ts` must never hand the call over to Python (nor rethrow a raw
- * stack), and instead prints an `error:` and an exact runnable `action:` line and exits 1.
- *
- * Leaf module with zero imports so any writer or compiled native target can import it without
- * cycles or Node-only dependencies.
- */
-
 let wrote = false;
 let target = "";
 
 const LEDGER_COMMANDS = new Set(["log", "select", "dispatch-check", "usage"]);
 const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick", "snapshot"]);
 
-/** Called just before a call's first state-mutating byte, rename or unlink. */
 export function markWrite(path = ""): void {
   wrote = true;
   if (path !== "") target = path;
 }
 
-/** Resets the guard at the start and end of each routed call in this process. */
 export function resetWrite(): void {
   wrote = false;
   target = "";
@@ -85,10 +73,6 @@ function singleLine(text: string): string {
   return text.replaceAll("\r", " ").replaceAll("\n", " ");
 }
 
-/**
- * Returns the two-line `error:` / `action:` stderr message when the current call already wrote
- * persistent state, or `undefined` when nothing has been written yet.
- */
 export function writeGuard(argv: readonly string[]): string | undefined {
   if (!wrote) return undefined;
   const command = argv[0] ?? "command";

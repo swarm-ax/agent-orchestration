@@ -1,6 +1,3 @@
-// The scriptc-compiled binary enforces the write guard identically to Node: pre-write defers hand
-// off to Python, post-write defers across every shared write helper exit 1 with an exact action
-// line, and the flag resets between calls.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";

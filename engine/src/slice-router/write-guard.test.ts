@@ -49,7 +49,6 @@ await test("write guard stops defer and throws after markWrite, and resets betwe
     deferAfter.err(),
   );
 
-  // Next call in the same process (e.g. pipe, MCP, tests, or after a private-copy write) resets.
   markWrite("/tmp/private-copy/p.md");
   const deferBefore = makeOptions(() => ({ status: "defer", reason: "repeated flag" }));
   assert.equal(await runPorted(["item", "p.md", "a"], deferBefore.options), undefined);
@@ -58,7 +57,6 @@ await test("write guard stops defer and throws after markWrite, and resets betwe
 });
 
 await test("wire checks write flag on both run === undefined and rethrow paths", async () => {
-  // Path 1: !answers (shadow-only) throws after writing -> run === undefined -> must stop with 1.
   const shadowOnly = makeOptions(
     () => {
       markWrite("/tmp/ledger.jsonl");
@@ -82,7 +80,6 @@ await test("wire checks write flag on both run === undefined and rethrow paths",
     shadowOnly.err(),
   );
 
-  // Path 2: answers === true throws after writing -> must NOT rethrow raw stack, must exit 1.
   const answeredThrow = makeOptions(() => {
     markWrite("/tmp/ledger.jsonl");
     throw new Error("raw stack must not escape");
@@ -95,7 +92,6 @@ await test("wire checks write flag on both run === undefined and rethrow paths",
     answeredThrow.err(),
   );
 
-  // Path 3: answers === true throws BEFORE writing -> still rethrows as before.
   const preWriteThrow = makeOptions(() => {
     throw new Error("pre-write boom");
   });

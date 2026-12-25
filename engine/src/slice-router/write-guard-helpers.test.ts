@@ -36,7 +36,6 @@ async function runGuarded(
 await test("every shared write helper trips the write guard (plan, ledger, snapshot, usage, turn, state-files)", async () => {
   const dir = realpathSync(mkdtempSync("/tmp/ao-helpers-"));
   try {
-    // 1. plan-catalog/files.ts replaceChecked
     const plan = `${dir}/plan.md`;
     writeFileSync(plan, "before\n");
     const [planCode, planErr] = await runGuarded(["item", plan, "a"], () => {
@@ -47,7 +46,6 @@ await test("every shared write helper trips the write guard (plan, ledger, snaps
     assert.equal(planCode, 1);
     assert.equal(planErr.includes(`cat ${plan}`), true, planErr);
 
-    // 2. commands/ledger/store.ts appendLine (covers log, retro, select, dispatch-check)
     const ledger = `${dir}/ledger.jsonl`;
     writeFileSync(ledger, "");
     for (const cmd of ["log", "select", "dispatch-check"]) {
@@ -59,7 +57,6 @@ await test("every shared write helper trips the write guard (plan, ledger, snaps
       assert.equal(err.includes(`tail -n 5 ${ledger}`), true, err);
     }
 
-    // 3. commands/board/snapshot.ts writeAtomic (covers snapshot --out and tick)
     const snap = `${dir}/snap.json`;
     const [snapCode, snapErr] = await runGuarded(["snapshot", "--out", snap], () => {
       assert.equal(writeAtomic(snap, "{}\n"), true);
@@ -68,7 +65,6 @@ await test("every shared write helper trips the write guard (plan, ledger, snaps
     assert.equal(snapCode, 1);
     assert.equal(snapErr.includes(`cat ${snap}`), true, snapErr);
 
-    // 4. commands/ops/usage-store.ts appendUsage
     const usageLedger = `${dir}/usage.jsonl`;
     writeFileSync(usageLedger, "");
     const [usageCode, usageErr] = await runGuarded(["usage", "--from", "manual"], () => {
@@ -83,7 +79,6 @@ await test("every shared write helper trips the write guard (plan, ledger, snaps
     assert.equal(usageCode, 1);
     assert.equal(usageErr.includes(`tail -n 5 ${usageLedger}`), true, usageErr);
 
-    // 5. commands/ops/turn-files.ts withTurn (replace + audit + unlink)
     const turnDir = `${dir}/turns`;
     const state = `${turnDir}/abc.json`;
     const [turnCode, turnErr] = await runGuarded(
@@ -107,7 +102,6 @@ await test("every shared write helper trips the write guard (plan, ledger, snaps
       turnErr,
     );
 
-    // 6. commands/landing/forge/state-files.ts atomicText and unlink (used by gate-state)
     const gateDir = `${dir}/gates`;
     mkdirSync(gateDir);
     const gate = `${gateDir}/ledger.jsonl.gates.json`;
