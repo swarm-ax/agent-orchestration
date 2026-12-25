@@ -62,6 +62,14 @@ export function checkLockFile(lock: string): void {
   if (info !== undefined && !info.isFile()) deferNow("owner lock is not a regular file");
 }
 
+export function touchLock(flock: string, lock: string): void {
+  spawnSync(flock, ["-x", "-n", lock, "/bin/true"], {
+    stdio: "pipe",
+    shell: false,
+    timeout: 5_000,
+  });
+}
+
 function writeTemp(dir: string, bytes: Buffer): string {
   const temp = join(dir, ".orch-" + randomBytes(6).toString("hex"));
   let fd: number | undefined;

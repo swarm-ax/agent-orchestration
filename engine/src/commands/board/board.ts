@@ -25,11 +25,11 @@ const PATHS = ["--plans-dir", "--publish"];
 const CONVERSATIONS = ".conversations.tick.json";
 
 /**
- * `orch.py board`: the argument refusals on any host, and the default, `--full` and `--plans-dir`
- * text reports (`planBoard`) where Python would add no section that is not ported (`extras.ts` for a
- * host with assets; one without assets or ledger has none). JSON, `--mine`, publishing, models and
- * reconciliation defer. A successful report adds one stderr note on the native engine install when
- * a health record exists.
+ * `orch.py board`: the argument refusals on any host, and the default, `--full`, `--mine`,
+ * `--ack-version` and `--plans-dir` text reports (`planBoard`) where Python would add no section
+ * that is not ported (`extras.ts` for a host with assets; one without assets or ledger has none).
+ * JSON, publishing, models and reconciliation defer. A successful report adds one stderr note on
+ * the native engine install when a health record exists.
  */
 export function runBoardCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const result = decide(argv, env);
@@ -39,6 +39,21 @@ export function runBoardCommand(argv: readonly string[], env: BoardEnv): Selecti
     exitCode: result.exitCode,
     stdout: result.stdout,
     stderr: result.stderr + healthNote(env.env ?? process.env),
+  };
+}
+
+function ownerOpts(
+  parsed: ReturnType<typeof parseArgs>,
+  extras?: ReturnType<typeof requirePortedSections>,
+) {
+  const mine = parsed.flags.get("--mine");
+  if (typeof mine !== "string") return undefined;
+  const ack = parsed.flags.get("--ack-version");
+  return {
+    mine,
+    ackVersion: typeof ack === "string" && ack !== "" ? ack : undefined,
+    reminderHours: extras?.reminderHours ?? 24,
+    priorityEnabled: extras?.priorityEnabled ?? true,
   };
 }
 
@@ -53,9 +68,9 @@ function decide(argv: readonly string[], env: BoardEnv): SelectionResult {
   const refused = refusal(parsed, flag, pdir);
   if (refused !== undefined) return refused;
   // Every section Python would add to the report is absent here, or this defers.
-  const advisory = assets !== undefined ? requirePortedSections(env, parsed, assets) : undefined;
+  const extras = assets !== undefined ? requirePortedSections(env, parsed, assets) : undefined;
+  const advisory = extras?.advisory;
   if (assets !== undefined) noAlerts(pdir);
-  if (parsed.flags.has("--ack-version")) deferNow("version acknowledgement needs Python");
   if (parsed.flags.has("--publish")) deferNow("board publish writes a file");
   const names = plansEntries(pdir);
   const summary = "board: 0 plan(s), 0 item(s), 0 need the owner";
@@ -66,9 +81,13 @@ function decide(argv: readonly string[], env: BoardEnv): SelectionResult {
       ...note,
       `ok: no plans folder at ${safePath(env, pdir)}; pass --plans-dir`,
     ]);
-  if (parsed.flags.has("--mine")) return deferNow("owner locks and version file need Python");
   if (lexical.test(flag ?? "")) return deferNow("path form needs Python");
-  if (names.some((name) => planFile(name) || legacySnapshot(name) || name === CONVERSATIONS))
+  const owner = ownerOpts(parsed, extras);
+  const hasPlans = names.some(
+    (name) => planFile(name) || legacySnapshot(name) || name === CONVERSATIONS,
+  );
+  if (hasPlans || owner !== undefined) {
+    if (assets === undefined && hasPlans) noAlerts(pdir);
     return planBoard(
       env,
       parsed,
@@ -76,10 +95,13 @@ function decide(argv: readonly string[], env: BoardEnv): SelectionResult {
       names,
       assets?.board.folded,
       () => {
+        if (!hasPlans) return [];
         const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
         return openPlans(input, assets, pdir).plans ?? [];
       },
       advisory,
+      owner,
     );
+  }
   return handled(0, [summary, ...note, "ok: 0 item(s) across 0 plan(s); none needs the owner"]);
 }
