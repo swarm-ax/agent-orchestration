@@ -9,7 +9,6 @@ import { cleanRef } from "../../projection/clean-ref.ts";
 import { deferNow } from "../shared/result.ts";
 
 const SUFFIX = ".threads.json";
-const SUFFIX_BUF = Buffer.from(SUFFIX);
 const S = (s: string) => new Set(s.split(" "));
 const OPEN = S("queued running waiting idle held quota");
 const CLOSED = S("closed complete completed done landed merged cancelled canceled aborted");
@@ -93,7 +92,7 @@ function deepJson(text: string): boolean {
 function readNames(dir: string): string[] {
   try {
     return readdirSync(dir, { encoding: "buffer" })
-      .filter((raw) => raw.subarray(-SUFFIX_BUF.length).equals(SUFFIX_BUF))
+      .filter((raw) => raw.subarray(-SUFFIX.length).equals(Buffer.from(SUFFIX)))
       .map((raw) => (isUtf8(raw) ? raw.toString("utf8") : deferNow("non-UTF-8 snapshot name")))
       .sort();
   } catch (error) {

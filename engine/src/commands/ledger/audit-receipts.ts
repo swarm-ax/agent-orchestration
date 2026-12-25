@@ -25,12 +25,11 @@ const ODD_TTL = re(
 const ISO_STRICT = re(
   String.raw`^([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?(Z|[+-][0-9]{2}:[0-9]{2})?\Z`,
 );
-const isFinite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isObj = (v: unknown): v is Row => v !== null && typeof v === "object" && !Array.isArray(v);
-const isNum = (v: unknown): boolean =>
-  isFinite(v) || (isObj(v) && Object.keys(v).length === 1 && isFinite(v["\u0000float"]));
 const isStr = (v: unknown): v is string => typeof v === "string";
-const eqOrNone = (a: unknown, b: unknown): boolean => (a ?? null) === (b ?? null);
+const num = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v);
+const isNum = (v: unknown): boolean =>
+  num(v) || (isObj(v) && Object.keys(v).length === 1 && num(v["\u0000float"]));
 const asciiPrintable = (t: string): boolean =>
   NON_ASCII.test(t) ? deferNow("non-ASCII printable") : PRINTABLE.test(t);
 const inSet = (row: Row, k: string, set: ReadonlySet<string>, orch: boolean): boolean =>
@@ -41,12 +40,9 @@ const validClock = (parts: readonly number[], z: string): number | undefined => 
   const p = new Date(0);
   p.setUTCFullYear(y, m - 1, d);
   const off = z === "Z" ? 0 : Number(z.slice(1, 3)) * 60 + Number(z.slice(4, 6));
-  const ok = p.getUTCFullYear() === y && p.getUTCMonth() === m - 1 && p.getUTCDate() === d;
-  return ok && y >= 1000 && h <= 23 && min <= 59 && s <= 59 && off < 1440 && z.slice(4, 6) <= "59"
-    ? z.startsWith("-")
-      ? -off
-      : off
-    : undefined;
+  const dOk = p.getUTCFullYear() === y && p.getUTCMonth() === m - 1 && p.getUTCDate() === d;
+  const cOk = y >= 1000 && h <= 23 && min <= 59 && s <= 59 && off < 1440 && z.slice(4, 6) <= "59";
+  return dOk && cOk ? (z.startsWith("-") ? -off : off) : undefined;
 };
 
 export function rowStampUs(value: unknown): { date: Date; us: bigint } | undefined {
@@ -147,7 +143,7 @@ function validBinding(row: Row, receipt: Row): boolean {
   return (
     validRunId(row.worker_run) &&
     (!Object.hasOwn(row, "verified") || typeof row.verified === "boolean") &&
-    BIND_KEYS.every((k) => eqOrNone(row[k], receipt[k])) &&
+    BIND_KEYS.every((k) => (row[k] ?? null) === (receipt[k] ?? null)) &&
     (receipt.ref === null || row.ref === receipt.ref) &&
     (!Object.hasOwn(row, "worker") || validRunId(row.worker)) &&
     (!Object.hasOwn(row, "executed_model") ||
