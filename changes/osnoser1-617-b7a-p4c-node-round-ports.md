@@ -1,3 +1,7 @@
+---
+bump: patch
+---
+
 # B7a P4c: Real Node ports for review-round
 
 - Add `nodeRoundPorts`, `nodeRecordPorts`, `nodeGatePorts`, `nowIso`, `reportStorePossible`, `nodeTarget`, `nodePatchId`, and `nodeCapHooks` over `gate-state.ts`, `reviewed-range.ts`, `round-lineage.ts`, `round-policy.ts`, `round-options.ts`, `round-commands.ts`, `round-ref.ts`, `checkout-identity.ts`, `ref-rows.ts`, `review-context.ts`, and `turn-hooks.ts` (Part of `#617`).
