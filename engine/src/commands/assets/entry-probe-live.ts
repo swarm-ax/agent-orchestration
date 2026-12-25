@@ -5,3 +5,5 @@ export type { EnvProbes, ParsedLiveProbe, ProbeSampleOutcome } from "./probe-liv
 export type { ProbeSamplerContext, ProbeSamplers } from "./probe-live-args.ts";
 export { runLiveProbeCommand } from "./probe-live.ts";
 export type { LiveProbeOptions, QuotaSampleSink } from "./probe-live.ts";
+export { parseAntigravityUsage, probeAntigravity } from "./probe-sampler-antigravity.ts";
+export { probeCodex } from "./probe-sampler-codex.ts";
