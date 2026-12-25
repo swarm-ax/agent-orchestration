@@ -1,5 +1,4 @@
 // Native K5 `exhaust` assets writer and friction-signal ledger append (#618).
-import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import {
   deferralReason,
@@ -8,7 +7,14 @@ import {
   handled,
   type CommandResult,
 } from "../shared/result.ts";
-import { admitAssetsMapping, resolvePoolId } from "./admit.ts";
+import {
+  planAssets,
+  prepareExhaustLines,
+  resolvePoolId,
+  restoreSamples,
+  shellQuote,
+} from "./exhaust-assets.ts";
+import { runCapacity } from "./exhaust-capacity.ts";
 import * as L from "./exhaust-ledger.ts";
 import * as M from "./exhaust-model.ts";
 import * as R from "./exhaust-reset.ts";
@@ -55,7 +61,6 @@ const parts = (p: YamlMap | undefined) =>
   p !== undefined && (isAg(p) || maps(p.get("groups")).some(hasWin));
 
 const BAD_EMPTY = new Set(["--group", "--run-id", "--model"]);
-
 function parseFlag(
   argv: readonly string[],
   i: number,
@@ -99,15 +104,15 @@ const findGroup = (gs: YamlMap[], ga: string): number => {
   return j >= 0 ? j : deferNow("group lookup needs Python");
 };
 
-function bestGroup(gs: Map<string, P.YamlFieldValue>[]): Map<string, P.YamlFieldValue> | undefined {
+function bestGroup(gs: M.FvMap[], now: R.Now): Map<string, P.YamlFieldValue> | undefined {
   const obs = gs.filter((g) => !truthy(g.get("unprobed")));
   const pools = obs.filter((g) => !isCarrier(g));
   const rk = (g: Map<string, P.YamlFieldValue>): number[] => {
     const st = str(g.get("status") ?? "ok");
     const sr = st === "exhausted" ? 2 : st === "low" ? 1 : 0;
-    const r = Date.parse(str(g.get("exhausted_until") ?? g.get("resets_at")));
-    const ts = Number.isNaN(r) ? Infinity : r;
-    const pc = typeof g.get("used_percent") === "number" ? (g.get("used_percent") as number) : 0;
+    const ts =
+      R.parseWinTime(str(g.get("exhausted_until")) || str(g.get("resets_at")), now)?.ms ?? Infinity;
+    const pc = Number(g.get("used_percent") ?? 0);
     return sr === 2 ? [sr, ts, pc] : [sr, pc, ts];
   };
   return (pools.length > 0 ? pools : obs).sort((a, b) => {
@@ -119,15 +124,18 @@ function bestGroup(gs: Map<string, P.YamlFieldValue>[]): Map<string, P.YamlField
 function summarizeGroup(
   p: YamlMap | undefined,
   cm: M.FvMap[],
-  cf: P.YamlFieldValue[],
   out: string,
   scope: string,
   until: string,
+  now: R.Now,
 ): Plan {
-  if (!parts(p)) return okP({ groups: cf }, [], out, scope);
-  const best = bestGroup(cm);
+  if (!parts(p)) return okP({ groups: cm.map((entry): P.YamlFieldValue => entry) }, [], out, scope);
+  const best = bestGroup(cm, now);
   const st = str(best?.get("status")) || "ok";
-  const f: Record<string, P.YamlFieldValue> = { status: st, groups: cf };
+  const f: Record<string, P.YamlFieldValue> = {
+    status: st,
+    groups: cm.map((entry): P.YamlFieldValue => entry),
+  };
   const isEx = st === "exhausted";
   if (isEx) {
     const r = str(best?.get("exhausted_until")) || str(best?.get("resets_at")) || until;
@@ -137,28 +145,18 @@ function summarizeGroup(
   return okP(f, clr, out, scope);
 }
 
-function selectGroupTarget(
-  ex: YamlMap[],
-  p: YamlMap | undefined,
-  cm: M.FvMap[],
-  cf: P.YamlFieldValue[],
-  ga: string | undefined,
-  ma: string | undefined,
-  cat: M.Catalog,
-  info: M.ModelInfo,
-  indiv: boolean,
-): { tgt: M.FvMap; orig: YamlMap | undefined } | undefined {
+function selectGroupTarget(ex: YamlMap[], cm: M.FvMap[], g: GroupArgs, cid: string) {
+  const { p, ga, ma, cat, indiv } = g;
   const idx =
     ga !== undefined ? findGroup(ex, ga) : ma !== undefined ? M.findModelGroup(ex, p, ma, cat) : -1;
   const matched = idx >= 0 ? cm[idx] : undefined;
   if (matched !== undefined) return { tgt: matched, orig: ex[idx] };
   if (ma !== undefined && ga === undefined && (indiv || !parts(p))) {
     const tgt: M.FvMap = new Map<string, P.YamlFieldValue>([
-      ["name", info.cid],
-      ["models", [info.cid]],
+      ["name", cid],
+      ["models", [cid]],
     ]);
     cm.push(tgt);
-    cf.push(tgt);
     return { tgt, orig: undefined };
   }
   return undefined;
@@ -180,7 +178,6 @@ type GroupArgs = {
 };
 
 const planSeed = (g: GroupArgs, info: M.ModelInfo): Plan => {
-  if (g.ma === undefined) deferNow("ungrouped --group seed needs Python");
   const gn = g.ga ?? (info.cid || "default");
   const seeded = M.makeSeedGroup(gn, info.cid, g.indiv, g.untilIn, g.note, g.hit === undefined);
   const out = `${g.prov} (${gn}): ${g.indiv ? "individually " : ""}exhausted until ${g.untilIn}${g.unp}`;
@@ -203,15 +200,8 @@ function planGroup(g: GroupArgs): Plan {
     };
   const ex = maps(g.p?.get("groups"));
   if (ex.length === 0) return planSeed(g, info);
-  if (ex.some((e) => R.nonIso(str(e.get("exhausted_until") ?? e.get("resets_at")))))
-    deferNow("non-offset reset");
-  const [cm, cf]: [M.FvMap[], P.YamlFieldValue[]] = [[], []];
-  for (const m of ex) {
-    const c = toFv(m) as M.FvMap;
-    cm.push(c);
-    cf.push(c);
-  }
-  const picked = selectGroupTarget(ex, g.p, cm, cf, g.ga, g.ma, g.cat, info, g.indiv);
+  const cm = ex.map((m) => toFv(m) as M.FvMap);
+  const picked = selectGroupTarget(ex, cm, g, info.cid);
   if (picked === undefined)
     return {
       ok: false,
@@ -224,7 +214,7 @@ function planGroup(g: GroupArgs): Plan {
     M.setIndividualLock(picked.tgt, info, g.untilIn);
     const gn = str(picked.tgt.get("name"));
     return okP(
-      { groups: cf },
+      { groups: cm.map((entry): P.YamlFieldValue => entry) },
       [],
       `${g.prov} (${info.cid} in ${gn}): individually exhausted until ${g.untilIn}${g.unp}`,
       g.ga ?? info.cid,
@@ -247,10 +237,10 @@ function planGroup(g: GroupArgs): Plan {
   return summarizeGroup(
     g.p,
     cm,
-    cf,
     `${g.prov} (${gn}): exhausted until ${until}${g.unp}`,
     g.ga !== undefined ? gn : info.cid,
     until,
+    g.now,
   );
 }
 
@@ -260,11 +250,14 @@ const fmtNote = (msg: string): string => {
   return Array.from(ls.join(" ").replaceAll('"', "'")).slice(0, 200).join("");
 };
 
+function providerOf(assets: YamlMap, provider: string): YamlMap | undefined {
+  const key = R.nk(resolvePoolId(assets, provider));
+  return maps(assets.get("providers")).find((entry) => R.nk(str(entry.get("id"))) === key);
+}
+
 function buildPlan(assets: YamlMap, args: Parsed, now: R.Now, cat: M.Catalog): Plan {
-  if (R.badModels(assets) || R.isCap(assets, args.m)) deferNow("assets/capacity needs Python");
-  const key = R.nk(resolvePoolId(assets, args.p));
-  const p = maps(assets.get("providers")).find((e) => R.nk(str(e.get("id"))) === key);
-  if (p?.get("manual_reset") === true) deferNow("manual_reset provider");
+  if (R.isCap(assets, args.m)) deferNow("capacity classification changed");
+  const p = providerOf(assets, args.p);
   const [ga, ma, cg] = [args.vals.get("--group"), args.vals.get("--model"), maps(p?.get("groups"))];
   if (ga === undefined && ma === undefined && cg.length > 0 && parts(p))
     return {
@@ -344,32 +337,31 @@ export function runExhaust(
       { ts, ms: Date.parse(ts), off: R.offMin(ts.slice(19)) },
       R.resolve(env.cwd, args.vals.get("--assets") ?? env.assetsPath),
     ];
-    const preLines = P.prepareAssetsLines(L.readPre(ap), now.ts);
-    const preAssets = admitAssetsMapping(preLines.join("\n"));
+    const preLines = prepareExhaustLines(L.readPre(ap), now.ts);
+    const preAssets = planAssets(preLines);
+    if (R.badModels(preAssets)) deferNow("model preferences need Python");
     const cat: M.Catalog =
       args.vals.get("--model") !== undefined ? M.loadExhaustCatalog(ap) : new Map([["models", []]]);
+    const run = runMeta(args.vals.get("--run-id"), env, ap, preAssets);
+    const writer = { ...env, assetsPath: ap };
+    if (R.isCap(preAssets, args.m))
+      return runCapacity(preAssets, cat, args.p, args.vals, now, writer, run);
     const prePlan = buildPlan(preAssets, args, now, cat);
     if (!prePlan.ok) return handled(1, prePlan.lines);
     P.editProviderLines(preLines, args.p, prePlan.fields, now.ts, prePlan.clear);
-    const [runId, gen] = runMeta(args.vals.get("--run-id"), env, ap, preAssets);
-    const e2 = { ...env, assetsPath: ap, durable: env.durable !== false };
-    const ledger = L.prepareLedger(e2, args.vals, now.ts, runId);
-    const st: { plan: Plan; pool: string } = {
-      plan: prePlan,
-      pool: resolvePoolId(preAssets, args.p),
-    };
+    const [runId, gen] = run;
+    const ledger = L.prepareLedger(writer, args.vals, now.ts, runId);
+    const st: { plan: Plan; assets: YamlMap } = { plan: prePlan, assets: preAssets };
     const tx = (snap: { bytes: Buffer; exists: boolean }): Buffer | undefined => {
-      const ls = P.prepareAssetsLines(
-        snap.exists ? snap.bytes.toString("utf8") : undefined,
-        now.ts,
-      );
-      const fresh = admitAssetsMapping(ls.join("\n"));
+      const ls = prepareExhaustLines(snap.exists ? snap.bytes.toString("utf8") : undefined, now.ts);
+      const fresh = planAssets(ls);
+      if (R.badModels(fresh)) deferNow("model preferences need Python");
       const fp = buildPlan(fresh, args, now, cat);
-      [st.plan, st.pool] = [fp, resolvePoolId(fresh, args.p)];
+      [st.plan, st.assets] = [fp, fresh];
       if (!fp.ok) return undefined;
       const body = P.finalizeAssetsText(
-        ls,
-        P.editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear),
+        restoreSamples(ls),
+        restoreSamples(P.editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear)),
       );
       return body === undefined ? undefined : Buffer.from(body, "utf8");
     };
@@ -393,8 +385,15 @@ export function runExhaust(
     }
     if (!st.plan.ok) return handled(1, st.plan.lines);
     const out = [st.plan.out];
-    L.writeLedgerNote(ledger, `quota:${R.sigTok(st.pool)}:${R.sigTok(st.plan.scope)}`, out);
+    L.writeLedgerNote(
+      ledger,
+      `quota:${R.sigTok(resolvePoolId(st.assets, args.p))}:${R.sigTok(st.plan.scope)}`,
+      out,
+    );
     if (gen) out.push(`run-id: ${runId}`);
-    return handled(0, [...out, ACT]);
+    const scoped = ["--group", "--model"].some((flag) => args.vals.has(flag));
+    return providerOf(st.assets, args.p)?.get("manual_reset") === true
+      ? handled(3, [...out, L.manualResetAction(args.p, scoped)])
+      : handled(0, [...out, ACT]);
   });
 }

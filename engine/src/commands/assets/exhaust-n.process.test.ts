@@ -29,23 +29,6 @@ providers:
   - id: claude
     status: ok
 `;
-const AG = `version: 1
-updated: 2026-12-01T00:00:00+00:00
-providers:
-  - id: custom-ag
-    status: exhausted
-    probe:
-      kind: antigravity
-    groups:
-      - name: flash-pool
-        models: [gemini-flash]
-        status: exhausted
-        exhausted_until: 2026-12-25
-      - name: pro-pool
-        models: [gemini-pro]
-        status: ok
-`;
-
 function sandbox(yaml: string) {
   const root = mkdtempSync(join(tmpdir(), "ao-k5-n-"));
   const home = join(root, "home");
@@ -111,7 +94,7 @@ await test("N1 repo_aliases resolves ledger repo matching Python", () => {
   }
 });
 
-await test("N2-N4 defer cleanly before lock K with zero output and no lockfile", () => {
+await test("N2-N3 defer cleanly before lock K with zero output and no lockfile", () => {
   const cases: {
     name: string;
     yaml: string;
@@ -144,11 +127,6 @@ await test("N2-N4 defer cleanly before lock K with zero output and no lockfile",
       name: "N3 malformed preferences.models.avoid",
       yaml: `${BASE}preferences:\n  models:\n    avoid: [""]\n`,
       argv: ["claude", "resets in 1h", "--repo", "demo"],
-    },
-    {
-      name: "N4 date-only exhausted_until",
-      yaml: AG,
-      argv: ["custom-ag", "resets in 2h", "--group", "pro-pool", "--repo", "demo"],
     },
   ];
   for (const tc of cases) {

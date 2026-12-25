@@ -1,4 +1,5 @@
 // Reset parsing, capacity check, and N2-N4 guards for K5 `exhaust` (#618).
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
@@ -34,25 +35,17 @@ const ISO_RE = re(
   String.raw`(\d{4}-\d{2}-\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?)?`,
 );
 const WIN_ISO_RE = re(
-  String.raw`^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?)?\Z`,
+  String.raw`^(\d{4})-?(\d{2})-?(\d{2})(?:.(\d{2})(?::?(\d{2})(?::?(\d{2}))?)?(?:[.,](\d+))?(Z|[+-]\d{2}(?::?\d{2}(?::?\d{2}(?:[.,]\d+)?)?)?)?)?\Z`,
 );
-const DIGIT_RE = re(String.raw`\d`);
+const ZONE_OFF_RE = re(String.raw`^([+-])(\d{2})(?::?(\d{2})(?::?(\d{2})(?:[.,](\d+))?)?)?\Z`);
 export const INDIV_RE: RegExp = re(String.raw`individual quota`, "i");
-const MON_RE = re(
-  String.raw`\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\b`,
-);
-const TIME_RE = re(String.raw`\b(?:resets?|try again)\s+(?:at\s+)?\d`, "i");
 const TOK_NON = re(String.raw`[^a-z0-9._/-]+`, "g");
 const TOK_EDGE = re(String.raw`^[-./_]+|[-./_]+\Z`, "g");
-const OFF_RE = re(String.raw`^(Z|[+-]\d{2}:?\d{2})\Z`);
-const ISO_OFF_RE = re(String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})\Z`);
 const BAD_CTRL = re(String.raw`[^\x20-\x7e]`);
 const BAD_TID = re(String.raw`[\s,|]|[^\x20-\x7e]`);
 const UNI_DIG = re(String.raw`\p{Nd}`);
 export const SPLIT_RE: RegExp = re(String.raw`\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]`, "g");
 export const nk = (s: string): string => casefold(s).trim();
-const p2 = (n: number) => String(n).padStart(2, "0");
-export const nonIso = (r: string): boolean => r !== "" && !ISO_OFF_RE.test(r);
 export const sigTok = (v: string): string =>
   nk(v).replace(TOK_NON, "-").replace(TOK_EDGE, "").slice(0, 160) || "unknown";
 export const badTid = (s: string, lim: unknown): boolean =>
@@ -76,12 +69,16 @@ export const offMin = (raw: string): number => {
     ? deferNow("invalid offset")
     : (c.startsWith("-") ? -1 : 1) * (hh * 60 + mm);
 };
-export const fmtOff = (ms: number, off: number): string => {
-  const [d, a] = [new Date(ms + off * 60_000), Math.abs(off)];
-  const y = d.getUTCFullYear();
-  if (!Number.isFinite(ms) || y < 1 || y > 9999) deferNow("reset out of range");
-  return `${String(y).padStart(4, "0")}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}T${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}${off < 0 ? "-" : "+"}${p2(Math.trunc(a / 60))}:${p2(a % 60)}`;
-};
+const pad = (n: number): string => String(n).padStart(2, "0");
+export function fmtOff(ms: number, off: number): string {
+  const wall = new Date(Math.round((ms + off * 60_000) * 1000) / 1000);
+  const year = wall.getUTCFullYear();
+  if (!Number.isFinite(year) || year < 1 || year > 9999) deferNow("reset out of range");
+  const seconds = Math.round(Math.abs(off) * 60);
+  const suffix = seconds % 60 === 0 ? "" : `:${pad(seconds % 60)}`;
+  return `${wall.toISOString().slice(0, 19)}${off < 0 ? "-" : "+"}${pad(Math.floor(seconds / 3600))}:${pad(Math.floor(seconds / 60) % 60)}${suffix}`;
+}
+
 const isNonNegInt = (v: unknown): v is number =>
   typeof v === "number" && Number.isInteger(v) && !Object.is(v, -0) && v >= 0 && v <= 2_147_483_647;
 function parseRel(msg: string, now: Now): ResetHit | undefined {
@@ -97,40 +94,41 @@ function parseRel(msg: string, now: Now): ResetHit | undefined {
   const ms = now.ms + sec * 1_000;
   return sec > 0 ? { ts: fmtOff(ms, now.off), ms, rel: true } : undefined;
 }
-function parseIsoMatch(
-  m: RegExpExecArray,
-  tzUtc: boolean,
-  nowOff: number,
-  strict: boolean,
-): { ts: string; ms: number } | undefined {
-  const [y = 0, mo = 0, d = 0] = (m[1] ?? "").split("-").map(Number);
-  const [h, mi, s] = m[2] !== undefined ? [+m[2], +(m[3] ?? 0), +(m[4] ?? 0)] : [23, 59, 59];
-  const z = m[5] ?? "";
-  const to = z !== "" && OFF_RE.test(z) ? offMin(z) : tzUtc ? 0 : nowOff;
-  const p = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
-  const ok =
-    h <= 23 &&
-    mi <= 59 &&
-    s <= 59 &&
-    p.getUTCFullYear() === y &&
-    p.getUTCMonth() === mo - 1 &&
-    p.getUTCDate() === d;
-  if (!ok) return strict ? undefined : deferNow("invalid reset date");
-  const ms = p.getTime() - to * 60_000;
-  return { ts: fmtOff(ms, to), ms };
+const fractionMs = (value: string | undefined): number =>
+  Number("0." + (value ?? "0").slice(0, 6)) * 1000;
+
+function storedOffset(raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback;
+  if (raw === "Z") return 0;
+  const m = ZONE_OFF_RE.exec(raw);
+  if (m === null) return NaN;
+  const minutes =
+    Number(m[2]) * 60 + Number(m[3] ?? 0) + (Number(m[4] ?? 0) + fractionMs(m[5]) / 1000) / 60;
+  return minutes < 1440 ? (m[1] === "-" ? -minutes : minutes) : NaN;
 }
-function parseWinTime(
+
+/** Python parse_time for stored window, group and ledger timestamps. */
+export function parseWinTime(
   raw: YamlValue | undefined,
   now: Now,
 ): { ts: string; ms: number } | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "string") deferNow("window resets_at not text");
-  const t = raw.trim();
-  if (t === "") return undefined;
-  const m = WIN_ISO_RE.exec(t);
-  if (m === null) return DIGIT_RE.test(t) ? deferNow("window resets_at format") : undefined;
-  return parseIsoMatch(m, false, now.off, true);
+  if (typeof raw !== "string" && typeof raw !== "number") return undefined;
+  const m = WIN_ISO_RE.exec(String(raw).trim());
+  if (m === null) return undefined;
+  const dateOnly = m[4] === undefined && String(raw).trim().length === 10;
+  const wall = wallDate(
+    Number(m[1]),
+    Number(m[2]),
+    Number(m[3]),
+    Number(m[4] ?? (dateOnly ? 23 : 0)),
+    Number(m[5] ?? (dateOnly ? 59 : 0)),
+    Number(m[6] ?? (dateOnly ? 59 : 0)),
+  );
+  const off = storedOffset(m[8], now.off);
+  const ms = wall - off * 60_000 + fractionMs(m[7]);
+  return Number.isFinite(ms) ? { ts: fmtOff(wall - off * 60_000, off), ms } : undefined;
 }
+
 export function parseReset(
   msg: string,
   now: Now,
@@ -140,19 +138,22 @@ export function parseReset(
     if (msg.charCodeAt(i) > 127 && UNI_DIG.test(msg[i] ?? "")) deferNow("non-ASCII digits");
   const rel = parseRel(msg, now);
   if (rel !== undefined) return rel;
-  const tzm = TZ_RE.exec(msg);
-  if (tzm !== null && tzm[1] !== "UTC" && tzm[1] !== "GMT") deferNow("non-UTC timezone");
+  const explicit = TZ_RE.exec(msg)?.[1];
   const iso = ISO_RE.exec(msg);
   if (iso !== null) {
-    const hit = parseIsoMatch(iso, tzm !== null, now.off, false);
-    if (hit !== undefined) return { ...hit, rel: false };
+    const [y, mo, d] = (iso[1] ?? "").split("-").map(Number);
+    const [h, mi, s] =
+      iso[2] !== undefined ? [+iso[2], +(iso[3] ?? 0), +(iso[4] ?? 0)] : [23, 59, 59];
+    const wall = wallDate(y ?? 0, mo ?? 0, d ?? 0, h, mi, s);
+    const given = iso[5];
+    const hit =
+      given === undefined
+        ? datedReset(wall, now.off, resetZone(explicit))
+        : datedReset(wall, offMin(given));
+    return { ...hit, rel: false };
   }
-  if (
-    MON_RE.test(msg) ||
-    ((tzm !== null || (typeof qtz === "string" && qtz !== "")) && TIME_RE.test(msg))
-  )
-    deferNow("reset format needs Python");
-  return undefined;
+  const hit = nonIsoReset(msg, now, explicit, qtz);
+  return hit === undefined ? undefined : { ...hit, rel: false };
 }
 function matchLag(
   records: readonly YamlMap[],
@@ -204,8 +205,149 @@ export function matchWindow(
     ? matchLag(records, hit, now, lag)
     : matchTol(records, hit, now, lag !== undefined);
 }
-export const isCap = (a: YamlMap, m: string): boolean =>
-  !Q_RE.test(m) &&
-  (preference(a, "capacity.patterns") !== undefined
-    ? deferNow("custom capacity patterns")
-    : CAP_RE.test(m));
+export function isCap(a: YamlMap, m: string): boolean {
+  if (Q_RE.test(m)) return false;
+  if (CAP_RE.test(m)) return true;
+  const extra = preference(a, "capacity.patterns");
+  return (
+    Array.isArray(extra) &&
+    extra.some(
+      (pattern) =>
+        typeof pattern === "string" &&
+        pattern.trim() !== "" &&
+        casefold(m).includes(casefold(pattern)),
+    )
+  );
+}
+
+const ZONE_KEY = pythonRegex(String.raw`^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*\Z`);
+const MONTH_DAY = String.raw`\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?`;
+const YEAR = String.raw`,?\s*(\d{4})?,?\s*(?:at\s*)?`;
+const MONTH_12H = pythonRegex(
+  MONTH_DAY + YEAR + String.raw`(\d{1,2})(?::(\d{2}))?\s*([AaPp][Mm])\b`,
+);
+const MONTH_24H = pythonRegex(MONTH_DAY + YEAR + String.raw`(\d{1,2}):(\d{2})\b`);
+const MONTH_DATE = pythonRegex(MONTH_DAY + String.raw`(?:,?\s*(\d{4}))?\b`);
+const CLOCK = String.raw`(\d{1,2})(?::(\d{2}))?\s*([ap]m)?`;
+const EXPLICIT = pythonRegex(String.raw`\bresets?\s+(?:at\s+)?` + CLOCK + String.raw`\s*\(`, "i");
+const CONFIGURED = pythonRegex(
+  String.raw`\b(?:resets?\s+(?:at\s+)?|try again at\s+)` +
+    CLOCK +
+    String.raw`(?=(?:(?![\r\n])\s)*(?:$|[\r\n·•]|[.!;,](?:\s|$)))`,
+  "i",
+);
+const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+type Instant = { ms: number; ts: string };
+
+type Zone = (ms: number) => number;
+const ZONE_OFFSET = pythonRegex(String.raw`([+-])(\d{2}):(\d{2})(?::(\d{2}))?`);
+const DAY = 86_400_000;
+
+function resetZone(value: unknown): Zone | undefined {
+  if (typeof value !== "string" || !ZONE_KEY.test(value)) return undefined;
+  if (value.split("/").some((part) => part === "." || part === "..")) return undefined;
+  const present = existsSync(`/usr/share/zoneinfo/${value}`);
+  if (!present && existsSync("/usr/share/zoneinfo/UTC")) return undefined;
+  try {
+    const format = new Intl.DateTimeFormat("en-US", {
+      timeZone: value,
+      timeZoneName: "longOffset",
+    });
+    return (ms) => {
+      const label = format
+        .formatToParts(new Date(ms))
+        .find((p) => p.type === "timeZoneName")?.value;
+      const offset = ZONE_OFFSET.exec(label ?? "");
+      if (offset === null) return 0;
+      const minutes = Number(offset[2]) * 60 + Number(offset[3]) + Number(offset[4] ?? 0) / 60;
+      return offset[1] === "-" ? -minutes : minutes;
+    };
+  } catch {
+    if (present) deferNow("host reset zone needs Python");
+    return undefined;
+  }
+}
+
+const offsetsAt = (zone: Zone, wall: number): number[] => [
+  ...new Set([zone(wall - DAY), zone(wall), zone(wall + DAY)]),
+];
+
+function wallDate(y: number, mo: number, d: number, h: number, mi: number, s: number): number {
+  const p = new Date(0);
+  p.setUTCFullYear(y, mo - 1, d);
+  p.setUTCHours(h, mi, s, 0);
+  const validDay = p.getUTCFullYear() === y && p.getUTCMonth() === mo - 1 && p.getUTCDate() === d;
+  return validDay && y >= 1 && y <= 9999 && h <= 23 && mi <= 59 && s <= 59 ? p.getTime() : NaN;
+}
+
+/** For dated messages, Python attaches the zone with fold=0, including inside a gap. */
+function datedReset(wall: number, fallback: number, zone?: Zone): Instant {
+  if (!Number.isFinite(wall)) deferNow("invalid reset date");
+  let offset = fallback;
+  if (zone !== undefined) {
+    const offsets = offsetsAt(zone, wall).sort((a, b) => b - a);
+    // The earlier mapping wins a fold. In a gap its instant still has the pre-gap offset.
+    offset =
+      offsets.find((o) => zone(wall - o * 60_000) === o) ?? zone(wall - (offsets[0] ?? 0) * 60_000);
+  }
+  const ms = wall - offset * 60_000;
+  return { ms, ts: fmtOff(ms, offset) };
+}
+
+function namedReset(msg: string, now: Now, zone: Zone | undefined): Instant | undefined {
+  const m = MONTH_12H.exec(msg) ?? MONTH_24H.exec(msg) ?? MONTH_DATE.exec(msg);
+  if (m === null) return undefined;
+  const year = Number(m[3] ?? now.ts.slice(0, 4));
+  const month = MONTHS.indexOf(m[1] ?? "") + 1;
+  const day = Number(m[2]);
+  const hour =
+    m[6] === undefined
+      ? Number(m[4] ?? 23)
+      : (Number(m[4]) % 12) + (m[6].toLowerCase() === "pm" ? 12 : 0);
+  const minute = Number(m[5] ?? (m[4] === undefined ? 59 : 0));
+  const second = m[4] === undefined ? 59 : 0;
+  const hit = datedReset(wallDate(year, month, day, hour, minute, second), now.off, zone);
+  return m[3] === undefined && hit.ms <= now.ms
+    ? datedReset(wallDate(year + 1, month, day, hour, minute, second), now.off, zone)
+    : hit;
+}
+
+function timeOnly(msg: string, now: Now, zone: Zone, explicit: boolean): Instant | undefined {
+  const m = (explicit ? EXPLICIT : CONFIGURED).exec(msg);
+  if (m === null || (m[2] === undefined && m[3] === undefined)) return undefined;
+  const hour = Number(m[1]);
+  const minute = Number(m[2] ?? 0);
+  if (minute > 59 || (m[3] !== undefined ? hour < 1 || hour > 12 : hour > 23)) return undefined;
+  const h = m[3] === undefined ? hour : (hour % 12) + (m[3].toLowerCase() === "pm" ? 12 : 0);
+  const local = now.ms + zone(now.ms) * 60_000;
+  const first = Math.floor(local / DAY) * DAY + (h * 60 + minute) * 60_000;
+  for (let day = 0; day < 3; day++) {
+    const start = first + day * DAY;
+    const offsets = offsetsAt(zone, start).sort((a, b) => b - a);
+    for (let shift = 0; shift <= 1440; shift++) {
+      const wall = start + shift * 60_000;
+      const valid = offsets.filter((o) => zone(wall - o * 60_000) === o);
+      const offset = valid.find((o) => wall - o * 60_000 > now.ms);
+      if (offset !== undefined) {
+        const ms = wall - offset * 60_000;
+        return { ms, ts: fmtOff(ms, offset) };
+      }
+      if (valid.length > 0) break;
+    }
+  }
+  return undefined;
+}
+
+function nonIsoReset(
+  msg: string,
+  now: Now,
+  explicit: string | undefined,
+  configured: unknown,
+): Instant | undefined {
+  const zone = resetZone(explicit);
+  const dated = namedReset(msg, now, zone);
+  if (dated !== undefined) return dated;
+  const clockZone = explicit === undefined ? resetZone(configured) : zone;
+  if (clockZone !== undefined) return timeOnly(msg, now, clockZone, explicit !== undefined);
+  return undefined;
+}
