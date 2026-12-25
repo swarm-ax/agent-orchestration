@@ -15,3 +15,33 @@ export type { Calibrated, Calibration, Candidate } from "./calibrated-order.ts";
 export { capacityNote, capacityOverlay } from "./capacity.ts";
 export { dueFollowups, staleNote } from "./followups.ts";
 export type { Due } from "./followups.ts";
+export {
+  BettingSREDetector,
+  bettingSrEDetector,
+  CAPABILITY_FIELDS,
+  CAPABILITY_FRACTIONS,
+  capabilityAdvisories,
+  capabilityFailure,
+  capabilityKey,
+  capabilityState,
+  CLEAN_TO_CLEAR,
+  DEFAULT_KELLY_FRACTIONS,
+  DEFAULT_SR_THRESHOLD,
+  isCapabilityEvidenceRow,
+  isQuarantined,
+  PageCUSUM,
+  probeCapabilityLines,
+  quarantines,
+  selectCapabilityAdvisory,
+  THETA_CAP,
+  THRESHOLD,
+} from "./capabilities.ts";
+export type {
+  AsOfInput,
+  BettingSREDetectorDict,
+  CapabilityField,
+  CapabilityQuarantine,
+  CapabilityState,
+  DetectorTimestamp,
+  PageCUSUMDict,
+} from "./capabilities.ts";
