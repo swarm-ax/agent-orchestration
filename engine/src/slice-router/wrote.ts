@@ -1,3 +1,9 @@
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join, resolve } from "node:path";
+
+import { SKILL_COMMAND } from "../skill-dir.ts";
+
 let wrote = false;
 let target = "";
 
@@ -54,12 +60,34 @@ function operatorTurnCheck(argv: readonly string[]): string | undefined {
   return parts.join(" ");
 }
 
+function realOf(path: string): string | undefined {
+  try {
+    return realpathSync.native(resolve(path));
+  } catch {
+    return undefined;
+  }
+}
+
+// The assets path as `assets-path.ts` gives it. Importing that module (and `node:process`) would
+// open stdin in every writer that loads this one, and a blocking read of fd 0 would then fail.
+const assetsPath = (): string =>
+  process.env.AGENT_ORCHESTRATION_ASSETS ??
+  join(homedir(), ".config/agent-orchestration/assets.yaml");
+
+/** The target is the assets file: named `assets.yaml`, or the file `--assets` or the assets path names. */
+function isAssets(argv: readonly string[]): boolean {
+  if (basename(target) === "assets.yaml") return true;
+  const named = flagValue(argv, "--assets");
+  return [named, assetsPath()].some((path) => path !== undefined && realOf(path) === target);
+}
+
 function checkCommand(command: string, argv: readonly string[]): string {
   if (command === "operator-turn") {
     const status = operatorTurnCheck(argv);
     if (status !== undefined) return status;
   }
   if (target !== "") {
+    if (isAssets(argv)) return `${SKILL_COMMAND} check --assets ${quote(target)}`;
     if (LEDGER_COMMANDS.has(command) || target.endsWith(".jsonl"))
       return `tail -n 5 ${quote(target)}`;
     if (CAT_COMMANDS.has(command)) return `cat ${quote(target)}`;
