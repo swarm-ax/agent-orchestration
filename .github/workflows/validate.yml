@@ -13,6 +13,34 @@ permissions:
   contents: read
 
 jobs:
+  cancel-older-heads:
+    # A code run cancels runs of older heads of its pull request, edit runs too (#1880). The write token runs no PR code.
+    if: github.event_name == 'pull_request' && !(github.event.action == 'edited' && github.event.changes.base == null) && github.event.pull_request.head.repo.full_name == github.repository
+    name: Cancel runs of older heads
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    continue-on-error: true
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          pr=$(jq -r '.pull_request | "\(.number) \(.head.sha)"' "$GITHUB_EVENT_PATH") || exit 0
+          # Act only while this head is the PR's head; then lower run numbers are older runs (runs created later count up).
+          [[ "$GITHUB_RUN_NUMBER" =~ ^[0-9]+$ && "$pr" =~ ^[0-9]+\ [0-9a-f]{40}$ ]] || exit 0
+          [ "$(timeout 8s gh api "$api/pulls/${pr% *}" --jq '"\(.number) \(.head.sha)"')" = "$pr" ] || exit 0
+          for id in $(timeout 8s gh api -X GET "$api/actions/workflows/validate.yml/runs" -f event=pull_request -f branch="$HEAD_REF" -f per_page=100 |
+            jq -r --slurpfile event "$GITHUB_EVENT_PATH" --argjson own "$GITHUB_RUN_NUMBER" '$event[0].pull_request as $pr | .workflow_runs[]
+              | select(IN(.status; "queued", "in_progress", "waiting", "pending", "requested") and (.run_number | type == "number" and . == floor)
+                and .run_number < $own and (.head_sha | type == "string" and test("^[0-9a-f]{40}$")) and .head_sha != $pr.head.sha
+                and .head_repository.id == $pr.head.repo.id and any(.pull_requests[]?; .number == $pr.number)) | .id'); do
+            timeout 8s gh api -X POST "$api/actions/runs/$id/cancel" >/dev/null && echo "Cancelled run $id" || echo "::notice::Could not cancel run $id"
+          done
+
   unit_selection:
     needs: edited-metadata
     if: ${{ !cancelled() && !(needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true') }}

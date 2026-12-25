@@ -465,7 +465,10 @@ await test("the real CLI answers the same bytes with recording on, off and in Py
       return [done.status, done.stdout, done.stderr];
     };
     for (const args of forms) {
-      const python = run("python3", [orch.pathname, ...args], {});
+      // Python's own answer, as the launcher's child gives it: no hand-off to scripts/orch.
+      const python = run("python3", [orch.pathname, ...args], {
+        _AO_LAUNCHER_PID: String(process.pid),
+      });
       const off = run(process.execPath, [cli, ...args], { AO_ENGINE_RECORD: "0" });
       const on = run(process.execPath, [cli, ...args], {});
       assert.deepEqual(off, python, args.join(" "));

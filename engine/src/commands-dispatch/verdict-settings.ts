@@ -24,12 +24,45 @@ function value(raw: string | undefined): string {
   return !unknown && isAscii(text) && isPrintable(raw ?? "") ? text : deferNow("observed value");
 }
 
-function pool(assets: YamlMap, id: string): YamlMap {
+function pool(assets: YamlMap, id: string): YamlMap | undefined {
   const providers = assets.get("providers");
-  const found = (Array.isArray(providers) ? providers : []).find(
-    (entry): entry is YamlMap => entry instanceof Map && entry.get("id") === id,
-  );
-  return found ?? deferNow("provider is not a configured pool");
+  const lower = id.toLowerCase();
+  return (Array.isArray(providers) ? providers : []).find((entry): entry is YamlMap => {
+    if (!(entry instanceof Map)) return false;
+    const raw = entry.get("id");
+    return typeof raw === "string" && raw.toLowerCase() === lower;
+  });
+}
+
+const ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
+
+/** Python's list-form provider aliases. A harness-scoped, malformed or ambiguous one depends on the
+ * harness or is refused there, so it is left to Python. */
+function providerAliases(assets: YamlMap): Map<string, string> {
+  const aliases = new Map<string, string>();
+  const providers = assets.get("providers");
+  for (const entry of Array.isArray(providers) ? providers : []) {
+    if (!(entry instanceof Map) || !entry.has("aliases")) continue;
+    const id = entry.get("id") as string;
+    const listed: unknown = entry.get("aliases");
+    if (!Array.isArray(listed)) return deferNow("provider aliases");
+    for (const alias of listed) {
+      if (typeof alias !== "string" || !ALIAS.test(alias)) return deferNow("provider aliases");
+      const key = alias.toLowerCase();
+      const namesake = pool(assets, key)?.get("id") ?? id;
+      if ((aliases.get(key) ?? id) !== id || namesake !== id) deferNow("provider aliases");
+      aliases.set(key, id);
+    }
+  }
+  return aliases;
+}
+
+/** Python `_pool_id` without harness overlays: the pool an alias names, the configured casing of a
+ * pool, else `id` itself. */
+function canonicalPool(assets: YamlMap, id: string): [string, YamlMap | undefined] {
+  const named = providerAliases(assets).get(id.toLowerCase()) ?? id;
+  const found = pool(assets, named);
+  return [found === undefined ? named : (found.get("id") as string), found];
 }
 
 /** The assets ask Python to check, and name their avoided models as it reads them. */
@@ -62,7 +95,7 @@ function granted(assets: YamlMap, id: string, context: Readonly<Record<string, u
 
 /** The catalog ID both spellings name, when nothing asks for an approval or avoids the model. */
 function approvedModel(
-  [provider, mid, effort]: readonly [string, string, string],
+  [chosen, mid, effort]: readonly [YamlMap | undefined, string, string],
   observed: { model: string; executed: string | null; requested: string | undefined },
   assets: YamlMap,
   assetsPath: string,
@@ -83,7 +116,6 @@ function approvedModel(
   if (typeof canonical !== "string" || got?.get("id") !== canonical)
     return deferNow("model differs or is not in the catalog");
   const avoid = avoidMatch(assets, resolve);
-  const chosen = pool(assets, provider);
   const asked = observed.executed === null ? canonical : (observed.requested ?? "");
   const names = [mid, canonical, observed.model, asked];
   if (names.some(avoid) || modelPolicy(chosen, mid, want, undefined, () => false) === "avoid")
@@ -92,7 +124,10 @@ function approvedModel(
   const emergency =
     want?.get("cost") === "emergency" || (Array.isArray(gated) && gated.includes(effort));
   if (emergency && !granted(assets, canonical, context)) deferNow("emergency");
-  if (![undefined, null, false].includes(chosen.get("pay_per_use") as boolean | null | undefined))
+  if (
+    chosen !== undefined &&
+    ![undefined, null, false].includes(chosen.get("pay_per_use") as boolean | null | undefined)
+  )
     deferNow("metered pool");
   return canonical;
 }
@@ -107,15 +142,17 @@ export function verified(
   requirePlainChecks(assets);
   const tier = receipt.service_tier;
   const rung = RUNG.exec(String(receipt.rung)) ?? deferNow("rung");
-  const [, provider = "", mid = "", effort = ""] = rung;
+  const [, rawProvider = "", mid = "", effort = ""] = rung;
+  const [provider, chosen] = canonicalPool(assets, rawProvider);
   const executed = observed.executed === undefined ? null : value(observed.executed);
   if (tier !== "default" || value(observed.tier).toLowerCase() !== "default")
     deferNow("a service tier other than default");
   const heard = value(observed.effort).toLowerCase();
-  if (value(observed.provider) !== provider || heard !== effort)
+  const [observedProvider] = canonicalPool(assets, value(observed.provider));
+  if (observedProvider !== provider || heard !== effort)
     deferNow("provider or effort differs or needs approval");
   const reported = executed ?? value(observed.model);
   const spoken = { model: reported, executed, requested: observed.model };
-  const model = approvedModel([provider, mid, effort], spoken, assets, assetsPath, receipt);
+  const model = approvedModel([chosen, mid, effort], spoken, assets, assetsPath, receipt);
   return { provider, model, effort, executed };
 }

@@ -132,6 +132,8 @@ const cases: Case[] = [
         AO_ENGINE_DIR: "/x",
         AO_PYTHON_CLI: "1",
         AO_BIN_CACHE_DIR: "/x",
+        _AO_LAUNCHER_PID: "1",
+        _AO_HANDED_OFF: "1",
       },
     }),
   ),

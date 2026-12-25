@@ -135,10 +135,9 @@ function validateItem(
     assignThreads(found.row, columns, threads, changes) ?? checkAfter(layout, found.row, changes);
   if (bad !== undefined) return { result: handled(1, [`action: ${bad}`]) };
   const nextKind = stateKind(state ?? found.row.state, host.folded);
-  if (nextKind === "blocked" || nextKind === "needs-owner")
-    deferNow("blocked advisory needs repo discovery");
+  const blocked = state !== undefined && (nextKind === "blocked" || nextKind === "needs-owner");
   const retro = state !== undefined && stateEffects(host, plan, found.row, changes, nextKind);
-  return { found, nextState: state ?? found.row.state, nextKind, retro };
+  return { found, nextState: state ?? found.row.state, nextKind, retro, blocked };
 }
 
 /** The columns the changed row needs and the table lacks, in the order the oracle appends them. */
@@ -155,7 +154,10 @@ function applyItem(
   json: boolean,
   given: ThreadFlags,
 ) {
-  const advise = m.retroAdvisor(env, host.defaultRepo, stamp);
+  const [advise, warn] = [
+    m.retroAdvisor(env, host.defaultRepo, stamp),
+    m.blockedAdvisor(env, host, stamp),
+  ];
   return (plan: Plan): Edit => {
     if (plan.span === undefined || isClosed(plan))
       return { result: handled(1, ["action: use an open plan with a Current state section"]) };
@@ -185,7 +187,8 @@ function applyItem(
       folded: host.folded,
       unblocks: host.unblocks,
     });
-    const advisory = c.retro ? advise(plan) : undefined;
+    const at = [plan, layout, c.found.row, ref] as const;
+    const advisory = c.blocked ? warn(at) : c.retro ? advise(plan) : undefined;
     const answer = answerOf(env, plan, c, threads, decisions, json, advisory);
     return { result: answer, lines };
   };

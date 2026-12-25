@@ -122,7 +122,13 @@ export function check(spec: Spec): void {
     const expected = spawnSync("python3", ["-I", orch, "board", ...args], {
       cwd: work,
       encoding: "utf8",
-      env: { ...env, AGENT_ORCHESTRATION_ASSETS: assetsPath, PYTHONDONTWRITEBYTECODE: "1" },
+      env: {
+        ...env,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        // Python's own answer, as the launcher's child gives it: no hand-off to scripts/orch.
+        _AO_LAUNCHER_PID: String(process.pid),
+      },
     });
     if (spec.defers !== undefined) {
       assert.ok(expected.stdout.includes(spec.python ?? ""), expected.stdout);

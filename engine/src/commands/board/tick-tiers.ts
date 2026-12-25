@@ -10,7 +10,7 @@ import { requireStandardTiers } from "../ledger/history-host.ts";
 import { deferNow } from "../selection/types.ts";
 import type { BoardEnv } from "./sandbox.ts";
 import type { TickHost } from "./state.ts";
-import { requireStandardSettings } from "./tick-pools.ts";
+import { requireStandardPools } from "./tick-quirks.ts";
 import { requireNoFastRuns } from "./tick-runs.ts";
 
 const SUMMARY = ".worktrees-";
@@ -61,7 +61,7 @@ export function requireNoTierActions(
 ): void {
   const vars = env.env ?? process.env;
   const catalog = requireStandardTiers({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars });
-  requireStandardSettings(host.assets, resolve(env.cwd), vars);
+  requireStandardPools(host.assets, catalog, resolve(env.cwd), vars);
   if (host.flagFast)
     requireNoFastRuns(host.assets, catalog, join(host.dir, "ledger.jsonl"), active);
 }
