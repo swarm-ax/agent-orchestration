@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -198,6 +198,8 @@ providers:
   - { id: codex, status: ok, policy: normal }
 `;
     writeFileSync(mrAssets, mrYaml, "utf8");
+    const mrLedger = join(mrDir, "ledger.jsonl");
+    writeFileSync(mrLedger, "", "utf8");
     const mrEnv = isoEnv(dir, mrAssets, { AO_ENGINE: "ts", XDG_STATE_HOME: join(mrDir, "state") });
     writeCache(mrEnv, mrYaml, [
       { id: "claude", can_run_child: true, models: ["claude-sonnet-5-5"] },
@@ -206,7 +208,7 @@ providers:
     const rMr = runEntry(CLI, [...BASE_REV, "--ref", "item-mr-ok", "--repo", "demo"], dir, mrEnv);
     assert.equal(rMr.status, 1, `${rMr.stdout}\n${rMr.stderr}`);
     assert.ok(rMr.stdout.includes("same-family") && rMr.stdout.includes("codex"));
-    assert.equal(existsSync(join(mrDir, "ledger.jsonl")), false);
+    assert.equal(readFileSync(mrLedger, "utf8"), "");
 
     // 4. Cap exit 3 and argument errors win over C6
     const capArgs = [...BASE_REV, "--ref", "item-cap", "--repo", "demo"];
@@ -401,5 +403,153 @@ providers:
     const pPol = runPy(badArgs, badRepo, tsEnv);
     assert.equal(rPol.status, pPol.status, `${rPol.stdout}\n${rPol.stderr}`);
     assert.equal(rPol.stdout, pPol.stdout);
+  });
+});
+
+void test("§5.6 r2 N1: @file marking codex canRunChildTask:false excludes it from C6 (exits 0 like Python)", () => {
+  withTemp((dir) => {
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    spawnSync("git", ["remote", "add", "origin", "https://github.com/org/demo.git"], { cwd: dir });
+    const plainYaml = `version: 1
+updated: 2026-12-25T00:00:00+00:00
+providers:
+  - { id: claude, status: ok, policy: normal }
+  - { id: codex, status: ok, policy: normal }
+`;
+    const assets = join(dir, "assets.yaml");
+    writeFileSync(assets, plainYaml, "utf8");
+    writeFileSync(join(dir, "ledger.jsonl"), "", "utf8");
+    const env = isoEnv(dir, assets, { AO_ENGINE: "ts" });
+    writeCache(env, plainYaml, [
+      { id: "claude", can_run_child: true, models: ["claude-opus-5-5", "claude-sonnet-5-5"] },
+      { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+    ]);
+    const capsFile = join(dir, "caps.json");
+    writeFileSync(
+      capsFile,
+      JSON.stringify({
+        providers: [
+          { id: "claude", canRunChildTask: true, models: [{ id: "claude-sonnet-5-5" }] },
+          { id: "codex", canRunChildTask: false, models: [{ id: "gpt-6-2-sol" }] },
+        ],
+      }),
+      "utf8",
+    );
+    const args = [
+      "select",
+      "--role",
+      "reviewer",
+      "--implementer",
+      "claude-opus-5-5",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--available",
+      `@${capsFile}`,
+      "--ref",
+      "item-n1",
+      "--repo",
+      "demo",
+    ];
+    const r = runEntry(CLI, args, dir, env);
+    const py = runPy([...args.slice(0, -3), "item-n1-py", "--repo", "demo"], dir, env);
+    assert.equal(r.status, 0, `N1: out=${r.stdout} err=${r.stderr}`);
+    assert.equal(r.stdout, py.stdout);
+    assert.equal(r.stderr, "");
+  });
+});
+
+void test("§5.6 r2 N2: global aliases on offered/cache side hold natively; aliased cooldown clears C6 natively", () => {
+  withTemp((dir) => {
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    spawnSync("git", ["remote", "add", "origin", "https://github.com/org/demo.git"], { cwd: dir });
+    const stubBin = join(dir, "stub-bin");
+    mkdirSync(stubBin, { recursive: true });
+    writeFileSync(join(stubBin, "python3"), "#!/bin/sh\necho STUB_PYTHON_CALLED >&2\nexit 97\n");
+    chmodSync(join(stubBin, "python3"), 0o755);
+
+    const aliasYaml = `version: 1
+updated: 2026-12-25T00:00:00+00:00
+providers:
+  - { id: claude, status: ok, policy: normal, aliases: [anthropic] }
+  - { id: codex, status: ok, policy: normal, aliases: [openai] }
+`;
+    const assets = join(dir, "assets.yaml");
+    const ledger = join(dir, "ledger.jsonl");
+    writeFileSync(assets, aliasYaml, "utf8");
+    writeFileSync(ledger, "", "utf8");
+    const baseEnv = isoEnv(dir, assets, { AO_ENGINE: "ts" });
+    const noPyEnv = { ...baseEnv, PATH: `${stubBin}:${baseEnv.PATH ?? ""}` };
+    writeCache(baseEnv, aliasYaml, [
+      { id: "claude", can_run_child: true, models: ["claude-sonnet-5-5"] },
+      { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+    ]);
+
+    // N2(a): alias on offered side -> C6 holds natively (never invokes python3), 0 ledger rows
+    const rOffer = runEntry(
+      CLI,
+      [
+        "select",
+        "--role",
+        "reviewer",
+        "--implementer",
+        "claude-opus-5-5",
+        "--complexity",
+        "standard",
+        "--risk",
+        "low",
+        "--available",
+        "anthropic:claude-sonnet-5-5",
+        "--ref",
+        "item-n2-offer",
+        "--repo",
+        "demo",
+      ],
+      dir,
+      noPyEnv,
+    );
+    assert.equal(rOffer.status, 1, `N2 offer: ${rOffer.stdout}\n${rOffer.stderr}`);
+    assert.ok(rOffer.stdout.includes("same-family") && rOffer.stdout.includes("codex"));
+    assert.equal(readFileSync(ledger, "utf8"), "");
+
+    // N2(b): alias on cache (omitted) side -> C6 holds natively (never invokes python3), 0 ledger rows
+    const cacheEnv = isoEnv(dir, assets, {
+      AO_ENGINE: "ts",
+      XDG_STATE_HOME: join(dir, "state-cache-alias"),
+      PATH: `${stubBin}:${baseEnv.PATH ?? ""}`,
+    });
+    writeCache(cacheEnv, aliasYaml, [
+      { id: "claude", can_run_child: true, models: ["claude-sonnet-5-5"] },
+      { id: "openai", can_run_child: true, models: ["gpt-6-2-sol"] },
+    ]);
+    const rCache = runEntry(
+      CLI,
+      [...BASE_REV, "--ref", "item-n2-cache", "--repo", "demo"],
+      dir,
+      cacheEnv,
+    );
+    assert.equal(rCache.status, 1, `N2 cache: ${rCache.stdout}\n${rCache.stderr}`);
+    assert.ok(rCache.stdout.includes("same-family") && rCache.stdout.includes("openai"));
+    assert.equal(readFileSync(ledger, "utf8"), "");
+
+    // N2(c): cooldown recorded under alias `openai` cools codex -> engine answers exit 0 natively (no python3)
+    const cooldownRow = JSON.stringify({
+      ts: "2026-12-25T00:00:00+00:00",
+      event: "capacity",
+      provider: "openai",
+      model: "gpt-6-2-sol",
+      until: "2099-01-01T00:00:00+00:00",
+    });
+    writeFileSync(ledger, cooldownRow + "\n", "utf8");
+    const rCool = runEntry(
+      CLI,
+      [...BASE_REV, "--ref", "item-n2-cool", "--repo", "demo"],
+      dir,
+      noPyEnv,
+    );
+    const pyCool = runPy([...BASE_REV, "--ref", "item-n2-cool-py", "--repo", "demo"], dir, baseEnv);
+    assert.equal(rCool.status, 0, `N2 cool: ${rCool.stdout}\n${rCool.stderr}`);
+    assert.equal(rCool.stdout, pyCool.stdout);
   });
 });

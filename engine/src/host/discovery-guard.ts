@@ -310,7 +310,7 @@ function explicitAdvisory(
     offlineNote: issue !== undefined ? `note: ${issue.message} (${act})\n` : undefined,
     freshCache: freshVerified,
     harness: ctx.h,
-    excludeProviders: ctx.excl,
+    excludeProviders: [...ctx.excl, ...extraExcl],
   });
 }
 function runIntegrity(

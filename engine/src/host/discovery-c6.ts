@@ -133,25 +133,29 @@ export function evaluateC6Guard(o: EvalOpts): string[] | undefined {
   );
   const omitted = c6.freshCache.providers
     .filter((p) => {
-      const k = casefold(canon(p.id));
-      const inH = hSet === undefined || hSet.has(k);
-      if (!p.can_run_child || p.models.length === 0 || excl.has(k) || !inH) return false;
-      const ps = models.providerState(assets, k, now);
-      if (
-        ps.pool.get("policy") === "avoid" ||
-        ps.pool.get("pay_per_use") === true ||
-        ps.status === "exhausted"
-      )
+      try {
+        const k = casefold(canon(p.id));
+        const inH = hSet === undefined || hSet.has(k);
+        if (!p.can_run_child || p.models.length === 0 || excl.has(k) || !inH) return false;
+        const ps = models.providerState(assets, k, now);
+        if (
+          ps.pool.get("policy") === "avoid" ||
+          ps.pool.get("pay_per_use") === true ||
+          ps.status === "exhausted"
+        )
+          return false;
+        return p.models.some((m) => {
+          if (offered.has(`${k}:${m.trim().toLowerCase()}`)) return false;
+          const u = usable(m, ps.pool, now, av, resolve);
+          return (
+            u !== undefined &&
+            u.fam !== authorFam &&
+            models.hasEffort(u.m, floor, models.instanceBlocked(ps.pool, emerg, m, u.m, resolve))
+          );
+        });
+      } catch {
         return false;
-      return p.models.some((m) => {
-        if (offered.has(`${k}:${m.trim().toLowerCase()}`)) return false;
-        const u = usable(m, ps.pool, now, av, resolve);
-        return (
-          u !== undefined &&
-          u.fam !== authorFam &&
-          models.hasEffort(u.m, floor, models.instanceBlocked(ps.pool, emerg, m, u.m, resolve))
-        );
-      });
+      }
     })
     .map((p) => p.id);
   if (omitted.length === 0) return undefined;
