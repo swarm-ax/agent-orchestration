@@ -243,11 +243,10 @@ const specs: Spec[] = [
     [["item", "p.md", "i-0123abcd", "--new", ...ITEM_NOW]],
     { work: { "p.md": wide(OPEN) } },
   ),
-  dfr(
+  mut(
     "item --ref with a URL",
-    "--ref URL needs Python credential sanitizer",
-    [["item", "p.md", "a", "--ref", "https://example.com/pr/1"]],
-    { work: { "p.md": wide(OPEN) } },
+    [["item", "p.md", "a", "--ref", "https://u:p@example.com/pr/1", ...ITEM_NOW]],
+    { work: { "p.md": wide(OPEN) }, wrote: "| https://example.com/pr/1 |" },
   ),
   dfr(
     "decide --reject on a plan",

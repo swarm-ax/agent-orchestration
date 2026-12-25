@@ -56,9 +56,14 @@ const cases: Case[] = [
     reason: "not UTF-8",
   }),
   on("an extra beside an unknown flag", ["p.md", "a", "b", "--bogus"], { defers: true }),
-  on("an extra beside a URL ref", ["p.md", "a", "b", "--ref", "https://x.test/y"], {
-    defers: true,
-  }),
+  on("an extra beside a URL ref", ["p.md", "a", "b", "--ref", "https://x.test/y"]),
+  on("an extra beside a URL ref with credentials", [
+    "p.md",
+    "a",
+    "b",
+    "--ref",
+    "https://u:p@x.test/y",
+  ]),
   on("an extra beside a value that starts with a dash", ["p.md", "a", "b", "--note", "-x"], {
     defers: true,
   }),
