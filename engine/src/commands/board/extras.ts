@@ -25,9 +25,8 @@ export function requirePortedSections(
   env: BoardEnv,
   args: Parsed,
   assets: AssetsView,
-): string | undefined {
-  // Owner questions, version notes and child health; nudge claims write.
-  if (args.flags.has("--mine")) deferNow("owner view needs Python");
+): { advisory: string | undefined; reminderHours: number; priorityEnabled: boolean } {
+  // Nudge claims write.
   if (args.flags.has("--nudge")) deferNow("nudge claims need Python");
   for (const [key, allowed] of BOARD_SETTINGS) {
     const value = preference(assets.raw, `board.${key}`);
@@ -40,5 +39,10 @@ export function requirePortedSections(
   const advisory = worktreeSummary(env, assets);
   const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
   quietLedger(assets.raw, join(dir, "ledger.jsonl"), now);
-  return advisory;
+  const hrs = preference(assets.raw, "board.owner_question_reminder_hours");
+  return {
+    advisory,
+    reminderHours: typeof hrs === "number" && Number.isInteger(hrs) && hrs > 0 ? hrs : 24,
+    priorityEnabled: preference(assets.raw, "priority.enabled") !== false,
+  };
 }

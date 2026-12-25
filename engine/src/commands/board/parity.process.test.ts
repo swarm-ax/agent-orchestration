@@ -58,7 +58,7 @@ const cases: Case[] = [
   board("version acknowledgement over a plans folder", ["--mine", "o", "--ack-version", "1.0.0"], {
     files: { "p/x.md": "# x\n" },
     home: { "plans/x.md": "# x\n" },
-    defers: true,
+    mutates: true,
   }),
   board("real host: version acknowledgement without an owner", ["--ack-version", "1.0.0"], {
     home: { "assets.yaml": "providers: []\n" },
