@@ -186,7 +186,8 @@ function runP9b1Local(
     const exitCode = stopHold(a, gate, lp, "policy", emit);
     return { exitCode, stdout: lines.map((l) => `${l}\n`).join("") };
   }
-  precheckEntries(ledger, a, lp);
+  const ckGit = nodeCheckoutGit(envO, fx.repo);
+  precheckEntries(ledger, a, lp, ckGit);
   const pre: PreSlice = {
     repoDir: fx.repo,
     assetsPath: fx.assets,

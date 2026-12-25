@@ -1,8 +1,8 @@
 // Inventory (<= 10 lines):
 // - engine/src/commands/landing/node-facts.ts (170 SLOC): nodeReadJson, nodeCheckoutGit, missingTarget, nodeTargetReader, nodePreflightFacts, nodePolicyFacts.
-// - engine/src/commands/landing/node-reviews.ts (246 SLOC): precheckEntries (Check #62/#65), defaultClosing, nodeReviewEvidence, nodeReviewApproval, nodeApprovedLanding (P8b F1/F2).
+// - engine/src/commands/landing/node-reviews.ts (277 SLOC): precheckEntries (Check #62/#65), defaultClosing, nodeReviewEvidence, nodeReviewApproval, nodeApprovedLanding (P8b F1/F2).
 // - engine/src/commands/landing/entry-p9b1.ts (2 SLOC): dedicated P9b1 barrel exporting node-facts and node-reviews.
-// - Total: 418 prod SLOC (<= 450 STRICT), 0 .py edits, 0 edits to shared entry/knip/wire files.
+// - Total: 449 prod SLOC (<= 450 STRICT), 0 .py edits, 0 edits to shared entry/knip/wire files.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
