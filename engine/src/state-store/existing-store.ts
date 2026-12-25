@@ -45,8 +45,8 @@ export function openExistingStore(
   url.searchParams.set("mode", "rw");
   const db = new DatabaseSync(url);
   try {
-    assertSqliteVersion(db);
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
+    assertSqliteVersion(db);
     assertStore(db, path, opened);
     db.exec("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
   } catch (error) {

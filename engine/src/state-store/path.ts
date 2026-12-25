@@ -1,20 +1,23 @@
 // Default lineage.db path resolution (#617 S1a): co-localizes beside ledger/assets, guards against
-// host-store leaks via realpathSync, avoids orchd's state.db, and rejects unsafe derived dirs.
+// host-store leaks via realpathSync + os.userInfo().homedir, avoids orchd's state.db, rejects unsafe dirs.
 import * as fs from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { userInfo } from "node:os";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 
 import { assetsPath, DEFAULT_ASSETS } from "../core/entry.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 export const DEFAULT_LINEAGE_DB_NAME = "lineage.db";
+const DB = DEFAULT_LINEAGE_DB_NAME;
 const LINEAGE_OFF = new Set(["off", "none", "0"]);
 const STORE_OFF = new Set(["", "off", "none"]);
-const UNSAFE_CAUSE = "derived state store directory is not private";
-const UNSAFE_ACT =
-  "place --ledger inside a private 0700 directory or set AO_DAEMON_STATE_STORE to a private path";
+const UNSAFE = {
+  cause: "derived state store directory is not private",
+  action:
+    "place --ledger inside a private 0700 directory or set AO_DAEMON_STATE_STORE to a private path",
+} as const;
 const LEAK_WARN =
   "lineage: ignoring host AO_DAEMON_STATE_STORE for isolated profile; action: unset AO_DAEMON_STATE_STORE or point it at an isolated path";
-
 export type LineagePathInput = {
   readonly env?: Env;
   readonly cwd?: string;
@@ -22,6 +25,7 @@ export type LineagePathInput = {
   readonly storeRoot?: string;
   readonly ledgerPath?: string;
   readonly assetsPath?: string;
+  readonly osHomedir?: () => string | undefined;
 };
 export type LineagePathResult =
   | {
@@ -41,118 +45,119 @@ export type LineagePathResult =
       readonly cause: string;
       readonly action: string;
     };
-
+const offRes = (
+  reason: "python-engine" | "no-state-store",
+  explicit: boolean,
+): LineagePathResult => ({ kind: "off", reason, explicit });
 const hasStr = (v: string | undefined): v is string => v !== undefined && v !== "";
-const expand = (raw: string, cwd: string, home?: string): string => {
-  if (home !== undefined && isAbsolute(home)) {
-    if (raw === "~") return home;
-    if (raw.startsWith("~/")) return resolve(home, raw.slice(2));
+const safe = <T>(fn: () => T, fb: T): T => {
+  try {
+    return fn();
+  } catch {
+    return fb;
   }
-  return resolve(cwd, raw);
+};
+const validHome = (h: string | undefined): h is string =>
+  hasStr(h) && isAbsolute(h) && h !== parse(h).root;
+const inside = (p: string, d: string) =>
+  p === d || p.startsWith(d.endsWith(sep) ? d : `${d}${sep}`);
+const segs = (s: string) => s.split(sep).filter((p) => p !== "" && p !== ".");
+const rawJoin = (raw: string, cwd: string, home?: string): string => {
+  if (home !== undefined && isAbsolute(home) && (raw === "~" || raw.startsWith("~/")))
+    return raw === "~" ? home : `${home}${sep}${raw.slice(2)}`;
+  return isAbsolute(raw) ? raw : `${cwd}${sep}${raw}`;
+};
+const statD = (p: string) => {
+  type D = fs.Stats | "missing" | "bad";
+  return safe<D>(() => fs.statSync(p, { throwIfNoEntry: false }) ?? "missing", "bad");
 };
 
-/** Expands `~` for absolute HOME, resolves against `cwd`, and applies realpathSync (incl. dangling links). */
-export function canonicalPath(raw: string, cwd: string, home?: string, depth = 0): string {
-  const full = expand(raw, cwd, home);
-  const tail: string[] = [];
-  for (let cur = full; ; cur = dirname(cur)) {
-    const info = fs.lstatSync(cur, { throwIfNoEntry: false });
-    if (info !== undefined) {
-      try {
-        const base = fs.realpathSync(cur);
-        return tail.length === 0 ? base : join(base, ...tail.reverse());
-      } catch {
-        if (!info.isSymbolicLink() || depth >= 40) return full;
-        const linked = resolve(dirname(cur), fs.readlinkSync(cur));
-        const next = tail.length === 0 ? linked : join(linked, ...tail.reverse());
-        return canonicalPath(next, cwd, home, depth + 1);
+/** Expands `~` for absolute HOME and resolves symlinks left-to-right before applying `..` segments. */
+export function canonicalPath(raw: string, cwd: string, home?: string): string {
+  const start = rawJoin(raw, cwd, home);
+  let cur = parse(start).root || sep;
+  const q = segs(start.slice(cur.length));
+  for (let hops = 0; q.length > 0;) {
+    const seg = q.shift() as string;
+    if (seg === "..") cur = dirname(cur);
+    else {
+      const next = join(cur, seg);
+      const getLk = () => (fs.lstatSync(next).isSymbolicLink() ? fs.readlinkSync(next) : null);
+      const lk = hops < 40 ? safe(getLk, null) : null;
+      if (lk === null) cur = next;
+      else {
+        hops++;
+        if (isAbsolute(lk)) cur = parse(lk).root || sep;
+        q.unshift(...segs(isAbsolute(lk) ? lk.slice(cur.length) : lk));
       }
     }
-    if (dirname(cur) === cur) return full;
-    tail.push(basename(cur));
   }
+  return cur;
 }
 
 /** True when an existing dir is owned by current uid and not world-writable (accepts 0775/0755/0700). */
 export function isPrivateExistingDir(dir: string): boolean {
-  const info = fs.statSync(dir, { throwIfNoEntry: false });
-  const uid = process.getuid?.();
-  if (info === undefined || !info.isDirectory()) return false;
-  return uid === undefined || (info.uid === uid && (info.mode & 0o002) === 0);
+  const [s, uid] = [statD(dir), process.getuid?.()];
+  const ok = typeof s !== "string" && s.isDirectory();
+  return ok && (uid === undefined || (s.uid === uid && (s.mode & 0o002) === 0));
 }
 
 function asDerived(path: string, warning?: string): LineagePathResult {
   const dir = dirname(path);
   let ok = isPrivateExistingDir(dir);
-  if (!ok && fs.statSync(dir, { throwIfNoEntry: false }) === undefined) {
-    for (let cur = dirname(dir); ; cur = dirname(cur)) {
-      const anc = fs.statSync(cur, { throwIfNoEntry: false });
-      if (anc !== undefined) {
-        ok = anc.isDirectory();
+  if (!ok && statD(dir) === "missing")
+    for (let c = dirname(dir); ; c = dirname(c)) {
+      const s = statD(c);
+      if (s !== "missing") {
+        ok = s !== "bad" && s.isDirectory();
         break;
       }
-      if (dirname(cur) === cur) break;
+      if (dirname(c) === c) break;
     }
-  }
-  if (!ok) return { kind: "unsafe-dir", path, cause: UNSAFE_CAUSE, action: UNSAFE_ACT };
-  return warning === undefined
-    ? { kind: "path", path, derived: true }
-    : { kind: "path", path, derived: true, warning };
+  if (!ok) return { kind: "unsafe-dir", path, ...UNSAFE };
+  return { kind: "path", path, derived: true, ...(warning === undefined ? {} : { warning }) };
 }
 
 function derive(input: LineagePathInput, env: Env, cwd: string, home?: string): string | undefined {
-  const dirOf = (p: string) => canonicalPath(dirname(expand(p, cwd, home)), cwd, home);
+  const c = (p: string) => canonicalPath(p, cwd, home);
   const { storeRoot, ledgerPath, assetsPath: ap } = input;
-  if (hasStr(storeRoot)) return join(canonicalPath(storeRoot, cwd, home), DEFAULT_LINEAGE_DB_NAME);
+  if (hasStr(storeRoot)) return join(c(storeRoot), DB);
   if (hasStr(ledgerPath)) {
-    const n = basename(ledgerPath);
-    const db = n === "ledger.jsonl" ? DEFAULT_LINEAGE_DB_NAME : `${n}.${DEFAULT_LINEAGE_DB_NAME}`;
-    return join(dirOf(ledgerPath), db);
+    const full = c(ledgerPath);
+    const n = basename(full);
+    return join(dirname(full), n === "ledger.jsonl" ? DB : `${n}.${DB}`);
   }
-  if (hasStr(ap)) return join(dirOf(ap), DEFAULT_LINEAGE_DB_NAME);
+  if (hasStr(ap)) return join(dirname(c(ap)), DB);
   const hasHome = home !== undefined && isAbsolute(home);
   if (!hasHome && !hasStr(env.AGENT_ORCHESTRATION_ASSETS)) return undefined;
-  return join(dirOf(assetsPath(env, hasHome ? home : "")), DEFAULT_LINEAGE_DB_NAME);
-}
-
-function resolveOverride(
-  ao: string,
-  cwd: string,
-  home: string | undefined,
-  hDir: string | undefined,
-  derived: string | undefined,
-): LineagePathResult {
-  const aoReal = canonicalPath(ao, cwd, home);
-  if (hDir !== undefined && aoReal === join(hDir, "state.db") && derived !== undefined)
-    return asDerived(derived);
-  if (
-    hDir !== undefined &&
-    derived !== undefined &&
-    dirname(derived) !== hDir &&
-    dirname(aoReal) === hDir
-  )
-    return asDerived(derived, LEAK_WARN);
-  return { kind: "path", path: expand(ao, cwd, home), derived: false };
+  return join(dirname(c(assetsPath(env, hasHome ? home : ""))), DB);
 }
 
 /** Resolves the lineage SQLite path under §1.1 precedence and §1.2 isolation/anti-leak guards. */
 export function resolveLineageStorePath(input: LineagePathInput = {}): LineagePathResult {
   const [env, cwd] = [input.env ?? process.env, input.cwd ?? process.cwd()];
   const home = env.HOME;
-  if (env.AO_ENGINE === "python") return { kind: "off", reason: "python-engine", explicit: true };
+  if (env.AO_ENGINE === "python") return offRes("python-engine", true);
   const [sw, ao] = [env.AO_LINEAGE?.trim().toLowerCase(), env.AO_DAEMON_STATE_STORE];
   const off =
     (sw !== undefined && LINEAGE_OFF.has(sw)) ||
     (ao !== undefined && STORE_OFF.has(ao.trim().toLowerCase()));
-  if (off) return { kind: "off", reason: "no-state-store", explicit: true };
+  if (off) return offRes("no-state-store", true);
   if (hasStr(input.stateDb)) return { kind: "path", path: input.stateDb, derived: false };
-  const hDir =
-    home !== undefined && isAbsolute(home)
-      ? canonicalPath(dirname(join(home, DEFAULT_ASSETS)), cwd, home)
-      : undefined;
+  const osHome = safe(() => (input.osHomedir ?? (() => userInfo().homedir))(), undefined);
+  const toDir = (h: string) => canonicalPath(dirname(join(h, DEFAULT_ASSETS)), cwd, home);
+  const pDirs = [...new Set([home, osHome].filter(validHome).map(toDir))];
   const derived = derive(input, env, cwd, home);
-  if (hasStr(ao)) return resolveOverride(ao, cwd, home, hDir, derived);
-  return derived !== undefined
-    ? asDerived(derived)
-    : { kind: "off", reason: "no-state-store", explicit: false };
+  const noStore = offRes("no-state-store", false);
+  if (hasStr(ao)) {
+    const aoReal = canonicalPath(ao, cwd, home);
+    if (pDirs.some((d) => aoReal === canonicalPath(join(d, "state.db"), cwd, home)))
+      return derived !== undefined ? asDerived(derived) : noStore;
+    const leaked = pDirs.some(
+      (d) => inside(aoReal, d) && (derived === undefined || !inside(dirname(derived), d)),
+    );
+    if (leaked) return derived !== undefined ? asDerived(derived, LEAK_WARN) : noStore;
+    return { kind: "path", path: resolve(rawJoin(ao, cwd, home)), derived: false };
+  }
+  return derived !== undefined ? asDerived(derived) : noStore;
 }
