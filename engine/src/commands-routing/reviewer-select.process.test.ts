@@ -346,10 +346,10 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     reason: "a plan that names this ref needs Python",
   },
   {
-    name: "an issue link, whatever the plan asks",
+    name: "an issue link the plan spells by number",
     args: [...ROLE, "--ref", "https://github.com/acme/orchard/issues/7"],
     plan: planOf("yes: ship it?", "pending"),
-    reason: "ref form needs the claim rules",
+    reason: owner,
   },
   {
     name: "a label the plan spells",
@@ -386,6 +386,12 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     name: "a usage row with an escaped NUL",
     damaged: { line: '{"event":"usage","k":"\\u0000"}' },
     reason: "escaped NUL in JSON",
+  },
+  {
+    name: "an owner question before the ledger is read",
+    plan: planOf("yes: ship it?", "pending"),
+    damaged: { line: '{"event":"usage", broken' },
+    reason: owner,
   },
   {
     name: "a claim-rules ref before the ledger is read",

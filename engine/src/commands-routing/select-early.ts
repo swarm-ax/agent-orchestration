@@ -3,6 +3,7 @@
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import { parseJson } from "../commands/selection/io.ts";
 import type { Row } from "../outcomes/entry.ts";
+import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { type HeldCall, type HeldItem, heldItem } from "./select-holds.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { movesFrom, PLAN_MOVES } from "./select-subject.ts";
@@ -29,6 +30,7 @@ export function loadHeldHost(
 ): { host: SelectHost; at: HeldItem | undefined } {
   let at: HeldItem | undefined;
   const host = loadSelectHost(env, call.repoDir ?? "", (early, ledger) => {
+    requireNoOwnerDecision(early, call.ref);
     at = heldItem(call, early, env);
     if (at.tip !== undefined && quotesPlanBase(ledger, at.tip)) deferNow(PLAN_MOVES);
   });
