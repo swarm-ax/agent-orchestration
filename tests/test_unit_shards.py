@@ -361,6 +361,13 @@ class UnitShards(unittest.TestCase):
         self.assertEqual(self.selected("changes/update.md", "docs/design.md"), ["1/4"])
         self.assertEqual(self.selected("changes/update.md", "engine/src/pipe/entry.ts"), ["1/4"])
 
+    def test_engine_marker_alone_selects_no_shard(self):
+        marker = "skills/agent-orchestration/engine-changes/0123456789ab"
+        self.assertEqual(self.selected(marker), [])
+        self.assertEqual(self.selected(marker, "docs/design.md"), [])
+        self.assertEqual(self.selected("skills/agent-orchestration/engine-changes/notes"), self.selected("unknown.bin"))
+        self.assertNotEqual(self.selected("unknown.bin"), [])
+
     def test_real_fragment_selection_matches_profiled_shard(self):
         root = WORKFLOW.parents[2]
         cases = list(performance.test_cases(unittest.defaultTestLoader.discover(str(root / "tests"))))

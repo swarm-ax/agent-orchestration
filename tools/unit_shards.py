@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 from . import suite_weights
-from .repo_common import VERSIONS_PATH
+from .repo_common import VERSIONS_PATH, engine_marker
 from .suite_weights import CPU_BUDGET, FRAGMENT_TESTS
 
 FALLBACK_COUNT = 24
@@ -410,6 +410,8 @@ def mapped_tests(path):
         return tests
     if fragment_path(path):
         return FRAGMENT_TESTS
+    if engine_marker(path):
+        return set()
     return None
 
 

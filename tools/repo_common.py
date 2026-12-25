@@ -40,6 +40,13 @@ CHANGELOG_PATH = SKILL_PATH + "references/changelog.md"
 ARCHIVE_PREFIX = SKILL_PATH + "references/changelog-archive-"
 VERSIONS_PATH = "tools/versions.json"
 FRAGMENT_PATH = re.compile(r"changes/[a-z0-9][a-z0-9._-]*\.md")
+# An engine-change marker (#842): an empty file named after the engine's source hash. It ships with the
+# skill so an update sees the new engine, needs no fragment, and no Python test or gate replay reads it.
+ENGINE_MARKER = re.compile(re.escape(SKILL_PATH) + r"engine-changes/[0-9a-f]{12,64}")
+
+
+def engine_marker(path):
+    return ENGINE_MARKER.fullmatch(path) is not None
 
 
 ORCH_SCRIPTS = SKILL_PATH + "scripts/"

@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from . import behaviour, gate_diff_worker, gate_observations
+from . import behaviour, gate_diff_worker, gate_observations, repo_common
 from .repo_golden import action_parts
 
 STORIES = Path("tests/fixtures/gate-stories")
@@ -43,7 +43,7 @@ def replay_path(path):
         return True
     # Replay runs the archived Python skill, with a synthetic Git checkout and
     # behaviour inputs. It never executes the engine or the repo's bin wrappers.
-    return not (path in NON_REPLAY_FILES or path.startswith(NON_REPLAY_TREES)
+    return not (path in NON_REPLAY_FILES or path.startswith(NON_REPLAY_TREES) or repo_common.engine_marker(path)
                 or (path.startswith(("docs/", "changes/")) and path.endswith(".md")))
 
 
