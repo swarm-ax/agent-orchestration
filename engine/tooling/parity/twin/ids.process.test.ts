@@ -2,7 +2,9 @@
 // and its real folders past the links on the way. A run cut, crashed or handed over still printed
 // what it printed. Each side's TMPDIR lasts from call to call, under a scratch folder that may hold
 // an id. A file too big to scan leaves no call equal from then on. Each id a later call shows here
-// is kept where no scan finds it, without its dashes, so only the rule under test can find it.
+// is kept where no scan finds it, without its dashes, so only the rule under test can find it. A
+// path is walked as a process walks it: a link is read before a later `..`, on any ancestor too.
+// What the engine leaves before it hands a call over on a chain counts though Python then undoes it.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -40,18 +42,26 @@ const [STATE, PSTASH, EDGE] = [
   "a2237465-3c20-4c3a-b4e0-39335745437e",
   "a64932d7-5fe9-4069-9607-143ec8a68142",
 ];
+const [UP, SIBLING, ANCESTOR, LOST] = [
+  "7f4cf153-ff16-4898-908d-9d2a6159c51a",
+  "f71f6d09-8d67-4d87-a079-8fa771cd1370",
+  "2a6acfce-136b-4e1d-a352-bbce121fb255",
+  "c555af3e-8630-439c-929e-85662f9bb43b",
+];
 // The most bytes of one file the replay reads.
 const CAP = 256 * 2 ** 20;
 // Over the scan's cap and V8's longest string, as a hole that costs no disk.
 const BIG = 600 * 2 ** 20;
 // Python, run only when handed off, shows the id after `_` in its cwd, its config folder or the
-// folder after `=` in its argument past the links, in the first link's target for `hop` and `cfg`,
-// or in the name of a link beside its state folder for `st`. It keeps a new id and shows it before
+// folder after `=` in its argument past the links, in the first link's target for `hop` and on the
+// way to its config folder for `cfg`, or in the name of a link beside its state folder for `st`. It keeps a new id and shows it before
 // it hangs for `hush`, writes `BIG` bytes for `big` and `flip` and none for `half`, keeps `PSTASH`
 // in its TMPDIR for `pstash` and `EDGE` at the end of a file of exactly `CAP` bytes there for
 // `edge`, shows them for `punstash` and `tail`, writes one byte over `CAP` there for `pover`, and
-// for `pagain` on its second run only, and shows a new id for any other command but `noop`,
-// `same`, `stash`, `tover` and `thuge`.
+// for `pagain` on its second run only. For `tid`, `cid`, `tbig` and `cbig` it removes what the
+// engine left in its TMPDIR (`t`) or config folder (`c`), keeping a `tid` or `cid` id without its
+// dashes. It shows a new id for any other command but `noop`, `same`, `stash`, `tover`, `thuge`,
+// `tlock`, `tname` and `trm`.
 const PYTHON = `import os, sys, time, uuid
 if os.environ.get("_AO_HANDED_OFF") != "1":
     sys.exit("not handed off")
@@ -69,9 +79,14 @@ elif command == "here":
 elif command == "real":
     print(os.path.realpath(home).rsplit("_", 1)[1])
 elif command == "at":
-    print(os.path.realpath(rest[0].split("=", 1)[1]).rsplit("_", 1)[1])
-elif command in ("hop", "cfg"):
-    print(os.readlink(rest[0].split("=", 1)[1] if rest else home.rstrip("/")).rsplit("_", 1)[1])
+    print(os.path.realpath(rest[0].split("=", 1)[1]).rsplit("_", 1)[1].split("/")[0])
+elif command == "hop":
+    print(os.readlink(rest[0].split("=", 1)[1]).rsplit("_", 1)[1])
+elif command == "cfg":
+    path = home.rstrip("/")
+    while not os.path.islink(path):
+        path = os.path.dirname(path)
+    print(os.readlink(path).rsplit("_", 1)[1])
 elif command == "st":
     state = os.path.expanduser("~/.local/state")
     print([name for name in os.listdir(state) if "_" in name][0].rsplit("_", 1)[1])
@@ -84,12 +99,19 @@ elif command in ("pstash", "edge"):
 elif command == "pover" or command == "pagain" and os.environ["TMPDIR"].endswith("again.tmp"):
     open(os.environ["TMPDIR"] + "/" + command, "wb").truncate(${CAP} + 1)
     print(command)
+elif command in ("tid", "cid", "tbig", "cbig"):
+    left = (os.environ["TMPDIR"] + "/" if command[0] == "t" else home) + command
+    if os.path.exists(left):
+        if command.endswith("id"):
+            open(home + "kept", "w").write(open(left).read().replace("-", ""))
+        os.remove(left)
+    print(command)
 elif command in ("punstash", "tail"):
     print("${PSTASH}" if command == "punstash" else "${EDGE}")
 elif command in ("big", "half", "flip"):
     with open(home + "big.bin", "wb") as out:
         out.truncate(0 if command == "half" else ${BIG})
-elif command in ("same", "stash", "tover", "thuge", "pagain"):
+elif command in ("same", "stash", "tover", "thuge", "pagain", "tlock", "tname", "trm"):
     print(command)
 elif command != "noop":
     print(fresh)
@@ -97,10 +119,13 @@ elif command != "noop":
 // Its engine keeps a new id and shows it on stderr before it crashes for `crash`, or on stdout
 // before it hands `defer` over, shows the id it kept for `kept`, keeps a new one in its TMPDIR for
 // `stash` and shows it for `unstash`, shows the id after `scratch_` in its TMPDIR, writes `BIG`
-// bytes for `big` and `half` and none for `flip`, one byte over `CAP` in its TMPDIR for `tover` and
-// 3 GiB for `thuge`, hands `noop` over, and shows a new id for the rest.
+// bytes for `big` and `half` and none for `flip`, one byte over `CAP` in its TMPDIR for `tover`,
+// removed for `trm`, and 3 GiB for `thuge`, a file it cannot read for `tlock` and one whose name is
+// not UTF-8 for `tname`.
+// It leaves a new id (`tid`, `cid`) or one byte over `CAP` (`tbig`, `cbig`) in its TMPDIR or config
+// folder and hands those over, hands `noop` over, and shows a new id for the rest.
 const ENGINE = `import { randomUUID } from "node:crypto";
-import { readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { readFileSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 const [command] = JSON.parse(process.argv[2]);
 const home = process.env.HOME + "/.config/agent-orchestration/";
 const answer = (stdout) => ({ deferred: false, exit: 0, stdout, stderr: "" });
@@ -114,8 +139,13 @@ if (command === "crash") {
 if (command === "stash") writeFileSync(stashed, id);
 if (command === "big" || command === "half") truncateSync((writeFileSync(home + "big.bin", ""), home + "big.bin"), ${BIG});
 if (command === "flip") writeFileSync(home + "big.bin", "");
-const over = { tover: ${CAP} + 1, thuge: 3 * 2 ** 30 }[command];
-if (over !== undefined) truncateSync((writeFileSync(process.env.TMPDIR + "/" + command, ""), process.env.TMPDIR + "/" + command), over);
+const at = (command[0] === "c" ? home : process.env.TMPDIR + "/") + command;
+const over = { tover: ${CAP} + 1, thuge: 3 * 2 ** 30, tbig: ${CAP} + 1, cbig: ${CAP} + 1 }[command];
+if (over !== undefined) truncateSync((writeFileSync(at, ""), at), over);
+if (command === "tid" || command === "cid") writeFileSync(at, id);
+if (command === "tlock") writeFileSync(at, "", { mode: 0 });
+if (command === "trm") unlinkSync(process.env.TMPDIR + "/tover");
+if (command === "tname") writeFileSync(Buffer.from(at + "\xff", "latin1"), "");
 if (command === "defer") writeFileSync(home + "kept", id.replaceAll("-", ""));
 const shown = {
   kept: () => readFileSync(home + "kept", "utf8").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-") + "\\n",
@@ -128,12 +158,15 @@ const shown = {
   edge: () => "edge\\n",
   tover: () => "tover\\n",
   thuge: () => "thuge\\n",
+  tlock: () => "tlock\\n",
+  tname: () => "tname\\n",
+  trm: () => "trm\\n",
   big: () => "",
   half: () => "",
   flip: () => "",
 };
 const handed = { deferred: true, exit: null, stdout: command === "defer" ? id + "\\n" : "", stderr: "" };
-const out = ["noop", "defer"].includes(command) ? handed : answer(shown[command]?.() ?? id + "\\n");
+const out = ["noop", "defer", "tid", "cid", "tbig", "cbig"].includes(command) ? handed : answer(shown[command]?.() ?? id + "\\n");
 process.stdout.write(JSON.stringify(out));
 `;
 // A native binary that keeps a new id and shows it, then exits 97 for `loud` or hangs for `slow`,
@@ -264,6 +297,49 @@ void test("an id on a link's way, in a dangling link or in a given real folder's
     assert.deepEqual(verdicts(given, join(top, "w", "sub"), ["here"], false), ["here diverged"]);
   }));
 
+void test("a link before a `..`, on an ancestor, past the real cwd or dangling there is read", () =>
+  inFakeHome((options, top, work) => {
+    // The cwd and an argument lead through a link to `x/y_<UP>/sub` and then up from it.
+    mkdirSync(join(top, "x", `y_${UP}`, "sub"), { recursive: true });
+    symlinkSync(join(top, "x", `y_${UP}`, "sub"), join(top, "alias"));
+    symlinkSync("..", join(top, "x", `y_${UP}`, "sub", "link"));
+    // From a linked cwd, `..` leaves the folder the link leads to, beside a link to an id.
+    mkdirSync(join(top, "deep", "dir"), { recursive: true });
+    symlinkSync(join(top, "deep", "dir"), join(top, "linked"));
+    symlinkSync(`target_${SIBLING}`, join(top, "deep", "sibling"));
+    // The config folder sits under two links, and an argument under a dangling one.
+    const config = dirname(options.real.config);
+    renameSync(config, join(dirname(config), "real_cfg"));
+    symlinkSync("real_cfg", join(dirname(config), `mid_${ANCESTOR}`));
+    symlinkSync(`mid_${ANCESTOR}`, config);
+    symlinkSync(`gone_${LOST}`, join(top, "d2"));
+    const calls: [string, string][] = [
+      [join(top, "alias", "link"), "here"],
+      [work, "noop"],
+      [work, `at --to=${join(top, "alias", "link")}`],
+      [work, "noop"],
+      [join(top, "linked"), "at --to=../sibling"],
+      [work, "noop"],
+      [work, "cfg"],
+      [work, "noop"],
+      [work, `at --to=${join(top, "d2", "sub")}`],
+    ];
+    // Python shows the id such a walk passes, the engine a new one, with a chain and without.
+    for (const chain of [false, true]) {
+      const rows = replay(
+        calls.map(([cwd, line]) => ({ argv: line.split(" "), cwd })),
+        { ...options, chain },
+      );
+      assert.deepEqual(
+        rows.map((row) => `${row.command} ${row.verdict}`),
+        ["here", "at", "at", "cfg", "at"].flatMap((command, at) => [
+          ...(at > 0 ? [turn(chain)] : []),
+          `${command} diverged`,
+        ]),
+      );
+    }
+  }));
+
 void test("on a chain an id a run printed counts though the run gave no answer", () =>
   inFakeHome((options, top, work) => {
     const native = join(top, "native.cjs");
@@ -345,7 +421,13 @@ void test("a file over the cap in a TMPDIR leaves that call and every later one 
         ["same", "diverged", false],
       ],
     );
-    // In Python's TMPDIR, and in the one only its second run uses, which no later check sees again.
+    // Removed again, it may have held an id a later call shows.
+    assert.deepEqual(verdicts(options, work, ["tover", "trm", "same"], false), [
+      "tover diverged",
+      "trm diverged",
+      "same diverged",
+    ]);
+    // In Python's TMPDIR, and in the one only its second run uses.
     assert.deepEqual(verdicts(options, work, ["pover"], false), ["pover diverged"]);
     assert.deepEqual(verdicts(options, work, ["pagain", "same", "same"], false), [
       "pagain diverged",
@@ -358,6 +440,40 @@ void test("a file over the cap in a TMPDIR leaves that call and every later one 
       [huge?.verdict, huge?.differences],
       ["diverged", [{ where: "tree", path: "thuge", what: "content" }]],
     );
+  }));
+
+void test("an entry a TMPDIR snapshot cannot read leaves that call and every later one uncompared", () =>
+  inFakeHome((options, _top, work) => {
+    // A file its owner cannot read, which root can; and a name that is not UTF-8.
+    for (const command of process.getuid?.() === 0 ? ["tname"] : ["tlock", "tname"])
+      assert.deepEqual(verdicts(options, work, [command, "same"], false), [
+        `${command} diverged`,
+        "same diverged",
+      ]);
+  }));
+
+void test("on a chain what the engine left before it handed over counts though Python undid it", () =>
+  inFakeHome((options, _top, work) => {
+    // An id in its TMPDIR or its config folder, which Python keeps without dashes and removes.
+    assert.deepEqual(verdicts(options, work, ["tid", "noop", "kept"], true), [
+      "tid diverged",
+      turn(true),
+      "kept diverged",
+    ]);
+    assert.deepEqual(verdicts(options, work, ["cid", "noop", "kept"], true), [
+      "cid deferred but wrote",
+      turn(true),
+      "kept diverged",
+    ]);
+    // One byte over the cap there, which Python removes.
+    assert.deepEqual(verdicts(options, work, ["tbig", "same"], true), [
+      "tbig diverged",
+      "same diverged",
+    ]);
+    assert.deepEqual(verdicts(options, work, ["cbig", "same"], true), [
+      "cbig deferred but wrote",
+      "same diverged",
+    ]);
   }));
 
 void test("a file of exactly the cap is read, and an id at its end found", () =>
