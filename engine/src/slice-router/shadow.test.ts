@@ -426,7 +426,7 @@ await test("a handler that throws fails only a form the engine answers", async (
 await test("every call of an unproven form is compared, whatever the rate", async () => {
   const at = box();
   try {
-    const forms = [["classify"], ["policy"], ["item", "ready", "p"], ["history"]];
+    const forms = [["classify"], ["policy"], ["history"]];
     for (const argv of forms)
       for (const env of [{}, { AO_ENGINE_SHADOW: "2" }]) {
         const done = await at.call(argv, { random: 0.99, env, proven: null });

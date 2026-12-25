@@ -34,13 +34,16 @@ class ReleasedCommands(unittest.TestCase):
             timeout=20,
         )
 
-    def test_released_check_sets_signal_without_exporting_ao_engine(self):
+    def test_released_commands_set_signal_without_exporting_ao_engine(self):
         for name, shell in base.SHELLS.items():
-            with self.subTest(shell=name):
-                self.shell = shell
-                result = self.call("check", "--full")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, b"engine|released=1|engine=|check --full\n")
+            self.shell = shell
+            for argv in (["check", "--full"], ["item", "p", "i-1"], ["log", "--event", "select"]):
+                with self.subTest(shell=name, argv=argv):
+                    result = self.call(*argv)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        result.stdout, f"engine|released=1|engine=|{' '.join(argv)}\n".encode()
+                    )
 
     def test_commands_off_list_and_inherited_signal_stay_in_python(self):
         probe_py = self.scripts / "orch.py"
@@ -49,28 +52,29 @@ class ReleasedCommands(unittest.TestCase):
         )
         for name, shell in base.SHELLS.items():
             self.shell = shell
-            for argv in (["item", "p", "i-1"], ["log", "--event", "select"], ["select"], []):
+            for argv in (["select"], ["history"], ["board"], ["tick"], []):
                 for extra in ({}, {"_AO_RELEASED": "1"}):
                     with self.subTest(shell=name, argv=argv, extra=extra):
                         result = self.call(*argv, **extra)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(result.stdout, f"python|released=|{argv}\n".encode())
 
-    def test_ao_engine_python_and_native_zero_override_released_check(self):
+    def test_ao_engine_python_and_native_zero_override_released_commands(self):
         probe_py = self.scripts / "orch.py"
         probe_py.write_text(
             'import os, sys\nprint(f"python|released={os.environ.get(\'_AO_RELEASED\', \'\')}|{sys.argv[1:]}")\n'
         )
-        for extra in (
-            {"AO_ENGINE": "python"},
-            {"AO_ENGINE": "python", "_AO_RELEASED": "1"},
-            {"AO_NATIVE": "0"},
-            {"AO_NATIVE": "0", "_AO_RELEASED": "1"},
-        ):
-            with self.subTest(extra=extra):
-                result = self.call("check", **extra)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, b"python|released=|['check']\n")
+        for command in ("check", "item", "log"):
+            for extra in (
+                {"AO_ENGINE": "python"},
+                {"AO_ENGINE": "python", "_AO_RELEASED": "1"},
+                {"AO_NATIVE": "0"},
+                {"AO_NATIVE": "0", "_AO_RELEASED": "1"},
+            ):
+                with self.subTest(command=command, extra=extra):
+                    result = self.call(command, **extra)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, f"python|released=|['{command}']\n".encode())
 
     def test_no_binary_offline_answers_via_python_with_same_output(self):
         self.final.unlink()
@@ -91,42 +95,53 @@ class ReleasedCommands(unittest.TestCase):
         )
         self.assertIn(b"ok: catalog and assets valid", actual.stdout)
 
-    def test_deleting_check_from_released_rolls_back_check_and_guards_empty_argv(self):
+    def test_deleting_commands_from_released_rolls_back_and_guards_empty_argv(self):
         probe_py = self.scripts / "orch.py"
         probe_py.write_text(
             'import os, sys\nprint(f"python|released={os.environ.get(\'_AO_RELEASED\', \'\')}|{sys.argv[1:]}")\n'
         )
         launcher_sh = self.scripts / "orch-launcher.sh"
+        original = launcher_sh.read_text(encoding="utf-8")
         launcher_sh.write_text(
-            launcher_sh.read_text(encoding="utf-8").replace("RELEASED='check'", "RELEASED=''"),
+            original.replace("RELEASED='check item log'", "RELEASED='check'"),
+            encoding="utf-8",
+        )
+        for command in ("item", "log"):
+            with self.subTest("single rollback", command=command):
+                result = self.call(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"python|released=|['{command}']\n".encode())
+        self.assertEqual(self.call("check").stdout, b"engine|released=1|engine=|check\n")
+        launcher_sh.write_text(
+            original.replace("RELEASED='check item log'", "RELEASED=''"),
             encoding="utf-8",
         )
         for name, shell in base.SHELLS.items():
             self.shell = shell
-            for argv in (["check"], []):
+            for argv in (["check"], ["item"], ["log"], []):
                 with self.subTest(shell=name, argv=argv):
                     result = self.call(*argv)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout, f"python|released=|{argv}\n".encode())
 
-    def test_direct_orch_py_hands_off_check_but_keeps_unreleased_commands_in_python(self):
+    def test_direct_orch_py_hands_off_released_commands_but_keeps_unreleased_in_python(self):
         (self.scripts / "orch_core.py").write_text("import sys\ndef main():\n    print('py', *sys.argv[1:])\n    return 0\n")
-        assets = self.root / "assets.yaml"
-        assets.write_text("version: 1\n", encoding="utf-8")
-        direct_check = subprocess.run(
-            [sys.executable, self.scripts / "orch.py", "check", "--assets", assets],
-            env=self.clean_env | {"AO_OFFLINE": "1"},
-            cwd=self.root,
-            capture_output=True,
-            timeout=20,
-        )
-        self.assertEqual(direct_check.returncode, 0, direct_check.stderr)
-        self.assertEqual(
-            direct_check.stdout,
-            f"engine|released=1|engine=|check --assets {assets}\n".encode(),
-        )
-        for command in ("item", "log", "select"):
-            with self.subTest(command=command):
+        for command in ("check", "item", "log"):
+            with self.subTest("released direct", command=command):
+                direct = subprocess.run(
+                    [sys.executable, self.scripts / "orch.py", command, "--help"],
+                    env=self.clean_env | {"AO_OFFLINE": "1"},
+                    cwd=self.root,
+                    capture_output=True,
+                    timeout=20,
+                )
+                self.assertEqual(direct.returncode, 0, direct.stderr)
+                self.assertEqual(
+                    direct.stdout,
+                    f"engine|released=1|engine=|{command} --help\n".encode(),
+                )
+        for command in ("select", "history", "board"):
+            with self.subTest("unreleased direct", command=command):
                 direct_other = subprocess.run(
                     [sys.executable, self.scripts / "orch.py", command, "--help"],
                     env=self.clean_env | {"AO_OFFLINE": "1"},

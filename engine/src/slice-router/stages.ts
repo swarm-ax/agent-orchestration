@@ -17,6 +17,8 @@ const STAGE_1: ReadonlyMap<string, Accepts> = new Map([
   ["plan-check", every],
   ["operator-turn", (argv: readonly string[]) => argv[0] === "status"],
   ["check", every],
+  ["item", every],
+  ["log", every],
 ]);
 
 /**
@@ -25,7 +27,7 @@ const STAGE_1: ReadonlyMap<string, Accepts> = new Map([
  * added only by a PR that cites its counts from `tooling/shadow-counts.ts`; nothing is added at run
  * time.
  */
-export const PROVEN: ReadonlySet<string> = new Set(["check"]);
+export const PROVEN: ReadonlySet<string> = new Set(["check", "item", "log"]);
 
 /** Is this command line (command first) a form of an approved stage? */
 export function approved([command = "", ...argv]: readonly string[]): boolean {
