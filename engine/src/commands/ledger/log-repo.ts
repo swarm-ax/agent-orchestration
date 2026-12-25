@@ -23,6 +23,7 @@ const SUSPICIOUS = pythonRegex(
   String.raw`^unknown\Z|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`,
   "i",
 );
+const PLAIN_LINE = pythonRegex(String.raw`^[!-~](?:[ -~]*[!-~])?\n?\Z`);
 /** `https://host/...`, `ssh://git@host/...` or `git@host:...`: no password, query or escapes. */
 const ORIGIN = pythonRegex(
   String.raw`^(?:https://[A-Za-z0-9.-]+/|ssh://git@[A-Za-z0-9.-]+/|git@[A-Za-z0-9.-]+:)` +
@@ -39,6 +40,8 @@ export function git(where: Where, argv: readonly string[]): GitResult {
 
 export function toplevel(where: Where): string | undefined {
   const found = git(where, ["rev-parse", "--show-toplevel"]);
+  if (found.code === 0 && found.stdout !== "" && !PLAIN_LINE.test(found.stdout))
+    deferNow("checkout path needs Python");
   const path = found.stdout.trim();
   return found.code === 0 && path !== "" ? path : undefined;
 }
@@ -64,6 +67,8 @@ function derivedRepo(where: Where, alias: (name: string) => string): string {
   if (named !== undefined)
     return REPO.test(named) ? alias(named) : deferNow("Repo-name needs Python");
   const remote = git(where, ["config", "--get", "remote.origin.url"]);
+  if (remote.code === 0 && remote.stdout !== "" && !PLAIN_LINE.test(remote.stdout))
+    deferNow("remote origin URL needs Python");
   const last = remote.code === 0 ? (ORIGIN.exec(remote.stdout.trim())?.[1] ?? "") : "";
   const name = last.endsWith(".git") ? last.slice(0, -4) : last;
   // A configured alias vouches for a name that would otherwise look like a worktree folder.

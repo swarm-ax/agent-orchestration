@@ -14,6 +14,7 @@ import {
   handled,
   readArgs,
 } from "./result.ts";
+import { shorthandScope } from "./shorthand-scope.ts";
 import { runVerdict } from "./verdict.ts";
 
 const missing = (path: string): boolean => {
@@ -87,7 +88,9 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   } catch {
     return deferNow("receipt state needs Python");
   }
-  return typeof found === "string" ? handled(1, [action(found)]) : runVerdict(args, found, env);
+  if (typeof found === "string") return handled(1, [action(found)]);
+  const scoped = shorthandScope(ref, found, env);
+  return scoped !== undefined ? handled(1, [action(scoped)]) : runVerdict(args, found, env);
 }
 
 export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {
