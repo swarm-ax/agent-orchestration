@@ -93,20 +93,32 @@ await test("checkNodePin passes when hash matches and version matches engine.txt
     bundleText: BUNDLE_BODY,
     engineTxt: FIVE_ROWS("0.144.8"),
   });
-  assert.equal(checkNodePin(botLag, () => ["0.144.7", "0.144.8"]).ok, true);
+  const okLag = checkNodePin(botLag, () => ["0.144.7", "0.144.8"]);
+  assert.equal(okLag.ok, true);
+  assert.match(
+    okLag.warning ?? "",
+    /gh release download engine-v0\.144\.8 -p agent-orchestration-node\.mjs.*engine-node\.txt/u,
+  );
 
   const bundleLeads = makeRepo(t, {
     pinText: `0.144.8 node ${BUNDLE_SHA}\n`,
     bundleText: BUNDLE_BODY,
     engineTxt: FIVE_ROWS("0.144.7"),
   });
-  assert.equal(checkNodePin(bundleLeads, () => ["0.144.7", "0.144.8"]).ok, true);
+  const okLead = checkNodePin(bundleLeads, () => ["0.144.7", "0.144.8"]);
+  assert.equal(okLead.ok, true);
+  assert.match(
+    okLead.warning ?? "",
+    /gh release download engine-v0\.144\.7 -p agent-orchestration-node\.mjs/u,
+  );
 
   const noEngineTxt = makeRepo(t, {
     pinText: `0.144.7 node ${BUNDLE_SHA}\n`,
     bundleText: BUNDLE_BODY,
   });
-  assert.equal(checkNodePin(noEngineTxt, () => ["0.144.7"]).ok, true);
+  const okNoTxt = checkNodePin(noEngineTxt, () => ["0.144.7"]);
+  assert.equal(okNoTxt.ok, true);
+  assert.equal(okNoTxt.warning, undefined);
 });
 
 await test("checkNodePin fails on missing files, empty bundle, wrong hash, and unreleased version", (t) => {
@@ -148,7 +160,7 @@ await test("checkNodePin fails on missing files, empty bundle, wrong hash, and u
   });
   const rUnreleased = checkNodePin(unreleased, () => ["0.144.7"]);
   assert.equal(rUnreleased.ok, false);
-  assert.match(rUnreleased.error ?? "", /9\.9\.9.*action:/u);
+  assert.match(rUnreleased.error ?? "", /9\.9\.9.*git fetch --tags origin/u);
 });
 
 await test("repository ships a verified engine.mjs and engine-node.txt wired into CI gates", () => {
@@ -167,5 +179,14 @@ await test("repository ships a verified engine.mjs and engine-node.txt wired int
     validateYml
       .split("- name: Check repo rules (PRs also require a fragment for guarded changes)")[1]
       ?.split("\n      - name:")[0] ?? "";
-  assert.match(rulesStep, /node engine\/tooling\/parity\/node-pin-check\.ts/u);
+  const fiMarker = "\n          fi\n";
+  const fiIdx = rulesStep.indexOf(fiMarker);
+  const afterFi = fiIdx === -1 ? "" : rulesStep.slice(fiIdx + fiMarker.length);
+  assert.ok(afterFi.length > 0, "expected commands after fi in Check repo rules step");
+  assert.match(
+    afterFi,
+    /^          node engine\/tooling\/parity\/node-pin-check\.ts "\$\{pin_args\[@\]\}"$/mu,
+  );
+  assert.doesNotMatch(afterFi, /node-pin-check\.ts.*\|\|/u);
+  assert.match(afterFi, /pin_args=\(--base "\$pin_base"\)/u);
 });

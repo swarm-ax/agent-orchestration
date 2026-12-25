@@ -36,7 +36,7 @@ class Launcher(unittest.TestCase):
         shutil.copytree(
             SKILL / "scripts",
             self.scripts,
-            ignore=shutil.ignore_patterns("__pycache__"),
+            ignore=shutil.ignore_patterns("__pycache__", "engine.mjs"),
         )
         self.launcher = self.scripts / "orch"
         self.cache = self.root / "cache"
