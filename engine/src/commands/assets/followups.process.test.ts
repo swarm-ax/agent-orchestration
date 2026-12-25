@@ -53,7 +53,10 @@ function makeSandbox(t: TestContext): string {
   return dir;
 }
 
-function runPython(home: string, args: string[]): { status: number; stdout: string; stderr: string } {
+function runPython(
+  home: string,
+  args: string[],
+): { status: number; stdout: string; stderr: string } {
   const proc = spawnSync("python3", [ORCH_PY, ...args], {
     encoding: "utf8",
     env: {
@@ -121,10 +124,7 @@ function assertMatchesPython(
 }
 
 await test("followupArchivePath mirrors Python _followup_archive", () => {
-  assert.equal(
-    followupArchivePath("/tmp/dir/assets.yaml"),
-    "/tmp/dir/followups-archive.jsonl",
-  );
+  assert.equal(followupArchivePath("/tmp/dir/assets.yaml"), "/tmp/dir/followups-archive.jsonl");
   assert.equal(
     followupArchivePath("/tmp/dir/custom.yaml"),
     "/tmp/dir/custom.yaml.followups-archive.jsonl",
@@ -199,19 +199,6 @@ await test("followups --add validation errors match Python byte-for-byte", (t) =
     "followups",
     "--entry",
     "deadbeef",
-    "--assets",
-    assets,
-    "--ledger",
-    ledger,
-    "--now",
-    NOW,
-  ]);
-  assertMatchesPython(t, BASE_ASSETS, (assets, ledger) => [
-    "followups",
-    "--rekey",
-    "task-active",
-    "--ref",
-    "task-active",
     "--assets",
     assets,
     "--ledger",
@@ -390,8 +377,11 @@ await test("followups --restore recovers archived entry and matches Python byte-
   );
 });
 
-await test("followups --rekey moves entry and matches Python byte-for-byte", (t) => {
-  assertMatchesPython(t, BASE_ASSETS, (assets, ledger) => [
+await test("followups --rekey defers before lock K leaving argv unmutated", (t) => {
+  const dir = makeSandbox(t);
+  const assets = join(dir, "assets.yaml");
+  writeFileSync(assets, BASE_ASSETS, { mode: 0o600 });
+  const argv = [
     "followups",
     "--rekey",
     "task-active",
@@ -399,11 +389,17 @@ await test("followups --rekey moves entry and matches Python byte-for-byte", (t)
     "task-moved",
     "--assets",
     assets,
-    "--ledger",
-    ledger,
     "--now",
     NOW,
-  ]);
+  ];
+  const snapshot = [...argv];
+  const res = runFollowups(argv, { home: dir, env: { HOME: dir } });
+  assert.equal(res.status, "defer");
+  assert.deepEqual(argv, snapshot);
+  assert.deepEqual(
+    readdirSync(dir).filter((n) => n.endsWith(".lock.sqlite")),
+    [],
+  );
 });
 
 await test("followups --expire follows symlinked assets.yaml and writes archive beside realpath", (t) => {
@@ -416,10 +412,10 @@ await test("followups --expire follows symlinked assets.yaml and writes archive 
   writeFileSync(realAssets, BASE_ASSETS, { mode: 0o600 });
   symlinkSync(realAssets, linkAssets);
 
-  const res = runFollowups(
-    ["followups", "--expire", "--assets", linkAssets, "--now", NOW],
-    { home: dir, env: { HOME: dir } },
-  );
+  const res = runFollowups(["followups", "--expire", "--assets", linkAssets, "--now", NOW], {
+    home: dir,
+    env: { HOME: dir },
+  });
   assert.equal(res.status, "handled");
   assert.equal(res.exitCode, 0);
   assert.equal(existsSync(join(realDir, "followups-archive.jsonl")), true);
@@ -427,7 +423,12 @@ await test("followups --expire follows symlinked assets.yaml and writes archive 
 });
 
 await test("defer-before-lock: every defer leaves argv unmutated, writes nothing, creates no lockfile", (t) => {
-  const cases: { name: string; content?: string; args: (p: string) => string[]; archive?: string }[] = [
+  const cases: {
+    name: string;
+    content?: string;
+    args: (p: string) => string[];
+    archive?: string;
+  }[] = [
     {
       name: "idempotency-key",
       content: BASE_ASSETS,
@@ -478,6 +479,10 @@ await test("defer-before-lock: every defer leaves argv unmutated, writes nothing
     assert.deepEqual(argv, snapshot, `${tc.name}: argv mutated`);
     assert.equal(readOptional(assets), tc.content, `${tc.name}: assets modified`);
     const lockFiles = readdirSync(dirname(assets)).filter((n) => n.endsWith(".lock.sqlite"));
-    assert.deepEqual(lockFiles, [], `${tc.name}: lockfile created on defer: ${lockFiles}`);
+    assert.deepEqual(
+      lockFiles,
+      [],
+      `${tc.name}: lockfile created on defer: ${lockFiles.join(",")}`,
+    );
   }
 });
