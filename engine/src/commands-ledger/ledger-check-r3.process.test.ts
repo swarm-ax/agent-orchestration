@@ -41,7 +41,10 @@ const rawName = (neighbour: boolean): Setup => ({
   after: (home) => {
     const pdir = join(home, "plans");
     mkdirSync(pdir, { recursive: true });
-    writeFileSync(Buffer.concat([Buffer.from(pdir + "/"), Buffer.from([0xff]), Buffer.from(".threads.json")]), RUNNING);
+    writeFileSync(
+      Buffer.concat([Buffer.from(pdir + "/"), Buffer.from([0xff]), Buffer.from(".threads.json")]),
+      RUNNING,
+    );
     if (neighbour) writeFileSync(join(pdir, "\ufffd.threads.json"), "");
   },
 });
@@ -49,7 +52,9 @@ const rawName = (neighbour: boolean): Setup => ({
 const handled: [string, Setup][] = [
   [
     "F1 4300-digit integer agrees with Python",
-    snap(`{"repo":"app","threads":[{"id":"t1","ref":"PR-1","role":"implementer","state":"running"}],"n":${"9".repeat(4300)}}`),
+    snap(
+      `{"repo":"app","threads":[{"id":"t1","ref":"PR-1","role":"implementer","state":"running"}],"n":${"9".repeat(4300)}}`,
+    ),
   ],
 ];
 
@@ -67,16 +72,23 @@ const deferred: [string, Setup][] = [
 ];
 
 const times = (dir: string): string[] =>
-  [dir, ...readdirSync(dir, { recursive: true, encoding: "buffer" }).map((name) => Buffer.concat([Buffer.from(dir + "/"), name]))]
-    .sort()
-    .map((path) => `${path.toString()}: ${lstatSync(path, { bigint: true }).mtimeNs}`);
+  [
+    dir,
+    ...readdirSync(dir, { recursive: true, encoding: "buffer" }).map((name) =>
+      Buffer.concat([Buffer.from(dir + "/"), name]),
+    ),
+  ]
+    .map((path) => `${path.toString()}: ${lstatSync(path, { bigint: true }).mtimeNs}`)
+    .sort();
 
 function tree(dir: string): string[] {
   return readdirSync(dir, { recursive: true, encoding: "buffer" })
     .map((name) => {
       const path = Buffer.concat([Buffer.from(dir + "/"), name]);
       const st = lstatSync(path);
-      return st.isFile() ? `${path.toString("hex")}: ${readFileSync(path, "base64")}` : path.toString("hex");
+      return st.isFile()
+        ? `${path.toString("hex")}: ${readFileSync(path, "base64")}`
+        : path.toString("hex");
     })
     .sort();
 }
