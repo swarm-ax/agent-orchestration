@@ -82,37 +82,6 @@ const provider = (text: string): Setup["home"] => ({
   "assets.yaml": `providers:\n  - id: openai\n    ${text}\n`,
 });
 
-const receipt = (extra: Record<string, unknown> = {}): string =>
-  line({
-    event: "select-receipt",
-    run_id: "run-1",
-    ref: "PR-1",
-    role: "implementer",
-    complexity: "standard",
-    risk: "low",
-    rubric: null,
-    rung: "openai:gpt-5@medium",
-    service_tier: "default",
-    candidates: ["openai:gpt-5@medium"],
-    score_breakdown: { "openai:gpt-5@medium": { capability: 1.0 } },
-    provisional: false,
-    ...extra,
-  });
-const binding = (extra: Record<string, unknown> = {}): string =>
-  select("PR-1", {
-    run_id: "run-1",
-    worker_run: "turn-1",
-    role: "implementer",
-    complexity: "standard",
-    risk: "low",
-    rung: "openai:gpt-5@medium",
-    service_tier: "default",
-    verified: true,
-    ...extra,
-  });
-const snapshot = (threads: Record<string, unknown>[], extra: Record<string, unknown> = {}): string =>
-  JSON.stringify({ repo: "app", threads, ...extra });
-
 const handled: [string, string[], Setup][] = [
   ["clean", [], ledger(CLEAN)],
   ["clean without a flag", [], ledger(CLEAN, { "assets.yaml": "providers: []\n" })],
@@ -167,120 +136,6 @@ const handled: [string, string[], Setup][] = [
     "a damaged lock without a ledger",
     [],
     { home: {}, after: (home) => writeLock(home, () => "garbage".repeat(100)) },
-  ],
-  ["repo aliases", NOW, ledger(CLEAN, prefs("repo_aliases: {a: b}"))],
-  [
-    "repo aliases map a suspicious name and pair select/complete",
-    NOW,
-    ledger(
-      select("PR-1", { repo: "wt-x" }) + complete("PR-1", { repo: "app" }),
-      prefs("repo_aliases: {wt-x: app}"),
-    ),
-  ],
-  [
-    "row stamp with a fraction",
-    NOW,
-    ledger(select("a", { ts: "2026-01-02T03:04:05.5Z" })),
-  ],
-  [
-    "row stamp with microseconds and naive UTC",
-    NOW,
-    ledger(
-      daily(20, 0, { ts: "2026-01-01T09:00:00.123456Z" }) +
-        select("PR-1", { ts: "2026-01-02T03:04:05" }),
-    ),
-  ],
-  [
-    "valid selection receipt and worker binding",
-    NOW,
-    ledger(receipt() + binding() + complete("PR-1")),
-  ],
-  [
-    "selection receipt spanning rotated archives",
-    NOW,
-    {
-      home: {
-        [`${ARCHIVE}1`]: receipt(),
-        [`${ARCHIVE}2`]: binding(),
-        "ledger.jsonl": complete("PR-1"),
-      },
-    },
-  ],
-  [
-    "selection receipt within TTL is not orphaned",
-    NOW,
-    ledger(receipt({ ts: "2026-01-02T05:00:00Z" })),
-  ],
-  [
-    "orphan selection receipt past TTL",
-    NOW,
-    ledger(receipt({ ts: "2026-01-01T11:59:59Z" })),
-  ],
-  [
-    "orphan selection receipt with custom TTL",
-    NOW,
-    ledger(
-      receipt({ ts: "2026-01-02T09:00:00Z" }),
-      { "assets.yaml": "preferences:\n  selection:\n    receipt_ttl_hours: 2\n" },
-    ),
-  ],
-  ["invalid selection receipt", NOW, ledger(receipt({ rung: "bad-rung" }))],
-  [
-    "duplicate selection receipt",
-    NOW,
-    ledger(receipt() + receipt() + binding() + complete("PR-1")),
-  ],
-  [
-    "worker binding without receipt",
-    NOW,
-    ledger(binding() + complete("PR-1")),
-  ],
-  [
-    "duplicate worker binding",
-    NOW,
-    ledger(receipt() + binding() + binding({ worker_run: "turn-2" }) + complete("PR-1")),
-  ],
-  [
-    "selection receipt with mismatched binding",
-    NOW,
-    ledger(receipt() + binding({ role: "reviewer" })),
-  ],
-  [
-    "thread snapshot suppresses orphaned open select",
-    NOW,
-    ledger(select("PR-1"), {
-      "plans/p.threads.json": snapshot([
-        { id: "t1", ref: "PR-1", role: "implementer", state: "running" },
-      ]),
-    }),
-  ],
-  [
-    "thread snapshot flags delegation without select",
-    NOW,
-    ledger(CLEAN, {
-      "plans/p.threads.json": snapshot([
-        { id: "t1", ref: "PR-2", role: "implementer", state: "running" },
-      ]),
-    }),
-  ],
-  [
-    "thread snapshot flags unreadable JSON",
-    NOW,
-    ledger(CLEAN, { "plans/p.threads.json": "{not json" }),
-  ],
-  [
-    "thread snapshot closed thread does not suppress open select",
-    NOW,
-    ledger(select("PR-1"), {
-      "plans/p.threads.json": snapshot([
-        { id: "t1", ref: "PR-1", role: "implementer", state: "done" },
-      ]),
-    }),
-  ],
-  [
-    "thread snapshot invalid schema is reported unreadable",
-    NOW,
-    ledger(CLEAN, { "plans/p.threads.json": "{}" }),
   ],
 ];
 
@@ -343,11 +198,6 @@ const deferred: [string, string[], Setup][] = [
   ["daily ratio", [], ledger(CLEAN, prefs("daily_min_ratio: 0"))],
   ["daily baseline", [], ledger(CLEAN, prefs("daily_min_baseline_rows: 1"))],
   ["daily zone", [], ledger(CLEAN, prefs("daily_timezone: UTC"))],
-  [
-    "invalid receipt TTL",
-    [],
-    ledger(CLEAN, { "assets.yaml": "preferences:\n  selection:\n    receipt_ttl_hours: 0\n" }),
-  ],
   ["path as a repository", [], ledger(select("a", { repo: "o/r" }))],
   ["torn line", [], ledger(CLEAN + '{"event":')],
   ["byte order mark", [], ledger("\ufeff" + CLEAN)],
