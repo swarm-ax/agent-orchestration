@@ -126,6 +126,34 @@ const cases: Case[] = [
     defers: true,
   },
   {
+    name: "avoided dated snapshot model",
+    files: {
+      "assets.yaml": assets.replace(
+        "never",
+        "never\n  models:\n    avoid: [claude-opus-5-5-20260101]",
+      ),
+    },
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "avoided dated snapshot model without observed values",
+    args: flags({
+      "--provider": null,
+      "--model": null,
+      "--effort": null,
+      "--service-tier": null,
+    }),
+    files: {
+      "assets.yaml": assets.replace(
+        "never",
+        "never\n  models:\n    avoid: [claude-opus-5-5-20260101]",
+      ),
+    },
+    defers: true,
+    refused: true,
+  },
+  {
     name: "verification off",
     files: { "assets.yaml": assets.replace("never", "never\n  dispatch:\n    verify: off") },
     defers: true,

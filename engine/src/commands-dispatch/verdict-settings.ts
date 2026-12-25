@@ -153,21 +153,21 @@ function approvedModel(
 ): { canonical: string; reportedModel: string | null } {
   const catalog = loadCatalog(fileURLToPath(CATALOG), assetsPath);
   const resolve = resolver(catalog);
-  const found = (name: string, prefixes: boolean) => {
-    const [model, ambiguous] = resolve(name, prefixes, true);
+  const resolveSnapshot: typeof resolve = (name, allowPrefixes, allowFuzzy) => {
+    const [model, ambiguous] = resolve(name, allowPrefixes, allowFuzzy);
+    if (model !== undefined || ambiguous) return [model, ambiguous];
     const base = modelSnapshotBase(name);
-    return model !== undefined || ambiguous || base === name
-      ? model
-      : resolve(base, prefixes, true)[0];
+    return base === name ? [undefined, false] : resolve(base, allowPrefixes, allowFuzzy);
   };
   const prefixes = observed.model === null || observed.executed !== null;
-  const want = found(mid, prefixes);
-  const got = observed.model === null ? undefined : found(observed.model, prefixes);
+  const want = resolveSnapshot(mid, prefixes, true)[0];
+  const got =
+    observed.model === null ? undefined : resolveSnapshot(observed.model, prefixes, true)[0];
   const canonical = want?.get("id");
   if (typeof canonical !== "string") return deferNow("model differs or is not in the catalog");
   if (observed.model !== null && got?.get("id") !== canonical)
     return deferNow("model differs or is not in the catalog");
-  const avoid = avoidMatch(assets, resolve);
+  const avoid = avoidMatch(assets, resolveSnapshot);
   const names = [mid, canonical, observed.model, observed.requested].filter(
     (name): name is string => name !== null,
   );
