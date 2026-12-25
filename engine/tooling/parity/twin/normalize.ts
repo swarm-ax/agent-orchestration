@@ -1,9 +1,11 @@
 // #617 twin replay T1: the rules that hide what two runs of one call cannot share, and nothing else.
 // A time counts only inside the call's window, and only for a form that takes no `--now`; it becomes
-// `<now:shape>`, which keeps its precision, zone and unit. A UUID the call found (in the copy or its
-// arguments) keeps its value; one it made becomes `<id#k>` in the order one side first shows it. A
-// JSON `pid` integer becomes `<pid>`. Each rule reads only the text the rules before it left, and
-// what it rewrites becomes a mark that keeps its unit.
+// `<now:shape>`, which keeps its precision, zone and unit. A UUID, or a random key in its 32-digit
+// form (a version 4 UUID without dashes, as `idempotency_key` holds), that the call found (in the
+// copy or its arguments) keeps its value; one it made becomes `<id#k>` in the order one side first
+// shows it. On a chain, an id the engine's copy holds for one in Python's reads as Python's. A JSON
+// `pid` integer becomes `<pid>`. Each rule reads only the text the rules before it left, and what it
+// rewrites becomes a mark that keeps its unit.
 
 /** The call's run, in milliseconds since the epoch, from the first side's start to the last's end. */
 export interface Window {
@@ -14,7 +16,8 @@ export interface Window {
 const SLACK = 1000;
 const ISO = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})?/gu;
 const EPOCH = /\b1\d{9}(\d{3})?(\.\d{1,9})?\b/gu;
-const UUID = /\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/giu;
+const UUID =
+  /\b(?:[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}|[\da-f]{12}4[\da-f]{3}[89ab][\da-f]{15})\b/giu;
 const PID = /(?<="pid"\s*:\s*)(?:0|[1-9]\d*)(?![.\deE])/gu;
 
 /** A value the normalizer rewrote, by its unit (`s`, `ms`, `iso` and its zone, `id` or `pid`), and
@@ -55,16 +58,34 @@ export class Normalizer {
   readonly #ids = new Map<string, string>();
   readonly #window: Window | null;
   readonly #found: ReadonlySet<string>;
+  readonly #aliases: ReadonlyMap<string, string>;
 
-  /** `found` holds, in lower case, the UUIDs the call did not make. */
-  constructor(window: Window | null, found: ReadonlySet<string>) {
+  /** `found` holds, in lower case, the UUIDs the call did not make; `aliases` maps one this side's
+   *  copy holds to the one it stands for. */
+  constructor(
+    window: Window | null,
+    found: ReadonlySet<string>,
+    aliases = new Map<string, string>(),
+  ) {
     this.#window = window;
     this.#found = found;
+    this.#aliases = aliases;
+  }
+
+  /** The UUIDs this side made, in lower case, with the mark each became. */
+  get made(): ReadonlyMap<string, string> {
+    return this.#ids;
   }
 
   #inside(ms: number): boolean {
     const window = this.#window;
     return window !== null && ms >= window.start - SLACK && ms <= window.end + SLACK;
+  }
+
+  /** The id `id` stands for, in the case `id` shows, or `id` itself. */
+  #alias(id: string): string {
+    const alias = this.#aliases.get(id.toLowerCase());
+    return alias === undefined || id === id.toLowerCase() ? (alias ?? id) : alias.toUpperCase();
   }
 
   #id(found: string): Mark | undefined {
@@ -101,7 +122,11 @@ export class Normalizer {
     const epochs = split(times, EPOCH, ([digits, millis, fraction]) =>
       this.#epoch(digits, millis, fraction),
     );
-    const ids = split(epochs, UUID, ([found]) => this.#id(found));
+    // An id this side's copy holds for another reads as that one, found or made.
+    const read = epochs.map((part) =>
+      typeof part === "string" ? part.replaceAll(UUID, (id) => this.#alias(id)) : part,
+    );
+    const ids = split(read, UUID, ([found]) => this.#id(found));
     return split(ids, PID, () => ({ unit: "pid", shown: "<pid>" }));
   };
 
