@@ -4,7 +4,7 @@
 // that ctime was under a second old when taken: a coarse clock can give a later write the same one.
 // The root is in the tree as `.`.
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readlinkSync, readSync } from "node:fs";
 import type { BigIntStats } from "node:fs";
 import { join } from "node:path";
 
@@ -28,7 +28,21 @@ export type Tree = ReadonlyMap<string, Entry>;
 export const sha256 = (bytes: Uint8Array | string): string =>
   createHash("sha256").update(bytes).digest("hex");
 
-const fileHash = (path: string): string => sha256(readFileSync(path));
+const CAP = 256 * 2 ** 20; // The most bytes of one file read, about half of V8's longest string.
+export const OVER = "over the cap"; // The digest of a file over `CAP`, whose bytes are never read.
+/** A file's bytes, or none over `CAP`: one byte more than it held is read, to tell it grew. */
+export function capped(path: string): Buffer | undefined {
+  const size = lstatSync(path).size;
+  if (size > CAP) return undefined;
+  const [fd, bytes] = [openSync(path, "r"), Buffer.alloc(size + 1)];
+  try {
+    return readSync(fd, bytes, 0, size + 1, 0) > size ? undefined : bytes.subarray(0, size);
+  } finally {
+    closeSync(fd);
+  }
+}
+const hashOf = (bytes: Buffer | undefined): string => (bytes === undefined ? OVER : sha256(bytes));
+const fileHash = (path: string): string => hashOf(capped(path));
 const FRESH_MS = 1000;
 
 function kindOf(stat: BigIntStats): Kind {

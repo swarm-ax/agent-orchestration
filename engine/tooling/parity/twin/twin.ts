@@ -5,8 +5,7 @@
 // Exit 0 when a form but `other` passes on real calls and none fails, 1 when one fails, none
 // passes or the replay cannot run, 2 on a usage error. With `--engine-bin`, an absolute path to a
 // file this user can run, the engine side is that native binary and the report says so. With
-// `--chain` the copies are chained. A progress line on stderr, every 25 calls, after a minute
-// without one and at the end, gives the seconds spent by phase and how many runs were cut.
+// `--chain` the copies are chained. stderr gets progress by phase every 25 calls and at the end.
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +21,7 @@ import { exitCode, report, tally } from "./summary.ts";
 const USAGE =
   "usage: node tooling/parity/twin/twin.ts [--hours N] [--scratch DIR] [--min-distinct N] [--engine-bin PATH] [--chain]";
 const TEXT = { type: "string" } as const;
-const FLAG = { type: "boolean" } as const;
+const CHAIN = { chain: { type: "boolean" } } as const;
 const NO_COMMANDS =
   "the twin replay could not list orch.py's commands; action: run it where python3 runs orch.py";
 const ORCH = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
@@ -54,13 +53,7 @@ function parsed(flags: readonly string[], env: NodeJS.ProcessEnv) {
   try {
     ({ values } = parseArgs({
       args: [...flags],
-      options: {
-        hours: TEXT,
-        scratch: TEXT,
-        "min-distinct": TEXT,
-        "engine-bin": TEXT,
-        chain: FLAG,
-      },
+      options: { hours: TEXT, scratch: TEXT, "min-distinct": TEXT, "engine-bin": TEXT, ...CHAIN },
       strict: true,
       allowPositionals: false,
     }));
@@ -81,17 +74,14 @@ function progress(total: number): NonNullable<ReplayOptions["progress"]> {
   return (done, spent, cut) => {
     if (done % 25 !== 0 && done !== total && Date.now() - last < 60_000) return;
     last = Date.now();
-    const [python, engine, again, rest] = (["python", "engine", "again", "rest"] as const).map(
-      (phase) => Math.round(spent[phase] / 1000),
-    );
+    const secs = (phase: keyof typeof spent) => Math.round(spent[phase] / 1000);
     process.stderr.write(
-      `progress: ${done} of ${total} calls; seconds on Python ${python}, on the engine side ${engine}, on second runs ${again}, on copies and comparison ${rest}; ${cut} runs cut at the time limit or by a signal\n`,
+      `progress: ${done} of ${total} calls; seconds on Python ${secs("python")}, on the engine side ${secs("engine")}, on second runs ${secs("again")}, on copies and comparison ${secs("rest")}; ${cut} runs cut at the time limit or by a signal\n`,
     );
   };
 }
 
-/** The report's exit code; it writes the report to stdout, and its progress or one fixed line to
- *  stderr. */
+/** The report's exit code; the report goes to stdout, its progress or one fixed line to stderr. */
 export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORCH): number {
   const given = parsed(flags, env);
   if (given === undefined) {
