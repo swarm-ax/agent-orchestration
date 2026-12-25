@@ -53,12 +53,26 @@ function parsed(line: string | undefined): unknown {
   }
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+/** A number the normalizer rewrites, as it shows it: a kind of its own, apart from any string. */
+class NumberMark {
+  readonly shown: string;
+  constructor(shown: string) {
+    this.shown = shown;
+  }
+}
 
-/** A JSON value's kind: `null`, `array`, or what `typeof` gives; `symbol` for a line not JSON. */
-const kindOf = (value: unknown): string =>
-  value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  !(value instanceof NumberMark);
+
+/** A JSON value's kind: `null`, `array`, `rewritten number` for a `NumberMark`, or what `typeof`
+ *  gives; `symbol` for a line not JSON. */
+const kindOf = (value: unknown): string => {
+  if (value instanceof NumberMark) return "rewritten number";
+  return value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+};
 
 /** Whether `theirs` differs from `ours` where `steady` agrees with `ours`: a field or item both
  *  hold alike, a key both hold, a kind of value both keep, or a key neither holds. Values of one
@@ -90,13 +104,13 @@ interface Shown {
 }
 
 /** A parsed JSON value as the normalizer would show it: keys and strings normalized as text, and a
- *  number it would rewrite (a time in the window, a JSON `pid`) a mark apart from any string. */
+ *  number it would rewrite (a time in the window, a JSON `pid` of digits) a `NumberMark`. */
 function shownJson(value: unknown, normalizer: Normalizer, key = ""): unknown {
   if (typeof value === "string") return normalizer.text(value);
   if (typeof value === "number") {
     const written = String(value);
-    const shown = key === "pid" ? "<pid>" : normalizer.text(written);
-    return shown === written ? value : `<number ${shown}>`;
+    const shown = key === "pid" && /^\d+$/u.test(written) ? "<pid>" : normalizer.text(written);
+    return shown === written ? value : new NumberMark(shown);
   }
   if (Array.isArray(value)) return value.map((item) => shownJson(item, normalizer));
   if (!isRecord(value)) return value;
@@ -107,14 +121,17 @@ function shownJson(value: unknown, normalizer: Normalizer, key = ""): unknown {
 }
 
 /** The first line, counted from 1, where the texts differ once normalized and `steady` agrees with
- *  `left`, or, for a line JSON as written in both, agrees on what differs; 0 when there is none. */
+ *  `left`, or, for a line JSON as written in both, agrees on what differs; 0 when there is none.
+ *  Each side's normalizer reads its text even when the texts match, so the ids each side mints stay
+ *  numbered in step across its streams and files. */
 function firstLine(left: Shown, right: Shown, steady = left): number {
   const shown = ({ raw, normalizer }: Shown) => normalizer.text(raw);
   const [ours, theirs] = [shown(left), shown(right)];
+  const kept = steady === left ? ours : shown(steady);
   if (ours === theirs) return 0;
   const one = ours.split("\n");
   const two = theirs.split("\n");
-  const three = steady === left ? one : shown(steady).split("\n");
+  const three = kept.split("\n");
   const raw = [left, right, steady].map((side) => side.raw.split("\n"));
   const json = (at: number, index: number, side: Shown) => {
     const value = parsed(raw[at]?.[index]);
@@ -123,9 +140,9 @@ function firstLine(left: Shown, right: Shown, steady = left): number {
   for (let index = 0; index < Math.max(one.length, two.length); index++) {
     if (one[index] === two[index]) continue;
     if (one[index] === three[index]) return index + 1;
-    const [mine, other, kept] = [left, right, steady].map((side, at) => json(at, index, side));
+    const [mine, other, again] = [left, right, steady].map((side, at) => json(at, index, side));
     // A second run's line that is not JSON matches no field of the first's, so it masks the line.
-    if (mine !== NOT_JSON && differsWhereSteady(mine, other, kept)) return index + 1;
+    if (mine !== NOT_JSON && differsWhereSteady(mine, other, again)) return index + 1;
   }
   return 0;
 }
