@@ -306,7 +306,7 @@ const cases: Case[] = [
     files: { "p.md": plan([openRow], { extra: [] }) },
     env: { PATH, T3CODE_THREAD_ID: "t-9" },
   }),
-  item("--needs-owner flag defers", ["p.md", "a", "--needs-owner", "pick", ...NOW], {
+  item("--needs-owner outside a checkout defers", ["p.md", "a", "--needs-owner", "pick", ...NOW], {
     defers: true,
   }),
   item("--json without a change reads the row", ["p.md", "a", "--json", ...NOW]),

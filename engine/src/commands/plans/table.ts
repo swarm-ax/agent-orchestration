@@ -39,6 +39,8 @@ const EXTRA_HEADERS = new Map([
   ["threads", "Threads"],
   ["thread_harnesses", "Thread harnesses"],
   ["decisions", "Decisions"],
+  ["asked_at", "Asked at"],
+  ["rejected_decisions", "Rejected decisions"],
 ]);
 export const OWNER = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
 const CLOSED = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
