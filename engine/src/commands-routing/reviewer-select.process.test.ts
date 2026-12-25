@@ -374,6 +374,11 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     reason: "non-finite JSON number",
   },
   {
+    name: "a usage row with an escaped NUL",
+    damaged: { line: '{"event":"usage","k":"\\u0000"}' },
+    reason: "escaped NUL in JSON",
+  },
+  {
     name: "a claim-rules ref before the ledger is read",
     args: [...ROLE, "--ref", "r#7"],
     damaged: { line: '{"event":"usage", broken' },
