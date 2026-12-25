@@ -18,7 +18,7 @@ const WORK_TYPE = re(String.raw`^[a-z][a-z0-9_-]*\Z`);
 const SIGNAL_ASCII = re(String.raw`^[A-Za-z0-9_.-]+\Z`);
 const NON_ASCII = re(String.raw`[^\x00-\x7f]`);
 const NAN_INF = re(String.raw`\b(?:NaN|-?Infinity)\b`);
-const LONG_INT = re(String.raw`[0-9]{4301}`);
+const LONG_INT = re(String.raw`(?<![0-9])[0-9]{4301}`);
 const SUSPICIOUS = re(String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`, "i");
 const isObj = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
