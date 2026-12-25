@@ -1,5 +1,6 @@
 // #617 twin replay T1: each normalizing rule hides only its own kind of value; a value just outside
-// it, of another shape, or one the call found rather than made, still differs.
+// it, of another shape, or one the call found rather than made, still differs. A random key in its
+// 32-digit form counts as a UUID, and an alias reads as the id it stands for.
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -67,7 +68,13 @@ void test("UUIDs the call made become <id#k> in the order a side first shows the
   assert.equal(one.text(v.toLowerCase()), "<id#2>", "the case of a UUID does not make it new");
   const other = new Normalizer(null, NONE);
   assert.equal(other.text(`${v} ${u}`), "<id#1> <id#2>");
-  assert.equal(other.text("0f8fad5bd9cb469fa16570867728950e"), "0f8fad5bd9cb469fa16570867728950e");
+  assert.deepEqual(
+    [...other.made],
+    [
+      [v.toLowerCase(), "<id#1>"],
+      [u, "<id#2>"],
+    ],
+  );
   assert.equal(
     other.text("0f8fad5b-d9cb-469f-a165-70867728950"),
     "0f8fad5b-d9cb-469f-a165-70867728950",
@@ -75,6 +82,33 @@ void test("UUIDs the call made become <id#k> in the order a side first shows the
   assert.equal(other.text(`a${u}`), `a${u}`, "one hex digit before");
   const longer = "0f8fad5b-d9cb-469f-a165-70867728950e1";
   assert.equal(other.text(longer), longer, "one more hex digit");
+});
+
+void test("a random key in its 32-digit form is a UUID, but not another 32-digit value", () => {
+  const key = "0f8fad5bd9cb469fa16570867728950e";
+  const text = new Normalizer(null, NONE).text;
+  assert.equal(text(`{"idempotency_key": "${key}"}`), `{"idempotency_key": "<id#1>"}`);
+  assert.equal(text(key.toUpperCase()), "<id#1>");
+  assert.deepEqual(uuids(`k=${key}`), [key]);
+  for (const other of [
+    "0f8fad5bd9cb569fa16570867728950e",
+    "0f8fad5bd9cb469f716570867728950e",
+    "0f8fad5bd9cb469fa16570867728950",
+    "0f8fad5bd9cb469fa16570867728950e1",
+    `a${key}`,
+  ])
+    assert.equal(text(other), other);
+  assert.equal(new Normalizer(null, new Set([key])).text(key), key, "a key the call found");
+});
+
+void test("an id with an alias reads as the one it stands for, found or made", () => {
+  const [ours, theirs] = ["0f8fad5bd9cb469fa16570867728950e", "7c9e6679742540de944be07fc1f90ae7"];
+  const aliases = new Map([[theirs, ours]]);
+  const found = new Normalizer(null, new Set([ours]), aliases);
+  assert.equal(found.text(`${theirs} ${theirs.toUpperCase()}`), `${ours} ${ours.toUpperCase()}`);
+  const made = new Normalizer(null, NONE, aliases);
+  assert.equal(made.text(`${theirs} ${ours}`), "<id#1> <id#1>");
+  assert.deepEqual([...made.made], [[ours, "<id#1>"]]);
 });
 
 void test("a UUID the call found keeps its value, in its own case", () => {

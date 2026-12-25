@@ -66,7 +66,8 @@ export async function inFakeHome(
 
 // A Python side that prints its time with or without `--now`, a given id, an id in a file, an id
 // from its environment, or a fresh id, fails with exit 3, writes a fresh id into its copy, and
-// dials the daemon unless told not to. It also prints a random token between two fixed lines, keeps
+// dials the daemon unless told not to. It also prints a 30-digit random token, not a key, between
+// two fixed lines, keeps
 // one in a file, drops a file with a random name, lists the dropped files, prints its time later on
 // the third copy, counts its calls in its copy, prints its time at 5 decimals and stalls on the
 // third copy after printing it at 6 for `slow`, stalls on its own copy for `cutfirst`, and prints
@@ -112,10 +113,10 @@ elif command == "mint":
     with open(os.path.join(config, "minted"), "w") as out:
         out.write(str(uuid.uuid4()))
 elif command in ("token", "badtoken"):
-    print("held", secrets.token_hex(16), "end", sep="\\n")
+    print("held", secrets.token_hex(15), "end", sep="\\n")
 elif command in ("keep", "emptied"):
     with open(os.path.join(config, "kept"), "w") as out:
-        out.write(secrets.token_hex(16))
+        out.write(secrets.token_hex(15))
 elif command == "drop":
     open(os.path.join(config, "drops", secrets.token_hex(8)), "w").close()
     print("dropped")
@@ -179,7 +180,7 @@ const answers = {
 };
 if (command === "file") answers.file = [0, readFileSync(argv[1], "utf8")];
 const config = process.env.HOME + "/.config/agent-orchestration";
-const token = randomBytes(16).toString("hex");
+const token = randomBytes(15).toString("hex");
 answers.token = [0, "held\\n" + token + "\\nend\\n"];
 answers.badtoken = [0, "held\\n" + token + "\\nother\\n"];
 answers.handed = [0, (Date.now() / 1000).toFixed(1) + "\\n"];
