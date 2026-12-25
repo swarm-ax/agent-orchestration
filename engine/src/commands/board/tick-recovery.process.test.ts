@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -165,12 +165,6 @@ const cases: Case[] = [
     {
       harness: "codex",
     },
-  ),
-  run(
-    "the owner's own finished thread",
-    one([row("a-1", "owner-1")]),
-    [thread("owner-1", "completed")],
-    { defers: true },
   ),
   run("a text harness", one([row("a-1", "t-1")]), [thread("t-1", "failed", { harness: "t3" })]),
   ...["2026-03-05T01:02:03Z", "2026-03-05 01:02:03.25-03:30", "0001-01-01T00:00:00+23:59"].map(
@@ -362,5 +356,174 @@ await test("a reset while waiting for the lock records quality rows instead of d
   } finally {
     holder.kill();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Approved #498 difference: Python reports the owner's own finished thread as
+// `finished-unreported`; the engine (`tick` and `supervise`) reports `self-assigned` with #498's
+// reconcile action.
+const applySelfAssignedDiff = (stdout: string, withOtherBlock: boolean): string =>
+  stdout
+    .replace("1 finished-unreported", "1 self-assigned")
+    .replace(
+      "  finished-unreported for p/a-1: collect the worker's result and fill <state> with the resulting plan state",
+      "  self-assigned for p/a-1: reconcile the item with its next milestone; no child result to collect",
+    )
+    .replace(
+      "action: route the listed blocks\n",
+      withOtherBlock
+        ? "action: route the listed blocks; reconcile p/a-1 with its next milestone; no child result to collect\n"
+        : "action: reconcile p/a-1 with its next milestone; no child result to collect\n",
+    );
+
+function makeSelfAssignedBox(rows: string[], threads: Thread[], ledger?: string) {
+  const dir = mkdtempSync(join(tmpdir(), "tick-self-assigned-"));
+  const home = join(dir, "home");
+  const ao = join(home, ".config/agent-orchestration");
+  const plans = join(ao, "plans");
+  const stateDir = join(home, ".local/state/agent-orchestration");
+  const work = join(dir, "work");
+  mkdirSync(plans, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(ao, "assets.yaml"), "preferences:\n  ledger:\n    usage_enabled: true\n");
+  writeFileSync(join(stateDir, "host-id"), "00000000000000000000000000000001\n");
+  writeFileSync(join(plans, "p.md"), plan("owner-1", rows));
+  writeFileSync(join(work, "s.json"), JSON.stringify({ threads }));
+  if (ledger !== undefined) writeFileSync(join(ao, "ledger.jsonl"), ledger);
+  return {
+    dir,
+    home,
+    work,
+    assets: join(ao, "assets.yaml"),
+    ledger: join(ao, "ledger.jsonl"),
+    state: join(plans, ".conversations.tick.json"),
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, LANG: "C.UTF-8", TZ: "UTC" },
+  };
+}
+
+const readLedgerSansId = (path: string) =>
+  readFileSync(path, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      delete parsed.idempotency_key;
+      return parsed;
+    });
+
+const applySelfAssignedStateDiff = (state: string): string =>
+  state.replace('"classification": "finished-unreported"', '"classification": "self-assigned"');
+
+await test("#498 approved difference: the owner's own finished thread emits self-assigned like supervise", () => {
+  const root = new URL("../../../..", import.meta.url).pathname;
+  const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
+  const box = makeSelfAssignedBox([row("a-1", "owner-1")], [thread("owner-1", "completed")]);
+  try {
+    const argv = ["--snapshot", "s.json", ...NOW];
+    const pyRes = spawnSync("python3", [orch, "tick", ...argv], {
+      cwd: box.work,
+      env: { ...box.env, _AO_HANDED_OFF: "1" },
+      encoding: "utf8",
+    });
+    const pyState = readFileSync(box.state, "utf8");
+    rmSync(box.state);
+    const natRes = runTick(argv, {
+      cwd: box.work,
+      assetsPath: box.assets,
+      home: box.home,
+      env: box.env,
+    });
+    assert.equal(natRes.status, "handled", JSON.stringify(natRes));
+    assert.equal(natRes.exitCode, pyRes.status);
+    assert.equal(natRes.stderr, pyRes.stderr);
+    assert.equal(natRes.stdout, applySelfAssignedDiff(pyRes.stdout, false));
+    assert.equal(
+      natRes.stdout.includes(
+        "self-assigned for p/a-1: reconcile the item with its next milestone; no child result to collect",
+      ),
+      true,
+    );
+    assert.equal(natRes.stdout.includes(" --state '<state>'"), true);
+    assert.equal(readFileSync(box.state, "utf8"), applySelfAssignedStateDiff(pyState));
+    // Verify Python continues cleanly after native writes `self-assigned` into state (rollback).
+    const pyNext = spawnSync("python3", [orch, "tick", ...argv], {
+      cwd: box.work,
+      env: { ...box.env, _AO_HANDED_OFF: "1" },
+      encoding: "utf8",
+    });
+    assert.equal(pyNext.status, 0);
+    assert.equal(pyNext.stderr, "");
+    assert.equal(pyNext.stdout, "conversations: 1 finished-unreported\naction: none\n");
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("#498 approved difference: owner's own finished thread beside a stalled alert preserves claims and stalled ledger row", () => {
+  const root = new URL("../../../..", import.meta.url).pathname;
+  const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
+  const box = makeSelfAssignedBox(
+    [row("a-1", "owner-1"), row("a-2", "t-2")],
+    [thread("owner-1", "completed"), thread("t-2", "unknown")],
+  );
+  try {
+    const argv = ["--snapshot", "s.json", ...NOW];
+    // Reuse the same state path so the SHA-256 `claim` hash in ledger.jsonl matches byte-for-byte.
+    const pyRes = spawnSync("python3", [orch, "tick", ...argv], {
+      cwd: box.work,
+      env: { ...box.env, _AO_HANDED_OFF: "1" },
+      encoding: "utf8",
+    });
+    const pyState = readFileSync(box.state, "utf8");
+    const pyRows = readLedgerSansId(box.ledger);
+    rmSync(box.state);
+    rmSync(box.ledger);
+    const natRes = runTick(argv, {
+      cwd: box.work,
+      assetsPath: box.assets,
+      home: box.home,
+      env: box.env,
+    });
+    assert.equal(natRes.status, "handled", JSON.stringify(natRes));
+    assert.equal(natRes.exitCode, pyRes.status);
+    assert.equal(natRes.stderr, pyRes.stderr);
+    assert.equal(natRes.stdout, applySelfAssignedDiff(pyRes.stdout, true));
+    assert.equal(readFileSync(box.state, "utf8"), applySelfAssignedStateDiff(pyState));
+    const natRows = readLedgerSansId(box.ledger);
+    assert.deepEqual(natRows, pyRows);
+    assert.equal(natRows.length, 1);
+    assert.equal(natRows[0]?.event, "stalled-tick");
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("#498: self-assigned owner thread is excluded from active tier-action checks", () => {
+  const fastRow =
+    JSON.stringify({
+      event: "usage",
+      tier_thread: "owner-1",
+      service_tier: "fast",
+      provider: "codex",
+      ts: "2026-03-04T01:00:00+00:00",
+    }) + "\n";
+  const box = makeSelfAssignedBox(
+    [row("a-1", "owner-1")],
+    [thread("owner-1", "completed")],
+    fastRow,
+  );
+  try {
+    const natRes = runTick(["--snapshot", "s.json", ...NOW], {
+      cwd: box.work,
+      assetsPath: box.assets,
+      home: box.home,
+      env: box.env,
+    });
+    assert.equal(natRes.status, "handled", JSON.stringify(natRes));
+    assert.equal(natRes.exitCode, 0);
+    assert.equal(natRes.stdout.includes("1 self-assigned"), true);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
   }
 });

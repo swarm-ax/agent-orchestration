@@ -238,7 +238,7 @@ const cases: Case[] = [
   tick("full", ["--full", "x.threads.json"], { defers: true }),
   tick("unknown harness", ["--from", "slack", "x.json"], { defers: true }),
   tick("abbreviated flag", ["--snap", "x.json"], { defers: true }),
-  tick("help", ["--help"], { defers: true }),
+  tick("help", ["--help"]),
   tick("positionals split by a flag", ["a.json", "--mine", "o", "b.json"], { defers: true }),
   tick("repeated flag", ["--snapshot", "a.json", "--snapshot", "b.json"], { defers: true }),
   tick("empty batch snapshot", ["--snapshot", ""], { defers: true }),

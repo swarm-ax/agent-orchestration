@@ -15,8 +15,8 @@ import { recoveryLines, requireRecoverable } from "./tick-recovery.ts";
 import { itemLabel, requireNoTierActions, worktreeSummary } from "./tick-tiers.ts";
 
 const STALL_MINUTES = 60;
-// `_batch_tick`: a thread in these classes is no longer at work.
-const DONE = new Set(["finished-unreported", "not open", "cancelled"]);
+// `_batch_tick`: a thread in these classes is no longer at work (`self-assigned` is #498).
+const DONE = new Set(["finished-unreported", "self-assigned", "not open", "cancelled"]);
 
 /** `_conversation_observations`' plans: the board's reader in tick use, as Python reads both. */
 function tickPlans(env: BoardEnv, pdir: string, labels: Map<string, string>): PlanInput[] {
