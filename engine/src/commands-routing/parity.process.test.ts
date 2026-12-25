@@ -144,7 +144,7 @@ const cases: Case[] = [
   sel("recording flags", ["--available", known, ...worker, "--ref", "PR-1"], { defers: true }),
   sel("full output", ["--available", known, "--full"], { defers: true }),
   sel("value that starts with a dash", ["--available", "-x"], { defers: true }),
-  sel("discovery file", ["--available", "@found.txt"], { defers: true }),
+  sel("discovery file", ["--available", "@found.txt"]),
   sel("non-ASCII entry", ["--available", "a:b\u00e9"], { defers: true }),
 
   sel("plans directory present", ["--available", known], {
@@ -231,9 +231,7 @@ const cases: Case[] = [
   ]),
   dfr("coordination out of range", ["--ref", "X", "--coordination", "9"]),
   dfr("glued flags", ["--ref=X", "--available=" + known]),
-  dfr("empty ref beside a discovery file", ["--ref", "", "--available", "@found.txt"], {
-    defers: true,
-  }),
+  dfr("empty ref beside a discovery file", ["--ref", "", "--available", "@found.txt"]),
   dfr("a verdict needs the gate", ["--ref", "X", ...worker, "--available", known], {
     defers: true,
   }),

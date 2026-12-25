@@ -149,7 +149,7 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
         SELECT,
         "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
       );
-    const pairs = offeredPairs(text(flags, "--available"));
+    const pairs = offeredPairs(text(flags, "--available"), env, "select");
     const phased = flags.has("--phase") || flags.has("--current");
     if (flags.has("--ui")) deferNow("--ui needs Python");
     const item = ITEM.find((name) => flags.has(name));

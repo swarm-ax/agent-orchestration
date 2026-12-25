@@ -1,13 +1,17 @@
-import { lstatSync } from "node:fs";
+import * as fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { parseAvailableFileContent } from "../host/discovery.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { deferNow, finish, handled, type RoutingEnv } from "./types.ts";
 
 const nonAscii = pythonRegex(String.raw`[^\x20-\x7e]`);
+const fileNonAscii = pythonRegex(String.raw`[^\t\r\n\x20-\x7e]`);
 const spaced = pythonRegex(String.raw`\s`);
-
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
+const MAX_AVAILABLE_BYTES = 1024 * 1024;
+const { O_NONBLOCK, O_RDONLY } = fs.constants;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 /**
  * The oracle reads assets.yaml, the plans directory and the ledger next to it before it validates
@@ -20,7 +24,7 @@ export function requireEmptySandbox(env: RoutingEnv): void {
   const home = dirname(assets);
   for (const path of [assets, join(home, "plans"), join(home, "ledger.jsonl")]) {
     try {
-      lstatSync(path);
+      fs.lstatSync(path);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
     }
@@ -28,9 +32,71 @@ export function requireEmptySandbox(env: RoutingEnv): void {
   }
 }
 
-/** `--available` as the oracle normalises it: trimmed, non-empty entries. `@file` and non-ASCII defer. */
-export function offeredPairs(raw: string): string[] {
+function failAvailableFile(bad: string, env: RoutingEnv, command: string): never {
+  if (command === "select" || command === "defer") {
+    const home = dirname(resolve(env.cwd, env.assetsPath));
+    for (const p of [join(home, "plans"), join(home, "ledger.jsonl")]) {
+      try {
+        fs.lstatSync(p);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
+      }
+      deferNow("pause state may precede --available @file error");
+    }
+  }
+  const sfx = bad.endsWith(")") ? "" : " is not readable";
+  finish(
+    handled(1, [
+      `error: --available file ${bad}${sfx}`,
+      `error: 1 problem(s); action: fix --available (comma-separated <provider>:<model-id> pairs, or @<readable file>) and rerun ${command}`,
+    ]),
+  );
+}
+
+function readAvailableFile(filePath: string, env: RoutingEnv, command: string): string {
+  let fd: number;
+  try {
+    fd = fs.openSync(resolve(env.cwd, filePath), O_RDONLY | O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "EACCES" || code === "EISDIR" || code === "ENOTDIR")
+      failAvailableFile(filePath, env, command);
+    deferNow("discovery file cannot be opened safely");
+  }
+  try {
+    const info = fs.fstatSync(fd);
+    if (!info.isFile() || info.size > MAX_AVAILABLE_BYTES)
+      deferNow("discovery file is special or oversized");
+    let text: string;
+    try {
+      text = utf8.decode(fs.readFileSync(fd));
+    } catch {
+      failAvailableFile(filePath, env, command);
+    }
+    if (fileNonAscii.test(text)) deferNow("discovery file holds non-ASCII text");
+    return text;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Reject `@file` or non-ASCII text for fields that must be inline (e.g. `--implementer`). */
+export function requireInlineText(raw: string): string {
   if (raw.startsWith("@") || nonAscii.test(raw)) deferNow("discovery file or non-ASCII text");
+  return raw;
+}
+
+/** `--available` as the oracle normalises it: inline CSV or `@file` (capabilities JSON or pairs text). */
+export function offeredPairs(raw: string, env?: RoutingEnv, command?: string): string[] {
+  if (nonAscii.test(raw)) deferNow("non-ASCII text");
+  if (raw.startsWith("@")) {
+    if (env === undefined || command === undefined) deferNow("discovery file needs routing env");
+    const filePath = raw.slice(1).trimStart();
+    if (filePath === "") failAvailableFile("@", env, command);
+    const parsed = parseAvailableFileContent(filePath, readAvailableFile(filePath, env, command));
+    if (!parsed.ok) failAvailableFile(parsed.reason, env, command);
+    return parsed.pairs;
+  }
   return raw
     .split(",")
     .map((part) => part.trim())

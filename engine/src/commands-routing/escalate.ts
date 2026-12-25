@@ -4,7 +4,14 @@ import { strip } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
-import { badPairs, badPairsNote, offeredPairs, parseRung, type Rung } from "./inputs.ts";
+import {
+  badPairs,
+  badPairsNote,
+  offeredPairs,
+  parseRung,
+  requireInlineText,
+  type Rung,
+} from "./inputs.ts";
 import { requireQuietState } from "./quiet-state.ts";
 import { NO_OFFERS } from "./select.ts";
 import {
@@ -77,10 +84,9 @@ function missing(flags: Flags, catalog: models.Catalog): RoutingResult | null {
   );
 }
 
-/** Text the model lookup reads; `offeredPairs` owns the non-ASCII and `@file` refusals. */
+/** Text the model lookup reads; `requireInlineText` owns the non-ASCII and `@` deferrals. */
 function offeredText(value: string): string {
-  offeredPairs(value);
-  return value;
+  return requireInlineText(value);
 }
 
 /** `_match_catalog_offer`: the exact route, or the one offer of that catalog model in the provider. */
@@ -144,7 +150,7 @@ export function runEscalate(argv: readonly string[], env: RoutingEnv): RoutingRe
   return guarded(() => {
     const flags = parseFlags(ESCALATE, argv);
     requireQuietState(env);
-    const pairs = offeredPairs(text(flags, "--available"));
+    const pairs = offeredPairs(text(flags, "--available"), env, "escalate");
     if (pairs.length === 0) return handled(2, [NO_OFFERS]);
     const bad = badPairs(pairs);
     if (bad.length > 0)
