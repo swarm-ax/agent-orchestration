@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { strip as pyStrip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { parseForgeItem, policyForgeRepo, policyKey, REPO } from "../landing/forge-item.ts";
+import { parseForgeItem, policyForgeRepo, policyKey } from "../landing/forge-item.ts";
 import { aliasRepo, repoKey, type Aliases } from "../landing/identity.ts";
 import { decodedRun, runKey } from "../shared/run-id.ts";
 
@@ -15,10 +15,12 @@ export const DEFAULT_TAIL_MAX_BYTES = 262_144;
 const MAX_JSON_DEPTH = 200;
 const ARCHIVE_SUFFIX = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const NUMS = pythonRegex(String.raw`0*([1-9][0-9]*)`, "g");
+const HOST_REPO = String.raw`[a-z0-9][a-z0-9-]*\.[a-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)*`;
 const ITEM_REF = pythonRegex(
-  String.raw`^(?:(?:#|pr-|${REPO}#)[1-9][0-9]*|https?://${REPO}/(?:(?:-/)?merge_requests|pulls?|issues)/[1-9][0-9]*(?:[/?#]\S*)?)\Z`,
+  String.raw`^(?:(?:#|pr-|${HOST_REPO}#)[1-9][0-9]*|https?://${HOST_REPO}/(?:(?:-/)?merge_requests|pulls?|issues)/[1-9][0-9]*(?:[/?#]\S*)?)\Z`,
   "i",
 );
+const VERIFIED_ID_KINDS: ReadonlySet<string> = new Set("forge pr issue".split(" "));
 const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
 
 export const ALWAYS_IRRELEVANT_EVENTS: ReadonlySet<string> = new Set(
@@ -238,10 +240,8 @@ function addIdRefs(id: TailRow, local: Set<string>, forge: Set<string>, nums: Se
       ? String(id.item_id)
       : strVal(id.item_id);
   if (item !== undefined) addNums(item, nums);
-  const repo =
-    strVal(id.authority) !== undefined && strVal(id.path) !== undefined
-      ? `${String(id.authority)}/${String(id.path)}`
-      : strVal(id.repo);
+  const [auth, p] = [strVal(id.authority), strVal(id.path) ?? strVal(id.repo_path)];
+  const repo = auth !== undefined && p !== undefined ? `${auth}/${p}` : strVal(id.repo);
   if (item !== undefined && repo !== undefined)
     forge.add(`${policyForgeRepo(repo, "443")}#${item}`);
   for (const k of ["local_id", "claim", "ref"] as const)
@@ -277,13 +277,18 @@ function extractRowRefs(row: TailRow, ref: string | undefined, id: TailRow | und
   return { rN, rL, rF };
 }
 
-const isItemRef = (ref: string | undefined): boolean =>
-  ref !== undefined && ITEM_REF.test(pyStrip(ref));
+const isNumericItemRef = (ref: string | undefined, id?: TailRow): boolean =>
+  ref !== undefined &&
+  ITEM_REF.test(pyStrip(ref)) &&
+  (id === undefined || (typeof id.kind === "string" && VERIFIED_ID_KINDS.has(id.kind)));
 const optBad = (v: unknown, ok: boolean): boolean => v !== undefined && v !== null && !ok;
 const badRowShape = (row: TailRow): boolean =>
   optBad(row.ref, typeof row.ref === "string") ||
   optBad(row.ref_identity, isObj(row.ref_identity)) ||
-  optBad(row.linked_issues, Array.isArray(row.linked_issues));
+  optBad(
+    row.linked_issues,
+    Array.isArray(row.linked_issues) && row.linked_issues.every((x) => typeof x === "string"),
+  );
 const skipOptionalRow = (ev: string, row: TailRow, ref?: string, id?: TailRow): boolean =>
   REPO_REF_OPTIONAL_EVENTS.has(ev) &&
   ref === undefined &&
@@ -293,12 +298,7 @@ function repoForms(raw: string, al?: Aliases): string[] {
   const m = al === undefined ? null : aliasRepo(raw, al);
   return m === null ? [raw, repoKey(raw)] : [raw, repoKey(raw), m, repoKey(m)];
 }
-const sameRepoMatch = (
-  repo: string,
-  ns: string | undefined,
-  repos: ReadonlySet<string>,
-  al?: Aliases,
-): boolean =>
+const sameRepo = (repo: string, ns: string | undefined, repos: ReadonlySet<string>, al?: Aliases) =>
   repoForms(repo, al).some((k) => repos.has(k)) ||
   (ns !== undefined && repoForms(ns, al).some((k) => repos.has(k)));
 
@@ -309,8 +309,9 @@ export function createInvalidates(target: RelevanceTarget): TailInvalidates {
   const [local, forge, nums] = mkRefSets();
   for (const r of target.targetRepos) for (const k of repoForms(r, target.aliases)) repos.add(k);
   const tRefs = target.targetRefs ?? [];
-  const targetNumeric = tRefs.length > 0 && tRefs.every(isItemRef);
-  for (const r of [...tRefs, ...(target.linkedIssues ?? [])]) addRefKeys(r, local, forge, nums);
+  const allRefs = [...tRefs, ...(target.linkedIssues ?? [])];
+  const targetNumeric = tRefs.length > 0 && allRefs.every((r) => isNumericItemRef(r));
+  for (const r of allRefs) addRefKeys(r, local, forge, nums);
   for (const n of target.targetNums ?? []) addNums(String(n), nums);
   for (const run of target.targetRunIds ?? []) for (const f of runForms(run)) runs.add(f);
   return (row: TailRow): boolean => {
@@ -324,8 +325,8 @@ export function createInvalidates(target: RelevanceTarget): TailInvalidates {
     if (repo === undefined || (ref === undefined && !REF_OPTIONAL.has(ev))) return true;
     const { rN, rL, rF } = extractRowRefs(row, ref, id);
     if (hitSet(rN, nums) || hitSet(rF, forge)) return true;
-    if (!sameRepoMatch(repo, strVal(id?.namespace), repos, target.aliases)) return false;
-    return ev === "retro" || !targetNumeric || !isItemRef(ref) || hitSet(rL, local);
+    if (!sameRepo(repo, strVal(id?.namespace), repos, target.aliases)) return false;
+    return ev === "retro" || !targetNumeric || !isNumericItemRef(ref, id) || hitSet(rL, local);
   };
 }
 
