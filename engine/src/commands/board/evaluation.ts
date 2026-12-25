@@ -12,7 +12,7 @@ import { conversation } from "./listing.ts";
 import { legacySnapshot, planFile, type BoardEnv } from "./sandbox.ts";
 import type { TickHost, Time } from "./state.ts";
 import { recoveryLines, requireRecoverable } from "./tick-recovery.ts";
-import { requireNoSummary, requireNoTierActions } from "./tick-tiers.ts";
+import { requireNoTierActions, worktreeSummary } from "./tick-tiers.ts";
 
 const STALL_MINUTES = 60;
 // `_batch_tick`: a thread in these classes is no longer at work.
@@ -64,6 +64,7 @@ export function report(
   const plans = planned ? tickPlans(env, pdir) : [];
   const ids = new Set(threads.map((row) => (row as { id: string }).id));
   const lines: string[] = [];
+  let advisory: string | undefined;
   when.claim = (claimed) => {
     const found = evaluate({
       now: when.stamp,
@@ -86,6 +87,7 @@ export function report(
       "conversations: " + (counts.length > 0 ? counts.join(", ") : "no in-progress items"),
       ...notes.map((note) => "note: " + note),
       ...recoveryLines(pdir, found.selected, found.alerts, claimed, when.day),
+      ...(advisory === undefined ? [] : ["note: " + advisory]),
       action(found.decisions.join("; ") || "none"),
     );
     const stalled = found.alerts.some(
@@ -108,6 +110,6 @@ export function report(
   const first = when.claim({});
   requireRecoverable(first.alerts, pdir);
   requireNoTierActions(env, host, first.active);
-  requireNoSummary(env, host);
+  advisory = worktreeSummary(env, host);
   return lines;
 }

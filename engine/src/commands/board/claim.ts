@@ -33,9 +33,6 @@ export function claim(
   } catch {
     deferNow("conversation state needs Python");
   }
-  // Decided on the state read before the lock. If another tick on a later day (past UTC midnight)
-  // or a manual reset rewrites it in between, the claim under the lock can take stalled blocks
-  // this check did not see, and Python's quality rows for them are not written.
   if (host.quality && ahead.stalled)
     deferNow("stalled claims with the usage ledger on need Python");
   let held: ReturnType<typeof holdLockDb>;
@@ -47,9 +44,19 @@ export function claim(
     return failed(RESTORE);
   }
   try {
-    if (!writeAtomic(state, nextState(state, when).text)) return failed(RESTORE);
-  } catch {
-    return failed(RESTORE);
+    let next: ReturnType<typeof nextState>;
+    try {
+      next = nextState(state, when);
+    } catch {
+      return failed(RESTORE);
+    }
+    if (host.quality && next.stalled)
+      deferNow("stalled claims with the usage ledger on need Python");
+    try {
+      if (!writeAtomic(state, next.text)) return failed(RESTORE);
+    } catch {
+      return failed(RESTORE);
+    }
   } finally {
     held.release();
   }
