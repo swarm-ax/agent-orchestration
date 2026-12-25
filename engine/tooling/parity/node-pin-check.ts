@@ -28,7 +28,6 @@ export type NodePinResult = {
   ok: boolean;
   version?: string;
   sha256?: string;
-  warning?: string;
   error?: string;
 };
 
@@ -113,7 +112,7 @@ function readValidatedBundle(
   return { bytes, actual };
 }
 
-function driftWarning(pinVersion: string, binVersion: string): string {
+function driftError(pinVersion: string, binVersion: string): string {
   return `${PIN_REL} pins ${pinVersion} while ${ENGINE_TXT_REL} pins ${binVersion}; action: refresh with gh release download engine-v${binVersion} -p ${ASSET_NAME} -O ${BUNDLE_REL} && printf '%s node %s\\n' ${binVersion} "$(sha256sum ${BUNDLE_REL} | cut -d' ' -f1)" > ${PIN_REL}`;
 }
 
@@ -147,15 +146,13 @@ export function checkNodePin(
     );
     if (releaseError !== undefined) return { ok: false, error: releaseError };
   }
-  const warning =
-    binVersion !== undefined && row.version !== binVersion
-      ? driftWarning(row.version, binVersion)
-      : undefined;
+  if (binVersion !== undefined && row.version !== binVersion) {
+    return { ok: false, error: driftError(row.version, binVersion) };
+  }
   return {
     ok: true,
     version: row.version,
     sha256: bundle.actual,
-    ...(warning === undefined ? {} : { warning }),
   };
 }
 
@@ -177,7 +174,6 @@ if (import.meta.main) {
     console.error(`error: node-pin-check: ${result.error}`);
     process.exitCode = 1;
   } else {
-    if (result.warning !== undefined) console.warn(`warning: node-pin-check: ${result.warning}`);
     console.log(`ok: node bundle pin verified (${result.version} ${result.sha256?.slice(0, 12)})`);
   }
 }

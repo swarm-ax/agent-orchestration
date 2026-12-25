@@ -77,7 +77,7 @@ await test("parseNodePinRow accepts one strict LF row and rejects malformed form
   }
 });
 
-await test("checkNodePin passes when hash matches and version matches engine.txt or a released tag", (t) => {
+await test("checkNodePin passes when versions match or engine.txt is absent with a local tag, and fails on lag", (t) => {
   const sameVersion = makeRepo(t, {
     pinText: `0.144.7 node ${BUNDLE_SHA}\n`,
     bundleText: BUNDLE_BODY,
@@ -93,10 +93,10 @@ await test("checkNodePin passes when hash matches and version matches engine.txt
     bundleText: BUNDLE_BODY,
     engineTxt: FIVE_ROWS("0.144.8"),
   });
-  const okLag = checkNodePin(botLag, () => ["0.144.7", "0.144.8"]);
-  assert.equal(okLag.ok, true);
+  const failLag = checkNodePin(botLag, () => ["0.144.7", "0.144.8"]);
+  assert.equal(failLag.ok, false);
   assert.match(
-    okLag.warning ?? "",
+    failLag.error ?? "",
     /gh release download engine-v0\.144\.8 -p agent-orchestration-node\.mjs.*engine-node\.txt/u,
   );
 
@@ -105,10 +105,10 @@ await test("checkNodePin passes when hash matches and version matches engine.txt
     bundleText: BUNDLE_BODY,
     engineTxt: FIVE_ROWS("0.144.7"),
   });
-  const okLead = checkNodePin(bundleLeads, () => ["0.144.7", "0.144.8"]);
-  assert.equal(okLead.ok, true);
+  const failLead = checkNodePin(bundleLeads, () => ["0.144.7", "0.144.8"]);
+  assert.equal(failLead.ok, false);
   assert.match(
-    okLead.warning ?? "",
+    failLead.error ?? "",
     /gh release download engine-v0\.144\.7 -p agent-orchestration-node\.mjs/u,
   );
 
@@ -118,7 +118,15 @@ await test("checkNodePin passes when hash matches and version matches engine.txt
   });
   const okNoTxt = checkNodePin(noEngineTxt, () => ["0.144.7"]);
   assert.equal(okNoTxt.ok, true);
-  assert.equal(okNoTxt.warning, undefined);
+  assert.equal(okNoTxt.error, undefined);
+
+  const noEngineTxtUntagged = makeRepo(t, {
+    pinText: `0.144.7 node ${BUNDLE_SHA}\n`,
+    bundleText: BUNDLE_BODY,
+  });
+  const failNoTxtUntagged = checkNodePin(noEngineTxtUntagged, () => []);
+  assert.equal(failNoTxtUntagged.ok, false);
+  assert.match(failNoTxtUntagged.error ?? "", /0\.144\.7.*absent.*git fetch --tags origin/u);
 });
 
 await test("checkNodePin fails on missing files, empty bundle, wrong hash, and unreleased version", (t) => {

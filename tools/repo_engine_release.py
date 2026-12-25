@@ -1,5 +1,6 @@
 """Publish the engine tag and queue pins attested by the tagged build."""
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -10,6 +11,9 @@ from .repo_release_notices import release_version_at
 from .repo_versions import SEMVER, git_fetch, git_output
 
 PIN = "skills/agent-orchestration/scripts/engine.txt"
+NODE_PIN = "skills/agent-orchestration/scripts/engine-node.txt"
+NODE_BUNDLE = "skills/agent-orchestration/scripts/engine.mjs"
+NODE_ASSET = "agent-orchestration-node.mjs"
 WORKFLOW = ".github/workflows/engine-release.yml"
 TARGETS = ("linux-x64-gnu", "linux-x64-musl", "linux-arm64-gnu", "linux-arm64-musl", "darwin-arm64")
 
@@ -82,16 +86,27 @@ def assets_for(root, run, repo, tag):
     return digests
 
 
+def download_verified(root, run, repo, tag, sha, name, directory):
+    path = Path(directory, name)
+    engine_step(root, run, "gh", "release", "download", tag, "--repo", repo,
+            "--pattern", name, "--output", str(path))
+    engine_step(root, run, "gh", "attestation", "verify", str(path), "--repo", repo,
+            "--signer-workflow", f"{repo}/{WORKFLOW}", "--source-ref", "refs/tags/" + tag,
+            "--source-digest", sha)
+    return path
+
+
 def verified_pins(root, run, repo, version, sha, assets):
     tag = "engine-v" + version
+    expected_node = assets.get(NODE_ASSET)
+    if not isinstance(expected_node, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_node):
+        raise ValueError(
+            f"{tag} is missing {NODE_ASSET} or its SHA-256 digest; "
+            f"action: publish {tag} with {WORKFLOW} including {NODE_ASSET}, then retry"
+        )
     with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory, "engine.txt")
-        engine_step(root, run, "gh", "release", "download", tag, "--repo", repo,
-                "--pattern", path.name, "--output", str(path))
-        engine_step(root, run, "gh", "attestation", "verify", str(path), "--repo", repo,
-                "--signer-workflow", f"{repo}/{WORKFLOW}", "--source-ref", "refs/tags/" + tag,
-                "--source-digest", sha)
-        text = path.read_text(encoding="ascii")
+        text = download_verified(root, run, repo, tag, sha, "engine.txt", directory).read_text(encoding="ascii")
+        node_bytes = download_verified(root, run, repo, tag, sha, NODE_ASSET, directory).read_bytes()
     if not text.endswith("\n") or any(line != " ".join(line.split()) for line in text.splitlines()):
         raise ValueError("engine.txt must use space-separated, newline-terminated rows")
     actual, pins = parse_pins(text)
@@ -100,7 +115,12 @@ def verified_pins(root, run, repo, version, sha, assets):
     for target, digest in pins.items():
         if assets.get("agent-orchestration-" + target) != "sha256:" + digest:
             raise ValueError(f"{tag} missing or mismatched SHA-256 for {target}")
-    return text
+    if not node_bytes:
+        raise ValueError(f"{tag} {NODE_ASSET} is empty; action: rebuild and publish {tag} with {WORKFLOW}")
+    node_sha = hashlib.sha256(node_bytes).hexdigest()
+    if expected_node != "sha256:" + node_sha:
+        raise ValueError(f"{tag} missing or mismatched SHA-256 for {NODE_ASSET}; action: verify {tag} assets and rerun")
+    return text, node_bytes, f"{version} node {node_sha}\n"
 
 
 def preview_engine(root, run, state, out):
@@ -114,39 +134,63 @@ def preview_engine(root, run, state, out):
     if not changed:
         out(f"  unchanged engine tree: keep engine-v{previous} in {PIN}")
     else:
-        out(f"  push {tag} on the landed release, verify {WORKFLOW} and auto-queue {PIN}")
+        out(f"  push {tag} on the landed release, verify {WORKFLOW} and auto-queue {PIN}, {NODE_BUNDLE} and {NODE_PIN}")
         remote = remote_tag(root, run, tag)
         if remote:
             if state["plan"] or remote != sha:
                 raise ValueError(f"{tag} already points at another commit")
             assets = assets_for(root, run, state["repo"], tag)
             if assets is not None:
-                text = verified_pins(root, run, state["repo"], version, sha, assets)
+                text, _, node_pin = verified_pins(root, run, state["repo"], version, sha, assets)
                 previous, current = parse_pins(text)
+                node_ver, _, node_sha = node_pin.split()
+                out(f"  {NODE_ASSET}: {node_ver} SHA-256 {node_sha}")
     for target in TARGETS:
         pending = f" -> {version} SHA-256 pending {WORKFLOW}" if changed and previous != version else ""
         out(f"  agent-orchestration-{target}: {previous} SHA-256 {current[target]}{pending}")
 
 
-def pin_tree(root, run, base, version, text):
+def blob_matches(root, run, rev, path, data):
+    rc, oid = run(["git", "rev-parse", "--verify", "--quiet", f"{rev}:{path}"], root)
+    if rc:
+        return False
+    with tempfile.TemporaryDirectory() as directory:
+        file = Path(directory, "blob")
+        with file.open("wb") as handle:
+            handle.write(data)
+        expected = git_output(root, run, "hash-object", str(file)).strip()
+    return oid.strip() == expected
+
+
+def pin_tree(root, run, base, version, text, node_bytes, node_pin):
+    expected_pin = f"{version} node {hashlib.sha256(node_bytes).hexdigest()}\n"
+    if not node_bytes or node_pin != expected_pin:
+        raise ValueError(f"{NODE_PIN} does not match {version} and {NODE_BUNDLE} SHA-256")
     fragment = f"changes/engine-{version}.md"
-    note = f"---\nbump: patch\n---\n\n- Pin the verified engine {version} binaries.\n"
+    note = f"---\nbump: patch\n---\n\n- Pin the verified engine {version} binaries and Node 26 bundle.\n"
     if git_output(root, run, "ls-tree", base, "--", fragment):
         raise ValueError(f"refusing to replace {fragment}")
+    entries = (
+        (PIN, text.encode("ascii")),
+        (NODE_PIN, node_pin.encode("ascii")),
+        (NODE_BUNDLE, node_bytes),
+        (fragment, note.encode("ascii")),
+    )
     with tempfile.TemporaryDirectory() as directory:
         prefix = ("env", "GIT_INDEX_FILE=" + str(Path(directory, "index")), "git")
         engine_step(root, run, *prefix, "read-tree", base)
-        for name, data in ((PIN, text), (fragment, note)):
+        for name, data in entries:
             file = Path(directory, "blob")
-            file.write_text(data, encoding="ascii")
+            with file.open("wb") as handle:
+                handle.write(data)
             blob = git_output(root, run, "hash-object", "-w", str(file)).strip()
             engine_step(root, run, *prefix, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
         return engine_step(root, run, *prefix, "write-tree")
 
 
-def pin_branch(root, run, target, base, version, text):
+def pin_branch(root, run, target, base, version, text, node_bytes, node_pin):
     ref = "refs/heads/" + target
-    tree = pin_tree(root, run, base, version, text)
+    tree = pin_tree(root, run, base, version, text, node_bytes, node_pin)
     existing = git_output(root, run, "ls-remote", "--heads", "origin", ref).split()
     if existing:
         head = existing[0]
@@ -159,12 +203,16 @@ def pin_branch(root, run, target, base, version, text):
     return head
 
 
-def queue_pins(root, run, state, version, sha, text):
+def queue_pins(root, run, state, version, sha, text, node_bytes, node_pin):
     from .repo_release import find_open_release_pr, fetch_release_base
     branch, repo = state["branch"], state["repo"]
     base = fetch_release_base(root, run, branch)
     current = git_output(root, run, "show", f"{base}:{PIN}")
-    if current == text:
+    if (
+        current == text
+        and blob_matches(root, run, base, NODE_PIN, node_pin.encode("ascii"))
+        and blob_matches(root, run, base, NODE_BUNDLE, node_bytes)
+    ):
         return
     if base != sha and release_version_at(root, run, base) != version:
         raise ValueError("release version changed before pin admission")
@@ -175,27 +223,27 @@ def queue_pins(root, run, state, version, sha, text):
             raise ValueError(f"{PIN} already names {previous}, reconcile pins before retrying")
         parent = git_output(root, run, "log", "-1", "--first-parent", "--format=%H", base, "--", PIN).strip()
     target = "pin/engine-v" + version
-    head = pin_branch(root, run, target, parent, version, text)
+    head = pin_branch(root, run, target, parent, version, text, node_bytes, node_pin)
     body = f"""## Summary
-Pin the binaries published for engine-v{version} from {sha}.
+Pin the binaries and Node 26 bundle published for engine-v{version} from {sha}.
 
 ## Generality
-All five supported targets share the same release.
+All five supported targets and the Node 26 bundle share the same release.
 
 ## Configurability
-No new settings. The launcher reads {PIN}.
+No new settings. The launcher reads {PIN}, {NODE_BUNDLE} and {NODE_PIN}.
 
 ## Determinism
-Copy only the attested engine.txt and its change fragment.
+Copy only the attested engine.txt, {NODE_ASSET}, {NODE_PIN} and the change fragment.
 
 ## Friction
 No extra orchestration calls.
 
 ## Verification
-Verified the engine-release.yml attestation, tag, source commit and all five SHA-256 digests.
+Verified the engine-release.yml attestation, tag, source commit, all five SHA-256 digests and {NODE_ASSET} SHA-256.
 
 ## Not verified
-No local execution of downloaded binaries."""
+No local execution of downloaded binaries or bundle."""
     url = find_open_release_pr(root, run, state, target) or engine_step(
         root, run, "gh", "pr", "create", "--repo", repo, "--head", target, "--base", branch,
         "--title", f"Pin engine {version}", "--body", body)
@@ -249,5 +297,5 @@ def publish_engine(root, run, state, version, sha):
         if time.monotonic() >= deadline:
             raise EnginePending(f"waiting for {WORKFLOW} to publish {tag}")
         time.sleep(min(10, max(0, deadline - time.monotonic())))
-    text = verified_pins(root, run, state["repo"], version, sha, assets)
-    queue_pins(root, run, state, version, sha, text)
+    text, node_bytes, node_pin = verified_pins(root, run, state["repo"], version, sha, assets)
+    queue_pins(root, run, state, version, sha, text, node_bytes, node_pin)

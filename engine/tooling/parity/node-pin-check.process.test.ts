@@ -199,13 +199,13 @@ await test("release binding skips gh when pin is unchanged and fails/passes when
   rmSync(ghLog, { force: true });
   writeFileSync(join(scripts, "engine.mjs"), v2ReleaseBody);
   writeFileSync(join(scripts, "engine-node.txt"), `0.144.8 node ${v2ReleaseSha}\n`);
-  const matched = spawnSync(
+  const lagged = spawnSync(
     process.execPath,
     [scriptPath, "--root", repo, "--base", baseCommit, "--wait-seconds", "5"],
     { encoding: "utf8", env: envWithGh },
   );
-  assert.equal(matched.status, 0, matched.stderr);
-  assert.match(matched.stderr, /warning: node-pin-check:.*gh release download engine-v0\.144\.7/u);
+  assert.equal(lagged.status, 1, "version lag against engine.txt must fail closed");
+  assert.match(lagged.stderr, /error: node-pin-check:.*gh release download engine-v0\.144\.7/u);
   const logText = readFileSync(ghLog, "utf8");
   assert.match(
     logText,
@@ -218,6 +218,17 @@ await test("release binding skips gh when pin is unchanged and fails/passes when
       "u",
     ),
   );
+
+  rmSync(ghLog, { force: true });
+  writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.8"));
+  const matched = spawnSync(
+    process.execPath,
+    [scriptPath, "--root", repo, "--base", baseCommit, "--wait-seconds", "5"],
+    { encoding: "utf8", env: envWithGh },
+  );
+  assert.equal(matched.status, 0, matched.stderr);
+  assert.match(matched.stdout, /ok: node bundle pin verified \(0\.144\.8/u);
+  writeFileSync(join(scripts, "engine.txt"), FIVE_ROWS("0.144.7"));
 
   writeFakeGh(fakeBin, ghLog, releaseAsset, 1);
   const badAttest = spawnSync(
