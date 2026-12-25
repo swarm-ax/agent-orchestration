@@ -20,6 +20,24 @@ const ask = (name: string, args: string[], more: Partial<Case> = {}): Case => ({
 const inTable = (rows: string[], head = ASKS, sep = ASKS_SEP): Partial<Case> => ({
   files: { "p.md": plan(rows, FIELDS, head, sep) },
 });
+// Three friction rows make a retro due when a row turns done (see item-retro.process.test.ts).
+const friction = (ref: string): string =>
+  ["P1", "P2", "P3"]
+    .map((severity) => {
+      const at = { ts: "2026-02-03T01:00:00+00:00", event: "friction", repo: "r", ref, note: "n" };
+      return `${JSON.stringify({ ...at, severity })}\n`;
+    })
+    .join("");
+const due = (ref: string): Partial<Case> => ({
+  home: { ...ASSETS, "ledger.jsonl": friction(ref) },
+});
+const DONE = ["--state", "done", "--needs-owner", "pick"];
+const NEW_DONE = ["p.md", "Second", "--new", ...DONE, ...NOW];
+const clash = (name: string, args: string[]): Case =>
+  ask(`beside --no-needs-owner ${name} defers`, args, {
+    defers: true,
+    reason: "exclusive flags clash",
+  });
 
 const cases: Case[] = [
   ask("adds the question and its two columns", ["--needs-owner", "  pick one  "]),
@@ -63,9 +81,24 @@ const cases: Case[] = [
   ask("on a new item", [], {
     args: ["p.md", "Second", "--new", "--state", "pending", "--needs-owner", "pick", ...NOW],
   }),
-  ask("with --no-needs-owner defers", ["--needs-owner", "pick", "--no-needs-owner"], {
+  clash("after it", ["--needs-owner", "pick", "--no-needs-owner"]),
+  clash("before it", ["--no-needs-owner", "--needs-owner", "pick"]),
+  clash("after it with an extra word", ["--needs-owner", "pick", "--no-needs-owner", "extra"]),
+  clash("before it with an extra word", ["--no-needs-owner", "--needs-owner", "pick", "extra"]),
+  ask("turning done runs the blocked and the retro advisories", DONE, due("#1")),
+  ask("turning done after friction for the row runs the retro advisory", DONE, due("a")),
+  ask("on a new done item runs both advisories", [], { args: NEW_DONE, ...due("#1") }),
+  ask("turning done in a --json page runs both advisories", [...DONE, "--json"], due("#1")),
+  ask("turning done in a --json page after friction for the row", [...DONE, "--json"], due("a")),
+  ask("on a new done item in a --json page", [], { args: [...NEW_DONE, "--json"], ...due("#1") }),
+  ask("turning done defers where the retro advisory does", DONE, {
+    ...due("#1"),
+    files: {
+      "p.md": plan([row("a", "First")], FIELDS),
+      "AGENTS.md": '## Orchestration\n- Retro: {"min_gap_hours": -1}\n',
+    },
     defers: true,
-    reason: "--needs-owner with --no-needs-owner",
+    reason: "an invalid Retro policy value",
   }),
   ask("reopening a done row with a question", ["--state", "pending", "--needs-owner", "pick"], {
     files: { "p.md": plan([row("a", "First", "done")], FIELDS) },
