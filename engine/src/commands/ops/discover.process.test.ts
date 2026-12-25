@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { discoveryCachePath, readDiscoveryCache } from "../../host/entry.ts";
+import { parseYaml, type YamlMap } from "../../core/yaml.ts";
+import { assetsProvidersHash, discoveryCachePath, readDiscoveryCache } from "../../host/entry.ts";
 import { runDiscover } from "./entry.ts";
 
 const CLI = resolve(import.meta.dirname, "../../cli.ts");
@@ -296,4 +297,78 @@ void test("discover --from - handles delayed and partial piped stdin writes thro
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+void test("discover --assets expands ~/ with HOME and rejects missing or unexpandable --assets", () => {
+  withTemp((dir) => {
+    const altSrc = `version: 1
+providers:
+  - id: pool_alpha_1
+    status: ok
+    probe: { kind: alpha }
+  - id: pool_alpha_2
+    status: ok
+    probe: { kind: alpha }
+`;
+    writeFileSync(join(dir, "alt.yaml"), altSrc, "utf8");
+    const partial = join(dir, "partial.json");
+    writeFileSync(
+      partial,
+      JSON.stringify({
+        providers: [{ providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] }],
+      }),
+      "utf8",
+    );
+    const full = join(dir, "full.json");
+    writeFileSync(
+      full,
+      JSON.stringify({
+        providers: [
+          { providerInstanceId: "pool_alpha_1", canRunChildTask: true, models: ["m1"] },
+          { providerInstanceId: "pool_alpha_2", canRunChildTask: true, models: ["m2"] },
+        ],
+      }),
+      "utf8",
+    );
+    const env = { HOME: dir, XDG_STATE_HOME: join(dir, "state"), T3CODE_THREAD_ID: "t-tilde" };
+
+    const rPartial = runDiscover(["--from", partial, "--assets", "~/alt.yaml"], {
+      env,
+      cwd: dir,
+      now: NOW,
+    });
+    assert.equal(rPartial.exitCode, 1, rPartial.stdout);
+    assert.ok(rPartial.stdout.includes("pool_alpha_2"), rPartial.stdout);
+
+    const rFull = runDiscover(["--from", full, "--assets", "~/alt.yaml"], {
+      env,
+      cwd: dir,
+      now: NOW,
+    });
+    assert.equal(rFull.exitCode, 0, rFull.stdout);
+    const saved = readDiscoveryCache(discoveryCachePath({ harness: "t3", env }));
+    assert.equal(saved?.assets_providers_hash, assetsProvidersHash(parseYaml(altSrc) as YamlMap));
+
+    const badEnv = { HOME: dir, XDG_STATE_HOME: join(dir, "state-bad"), T3CODE_THREAD_ID: "t-bad" };
+    for (const bad of ["~/missing.yaml", join(dir, "missing.yaml"), "~other/alt.yaml"]) {
+      const res = runDiscover(["--from", full, "--assets", bad], {
+        env: badEnv,
+        cwd: dir,
+        now: NOW,
+      });
+      assert.equal(res.exitCode, 1, `expected failure for ${bad}: ${res.stdout}`);
+      assert.ok(res.stdout.includes("action:"), res.stdout);
+      assert.equal(
+        readDiscoveryCache(discoveryCachePath({ harness: "t3", env: badEnv })),
+        undefined,
+      );
+    }
+    const noHome = runDiscover(["--from", full, "--assets", "~/alt.yaml"], {
+      env: { XDG_STATE_HOME: join(dir, "state-nohome"), T3CODE_THREAD_ID: "t-nohome" },
+      cwd: dir,
+      now: NOW,
+    });
+    assert.equal(noHome.exitCode, 1, noHome.stdout);
+    assert.ok(noHome.stdout.includes("action:"), noHome.stdout);
+  });
 });
