@@ -90,7 +90,7 @@ export function archivesOf(real: string, fail: Fail = defers): string[] {
 }
 
 /** `path` once, never through a link and never blocking; `undefined` when it does not exist. */
-function openSegment(path: string, fail: Fail): { fd: number; stat: Stats } | undefined {
+export function openSegment(path: string, fail: Fail): { fd: number; stat: Stats } | undefined {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -231,7 +231,7 @@ function* linesOf(
 }
 
 /** `os.path.realpath` of a ledger that is no link itself; `undefined` when its folder is missing. */
-function located(path: string, fail: Fail): string | undefined {
+export function located(path: string, fail: Fail): string | undefined {
   try {
     return join(realpathSync(dirname(path)), basename(path));
   } catch (error) {
@@ -242,7 +242,7 @@ function located(path: string, fail: Fail): string | undefined {
   }
 }
 
-function named(path: string, fail: Fail): Stats | undefined {
+export function named(path: string, fail: Fail): Stats | undefined {
   try {
     return lstatSync(path, { throwIfNoEntry: false });
   } catch (error) {
