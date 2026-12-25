@@ -1,6 +1,8 @@
 """Tests for single-pass ledger snapshot and composable review-round --land."""
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -290,6 +292,75 @@ elif req["operation"] == "queue":
         self.assertIn("--adapter", last)
         self.assertIn("; action: ", last)
         self.assertEqual(self.ledger.read_bytes(), before)
+
+
+class LedgerSnapshotSkipUsageTest(unittest.TestCase):
+    def _write_lines(self, path: Path, lines: list[str]) -> None:
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def test_snapshot_skips_usage_rows_preserves_positions_validation_and_decisions(self):
+        snap_mod = orch._sibling_module("orch_ledger_snapshot")
+        store_mod = orch._sibling_module("orch_store")
+        u0 = {"event": "usage", "run_key": "codex:r0", "role": "implementer"}
+        r1 = {"event": "review-round", "repo": "demo", "ref": "PR-1", "run_id": "rev-1", "result": "findings"}
+        u2 = {"event": "usage", "run_key": "codex:r2", "role": "reviewer"}
+        q3 = {"event": "quota-sample", "provider": "codex", "remaining": 80}
+        r4 = {"event": "review-round", "repo": "demo", "ref": "PR-1", "run_id": "rev-2", "result": "clean"}
+        u5 = {"event": "usage", "run_key": "codex:r5", "role": "orchestrator"}
+        bad_line = "{not valid json"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            after_path = Path(tmp) / "after.jsonl"
+            self._write_lines(
+                after_path,
+                [json.dumps(u0), json.dumps(r1), json.dumps(u2), json.dumps(q3), json.dumps(r4), json.dumps(u5), bad_line],
+            )
+            store = orch._ledger.backend(str(after_path))
+            expected_decisions = list(store.iter_decisions())
+            with self.assertRaises(ValueError) as direct_err:
+                list(store.iter_entries(strict=True, validate=True))
+
+            with snap_mod.ledger_snapshot(str(after_path)) as snap:
+                entries = list(store.iter_entries(strict=True, validate=False))
+                self.assertEqual(entries, [(1, r1), (3, q3), (4, r4)])
+                self.assertFalse(any(row.get("event") == "usage" for _, row in entries))
+                self.assertFalse(any(row.get("event") == "usage" for _, row in snap._entries))
+
+                with self.assertRaises(ValueError) as snap_err:
+                    list(store.iter_entries(strict=True, validate=True))
+                self.assertEqual(str(snap_err.exception), str(direct_err.exception))
+                self.assertIn("after.jsonl line 7", str(snap_err.exception))
+
+                self.assertEqual(list(store.iter_decisions()), expected_decisions)
+                self.assertEqual(expected_decisions, [(1, r1), (4, r4)])
+                self.assertIn("usage", store_mod.TELEMETRY)
+
+            before_path = Path(tmp) / "before.jsonl"
+            self._write_lines(before_path, [json.dumps(r1), bad_line, json.dumps(u0), json.dumps(r4)])
+            before_store = orch._ledger.backend(str(before_path))
+            with self.assertRaises(ValueError) as direct_before_err:
+                list(before_store.iter_entries(strict=True, validate=True))
+            with snap_mod.ledger_snapshot(str(before_path)):
+                with self.assertRaises(ValueError) as snap_before_err:
+                    list(before_store.iter_entries(strict=True, validate=True))
+                self.assertEqual(str(snap_before_err.exception), str(direct_before_err.exception))
+                self.assertIn("before.jsonl line 2", str(snap_before_err.exception))
+
+            bad_usage_path = Path(tmp) / "bad-usage.jsonl"
+            self._write_lines(
+                bad_usage_path,
+                [json.dumps(r1), '{"event":"usage","run_key":"broken"', json.dumps(r4)],
+            )
+            bad_usage_store = orch._ledger.backend(str(bad_usage_path))
+            with self.assertRaises(ValueError) as direct_bad_usage_err:
+                list(bad_usage_store.iter_entries(strict=True, validate=True))
+            with snap_mod.ledger_snapshot(str(bad_usage_path)):
+                entries = list(bad_usage_store.iter_entries(strict=True, validate=False))
+                self.assertEqual(entries, [(0, r1), (2, r4)])
+                with self.assertRaises(ValueError) as snap_bad_usage_err:
+                    list(bad_usage_store.iter_entries(strict=True, validate=True))
+                self.assertEqual(str(snap_bad_usage_err.exception), str(direct_bad_usage_err.exception))
+                self.assertIn("bad-usage.jsonl line 2", str(snap_bad_usage_err.exception))
 
 
 if __name__ == "__main__":
