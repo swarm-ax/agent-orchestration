@@ -167,6 +167,11 @@ const cases: Case[] = [
   resume("an item under a plan hold", [...P, "--item=a"], {
     files: { "p.md": state([mark('{"item a": "waiting", "plan": "all"}')]) },
   }),
+  resume("an item without an exact hold", [...P, "--item", "a"], { defers: true }),
+  resume("an item with another item hold", [...P, "--item", "a"], {
+    files: { "p.md": state([mark('{"item a": "waiting", "item b": "other"}')]) },
+    defers: true,
+  }),
   resume("with = form", ["--plan=p.md"]),
   resume("a plan that is not paused", P, { files: { "p.md": plain } }),
   resume("leaving an item pause", P, {

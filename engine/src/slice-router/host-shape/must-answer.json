@@ -2152,7 +2152,7 @@
   },
   {
     "args": ["resume", "--plan", "harvest", "--item", "item-9"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
