@@ -1,4 +1,3 @@
-// Derived default lineage.db lookup for review-pack when --state-db is omitted (#617 S1b).
 import * as ss from "../state-store/entry.ts";
 import type { LineageMetrics, LineageRequest, LineageSection } from "./lineage-section.ts";
 
@@ -7,11 +6,9 @@ const unavail = (r: string, action: string): LineageSection => ({
   reason: r.replaceAll("\r", " ").replaceAll("\n", " "),
   action,
 });
-/** Enforces spec §1.1 rows 1-2 disable switches before either derived or explicit --state-db reads. */
 export function lineageDisabled(
   env: Readonly<Record<string, string | undefined>>,
 ): LineageSection | undefined {
-  // A root-level filename checks the switches without probing any profile or opening a file.
   const res = ss.resolveLineageStorePath({ env, cwd: "/", stateDb: ss.DEFAULT_LINEAGE_DB_NAME });
   if (res.kind !== "off") return undefined;
   const py = res.reason === "python-engine";
@@ -21,7 +18,6 @@ export function lineageDisabled(
     : "lineage is disabled by environment";
   return unavail(r, `unset ${who} to read the state store`);
 }
-/** Resolves the default lineage.db for review-pack; ENOENT on derived paths is silent v1 r1. */
 export function readDerivedLineage(
   req: LineageRequest,
   metrics: LineageMetrics,

@@ -27,8 +27,6 @@ void test(
         {
           ...store,
           tx<T>(fn: Parameters<typeof store.tx<T>>[0]): T {
-            // The parent has already observed an expired cursor. Wait for the other
-            // process to commit before starting the parent's write transaction.
             const child = spawnSync(
               process.execPath,
               [

@@ -1,5 +1,3 @@
-// Bounded daily retention pruning for lineage.db (#617 S1b, spec §3.2): uses existing v4
-// rollup_cursors('lineage_prune') to prune >30d void / >90d blobs and >90d inactive families.
 import { statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -29,7 +27,6 @@ const isDue = (db: DatabaseSync, now: number) => {
   const r = db.prepare(Q.due).get(CUR);
   return !r || now - readCount(r.updated_at_ms, "updated_at_ms") >= DAY;
 };
-/** Runs daily bounded lineage pruning and passive WAL checkpointing when >= 24h elapsed. */
 export function pruneLineageIfDue(store: StateStore, nowMs: number): LineagePruneResult {
   assertNonNegativeInt(nowMs, "nowMs");
   if (!store.read((db) => isDue(db, nowMs))) return SKIP;
@@ -51,7 +48,7 @@ export function pruneLineageIfDue(store: StateStore, nowMs: number): LineagePrun
       checkpointed = true;
     }
   } catch {
-    // Best-effort passive checkpoint.
+    checkpointed = false;
   }
   return { ran: true, ...p, checkpointed };
 }

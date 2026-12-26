@@ -130,7 +130,6 @@ export const lineageStart =
     }
   };
 
-// The path resolver and the live-handle guard can both refuse before SQLite runs.
 function attempt<T>(open: () => T): T | ss.LineageOpenError {
   try {
     return open();

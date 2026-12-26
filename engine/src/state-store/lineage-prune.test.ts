@@ -1,4 +1,3 @@
-// S1b red tests for bounded daily lineage pruning (spec §3.2, T12).
 import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,10 +37,8 @@ void test(
     const now = 200 * DAY_MS;
     const { store } = openTemp("t12a", now - 150 * DAY_MS);
     try {
-      // Exact-boundary fixtures (cutoff survives; cutoff - 1ms is deleted).
       const activeCut = now - 90 * DAY_MS;
       const voidCut = now - 30 * DAY_MS;
-      // Inactive family: root at activeCut - 1 -> pruned; root at exact activeCut -> survives.
       recordPrLineage(store, {
         repo: "demo",
         prRef: "inactive-root",
@@ -64,7 +61,6 @@ void test(
         linkedIssues: [],
         nowMs: activeCut,
       });
-      // Active family: root updated 120d ago, child at exact activeCut -> BOTH must survive.
       recordPrLineage(store, {
         repo: "demo",
         prRef: "active-root",
@@ -88,7 +84,6 @@ void test(
         nowMs: activeCut,
       });
 
-      // Certified blobs: exact boundary & -1ms for both void (30d) and normal (90d).
       const sha = "d".repeat(40);
       recordCertifiedBlob(store, {
         repo: "demo",
@@ -169,7 +164,6 @@ void test(
     try {
       assert.equal(LINEAGE_PRUNE_INTERVAL_MS, DAY_MS);
       assert.equal(pruneLineageIfDue(store, now).ran, true);
-      // Insert an already-expired lineage row right after pruning; within 24h it is not touched.
       recordPrLineage(store, {
         repo: "demo",
         prRef: "late-insert",
@@ -252,8 +246,6 @@ void test(
     const { path, store } = openTemp("t12d", now - 10 * DAY_MS);
     try {
       assert.equal(LINEAGE_WAL_CHECKPOINT_BYTES, 4 * 1024 * 1024);
-      // Disable auto-checkpoint so only pruneLineageIfDue's explicit PRAGMA wal_checkpoint(PASSIVE)
-      // can copy WAL frames into the main DB file.
       store.db.exec("PRAGMA wal_autocheckpoint = 0");
       const pad = "x".repeat(100_000);
       for (let round = 0; round < 45; round++) {
@@ -270,7 +262,6 @@ void test(
       assert.ok(walBefore > LINEAGE_WAL_CHECKPOINT_BYTES, `expected >4MiB WAL, got ${walBefore}`);
       assert.ok(mainBefore < 512 * 1024, `expected uncheckpointed main DB, got ${mainBefore}`);
 
-      // Keep an active SQLite WAL reader open during pruning: PASSIVE must checkpoint without blocking it.
       const reader = openStateReader(path);
       try {
         reader.db.exec("BEGIN");

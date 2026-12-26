@@ -454,7 +454,6 @@ void test(
       "--sieve-only",
       "--json",
     ];
-    // Fail the child on any attempt to read the snapshot, even if the CLI catches the error.
     const guard = join(cwd, "no-open.mjs");
     writeFileSync(
       guard,

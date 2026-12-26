@@ -114,7 +114,7 @@ export function closeForRedesign(input: RedesignClose, ports: RedesignPorts): st
     try {
       pruneLineageIfDue(store, nowMs);
     } catch {
-      // Best-effort daily prune: never blocks or fails the closing turn.
+      return note;
     }
     return note;
   } catch (error) {

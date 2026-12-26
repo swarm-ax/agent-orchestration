@@ -1,4 +1,3 @@
-// S1b E2E red tests for default lineage.db wiring (T5, T6, T7, T11, T13, T14, T15, T19).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -287,7 +286,6 @@ void test("C12: a real redesign passes depth one to v2 r1", { timeout: 60000 }, 
   assert.equal(existsSync(dbPath), true);
   assert.equal(lstatSync(dbPath).mode & 0o777, 0o600);
 
-  // Real redesign close via --cap --close-and-redesign (no manual recordInferredLineage seeding).
   const closeWarn: string[] = [];
   const closeNs = parseNs(closeCapArgs("v1", repo.cwd), repo.cwd, sb.home);
   assert.equal(
