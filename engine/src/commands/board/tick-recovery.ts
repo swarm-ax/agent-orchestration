@@ -1,5 +1,5 @@
 // The recovery blocks of an all-plans tick: `_conversation_steps` and `_print_conversation_groups`
-// in skills/agent-orchestration/scripts/orch_tick.py, without `--full` and `--mine` (both defer).
+// in skills/agent-orchestration/scripts/orch_tick.py, without `--mine` (which defers).
 import { join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
@@ -18,7 +18,8 @@ import type { Rows } from "./input.ts";
 import { isMap, own } from "./listing.ts";
 
 const unprintable = pythonRegex(String.raw`[^\x20-\x7e]`);
-const CONTINUE = '"Continue the assigned work and report the outcome."';
+const CONTINUE_TEXT = "Continue the assigned work and report the outcome.";
+const CONTINUE = `"${CONTINUE_TEXT}"`;
 
 /** Date, time with seconds and a zone in whole minutes, year 1 on: what both languages read alike. */
 const plainStamp = pythonRegex(
@@ -51,22 +52,21 @@ export function requirePlainInput({ plain }: Rows): void {
   }
 }
 
-/** What the blocks do not port: Codex resumes and text beyond ASCII. */
+/** What the blocks do not port: text beyond ASCII. */
 export function requireRecoverable(alerts: readonly Observation[], pdir: string): void {
   for (const alert of alerts) {
-    if (alert.harness === "codex") deferNow("Codex recovery steps need Python");
     const texts = [pdir, alert.plan, alert.item, alert.thread ?? "", alert.owning_thread ?? ""];
     texts.push(alert.harness ?? "", alert.last_activity_at ?? "");
     if (texts.some((text) => unprintable.test(text))) deferNow("recovery text needs Python");
   }
 }
 
-/** `_conversation_command`: break a long command between shell arguments. */
-function command(label: string, words: readonly string[]): string[] {
+/** `_conversation_command`: break a long command between shell arguments unless `--full`. */
+function command(label: string, words: readonly string[], full: boolean, raw?: string): string[] {
   const quoted = words.map(shellQuote);
   const limit = PLAN_LINE_MAX - 4;
-  const full = label + quoted.join(" ");
-  if (width(full) <= limit) return [full];
+  const text = label + (raw ?? quoted.join(" "));
+  if (full || width(text) <= limit) return [text];
   const lines: string[] = [];
   let line = label.trimEnd();
   for (const word of quoted) {
@@ -79,9 +79,15 @@ function command(label: string, words: readonly string[]): string[] {
 }
 
 /** The steps of one quota or failed block: record the limit, reselect, then hand off and record. */
-function reselect(pdir: string, assignments: readonly Observation[], alert: Observation): string[] {
+function reselect(
+  pdir: string,
+  assignments: readonly Observation[],
+  alert: Observation,
+  full: boolean,
+): string[] {
   const reset = alert.reset_at === undefined ? "" : ` (reset ${alert.reset_at})`;
   const quota = alert.classification === "quota";
+  const codex = alert.harness === "codex";
   const exhaust = ["orch.py", "exhaust", "<provider>", "<error>"];
   const select = ["orch.py", "select", "--role", "<role>", "--complexity", "<complexity>"];
   select.push("--risk", "<risk>", "--available", "<available>", "--ref", alert.item);
@@ -91,24 +97,31 @@ function reselect(pdir: string, assignments: readonly Observation[], alert: Obse
       : "confirm the worker is still stopped. If the failure reports quota, record the limit and prefer an in-place switch",
     "If the quota stop is unrecorded, fill <provider> with the provider instance and <error> with the run error.",
     "Run exhaust before selecting, or omit the exhausted pairs from <available>.",
-    ...command("Exhaust: ", exhaust),
-    ...command("Select: ", select),
+    ...command("Exhaust: ", exhaust, full),
+    ...command("Select: ", select, full),
     "Fill <role>, <complexity>, and <risk> from the dispatch. Fill <available> with discovery's comma-separated " +
       "provider:model pairs or @file. Carry over dispatch-specific flags and follow select's action.",
-    quota
-      ? `If select permits a switch in place, switch the worker to the selected model and send ${CONTINUE}`
-      : `If the failure reports quota and select permits a switch in place, switch the worker and send ${CONTINUE}`,
+    ...(codex
+      ? [
+          "After an in-place Codex selection, resume the same ID from its original working directory with --model, model_reasoning_effort and service_tier from select.",
+          "Apply the selected option through this harness. If none can continue this session, follow the selection action.",
+        ]
+      : [
+          quota
+            ? `If select permits a switch in place, switch the worker to the selected model and send ${CONTINUE}`
+            : `If the failure reports quota and select permits a switch in place, switch the worker and send ${CONTINUE}`,
+        ]),
     "If select permits a launch and a new thread is needed, relaunch the assignment using the handoff below.",
     "After relaunch, fill <worker-id> from Worker ID and <new-id> and <harness> from the replacement.",
   ];
-  for (const assignment of assignments.slice(0, CAP)) {
+  for (const assignment of full ? assignments : assignments.slice(0, CAP)) {
     const target = join(pdir, assignment.plan + ".md");
     const handoff = ["orch.py", "item", "handoff", target, "--only", assignment.item];
     const record = ["orch.py", "item", target, assignment.item, "--replace-thread=<worker-id>"];
     record.push("--thread=<new-id>", "--thread-harness=<harness>");
-    steps.push(...command("Handoff: ", handoff), ...command("Record: ", record));
+    steps.push(...command("Handoff: ", handoff, full), ...command("Record: ", record, full));
   }
-  if (assignments.length > CAP)
+  if (!full && assignments.length > CAP)
     steps.push(
       more(assignments.length - CAP),
       "Find remaining assignments in data.plans from board --json (16 KB per page by default) and repeat their handoff and replacement.",
@@ -118,12 +131,17 @@ function reselect(pdir: string, assignments: readonly Observation[], alert: Obse
   return steps;
 }
 
-function recovery(pdir: string, assignments: readonly Observation[], alert: Observation): string[] {
+function recovery(
+  pdir: string,
+  assignments: readonly Observation[],
+  alert: Observation,
+  full: boolean,
+): string[] {
   const kind = alert.classification;
   const item = ["orch.py", "item", join(pdir, alert.plan + ".md"), alert.item];
   if (kind === "no-thread") {
     const words = [...item, "--thread=<id>", "--thread-harness=<harness>"];
-    return ["fill <id> and <harness> from the dispatch", ...command("Run: ", words)];
+    return ["fill <id> and <harness> from the dispatch", ...command("Run: ", words, full)];
   }
   if (kind === "cancelled") {
     const decision = "whether to keep the worker stopped or authorize a replacement";
@@ -136,7 +154,7 @@ function recovery(pdir: string, assignments: readonly Observation[], alert: Obse
   if (kind === "self-assigned") {
     return [
       "reconcile the item with its next milestone; no child result to collect",
-      ...command("Run: ", [...item, "--state", "<state>"]),
+      ...command("Run: ", [...item, "--state", "<state>"], full),
     ];
   }
   if (kind === "finished-unreported" || kind === "not open") {
@@ -144,13 +162,26 @@ function recovery(pdir: string, assignments: readonly Observation[], alert: Obse
       kind === "not open"
         ? "confirm the outcome and update the item"
         : "collect the worker's result and fill <state> with the resulting plan state";
-    return [step, ...command("Run: ", [...item, "--state", "<state>"])];
+    return [step, ...command("Run: ", [...item, "--state", "<state>"], full)];
   }
-  if (kind !== "quota" && kind !== "failed") return [`resume the worker with ${CONTINUE}`];
-  return reselect(pdir, assignments, alert);
+  if (kind !== "quota" && kind !== "failed") {
+    if (alert.harness === "codex") {
+      const tid = alert.thread ?? "";
+      const words = ["codex", "exec", "resume", "-c", 'service_tier="<tier>"', tid, CONTINUE_TEXT];
+      const raw = `codex exec resume -c 'service_tier="<tier>"' ${shellQuote(tid)} ${CONTINUE}`;
+      return [
+        "confirm the turn is idle and resume from its original working directory",
+        "Fill <tier> with the current service_tier from orch.py select.",
+        ...command("Run: ", words, full, raw),
+        "Close stdin with < /dev/null for a headless continuation.",
+      ];
+    }
+    return [`resume the worker with ${CONTINUE}`];
+  }
+  return reselect(pdir, assignments, alert, full);
 }
 
-function block(pdir: string, assignments: readonly Observation[]): string[] {
+function block(pdir: string, assignments: readonly Observation[], full: boolean): string[] {
   const alert = assignments[0];
   if (alert === undefined) return [];
   let location = `${shown(alert.plan, 60)}/${alert.item}`;
@@ -159,7 +190,7 @@ function block(pdir: string, assignments: readonly Observation[]): string[] {
     alert.classification === "stalled"
       ? ` (last activity ${alert.last_activity_at}; limit ${alert.stall_minutes} min)`
       : "";
-  const [first, ...steps] = recovery(pdir, assignments, alert);
+  const [first, ...steps] = recovery(pdir, assignments, alert, full);
   const head =
     alert.classification === "not open"
       ? `  ${location} | not open: ${first}`
@@ -167,8 +198,8 @@ function block(pdir: string, assignments: readonly Observation[]): string[] {
   const ids: string[] = [];
   for (const { thread } of assignments)
     if (filled(thread) && !ids.includes(thread)) ids.push(thread);
-  const workers = ids.slice(0, CAP).map((id) => "Worker ID: " + id);
-  if (ids.length > CAP) workers.push(more(ids.length - CAP));
+  const workers = (full ? ids : ids.slice(0, CAP)).map((id) => "Worker ID: " + id);
+  if (!full && ids.length > CAP) workers.push(more(ids.length - CAP));
   return [head, ...[...workers, ...steps].map((line) => "    " + line)];
 }
 
@@ -179,6 +210,7 @@ export function recoveryLines(
   alerts: readonly Observation[],
   claimed: Readonly<Record<string, string>>,
   day: string,
+  full = false,
 ): string[] {
   const pending = new Map<string | null, Set<string>>();
   for (const alert of alerts) {
@@ -193,7 +225,7 @@ export function recoveryLines(
   for (const owner of owners) {
     const blocks = selected.filter((entry) => entry.owner === owner);
     lines.push(`orchestrator: ${filled(owner) ? owner : "unassigned"}`);
-    for (const { assignments } of blocks) lines.push(...block(pdir, assignments));
+    for (const { assignments } of blocks) lines.push(...block(pdir, assignments, full));
     const overflow = (pending.get(owner)?.size ?? 0) - blocks.length;
     if (overflow > 0) lines.push("  " + more(overflow));
     lines.push(

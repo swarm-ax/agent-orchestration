@@ -235,7 +235,7 @@ const cases: Case[] = [
   tick("double slash snapshot", ["//tmp/none.threads.json"], { defers: true }),
   tick("repo policy", ["--repo", ".", "x.threads.json"], { defers: true }),
   tick("assets flag", ["--assets", "a.yaml", "x.threads.json"], { defers: true }),
-  tick("full", ["--full", "x.threads.json"], { defers: true }),
+  tick("full", ["--full", "x.threads.json"]),
   tick("unknown harness", ["--from", "slack", "x.json"], { defers: true }),
   tick("abbreviated flag", ["--snap", "x.json"], { defers: true }),
   tick("help", ["--help"], { defers: true }),

@@ -65,6 +65,7 @@ export function report(
   if (planned && (parsed.flags.has("--mine") || names.some(legacySnapshot)))
     deferNow("child health and legacy owners need Python");
   const plans = planned ? tickPlans(env, pdir, itemLabels) : [];
+  const full = parsed.flags.has("--full");
   const ids = new Set(threads.map((row) => (row as { id: string }).id));
   const lines: string[] = [];
   let advisory: string | undefined;
@@ -76,6 +77,7 @@ export function report(
       threads: threads as unknown as ConversationRow[],
       listing,
       claimed,
+      full,
       stall: { minutes: STALL_MINUTES },
       ...(host.assets === undefined ? {} : { statePrefixes: host.assets.board.folded }),
     });
@@ -89,7 +91,7 @@ export function report(
     lines.push(
       "conversations: " + (counts.length > 0 ? counts.join(", ") : "no in-progress items"),
       ...notes.map((note) => "note: " + note),
-      ...recoveryLines(pdir, found.selected, found.alerts, claimed, when.day),
+      ...recoveryLines(pdir, found.selected, found.alerts, claimed, when.day, full),
       ...(advisory === undefined ? [] : ["note: " + advisory]),
       action(found.decisions.join("; ") || "none"),
     );
