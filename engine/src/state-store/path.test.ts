@@ -490,10 +490,20 @@ void test("unrelated inaccessible passwd home does not block an isolated ledger"
   mkdirSync(denied, { mode: 0 });
   try {
     const ledgerPath = join(home, "ledger.jsonl");
-    for (const osHome of [denied, join(denied, "nested")]) {
+    writeFileSync(ledgerPath, "");
+    for (const osHome of [denied, join(denied, "nested"), ledgerPath]) {
       assert.deepEqual(
         resolveLineageStorePath({ env: { HOME: home }, ledgerPath, osHomedir: () => osHome }),
         { kind: "path", path: join(home, "lineage.db"), derived: true },
+      );
+      const explicit = join(home, "explicit.db");
+      assert.deepEqual(
+        resolveLineageStorePath({
+          env: { HOME: home, AO_DAEMON_STATE_STORE: explicit },
+          ledgerPath,
+          osHomedir: () => osHome,
+        }),
+        { kind: "path", path: explicit, derived: false },
       );
     }
   } finally {

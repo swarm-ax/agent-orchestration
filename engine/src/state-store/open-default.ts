@@ -9,7 +9,7 @@ import { openExistingStore } from "./existing-store.ts";
 import { guardedPath } from "./handle-guard.ts";
 import { isPrivateExistingDir } from "./path.ts";
 import { STATE_STORE_SCHEMA_VERSION } from "./schema.ts";
-import { stamp, readSnapshotImage, scanCommittedWalPages } from "./snapshot.ts";
+import { SnapshotChanged, stamp, readSnapshotImage, scanCommittedWalPages } from "./snapshot.ts";
 import * as st from "./store.ts";
 
 export const DEFAULT_LINEAGE_BUSY_TIMEOUT_MS = 750;
@@ -190,7 +190,13 @@ function protectedPages(path: string): Set<number> | "foreign" | "future" {
     pages.add(Number(row.pageno));
   return pages;
 }
-function probeOnce(path: string, main: fs.BigIntStats, log: bigint, journal: bigint): Probe {
+function probeOnce(
+  path: string,
+  main: fs.BigIntStats,
+  log: bigint,
+  journal: bigint,
+  deadline: number,
+): Probe {
   const wal = header(path, main);
   if (wal === undefined) return "foreign";
   if (log >= 32n) {
@@ -205,6 +211,7 @@ function probeOnce(path: string, main: fs.BigIntStats, log: bigint, journal: big
   if (journal > 0n) {
     if (wal) return "foreign";
     using db = new DatabaseSync(path, { readOnly: true });
+    db.exec(`PRAGMA busy_timeout=${Math.max(0, deadline - Date.now())}`);
     return inspect(db, false);
   }
   using db = immutable(path);
@@ -223,9 +230,9 @@ function probeExistingFile(path: string, rw: "r" | "w", deadline: number): Probe
     if (!main) return "foreign";
     let result: Probe;
     try {
-      result = probeOnce(path, main, wal?.size ?? 0n, journal?.size ?? 0n);
+      result = probeOnce(path, main, wal?.size ?? 0n, journal?.size ?? 0n, deadline);
     } catch (error) {
-      result = isBusy(error) ? "busy" : "foreign";
+      result = error instanceof SnapshotChanged ? "retry" : isBusy(error) ? "busy" : "foreign";
     }
     if (
       result !== "retry" &&

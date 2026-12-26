@@ -135,13 +135,12 @@ void test("a WAL header reset with unchanged timestamps retries the snapshot", l
   );
   assert.equal(result.signal, "SIGKILL");
   let reset = false;
-  const equals = Reflect.get(Buffer.prototype, "equals");
   t.mock.method(Buffer.prototype, "equals", function (this: Buffer, b: Uint8Array) {
     if (!reset && this.length === 32 && b.length === 32) {
       reset = true;
       return false;
     }
-    return equals.call(this, b);
+    return Buffer.compare(this, b) === 0;
   });
   const opened = openSafeLineageReader(path);
   assert.equal(reset, true);

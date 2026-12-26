@@ -28,7 +28,7 @@ export function guardedPath(
     for (const suffix of ["", ...suffixes]) {
       const key = identity(path + suffix);
       if (key === undefined) continue;
-      if (live.key === key && (mode !== "shared" || suffix !== ""))
+      if (live.key === key && (mode !== "shared" || path !== live.base || suffix !== ""))
         refuse("close or reuse the active store handle");
       if (sidecars.includes(key) && !(mode === "shared" && path === live.base && suffix !== ""))
         refuse("open the database instead of its sidecar");

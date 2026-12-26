@@ -144,15 +144,15 @@ function asDerived(path: string, warning?: string): LineagePathResult {
   return { kind: "path", path, derived: true, ...(warning === undefined ? {} : { warning }) };
 }
 function derive(input: LineagePathInput, env: Env, cwd: string, home?: string): string | undefined {
-  const c = (p: string) => canonicalPath(p, cwd, home);
-  if (hasStr(input.storeRoot)) return join(c(input.storeRoot), DB);
+  const directory = (p: string) => realParent(rawJoin(p, cwd, home));
+  if (hasStr(input.storeRoot)) return join(directory(input.storeRoot), DB);
   if (hasStr(input.ledgerPath)) {
-    const full = c(input.ledgerPath);
+    const full = canonicalPath(input.ledgerPath, cwd, home);
     const n = basename(full);
     return join(dirname(full), n === "ledger.jsonl" ? DB : `${n}.${DB}`);
   }
   const hasHome = home !== undefined && isAbsolute(home);
-  const dirOf = (p: string) => join(c(dirname(rawJoin(p, cwd, home))), DB);
+  const dirOf = (p: string) => join(realParent(dirname(rawJoin(p, cwd, home))), DB);
   if (hasStr(input.assetsPath)) return dirOf(input.assetsPath);
   return hasHome || hasStr(env.AGENT_ORCHESTRATION_ASSETS)
     ? dirOf(assetsPath(env, hasHome ? home : ""))
@@ -189,16 +189,24 @@ function resolvePath(input: LineagePathInput): LineagePathResult {
       path: resolveStrictPath(input.stateDb, cwd, home, { followLeaf: false }),
       derived: false,
     };
-  const osHome = safe(() => (input.osHomedir ?? (() => userInfo().homedir))(), undefined);
-  const toDir = (h: string) => canonicalPath(dirname(join(h, DEFAULT_ASSETS)), cwd, home);
-  const pDirs = [...new Set([home, osHome].filter(validHome).map(toDir))];
   const derived = derive(input, env, cwd, home);
   const fb = (w?: string): LineagePathResult =>
     derived !== undefined
       ? asDerived(derived, w)
       : { kind: "off", reason: "no-state-store", explicit: false };
   if (!hasStr(ao)) return fb();
+  const osHome = safe(() => (input.osHomedir ?? (() => userInfo().homedir))(), undefined);
+  const toDir = (h: string) => realParent(dirname(rawJoin(DEFAULT_ASSETS, h)));
   const aoReal = canonicalPath(ao, cwd, home);
+  const pDirs = validHome(home) ? [toDir(home)] : [];
+  if (validHome(osHome) && osHome !== home) {
+    try {
+      pDirs.push(toDir(osHome));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (inside(aoReal, osHome) || (code !== "EACCES" && code !== "ENOTDIR")) throw error;
+    }
+  }
   if (pDirs.some((d) => aoReal === canonicalPath(join(d, "state.db"), cwd, home))) return fb();
   const leaked = pDirs.some(
     (d) => inside(aoReal, d) && (derived === undefined || !inside(dirname(derived), d)),

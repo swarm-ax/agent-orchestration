@@ -19,7 +19,9 @@ const sameEntry = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
 export const stamp = (stat: BigIntStats): string =>
   `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 const entry = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
-const changed = () => new Error("the state store changed during the read; rerun review-pack");
+export class SnapshotChanged extends Error {}
+const changed = () =>
+  new SnapshotChanged("the state store changed during the read; rerun review-pack");
 
 // The entry and the descriptor that is read are one regular file with a single link: no symlink,
 // hard link, FIFO, socket, device or directory, and the open neither follows nor blocks.
