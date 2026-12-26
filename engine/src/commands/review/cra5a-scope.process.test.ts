@@ -221,3 +221,52 @@ void test("ID17b identity without a ref", () => {
   );
   assert.equal(compare(forge, self, "unported review history").rc, 3);
 });
+
+for (const [shape, format, overlaps] of [
+  ["plain", (s: string) => s, true],
+  ["spaces", (s: string) => " " + s + " ", true],
+  ["tabs and newlines", (s: string) => "\t" + s + "\n", true],
+  ["uppercase", (s: string) => s.toUpperCase(), true],
+  ["Unicode spaces", (s: string) => "\u00a0" + s + "\u3000", true],
+  ["Python separators", (s: string) => "\u001c" + s + "\u001f", true],
+  ["internal space", (s: string) => s.slice(0, 8) + " " + s.slice(8), false],
+  ["empty", () => "", false],
+  ["blank", () => " \t", false],
+  ["BOM", (s: string) => "\ufeff" + s, false],
+] as const) {
+  for (const [ref, args] of [
+    ["github.com/acme/widget#42", self],
+    ["github.com/acme/widget#42", ["--cap"]],
+    ["PR-1", self],
+  ] as const) {
+    void test("ID15 plan SHA " + shape + " " + ref + " " + args[0], (t) => {
+      pinUuid(t);
+      const { git, base, head, tsLedger, compare } = setup();
+      git("update-ref", "refs/remotes/origin/main", base);
+      git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      git("commit", "--allow-empty", "-m", "extend plan");
+      const plan = {
+        repo: "widget",
+        ref: "plan-x",
+        base: format(base),
+        head: format(head),
+        ref_identity: { version: 1, kind: "local", namespace: "widget", local_id: "plan-x" },
+      };
+      writeFileSync(
+        tsLedger,
+        json({ ...plan, event: "implementation", run_id: "i1" }) +
+          json({ ...plan, event: "review-round", run_id: "r0", result: "clean" }),
+      );
+      const py = compare(
+        ref,
+        [...args],
+        overlaps ? "unported review history" : undefined,
+        ref !== "PR-1",
+      );
+      if (overlaps) {
+        assert.equal(py.rc, 3, py.stdout);
+        assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
+      }
+    });
+  }
+}
