@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -16,7 +17,11 @@ import {
 import { join, relative } from "node:path";
 import { test } from "node:test";
 
-import { listRecentPrLineage, openStateStore } from "../../state-store/entry.ts";
+import {
+  listRecentPrLineage,
+  openSafeLineageReader,
+  openStateStore,
+} from "../../state-store/entry.ts";
 import { gitEnv, temp } from "../landing/forge/merged-lineage-harness.process.test.ts";
 import type { Row } from "./entry.ts";
 import { followRound } from "./follow-round.ts";
@@ -292,3 +297,97 @@ void test("a note stderr cannot take loses only itself: the later rows are still
   assert.equal(await followRound(["--ref", "v1"], ctx, f.python(ledger, rows, 5)), 5);
   assert.deepEqual(f.closed("r"), [["v1", f.head]]);
 });
+
+for (const flag of ["--ledger", "--assets"]) {
+  for (const name of ["lineage.db", "state.db"]) {
+    void test(
+      `F1: Python bridge isolates ${flag} from inherited host ${name}`,
+      { timeout: 15000 },
+      async () => {
+        const f = fixture("l3-" + flag.slice(2) + "-" + name);
+        const cfg = join(f.home, ".config", "agent-orchestration");
+        const isolated = join(f.cwd, "isolated");
+        mkdirSync(cfg, { recursive: true });
+        mkdirSync(isolated);
+        const ledger = join(isolated, "ledger.jsonl");
+        const assets = join(isolated, "assets.yaml");
+        writeFileSync(assets, "");
+        writeFileSync(join(cfg, "assets.yaml"), "");
+        const daemon = join(cfg, "state.db");
+        writeFileSync(daemon, "host\n");
+        chmodSync(daemon, 0o644);
+        const ctx = f.ctx({
+          AGENT_ORCHESTRATION_ASSETS: undefined,
+          AO_DAEMON_STATE_STORE: join(cfg, name),
+        });
+        const args = ["--ref", "v1", "--repo", "r", flag, flag === "--ledger" ? ledger : assets];
+        const rows = [round("r", f.base, f.head), close("r")];
+        assert.equal(await followRound(args, ctx, f.python(ledger, rows, 3)), 3);
+        assert.equal(existsSync(join(cfg, "lineage.db")), false);
+        assert.equal(readFileSync(daemon, "utf8"), "host\n");
+        assert.deepEqual(f.log.calls, [["review-round", ...args]]);
+        const reader = openSafeLineageReader(join(isolated, "lineage.db"));
+        assert.equal(reader.kind, "ok");
+        try {
+          assert.deepEqual(
+            listRecentPrLineage(reader.store, "r", 0).map((row) => [row.prRef, row.closedHeadSha]),
+            [["v1", f.head]],
+          );
+        } finally {
+          reader.store.close();
+        }
+        if (name === "state.db") assert.equal(f.log.stderr, "");
+        else {
+          assert.ok(f.log.stderr.startsWith("lineage: ignoring host AO_DAEMON_STATE_STORE"));
+          assert.equal(f.log.stderr.trim().split("\n").length, 1);
+        }
+      },
+    );
+  }
+}
+void test(
+  "F2: disabled lineage bypasses the Python bridge before taking the reviews lock",
+  { timeout: 15000 },
+  async () => {
+    const f = fixture("l3-disabled");
+    const ledger = join(f.home, "ledger.jsonl");
+    for (const over of [
+      { AO_LINEAGE: "off" },
+      { AO_LINEAGE: "none" },
+      { AO_LINEAGE: "0" },
+      { AO_DAEMON_STATE_STORE: "off" },
+      { AO_DAEMON_STATE_STORE: "none" },
+    ]) {
+      const result = await followRound(
+        ["--ref", "v1", "--run-id", "r1"],
+        f.ctx(over),
+        f.python(ledger, [round("r", f.base, f.head)]),
+      );
+      assert.equal(result, undefined, JSON.stringify(over));
+    }
+    assert.deepEqual(f.log, { calls: [], stderr: "" });
+    assert.equal(existsSync(ledger + ".reviews.lock.sqlite"), false);
+    assert.equal(existsSync(ledger), false);
+  },
+);
+
+void test(
+  "F1: a relative store belongs to the invocation directory even with --repo-dir",
+  { timeout: 15000 },
+  async () => {
+    const f = fixture("l3-relative");
+    const ledger = join(f.home, "ledger.jsonl");
+    const ctx = { ...f.ctx({ AO_DAEMON_STATE_STORE: "custom.db" }), cwd: f.home };
+    const rows = [round("r", f.base, f.head), close("r")];
+    assert.equal(
+      await followRound(
+        ["--ref", "v1", "--repo", "r", "--repo-dir", f.cwd],
+        ctx,
+        f.python(ledger, rows),
+      ),
+      0,
+    );
+    assert.equal(existsSync(join(f.cwd, "custom.db")), false);
+    assert.equal(existsSync(join(f.home, "custom.db")), true);
+  },
+);
