@@ -49,6 +49,9 @@ function recheck(ctx: wt.Context, item: wt.Entry) {
     throw error;
   }
 }
+function preflightSummary(ctx: wt.Context, retire: boolean, branch?: string) {
+  if (branch === undefined && (retire || ctx.github)) identity(ctx);
+}
 function execute(
   ctx: wt.Context,
   dir: string,
@@ -61,7 +64,7 @@ function execute(
     const rows = wt.list(ctx);
     if (outside) return defer("worktrees policy needs Python");
     entries = wt.inspect(ctx, rows, branch);
-    if (branch === undefined && (retire || ctx.github)) identity(ctx);
+    preflightSummary(ctx, retire, branch);
   } catch (error) {
     if (error instanceof wt.EncodingError) return defer("worktrees encoding needs Python");
     return done(restore + "\n", 1);
