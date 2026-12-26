@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +23,7 @@ import {
   receipt,
   ref,
   root,
+  rounds,
   sandbox,
   type Fields,
   type Sandbox,
@@ -43,6 +45,17 @@ const feeds = {
   closed: '"$@" <&-',
   // The writer stays open, so reading to the end would outlast the timeout.
   open: '{ sleep 30 & echo $! >"$IN.pid"; wait; } | { "$@"; code=$?; kill "$(cat "$IN.pid")"; exit $code; }',
+  // Slower than the engine waits for the end, then an end.
+  late: '{ head -c 20 "$IN"; sleep 1.7; tail -c +21 "$IN"; sleep 0.3; } | "$@"',
+  // Everything at once, but the end only later.
+  held: '{ cat "$IN"; sleep 2; } | "$@"',
+  socket: `"${python}" -c 'import os, socket, subprocess, sys
+ours, theirs = socket.socketpair()
+child = subprocess.Popen(sys.argv[1:], stdin=theirs)
+theirs.close()
+ours.sendall(open(os.environ["IN"], "rb").read())
+ours.close()
+sys.exit(child.wait())' "$@"`,
   // Ctrl-D: an empty terminal.
   tty: `printf '\\004' | "${python}" -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' "$@"`,
 };
@@ -55,8 +68,12 @@ type StdinCase = {
   observed?: string[];
   selection?: string;
   ref?: string;
-  /** The receipt is already bound to a turn of this other item. */
-  boundTo?: string;
+  /** The receipt is already bound to one turn of each of these items. */
+  boundTo?: string[];
+  /** Further files of the home, and lines of the assets file's preferences. */
+  files?: Record<string, string>;
+  preferences?: string;
+  rows?: Fields[];
   pool?: { id: string; kind: string; model: string };
   /** The engine leaves the call to Python, which must be given every byte. */
   defers?: boolean;
@@ -81,11 +98,14 @@ function build(spec: StdinCase, base: string): Sandbox {
     {
       name: spec.name,
       ledger: lines(
-        ...(spec.boundTo === undefined
-          ? []
-          : [
-              { event: "select", run_id: "sel-1", worker_run: "run-0", ref: spec.boundTo, ts: NOW },
-            ]),
+        ...(spec.rows ?? []),
+        ...(spec.boundTo ?? []).map((item, at) => ({
+          event: "select",
+          run_id: "sel-1",
+          worker_run: `run-${at}0`,
+          ref: item,
+          ts: NOW,
+        })),
         receipt({
           rung,
           candidates: [rung],
@@ -97,12 +117,13 @@ function build(spec: StdinCase, base: string): Sandbox {
         "assets.yaml": `version: 1
 preferences:
   pay_per_use: never
-providers:
+${spec.preferences ?? ""}providers:
   - id: ${pool.id}
     probe:
       kind: ${pool.kind}
     models: [${pool.model}]
 `,
+        ...spec.files,
       },
     },
     base,
@@ -165,7 +186,13 @@ const cases: StdinCase[] = [
   { name: "explicit standard tier", input: seen({ serviceTier: "standard" }) },
   { name: "slow pipe", input: seen(), feed: "slow" },
   { name: "regular file", input: seen(), feed: "file" },
-  { name: "unknown receipt with an open writer", input: "", feed: "open", selection: "sel-9" },
+  {
+    name: "unknown receipt with an open writer",
+    input: "",
+    feed: "open",
+    selection: "sel-9",
+    defers: true,
+  },
   {
     name: "another ref with an open writer",
     input: "",
@@ -184,9 +211,79 @@ const cases: StdinCase[] = [
     name: "bound elsewhere with an open writer",
     input: "",
     feed: "open",
-    boundTo: "item-2",
+    boundTo: ["item-2"],
     defers: true,
   },
+  {
+    name: "several bound rows with an open writer",
+    input: "",
+    feed: "open",
+    boundTo: [ref, ref],
+    defers: true,
+  },
+  {
+    name: "another range with an open writer",
+    input: "",
+    feed: "open",
+    extra: ["--base", "a".repeat(40), "--head", "b".repeat(40)],
+    defers: true,
+  },
+  {
+    name: "another risk with an open writer",
+    input: "",
+    feed: "open",
+    extra: ["--risk", "high"],
+    defers: true,
+  },
+  {
+    name: "bad model preferences with an open writer",
+    input: "",
+    feed: "open",
+    preferences: "  models:\n    avoid: 3\n",
+    defers: true,
+  },
+  {
+    name: "bad dispatch.verify with an open writer",
+    input: "",
+    feed: "open",
+    preferences: "  dispatch:\n    verify: maybe\n",
+    defers: true,
+  },
+  {
+    name: "unreadable catalog with an open writer",
+    input: "",
+    feed: "open",
+    files: { "catalog.local.yaml/a-folder": "" },
+    defers: true,
+  },
+  {
+    name: "review-cap hold with an open writer",
+    input: "",
+    feed: "open",
+    rows: rounds(6),
+    defers: true,
+  },
+  { name: "written later than the wait", input: seen(), feed: "late", defers: true },
+  { name: "ended later than the wait", input: seen(), feed: "held", defers: true },
+  {
+    name: "invalid and late",
+    input: "{not json, and more than twenty",
+    feed: "late",
+    defers: true,
+  },
+  {
+    name: "over the limit and held open",
+    input: seen().padEnd(3_000_001) + "\n",
+    feed: "held",
+    defers: true,
+  },
+  {
+    name: "over the limit in a file",
+    input: seen().padEnd(3_000_001) + "\n",
+    feed: "file",
+    defers: true,
+  },
+  { name: "socket", input: seen(), feed: "socket", defers: true },
 
   { name: "another model", input: seen({ model: "claude-sonnet-5-5" }), defers: true },
   { name: "another model, slowly", input: seen({ model: "x" }), feed: "slow", defers: true },
@@ -202,7 +299,6 @@ const cases: StdinCase[] = [
     name: "context flag against the receipt",
     input: seen(),
     extra: ["--risk", "high"],
-    defers: true,
   },
   { name: "settings flag too", input: seen(), extra: ["--effort", "high"], defers: true },
   { name: "empty", input: "", defers: true },
@@ -241,8 +337,10 @@ for (const spec of cases)
       });
       const alone: StdinCase = spec.feed === "closed" ? { ...spec, feed: "null" } : spec;
       const expected = call(oracle, alone, input, [python, orch], {});
-      assert.equal(existsSync(kept), spec.defers === true, JSON.stringify({ actual, expected }));
-      if (spec.defers === true && !unread)
+      // Only Linux can bound a pipe read, so elsewhere a pipe is Python's, unread.
+      const defers = spec.defers === true || (process.platform !== "linux" && spec.feed !== "file");
+      assert.equal(existsSync(kept), defers, JSON.stringify({ actual, expected }));
+      if (defers && !unread)
         assert.ok(readFileSync(kept).equals(Buffer.from(spec.input)), "Python gets the same bytes");
       const plain = (text: string): string => text.replaceAll(join(base, "a"), join(base, "b"));
       assert.deepEqual({ ...actual, stdout: plain(actual.stdout) }, expected);
@@ -252,3 +350,57 @@ for (const spec of cases)
       rmSync(base, { recursive: true, force: true });
     }
   });
+
+void test("dispatch-check --observed -: no Python, with an open writer", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "dispatch-stdin-")));
+  try {
+    const spec: StdinCase = { name: "no Python", input: "", feed: "open" };
+    const side = build(spec, join(base, "a"));
+    const bin = join(base, "bin");
+    mkdirSync(bin);
+    for (const tool of ["sh", "cat", "sleep", "git"]) {
+      const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" });
+      symlinkSync(found.stdout.trim(), join(bin, tool));
+    }
+    const input = join(base, "input");
+    const more = { AO_ENGINE: "ts", PATH: bin };
+    const done = call(side, spec, input, [process.execPath, cli], more);
+    assert.equal(done.code, 1, JSON.stringify(done));
+    assert.ok(done.stderr.includes("Python is unavailable"), done.stderr);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+const driver = `import os, signal, subprocess, sys, time
+child = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE)
+child.stdin.write(b"{")
+child.stdin.flush()
+time.sleep(float(os.environ["AFTER"]))
+if child.poll() is not None: sys.exit(99)
+child.send_signal(int(os.environ["SIGNAL"]))
+code = child.wait(10)
+sys.exit(code if code >= 0 else 128 - code)`;
+
+for (const [phase, after] of [
+  ["waiting", "0.7"],
+  ["streaming", "3"],
+] as const)
+  for (const signal of [2, 15])
+    void test(`dispatch-check --observed -: signal ${signal} while ${phase}`, () => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), "dispatch-stdin-")));
+      try {
+        const spec: StdinCase = { name: "signal", input: "" };
+        const side = build(spec, join(base, "a"));
+        const before = side.state();
+        const done = call(side, spec, "", [python, "-c", driver, process.execPath, cli], {
+          AO_ENGINE: "ts",
+          AFTER: after,
+          SIGNAL: String(signal),
+        });
+        assert.equal(done.code, 128 + signal, JSON.stringify(done));
+        assert.deepEqual(side.state(), before);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    });

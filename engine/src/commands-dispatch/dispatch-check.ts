@@ -3,7 +3,6 @@ import { helpText } from "../commands/shared/help.ts";
 import {
   checkContextChoices,
   contextFlags,
-  contextMismatch,
   expectedRefusal,
   pristine,
 } from "./expected-refusal.ts";
@@ -29,7 +28,7 @@ import {
 } from "./result.ts";
 import { shorthandScope } from "./shorthand-scope.ts";
 import { finalCheckout, finalFlags } from "./verdict-range.ts";
-import { requireInputBinding, runVerdict, type LoadedAttempt } from "./verdict.ts";
+import { runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [
   "--worker-run",
@@ -84,19 +83,14 @@ function selectionRefusal(
   const prepared = prepareReceiptInput(input, env);
   const checkout = finalCheckout(args, env);
   const rawObs = flagValue(args, "--observed");
-  const stdin = rawObs === "-";
   const loadAttempt = (insideLock: boolean): LoadedAttempt | DispatchResult => {
     const attemptArgs = { flags: new Map(args.flags), positionals: args.positionals };
-    const observe = (
-      assets: ReturnType<typeof receiptAssets>,
-    ): ReturnType<typeof normalizeObserved> =>
-      normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
     let found: ReturnType<typeof readReceipt>;
     let file: ReturnType<typeof normalizeObserved>;
     try {
-      const journal = openDispatchJournal(prepared, checkout, stdin ? undefined : rawObs);
+      const journal = openDispatchJournal(prepared, checkout, rawObs === "-" ? undefined : rawObs);
       const assets = receiptAssets(checkout, prepared.assetsPath);
-      if (!stdin) file = observe(assets);
+      file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
       found = readReceipt(input, prepared, assets, journal, checkout, insideLock, hooks);
     } catch (error) {
       return deferKeepingReason(error, "receipt state needs Python");
@@ -107,16 +101,6 @@ function selectionRefusal(
       const scoped = shorthandScope(ref, found, checkout);
       if (scoped.status === "defer") deferNow(scoped.reason);
       if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
-    }
-    if (stdin) {
-      // Python refuses all of the above, and other context flags, before it waits for the input.
-      if (contextMismatch(args, found.row) !== undefined) deferNow("receipt context needs Python");
-      requireInputBinding(found, ref, flagValue(args, "--worker-run"));
-      try {
-        file = observe(found.assets);
-      } catch (error) {
-        return deferKeepingReason(error, "receipt state needs Python");
-      }
     }
     return { args: attemptArgs, accepted: found, file };
   };

@@ -80,17 +80,6 @@ function unverifiedIdentity(row: Accepted["row"]): boolean {
   );
 }
 
-/** Python refuses another ref or a bad run before it reads standard input. */
-export function requireInputBinding(
-  accepted: Accepted,
-  ref: string,
-  run: string | undefined,
-): void {
-  const refs = [accepted.row.ref, accepted.bound?.row.ref ?? accepted.row.ref];
-  if (refs.some((own) => own !== cleanRef(ref)) || (run !== undefined && !isRunId(run)))
-    deferNow("receipt binding needs Python");
-}
-
 /** The receipt, ref and run a plain reviewer of a range-less receipt has. */
 export function requireWorker(
   args: ReturnType<typeof readArgs>,
