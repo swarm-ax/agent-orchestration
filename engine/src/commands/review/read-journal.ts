@@ -272,9 +272,10 @@ export class ReadJournal {
   verify(options?: JournalVerifyOptions): boolean {
     this.#closed = true;
     if (this.#poisoned) return false;
+    const { onFileRehash, ...ledgerOptions } = options ?? {};
     try {
       for (const [p, s] of this.#files)
-        if (!verifyFile(p, s, this.#maxFile, options?.onFileRehash)) return false;
+        if (!verifyFile(p, s, this.#maxFile, onFileRehash)) return false;
       for (const [p, s] of this.#dirs) {
         const n = probeDir(p);
         if (s.kind !== n.kind || s.sig !== n.sig) return false;
@@ -283,7 +284,7 @@ export class ReadJournal {
     } catch {
       return false;
     }
-    return this.#ledgers.verify(options);
+    return this.#ledgers.verify(ledgerOptions);
   }
 }
 

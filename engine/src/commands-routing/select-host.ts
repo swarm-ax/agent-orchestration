@@ -8,9 +8,9 @@ import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
-import { selectJournal } from "./select-journal.ts";
+import { selectJournal, watchSelectCheckouts } from "./select-journal.ts";
 import { loadSelectLedger, type PendingArchiveWrite, type Row } from "./select-ledger.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { conflictDefer, deferNow, type RoutingEnv } from "./types.ts";
 
 export type SelectHost = {
   /** The file as written: the ledger's cooldowns are not laid onto it yet. */
@@ -69,10 +69,11 @@ function read(
     (root) => root !== "",
   );
   requireReadable(roots);
-  const inputs = selectJournal(roots, env, extraFiles);
+  const inputs = selectJournal(env, extraFiles);
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
   const { assets, local } = checkedAssets(path, 0, false, project, inputs.read);
+  if (project === undefined) watchSelectCheckouts(journal, roots, env);
   if (!dated(assets.get("followups"))) deferNow("an undated follow-up would be written");
   // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
   const catalog =
@@ -119,6 +120,13 @@ export function loadSelectHost(
     );
   } catch (error) {
     // The readers throw their own defers, and a failed read is Python's to report.
-    return deferNow(error instanceof Error ? error.message : "state Python cannot read");
+    const reason = error instanceof Error ? error.message : "state Python cannot read";
+    if (
+      reason === "ledger changed" ||
+      reason === "ledger changed before scan" ||
+      reason === "ledger layout changed during scan"
+    )
+      conflictDefer(reason);
+    return deferNow(reason);
   }
 }

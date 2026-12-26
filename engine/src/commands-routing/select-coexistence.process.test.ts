@@ -226,7 +226,7 @@ await test("§6.2 mixed Python and TS select coexistence on shared ledger and re
       Promise.all(["#201", "#202", "#203"].map(runPy)),
     ]);
     for (const r of tsResults) {
-      assert.equal(r.kind, "handled");
+      assert.equal(r.kind, "handled", r.kind === "defer" ? r.reason : undefined);
       assert.equal(r.exitCode, 0);
     }
     for (const code of pyCodes) assert.equal(code, 0);

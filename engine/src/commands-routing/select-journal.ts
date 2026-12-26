@@ -21,19 +21,11 @@ function cacheFile(env: RoutingEnv["env"], cwd: string): string[] {
 }
 
 export function selectJournal(
-  roots: readonly string[],
   env: RoutingEnv,
   extra: readonly string[],
 ): { journal: ReadJournal; read: (file: string, max: number) => string | undefined } {
   const journal = createReadJournal();
   for (const path of [...cacheFile(env.env, env.cwd), ...extra]) journal.readFile(path);
-  for (const root of new Set(roots)) {
-    for (const file of ["AGENTS.md", ".agents/orchestration.md"])
-      journal.readFile(join(root, file));
-    if (lstatSync(join(root, ".git"), { throwIfNoEntry: false }) === undefined) {
-      journal.addCheck(() => false);
-    } else watchPlainGit(journal, root, env.env, { mode: "refs" });
-  }
   const read = (file: string, max: number) => {
     const entry = journal.readFile(file);
     if (entry.kind === "absent") return undefined;
@@ -41,4 +33,18 @@ export function selectJournal(
     return textOf(entry.bytes, max) ?? deferNow("file needs Python");
   };
   return { journal, read };
+}
+
+export function watchSelectCheckouts(
+  journal: ReadJournal,
+  roots: readonly string[],
+  env: RoutingEnv,
+): void {
+  for (const root of new Set(roots)) {
+    for (const file of ["AGENTS.md", ".agents/orchestration.md"])
+      journal.readFile(join(root, file));
+    if (lstatSync(join(root, ".git"), { throwIfNoEntry: false }) === undefined) {
+      journal.addCheck(() => false);
+    } else watchPlainGit(journal, root, env.env, { mode: "refs" });
+  }
 }

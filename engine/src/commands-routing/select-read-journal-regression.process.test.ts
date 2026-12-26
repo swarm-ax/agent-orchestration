@@ -237,3 +237,37 @@ await test("the active ledger decoder keeps UTF-8 split across scanner chunks", 
     rmSync(box.root, { recursive: true, force: true });
   }
 });
+
+await test("concurrent growth during the initial scan uses the bounded retry", () => {
+  const box = createBox({ rawLedger: "" });
+  const read = fs.readSync;
+  let appended = false;
+  let reloads = 0;
+  try {
+    fs.readSync = ((...args: Parameters<typeof read>) => {
+      const n = read(...args);
+      if (!appended && n === 0 && new Error().stack?.includes("readActiveChunks") === true) {
+        appended = true;
+        writeFileSync(box.ledger, jsonLine({ event: "usage" }));
+      }
+      return n;
+    }) as typeof fs.readSync;
+    syncBuiltinESMExports();
+    const result = runSelect(argv, {
+      ...box.env,
+      selectHooks: {
+        onReload: () => {
+          reloads++;
+        },
+      },
+    });
+    assert.equal(appended, true);
+    assert.equal(reloads, 1);
+    assert.equal(result.kind, "handled");
+    assert.equal(result.exitCode, 0);
+  } finally {
+    fs.readSync = read;
+    syncBuiltinESMExports();
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
