@@ -24,9 +24,9 @@ import {
   recordInferredLineage,
 } from "../../state-store/entry.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
-import { nodeRoundPorts } from "./entry-p4c.ts";
-import { nodeRoundCapPorts } from "./entry-p5.ts";
 import { runReviewRound, type Row } from "./entry.ts";
+import { nodeRoundCapPorts } from "./node-cap-ports.ts";
+import { nodeRoundPorts } from "./node-round-ports.ts";
 
 const CLI = new URL("../../cli.ts", import.meta.url).pathname;
 const ROOT = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-s1b-e2e-")));

@@ -117,7 +117,7 @@ function derive(input: LineagePathInput, env: Env, cwd: string, home?: string): 
     return join(dirname(full), n === "ledger.jsonl" ? DB : `${n}.${DB}`);
   }
   const hasHome = home !== undefined && isAbsolute(home);
-  const dirOf = (p: string) => join(c(dirname(rawJoin(p, cwd, home))), DB);
+  const dirOf = (p: string) => join(c(dirname(resolve(cwd, p))), DB);
   if (hasStr(input.assetsPath)) return dirOf(input.assetsPath);
   return hasHome || hasStr(env.AGENT_ORCHESTRATION_ASSETS)
     ? dirOf(assetsPath(env, hasHome ? home : ""))

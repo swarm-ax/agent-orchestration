@@ -10,6 +10,7 @@ import {
   certifiedHeads,
   isFullOid,
   listRecentPrLineage,
+  pruneLineageIfDue,
   recordInferredLineage,
 } from "../../state-store/entry.ts";
 import { joined, lineageOff, quietOff, storeFailure } from "./lineage-round.ts";
@@ -103,13 +104,19 @@ export function closeForRedesign(input: RedesignClose, ports: RedesignPorts): st
     const { prodFiles, allFiles, effectiveLoc } = metrics;
     const closing = { repo, prRef, prodFiles, allFiles, prodLoc: effectiveLoc, linkedIssues: [] };
     // The check and the closing share one write transaction, so no other closing slips between.
-    return store.tx((db) => {
+    const note = store.tx((db) => {
       const view = joined(store, db);
       const own = listRecentPrLineage(view, repo, 0).find((entry) => entry.prRef === prRef);
       if (own !== undefined && own.closedHeadSha !== range.head) return CLOSED;
       recordInferredLineage(view, { ...closing, closedHeadSha: range.head, nowMs });
       return undefined;
     });
+    try {
+      pruneLineageIfDue(store, nowMs);
+    } catch {
+      // Best-effort daily prune: never blocks or fails the closing turn.
+    }
+    return note;
   } catch (error) {
     return notRecorded(
       stage === "range" || stage === "clock" ? FAILED[stage] : storeFailure(error, FAILED[stage]),

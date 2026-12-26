@@ -12,7 +12,6 @@ import * as st from "./store.ts";
 export const DEFAULT_LINEAGE_BUSY_TIMEOUT_MS = 750;
 const BACKOFF = [25, 50, 100] as const;
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
-const EMPTY_META = "State-store metadata row is missing (tables: )";
 const { O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR } = fs.constants;
 export const LINEAGE_ACTIONS = {
   unreadable:
@@ -63,9 +62,8 @@ const safe = <T, F = T>(fn: () => T, fb: F): T | F => {
 const isBusy = (e: unknown) => safe(() => st.sqliteCode(e) === 5 || st.sqliteCode(e) === 6, false);
 const msgStarts = (e: unknown, p: string) =>
   safe(() => e instanceof Error && e.message.startsWith(p), false);
-const isEmpty = (e: unknown) =>
-  safe(() => e instanceof st.SchemaVersionError && Number.isNaN(e.found), false) &&
-  msgStarts(e, EMPTY_META);
+const isNanVer = (e: unknown) =>
+  safe(() => e instanceof st.SchemaVersionError && Number.isNaN(e.found), false);
 const statP = (p: string, l: boolean) =>
   safe(
     () => (l ? fs.lstatSync : fs.statSync)(p, { bigint: true, throwIfNoEntry: false }) ?? null,
@@ -73,34 +71,45 @@ const statP = (p: string, l: boolean) =>
   );
 const owned = (s: fs.BigIntStats, uid = process.getuid?.()) =>
   s.isFile() && s.nlink === 1n && (uid === undefined || s.uid === BigInt(uid));
-function entryOk(s: fs.BigIntStats, rw: "r" | "w"): boolean {
-  if (!owned(s)) return false;
+const modeOk = (s: fs.BigIntStats, rw: "r" | "w"): boolean => {
   if (process.getuid === undefined) return true;
   const p = Number(s.mode & 0o7777n);
   return rw === "w" ? (p & 0o7677) === 0o600 : p === 0o400 || p === 0o600;
+};
+const entryOk = (s: fs.BigIntStats, rw: "r" | "w"): boolean => owned(s) && modeOk(s, rw);
+function checkOne(p: string, rw: "r" | "w", aux: boolean): "missing" | "ok" | "unsafe" | "retry" {
+  const b = statP(p, true);
+  if (b === false) return "unsafe";
+  if (b === null) return "missing";
+  if (!entryOk(b, rw)) return aux && b.isFile() && b.nlink === 0n ? "retry" : "unsafe";
+  let fd: number;
+  try {
+    fd = fs.openSync(p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unsafe";
+  }
+  try {
+    const f = fs.fstatSync(fd, { bigint: true });
+    if (entryOk(f, rw) && f.dev === b.dev && f.ino === b.ino) return "ok";
+    const transient =
+      aux && f.isFile() && modeOk(f, rw) && (f.nlink === 0n || f.dev !== b.dev || f.ino !== b.ino);
+    return transient ? "retry" : "unsafe";
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 function checkStore(path: string, rw: "r" | "w"): "missing" | "ok" | "unsafe" {
-  for (const s of ["", "-wal", "-shm"]) {
-    const [p, b] = [`${path}${s}`, statP(`${path}${s}`, true)];
-    if (b === false) return "unsafe";
-    if (b === null) {
-      if (s === "") return "missing";
-      continue;
-    }
-    if (!entryOk(b, rw)) return "unsafe";
-    let fd: number;
-    try {
-      fd = fs.openSync(p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    } catch (e) {
-      const noEnt = (e as NodeJS.ErrnoException).code === "ENOENT";
-      if (noEnt && s !== "") continue;
-      return noEnt ? "missing" : "unsafe";
-    }
-    try {
-      const f = fs.fstatSync(fd, { bigint: true });
-      if (!entryOk(f, rw) || f.dev !== b.dev || f.ino !== b.ino) return "unsafe";
-    } finally {
-      fs.closeSync(fd);
+  const main = checkOne(path, rw, false);
+  if (main !== "ok") return main === "missing" ? "missing" : "unsafe";
+  for (const s of ["-wal", "-shm"]) {
+    const p = `${path}${s}`;
+    let r = checkOne(p, rw, true);
+    if (r === "retry") r = checkOne(p, rw, true);
+    if (r === "unsafe") return "unsafe";
+    if (r === "retry" && statP(p, true) !== null) {
+      const s2 = statP(p, true);
+      if (s2 === false || (s2 !== null && (!s2.isFile() || !modeOk(s2, rw) || s2.nlink > 1n)))
+        return "unsafe";
     }
   }
   return "ok";
@@ -134,25 +143,35 @@ export function classifyLineageOpenError(e: unknown): LineageOpenError {
     return Number.isFinite(e.found) && e.found > e.expected ? E_FUT : E_BAD;
   }, E_BAD);
 }
-function probeNonWal(path: string, busy: number): "legacy" | "future" | "empty" | "busy" | "other" {
+function probeNonWal(
+  path: string,
+  busy: number,
+): "legacy" | "future" | "wal-v4" | "empty" | "busy" | "other" {
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(path, { readOnly: true });
     db.exec(`PRAGMA busy_timeout=${busy}`);
     const v = st.readSchemaVersion(db);
     if (isLegacy(v)) return "legacy";
+    if (v === STATE_STORE_SCHEMA_VERSION)
+      return db.prepare("PRAGMA journal_mode").get()?.journal_mode === "wal" ? "wal-v4" : "other";
     return Number.isFinite(v) && v > STATE_STORE_SCHEMA_VERSION ? "future" : "other";
   } catch (e) {
-    return isBusy(e) ? "busy" : isEmpty(e) ? "empty" : "other";
+    return isBusy(e) ? "busy" : isNanVer(e) ? "empty" : "other";
   } finally {
     safe(() => db?.close(), undefined);
   }
 }
-function canMigrate(path: string, e: unknown, busy: number): "migrate" | "busy" | "future" | "no" {
-  if (safe(() => e instanceof st.SchemaVersionError && isLegacy(e.found), false) || isEmpty(e))
+function canMigrate(
+  path: string,
+  e: unknown,
+  busy: number,
+): "migrate" | "busy" | "future" | "retry-fast" | "no" {
+  if (safe(() => e instanceof st.SchemaVersionError && isLegacy(e.found), false) || isNanVer(e))
     return "migrate";
   if (!msgStarts(e, "State writer needs WAL")) return "no";
   const p = probeNonWal(path, busy);
+  if (p === "wal-v4") return "retry-fast";
   return p === "busy" || p === "future" ? p : p === "other" ? "no" : "migrate";
 }
 function createZero(path: string): "ok" | "exists" | "bad" {
@@ -184,6 +203,25 @@ function validateRetry(path: string): LineageOpenError | "empty" | "nonempty" {
   const sz = statP(path, true);
   return sz !== null && sz !== false && sz.size > 0n ? "nonempty" : "empty";
 }
+function openGuarded(path: string, sl: number, now: number): st.StateStore {
+  const exp = statP(path, true);
+  if (exp === null || exp === false || !entryOk(exp, "w")) throw new Error("State store replaced");
+  const beforeWrite = () => {
+    const cur = statP(path, true);
+    if (
+      cur === null ||
+      cur === false ||
+      !entryOk(cur, "w") ||
+      cur.dev !== exp.dev ||
+      cur.ino !== exp.ino ||
+      checkStore(path, "w") !== "ok"
+    )
+      throw new Error("State store replaced");
+  };
+  const store = st.openStateStore(path, { busyTimeoutMs: sl, nowMs: now, beforeWrite });
+  hardenFiles(path);
+  return store;
+}
 function openBackoff(path: string, busy: number, now: number): SafeWriterResult {
   const [deadline, cap] = [Date.now() + Math.max(busy, 1), Math.max(1, Math.ceil(busy / 3))];
   const done = (s: st.StateStore, sl: number): SafeWriterResult => (
@@ -205,7 +243,7 @@ function openBackoff(path: string, busy: number, now: number): SafeWriterResult 
           return done(openExistingStore(path, { busyTimeoutMs: sl }), sl);
         } catch (e) {
           const m = isBusy(e) ? "busy" : canMigrate(path, e, sl);
-          if (m === "busy") {
+          if (m === "busy" || m === "retry-fast") {
             last = e;
             continue;
           }
@@ -216,8 +254,7 @@ function openBackoff(path: string, busy: number, now: number): SafeWriterResult 
     const sl = Math.min(deadline - Date.now(), cap);
     if (sl <= 0) break;
     try {
-      const store = st.openStateStore(path, { busyTimeoutMs: sl, nowMs: now });
-      return (hardenFiles(path), done(store, sl));
+      return done(openGuarded(path, sl, now), sl);
     } catch (e) {
       last = e;
       if (!isBusy(e)) break;
@@ -243,6 +280,7 @@ export function openOrCreateLineageStore(
         return { kind: "ok", store: openExistingStore(path, { busyTimeoutMs: busy }) };
       } catch (e) {
         const m = canMigrate(path, e, busy);
+        if (m === "retry-fast" && attempt < 2) return run(attempt + 1);
         if (m === "migrate") return openBackoff(path, busy, now);
         return m === "busy" ? E_LOCK : m === "future" ? E_FUT : classifyLineageOpenError(e);
       }
@@ -267,17 +305,24 @@ export function openSafeLineageReader(
   path: string,
   opts: Pick<OpenLineageOptions, "busyTimeoutMs"> = {},
 ): SafeReaderResult {
-  const s = statP(path, true);
-  if (s === null || s === false) return s === null ? { kind: "missing" } : E_BAD;
-  if (!isPrivateExistingDir(dirname(path))) return E_DIR;
-  const c = checkStore(path, "r");
-  if (c !== "ok") return c === "missing" ? { kind: "missing" } : E_BAD;
   const busy = opts.busyTimeoutMs ?? DEFAULT_LINEAGE_BUSY_TIMEOUT_MS;
-  try {
-    return { kind: "ok", store: st.openStateReader(path, { busyTimeoutMs: busy }) };
-  } catch (e) {
-    const p = msgStarts(e, "State reader requires WAL") ? probeNonWal(path, busy) : "other";
-    if (p === "legacy") return E_OUT;
-    return p === "future" ? E_FUT : p === "busy" ? E_LOCK : classifyLineageOpenError(e);
+  for (let tries = 0; tries < 2; tries++) {
+    const s = statP(path, true);
+    if (s === null || s === false) return s === null ? { kind: "missing" } : E_BAD;
+    if (!isPrivateExistingDir(dirname(path))) return E_DIR;
+    const c = checkStore(path, "r");
+    if (c !== "ok") return c === "missing" ? { kind: "missing" } : E_BAD;
+    try {
+      return { kind: "ok", store: st.openStateReader(path, { busyTimeoutMs: busy }) };
+    } catch (e) {
+      const p = msgStarts(e, "State reader requires WAL") ? probeNonWal(path, busy) : "other";
+      if ((isBusy(e) || p === "wal-v4" || p === "busy") && tries === 0) {
+        Atomics.wait(SLEEPER, 0, 0, BACKOFF[0]);
+        continue;
+      }
+      if (p === "legacy") return E_OUT;
+      return p === "future" ? E_FUT : p === "busy" ? E_LOCK : classifyLineageOpenError(e);
+    }
   }
+  return E_LOCK;
 }

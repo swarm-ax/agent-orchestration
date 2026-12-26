@@ -79,8 +79,8 @@ void test("T12a: prunes inactive >90d lineage and >30d void / >90d normal blobs 
       path: "src/void-old.ts",
       blobSha: sha,
       depsFingerprint: "deps",
-      verifiedHeadSha: `${sha}!`,
-      nowMs: now - 35 * DAY_MS,
+      verifiedHeadSha: sha,
+      createdAtMs: now - 35 * DAY_MS,
     });
     recordCertifiedBlob(store, {
       repo: "demo",
@@ -88,8 +88,13 @@ void test("T12a: prunes inactive >90d lineage and >30d void / >90d normal blobs 
       path: "src/void-fresh.ts",
       blobSha: sha,
       depsFingerprint: "deps",
-      verifiedHeadSha: `${sha}!`,
-      nowMs: now - 10 * DAY_MS,
+      verifiedHeadSha: sha,
+      createdAtMs: now - 10 * DAY_MS,
+    });
+    store.tx((db) => {
+      db.prepare(
+        "UPDATE certified_blobs SET verified_head_sha = verified_head_sha || '!' WHERE path LIKE 'src/void-%'",
+      ).run();
     });
     recordCertifiedBlob(store, {
       repo: "demo",
@@ -98,7 +103,7 @@ void test("T12a: prunes inactive >90d lineage and >30d void / >90d normal blobs 
       blobSha: sha,
       depsFingerprint: "deps",
       verifiedHeadSha: sha,
-      nowMs: now - 45 * DAY_MS,
+      createdAtMs: now - 45 * DAY_MS,
     });
     recordCertifiedBlob(store, {
       repo: "demo",
@@ -107,7 +112,7 @@ void test("T12a: prunes inactive >90d lineage and >30d void / >90d normal blobs 
       blobSha: sha,
       depsFingerprint: "deps",
       verifiedHeadSha: sha,
-      nowMs: now - 95 * DAY_MS,
+      createdAtMs: now - 95 * DAY_MS,
     });
 
     const res = pruneLineageIfDue(store, now);

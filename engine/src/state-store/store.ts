@@ -17,6 +17,7 @@ const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 export type StateStoreOptions = {
   readonly busyTimeoutMs?: number;
   readonly nowMs?: number;
+  readonly beforeWrite?: () => void;
 };
 
 export type StateReader = {
@@ -181,9 +182,10 @@ function assertNotThenable(value: unknown): void {
     throw new TypeError("State store callbacks must be synchronous");
 }
 
-function initializeSchema(db: DatabaseSync, nowMs: number): void {
+function initializeSchema(db: DatabaseSync, nowMs: number, beforeWrite?: () => void): void {
   db.exec("BEGIN IMMEDIATE");
   try {
+    beforeWrite?.();
     const existingTable = db
       .prepare(
         "SELECT name FROM sqlite_master WHERE (type = 'table' OR name = 'meta' COLLATE NOCASE) AND substr(name, 1, 7) != 'sqlite_' LIMIT 1",
@@ -204,9 +206,8 @@ function initializeSchema(db: DatabaseSync, nowMs: number): void {
           STATE_STORE_SCHEMA_VERSION,
           nowMs,
         );
-      } else if (version !== STATE_STORE_SCHEMA_VERSION) {
+      } else if (version !== STATE_STORE_SCHEMA_VERSION)
         throw new SchemaVersionError(version, STATE_STORE_SCHEMA_VERSION);
-      }
     }
     db.exec("COMMIT");
   } catch (error) {
@@ -242,8 +243,9 @@ export function openStateStore(path: string, options: StateStoreOptions = {}): S
   const nowMs = assertNonNegativeInt(options.nowMs ?? 0, "nowMs");
   const db = new DatabaseSync(path);
   try {
-    assertSqliteVersion(db);
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
+    assertSqliteVersion(db);
+    options.beforeWrite?.();
     db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
     const journalMode = db.prepare("PRAGMA journal_mode").get()?.journal_mode;
     const synchronous = db.prepare("PRAGMA synchronous").get()?.synchronous;
@@ -252,7 +254,7 @@ export function openStateStore(path: string, options: StateStoreOptions = {}): S
       throw new Error(
         `State store requires WAL, synchronous=NORMAL, and foreign_keys=ON (got journal_mode=${String(journalMode)}, synchronous=${String(synchronous)}, foreign_keys=${String(foreignKeys)})`,
       );
-    initializeSchema(db, nowMs);
+    initializeSchema(db, nowMs, options.beforeWrite);
   } catch (error) {
     db.close();
     throw error;

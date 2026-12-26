@@ -104,7 +104,11 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
         const { row, rounds } = hit;
         const repo = h.isStr(row.repo) ? row.repo : t.repo;
         const prRef = h.isStr(row.ref) ? row.ref : t.ref;
-        const lin = rev.roundLineage(o.env, () => Date.now(), o.warn ?? (() => undefined))(t.root);
+        const lin = rev.roundLineage(o.env, () => Date.now(), o.warn ?? (() => undefined), {
+          ledgerPath: t.path,
+          ...((aPath) => (aPath === undefined ? {} : { assetsPath: aPath }))(h.named(t.a.assets)),
+          cwd: o.cwd,
+        })(t.root);
         const note = rev.closeForRedesign({ repo, prRef, row, rows: [...rounds, row] }, lin.close);
         if (note !== undefined) lin.warn(note);
       }

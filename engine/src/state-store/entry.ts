@@ -98,6 +98,7 @@ export type {
   SelectionRollupRow,
 } from "./rollups.ts";
 export { openExistingStore } from "./existing-store.ts";
+export * from "./lineage-prune.ts";
 export * from "./open-default.ts";
 export * from "./path.ts";
 export {

@@ -132,7 +132,11 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         },
       );
     },
-    lineage: ad.roundLineage(env, () => Date.now(), opts.warn ?? (() => undefined)),
+    lineage: ad.roundLineage(env, () => Date.now(), opts.warn ?? (() => undefined), {
+      ...((lp) => (lp === undefined ? {} : { ledgerPath: lp }))(h.named(a.ledger)),
+      ...((aPath) => (aPath === undefined ? {} : { assetsPath: aPath }))(h.named(a.assets)),
+      cwd,
+    }),
     selection: () => ({
       ap: ap(),
       ledger: ledger(),

@@ -465,7 +465,7 @@ void test("review-pack lineage fails open with a visible reason and an unchanged
       pythonRegex(String.raw`unset AO_ENGINE`),
     ],
     [
-      {},
+      { AO_LINEAGE: "off" },
       [],
       pythonRegex(String.raw`no state store`),
       pythonRegex(String.raw`pass --state-db PATH`),
