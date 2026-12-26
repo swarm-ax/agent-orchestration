@@ -239,6 +239,13 @@ function preflightTarget(
 export const assetsChangedAction = (argv: readonly string[]): string =>
   `action: assets changed during write; rerun ${argv.map(quoteSingleLine).join(" ")}`;
 
+export function statusLockTimeoutMs(value: string | undefined): number | undefined {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
+  const timeout = Math.round(seconds * 1000);
+  return Number.isSafeInteger(timeout) && timeout > 0 ? timeout : undefined;
+}
+
 /** Run native `status <provider> ok|low` over K2a transaction and K2b line edits. */
 export function runStatusCommand(
   argv: readonly string[],

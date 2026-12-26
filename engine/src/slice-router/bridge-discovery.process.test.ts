@@ -131,8 +131,7 @@ void test("select without --available reads cache and matches Python @cache diff
     );
     assert.equal(partial.status, partialPy.status, partial.stderr);
     assert.equal(partial.stdout, partialPy.stdout);
-    assert.ok(partial.stderr.includes("omitted active t3 discovery pool(s): claude"));
-    assert.ok(partial.stderr.startsWith("note:"));
+    assert.equal(partial.stderr, partialPy.stderr);
   });
 });
 

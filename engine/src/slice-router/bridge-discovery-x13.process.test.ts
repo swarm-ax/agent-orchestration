@@ -99,7 +99,7 @@ function isoEnv(
   return out;
 }
 
-void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (inline, @txt, @caps, spec) via cli.ts and native.ts", () => {
+void test("X13 & X15(a)(b)(c): invalid harness/env still admits partial lists (inline, @txt, @caps, spec) via cli.ts and native.ts", () => {
   withTemp((dir, assets, binDir, logFile) => {
     const partialTxt = join(dir, "partial.txt");
     writeFileSync(partialTxt, "claude:claude-opus-5-5\n", "utf8");
@@ -118,7 +118,7 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
     const badHarnessSpec = join(dir, "bad-h.launch.yaml");
     writeFileSync(badHarnessSpec, 'harness: "a b"\navailable: claude:claude-opus-5-5\n', "utf8");
 
-    const assertHeld = (
+    const assertAdmitted = (
       entry: string,
       args: readonly string[],
       extra: Record<string, string | undefined>,
@@ -131,7 +131,8 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
         env: isoEnv(dir, assets, binDir, extra),
       });
       assert.equal(r.status, 0, `${label}: stdout=${r.stdout} stderr=${r.stderr}`);
-      assert.ok(r.stderr.startsWith("note:"), `${label}: ${r.stderr}`);
+      if (args.includes("select")) assert.equal(r.stderr, "", label);
+      else assert.ok(r.stderr.startsWith("note:"), `${label}: ${r.stderr}`);
       assert.equal(existsSync(logFile), true, `${label}: explicit --available runs Python`);
     };
 
@@ -153,20 +154,25 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
         ["colon envId", { T3CODE_THREAD_ID: "t-a", T3_ENVIRONMENT_ID: "env:1" }, []],
         ["slash --harness", {}, ["--harness", "a/b"]],
       ] as const) {
-        assertHeld(
+        assertAdmitted(
           entry,
           [...prefix, ...selArgs, "claude:claude-opus-5-5"],
           extra,
           `${eLabel} ${vLabel} select inline`,
         );
-        assertHeld(
+        assertAdmitted(
           entry,
           [...prefix, ...escArgs, "--available", `@${partialTxt}`],
           extra,
           `${eLabel} ${vLabel} escalate @txt`,
         );
-        assertHeld(entry, [...prefix, ...lcArgs], extra, `${eLabel} ${vLabel} land-check inline`);
-        assertHeld(
+        assertAdmitted(
+          entry,
+          [...prefix, ...lcArgs],
+          extra,
+          `${eLabel} ${vLabel} land-check inline`,
+        );
+        assertAdmitted(
           entry,
           [...prefix, "launch", partialSpec],
           extra,
@@ -175,13 +181,13 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
       }
 
       // (b) valid session + launch --harness "a b" or spec harness "a b" + partial list
-      assertHeld(
+      assertAdmitted(
         entry,
         ["launch", "--harness", "a b", "--available", "claude:claude-opus-5-5", partialSpec],
         { T3CODE_THREAD_ID: "t-b" },
         `${eLabel} launch --harness "a b"`,
       );
-      assertHeld(
+      assertAdmitted(
         entry,
         ["launch", badHarnessSpec],
         { T3CODE_THREAD_ID: "t-b" },
@@ -189,13 +195,13 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still holds partial lists (in
       );
 
       // (c) invalid env + partial @caps.json -> HOLD through offeredPairs check
-      assertHeld(
+      assertAdmitted(
         entry,
         [...selArgs, `@${partialCaps}`],
         { T3CODE_THREAD_ID: "t-c", T3_ENVIRONMENT_ID: "env:1" },
         `${eLabel} colon envId + partial @caps.json`,
       );
-      assertHeld(
+      assertAdmitted(
         entry,
         [...escArgs, "--available", `@${partialCaps}`],
         { AGENT_ORCHESTRATION_HARNESS: "my harness" },

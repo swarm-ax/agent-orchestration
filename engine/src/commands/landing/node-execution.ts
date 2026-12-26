@@ -1,16 +1,18 @@
 // B7a P9a: Node Admission, Queue, Status, OneCall, Finish, Advice ports & reviewFix (#617).
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 
 import { assetsPath, parseAssets } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import * as state from "../../state-store/entry.ts";
 import { toplevel } from "../ledger/log-repo.ts";
-import { Defer } from "../review/report-text.ts";
+import { Defer, deferralReason } from "../review/node-round-helpers.ts";
 import { readPolicy } from "../selection/io.ts";
-import { deferralReason } from "../shared/result.ts";
 import { optStr, orchCommand, type LandArgs } from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import * as nf from "./node-forge.ts";
 
+export const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
+export const INVALID_RISK_PATH = pythonRegex(String.raw`^[/~]|[{},\\]|\s|\.\.|\*\*\*|:|\[\]|\]\(`);
 const URL_KEY = pythonRegex(String.raw`\Ahttps?:-`, "i");
 const FIX_TAIL =
   ' --from-report "$REVIEW_REPORT_FILE" --run-id "$REVIEW_RUN_ID"' +
@@ -171,7 +173,9 @@ export const nodeFinishPorts = (
   a: LandArgs,
   d: f.DecidedAssets,
   rc?: f.RecheckPorts,
+  closing?: f.ClosingPorts,
 ): f.FinishPorts => ({
+  ...(closing ? { closing } : {}),
   ...adv(o),
   queue: nodeQueuePorts(o, a, d),
   oneCall: nodeOneCallPorts(o, a, d, rc),
@@ -180,3 +184,55 @@ export const nodeFinishPorts = (
   queueGithub: f.queueWithGithub,
   queueExecutable: f.queueWithExecutable,
 });
+
+// S1b retention rules for S1a stores. Recheck the cursor inside the transaction.
+function pruneLineageIfDue(store: state.StateStore, now: number): void {
+  const day = 86_400_000;
+  const due = () =>
+    !store.db
+      .prepare(
+        "SELECT 1 FROM rollup_cursors WHERE stream_name='lineage_prune' AND updated_at_ms > ?",
+      )
+      .get(now - day);
+  if (!due()) return;
+  const cutoff = now - 90 * day;
+  store.tx((db) => {
+    if (!due()) return;
+    db.prepare(
+      "DELETE FROM certified_blobs WHERE rowid IN (SELECT rowid FROM certified_blobs WHERE verified_head_sha LIKE '%!' AND created_at_ms < ? LIMIT 500)",
+    ).run(now - 30 * day);
+    db.prepare(
+      "DELETE FROM certified_blobs WHERE rowid IN (SELECT rowid FROM certified_blobs WHERE created_at_ms < ? LIMIT 500)",
+    ).run(cutoff);
+    db.prepare(
+      "DELETE FROM pr_lineage WHERE rowid IN (SELECT p.rowid FROM pr_lineage p WHERE p.updated_at_ms < ? AND NOT EXISTS (SELECT 1 FROM pr_lineage a WHERE a.repo=p.repo AND a.lineage_id=p.lineage_id AND a.updated_at_ms >= ?) LIMIT 500)",
+    ).run(cutoff, cutoff);
+    db.prepare(
+      "INSERT INTO rollup_cursors(stream_name,last_seq,updated_at_ms) VALUES('lineage_prune',0,?) ON CONFLICT(stream_name) DO UPDATE SET updated_at_ms=excluded.updated_at_ms",
+    ).run(now);
+  });
+  if ((statSync(store.path + "-wal", { throwIfNoEntry: false })?.size ?? 0) > 4 * 1024 * 1024)
+    store.db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+}
+
+export function nodeLineageWriter(
+  o: nf.NodeLandingEnv,
+  lp: string,
+): f.MergedLineagePorts["writer"] {
+  return () => {
+    const path = state.resolveLineageStorePath({ env: o.env, cwd: o.cwd, ledgerPath: lp });
+    const off = (reason: string) => ({ ok: false as const, reason, detail: "" });
+    if (path.kind === "off") return off(path.reason);
+    if (path.kind !== "path" || path.path.endsWith(".lock.sqlite"))
+      return off("state-store-unavailable");
+    const opened = state.openOrCreateLineageStore(path.path, { busyTimeoutMs: 750 });
+    if (opened.kind !== "ok")
+      return off(opened.reason === "unsafe-dir" ? "state-store-unavailable" : opened.reason);
+    try {
+      pruneLineageIfDue(opened.store, Date.now());
+    } catch {
+      // Retention is best-effort. The recorder owns the store and closes it after the write.
+    }
+    return { ok: true as const, store: opened.store };
+  };
+}

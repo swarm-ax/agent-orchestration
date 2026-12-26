@@ -161,7 +161,7 @@ void test("§5.6: $CROSS_FAMILY_OFFERS produces 0 holds and 0 notes with and wit
   });
 });
 
-void test("§5.6: real missing sibling exits 0 matching Python with exactly 1 note on stderr", () => {
+void test("select with an omitted sibling or discovery pool matches Python byte for byte", () => {
   withTemp((dir) => {
     const assets = join(dir, "assets.yaml");
     writeFileSync(assets, MULTI_HARNESS_ASSETS, "utf8");
@@ -195,15 +195,74 @@ void test("§5.6: real missing sibling exits 0 matching Python with exactly 1 no
             `cache=${withCache} ${engine} ${label}: out=${res.stdout} err=${res.stderr}`,
           );
           assert.equal(res.stdout, py.stdout, `cache=${withCache} ${engine} ${label}: stdout`);
-          const notes = noteLines(res.stderr);
-          assert.equal(
-            notes.length,
-            1,
-            `cache=${withCache} ${engine} ${label}: expected 1 note, got stderr=${JSON.stringify(res.stderr)}`,
-          );
-          assert.ok((notes[0] ?? "").includes("claude_alt"), notes[0]);
+          assert.equal(res.stderr, py.stderr, `cache=${withCache} ${engine} ${label}: stderr`);
         }
       }
+    }
+  });
+});
+
+void test("item select with explicit offers matches Python with an omitted sibling or disabled pool", () => {
+  withTemp((dir) => {
+    const assets = join(dir, "assets.yaml");
+    const ledger = join(dir, "ledger.jsonl");
+    writeFileSync(assets, MULTI_HARNESS_ASSETS, "utf8");
+    const base = isoEnv(dir, assets);
+    writeCache(base, MULTI_HARNESS_ASSETS, [
+      { id: "claude", can_run_child: true, models: ["claude-opus-5-5"] },
+      { id: "claude_alt", can_run_child: true, models: ["claude-opus-5-5"] },
+      { id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] },
+      { id: "antigravity", can_run_child: false, models: [] },
+    ]);
+    const review = ["--role", "reviewer", "--implementer", "gpt-6-2-sol"];
+    const cases = [
+      ["single review pool", "claude:claude-opus-5-5", review],
+      [
+        "review with repo flags",
+        "claude:claude-opus-5-5",
+        [...review, "--repo", "orchard", "--repo-dir", dir],
+      ],
+      [
+        "review with rubric",
+        "claude:claude-opus-5-5",
+        [
+          ...review,
+          "--rubric",
+          "size=1,uncertainty=1,deps=0,consequences=1,verification=1,coordination=0",
+        ],
+      ],
+      [
+        "all runnable review pools",
+        "claude:claude-opus-5-5,claude_alt:claude-opus-5-5,codex:gpt-6-2-sol",
+        review,
+      ],
+      ["implementer with omitted pools", "claude:claude-opus-5-5", ["--role", "implementer"]],
+    ] as const;
+    for (const [name, offers, flags] of cases) {
+      const args = [
+        "select",
+        "--available",
+        offers,
+        "--complexity",
+        "standard",
+        "--risk",
+        "low",
+        "--ref",
+        "item-17",
+        "--run-id",
+        "1234567890abcdef1234567890abcdef",
+        ...flags,
+      ];
+      writeFileSync(ledger, "");
+      const py = runPy(args, dir, base);
+      assert.equal(py.status, 0, `${name}: ${py.stdout}${py.stderr}`);
+      writeFileSync(ledger, "");
+      const engine = runEntry(NATIVE, args, dir, { ...base, AO_ENGINE: "ts" });
+      assert.deepEqual(
+        [engine.status, engine.stdout, engine.stderr],
+        [py.status, py.stdout, py.stderr],
+        name,
+      );
     }
   });
 });
@@ -333,7 +392,7 @@ void test("§5.6: selectItem preserves offlineNote on exit 0 and end-to-end thro
 
     // 2. End-to-end through scripts/orch launcher/shim:
     //    - $CROSS_FAMILY_OFFERS -> exit 0, 0 notes, matches Python
-    //    - real missing sibling -> exit 0, 1 note, matches Python stdout
+    //    - omitted sibling -> exit 0, matches both Python streams
     //    - invalid flags & args after `--` -> match Python exit 2, 0 notes
     //    - released check -> isolated, no discover output, no cache write
     const shimEnv = isoEnv(dir, assets, {
@@ -381,7 +440,7 @@ void test("§5.6: selectItem preserves offlineNote on exit 0 and end-to-end thro
     const pySib = runPy(sibArgs, dir, shimEnv);
     assert.equal(shimSib.status, 0, `${shimSib.stdout}\n${shimSib.stderr}`);
     assert.equal(shimSib.stdout, pySib.stdout);
-    assert.equal(noteLines(shimSib.stderr).length, 1, shimSib.stderr);
+    assert.equal(shimSib.stderr, pySib.stderr);
 
     for (const badArgs of [
       ["select", "--bogus", "--available", "claude:claude-opus-5-5"],

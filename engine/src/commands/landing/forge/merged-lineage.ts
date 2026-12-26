@@ -59,6 +59,7 @@ const OFF = new Map<string, string>([
   ["state-store-unavailable", "the state store cannot be opened"],
   ["state-store-error", "the state store failed"],
 ] satisfies [NoLineageReason, string][]);
+OFF.set("state-store-locked", "the state store is locked");
 
 type Stage = "closing" | "open" | "range" | "clock" | "write";
 const FAILED: Readonly<Record<Stage, string>> = {

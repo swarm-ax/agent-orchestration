@@ -485,3 +485,104 @@ void test("nodeReviewEvidence, nodeReviewApproval, and nodeApprovedLanding enfor
     assert.equal(h2[0]?.r, "why");
   });
 });
+
+void test("tipFields retains typed landing policy and defers malformed fields", () => {
+  withTmp((dir) => {
+    const { env } = makeEnv(dir);
+    const facts = nodePreflightFacts(env, {
+      repoDir: dir,
+      assets: EMPTY_ASSETS,
+      ledgerPath: join(dir, "ledger.jsonl"),
+      emit: env.out,
+    });
+    const read = (body: string) => {
+      writeFileSync(join(dir, "AGENTS.md"), "## Orchestration\n" + body + "\n");
+      return facts.identityPolicy(null);
+    };
+    const fields = {
+      "High risk": "src/**; class:auto-activating",
+      "Review-options": { max_rounds: 4 },
+      "Skill-version": ">=0.1.0",
+      "Merged-result check": ["make", "test"],
+      "Publish-mode": "ready+hold",
+      Worktrees: { retire: "advise" },
+      "Owner-language": "en",
+      Ledger: { usage_enabled: true },
+    };
+    const body = Object.entries(fields)
+      .map(([k, v]) => `- ${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
+      .join("\n");
+    assert.deepEqual(read(body), {
+      ...fields,
+      "High risk": [
+        { kind: "glob", value: "src/**" },
+        { kind: "class", value: "auto-activating" },
+      ],
+    });
+    for (const line of [
+      'Merged-result check: [""]',
+      'Review-options: {"max_rounds":0}',
+      "Skill-version: >=999999.0.0",
+      "Publish-mode: invalid",
+      'Ledger: {"usage_enabled":"true"}',
+      'Worktrees: {"retire":"invalid"}',
+      "High risk: ../unsafe/**",
+    ])
+      assert.throws(() => read("- " + line), Defer);
+  });
+});
+
+void test("invalid policy values defer before landing, including malformed glob ranges", () => {
+  withTmp((dir) => {
+    const { env } = makeEnv(dir);
+    const facts = nodePreflightFacts(env, {
+      repoDir: dir,
+      assets: EMPTY_ASSETS,
+      ledgerPath: join(dir, "ledger.jsonl"),
+      emit: env.out,
+    });
+    const read = (line: string) => {
+      writeFileSync(join(dir, "AGENTS.md"), "## Orchestration\n- " + line + "\n");
+      return facts.identityPolicy(null);
+    };
+    const signal = "status:review/cross-family/<PR>";
+    assert.deepEqual(read("Review-signal: " + signal), { "Review-signal": signal });
+    const invalid = [
+      "src/[z-a]",
+      "~root",
+      "src/a,b",
+      "src/a b",
+      "source:a b",
+      "src/[a](b)",
+      "src/[",
+      "src/]",
+      "src/[]",
+      "src/(a;b)",
+      "src/[a;b]",
+      "src/`a;b`",
+      "source:~x",
+    ].map((v) => "High risk: " + v);
+    invalid.push(
+      "Skill-version:",
+      "Skill-version: >=0.1.0\n- Skill-version: >=0.2.0",
+      "Review-signal: status:review/cross-family/123",
+      "Review-signal: status:",
+      "Owner-language: en-K",
+      'Worktrees: {"advise_over":2147483648}',
+      'Ledger: {"usage_max_rows":2147483648}',
+    );
+    const accepted = invalid.filter((line) => {
+      try {
+        read(line);
+        return true;
+      } catch (error) {
+        return !(error instanceof Defer);
+      }
+    });
+    assert.deepEqual(accepted, []);
+    assert.deepEqual(read("Owner-language: es-419"), { "Owner-language": "es-419" });
+    assert.deepEqual(read('Worktrees: {"advise_over":2147483647}'), {
+      Worktrees: { advise_over: 2147483647 },
+    });
+  });
+});

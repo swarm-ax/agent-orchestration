@@ -162,7 +162,7 @@ function assertMatchesPython(
   return actual;
 }
 
-function assertSiblingHeld(
+function assertSilentSelectDeferral(
   entry: string,
   args: readonly string[],
   fx: Fx,
@@ -175,11 +175,7 @@ function assertSiblingHeld(
     PATH: `${fx.binDir}:${process.env.PATH ?? ""}`,
   });
   assert.equal(r.status, 0, `${label}: stdout=${r.stdout} stderr=${r.stderr}`);
-  assert.ok(
-    r.stderr.includes("active sibling account(s) omitted from discovery: claude_extra"),
-    `${label}: ${r.stderr}`,
-  );
-  assert.ok(r.stderr.startsWith("note:"), `${label}: ${r.stderr}`);
+  assert.equal(r.stderr, "", label);
   assert.equal(existsSync(fx.logFile), true, `${label}: explicit --available runs Python`);
 }
 
@@ -216,12 +212,12 @@ void test("row 1 (F5): default has sibling, --assets X without it dispatches as 
   });
 });
 
-void test("row 2 (F5 false pass): default without sibling, --assets X with it holds as sibling omission", () => {
+void test("row 2 (F5): --assets with a sibling pool defers silently", () => {
   withFixtures((fx) => {
     for (const engine of ENGINES) {
       const env = isoEnv(fx.dir, fx.noSib, { AO_ENGINE: engine });
       for (const [eLabel, entry] of ENTRIES)
-        assertSiblingHeld(
+        assertSilentSelectDeferral(
           entry,
           ["select", "--assets", fx.sib, ...SELECT_AVAIL],
           fx,
@@ -246,7 +242,7 @@ void test("row 3 (F5): --assets=X form behaves identically to --assets X in both
           `row3 dispatch ${engine} ${eLabel}`,
         );
         assert.equal(ok.status, 0);
-        assertSiblingHeld(
+        assertSilentSelectDeferral(
           entry,
           ["select", `--assets=${fx.sib}`, ...SELECT_AVAIL],
           fx,

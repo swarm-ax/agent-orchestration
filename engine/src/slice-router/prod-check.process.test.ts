@@ -53,6 +53,8 @@ function scenario(
         assert.equal(result.status, 0, result.stderr);
       };
       run("init", "-q", "-b", "main");
+      run("config", "maintenance.auto", "false");
+      run("config", "gc.auto", "0");
       run(
         "-c",
         "user.name=Test",

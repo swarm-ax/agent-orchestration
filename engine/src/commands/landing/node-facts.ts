@@ -5,23 +5,21 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { GIT_TIMEOUT_CODE, runGit, spawnExec, type YamlMap } from "../../core/entry.ts";
 import { repoOf } from "../ledger/log-repo.ts";
 import * as rev from "../review/entry.ts";
-import { Defer, defer, nowIso } from "../review/node-round-helpers.ts";
+import { Defer, defer, nowIso, installedVersion } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
-
+import { defaultClosing } from "./node-reviews.ts";
 type Env = p9a.NodeLandingEnv;
 type Emit = (l: string) => void;
-const PL = "Repo-name Land Implement Review PR Evidence Verification Checkpoints Conversations";
+const PL = "Land Implement Review PR Evidence Verification Checkpoints Conversations";
 const PLAIN = new Set(PL.split(" "));
 const CH: Record<string, string> = { "Merge-queue": "on off" };
 CH["Merge-queue-checks"] = "auto before-enqueue in-queue";
 CH["Review-attest"] = "reviewer orchestrator-with-run-id";
 const GP = "--no-replace-objects -c core.fsmonitor=false -c core.hooksPath=/dev/null".split(" ");
 const GE = { GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" };
-const NO_CL: f.ClosingPorts = { reviewRows: () => [], recorder: { record: () => undefined } };
-const noStore = (e: p9a.Env) =>
-  (e["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "" ? defer("state-store") : NO_CL;
+CH["Publish-mode"] = "draft+hold ready+hold queue-on-publish";
 const E0 = { errors: [] as string[], invalidFields: [] as string[], sourceRel: null };
 const ET: ld.TipPolicy = { ...E0, fields: {}, parsed: {}, warnings: [], skillHold: null };
 const plain = (v: f.PyJson): ld.Json => {
@@ -68,17 +66,104 @@ export function missingTarget(o: Env, root: string, a: ld.LandArgs): string {
   return repos.size === 1 ? ld.landCheckCommand(a, ["--target", `${[...repos][0]}#${tail}`]) : fb;
 }
 
+function validOption(key: string, name: string, v: f.PyJson): boolean {
+  if (key === "Review-options") return rev.REVIEW_OPTION_CHECKS[name]?.(v) === true;
+  const integer = typeof v === "number" && Number.isInteger(v) && v <= 2 ** 31 - 1;
+  if (key === "Worktrees") {
+    if (name === "retire") return v === "advise" || v === "auto" || v === "off";
+    return integer && v >= 0;
+  }
+  if (name === "usage_enabled") return typeof v === "boolean";
+  if (name === "daily_min_ratio") {
+    const ratio = v instanceof f.PyFloat ? v.value : v;
+    return typeof ratio === "number" && ratio >= 0 && ratio <= 1;
+  }
+  if (["usage_max_rows", "usage_source_bytes", "daily_min_baseline_rows"].includes(name))
+    return integer && v > 0;
+  return false;
+}
+
+// highRiskRules splits at every semicolon. Each fragment must stand on its own.
+function standalone(value: string): boolean {
+  let [paren, bracket, tick] = [0, 0, false];
+  for (const c of value) {
+    if (c === "`") tick = !tick;
+    if (tick) continue;
+    if (c === "(") paren++;
+    if (c === ")") paren--;
+    if (c === "[") bracket++;
+    if (c === "]") bracket--;
+    if (paren < 0 || bracket < 0) return false;
+  }
+  return !tick && paren === 0 && bracket === 0;
+}
+
+function riskRules(raw: string): ld.Json {
+  const [k, rules] = ["High risk", rev.highRiskRules(raw)];
+  for (const { kind, value } of rules) {
+    if (!value || !standalone(value)) return defer(k);
+    if (kind === "class") continue;
+    if (kind === "glob" && value.includes("`")) return defer(k);
+    if (p9a.INVALID_RISK_PATH.test(value) || (kind === "source" && rev.hasGlobMagic(value)))
+      return defer(k);
+    try {
+      if (kind === "glob") rev.globRegExp(value);
+    } catch {
+      return defer(k);
+    }
+  }
+  return rules;
+}
+
+function skillRequirement(raw: string): string {
+  const [parts, actual] = [raw.slice(2).split("."), installedVersion().split(".")];
+  const valid = parts.every(
+    (x) => Number.isSafeInteger(Number(x)) && Number(x) >= 0 && String(Number(x)) === x,
+  );
+  if (!raw.startsWith(">=") || parts.length !== 3 || !valid) return defer("Skill-version");
+  const diff = parts.findIndex((x, i) => x !== actual[i]);
+  return diff < 0 || Number(parts[diff]) < Number(actual[diff]) ? raw : defer("Skill-version");
+}
+
+function extendedField(k: string, raw: string): ld.Json {
+  if (k === "Repo-name") return ld.validRepoName(raw) ? raw : defer(k);
+  if (k === "High risk") return riskRules(raw);
+  if (k === "Owner-language") return p9a.OWNER_LANGUAGE.test(raw) ? raw : defer(k);
+  if (k === "Skill-version") return skillRequirement(raw);
+  if (k === "Merged-result check") {
+    let value: ld.Json;
+    try {
+      value = plain(f.pyJsonLoads(raw, true));
+    } catch {
+      return defer(k);
+    }
+    if (
+      Array.isArray(value) &&
+      value.length > 0 &&
+      value.every((s) => typeof s === "string" && s !== "" && !s.includes("\0"))
+    )
+      return value as string[];
+  }
+  if (["Review-options", "Worktrees", "Ledger"].includes(k)) {
+    const pair = rev.typed(k, raw);
+    if (!pair || pair[1]) return defer(k);
+    if ([...pair[0]].some(([name, v]) => !validOption(k, name, v))) return defer(k);
+    return plain(pair[0]);
+  }
+  return defer(`tip ${k}`);
+}
 function tipFields(p: ReturnType<typeof rev.policyAtCommit>): ld.TipPolicy {
   if (!p.found) return ET;
+  if (p.invalidFields.has("Skill-version")) defer("Skill-version");
   const parsed: Record<string, ld.Json> = {};
   for (const [k, raw] of p.fields) {
-    const sig = k === "Review-signal" && (raw === "none" || raw.startsWith("status:"));
+    const sig = k === "Review-signal" && ld.reviewSignal(raw) !== undefined;
     if (PLAIN.has(k) || sig || CH[k]?.split(" ").includes(raw) === true) parsed[k] = raw;
-    else defer(`tip ${k}`);
+    else parsed[k] = extendedField(k, raw);
   }
   const [errors, invalidFields] = [[...p.errors], [...p.invalidFields]];
   const r = { errors, invalidFields, sourceRel: p.source ?? null };
-  return { ...ET, ...r, fields: Object.fromEntries(p.fields), parsed, warnings: [...p.warnings] };
+  return { ...ET, ...r, fields: Object.fromEntries(p.fields), parsed };
 }
 
 function readTip(d: string, t: string, g: rev.Git, to: boolean): ld.TipPolicy | null {
@@ -130,7 +215,8 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     };
   };
   const sel = () => tipFields(rev.selectedPolicy(d, true, { ...env })[1]);
-  const st = (a: ld.LandArgs) => p9a.nodeStatusPorts(o, a, opts.closing ?? noStore(env));
+  const st = (a: ld.LandArgs) =>
+    p9a.nodeStatusPorts(o, a, opts.closing ?? defaultClosing(o, lp, d));
   return {
     target: nodeTargetReader(o, d, as, out),
     reconcileMergedReceipt: (a) => f.reconcileMergedGithubReceipt(st(a), a, d),
@@ -151,6 +237,9 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
 export type NodePolicyFactsOptions = Record<"repoDir" | "ledgerPath", string> &
   Record<"assets" | "rawAssets", YamlMap> & { a: ld.LandArgs; targetPolicy: ld.JsonObject };
 
+export const logRepo = (o: Env, cwd: string, aliases: ld.Aliases): string =>
+  repoOf("", { cwd, env: o.env }, (n) => ld.aliasRepo(n, aliases) ?? n);
+
 export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.PolicyFacts {
   const { a, repoDir: d, assets: as, targetPolicy: tp, ledgerPath: lp } = opts;
   const git = nodeCheckoutGit(o, d);
@@ -159,7 +248,7 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
     now: () => new Date(nowIso(a["now"])),
     projectRepoName: () => rev.projectRepoName(d) ?? null,
     isWorkTree: () => git(["rev-parse", "--is-inside-work-tree"]).text.trim() === "true",
-    logRepo: (al) => repoOf("", { cwd: d, env: o.env }, (n) => ld.aliasRepo(n, al) ?? n),
+    logRepo: (al) => logRepo(o, d, al),
     checkoutIdentity: (baseTip, aliases) => {
       const ci = rev.checkoutIdentity(d, { baseTip, aliases, includeInferred: true }, git);
       return { names: [...ci.names], inferred: [...ci.inferred] };

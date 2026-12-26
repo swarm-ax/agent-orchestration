@@ -45,6 +45,7 @@ export const PORTED_COMMANDS: readonly string[] = [
   "check",
   "operator-turn",
   "prod-check",
+  "status",
 ];
 
 /** Release exclusions: ported commands kept on Node until their native compiler gaps clear. */
