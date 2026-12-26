@@ -269,6 +269,49 @@ void test("ID11b: BOM with LF holds before Git", () => {
     assert.equal(readFileSync(tsLedger, "utf8"), seed);
   }
 });
+void test("BOM ledger defers before target inspection can lose Python warnings", () => {
+  const { cwd, git, base, head } = makeRepo();
+  git("remote", "remove", "origin");
+  for (const seed of ["\ufeff\n", '\ufeff{"event":"usage"}\n']) {
+    const { env, assets, tsLedger, gitCalls } = makeBox("", seed);
+    const args = [
+      "--ref",
+      "PR-1",
+      "--result",
+      "clean",
+      "--run-id",
+      "r9",
+      "--base",
+      base,
+      "--head",
+      head,
+      "--evidence",
+      "ev1",
+      "--repo-dir",
+      cwd,
+      "--assets",
+      assets,
+      "--ledger",
+      tsLedger,
+      "--now",
+      NOW,
+    ];
+    const py = runPython(cwd, args, env);
+    assert.equal(py.rc, 3, py.stdout);
+    assert.ok(py.stdout.startsWith("warning: target unknown:"), py.stdout);
+    assert.ok(
+      py.stdout.includes("\naction: hold review; repair malformed review ledger row"),
+      py.stdout,
+    );
+    const before = gitCalls();
+    assert.deepEqual(runReviewRoundCommand(args, { cwd, env }), {
+      status: "defer",
+      reason: "malformed review ledger",
+    });
+    assert.deepEqual(gitCalls(), before);
+    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+  }
+});
 void test("ID11c: CRLF defers before Git even with a BOM", () => {
   const { cwd } = makeRepo();
   for (const seed of ["\ufeff\r\n", prior + "\r\n"]) {
