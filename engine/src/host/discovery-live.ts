@@ -18,10 +18,9 @@ export function profileFor(assets: YamlMap | undefined, h: string): YamlMap | un
   const row = rows instanceof Map ? rows.get(h) : undefined;
   return row instanceof Map ? row : undefined;
 }
-export function exportPath(env: DiscoveryEnv, profile: YamlMap | undefined): string | undefined {
-  const override = env.AO_HARNESS_DISCOVERY_FILE?.trim() ?? "";
-  const path = override !== "" ? override : profile?.get("discovery_file");
-  return typeof path === "string" && path.trim() !== "" ? path : undefined;
+export function exportPath(env: DiscoveryEnv): string | undefined {
+  const path = env.AO_HARNESS_DISCOVERY_FILE?.trim() ?? "";
+  return path === "" ? undefined : path;
 }
 export function readExport(path: string, cwd: string): string | undefined {
   const full = resolve(cwd, path);
@@ -94,13 +93,12 @@ export function setupNote(
 ): string {
   if (h !== "t3") return "";
   const profile = profileFor(assets, h);
-  if (exportPath(env, profile) !== undefined || profile?.has("discovery_command") === true)
-    return "";
+  if (exportPath(env) !== undefined || profile?.has("discovery_command") === true) return "";
   try {
     const path = discoveryCachePath({ env, cwd, harness: h, environmentId: env.T3_ENVIRONMENT_ID });
     if (readDiscoveryCache(path) || hasDiscoveryHook(env)) return "";
     return (
-      'note: register this PostToolUse command once for t3 discovery: "' +
+      'note: set AO_HARNESS_DISCOVERY_FILE to the harness export or register this PostToolUse command once for t3 discovery: "' +
       skillFile("scripts/orch") +
       '" discover --hook\n'
     );

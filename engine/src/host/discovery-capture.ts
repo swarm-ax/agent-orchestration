@@ -116,15 +116,18 @@ function localCodexPool(assets: YamlMap | undefined) {
 }
 
 type CaptureResult = { source: "cli" | "declared" | "harness"; text: string } | undefined;
+function inferredProfile(opts: Capture): CaptureResult {
+  const pools = activePools(opts.assets, opts.harness);
+  if (opts.harness === "gemini" && pools.length === 0)
+    pools.push(...activePools(opts.assets, "antigravity"));
+  if (pools.length !== 1 || pools[0] === undefined) return;
+  const models = profileModels(opts.harness === "claude" ? "anthropic" : "google", opts);
+  if (models.length) return { source: "declared", text: singlePool(pools[0], models) };
+  return undefined;
+}
 function captureProfile(opts: Capture, profile: YamlMap | undefined): CaptureResult {
-  if (!profile && ["claude", "antigravity", "gemini"].includes(opts.harness)) {
-    const pools = activePools(opts.assets, opts.harness);
-    if (opts.harness === "gemini" && pools.length === 0)
-      pools.push(...activePools(opts.assets, "antigravity"));
-    if (pools.length !== 1 || pools[0] === undefined) return;
-    const models = profileModels(opts.harness === "claude" ? "anthropic" : "google", opts);
-    if (models.length) return { source: "declared", text: singlePool(pools[0], models) };
-  }
+  if (!profile && ["claude", "antigravity", "gemini"].includes(opts.harness))
+    return inferredProfile(opts);
   const configured = profile?.get("providers");
   const pool =
     configured instanceof Map && configured.size === 1 ? [...configured.keys()][0] : undefined;
@@ -151,7 +154,7 @@ export function captureDiscovery(opts: Capture): CaptureResult {
   if (opts.env.AO_OFFLINE === "1" || opts.env.AO_ENGINE === "python") return undefined;
   try {
     const profile = profileFor(opts.assets, opts.harness);
-    const path = exportPath(opts.env, profile);
+    const path = exportPath(opts.env);
     if (path !== undefined) {
       const text = readExport(path, opts.cwd);
       return text === undefined ? undefined : { source: "harness", text };

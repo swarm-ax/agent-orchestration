@@ -93,7 +93,7 @@ export const extractFlag = (argv: readonly string[], name: string): string | und
 export const missingCacheAction = (h: string | undefined, env: DiscoveryEnv = {}): string =>
   hasDiscoveryHook(env)
     ? `action: call orchestrator_capabilities (unfiltered) to refresh ${h ?? "harness"} discovery automatically, then rerun select`
-    : `action: configure a PostToolUse hook (scripts/orch discover --hook) or harnesses.${h ?? "harness"}.discovery_file once (references/harness-settings.md), or pass --available for this call`;
+    : `action: configure a PostToolUse hook (scripts/orch discover --hook) or set AO_HARNESS_DISCOVERY_FILE to the harness export, or pass --available for this call`;
 function issueAction(
   i: DiscoveryIntegrityIssue,
   cmd?: string,
@@ -359,19 +359,23 @@ function skipOmitted(cmd: string, argv: readonly string[], ctx: Ctx): boolean {
     !hasFlag(argv, "--implementer")
   );
 }
+function needsRefresh(ctx: Ctx, fallback: string, fresh: boolean): boolean {
+  if (ctx.attempted || ctx.cross) return false;
+  if (exportPath(ctx.env) !== undefined) return true;
+  if (fresh) return false;
+  const profile = profileFor(ctx.assets, ctx.h ?? fallback);
+  return (
+    profile?.has("discovery_command") === true ||
+    profile?.has("discovery_profile") === true ||
+    ["codex", "claude", "antigravity", "gemini"].includes(ctx.h ?? "")
+  );
+}
 function cacheHit(ctx: Ctx, cmd: string): DiscoveryAdmission | undefined {
   const { ex, path } = ctx;
   if (ex === undefined || path === undefined) return undefined;
   const fresh = disc.isDiscoveryCacheFresh(ex, { now: ctx.now, assets: ctx.assets });
-  const profile = profileFor(ctx.assets, ctx.h ?? ex.harness);
   const offline = ctx.env.AO_OFFLINE === "1";
-  const live = exportPath(ctx.env, profile) !== undefined;
-  const auto =
-    live ||
-    profile?.has("discovery_command") === true ||
-    profile?.has("discovery_profile") === true ||
-    ["codex", "claude", "antigravity", "gemini"].includes(ctx.h ?? "");
-  if (!offline && !ctx.attempted && !ctx.cross && (live || (!fresh && auto)))
+  if (!offline && needsRefresh(ctx, ex.harness, fresh))
     return cmd === "select" ? undefined : { kind: "passthrough", refresh: true };
   const pairs =
     fresh || usable(ex, ctx.assets, ctx.now, offline)

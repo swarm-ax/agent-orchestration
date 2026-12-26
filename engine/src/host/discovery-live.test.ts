@@ -67,13 +67,11 @@ void test("harness export is re-read and refuses links and oversized files", (t)
   writeFileSync(path, data.replace('"m"', '"next"'));
   prepareBridgeArgv(["select", "--complexity", "standard", "--risk", "low"], opts);
   assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["pool:next"]);
-  writeFileSync(box.assets, "harnesses: {t3: {discovery_file: export}}\n");
-  assert.equal(runDiscover(["--capture"], box).exitCode, 0);
   writeFileSync(path, data + " ".repeat(1 << 20));
-  assert.equal(runDiscover(["--capture"], box).exitCode, 1);
+  assert.equal(runDiscover(["--capture"], opts).exitCode, 1);
   rmSync(path);
   symlinkSync(box.cache, path);
-  assert.equal(runDiscover(["--capture"], box).exitCode, 1);
+  assert.equal(runDiscover(["--capture"], opts).exitCode, 1);
 });
 for (const h of ["claude", "antigravity", "gemini"])
   void test("unambiguous declared " + h, (t) => {
@@ -114,6 +112,7 @@ void test("check suggests registration only before PostToolUse is configured", (
   };
   check();
   assert.ok(notes.join("").includes('scripts/orch" discover --hook'));
+  assert.ok(notes.join("").includes("AO_HARNESS_DISCOVERY_FILE"));
   mkdirSync(join(box.cwd, ".claude"));
   writeFileSync(
     join(box.cwd, ".claude/settings.json"),

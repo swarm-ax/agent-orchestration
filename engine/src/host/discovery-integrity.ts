@@ -182,6 +182,14 @@ const offeredSet = (pairs: readonly string[], canon: (id: string) => string) =>
     pairs.filter((p) => p.indexOf(":") > 0).map((p) => canon(p.slice(0, p.indexOf(":")).trim())),
   );
 
+function freshCache(
+  cache: DiscoveryCache | undefined,
+  now: Date | undefined,
+  assets: YamlMap | undefined,
+): DiscoveryCache | undefined {
+  return cache !== undefined && isDiscoveryCacheFresh(cache, { now, assets }) ? cache : undefined;
+}
+
 /** Design §2.2 integrity checks: subset, sibling accounts, and no regression against fresher verified cache. */
 export function checkDiscoveryIntegrity(opts: {
   harness?: string | undefined;
@@ -203,11 +211,7 @@ export function checkDiscoveryIntegrity(opts: {
   };
   const canon = (id: string): string =>
     casefold(opts.canonicalProvider !== undefined ? opts.canonicalProvider(id) : id);
-  const fresh =
-    opts.existingCache !== undefined &&
-    isDiscoveryCacheFresh(opts.existingCache, { now: opts.now, assets: opts.assets })
-      ? opts.existingCache
-      : undefined;
+  const fresh = freshCache(opts.existingCache, opts.now, opts.assets);
   const harness = opts.harness ?? opts.candidate?.harness ?? fresh?.harness;
   if (opts.forCacheWrite === true && opts.candidate === undefined)
     issues.push(
