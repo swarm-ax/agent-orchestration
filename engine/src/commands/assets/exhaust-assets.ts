@@ -39,51 +39,6 @@ export function prepareExhaustLines(content: string | undefined, now: string): s
 export const restoreSamples = (lines: readonly string[]): string[] =>
   lines.map((line) => line.replace(QUOTED, "$1$2"));
 
-export type Parsed = { p: string; m: string; vals: Map<string, string> };
-const VALUED =
-  "--run-id --ledger --repo --assets --group --model --ref --now --catalog --schedule --coordination --complexity --risk --available --role --implementer --below-tier".split(
-    " ",
-  );
-const SWITCHES = ["--self", "--ui", "--full"];
-const BAD_EMPTY = ["--group", "--run-id", "--model"];
-function readOption(
-  flag: string,
-  inline: string | undefined,
-  following: string | undefined,
-): string {
-  if (SWITCHES.includes(flag) && inline === undefined) return "true";
-  const value = inline ?? following;
-  if (
-    !VALUED.includes(flag) ||
-    value === undefined ||
-    (inline === undefined && value.startsWith("-"))
-  )
-    deferNow(`flag ${flag}`);
-  if (flag === "--ref" && value.includes("://")) deferNow("--ref URL needs Python");
-  if (value === "" && BAD_EMPTY.includes(flag)) deferNow(`flag ${flag}`);
-  return value;
-}
-
-export function parseArgs(argv: readonly string[]): Parsed {
-  if (argv.some((arg) => arg.includes("\ufffd"))) deferNow("exhaust argument is not UTF-8");
-  const [vals, pos] = [new Map<string, string>(), [] as string[]];
-  for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i] ?? "";
-    if (!token.startsWith("-")) pos.push(token);
-    else {
-      const eq = token.indexOf("=");
-      const flag = eq < 0 ? token : token.slice(0, eq);
-      if (vals.has(flag) && !SWITCHES.includes(flag)) deferNow(`flag ${flag}`);
-      const inline = eq < 0 ? undefined : token.slice(eq + 1);
-      vals.set(flag, readOption(flag, inline, argv[i + 1]));
-      if (inline === undefined && VALUED.includes(flag)) i += 1;
-    }
-  }
-  const p = pos[0] ?? "";
-  if (pos.length !== 2 || p === "" || p !== p.trim()) deferNow("exhaust args");
-  return { p, m: pos[1] ?? "", vals };
-}
-
 const COORDINATION = pythonRegex("^[012]$");
 const NON_ASCII = pythonRegex("[^ -~]");
 const value = (flags: Flags, key: string): string => flags.get(key) ?? "";

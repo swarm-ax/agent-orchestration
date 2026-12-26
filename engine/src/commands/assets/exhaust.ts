@@ -14,7 +14,7 @@ import {
   selectionFlags,
   validateSelection,
   prepareExhaustLines,
-  parseArgs,
+  parseExhaustArgs,
   resolvePoolId,
   restoreSamples,
   shellQuote,
@@ -289,7 +289,7 @@ const runMeta = (
 };
 
 function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
-  const args = parseArgs(argv);
+  const args = parseExhaustArgs(argv);
   const rawNow = args.vals.get("--now");
   if (rawNow === undefined && env.env.TZ !== process.env.TZ) deferNow("TZ mismatch");
   const ts = rawNow === undefined ? R.localStamp(env.now?.() ?? new Date()) : R.flagStamp(rawNow);
