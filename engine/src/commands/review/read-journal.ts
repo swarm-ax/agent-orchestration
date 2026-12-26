@@ -19,7 +19,13 @@ const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
 export type JournalFileRead =
   | { readonly kind: "absent" }
   | { readonly kind: "dangling"; readonly link: string }
-  | { readonly kind: "file"; readonly real: string; readonly bytes: Buffer; readonly hash: string };
+  | {
+      readonly kind: "file";
+      readonly real: string;
+      readonly bytes: Buffer;
+      readonly hash: string;
+      readonly symlink: boolean;
+    };
 export type JournalDirRead =
   | { readonly kind: "absent" }
   | { readonly kind: "dangling"; readonly link: string }
@@ -240,7 +246,13 @@ export class ReadJournal {
       this.#files.set(abs, s);
     }
     if (s.kind === "file")
-      return { kind: "file", real: s.real, bytes: Buffer.from(s.bytes), hash: s.hash };
+      return {
+        kind: "file",
+        real: s.real,
+        bytes: Buffer.from(s.bytes),
+        hash: s.hash,
+        symlink: s.meta[1] !== undefined,
+      };
     return s.kind === "dangling" ? { kind: "dangling", link: s.link } : { kind: "absent" };
   }
   readDir(abs: string): JournalDirRead {

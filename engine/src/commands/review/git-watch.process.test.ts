@@ -148,21 +148,24 @@ void test("G4: config and topology environment overrides defer before any Git ca
   const unexpected = () => {
     throw new Error("Git was invoked");
   };
-  for (const [key, value] of Object.entries({
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_PARAMETERS: "'a.b=c'",
-    GIT_CONFIG_GLOBAL: "/other",
-    GIT_CONFIG_SYSTEM: "/other",
-    GIT_CONFIG_NOSYSTEM: "yes",
-    GIT_DIR: ".git",
-    GIT_WORK_TREE: ".",
-    GIT_COMMON_DIR: ".git",
-    GIT_OBJECT_DIRECTORY: "objects",
-    GIT_ALTERNATE_OBJECT_DIRECTORIES: "objects",
-    HOME: "rel",
-    XDG_CONFIG_HOME: "rel",
-  }))
-    defers(() => watch({ exec: unexpected }, repo, { ...env, [key]: value }));
+  const disallowed = (
+    "GIT_DIR=.git GIT_WORK_TREE=. GIT_COMMON_DIR=.git GIT_CEILING_DIRECTORIES=/tmp " +
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM=1 GIT_NAMESPACE=ns GIT_CONFIG=/other " +
+    "GIT_CONFIG_PARAMETERS='a.b=c' GIT_CONFIG_COUNT=1 GIT_CONFIG_GLOBAL=/other " +
+    "GIT_CONFIG_SYSTEM=/other GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x " +
+    "GIT_OBJECT_DIRECTORY=objects GIT_ALTERNATE_OBJECT_DIRECTORIES=objects " +
+    "GIT_GRAFT_FILE=/other GIT_SHALLOW_FILE=/other GIT_REPLACE_REF_BASE=refs/replace/ " +
+    "GIT_NO_REPLACE_OBJECTS=1 GIT_QUARANTINE_PATH=/other GIT_EXEC_PATH=/other " +
+    "GIT_INDEX_FILE=/other GIT_LITERAL_PATHSPECS=1 GIT_GLOB_PATHSPECS=1 " +
+    "GIT_NOGLOB_PATHSPECS=1 GIT_ICASE_PATHSPECS=1 GIT_ATTR_NOSYSTEM=1 " +
+    "GIT_CONFIG_NOSYSTEM=yes HOME=rel XDG_CONFIG_HOME=rel"
+  ).split(" ");
+  for (const pair of disallowed) {
+    const eq = pair.indexOf("=");
+    defers(() =>
+      watch({ exec: unexpected }, repo, { ...env, [pair.slice(0, eq)]: pair.slice(eq + 1) }),
+    );
+  }
   const mutable = { ...env, GIT_TERMINAL_PROMPT: "0" };
   const journal = watch({}, repo, mutable);
   mutable.GIT_TERMINAL_PROMPT = "1";
@@ -471,9 +474,15 @@ void test("G17: unrelated worktree, object and branch activity preserves both mo
 });
 
 void test("G18: an unborn branch is valid until its first commit", (t) => {
-  const { watch, commit } = fixture(t);
+  const { home, env, git, watch, commit } = fixture(t);
   assert.equal(watch().verify(), true);
   const journal = watch();
   commit();
   assert.equal(journal.verify(), false);
+  const slashed = join(home, "slashed");
+  git(home, "init", "-q", "-b", "feat/x", slashed);
+  assert.equal(watch({}, slashed, env).verify(), true);
+  const jSlashed = watch({}, slashed, env);
+  git(slashed, "commit", "-q", "--allow-empty", "-m", "first");
+  assert.equal(jSlashed.verify(), false);
 });

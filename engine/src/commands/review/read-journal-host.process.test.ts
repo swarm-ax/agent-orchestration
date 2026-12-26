@@ -130,6 +130,42 @@ void test("L19: readFile/readDir absent<->dangling, symlinks, target inode, poli
   });
 });
 
+void test("G20a: readFile reports symlink: false under a symlinked parent and symlink: true for a symlink leaf", () => {
+  withTemp((dir) => {
+    const realState = join(dir, "real-state");
+    const otherState = join(dir, "other-state");
+    const linkState = join(dir, "link-state");
+    mkdirSync(realState);
+    mkdirSync(otherState);
+    writeFileSync(join(realState, "t3.json"), '{"ok":true}\n');
+    writeFileSync(join(otherState, "t3.json"), '{"ok":true}\n');
+    symlinkSync(realState, linkState);
+
+    const viaParent = join(linkState, "t3.json");
+    const jParent = createReadJournal();
+    const readParent = jParent.readFile(viaParent);
+    assert.equal(readParent.kind, "file");
+    assert.equal(readParent.symlink, false);
+    assert.equal(jParent.verify(), true);
+
+    const jRetarget = createReadJournal();
+    const readRetarget = jRetarget.readFile(viaParent);
+    assert.equal(readRetarget.kind, "file");
+    assert.equal(readRetarget.symlink, false);
+    unlinkSync(linkState);
+    symlinkSync(otherState, linkState);
+    assert.equal(jRetarget.verify(), false);
+
+    const leafLink = join(realState, "leaf-link.json");
+    symlinkSync(join(otherState, "t3.json"), leafLink);
+    const jLeaf = createReadJournal();
+    const readLeaf = jLeaf.readFile(leafLink);
+    assert.equal(readLeaf.kind, "file");
+    assert.equal(readLeaf.symlink, true);
+    assert.equal(jLeaf.verify(), true);
+  });
+});
+
 void test("L19b: verify() lstat-first fast path skips rehash on stable stamp and rereads when racy, skewed, or changed", () => {
   withTemp((dir) => {
     const target = join(dir, "assets.yaml");
