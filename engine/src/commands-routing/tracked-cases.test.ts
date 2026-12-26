@@ -1,3 +1,4 @@
+import { planAnswers, planDefers } from "./plan-item-cases.test.ts";
 import type { Case } from "./reviewer-other-cases.test.ts";
 
 const args = [
@@ -44,19 +45,11 @@ const local = [...tracked, "cut-a"];
 const checkout = ["--repo-dir", "."];
 const explicit = ["--run-id", "work-7"];
 
-export function trackedCases(assets: string): {
-  name: string;
-  args: string[];
-  without: string;
-  assets?: string;
-  rows?: Record<string, unknown>[];
-  plan?: string;
-  home?: Record<string, string>;
-  expected?: string;
-}[] {
+export function trackedCases(assets: string): Case[] {
   const base = { without: "--implementer", args };
   return [
     { ...base, name: "tracked implementer receipt" },
+    ...planAnswers,
     {
       ...base,
       name: "repository implementer infers T3 from capabilities",
@@ -393,6 +386,7 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
       reason: "the time zone needs Python",
     },
     { ...base, name: "tracked pause", plan: paused, reason: "a plan may pause this ref" },
+    ...planDefers,
     {
       ...base,
       name: "tracked malformed discovery",

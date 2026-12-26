@@ -493,3 +493,35 @@ for (const { name, change, before, offer, expect, ignored } of cases)
         const { status: exit, stdout, stderr } = p;
         requireFresh(expect, result, taken(b, start, { exit, stdout, stderr }));
       }));
+
+const planned = [...review.map((arg) => (arg === pull ? "seed" : arg)), cross, "--plan"];
+await test("tracked plan absolute path", () =>
+  fixture((b) => {
+    put(garden, plan)(b);
+    const args = [...planned, at(b, garden)];
+    const result = native(b, () => "", runSelect(args, b.env));
+    const { status: exit, stdout, stderr } = pythonSelect(b, args);
+    requireFresh("answer", result, taken(b, "", { exit, stdout, stderr }));
+  }));
+
+for (const [name, change, reason] of [
+  [
+    "closed",
+    add(garden, "\n<!-- orch:closed 2026-01-01 -->\n"),
+    "open plan and stable item ID required",
+  ],
+  ["receipt", put(garden + ".dispatch.json", "{"), "dispatch receipts need Python"],
+  ["slug shadow", put("work/garden", "other"), "selection plan outside the scanned folder"],
+] as const)
+  await test("tracked plan changed before lock: " + name, () =>
+    fixture((b) => {
+      put(garden, plan)(b);
+      const args = [...planned, "garden"];
+      const { reloads, result, start } = race(b, args, "beforeLock", change);
+      assert.equal(reloads, 1);
+      assert.deepEqual(result, { reason });
+      const { status: exit, stdout, stderr } = pythonSelect(b, args);
+      assert.equal(exit, 1);
+      assert.deepEqual(taken(b, start, { exit, stdout, stderr }).rows, []);
+    }),
+  );
