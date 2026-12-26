@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { assetsPath } from "../../core/entry.ts";
+import { repoKey } from "../landing/identity.ts";
 import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
@@ -20,6 +21,9 @@ export interface NodeRoundOptions {
 export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> {
   const { env, cwd, print } = opts;
   const alias = (s: h.RoundAssets) => (n: string) => io.aliasRepo(n, io.repoAliases(s.map)) ?? n;
+  const selected = h.named(a.selection) !== undefined;
+  // A selected round logs the identity established by the binding check.
+  let boundRepo: string | undefined;
   const ledgerFor = (ap: string) => join(dirname(resolve(cwd, ap)), "ledger.jsonl");
   const explicitAssets = h.named(a.assets);
   const ap = () => explicitAssets ?? assetsPath(env, env.HOME ?? "");
@@ -38,10 +42,13 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     target: (root, s, out) => io.nodeTarget(a, root, s, env, out ?? print),
     range: ad.checkoutRange(env),
     logRepo: (root, s) =>
-      h.wrapDefer(() =>
-        ad.repoOf(typeof a.repo === "string" ? a.repo : "", { cwd: root, env }, alias(s)),
-      ),
-    checkoutRepo: (root, s) => h.wrapDefer(() => ad.repoOf("", { cwd: root, env }, alias(s))),
+      selected
+        ? boundRepo
+        : h.wrapDefer(() =>
+            ad.repoOf(typeof a.repo === "string" ? a.repo : "", { cwd: root, env }, alias(s)),
+          ),
+    checkoutRepo: (root, s) =>
+      selected ? boundRepo : h.wrapDefer(() => ad.repoOf("", { cwd: root, env }, alias(s))),
     admissionHold: (repo, path) => {
       const raw = h.isStr(a.ref) ? a.ref : "";
       if (raw.trim() === "") return undefined;
@@ -139,12 +146,25 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       ...(explicitAssets === undefined ? {} : { assetsPath: explicitAssets }),
       cwd,
     }),
-    selection: () => ({
+    selection: (_args, root) => ({
       ap: ap(),
       ledger: ledger(),
       assets: () => (last = h.readAssetsFile(ap())).map,
       now: () => io.parseStamp(h.nowIso(a.now)).micros,
       identity: () => false,
+      matchesRepo: (binding, receipt, assets) =>
+        h.wrapDefer(() => {
+          const aliases = io.repoAliases(assets);
+          const checkout = ad.reviewCheckoutRepo({ cwd: root, env }, aliases);
+          const explicit = h.named(a.repo)?.trim();
+          const matches =
+            checkout !== undefined &&
+            checkout === io.aliasRepo(binding, aliases) &&
+            checkout === io.aliasRepo(receipt, aliases) &&
+            (explicit === undefined || checkout === io.aliasRepo(repoKey(explicit), aliases));
+          boundRepo = matches ? checkout : undefined;
+          return matches;
+        }),
     }),
   };
 }

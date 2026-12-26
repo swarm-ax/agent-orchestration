@@ -19,13 +19,12 @@ import {
 } from "./report.ts";
 import type { FindingCounts, ReportItem } from "./report.ts";
 import { runKey } from "./resolutions.ts";
-import { loadSelection } from "./selection-load.ts";
-import type { SelectionPorts } from "./selection-load.ts";
+import { loadSelection, type SelectionPorts } from "./selection-load.ts";
 
 type Args = Readonly<Record<string, unknown>>;
 /** `_load_selection`'s reads for the round's arguments (A2a's SelectionPorts); a round without
  *  them defers `--selection`. */
-export type SelectionReads = (a: Args) => SelectionPorts;
+export type SelectionReads = (a: Args, root: string) => SelectionPorts;
 
 /** `review_report_contract`: the report headers a reviewer brief asks for. */
 export const reviewReportContract = (): readonly string[] => [
@@ -242,10 +241,14 @@ export function preLedger(a: LandArgs, hooks: PreLedgerHooks): PreLedger {
  * round that defers later hands Python the command as given; without the reads, `--selection`
  * defers.
  */
-export function selectedRound<A extends Args>(a: A, reads: SelectionReads | undefined): A | string {
+export function selectedRound<A extends Args>(
+  a: A,
+  reads: SelectionReads | undefined,
+  root: string,
+): A | string {
   if (typeof a.selection !== "string" || a.selection === "") return a;
   if (reads === undefined) throw new Defer("--selection reads the selection receipts");
-  const loaded = loadSelection(a, reads(a));
+  const loaded = loadSelection(a, reads(a, root));
   if (loaded === undefined) return a;
   return "action" in loaded
     ? loaded.action

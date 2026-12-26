@@ -101,6 +101,7 @@ export function port(files: Files, args: Args, identity = false): unknown[] {
     assets: () => readAssets(ap),
     now: () => now,
     identity: () => identity,
+    matchesRepo: () => true,
   };
   const got = loadSelection(a, ports);
   if (got === undefined) return [null, a.run_id ?? null, a.reviewer ?? null];
