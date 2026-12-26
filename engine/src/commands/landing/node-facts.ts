@@ -104,6 +104,7 @@ function riskRules(raw: string): ld.Json {
   for (const { kind, value } of rules) {
     if (!value || !standalone(value)) return defer(k);
     if (kind === "class") continue;
+    if (kind === "glob" && value.includes("`")) return defer(k);
     if (p9a.INVALID_RISK_PATH.test(value) || (kind === "source" && rev.hasGlobMagic(value)))
       return defer(k);
     try {
@@ -242,6 +243,9 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
 export type NodePolicyFactsOptions = Record<"repoDir" | "ledgerPath", string> &
   Record<"assets" | "rawAssets", YamlMap> & { a: ld.LandArgs; targetPolicy: ld.JsonObject };
 
+export const logRepo = (o: Env, cwd: string, aliases: ld.Aliases): string =>
+  repoOf("", { cwd, env: o.env }, (n) => ld.aliasRepo(n, aliases) ?? n);
+
 export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.PolicyFacts {
   const { a, repoDir: d, assets: as, targetPolicy: tp, ledgerPath: lp } = opts;
   const git = nodeCheckoutGit(o, d);
@@ -250,7 +254,7 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
     now: () => new Date(nowIso(a["now"])),
     projectRepoName: () => rev.projectRepoName(d) ?? null,
     isWorkTree: () => git(["rev-parse", "--is-inside-work-tree"]).text.trim() === "true",
-    logRepo: (al) => repoOf("", { cwd: d, env: o.env }, (n) => ld.aliasRepo(n, al) ?? n),
+    logRepo: (al) => logRepo(o, d, al),
     checkoutIdentity: (baseTip, aliases) => {
       const ci = rev.checkoutIdentity(d, { baseTip, aliases, includeInferred: true }, git);
       return { names: [...ci.names], inferred: [...ci.inferred] };

@@ -61,6 +61,13 @@ const badRef = (a: Ns, r: string) =>
   (!exactTarget(a, r) && prNum(r) === null && !isPlainRef(r)) || (ld.optStr(a, "ref") ?? r) !== r;
 export function stopHold(a: Ns, gt: GateLike, s: ld.LandingStop, fb: string, em?: Emit): number {
   if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
+  if (s.withoutInputs) delete gt.inputs;
+  if (s.gate) gt.repo = s.gate.repo;
+  if (s.passed) {
+    gt.recordPassed();
+    if (s.action !== null) em?.(`action: ${s.action}`);
+    return s.rc;
+  }
   return gt.hold(s.lastReason ?? fb, s.action, s.recorded !== null, em);
 }
 
@@ -276,7 +283,6 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     defer: df,
     realpath: (x) => files.realpath(f.expandUser(x, o.env)),
     setGrant: (k, d) => void pre.grants.set(k, d),
-    onPassed: () => gate.recordPassed(),
     setLandingDecision: (d) => void (gate.landingDecision = d),
     setEvidenceRevision: (r) => void (a["_landing_evidence_revision"] = r),
     onRevalidatedChainState: tr.onRevalidatedChainState,
@@ -307,8 +313,5 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   });
   const s = res.stop;
   if (res.manualLand !== undefined) a["_manual_land"] = res.manualLand;
-  if (s.passed !== true) return s.rc === 0 ? 0 : stopHold(a, gate, s, "landing", em);
-  if (s.recovery !== undefined) a["_landing_recovery"] = s.recovery;
-  if (s.action !== null) em(`action: ${s.action}`);
-  return s.rc;
+  return s.rc === 0 && !s.passed ? 0 : stopHold(a, gate, s, "landing", em);
 }

@@ -60,13 +60,13 @@ export function nodeCompositorPorts(
     const sa = { map: pre.assets, text: pre.decidedAssets.decided };
     return rio.reviewWriter(lp, sa, { env: o.env, skillVersion: rh.installedVersion() });
   };
-  const makeGate = (a: Ns, lp: string, as: rh.RoundAssets, dir: string) => {
+  const makeGate = (a: Ns, lp: string, as: rh.RoundAssets, root: () => string) => {
     const grants = new Map<string, rio.forge.PyJson>();
     const [{ id, ref }, ports] = [ld.gateKey(a), rio.nodeGatePorts(lp, as, o.env, o.cwd, o.out)];
     const g = (): rio.Gate => ({
       gate: id,
       label: typeof ref === "string" ? ref : null,
-      repo: () => gate.repo ?? ld.repoKey(dir),
+      repo: () => gate.repo ?? nf.logRepo(o, root(), ld.repoAliases(as.map)),
       now: () => rio.parseStamp(rh.nowIso(a["now"])),
       inputs: () => (gate.inputs ? f.toPy(gate.inputs as ld.JsonObject) : null),
       retryAfter: null,
@@ -143,28 +143,23 @@ export function nodeCompositorPorts(
       const [ap, lp] = [apOf(a), ledgerOf(a)];
       const [as, lr] = [rh.readAssetsFile(ap), files.realpath(lp)];
       p9a.minimalIdentityRouter(as.map, null);
-      const dir = exp(ld.optStr(a, "repo") ?? ".");
+      let repoDir = exp(ld.optStr(a, "repo") ?? ".");
       const read = (x: ld.LandArgs) => (existsSync(apOf(x)) ? readFileSync(apOf(x), "utf8") : "");
       const decided = { decided: as.text, read };
-      const { gate, grants } = makeGate(a, lp, as, dir);
-      const dirOk = statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
+      const { gate, grants } = makeGate(a, lp, as, () => repoDir);
+      const dirOk = statSync(repoDir, { throwIfNoEntry: false })?.isDirectory() === true;
       const argStop = ld.preflightArgumentsStop(a, lr, dirOk);
       if (argStop !== undefined) return nr.stopHold(a, gate, argStop, "preflight");
-      const repoDir = dirOf(a);
-      gate.repo = ld.repoKey(repoDir);
+      repoDir = dirOf(a);
       let pfObj: rio.forge.LandingPreflight | null = null;
       const closing = opts.closing ?? nr.defaultClosing(envO, lp, repoDir, true);
       const onPrepared = (pf: rio.forge.LandingPreflight) => void (pfObj = pf);
       const f1 = { repoDir, assets: as.map, emit: o.out, ledgerPath: lp, full: a["full"] === true };
-      const facts = nf.nodePreflightFacts(envO, {
-        ...f1,
-        decidedAssets: decided,
-        closing,
-        onPrepared,
-      });
+      const ports = { ...f1, decidedAssets: decided, closing, onPrepared };
+      const facts = nf.nodePreflightFacts(envO, ports);
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit: o.out, facts };
       const res = ld.landingInputs(lIn);
-      if ("rc" in res) return nr.stopHold(a, gate, res, "preflight");
+      if ("rc" in res) return nr.stopHold(a, gate, res, "preflight", o.out);
       Object.assign(a, res.a);
       const prepared = res.prepared ? { ...res.prepared, saved: res.saved } : null;
       const [clearing, item] = [ld.named(a, "clear_followup"), res.prepared?.item ?? null];
@@ -184,7 +179,7 @@ export function nodeCompositorPorts(
       const p2 = { receiptMode: li.receiptMode, localTip: li.localTip, loaded: li.loaded, facts };
       const res = ld.landingPolicy({ ...p1, ...p2 });
       if ("rc" in res) return nr.stopHold(a, pre.gate, res, "policy");
-      pre.gate.repo = res.repo ?? pre.gate.repo ?? null;
+      pre.gate.repo = res.repo;
       return { assets, repo: res.repo, ledgerPath, lp: res, parsed: policy } satisfies NodePol;
     },
     precheck: (ctx) => {
@@ -195,14 +190,8 @@ export function nodeCompositorPorts(
       const fu = pre.assets.get("followups");
       if (Array.isArray(fu) && fu.length > 0) rh.defer("landing followups");
       writer(pol.ledgerPath, pre).check();
-      nr.precheckEntries(
-        pol.ledgerPath,
-        a,
-        pol.lp,
-        nf.nodeCheckoutGit(envO, pre.repoDir),
-        o.env,
-        true,
-      );
+      const git = nf.nodeCheckoutGit(envO, pre.repoDir);
+      nr.precheckEntries(pol.ledgerPath, a, pol.lp, git, o.env, true);
     },
     reviewEvidence: (c, cr, em) => nr.nodeReviewEvidence(ctxOf(c), cr, em),
     reviewApproval: (c, ev, cr, em) => nr.nodeReviewApproval(ctxOf(c), ev, cr, em),
