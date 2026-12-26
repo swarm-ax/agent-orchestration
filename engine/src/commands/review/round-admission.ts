@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { watchPlainGit } from "./git-watch.ts";
-import { cleanRef, isCommitSha, toplevel } from "./node-round-adapters.ts";
+import { cleanRef, isCommitSha, MalformedRowError, toplevel } from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import { portedLocalRef } from "./node-round-io.ts";
 import { createReadJournal, type ReadJournal } from "./read-journal.ts";
@@ -10,6 +10,7 @@ import type { Git } from "./refs.ts";
 import { expandUser, isAscii } from "./report-text.ts";
 import {
   rejectMalformed,
+  inspectsTarget,
   reviewOptionsField,
   loadPolicy,
   assetsPath,
@@ -33,7 +34,9 @@ import {
 } from "./round-adapters.ts";
 
 const number = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?0*([0-9]+)\Z`, "i");
-const suffix = pythonRegex(String.raw`(?:#|-pull-)0*([0-9]+)\Z`);
+const routes = "(?:pulls?|pull-requests|issues|merge_requests)";
+const candidate = pythonRegex(String.raw`^item\Z|[@?]|/${routes}(?:/|\Z)`, "i");
+const suffix = pythonRegex(String.raw`(?:#|[-/]${routes}[-/])[./]*0*([0-9]+)(?![0-9])`, "ig");
 const github = pythonRegex(String.raw`^github\.com/[a-z0-9._-]+/[a-z0-9._-]+\Z`);
 type RoundRef = ReturnType<typeof classify>;
 function classify(a: h.Row) {
@@ -115,40 +118,29 @@ function scanLines(path: string, chunks: Iterable<Uint8Array>, visit: (row: PyOb
   line(pending + decoder.decode());
 }
 
-function verifiedRepo(id: ReturnType<PyObject["get"]>, item: string | undefined) {
+function verifiedRepo(id: ReturnType<PyObject["get"]>, ref: NonNullable<RoundRef["forge"]>) {
   if (
     !isDict(id) ||
     id.size !== 6 ||
     id.get("version") !== 1 ||
     id.get("kind") !== "pr" ||
-    id.get("item_id") !== item ||
+    id.get("item_id") !== ref.item ||
     id.get("authority") !== "github.com"
   )
     return undefined;
   const proof = id.get("proof");
   const path = id.get("repo_path");
   if (!isDict(proof) || typeof path !== "string") return undefined;
-  const route = proof.get("route");
-  if (
-    proof.has("route")
-      ? proof.size !== 2 ||
-        typeof route !== "string" ||
-        !["pull", "pulls", "pull-requests", "merge_requests"].includes(route)
-      : proof.size !== 1
-  )
+  if (proof.get("route") !== ref.route || proof.size !== (ref.route === undefined ? 1 : 2))
     return undefined;
   const name = "github.com/" + path;
-  return proof.get("fetch") === name &&
-    github.test(name) &&
-    forgeRef(name + "#" + item)?.name === name
-    ? name
-    : undefined;
+  return proof.get("fetch") === name ? name : undefined;
 }
 
 function validateIdentity(ref: RoundRef, row: PyObject, aliases: Aliases) {
   const id = row.get("ref_identity");
   if (ref.forge) {
-    if (verifiedRepo(id, ref.item) !== ref.forge.name) h.defer("unverified review history");
+    if (verifiedRepo(id, ref.forge) !== ref.forge.name) h.defer("unverified review history");
     return;
   }
   const repo = aliasRepo(row.get("repo"), aliases);
@@ -219,7 +211,9 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
     return h.defer("mixed review ref spellings");
   }
   const projects = new Set<string | null>();
-  scan(journal, path, (row) => {
+  const ambiguous =
+    !ref.forge && candidate.test(ref.raw) && (!h.isStr(a.repo) || validRepoName(strip(a.repo)));
+  const visit = (row: PyObject) => {
     if (outsideScope(row)) return;
     const label = row.get("ref");
     if (typeof label !== "string") {
@@ -232,13 +226,16 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
       const item = isDict(id) ? h.named(id.get("item_id")) : undefined;
       if (
         ref.item !== undefined &&
-        [digits.exec(item ?? "")?.[1], number.exec(label)?.[1], suffix.exec(label)?.[1]].includes(
-          ref.item,
-        )
+        [
+          digits.exec(item ?? "")?.[1],
+          number.exec(label)?.[1],
+          ...Array.from(label.matchAll(suffix), (m) => m[1]),
+        ].includes(ref.item)
       )
         deferMixed();
       return;
     }
+    if (ambiguous) h.defer("local ref collision");
     projects.add(aliasRepo(row.get("repo"), aliases));
     if (pyTruthy(row.get("cap_cycle")) || pyTruthy(row.get("adjudication_ids")))
       h.defer("unported review history");
@@ -250,16 +247,25 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
     )
       h.defer("target tip requires network or unported policy");
     validateIdentity(ref, row, aliases);
-  });
+  };
+  let hold: string | undefined;
+  try {
+    scan(journal, path, visit);
+  } catch (error) {
+    if (!(error instanceof MalformedRowError)) throw error;
+    if (ref.raw === "" || inspectsTarget(a)) return h.defer("malformed review ledger");
+    hold = "hold review; " + error.message;
+  }
   const base = h.named(a.base)?.toLowerCase();
   if (plans.bases.size > 0 && base !== undefined && (!isCommitSha(base) || plans.bases.has(base)))
     h.defer("unported review history");
   const admissionHold = (repo: string) => {
     if (projects.size > 1 || (projects.size === 1 && !projects.has(repo)))
       h.defer("cross-project ref requires Python admission");
-    return undefined;
+    return hold;
   };
-  return { admissionHold, bases: base === undefined && !h.isSet(a.head) ? plans.bases : undefined };
+  const bases = base === undefined && !h.isSet(a.head) ? plans.bases : undefined;
+  return { hold, admissionHold, bases };
 }
 
 function verifyForge(
@@ -290,7 +296,7 @@ export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
   if (statSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() !== true)
     h.defer("missing review ledger directory");
   const aliases = repoAliases(assets.map);
-  const { admissionHold, bases } = history(journal, path, a, ref, aliases);
+  const { hold, admissionHold, bases } = history(journal, path, a, ref, aliases);
   const root = h.isStr(a.repo_dir)
     ? resolve(cwd, expandUser(a.repo_dir, env.HOME))
     : (toplevel({ cwd, env }) ?? cwd);
@@ -298,31 +304,34 @@ export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
     const read = journal.readFile(join(root, file));
     return read.kind === "file" ? read.bytes : undefined;
   });
-  const options = policy.fields.get("Review-options");
+  const opts = policy.fields.get("Review-options");
   const checkout = policy.fields.get("Repo-name");
-  const applies =
+  const applies = () =>
     h.isStr(a.repo_dir) ||
     !h.isStr(a.repo) ||
     aliasRepo(a.repo, aliases) === aliasRepo(checkout, aliases);
-  const once = options !== undefined && reviewOptionsField(options)?.post_cap_fix_review === "once";
-  if (applies && once) h.defer("post_cap_fix_review=once is not ported");
+  const once = () => opts !== undefined && reviewOptionsField(opts)?.post_cap_fix_review === "once";
+  if (once() && applies()) h.defer("post_cap_fix_review=once is not ported");
   const project = h.named(a.repo) ?? checkout;
-  if (project !== undefined && validRepoName(strip(project)))
+  if (!h.isSet(a.selection) && project !== undefined && validRepoName(strip(project)))
     admissionHold(aliasRepo(project, aliases) ?? project);
   const read = checkoutGit({ cwd: root, env });
-  const { git, identity } = ref.forge
-    ? verifyForge(ref.forge, journal, root, env, read, bases)
-    : { git: read, identity: undefined };
+  const { git, identity } =
+    ref.forge && hold === undefined
+      ? verifyForge(ref.forge, journal, root, env, read, bases)
+      : { git: read, identity: undefined };
   const verify = () => {
     if (!journal.verify({ invalidates: () => true })) throw new h.Changed("review inputs changed");
     return undefined;
   };
-  return { root, assets, admissionHold, git, identity, verify, label: ref.label };
+  const heldRepo = hold === undefined ? undefined : project;
+  return { root, assets, admissionHold, git, identity, verify, label: ref.label, heldRepo };
 }
 export interface Admission {
   root: string;
   assets: h.RoundAssets;
-  admissionHold: (repo: string) => undefined;
+  heldRepo: string | undefined;
+  admissionHold: (repo: string) => string | undefined;
   git: Git;
   identity: h.Row | undefined;
   verify: () => undefined;

@@ -1,10 +1,9 @@
 // #617 B7a P10a: CLI adapter for `orch.py review-round` wired through Slice B (under `ts` only).
 import { parseReviewRound } from "../shared/namespace.ts";
 import { deferralReason } from "../shared/result.ts";
-import { MalformedRowError } from "./ledger-read.ts";
 import { deferCapFlags, nodeRoundCapPorts } from "./node-cap-ports.ts";
 import { Defer } from "./report-text.ts";
-import { inspectsTarget, runReviewRound } from "./review-round.ts";
+import { runReviewRound } from "./review-round.ts";
 import { admitRound } from "./round-admission.ts";
 import type { ScopeCommandContext, ScopeCommandResult } from "./scope-cli.ts";
 
@@ -25,9 +24,7 @@ export function runReviewRoundCommand(
     try {
       admission = admitRound(parsed.namespace, ctx.cwd, ctx.env);
     } catch (error) {
-      if (error instanceof MalformedRowError && inspectsTarget(parsed.namespace))
-        return { status: "defer", reason: "malformed review ledger" };
-      if (error instanceof MalformedRowError || deferralReason(error) !== undefined) throw error;
+      if (deferralReason(error) !== undefined) throw error;
       return { status: "defer", reason: "unsupported review inputs" };
     }
     const ports = nodeRoundCapPorts(parsed.namespace, {
@@ -45,13 +42,6 @@ export function runReviewRoundCommand(
       stderr: err.map((l) => `${l}\n`).join(""),
     };
   } catch (error) {
-    if (error instanceof MalformedRowError)
-      return {
-        status: "handled",
-        exitCode: 3,
-        stdout: `action: hold review; ${error.message}\n`,
-        stderr: "",
-      };
     const why = error instanceof Defer ? error.message : deferralReason(error);
     if (why !== undefined) return { status: "defer", reason: why };
     throw error;

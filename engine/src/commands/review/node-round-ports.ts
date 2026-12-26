@@ -45,8 +45,9 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     logRepo: (root, s) =>
       selected
         ? boundRepo
-        : h.wrapDefer(() =>
-            ad.repoOf(typeof a.repo === "string" ? a.repo : "", { cwd: root, env }, alias(s)),
+        : h.wrapDefer(
+            () =>
+              admission?.heldRepo ?? ad.repoOf(h.named(a.repo) ?? "", { cwd: root, env }, alias(s)),
           ),
     checkoutRepo: (root, s) =>
       selected ? boundRepo : h.wrapDefer(() => ad.repoOf("", { cwd: root, env }, alias(s))),
