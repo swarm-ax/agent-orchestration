@@ -15,6 +15,7 @@
     "src/commands/landing/review-waiver.ts!",
     "src/native.ts!",
     "src/backlog/distinct.ts!",
+    "src/backlog/evidence.ts!",
     "src/backlog/config.ts!",
     "src/backlog/score.ts!",
     "src/backlog/forge-cache.ts!",
