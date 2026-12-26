@@ -331,10 +331,9 @@ function isNonNumericPrRow(
   if (CONTROLS.some((f) => Boolean(row[f]))) return false;
   const itemId = nonNumericPrId(held, ctx.path);
   if (itemId === undefined) return false;
-  if (label.includes("://") || label.includes("@") || label.includes("?") || label.includes("%"))
-    return false;
-  const hash = label.indexOf("#");
-  return hash >= 0 && label.indexOf("#", hash + 1) < 0 && label.slice(hash + 1) === itemId;
+  // Python reads a forge route before "#" as a witness, so accept only the two written shapes.
+  const written = `github.com/${ctx.path}#${itemId}`;
+  return label === written || label === cleanRef(written);
 }
 
 export function classifyOtherItem(row: PlainObject, ctx: OtherContext): boolean | undefined {

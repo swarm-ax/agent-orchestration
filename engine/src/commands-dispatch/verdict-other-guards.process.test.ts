@@ -297,6 +297,17 @@ const deferGuards: Case[] = [
     defers: true,
     env: handedOff,
   })),
+  ...["o/r/pull/12#12-ab1c", "x/issues/12#12-ab1c", "github.com/o/r/pull/12/files#12-ab1c"].map(
+    (label): Case => ({
+      name: `suffixed PR select-receipt labelled ${label} defers`,
+      ledger: lines(
+        receipt(),
+        entry("select-receipt", { ref: label, ref_identity: prId("o/r", "12-ab1c") }),
+      ),
+      defers: true,
+      env: handedOff,
+    }),
+  ),
   {
     name: "suffixed PR select-receipt under other repo defers",
     ledger: lines(
