@@ -462,6 +462,7 @@ const specs: Spec[] = [
       },
     },
   ),
+  ro("worktrees outside a repository", [["worktrees"]]),
   ro("prod-check outside production", [["prod-check", "--repo-dir", ".", "--target", "dev"]]),
   // Retro: only the empty-sandbox answers; ledgers, plans, reservations and upstream filing defer.
   ro("retro-check without --repo", [["retro-check"]]),
