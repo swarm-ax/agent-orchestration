@@ -23,7 +23,7 @@ function webRef(ref: string) {
   const m = web.exec(ref);
   if (!m) return undefined;
   const repo = ld.policyForgeRepo(m[2] ?? "", m[1]?.toLowerCase() === "https" ? "443" : "80");
-  return { route: m[3], key: `${repo}#${m[4]}` };
+  return { route: (m[3] ?? "").toLowerCase(), key: `${repo}#${m[4]}` };
 }
 const ownerKey = (ref: string, item: Id) =>
   webRef(ref)?.key ??
@@ -43,9 +43,10 @@ function linkedScope(item: Id, label: string, linked: readonly string[]): string
   for (const link of linked) {
     const issue = ld.parseForgeItem(link);
     if (!issue || ld.policyForgeRepo(issue.repo, "443") !== repo) continue;
+    const issueRepo = ld.forgeRepoIdentity(issue.repo);
     const flattened =
-      spelling.length < 64 && spellings(issue.repo, "issues", issue.itemId).includes(spelling);
-    if (spelling === ld.forgeRef(issue) || flattened) return "canonical";
+      spelling.length < 64 && spellings(issueRepo, "issues", issue.itemId).includes(spelling);
+    if (spelling === `${issueRepo}#${issue.itemId}` || flattened) return "canonical";
     if (url?.route === "issues" && url.key === ld.policyKey(issue)) return "possible";
   }
   return undefined;
