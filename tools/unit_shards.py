@@ -315,7 +315,7 @@ ENGINE_STANDALONE = {
         "merge-group-unit-replay", "native-build", "no-python-bundle-smoke", "no-python-bundle-smoke-cases",
         "oracle-pin-guard", "oxlint-config-guard",
         "policy-native-probe", "projection-benchmark", "reference-readers", "regex-rule",
-        "release", "release-manifest", "run-tests", "scratch-root", "select-process-paths",
+        "release", "release-manifest", "run-tests", "scratch-dir", "scratch-root", "select-process-paths",
         "select-process-tests", "shadow-counts",
         "shared-read-cases", "socket-temp", "write-guard-native-probe",
     )},

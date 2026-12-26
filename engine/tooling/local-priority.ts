@@ -1,9 +1,10 @@
-import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { availableParallelism, getPriority, homedir, setPriority } from "node:os";
 import { join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 
 import { exitStatus, superviseCommand } from "../src/lifecycle-supervisor.ts";
+import { refuse, tryLock } from "./scratch-dir.ts";
 
 export { availableParallelism };
 
@@ -96,7 +97,6 @@ const HELD_ENV = {
   "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
   replay: "AO_REPLAY_SLOT_HELD",
 } as const;
-const SQLITE_BUSY = 5;
 const held = new Map<SlotKind, Slot>();
 let warned = "";
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
@@ -131,10 +131,6 @@ function memoryIsShort({ share, raw, full }: CgroupMemory): boolean {
   );
 }
 
-function refuse(path: string, kind: string): never {
-  throw Object.assign(new Error(`${path} is not a ${kind} of this user`), { code: "EPERM" });
-}
-
 /** The first pool that can be used. A link or another user's entry ends the search. */
 function slotDirectory(): string {
   const runtime = process.env["XDG_RUNTIME_DIR"] ?? "";
@@ -159,27 +155,6 @@ function slotDirectory(): string {
     refuse(directory, "directory");
   }
   throw failure;
-}
-
-/** Locks without writing a page, so the kernel frees the slot whenever the holder dies. */
-function tryLock(path: string): DatabaseSync | undefined {
-  try {
-    writeFileSync(path, "", { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-  }
-  const found = lstatSync(path);
-  if (!found.isFile() || found.uid !== process.getuid?.()) refuse(path, "file");
-  chmodSync(path, 0o600); // SQLite does not lock a file that it can only read.
-  const db = new DatabaseSync(path);
-  try {
-    db.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
-    return db;
-  } catch (error) {
-    db.close();
-    if ((error as { errcode?: number }).errcode === SQLITE_BUSY) return undefined;
-    throw error;
-  }
 }
 
 function waitForLock(kind: SlotKind, count: number, host: SlotHost): DatabaseSync {

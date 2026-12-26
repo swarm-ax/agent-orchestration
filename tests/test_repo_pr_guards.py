@@ -330,7 +330,7 @@ class TestBaseGuard(unittest.TestCase):
         write(root, behaviour.BUDGETS, '{"default": 1, "overrides": {}}')
         _, rc, lines = self.guards(root)
         self.assertEqual(rc, 1, lines)
-        self.assertIn(f"invalid JSON in {base}:{behaviour.BUDGETS}", lines[-2])
+        self.assertIn(f"invalid JSON in {base}:{behaviour.BUDGETS}", "\n".join(lines))
         self.assertIn(f"action: fix {behaviour.BUDGETS} on the base branch, then rebase", lines[-1])
 
     def test_check_pr_names_happy_paths_missing_only_at_merge_base(self):
@@ -343,7 +343,7 @@ class TestBaseGuard(unittest.TestCase):
         write(root, behaviour.HAPPY_PATHS, '{"workflows": [{"steps": {"current": [{}]}}]}')
         _, rc, lines = self.guards(root)
         self.assertEqual(rc, 1, lines)
-        self.assertIn(f"cannot read {base}:{behaviour.HAPPY_PATHS}", lines[-2])
+        self.assertIn(f"cannot read {base}:{behaviour.HAPPY_PATHS}", "\n".join(lines))
         self.assertIn(f"action: fix {behaviour.HAPPY_PATHS} on the base branch, then rebase", lines[-1])
 
     def test_check_pr_missing_body_names_the_path_correction(self):
@@ -478,7 +478,8 @@ class TestBaseGuard(unittest.TestCase):
                     self.assertTrue(any("has no heading 'Missing heading'" in error for error in errors), errors)
                     self.assertEqual(rc, 1, lines)
                     self.assertIn("has no heading 'Missing heading'", "\n".join(lines))
-                    self.assertIn(f"--body-file {root}/body.md", lines[-1])
+                    # A long fixture path moves the command to the line before the last one.
+                    self.assertIn(f"--body-file {root}/body.md", "\n".join(lines[-2:]))
 
     def test_existing_fragments_cannot_be_edited_or_removed(self):
         for remove in (True, False):

@@ -1,6 +1,6 @@
 """Mirror of the slot pool in the engine's local-priority.ts; keep names, variables and messages equal."""
 
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import random
@@ -11,6 +11,7 @@ import sys
 import time
 
 from .suite_weights import CGROUP_ROOT, cgroup_cpus
+from .test_scratch import is_own, try_lock
 
 HELD_ENV = {"verify": "AO_VERIFY_SLOT_HELD", "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
             "replay": "AO_REPLAY_SLOT_HELD"}
@@ -81,11 +82,6 @@ def _memory_is_short(share, raw, full):
             or full >= _threshold("AO_VERIFY_MEM_PSI_FULL", 15))
 
 
-def _is_own(path, is_kind):
-    info = os.lstat(path)
-    return is_kind(info.st_mode) and info.st_uid == os.getuid()
-
-
 def _directory():
     override, runtime = (os.environ.get(name, "") for name in ("AO_VERIFY_SLOT_DIR", "XDG_RUNTIME_DIR"))
     failure = None
@@ -97,7 +93,7 @@ def _directory():
         try:
             if not os.path.lexists(directory):
                 Path(directory).mkdir(mode=0o700, parents=True, exist_ok=True)
-            if _is_own(directory, stat.S_ISDIR):
+            if is_own(directory, stat.S_ISDIR):
                 os.chmod(directory, 0o700)
                 return directory
         except OSError as error:
@@ -105,24 +101,6 @@ def _directory():
             continue
         raise PermissionError(f"{directory} is not a directory of this user")
     raise failure
-
-
-def _try_lock(path):
-    """Lock as `tryLock` does; match the text of a busy error because `sqlite_errorcode` needs Python 3.11."""
-    with suppress(FileExistsError):
-        os.close(os.open(path, os.O_CREAT | os.O_EXCL, 0o600))
-    if not _is_own(path, stat.S_ISREG):
-        raise PermissionError(f"{path} is not a file of this user")
-    os.chmod(path, 0o600)  # SQLite does not lock a file that it can only read.
-    db = sqlite3.connect(path, timeout=0, isolation_level=None, check_same_thread=False)
-    try:
-        db.execute("BEGIN IMMEDIATE")
-        return db
-    except sqlite3.Error as error:
-        db.close()
-        if str(error) == "database is locked":
-            return None
-        raise
 
 
 def _wait_for_lock(kind, count, now, sleep, memory):
@@ -133,7 +111,7 @@ def _wait_for_lock(kind, count, now, sleep, memory):
         share, raw, full = memory()
         short = _memory_is_short(share, raw, full)
         for name in () if short else random.sample(names, count):
-            db = _try_lock(os.path.join(directory, f"{name}.lock.sqlite"))
+            db = try_lock(os.path.join(directory, f"{name}.lock.sqlite"))
             if db is not None:
                 return db
         if not noticed and now() - started >= 5:

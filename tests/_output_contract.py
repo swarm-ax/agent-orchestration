@@ -69,7 +69,9 @@ def assert_contract(tc, case, rc, lines, rc_full, full):
     tc.assertEqual(rc_full, case.rc, "--full must not change the exit code")
     tc.assertLessEqual(len(lines), case.budget, "compact output over budget:\n" + text)
     tc.assertNotIn(ESC, text + "\n".join(full))
-    tc.assertLessEqual(max(len(l) for l in lines), LINE_CHARS, "a compact line is too long:\n" + text)
+    # The limit is on what the command writes, not on how deep the runner keeps its scratch folder.
+    longest = max(len(line.replace(tempfile.gettempdir(), "/tmp")) for line in lines)
+    tc.assertLessEqual(longest, LINE_CHARS, "a compact line is too long:\n" + text)
     tc.assertTrue(case.final.match(lines[-1]), "last line is not the decision:\n" + text)
     tc.assertEqual(len([l for l in lines if case.final.match(l)]), 1, "exactly one decision line:\n" + text)
     tc.assertTrue(case.final.match(full[-1]), "--full must end with the same decision line:\n" + "\n".join(full))

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import select
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,17 @@ class RepoScratchTests(unittest.TestCase):
         env = patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("AO_TEST_TMPDIR", None)
+        for name in ("AO_TEST_TMPDIR", "AO_SCRATCH_MANAGED_DIR"):
+            os.environ.pop(name, None)
+        # These cases may run on a host whose shared roots hold real scratch folders.
+        shared = patch.object(test_scratch, "SHARED_ROOTS", ())
+        shared.start()
+        self.addCleanup(shared.stop)
+        self.user = f"ao-scratch-{os.getuid()}"
+
+    def assert_empty(self, root):
+        self.assertEqual([entry.name for entry in (Path(root) / self.user).iterdir()
+                          if not entry.name.startswith(test_scratch.PRUNE_LOCK)], [])
 
     def test_override_then_shared_memory_with_space(self):
         os.environ.pop("TMPDIR", None)
@@ -27,14 +38,14 @@ class RepoScratchTests(unittest.TestCase):
             shared.mkdir()
             os.environ["AO_TEST_TMPDIR"] = str(shared)
             with test_scratch.test_scratch():
-                self.assertEqual(Path(tempfile.gettempdir()).parent, shared)
+                self.assertEqual(Path(tempfile.gettempdir()).parent, shared / self.user)
             os.environ["AO_TEST_TMPDIR"] = ""
             with patch.object(test_scratch, "FAST_TEMP_ROOT", root + "/missing"), \
                     patch.object(test_scratch, "SHM_ROOT", str(shared)), \
                     patch("shutil.disk_usage") as usage:
                 usage.return_value.free = 2**30
                 with test_scratch.test_scratch():
-                    self.assertEqual(Path(tempfile.gettempdir()).parent, shared)
+                    self.assertEqual(Path(tempfile.gettempdir()).parent, shared / self.user)
                 usage.return_value.free -= 1
                 with test_scratch.test_scratch():
                     self.assertNotIn("TMPDIR", os.environ)
@@ -49,6 +60,7 @@ from pathlib import Path
 from tools import test_scratch
 
 test_scratch.FAST_TEMP_ROOT = sys.argv[1]
+test_scratch.SHARED_ROOTS = ()
 try:
     with test_scratch.test_scratch():
         scratch = Path(os.environ["TMPDIR"])
@@ -69,11 +81,11 @@ except SystemExit:
                     ready, _, _ = select.select([child.stdout], [], [], 10)
                     self.assertTrue(ready, "scratch subprocess never signaled readiness")
                     path = Path(child.stdout.readline().strip())
-                    self.assertEqual(path.parent, Path(root))
+                    self.assertEqual(path.parent, Path(root) / self.user)
                     self.assertTrue((path / "fixture").is_file())
                     child.terminate()
                     self.assertEqual(child.wait(timeout=10), 128 + signal.SIGTERM)
-                    self.assertEqual(list(Path(root).iterdir()), [])
+                    self.assert_empty(root)
                 finally:
                     if child.poll() is None:
                         child.kill()
@@ -86,14 +98,16 @@ except SystemExit:
                 with self.assertRaisesRegex(RuntimeError, "fixture failed"):
                     with test_scratch.test_scratch():
                         scratch = Path(tempfile.gettempdir())
-                        self.assertEqual(scratch.parent, Path(root))
+                        self.assertEqual(scratch.parent, Path(root) / self.user)
                         self.assertEqual(scratch, Path(os.environ["TMPDIR"]))
+                        self.assertEqual(scratch, Path(os.environ["AO_SCRATCH_MANAGED_DIR"]))
                         if os.name == "posix":
                             self.assertFalse(scratch.stat().st_mode & 0o077)
                         (scratch / "fixture").touch()
                         raise RuntimeError("fixture failed")
-            self.assertEqual(list(Path(root).iterdir()), [])
+            self.assert_empty(root)
             self.assertNotIn("TMPDIR", os.environ)
+            self.assertNotIn("AO_SCRATCH_MANAGED_DIR", os.environ)
             self.assertEqual(tempfile.tempdir, previous)
 
     def test_explicit_override_and_unavailable_root(self):
@@ -112,26 +126,136 @@ except SystemExit:
             with patch.object(test_scratch, "FAST_TEMP_ROOT", root), patch.object(tempfile, "tempdir", None):
                 os.environ["TMPDIR"] = ""
                 with test_scratch.test_scratch():
-                    self.assertEqual(Path(tempfile.gettempdir()).parent, Path(root))
+                    self.assertEqual(Path(tempfile.gettempdir()).parent, Path(root) / self.user)
                 self.assertEqual(os.environ["TMPDIR"], "")
-                os.environ["TMPDIR"] = root
-                with test_scratch.test_scratch():
-                    self.assertEqual(tempfile.gettempdir(), root)
-                    self.assertEqual(os.environ["TMPDIR"], root)
-            self.assertEqual(list(Path(root).iterdir()), [blocked])
+            self.assertEqual(sorted(Path(root).iterdir()), [Path(root) / self.user, blocked])
+            self.assert_empty(root)
 
-    def test_explicit_tmpdir_supersedes_cached_root_and_restores_it_after_failure(self):
+    def test_inherited_tmpdir_gets_a_private_folder_below_it(self):
+        """A bare TMPDIR used to collect every `tmp.*` folder that a killed run left behind."""
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as cached:
-            with patch.dict(os.environ, TMPDIR=root, AO_TEST_TMPDIR=cached), patch.object(tempfile, "tempdir", cached):
+            with patch.dict(os.environ, TMPDIR=root), patch.object(tempfile, "tempdir", cached):
                 with self.assertRaisesRegex(RuntimeError, "fixture failed"):
                     with test_scratch.test_scratch(), tempfile.TemporaryDirectory() as fixture:
-                        self.assertEqual(Path(fixture).parent, Path(root))
+                        self.assertEqual(Path(fixture).parents[1], Path(root) / self.user)
                         (Path(fixture) / "file").touch()
                         raise RuntimeError("fixture failed")
                 self.assertEqual(tempfile.gettempdir(), cached)
                 self.assertEqual(os.environ["TMPDIR"], root)
-            self.assertEqual(list(Path(root).iterdir()), [])
+            self.assert_empty(root)
             self.assertEqual(list(Path(cached).iterdir()), [])
+
+    def test_explicit_root_wins_over_tmpdir_and_may_be_relative(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other:
+            relative = os.path.relpath(root)
+            with patch.dict(os.environ, TMPDIR=other, AO_TEST_TMPDIR=relative):
+                with test_scratch.test_scratch():
+                    self.assertEqual(Path(os.environ["TMPDIR"]).parent, Path(root) / self.user)
+            self.assert_empty(root)
+            self.assertEqual(list(Path(other).iterdir()), [])
+
+    def test_child_reuses_the_managed_folder(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, TMPDIR=root):
+            with test_scratch.test_scratch():
+                managed = os.environ["TMPDIR"]
+                before = sorted(os.listdir(managed))
+                with test_scratch.test_scratch():
+                    self.assertEqual(os.environ["TMPDIR"], managed)
+                    self.assertEqual(tempfile.gettempdir(), managed)
+                    self.assertEqual(sorted(os.listdir(managed)), before)
+                with patch.dict(os.environ, AO_TEST_TMPDIR=os.path.relpath(managed)), test_scratch.test_scratch():
+                    self.assertEqual(sorted(os.listdir(managed)), before)
+                inner = os.path.join(managed, "inner")
+                for spelling in (managed, f"{managed}/", os.path.relpath(managed), f"{managed}/../{Path(managed).name}"):
+                    with self.subTest(spelling=spelling), \
+                            patch.dict(os.environ, AO_TEST_TMPDIR=inner, AO_SCRATCH_MANAGED_DIR=spelling):
+                        with test_scratch.test_scratch(), tempfile.TemporaryDirectory() as fixture:
+                            self.assertEqual(str(Path(fixture).parent), inner)
+                            self.assertEqual((os.environ["TMPDIR"], tempfile.gettempdir()), (inner, inner))
+                            self.assertEqual(os.environ["AO_SCRATCH_MANAGED_DIR"], spelling)
+                        self.assertEqual((os.environ["TMPDIR"], tempfile.gettempdir()), (managed, managed))
+                        self.assertEqual(os.listdir(inner), [])
+                self.assertTrue(Path(managed).is_dir())
+            # Not inside the managed folder: only its name starts alike.
+            sibling = Path(root) / "managed-x"
+            sibling.mkdir()
+            # An empty variable is not the working directory.
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(root)
+            for managed in (str(Path(root) / "managed"), ""):
+                with self.subTest(managed=managed), \
+                        patch.dict(os.environ, TMPDIR=str(sibling), AO_SCRATCH_MANAGED_DIR=managed):
+                    with test_scratch.test_scratch():
+                        self.assertEqual(Path(os.environ["TMPDIR"]).parent, sibling / self.user)
+
+    def test_a_managed_folder_replaces_a_cached_temporary_folder(self):
+        with tempfile.TemporaryDirectory() as managed, tempfile.TemporaryDirectory() as cached, \
+                patch.dict(os.environ, TMPDIR=managed, AO_SCRATCH_MANAGED_DIR=managed), \
+                patch.object(tempfile, "tempdir", cached):
+            with self.assertRaisesRegex(RuntimeError, "fixture failed"), test_scratch.test_scratch():
+                self.assertEqual(tempfile.gettempdir(), managed)
+                raise RuntimeError("fixture failed")
+            self.assertEqual(tempfile.gettempdir(), cached)
+
+    def test_a_failed_lock_leaves_neither_a_folder_nor_a_shell(self):
+        real, shells = test_scratch.try_lock, []
+
+        def fail(path):
+            if Path(path).name == test_scratch.OWNER_LOCK:
+                raise sqlite3.OperationalError("disk I/O error")
+            return real(path)
+
+        def watch(path, watcher=test_scratch._watcher):
+            shells.append(watcher(path))
+            return shells[-1]
+
+        with tempfile.TemporaryDirectory() as root, patch.object(test_scratch, "try_lock", fail), \
+                patch.object(test_scratch, "_watcher", watch):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "disk I/O error"), test_scratch.scratch_dir("t-", root):
+                self.fail("the work must not run")
+            self.assert_empty(root)
+            self.assertEqual([shell.returncode for shell in shells], [0])
+
+    def test_shared_roots_are_pruned_only_without_an_explicit_root(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as shared:
+            dead = Path(shared) / self.user / "dead"
+            dead.mkdir(parents=True)
+            (dead / test_scratch.OWNER_LOCK).touch()
+            with patch.object(test_scratch, "SHARED_ROOTS", (shared,)):
+                with patch.dict(os.environ, AO_TEST_TMPDIR=root), test_scratch.test_scratch():
+                    self.assertTrue(dead.is_dir())
+                with patch.dict(os.environ, TMPDIR=root), test_scratch.test_scratch():
+                    self.assertFalse(dead.exists())
+
+    def test_pruning_in_the_same_process_keeps_the_live_folder(self):
+        with tempfile.TemporaryDirectory() as root, test_scratch.scratch_dir("t-", root) as path:
+            for _ in range(2):  # Closing the first attempt must not free the lock for the second.
+                test_scratch.prune_scratch([root], force=True)
+                self.assertTrue((Path(path) / test_scratch.OWNER_LOCK).is_file())
+
+    def test_a_folder_that_a_pruner_took_is_replaced(self):
+        real, taken = test_scratch.try_lock, []
+
+        def steal(path):
+            if Path(path).name != test_scratch.OWNER_LOCK or len(taken) == 3:
+                return real(path)
+            taken.append(Path(path).parent)
+            if len(taken) == 1:  # The pruner still holds the lock.
+                return None
+            if len(taken) == 2:  # The pruner removed the folder before the lock file opened.
+                Path(path).parent.rmdir()
+                return real(path)
+            lock = real(path)  # The pruner removed the folder between open and lock.
+            Path(path).unlink()
+            return lock
+
+        with tempfile.TemporaryDirectory() as root, patch.object(test_scratch, "try_lock", steal):
+            with test_scratch.scratch_dir("t-", root) as path:
+                self.assertEqual(len(taken), 3)
+                self.assertNotIn(Path(path), taken)
+                self.assertTrue((Path(path) / test_scratch.OWNER_LOCK).is_file())
+                self.assertEqual([Path(path)], [entry for entry in (Path(root) / self.user).iterdir()
+                                                if entry.is_dir()])
 
     def test_checkout_template_has_independent_files_and_refs(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1,0 +1,215 @@
+import { spawn, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  utimesSync,
+  writeFileSync,
+  type Stats,
+} from "node:fs";
+import type { Socket } from "node:net";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import { scratchRoot } from "./scratch-root.ts";
+
+// tools/test_scratch.py mirrors this module; keep the file names, variables and limits equal.
+const OWNER_LOCK = ".owner.lock.sqlite";
+const PRUNE_LOCK = ".prune.lock.sqlite";
+const SHARED_ROOTS = ["/run/agent-test-tmp", "/var/tmp", "/tmp", "/dev/shm"];
+const PRUNE_INTERVAL_MS = 60_000;
+const UNLOCKED_AGE_MS = 6 * 60 * 60_000;
+const SQLITE_BUSY = 5;
+// Tests leave read-only folders behind. Only real folders change mode: a file may share its mode
+// with a hard link outside the scratch folder, and `find` does not follow symbolic links.
+const REMOVE = `find "$0" -user "$(id -u)" -type d ! -perm -700 -exec chmod u+rwx {} \\; ; rm -rf -- "$0"`;
+
+export function refuse(path: string, kind: string): never {
+  throw Object.assign(new Error(`${path} is not a ${kind} of this user`), { code: "EPERM" });
+}
+
+/** Locks without writing a page, so the kernel frees the lock whenever the holder dies. */
+export function tryLock(path: string): DatabaseSync | undefined {
+  try {
+    writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const found = lstatSync(path);
+  if (!found.isFile() || found.uid !== process.getuid?.()) refuse(path, "file");
+  // SQLite does not lock a file that it can only read. A hard link shares its mode with another file.
+  if (found.nlink === 1) chmodSync(path, 0o600);
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+    return db;
+  } catch (error) {
+    db.close();
+    if ((error as { errcode?: number }).errcode === SQLITE_BUSY) return undefined;
+    throw error;
+  }
+}
+
+/** This user's scratch folder in `root`, unless it is missing, a link or another user's. */
+function userFolder(root: string): string | undefined {
+  const uid = process.getuid?.();
+  const path = join(root, `ao-scratch-${String(uid)}`);
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  return stat?.isDirectory() === true && stat.uid === uid ? path : undefined;
+}
+
+function createUserFolder(root: string): string {
+  const path = join(root, `ao-scratch-${String(process.getuid?.())}`);
+  if (lstatSync(path, { throwIfNoEntry: false }) === undefined)
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (userFolder(root) === undefined)
+    throw new Error(`${path} is not a folder of this user; set AO_TEST_TMPDIR to another folder`);
+  chmodSync(path, 0o700);
+  return path;
+}
+
+function remove(path: string): void {
+  spawnSync("/bin/sh", ["-c", REMOVE, path], { stdio: "ignore" });
+}
+
+/** A detached shell that removes `path` once this process ends, however it ends. */
+function watcher(path: string): Socket {
+  const shell = spawn("/bin/sh", ["-c", `read -r line; ${REMOVE}`, path], {
+    cwd: "/",
+    detached: true,
+    stdio: ["pipe", "ignore", "ignore"],
+  });
+  shell.on("error", () => undefined);
+  shell.unref();
+  const input = shell.stdin as Socket;
+  input.on("error", () => undefined);
+  input.unref();
+  return input;
+}
+
+function pruneEntry(folder: string, name: string, now: number): void {
+  const path = join(folder, name);
+  const stat = lstatSync(path);
+  const shut =
+    stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o700) !== 0o700;
+  // The owner lock of a closed folder cannot be read. A folder that stays gets its mode back, and
+  // the caller ignores that a removed one is gone.
+  if (shut) chmodSync(path, stat.mode | 0o700);
+  try {
+    removeDead(folder, name, stat, now);
+  } finally {
+    if (shut) chmodSync(path, stat.mode);
+  }
+}
+
+function removeDead(folder: string, name: string, stat: Stats, now: number): void {
+  const path = join(folder, name);
+  const owner = join(path, OWNER_LOCK);
+  const locked = stat.isDirectory() && lstatSync(owner, { throwIfNoEntry: false })?.isFile();
+  if (locked !== true && now - stat.mtimeMs <= UNLOCKED_AGE_MS) return;
+  const lock = locked === true ? tryLock(owner) : undefined;
+  if (locked === true && lock === undefined) return;
+  try {
+    // A creator that still waits for this lock then finds its folder gone and makes another.
+    const dead = join(folder, `.dead-${name}`);
+    if (!name.startsWith(".dead-")) renameSync(path, dead);
+    remove(name.startsWith(".dead-") ? path : dead);
+  } finally {
+    lock?.close();
+  }
+}
+
+function pruneRoot(root: string, force: boolean, now: number): void {
+  const folder = userFolder(root);
+  if (folder === undefined) return;
+  const gate = join(folder, PRUNE_LOCK);
+  const last = lstatSync(gate, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  if (!force && Math.abs(now - last) < PRUNE_INTERVAL_MS) return;
+  const lock = tryLock(gate);
+  if (lock === undefined) return;
+  try {
+    utimesSync(gate, now / 1_000, now / 1_000);
+    for (const name of readdirSync(folder)) {
+      try {
+        pruneEntry(folder, name, now);
+      } catch {
+        // Its owner removed it first, or its lock file is damaged.
+      }
+    }
+  } finally {
+    lock.close();
+  }
+}
+
+/**
+ * Removes the scratch folders of dead processes: those whose owner lock is free, and those without
+ * one that are older than 6 h. It touches only this user's own folder in each root, and runs at most
+ * once a minute per root unless forced.
+ */
+export function pruneScratch(roots: readonly string[], force = false, now = Date.now()): void {
+  for (const root of new Set(roots)) {
+    try {
+      pruneRoot(root, force, now);
+    } catch {
+      // A root that this process cannot read or write must not stop its caller.
+    }
+  }
+}
+
+/** An explicit AO_TEST_TMPDIR also keeps the pruner inside that root. */
+export function pruneRoots(root: string): string[] {
+  return (process.env["AO_TEST_TMPDIR"] ?? "") === "" ? [root, ...SHARED_ROOTS] : [root];
+}
+
+function openScratchDir(prefix: string): { path: string; close(): void } {
+  const root = scratchRoot();
+  const managed = process.env["AO_SCRATCH_MANAGED_DIR"] ?? "";
+  if (managed !== "" && `${root}/`.startsWith(`${resolve(managed)}/`)) {
+    mkdirSync(root, { recursive: true });
+    const path = mkdtempSync(join(root, prefix));
+    return { path, close: () => remove(path) };
+  }
+  const folder = createUserFolder(root);
+  pruneScratch(pruneRoots(root));
+  for (;;) {
+    const path = mkdtempSync(join(folder, prefix));
+    const watching = watcher(path);
+    const owner = join(path, OWNER_LOCK);
+    let lock: DatabaseSync | undefined;
+    const close = () => {
+      remove(path);
+      lock?.close();
+      watching.end();
+    };
+    try {
+      lock = tryLock(owner);
+    } catch (error) {
+      if (existsSync(path)) {
+        close();
+        throw error;
+      }
+    }
+    if (lock !== undefined && existsSync(owner)) return { path, close };
+    close();
+  }
+}
+
+/**
+ * Runs `work` in a private folder that disappears with this process, even after SIGKILL. Export the
+ * folder to children as both TMPDIR and AO_SCRATCH_MANAGED_DIR so that they work inside it.
+ */
+export async function withScratchDir<T>(
+  prefix: string,
+  work: (path: string) => T | Promise<T>,
+): Promise<T> {
+  const scratch = openScratchDir(prefix);
+  try {
+    return await work(scratch.path);
+  } finally {
+    scratch.close();
+  }
+}
