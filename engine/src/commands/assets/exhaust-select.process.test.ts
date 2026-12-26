@@ -58,13 +58,63 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
   const cases: {
     name: string;
     flags: string[];
-    rc: number;
+    rc?: number;
     yaml?: string;
     provider?: string;
     message?: string;
     untouched?: boolean;
     oracleError?: string;
+    defer?: boolean;
+    now?: string;
   }[] = [
+    ...[
+      ["2026-12-25T11:00:00+00:00", false],
+      ["2026-12-25T11:00:00Z", false],
+      ["2026-12-25T06:00:00-05:00", true],
+      ["2026-12-25", true],
+    ].map(([stamp, defer]) => ({
+      name: `stored model lock ${String(stamp)}`,
+      flags: SELECT,
+      provider: "unused",
+      defer: defer === true,
+      yaml:
+        YAML +
+        `    groups:\n      - name: primary\n        models: [gpt-6-2-sol]\n        exhausted_models: {gpt-6-2-sol: '${String(stamp)}'}\n`,
+    })),
+    ...[NOW, "2026-12-25T05:00:00-05:00"].map((now) => ({
+      name: `prospective model lock at ${now}`,
+      flags: [...SELECT, "--model", "claude-sonnet-5-5"],
+      message: "Individual quota reached; resets in 1h",
+      now,
+      defer: now !== NOW,
+    })),
+    ...["false", '"yes"'].map((value) => ({
+      name: `pay_per_use ${value}`,
+      flags: SELECT,
+      provider: "unused",
+      defer: value !== "false",
+      yaml: YAML + `    pay_per_use: ${value}\n`,
+    })),
+    ...[
+      ["named group with model list", "name: primary\n        models: [gpt-6-2-sol]", false],
+      ["unnamed group", "models: [gpt-6-2-sol]", true],
+      ["empty group name", "name: ''\n        models: [gpt-6-2-sol]", true],
+      ["scalar group models", "name: primary\n        models: gpt-6-2-sol", true],
+      ["non-string group models", "name: primary\n        models: [gpt-6-2-sol, 42]", true],
+    ].map(([name, fields, defer]) => ({
+      name: String(name),
+      flags: SELECT,
+      provider: "unused",
+      defer: defer === true,
+      yaml:
+        YAML +
+        `    groups:\n      - ${String(fields)}\n        status: exhausted\n        exhausted_until: 2026-12-25T11:00:00+00:00\n`,
+    })),
+    {
+      name: "coordination with a trailing newline",
+      flags: ["--self", "--coordination", "0\n", "--available", PAIRS],
+      defer: true,
+    },
     { name: "worker dispatch", flags: SELECT, rc: 0 },
     {
       name: "default service tier",
@@ -180,7 +230,7 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
         entry.message ?? "resets in 1h",
         ...entry.flags,
         "--now",
-        NOW,
+        entry.now ?? NOW,
         "--run-id",
         "same-run",
         "--repo",
@@ -206,13 +256,24 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
               timeout: 15_000,
             },
           );
-          assert.equal(oracle.status, entry.rc, oracle.stdout + oracle.stderr);
+          assert.equal(oracle.error, undefined);
+          assert.notEqual(oracle.status, null);
+          if (entry.rc !== undefined)
+            assert.equal(oracle.status, entry.rc, oracle.stdout + oracle.stderr);
           resetWrite();
           const result = runExhaust([...argv, "--assets", ts.assetsPath], {
             ...ts,
             skillVersion: VERSION,
             durable: false,
           });
+          if (entry.defer === true) {
+            assert.equal(oracle.stdout.includes("action:"), true, oracle.stdout + oracle.stderr);
+            assert.equal(result.status, "defer", JSON.stringify(result));
+            assert.equal(writeGuard(["exhaust"]), undefined);
+            assert.equal(existsSync(assetsLockPath(ts.assetsPath)), false);
+            assert.deepEqual(snapshot(ts), { assets: yaml, rows: [] });
+            continue;
+          }
           if (entry.oracleError !== undefined) {
             assert.equal(oracle.stdout.split("\n")[0], entry.oracleError);
             assert.equal(oracle.stderr, "");
