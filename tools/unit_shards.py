@@ -314,7 +314,8 @@ ENGINE_STANDALONE = {
         "merge-group-unit-replay", "native-build", "no-python-bundle-smoke", "no-python-bundle-smoke-cases",
         "oracle-pin-guard", "oxlint-config-guard",
         "policy-native-probe", "projection-benchmark", "reference-readers", "regex-rule",
-        "release", "release-manifest", "run-tests", "scratch-root", "shadow-counts",
+        "release", "release-manifest", "run-tests", "scratch-root", "select-process-paths",
+        "select-process-tests", "shadow-counts",
         "shared-read-cases", "socket-temp", "write-guard-native-probe",
     )},
     "tooling/cross/", "tooling/evals/", "tooling/release/", "tooling/test-timing/", "tooling/tests/",
@@ -342,7 +343,8 @@ ENGINE_STANDALONE = {
         "forge-call-guard", "guardrails.process", "max-lines",
         "merge-group-unit-replay", "merge-group-unit-workflow.process", "native-build.process",
         "native-rpc.process", "no-python-bundle-smoke.process", "oracle-pin-guard", "oxlint-config-guard.process", "reference-readers",
-        "release-manifest", "release-manifest.process", "scratch-root", "shadow-counts.process", "socket-temp",
+        "release-manifest", "release-manifest.process", "scratch-root", "select-process-tests",
+        "select-process-tests.process", "shadow-counts.process", "socket-temp",
     )},
 }
 # Use individual cases where a broad test module mostly reads synthetic inputs.

@@ -50,7 +50,7 @@ function testConcurrency(setting: string): number {
   return count;
 }
 
-const NATIVE_TESTS = new Set([
+export const NATIVE_TESTS = new Set([
   "src/commands/board/tick-runs-native.process.test.ts",
   "src/commands/review/git-watch-native.process.test.ts",
   "src/commands/review/read-journal-host-native.process.test.ts",
@@ -59,14 +59,15 @@ const NATIVE_TESTS = new Set([
   "src/slice-router/record-native.process.test.ts",
   "src/supervision/classify-native.process.test.ts",
 ]);
-const EXCLUSIVE_TESTS = new Set([
+export const EXCLUSIVE_TESTS = new Set([
   "src/daemon.process.test.ts",
   // The smoke test snapshots the repository and must not overlap Python-writing tests.
   "tooling/no-python-bundle-smoke.process.test.ts",
 ]);
 
 // Approximate hosted CI test durations in seconds; unmeasured files default to 4.
-const processWeights = new Map([
+export const DEFAULT_PROCESS_WEIGHT = 4;
+export const processWeights = new Map([
   ["src/brief.process.test.ts", 18.9],
   ["src/cli.process.test.ts", 137.6],
   ["src/commands-dispatch/blank-path.process.test.ts", 43.7],
@@ -204,7 +205,7 @@ const processWeights = new Map([
   ["tooling/shadow-counts.process.test.ts", 8.3],
 ]);
 
-function processShard(paths: string[], shard: string | undefined): string[] {
+export function processShard(paths: string[], shard: string | undefined): string[] {
   const format = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(shard ?? "");
   const index = Number(format?.[1]);
   const count = Number(format?.[2]);
@@ -224,7 +225,30 @@ function processShard(paths: string[], shard: string | undefined): string[] {
   return buckets[index - 1]?.paths ?? [];
 }
 
-async function runTests() {
+function selectedProcessTests(allProcess: string[], filesFile: string | undefined): string[] {
+  if (filesFile === undefined) return allProcess;
+  const allowed = new Set(allProcess);
+  const picked = new Set<string>();
+  for (const raw of readFileSync(filesFile, "utf8").split(/\r?\n/u)) {
+    const file = raw.trim();
+    if (file === "") continue;
+    if (!allowed.has(file)) throw new Error(`Unknown process test in ${filesFile}: ${file}`);
+    picked.add(file);
+  }
+  if (picked.size === 0) throw new Error(`No process tests listed in ${filesFile}`);
+  return [...picked].sort();
+}
+
+function validateGroupArgs(values: { group?: string; shard?: string; "files-file"?: string }) {
+  if (
+    values.group !== "process" &&
+    (values.shard !== undefined || values["files-file"] !== undefined)
+  ) {
+    throw new Error("--shard and --files-file require --group process");
+  }
+}
+
+async function runTests(values: { group?: string; shard?: string; "files-file"?: string }) {
   const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
   const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
   const exclusiveTests = processTests.filter((file) => EXCLUSIVE_TESTS.has(file));
@@ -232,20 +256,16 @@ async function runTests() {
   const parallelProcessTests = processTests.filter((file) => !EXCLUSIVE_TESTS.has(file));
   const unitTests = files.filter((file) => !file.endsWith(".process.test.ts"));
   const group = values.group;
-  if (group !== "process" && values.shard !== undefined) {
-    throw new Error("--shard requires --group process");
-  }
+  validateGroupArgs(values);
   const concurrency = testConcurrency(override);
   const processConcurrency = override !== "" ? concurrency : Math.min(concurrency, local ? 2 : 4);
+  const allProcess = parallelProcessTests.filter((file) => !NATIVE_TESTS.has(file));
   const groups: [string, string[], number][] = [
     ["unit", unitTests, concurrency],
     [
       "process",
       group === "process"
-        ? processShard(
-            parallelProcessTests.filter((file) => !NATIVE_TESTS.has(file)),
-            values.shard,
-          )
+        ? processShard(selectedProcessTests(allProcess, values["files-file"]), values.shard)
         : parallelProcessTests,
       processConcurrency,
     ],
@@ -324,25 +344,33 @@ async function runTests() {
 
 const local = (process.env.CI ?? "") === "";
 const override = process.env.AO_ENGINE_TEST_CONCURRENCY ?? "";
-const { values } = parseArgs({
-  options: { group: { type: "string" }, shard: { type: "string" }, lint: { type: "boolean" } },
-});
 
-if (local && (values.lint === true || override === "")) {
-  try {
-    setPriority(0, Math.max(10, getPriority()));
-  } catch {
-    // Priority changes may be unavailable in the host environment.
-  }
-}
-if (values.lint === true) {
-  const args = ["--deny-warnings", ...(local ? ["--threads=4"] : []), "."];
-  const result = spawnSync("oxlint", args, {
-    stdio: "inherit",
-    shell: process.platform === "win32",
+if (import.meta.main) {
+  const { values } = parseArgs({
+    options: {
+      group: { type: "string" },
+      shard: { type: "string" },
+      "files-file": { type: "string" },
+      lint: { type: "boolean" },
+    },
   });
-  if (result.error) throw result.error;
-  process.exitCode = result.status ?? 1;
-} else {
-  await runTests();
+  if (local && (values.lint === true || override === "")) {
+    try {
+      setPriority(0, Math.max(10, getPriority()));
+    } catch {
+      // Priority changes may be unavailable in the host environment.
+    }
+  }
+  if (values.lint === true) {
+    const result = spawnSync(
+      "oxlint",
+      ["--deny-warnings", ...(local ? ["--threads=4"] : []), "."],
+      {
+        stdio: "inherit",
+        shell: process.platform === "win32",
+      },
+    );
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  } else await runTests(values);
 }
