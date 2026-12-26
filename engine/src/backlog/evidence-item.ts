@@ -1,6 +1,7 @@
 import type { PriorityConfig } from "./config.ts";
 import type { IssueKey, Row } from "./identity.ts";
 import type { ScoreItem } from "./score.ts";
+import { ageMicros } from "./timestamp.ts";
 
 export type Review = [stamp: number, line: number, recent: boolean, full: boolean];
 export const levels = ["", "low", "medium", "high"];
@@ -68,4 +69,21 @@ export class Item extends Decay implements ScoreItem {
     this.reviews = [...this.contexts.values()].map((runs) => [...runs.values()]);
     return this;
   }
+}
+
+export function ageDays(now: number, stamp: number): number {
+  return ageMicros(now, stamp) / 1e6 / 86_400;
+}
+
+export function countOccurrence(
+  decay: Decay,
+  stamp: number,
+  age: number,
+  halfLife: number,
+  window: number,
+): void {
+  decay.occurrences++;
+  decay.recurrence += 2 ** (-age / halfLife);
+  if (age <= window) decay.windowCount++;
+  decay.lastSeen = Math.max(decay.lastSeen ?? stamp, stamp);
 }

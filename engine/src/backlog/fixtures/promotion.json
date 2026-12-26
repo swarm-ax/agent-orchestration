@@ -1,0 +1,67 @@
+{
+  "now": "2026-12-26T12:00:00Z",
+  "rows": [
+    {
+      "event": "friction",
+      "repo": "widget",
+      "ref": "PR-11",
+      "ts": "2026-12-26T12:00:00Z"
+    },
+    {
+      "event": "friction",
+      "repo": "widget",
+      "ref": "PR-12",
+      "ts": "2026-12-26T12:00:00Z"
+    },
+    {
+      "event": "friction",
+      "repo": "widget",
+      "ref": "PR-13",
+      "ts": "2026-12-26T12:00:00Z"
+    },
+    {
+      "event": "friction",
+      "repo": "widget",
+      "ref": "PR-11",
+      "ts": "2026-12-26T12:00:00Z",
+      "note": "same context"
+    },
+    {
+      "event": "friction",
+      "repo": "elsewhere",
+      "ref": "PR-14",
+      "ts": "2026-12-26T12:00:00Z"
+    },
+    {
+      "event": "filing",
+      "repo": "widget",
+      "ref": "tracking",
+      "issue": "#8",
+      "severity": "P3",
+      "ts": "2026-12-26T12:00:00Z",
+      "rows": [1, 2, 3, 4, 5]
+    }
+  ],
+  "reference": "#8",
+  "filed": "P3",
+  "expected": {
+    "filed": "P3",
+    "effective": "P2",
+    "occurrences": 3,
+    "recurrence": 3.0,
+    "reach": "repo",
+    "score": 6.0,
+    "weights": {
+      "recurrence": 3.0,
+      "blocking": 4.0,
+      "severity": 2.0,
+      "reach": 1.0
+    },
+    "thresholds": {
+      "P0": 20,
+      "P1": 10,
+      "P2": 5
+    },
+    "half_life_days": 7
+  }
+}
