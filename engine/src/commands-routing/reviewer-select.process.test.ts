@@ -577,6 +577,10 @@ for (const spec of deferred)
       else assert.ok(output.includes(spec.expected), output);
       if (spec.expected === "owner answer:") assert.equal(oracle.ledger, before);
     }
+    if (spec.oracle === "unmarked") {
+      assert.equal(oracle.code, 0);
+      assert.ok(!oracle.stdout.includes("advisory:") && !oracle.ledger.includes("ref_shadow"));
+    }
     if (spec.oracle === "grant") {
       assert.equal(oracle.code, 0);
       assert.equal(oracle.stdout.includes("note: grant for claude-fable-5-2 skipped:"), true);

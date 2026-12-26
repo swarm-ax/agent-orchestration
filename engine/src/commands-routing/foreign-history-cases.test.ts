@@ -51,6 +51,7 @@ const legacy = ["#42", "PR-42", "grove#42", "42"].map((ref, i) => ({
 }));
 const mixed = [...legacy, cap, { ...cap, ref: "grove#42", decision: "ask" }];
 const ownCap = { ...cap, repo: "orchard", ref: pr, ref_identity: own(0).ref_identity };
+const datedCap = { ...cap, ts: "2026-03-06T10:00:03+00:00", ref: "#42" };
 const bare = args("42");
 const verified = args(pr);
 const foreign = round(0);
@@ -88,6 +89,16 @@ export const foreignAnswers: Case[] = [
     rows: [own(0), { ...own(1), event: "select-receipt" }, ...mixed],
   },
   {
+    name: "reviewer rounds still give a cap advisory",
+    args: verified,
+    rows: [{ ...legacy[0], role: "reviewer" }],
+  },
+  ...["implementer", "unrecognized", null].map((role) => ({
+    name: "foreign decision with effective implementer role " + String(role),
+    args: verified,
+    rows: [{ ...datedCap, role }],
+  })),
+  {
     name: "foreign decision alone",
     args: verified,
     rows: [{ ...cap, decision: "close-and-redesign" }],
@@ -117,6 +128,16 @@ export function foreignDefers(assets: string): Deferred[] {
     reason,
   });
   return [
+    ...["reviewer", "orchestrator", "unknown"].flatMap((role) => [
+      {
+        ...decision("legacy cap filtered by role " + role, { ...datedCap, role }),
+        oracle: "unmarked" as const,
+      },
+      {
+        ...proof("fetch cap filtered by role " + role, { ...datedCap, ref: foreign.ref, role }),
+        oracle: "unmarked" as const,
+      },
+    ]),
     {
       ...proof("aliased foreign repo", {}),
       assets: assets + "preferences:\n  ledger:\n    repo_aliases:\n      grove: orchard\n",

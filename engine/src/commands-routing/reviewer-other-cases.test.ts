@@ -5,7 +5,7 @@ export type Case = {
   remotePath?: string;
   historicalName?: string;
   expected?: string;
-  oracle?: "hold" | "advisory" | "grant";
+  oracle?: "hold" | "advisory" | "grant" | "unmarked";
   name: string;
   args?: readonly string[];
   rows?: readonly Row[];

@@ -1,4 +1,5 @@
 import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
+import { entryRole } from "../commands/review/ledger-fields.ts";
 import { capRefKey } from "../commands/review/review-rows.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
@@ -30,6 +31,9 @@ const PICKS = new Set<unknown>([
 ]);
 
 export function plainForeign(row: PlainObject): boolean {
+  // Python's _compact filters cap decisions by role before the cap reader sees them.
+  // Rounds survive for every role. Other events cannot produce a cap advisory.
+  if (row.event === "review-cap" && entryRole(row) !== "implementer") return false;
   const links = row.linked_issues;
   return (
     !hasParentLink(row) &&
