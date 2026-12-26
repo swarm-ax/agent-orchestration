@@ -18,8 +18,8 @@ import test from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
-import { runSelect } from "./entry.ts";
-import type { RoutingEnv } from "./types.ts";
+import { runSelect, type RoutingEnv } from "./entry.ts";
+import { otherAnswers, otherDefers } from "./reviewer-other-cases.test.ts";
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 
@@ -62,6 +62,8 @@ const RECEIPT = [
 
 type Row = Record<string, unknown>;
 type Case = {
+  remotePath?: string;
+  oracle?: "hold" | "advisory";
   name: string;
   args?: readonly string[];
   rows?: readonly Row[];
@@ -150,10 +152,14 @@ function sandbox(spec: Case): Sandbox {
   if (spec.plan !== undefined) writeFileSync(join(home, "plans/p.md"), spec.plan);
   for (const [name, content] of Object.entries(spec.home ?? {}))
     writeFileSync(join(home, name), content);
-  spawnSync("git", ["remote", "add", "origin", "https://github.com/acme/orchard.git"], {
-    cwd: work,
-    env,
-  });
+  spawnSync(
+    "git",
+    ["remote", "add", "origin", `https://github.com/${spec.remotePath ?? "acme/orchard"}.git`],
+    {
+      cwd: work,
+      env,
+    },
+  );
   const policy = `## Orchestration\n\n- Repo-name: orchard\n${spec.policy ?? ""}`;
   writeFileSync(join(work, "AGENTS.md"), policy);
   if (spec.locked === true) {
@@ -256,7 +262,12 @@ function both(spec: Case) {
     // The launcher must not hand a call that wrote back to Python.
     const marked = writeGuard(args) !== undefined;
     return {
-      python: { code: done.status, stdout: masked(done.stdout), ledger: ledger(box) },
+      python: {
+        code: done.status,
+        stderr: done.stderr,
+        stdout: masked(done.stdout),
+        ledger: ledger(box),
+      },
       result,
       before,
       after: ledger(port),
@@ -291,6 +302,7 @@ const planned = (head: string, base: string): Row => {
 };
 
 export const answered: readonly Case[] = [
+  ...otherAnswers(proven),
   ...[
     ["near its reset", 30, `"${stamp(24)}"`],
     ["early in its month", 5, `"${stamp(24 * 27)}"`],
@@ -409,7 +421,12 @@ for (const spec of answered)
     assert.equal(result.kind === "defer" ? result.reason : undefined, undefined);
     if (result.kind === "defer") return;
     assert.deepEqual(
-      { code: result.exitCode, stdout: masked(result.stdout), ledger: after },
+      {
+        code: result.exitCode,
+        stderr: result.stderr,
+        stdout: masked(result.stdout),
+        ledger: after,
+      },
       python,
     );
   });
@@ -419,6 +436,7 @@ const owner = "an owner decision may be open for this ref";
 const python = "--ref needs Python";
 
 const deferred: ReadonlyArray<Case & { reason: string }> = [
+  ...otherDefers(proven),
   { name: "a question for the owner", plan: planOf("yes: ship it?", "pending"), reason: owner },
   { name: "a row waiting on the owner", plan: planOf("no", "needs owner"), reason: owner },
   {
@@ -553,7 +571,15 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
 
 for (const spec of deferred)
   await test(`select defers ${spec.name}`, () => {
-    const { result, before, after, marked } = both(spec);
+    const { python: oracle, result, before, after, marked } = both(spec);
+    if (spec.oracle === "hold") {
+      assert.equal(oracle.code, 3);
+      assert.equal(oracle.ledger === before, true);
+    }
+    if (spec.oracle === "advisory") {
+      assert.equal(oracle.stdout.includes("advisory:"), true);
+      assert.equal(oracle.ledger.includes("ref_shadow"), true);
+    }
     assert.equal(marked, false);
     assert.equal(result.kind === "defer" ? result.reason : "handled", spec.reason);
     assert.equal(after, before);

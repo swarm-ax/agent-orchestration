@@ -1,4 +1,6 @@
 import { isAscii, isPrintable } from "../commands-dispatch/pycompat.ts";
+import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
+import { capRefKey } from "../commands/review/review-rows.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 
@@ -315,4 +317,72 @@ export function classifyOtherItem(row: PlainObject, ctx: OtherContext): boolean 
   if (held.kind === "unverified") return classifyUnverified(row, label, held, ctx);
   const forge = parseGithubForge(held);
   return forge === undefined ? undefined : classifyForge(row, label, forge, ctx);
+}
+
+// Python can read a path component as the start of a forge route, or strip a Git suffix.
+function ambiguousPath(path: unknown): boolean {
+  if (typeof path !== "string") return false;
+  return path.toLowerCase().endsWith(".git") || ROUTE_SEG.test(`/${path}/`);
+}
+
+const PICK_HISTORY = new Set<unknown>([
+  "select",
+  "select-floor",
+  "select-receipt",
+  "dispatch-check",
+  "dispatch",
+  "implementation",
+  "complete",
+  "self-review",
+  "failure",
+  "escalate",
+  "friction",
+]);
+
+/** Only review rounds and cap decisions enter selection's cap history. A prior pick or
+ * implementation can still supply identity evidence, so require a consistent stored label. */
+export function selectHistoryRow(
+  row: PlainObject,
+  subject: { repo: string; ref: string; identity: PlainObject },
+): "round" | "skip" | "uncertain" | undefined {
+  if (row.repo !== subject.repo || hasParentLink(row) || row.ref_shadow !== undefined) return;
+  if (CONTROLS.some((field) => Boolean(row[field]))) return;
+  const label = row.ref;
+  if (!safeShortLabel(label) || subject.ref.length >= 64) return;
+  const round = row.event === "review-round";
+  if (!round && !PICK_HISTORY.has(row.event)) return;
+  if (ambiguousPath(subject.identity.repo_path)) return;
+  const fact = parseGithubForge(row.ref_identity);
+  if (fact === undefined) return selectionLabel(row, label, subject, round);
+  if (fact.kind !== "pr" || ambiguousPath(fact.repoPath)) return;
+  const canonical = `github.com/${fact.repoPath}#${fact.itemId}`;
+  if (!refMatchesForge(label, canonical, fact.repoPath, fact)) return;
+  if (subject.identity.kind === "pr" && subject.ref !== canonical) return;
+  if (!round) return subject.ref === canonical ? "skip" : "uncertain";
+  // A URL route can prove the very same PR yet have a different cap key. Python
+  // reports that disagreement and marks the new receipt.
+  if (canonical === subject.ref && capRefKey(label) === capRefKey(subject.ref)) return "round";
+  return;
+}
+
+function selectionLabel(
+  row: PlainObject,
+  label: string,
+  subject: { repo: string; ref: string; identity: PlainObject },
+  round: boolean,
+): "skip" | "uncertain" | undefined {
+  if (!portedRef(label)) return;
+  if (
+    row.ref_identity !== undefined &&
+    !sameIdentity(row.ref_identity, refIdentity(subject.repo, label))
+  )
+    return;
+  if (
+    plainLocal(subject.ref) &&
+    plainLocal(label) &&
+    row.ref_identity !== undefined &&
+    capRefKey(label) !== capRefKey(subject.ref)
+  )
+    return "skip";
+  return round ? undefined : "uncertain";
 }
