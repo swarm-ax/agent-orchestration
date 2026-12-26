@@ -100,7 +100,8 @@ def _end_watcher(shell, path, owner):
     if os.getpid() != owner:
         return  # A forked child leaves the folder to its owner.
     try:
-        _remove(path)
+        with suppress(OSError):  # The shell still removes the folder; only a folder that stays is an error.
+            _remove(path)
     finally:
         try:
             # A forked child may hold the pipe open, so the shell also gets the line that it waits for.
@@ -203,12 +204,18 @@ def scratch_dir(prefix, root):
                 except (OSError, sqlite3.Error):
                     if path.exists():
                         raise
-                if lock is not None and (path / OWNER_LOCK).exists():
+                owned = lock is not None and (path / OWNER_LOCK).exists()
+                if owned:
                     yield str(path)
-                    return
-            finally:
+            except BaseException:
                 if lock is not None:
-                    lock.close()
+                    with suppress(sqlite3.Error):  # The first error matters more.
+                        lock.close()
+                raise
+            if lock is not None:
+                lock.close()
+            if owned:
+                return
     raise RuntimeError(
         f"{folder}: another process took {ATTEMPTS} new folders in a row; "
         "set AO_TEST_TMPDIR to another folder"

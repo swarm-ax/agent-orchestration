@@ -1,9 +1,11 @@
 """Scratch placement and isolation for repository fixtures."""
 
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
+import errno
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -277,12 +279,43 @@ except SystemExit:
             self.assert_empty(root)
 
     def test_a_removal_that_cannot_start_is_left_to_the_shell(self):
-        broken = patch.object(test_scratch, "_remove", side_effect=OSError("no more processes"))
-        with tempfile.TemporaryDirectory() as root, self.record_shells() as shells, broken:
-            with self.assertRaisesRegex(OSError, "no more processes"), test_scratch.scratch_dir("t-", root):
-                pass
-            self.assertEqual(shells[0].returncode, 0)
-            self.assert_empty(root)
+        busy = BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+        for error, removed in ((busy, False), (busy, True), (KeyboardInterrupt(), False)):
+            expected = nullcontext() if error is busy else self.assertRaises(KeyboardInterrupt)
+            with self.subTest(error=error, removed=removed), tempfile.TemporaryDirectory() as root, \
+                    self.record_shells() as shells, patch.object(test_scratch, "_remove", side_effect=error):
+                with expected, test_scratch.scratch_dir("t-", root) as path:
+                    if removed:
+                        shutil.rmtree(path)
+                self.assertEqual(shells[0].returncode, 0)
+                self.assert_empty(root)
+
+    def test_a_lock_that_cannot_close_does_not_hide_the_first_error(self):
+        real, closed = test_scratch.try_lock, []
+
+        class Lock:
+            def __init__(self, path):
+                self.db = real(path)
+
+            def close(self):
+                self.db.close()
+                closed.append(self)
+                raise sqlite3.OperationalError("close failed")
+
+        def lock(path):
+            return Lock(path) if Path(path).name == test_scratch.OWNER_LOCK else real(path)
+
+        for failure, expected in ((ValueError("work failed"), "work failed"), (KeyboardInterrupt("stopped"), "stopped"),
+                                  (None, "close failed")):
+            closed.clear()
+            with self.subTest(expected), tempfile.TemporaryDirectory() as root, self.record_shells() as shells, \
+                    patch.object(test_scratch, "try_lock", lock):
+                with self.assertRaisesRegex((ValueError, KeyboardInterrupt, sqlite3.OperationalError), expected), \
+                        test_scratch.scratch_dir("t-", root):
+                    if failure:
+                        raise failure
+                self.assertEqual((len(closed), shells[0].returncode), (1, 0))
+                self.assert_empty(root)
 
     @unittest.skipIf(os.getuid() == 0, "root can remove everything")
     def test_a_folder_that_stays_is_an_error(self):
@@ -319,6 +352,7 @@ except SystemExit:
         def lock(path):
             if Path(path).name != test_scratch.OWNER_LOCK:
                 return real(path)
+            Path(path).touch()
             busy.append(path)
             self.assertLess(len(busy), 200, "a retry must give up")
 
