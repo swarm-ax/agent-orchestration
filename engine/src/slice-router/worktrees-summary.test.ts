@@ -31,4 +31,32 @@ void test("only this run's own top-level clock in a private worktree summary is 
     }),
     content,
   );
+  // F16: pre-existing timestamps at any path or input, under any numeric spelling, stay unmasked.
+  for (const spelling of ["1.23456e2", "123.4560", "123456e-3", "+123.456", "1.23456E+02"]) {
+    assert.equal(
+      comparableFile(name, content, {
+        ...ran,
+        previous: { "old.json": `file 600 {"at": ${spelling}}\n` },
+      }),
+      content,
+    );
+    assert.equal(
+      comparableFile(name, content, { ...ran, input: `file 600 {"at": ${spelling}}\n` }),
+      content,
+    );
+  }
+  // Exact replay window boundaries (inclusive at exactStart and end, unmasked outside or without exactStart).
+  for (const [at, masked] of [
+    ["123.4", true],
+    ["124", true],
+    ["123.399", false],
+    ["124.001", false],
+  ] as const) {
+    const sample = content.replace("123.456", at);
+    assert.equal(
+      comparableFile(name, sample, ran),
+      masked ? content.replace("123.456", "<time>") : sample,
+    );
+  }
+  assert.equal(comparableFile(name, content, { start: 123000, end: 124000, input: "" }), content);
 });

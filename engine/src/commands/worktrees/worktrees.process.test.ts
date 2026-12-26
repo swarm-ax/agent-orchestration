@@ -131,7 +131,7 @@ echo '[{"state":"'$state'","headRefOid":"${git("rev-parse", "HEAD")}","headRefNa
     if (binary !== undefined) {
       before();
       const stub = join(dir, "stub.py");
-      writeFileSync(stub, "import sys; sys.exit(97)\n");
+      if (!existsSync(stub)) writeFileSync(stub, "import sys; sys.exit(97)\n");
       const result = spawnSync(binary, ["worktrees", ...args], {
         cwd,
         env: { ...env, AO_ENGINE: "ts", AO_PYTHON_CLI: stub },
@@ -398,4 +398,149 @@ void test("unfiltered and duplicate branch adapter forms defer before calls", ()
         reason: "worktrees adapter needs a single branch checkout",
       });
     assert.deepEqual(effects(), before);
+  }));
+
+void test("F11: stepwise assets resolution follows symlinks before .. and protects lexical sentinel", () =>
+  fixture(({ add, compare, dir, effects, native, repo }) => {
+    add();
+    const abc = join(dir, "abc");
+    const dest = join(dir, "dest");
+    mkdirSync(abc);
+    mkdirSync(join(dest, "sub"), { recursive: true });
+    symlinkSync("../dest/sub", join(abc, "link"));
+    const missingLink = join(dir, "missinglink");
+    symlinkSync("abc/link/../missing.yaml", missingLink);
+    const digest = createHash("sha256").update(join(repo, ".git")).digest("hex");
+    const sentinel = join(abc, ".worktrees-" + digest + ".json");
+    writeFileSync(sentinel, "keep me");
+    compare(["--assets", missingLink], repo, () => {}, dest);
+    assert.equal(readFileSync(sentinel, "utf8"), "keep me");
+    compare(["--assets", abc + "/link/../missing.yaml"], repo, () => {}, dest);
+    assert.equal(readFileSync(sentinel, "utf8"), "keep me");
+    // Common git dir via symlink alias writes only the resolved repo identity.
+    const alias = join(dir, "repo-alias");
+    symlinkSync(repo, alias);
+    compare(["--repo", alias], dir);
+    // Non-directory component, symlink loop, and inaccessible parent defer without writes.
+    const reg = join(dir, "regfile");
+    writeFileSync(reg, "x");
+    const badNonDir = join(dir, "bad-nondir");
+    symlinkSync("regfile/missing.yaml", badNonDir);
+    const loop = join(dir, "asset-loop");
+    symlinkSync("asset-loop", loop);
+    const noacc = join(dir, "noacc");
+    mkdirSync(noacc, { mode: 0o000 });
+    try {
+      for (const bad of [join(reg, "missing.yaml"), badNonDir, loop, join(noacc, "missing.yaml")]) {
+        const res = native(["--assets", bad]);
+        assert.equal(res.status, "defer");
+      }
+      assert.equal(effects(dest).file, undefined);
+      assert.equal(effects(dir).file, undefined);
+      assert.equal(readFileSync(sentinel, "utf8"), "keep me");
+    } finally {
+      chmodSync(noacc, 0o700);
+    }
+  }));
+
+void test("F13: slow checkout root discovery defers instead of skipping repo policy and calling GitHub", () =>
+  fixture(({ add, dir, effects, native, repo }) => {
+    add("topic");
+    mkdirSync(join(repo, "sub"));
+    writeFileSync(
+      join(repo, "AGENTS.md"),
+      '## Orchestration\n- Worktrees: {"min_idle_hours":24}\n',
+    );
+    writeFileSync(
+      join(dir, "gh"),
+      `#!/bin/sh
+echo "$@" >> "$HOME/calls"
+if [ "$1" = repo ]; then echo '{"nameWithOwner":"O/R"}'; exit; fi
+echo '[{"state":"OPEN","headRefOid":"deadbeef","headRefName":"topic","headRepositoryOwner":{"login":"o"},"headRepository":{"name":"r"}}]'
+`,
+      { mode: 0o700 },
+    );
+    writeFileSync(
+      join(dir, "git"),
+      `#!/bin/sh
+if [ "$3 $4" = "rev-parse --show-toplevel" ]; then sleep 2.2; fi
+PATH="${process.env.PATH}" exec git "$@"
+`,
+      { mode: 0o700 },
+    );
+    const before = effects();
+    const res = native(["--adapter", "github", "--branch", "topic"], join(repo, "sub"));
+    assert.deepEqual(res, { status: "defer", reason: "worktrees policy needs Python" });
+    rmSync(join(dir, "git"));
+    assert.deepEqual(effects(), before);
+  }));
+
+void test("F14: tracked circular symlink in worktree matches Python eligibility and summary", () =>
+  fixture(({ add, compare, dir, git, repo }) => {
+    symlinkSync("loop", join(repo, "loop"));
+    git("add", "loop");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "loop");
+    git("update-ref", "refs/remotes/test/main", "HEAD");
+    add();
+    assert.ok(compare([]).includes("retire a%20%21%C3%B1"));
+    assert.ok(!existsSync(join(dir, "calls")));
+  }));
+
+void test("F15: adapter preserves valid U+FFFD in JSON and rejects invalid UTF-8 bytes", () =>
+  fixture(({ add, compare, dir, git }) => {
+    add("topic");
+    const oid = git("rev-parse", "HEAD");
+    const valid = join(dir, "gh-valid.json");
+    writeFileSync(
+      valid,
+      JSON.stringify([
+        {
+          state: "OPEN",
+          headRefOid: oid,
+          headRefName: "topic",
+          headRepositoryOwner: { login: "o" },
+          headRepository: { name: "r" },
+        },
+        {
+          state: "CLOSED",
+          headRefOid: oid,
+          headRefName: "other\ufffd",
+          headRepositoryOwner: { login: "o" },
+          headRepository: { name: "r" },
+        },
+      ]),
+    );
+    const invalid = join(dir, "gh-invalid.bin");
+    writeFileSync(
+      invalid,
+      Buffer.concat([
+        Buffer.from(
+          '[{"state":"OPEN","headRefOid":"' +
+            oid +
+            '","headRefName":"topic","headRepositoryOwner":{"login":"o"},"headRepository":{"name":"r"}},{"headRefName":"bad',
+        ),
+        Buffer.from([0xff]),
+        Buffer.from('"}]'),
+      ]),
+    );
+    writeFileSync(
+      join(dir, "gh"),
+      `#!/bin/sh
+echo "$@" >> "$HOME/calls"
+if [ "$1" = repo ]; then echo '{"nameWithOwner":"O/R"}'; exit; fi
+cat "$HOME/gh-payload"
+`,
+      { mode: 0o700 },
+    );
+    const args = ["--branch", "topic", "--adapter", "github"];
+    assert.ok(
+      compare(args, undefined, () =>
+        writeFileSync(join(dir, "gh-payload"), readFileSync(valid)),
+      ).includes("keep a%20%21%C3%B1 open-pr"),
+    );
+    assert.ok(
+      compare(args, undefined, () =>
+        writeFileSync(join(dir, "gh-payload"), readFileSync(invalid)),
+      ).includes("keep a%20%21%C3%B1 unknown-pr"),
+    );
   }));

@@ -102,6 +102,22 @@ export function scrub(text: string, { start, end, input }: Ran): string {
   );
 }
 
+const NUMBER = pythonRegex(
+  String.raw`(?<![0-9A-Za-z_.])[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?(?![0-9A-Za-z_])`,
+  "g",
+);
+
+function inputHasNumber(ran: Ran, value: number): boolean {
+  const texts = [
+    ran.input,
+    ...Object.keys(ran.previous ?? {}),
+    ...Object.values(ran.previous ?? {}),
+  ];
+  for (const text of texts)
+    for (const [token] of text.matchAll(NUMBER)) if (Number(token) === value) return true;
+  return false;
+}
+
 /**
  * One written file, ready to compare across engines. A lock database's header bytes 96-99 hold the
  * version of the SQLite library that last wrote it (Python and Node link their own).
@@ -113,14 +129,16 @@ export function comparableFile(name: string, text: string, ran: Ran): string {
       String.raw`^file 600 \{"repo":"([0-9a-f]{64})","at":([1-9][0-9]*(?:\.[0-9]+)?),"min_idle_hours":`,
     ).exec(text);
     const at = stamp?.[2];
-    const ms = Number(at) * 1000;
+    const num = Number(at);
+    const ms = num * 1000;
     if (
       stamp?.[1] === summary[1] &&
       at !== undefined &&
       ran.previous?.[name] === undefined &&
       ran.exactStart !== undefined &&
       ms >= ran.exactStart &&
-      ms <= ran.end
+      ms <= ran.end &&
+      !inputHasNumber(ran, num)
     )
       return text.replace('"at":' + at, '"at":<time>');
     return text;

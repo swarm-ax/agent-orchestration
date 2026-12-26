@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from "node:fs";
+import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { isGitStateEnv, preference, parseYaml } from "../../core/entry.ts";
@@ -7,74 +7,73 @@ import { defer, type Handler, type SliceCResult } from "../../slice-router/slice
 import { publishWorktreeSummary } from "../../slice-router/worktrees-summary-file.ts";
 import { parseArgs, pathFlag } from "../board/args.ts";
 import { readPolicy } from "../selection/io.ts";
-import type { Context } from "./inspect.ts";
-import { git, hash, inspect, list, resolveMissing, EncodingError } from "./inspect.ts";
+import * as wt from "./inspect.ts";
 
-function answer(stdout: string, exitCode = 0): SliceCResult {
+function done(stdout: string, exitCode = 0): SliceCResult {
   return { status: "handled", exitCode, stdout, stderr: "" };
 }
-function summary(ctx: Context, assets: string, remaining: string[]) {
+function summary(ctx: wt.Context, dir: string, remaining: string[]) {
   try {
-    const common = git(ctx, ctx.repo, "rev-parse", "--path-format=absolute", "--git-common-dir");
-    const repo = hash(resolveMissing(common));
-    const eligible = remaining.map((p) => hash(resolveMissing(p)).slice(0, 16)).sort();
+    const common = wt.git(ctx, ctx.repo, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    const repo = wt.hash(wt.resolveMissing(common, true));
+    const eligible = remaining.map((p) => wt.hash(wt.resolveMissing(p, true)).slice(0, 16)).sort();
     const at = Date.now() / 1000,
       count = eligible.length;
     const data = JSON.stringify({ repo, at, min_idle_hours: ctx.hours, count, eligible }) + "\n";
-    if (data.length > 65536) return;
-    publishWorktreeSummary(dirname(resolveMissing(assets)), ".worktrees-" + repo + ".json", data);
-  } catch {
-    // Python treats this transient cache as best effort.
+    if (data.length <= 65536) publishWorktreeSummary(dir, ".worktrees-" + repo + ".json", data);
+  } catch (error) {
+    if (error instanceof wt.EncodingError) throw error;
   }
 }
-
-function execute(ctx: Context, assets: string, branch: string | undefined): SliceCResult {
+function execute(ctx: wt.Context, dir: string, branch?: string, outside = false): SliceCResult {
   try {
-    const rows = list(ctx);
-    // With one selected row, encoding checks finish before its adapter call.
-    if (
-      ctx.github &&
-      (branch === undefined || rows.filter((row) => row.branch === branch).length > 1)
-    )
+    const rows = wt.list(ctx);
+    if (outside) return defer("worktrees policy needs Python");
+    if (ctx.github && (branch === undefined || rows.filter((r) => r.branch === branch).length > 1))
       return defer("worktrees adapter needs a single branch checkout");
-    const entries = inspect(ctx, rows, branch);
-    const eligible = entries.filter((e) => e.reason === null && e.branch === undefined);
-    if (branch === undefined)
-      summary(
-        ctx,
-        assets,
-        eligible.map((e) => e.path),
+    const entries = wt.inspect(ctx, rows, branch);
+    if (branch === undefined) {
+      const ok = entries.flatMap((e) =>
+        e.reason === null && e.branch === undefined ? [e.path] : [],
       );
+      summary(ctx, dir, ok);
+    }
     const lines = entries.map(({ name, reason }) =>
       reason === null ? "retire " + name : "keep " + name + " " + reason,
     );
-    return answer([...lines, "action: ok", ""].join("\n"));
+    return done([...lines, "action: ok", ""].join("\n"));
   } catch (error) {
-    if (error instanceof EncodingError) return defer("worktrees encoding needs Python");
-    return answer("action: restore access to the repository and rerun worktrees\n", 1);
+    if (error instanceof wt.EncodingError) return defer("worktrees encoding needs Python");
+    return done("action: restore access to the repository and rerun worktrees\n", 1);
   }
 }
-
 function assetsText(path: string): string {
-  const info = statSync(path, { throwIfNoEntry: false });
-  if (info === undefined) return "";
-  if (!info.isFile()) throw new Error("assets are not regular");
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
-    if (!fstatSync(fd).isFile()) throw new Error("assets changed type");
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(fd));
+    if (!fs.statSync(path).isFile()) throw new Error("assets are not regular");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+  const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error("assets changed type");
+    return wt.strictUtf8.decode(fs.readFileSync(fd));
   } finally {
-    closeSync(fd);
+    fs.closeSync(fd);
   }
 }
-function validCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 2147483647;
+function validSetting(k: string, v: unknown, floats: Set<number>) {
+  if (k === "retire") return typeof v === "string" && ["auto", "off", "advise"].includes(v);
+  if (k !== "min_idle_hours" && k !== "advise_over") return false;
+  return (
+    typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 2147483647 && !floats.has(v)
+  );
 }
-function preferences(path: string) {
+function preferences(path: string): number {
   const text = assetsText(path);
-  if (text.startsWith("\ufeff\ufeff")) return;
-  const floats = new Set<number>();
-  const state = { discarded: false };
+  if (text.startsWith("\ufeff\ufeff")) throw new Error("bom");
+  const floats = new Set<number>(),
+    state = { discarded: false };
   const assets = parseYaml(text, {
     number: (raw) => {
       if (raw.includes(".")) floats.add(Number(raw));
@@ -83,34 +82,23 @@ function preferences(path: string) {
       state.discarded = true;
     },
   });
-  if (state.discarded || !(assets instanceof Map) || assets.has("harnesses")) return;
+  if (state.discarded || !(assets instanceof Map) || assets.has("harnesses")) throw new Error("a");
   const pools = assets.get("providers");
-  if (Array.isArray(pools)) {
-    const ids = pools.flatMap((p: unknown) => {
-      const id: unknown = p instanceof Map ? p.get("id") : undefined;
-      return typeof id === "string" && id !== "" ? [casefold(id)] : [];
-    });
-    if (new Set(ids).size !== ids.length) return;
-  }
+  const ids = (Array.isArray(pools) ? pools : []).flatMap((p: unknown) => {
+    const id: unknown = p instanceof Map ? p.get("id") : "";
+    return typeof id === "string" && id !== "" ? [casefold(id)] : [];
+  });
+  if (new Set(ids).size !== ids.length) throw new Error("dup");
   const settings = preference(assets, "worktrees");
   if (settings === null || settings === undefined) return 24;
-  if (!(settings instanceof Map)) return;
-  for (const [key, value] of settings) {
-    if (key === "retire" && typeof value === "string" && ["auto", "off", "advise"].includes(value))
-      continue;
-    if (key !== "min_idle_hours" && key !== "advise_over") return;
-    if (!validCount(value) || floats.has(value)) return;
-  }
+  if (!(settings instanceof Map)) throw new Error("map");
+  for (const [k, v] of settings) if (!validSetting(k, v, floats)) throw new Error();
   return Number(settings.get("min_idle_hours") ?? 24);
 }
 function argumentsOf(argv: readonly string[]) {
   try {
-    const parsed = parseArgs(
-      argv,
-      ["--repo", "--repo-dir", "--adapter", "--assets", "--branch"],
-      ["--full"],
-      ["--repo", "--repo-dir", "--assets"],
-    );
+    const flags = "--repo --repo-dir --adapter --assets --branch".split(" ");
+    const parsed = parseArgs(argv, flags, ["--full"], ["--repo", "--repo-dir", "--assets"]);
     if (
       parsed.positionals.length ||
       (parsed.flags.has("--repo") && parsed.flags.has("--repo-dir")) ||
@@ -122,64 +110,51 @@ function argumentsOf(argv: readonly string[]) {
     return;
   }
 }
-function retirementFlag(arg: string) {
+function isRetire(arg: string) {
   const name = arg.split("=", 1)[0] ?? "";
   return name.length > 2 && "--retire".startsWith(name);
 }
-function supportedPolicy(ctx: Context) {
-  let top = ctx.repo;
-  try {
-    top = git(ctx, ctx.repo, "rev-parse", "--show-toplevel") || ctx.repo;
-    if (top.includes("\r")) return false;
-  } catch (error) {
-    if (error instanceof EncodingError) return false;
+function policyState(ctx: wt.Context): "ok" | "outside" | "defer" {
+  const top = wt.topDir(ctx);
+  if (top === undefined) return "defer";
+  for (const root of new Set(top ? [ctx.repo, top] : [ctx.repo])) {
+    const p = readPolicy(root, () => [], true);
+    if (p.errors.length || p.fields.has("Worktrees") || p.invalidFields.has("Worktrees"))
+      return "defer";
   }
-  for (const root of new Set([ctx.repo, top])) {
-    const policy = readPolicy(root, () => [], true);
-    if (
-      policy.errors.length ||
-      policy.fields.has("Worktrees") ||
-      policy.invalidFields.has("Worktrees")
-    )
-      return false;
-  }
-  return true;
+  return top ? "ok" : "outside";
 }
 export const runWorktrees: Handler = (argv, scope) => {
-  if (argv.some(retirementFlag)) return defer("worktrees retirement needs Python");
+  if (argv.some(isRetire)) return defer("worktrees retirement needs Python");
   const parsed = argumentsOf(argv);
   if (!parsed) return defer("worktrees arguments need Python");
   const { cwd, env } = scope;
   if (Object.keys(env).some((k) => env[k] !== undefined && isGitStateEnv(k)))
     return defer("worktrees git environment needs Python");
-  let repo, assets;
+  let repo, assets, summaryDir;
   try {
     const dir = pathFlag(parsed, "--repo") ?? pathFlag(parsed, "--repo-dir") ?? ".";
     const file = pathFlag(parsed, "--assets") ?? scope.assetsPath;
-    const assetsParts = file.split("/");
-    if (
-      dir.split("/").includes("..") ||
-      file.startsWith("~") ||
-      file.startsWith("//") ||
-      assetsParts.includes("..") ||
-      file.endsWith("/") ||
-      assetsParts.slice(1).includes(".")
-    )
-      return defer("worktrees path needs Python");
-    repo = resolve(cwd, dir);
-    assets = resolve(cwd, file);
-    if (!statSync(repo).isDirectory()) return defer("worktrees path needs Python");
+    const last = file.split("/").pop() ?? "";
+    const bad = dir.split("/").includes("..") || file.startsWith("~") || file.startsWith("//");
+    if (bad || !last || last === "." || last === "..") throw new Error("path");
+    const baseCwd = fs.realpathSync(cwd);
+    repo = resolve(baseCwd, dir);
+    assets = file.startsWith("/") ? file : baseCwd + "/" + file;
+    if (!fs.statSync(repo).isDirectory()) throw new Error("repo");
+    summaryDir = dirname(wt.resolveMissing(assets, true));
   } catch {
     return defer("worktrees path needs Python");
   }
-  let config;
+  let config: number;
   try {
     config = preferences(assets);
   } catch {
     return defer("worktrees preferences need Python");
   }
-  if (config === undefined) return defer("worktrees preferences need Python");
   const ctx = { cwd, repo, env, hours: config, github: parsed.flags.has("--adapter") };
-  if (!supportedPolicy(ctx)) return defer("worktrees policy needs Python");
-  return execute(ctx, assets, parsed.flags.get("--branch") as string | undefined);
+  const policy = policyState(ctx);
+  if (policy === "defer") return defer("worktrees policy needs Python");
+  const branch = parsed.flags.get("--branch") as string | undefined;
+  return execute(ctx, summaryDir, branch, policy === "outside");
 };
