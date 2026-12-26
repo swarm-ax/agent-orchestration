@@ -161,6 +161,9 @@ function possiblePlan(r: Row, base: string, id: Ns, shape: string) {
     (id["kind"] === "local" || (r.ref_identity === undefined && shape === "local"))
   );
 }
+function validLabel(ref: unknown): ref is string {
+  return hygienic(ref) && ref.length > 0 && ref.trim() === ref;
+}
 function validIdentity(id: unknown): id is Ns {
   if (!record(id)) return false;
   for (const value of [id["claim"], id["local_id"], id["item_id"]])
@@ -183,7 +186,7 @@ export function disjointLedgerRow(
   const target = subject(p);
   const ref = r.ref,
     id = r.ref_identity ?? {};
-  if (!target || !hygienic(ref) || !ref || ref.trim() !== ref || !validIdentity(id)) return false;
+  if (!target || !validLabel(ref) || !validIdentity(id)) return false;
   const block = forbidden(p.ref, target.number, linked);
   const n = prNum(ref);
   if (
