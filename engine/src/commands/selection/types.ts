@@ -1,6 +1,6 @@
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { Deferral } from "../shared/result.ts";
+import { Deferral as CommandDeferral } from "../shared/result.ts";
 
 /** Inputs the caller resolves once; nothing here reads the process environment. */
 export type SelectionEnv = {
@@ -16,6 +16,8 @@ export type SelectionResult =
   | { kind: "handled"; exitCode: number; stdout: string; stderr: string }
   | { kind: "defer"; reason: string };
 
+class Deferral extends CommandDeferral {}
+
 export function deferNow(reason: string): never {
   throw new Deferral(reason);
 }
@@ -24,7 +26,7 @@ export function guarded(run: () => SelectionResult): SelectionResult {
   try {
     return run();
   } catch (error) {
-    if (error instanceof Deferral) return { kind: "defer", reason: error.message };
+    if (error instanceof CommandDeferral) return { kind: "defer", reason: error.message };
     throw error;
   }
 }

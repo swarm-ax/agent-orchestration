@@ -1,4 +1,4 @@
-import { deferralReason } from "../commands/shared/result.ts";
+import { Deferral as CommandDeferral, deferralReason } from "../commands/shared/result.ts";
 
 /** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
 export type DispatchHooks = {
@@ -25,7 +25,9 @@ export type DispatchResult =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | { status: "defer"; reason: string };
 
-class Deferral extends Error {}
+class Deferral extends CommandDeferral {}
+
+const isDeferral = (error: unknown): error is CommandDeferral => error instanceof CommandDeferral;
 
 export function deferNow(reason: string): never {
   throw new Deferral(reason);
@@ -41,7 +43,7 @@ export function guarded(run: () => DispatchResult): DispatchResult {
   try {
     return run();
   } catch (error) {
-    if (error instanceof Deferral) return { status: "defer", reason: error.message };
+    if (isDeferral(error)) return { status: "defer", reason: error.message };
     throw error;
   }
 }

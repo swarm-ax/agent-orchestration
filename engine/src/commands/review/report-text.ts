@@ -3,6 +3,7 @@
 // `held` keeps a command that defers from printing or writing anything.
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { Deferral as CommandDeferral } from "../shared/result.ts";
 
 // io.TextIOWrapper decodes 8192 bytes at a time, so an invalid byte only stops the lines of its chunk.
 const CHUNK = 8192;
@@ -14,7 +15,7 @@ const INT_REJECTS = pythonRegex("[\x1c-\x1f]");
 const MAX_STR_DIGITS = 4300;
 
 /** The caller must let Python decide this input. */
-export class Defer extends Error {}
+export class Defer extends CommandDeferral {}
 
 /** Where a command's lines and writes go. */
 export interface Out {
