@@ -40,7 +40,7 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
   const held = selectHold(call, host, env, at);
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
-    saveArchiveCache(host.pending, env.env);
+    if (host.pendingDefer === undefined) saveArchiveCache(host.pending, env.env);
     return handled(3, [...held.advisories, action(held.hold)]);
   }
   runInputs(call, host);
@@ -50,7 +50,7 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
     if (c6Hold !== undefined) return handled(1, [...held.advisories, ...c6Hold]);
   }
   // Object presence may change without a ref moving, so a receipt cannot rely on it.
-  if (at?.ancestors.readObjects() === true && call.runId !== undefined)
+  if (at?.ancestors.readObjects() === true)
     deferNow("cross-repo shadow depends on git state read before the lock");
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const selection = ledgerLines(host);

@@ -12,6 +12,7 @@ import {
   checkSelectPolicies,
   selectJournal,
   watchSelectCheckouts,
+  watchSelectPlans,
   type SelectInputs,
 } from "./select-journal.ts";
 import { loadSelectLedger, type PendingArchiveWrite, type Row } from "./select-ledger.ts";
@@ -70,20 +71,17 @@ function read(
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
   const { assets, local } = checkedAssets(path, 0, false, project, inputs.read);
-  const pendingDefer =
-    project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
+  const watchDefer = project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
   if (!dated(assets.get("followups"))) deferNow("an undated follow-up would be written");
   // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
   const catalog =
     local?.catalog ?? models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined);
   const folder = dirname(path);
   const plansDir = join(folder, "plans");
-  const plans = journal.readDir(plansDir);
-  if (plans.kind === "dir")
-    for (const name of plans.entries)
-      if (name.endsWith(".md")) journal.readFile(join(plansDir, name));
+  const plansDefer = watchSelectPlans(journal, plansDir);
   early?.({ assets, plansDir, journal });
   const ledger = loadSelectLedger(folder, env.env, journal, afterRead);
+  const pendingDefer = watchDefer ?? plansDefer ?? ledger.pendingDefer;
   return {
     assets,
     catalog,
@@ -116,7 +114,10 @@ export function loadSelectHost(
     if (
       reason === "ledger changed" ||
       reason === "ledger changed before scan" ||
-      reason === "ledger layout changed during scan"
+      reason === "ledger layout changed during scan" ||
+      reason === "ledger rewritten during scan" ||
+      reason === "archive changed during scan" ||
+      reason === "ledger rotated while reading"
     )
       conflictDefer(reason);
     return deferNow(reason);

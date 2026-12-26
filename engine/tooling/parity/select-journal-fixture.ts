@@ -4,10 +4,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { RoutingEnv } from "../src/commands-routing/entry.ts";
-import { tryLoadAssetsMap } from "../src/host/discovery-guard.ts";
-import { buildDiscoveryCache, writeDiscoveryCache } from "../src/host/discovery.ts";
-import { resetWrite } from "../src/slice-router/wrote.ts";
+import type { RoutingEnv } from "../../src/commands-routing/entry.ts";
+import { tryLoadAssetsMap } from "../../src/host/discovery-guard.ts";
+import { buildDiscoveryCache, writeDiscoveryCache } from "../../src/host/discovery.ts";
+import { resetWrite } from "../../src/slice-router/wrote.ts";
 export const jsonLine = (row: Record<string, unknown>): string => `${JSON.stringify(row)}\n`;
 export const provenRound = (
   at: number,

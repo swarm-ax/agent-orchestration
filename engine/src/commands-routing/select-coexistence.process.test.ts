@@ -418,3 +418,56 @@ await test("R3-3: foreign same-number round with missing head commit written bef
     rmSync(freshBox.root, { recursive: true, force: true });
   }
 });
+
+await test("F1: floor row without --run-id defers when foreign round commit materializes on a local branch (Python exits 3)", () => {
+  const box = createBox();
+  const freshBox = cloneCoexistBox(box);
+  const setupRepo = (b: ReturnType<typeof createBox>) => {
+    writeFileSync(
+      join(b.work, "AGENTS.md"),
+      '## Orchestration\n\n- Repo-name: orchard\n- Review-options: {"max_rounds": 1}\n',
+    );
+    gitCmd(b.work, b.env.env, ["add", "AGENTS.md"]);
+    gitCmd(b.work, b.env.env, ["commit", "-q", "-m", "init"]);
+    const tree = gitCmd(b.work, b.env.env, ["rev-parse", "HEAD^{tree}"]);
+    const commitBody = `tree ${tree}\nauthor t <t@example.invalid> 1700000000 +0000\ncommitter t <t@example.invalid> 1700000000 +0000\n\nmissing\n`;
+    const missingSha = gitCmd(
+      b.work,
+      b.env.env,
+      ["hash-object", "-t", "commit", "--stdin"],
+      commitBody,
+    );
+    writeFileSync(
+      b.ledger,
+      `${JSON.stringify({ event: "review-round", ts: "2026-03-01T10:00:00+00:00", repo: "grove", ref: "#7", head: missingSha, round: 1, outcome: "findings" })}\n`,
+    );
+    return commitBody;
+  };
+  try {
+    const commitBody = setupRepo(box);
+    const freshBody = setupRepo(freshBox);
+    const argv = [...REVIEW_ARGS, "--ref", PULL];
+    const beforeLedger = readFileSync(box.ledger, "utf8");
+    const materialize = (b: ReturnType<typeof createBox>, body: string) => {
+      const oid = gitCmd(b.work, b.env.env, ["hash-object", "-t", "commit", "-w", "--stdin"], body);
+      gitCmd(b.work, b.env.env, ["update-ref", "refs/heads/fetched", oid]);
+    };
+    const fast = runSelect(argv, {
+      ...box.env,
+      selectHooks: {
+        beforeLock: (attempt) => {
+          if (attempt === 0) materialize(box, commitBody);
+        },
+      },
+    });
+    materialize(freshBox, freshBody);
+    const fresh = runSelect(argv, freshBox.env);
+    assert.equal(fast.kind, "defer", `expected defer, got ${JSON.stringify(fast)}`);
+    assert.equal(fresh.kind, "defer", `expected defer, got ${JSON.stringify(fresh)}`);
+    assert.equal(readFileSync(box.ledger, "utf8"), beforeLedger);
+    assert.equal(pySelectCode(freshBox.work, freshBox.env.env, argv), 3);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+    rmSync(freshBox.root, { recursive: true, force: true });
+  }
+});

@@ -12,7 +12,7 @@ import {
   jsonLine,
   provenRound,
   type Box,
-} from "../../tooling/select-journal-fixture.ts";
+} from "../../tooling/parity/select-journal-fixture.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { loadSelectHost, selectHold, runSelect } from "./entry.ts";
 
@@ -318,3 +318,71 @@ await test("the cap consumes the policy captured before ranking even if the file
     rmSync(box.root, { recursive: true, force: true });
   }
 });
+
+for (const capped of [false, true])
+  await test("F2 racy >4 MiB archive still evaluates " + (capped ? "cap" : "C6"), () =>
+    fixture((b) => {
+      const expected = guard(b, capped);
+      const big = jsonLine({ event: "usage", pad: "x".repeat(4 * 1024 * 1024 + 64) });
+      writeFileSync(b.ledger + ".archive-0000000000000001", big);
+      assert.deepEqual(guard(b, capped), expected);
+      if (!capped) {
+        let locks = 0;
+        b.env.selectHooks = {
+          beforeLock: () => {
+            locks++;
+          },
+        };
+        assert.equal(unchanged(b, argv).kind, "defer");
+        assert.equal(locks, 0);
+      }
+    }, capped),
+  );
+
+for (const capped of [false, true])
+  await test(
+    "F3 valid last row without final newline still evaluates " + (capped ? "cap" : "C6"),
+    () =>
+      fixture((b) => {
+        const expected = guard(b, capped);
+        const raw = capped
+          ? readFileSync(b.ledger, "utf8").trimEnd()
+          : JSON.stringify({ event: "usage" });
+        writeFileSync(b.ledger, raw);
+        assert.deepEqual(guard(b, capped), expected);
+        if (!capped) {
+          let locks = 0;
+          b.env.selectHooks = {
+            beforeLock: () => {
+              locks++;
+            },
+          };
+          assert.equal(unchanged(b, argv).kind, "defer");
+          assert.equal(locks, 0);
+        }
+      }, capped),
+  );
+
+await test("F5 held cap skips archive cache write when a defer is pending", () =>
+  fixture((b) => {
+    const archive = b.ledger + ".archive-0000000000000001";
+    writeFileSync(archive, readFileSync(b.ledger));
+    writeFileSync(b.ledger, "");
+    unsupported(b);
+    const realNow = Date.now;
+    Date.now = () => realNow() + 10_000;
+    try {
+      guard(b, true);
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(fs.existsSync(join(b.root, "home", "cache")), false);
+  }, true));
+
+await test("G22 non-plan .log.md directory in plans does not block C6 or cap", () =>
+  fixture((b) => {
+    const expected = guard(b, false);
+    fs.mkdirSync(join(b.root, "home", "plans", "noise.log.md"));
+    assert.deepEqual(guard(b, false), expected);
+    record(b);
+  }));

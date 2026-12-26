@@ -1,5 +1,6 @@
 import { join } from "node:path";
 
+import { planFile } from "../commands/board/sandbox.ts";
 import { textOf } from "../commands/ops/files.ts";
 import { createReadJournal, watchPlainGit, type ReadJournal } from "../commands/review/entry-e1.ts";
 import { loadPolicy } from "../core/policy.ts";
@@ -91,4 +92,16 @@ export function watchSelectCheckouts(
     }
   }
   return undefined;
+}
+
+export function watchSelectPlans(journal: ReadJournal, plansDir: string): string | undefined {
+  try {
+    const plans = journal.readDir(plansDir);
+    if (plans.kind === "dir")
+      for (const name of plans.entries) if (planFile(name)) journal.readFile(join(plansDir, name));
+    return undefined;
+  } catch (error) {
+    journal.addCheck(() => false);
+    return error instanceof Error ? error.message : "plans folder needs Python";
+  }
 }
