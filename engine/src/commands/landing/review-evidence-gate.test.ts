@@ -88,7 +88,7 @@ function verifInput(overrides: Partial<CheckVerificationInput> = {}): CheckVerif
   };
 }
 
-function evidenceInput(
+export function evidenceInput(
   entries: readonly (readonly [number, PyObject])[],
   overrides: Partial<LandingReviewEvidenceInput> = {},
   portOverrides: Partial<LandingReviewEvidencePorts> = {},

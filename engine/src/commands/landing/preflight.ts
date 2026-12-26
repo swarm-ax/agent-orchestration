@@ -6,6 +6,7 @@ import type { YamlMap } from "../../core/yaml.ts";
 import { correctionEnabled } from "../review/outcome.ts";
 import { given, landCheckCommand, named, optStr, usesLandingForge } from "./command.ts";
 import type { LandArgs } from "./command.ts";
+import { scopedLegacyRefs } from "./legacy-item-refs.ts";
 import type { JsonObject, PreflightFacts, Prepared, ReadJson, Target } from "./ports.ts";
 import { prepareLanding } from "./preflight-args.ts";
 import { HOLD, hold, LandingError, LandingTimeout } from "./stop.ts";
@@ -85,6 +86,11 @@ function admitted(
   target: Target,
   missingPrHead: boolean,
 ): LandingStop | undefined {
+  if (usesLandingForge(input.a) && scopedLegacyRefs(input.assets))
+    return hold(
+      "association-scope",
+      HOLD + "put preferences.review.legacy_item_refs in base assets.yaml",
+    );
   let options: JsonObject;
   try {
     options = capTargetOptions(input.assets, target, (policy) => input.facts.reviewOptions(policy));

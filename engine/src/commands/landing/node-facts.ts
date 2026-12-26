@@ -265,7 +265,7 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
     },
     reviewOptions: (k) =>
       rev.reviewOptions({ map: k ? new Map() : as, text: "" }, k ? {} : tp) as ld.JsonObject,
-    legacyItemRefs: (v) => (v instanceof Map && v.size === 0 ? [] : defer("legacy_item_refs")),
+    legacyItemRefs: ld.legacyItemRefs,
     highRisk: () => ld.landingHighRisk(a, git, tp),
   };
 }
