@@ -4,7 +4,7 @@ type Row = Record<string, unknown>;
 export type Case = {
   remotePath?: string;
   expected?: string;
-  oracle?: "hold" | "advisory";
+  oracle?: "hold" | "advisory" | "grant";
   name: string;
   args?: readonly string[];
   rows?: readonly Row[];
@@ -314,4 +314,4 @@ export function resetAnswers(
     },
   ];
 }
-export { trackedCases } from "./tracked-cases.test.ts";
+export { grantPreviews, trackedCases } from "./tracked-cases.test.ts";

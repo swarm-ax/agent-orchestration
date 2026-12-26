@@ -26,6 +26,7 @@ import {
   otherAnswers,
   otherDefers,
   resetAnswers,
+  grantPreviews,
   trackedCases,
 } from "./reviewer-other-cases.test.ts";
 
@@ -444,6 +445,7 @@ const python = "--ref needs Python";
 const deferred: ReadonlyArray<Case & { reason: string }> = [
   ...otherDefers(proven),
   ...ownerDefers,
+  ...grantPreviews,
   { name: "a phase", args: [...ROLE, "--ref", "#7", "--phase", "plan"], reason: python },
   { name: "a current pick", args: [...ROLE, "--ref", "#7", "--current", "x:y"], reason: python },
   { name: "coordination", args: [...ROLE, "--ref", "#7", "--coordination", "1"], reason: python },
@@ -551,6 +553,10 @@ for (const spec of deferred)
         assert.ok(!output.includes("owner answer:") && !output.includes("note: earlier decision"));
       else assert.ok(output.includes(spec.expected), output);
       if (spec.expected === "owner answer:") assert.equal(oracle.ledger, before);
+    if (spec.oracle === "grant") {
+      assert.equal(oracle.code, 0);
+      assert.equal(oracle.stdout.includes("note: grant for claude-fable-5-2 skipped:"), true);
+      assert.notEqual(oracle.ledger, before);
     }
     if (spec.oracle === "hold") {
       assert.equal(oracle.code, 3);
