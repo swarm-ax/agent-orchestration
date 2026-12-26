@@ -18,6 +18,7 @@ import {
   type Subject,
 } from "./verdict-subject.ts";
 
+export { contextMismatch } from "./expected-context.ts";
 export { buildDispatchInvalidates, checkRetroEntries, underRetroLock };
 export type WorkerRole = "reviewer" | "implementer";
 export type BoundGuard = { workerRun: string };
@@ -95,11 +96,7 @@ export function requireWorker(
 } {
   const { row } = accepted;
   const role = row.role;
-  if (
-    (role !== "reviewer" && role !== "implementer") ||
-    (flagValue(args, "--role") ?? role) !== role
-  )
-    deferNow("only a worker verdict is ported");
+  if (role !== "reviewer" && role !== "implementer") deferNow("only a worker verdict is ported");
   if (row.exact_shorthand === true) deferNow("a shorthand receipt");
   const range = finalRange(args);
   requireRange(role, row, range);

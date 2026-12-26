@@ -4,19 +4,26 @@ import { preference } from "../core/entry.ts";
 import { type TailInvalidates, watchDispatchGit, watchGatesIndex } from "./dispatch-ledger.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import {
+  action,
   deferNow,
   type DispatchEnv,
   type DispatchHooks,
   type DispatchResult,
   flagValue,
+  handled,
   type readArgs,
 } from "./result.ts";
 import { finalSlot, shadowOf } from "./verdict-final.ts";
 import { budgetOptions, requireNoHold } from "./verdict-holds.ts";
 import { type FileObservation, observationAdvisory, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
-import { buildDispatchInvalidates, checkRetroEntries, requireWorker } from "./verdict-state.ts";
-import { record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
+import {
+  buildDispatchInvalidates,
+  checkRetroEntries,
+  contextMismatch,
+  requireWorker,
+} from "./verdict-state.ts";
+import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
 
@@ -31,7 +38,7 @@ function decide(
   accepted: Accepted,
   env: DispatchEnv,
   file?: FileObservation,
-): ReadyAttempt {
+): PreparedAttempt {
   const vars = env.env ?? deferNow("no environment");
   watchDispatchGit(accepted.journal, env.cwd, env.repoRoot, vars);
   const checked = requireWorker(args, accepted, env);
@@ -67,6 +74,10 @@ function decide(
   if (checked.bound !== undefined && shadowed) deferNow("receipt shadow needs Python");
   if (checked.role === "implementer")
     checkRetroEntries(view.entries, view.real, checked.subject.repo, checked.subject.ref, assets);
+  const mismatch = contextMismatch(args, row);
+  // Python prints the cap advisory before it compares the context flags.
+  if (mismatch !== undefined)
+    return handled(1, [...adviceOf({ shadowed, subject: checked.subject }), action(mismatch)]);
   const advisory =
     harness === "t3" && settings.missing.length > 0
       ? observationAdvisory(settings, checked.run)
@@ -107,6 +118,7 @@ export function runVerdict(
 ): DispatchResult {
   try {
     const initial = decide(first.args, first.accepted, env, first.file);
+    if ("status" in initial) return initial;
     return record(
       initial,
       (insideLock): PreparedAttempt => {
