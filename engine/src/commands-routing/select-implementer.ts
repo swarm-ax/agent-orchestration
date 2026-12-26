@@ -3,9 +3,8 @@ import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import { calibrated, cooled } from "./history.ts";
 import { implementerHost } from "./implementer-host.ts";
-import { before, dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
-import { supersede } from "./reviewer-identity.ts";
-import { consider, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
+import { dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
+import { consider, orderOffers, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
 import { requireDefaults, viewed } from "./reviewer-view.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
@@ -16,7 +15,7 @@ function ranked(
   surface: string,
 ): RoutingResult {
   const { catalog, resolve, now } = host;
-  const { assets: given, shared, rows } = viewed(host.assets, host.rows);
+  const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
   if (rows.some((row, index) => row !== host.rows[index]))
     deferNow("a ledger provider alias needs resolution");
@@ -42,7 +41,8 @@ function ranked(
     surplus: [],
     excluded: new Map(),
   };
-  for (const pair of pairs) consider({ context, grants, shared, highRisk: false }, scan, pair);
+  for (const pair of pairs)
+    consider({ context, grants, shared, poolId, highRisk: false }, scan, pair);
   if (scan.notes.length || scan.granted.size) deferNow("skipped implementer offers");
   if (new Set(scan.rows.map((row) => row.provider + "\n" + row.id)).size !== scan.rows.length)
     deferNow("two routes to one model");
@@ -62,8 +62,7 @@ function ranked(
           !tags.some((tag) => typeof tag === "string" && tag.toLowerCase() === family),
       );
     }
-  supersede(catalog, scan.rows);
-  scan.rows.sort((a, b) => before(a.key, b.key));
+  orderOffers(catalog, scan.rows);
   const order = calibrated(scan.rows, { rows, assets, catalog, resolve, now: now.ms, ...call });
   const pick = pickable({ ...scan, rows: [...order.rows] });
   const lines = [...order.lines];

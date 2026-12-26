@@ -19,7 +19,12 @@ import test from "node:test";
 import { pythonRegex } from "../parity/regex.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { runSelect, type RoutingEnv } from "./entry.ts";
-import { otherAnswers, otherDefers } from "./reviewer-other-cases.test.ts";
+import {
+  grantPreviews,
+  otherAnswers,
+  otherDefers,
+  trackedCases,
+} from "./reviewer-other-cases.test.ts";
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 
@@ -63,7 +68,7 @@ const RECEIPT = [
 type Row = Record<string, unknown>;
 type Case = {
   remotePath?: string;
-  oracle?: "hold" | "advisory";
+  oracle?: "hold" | "advisory" | "grant";
   name: string;
   args?: readonly string[];
   rows?: readonly Row[];
@@ -303,6 +308,7 @@ const planned = (head: string, base: string): Row => {
 
 export const answered: readonly Case[] = [
   ...otherAnswers(proven),
+  ...trackedCases(ASSETS),
   ...[
     ["near its reset", 30, `"${stamp(24)}"`],
     ["early in its month", 5, `"${stamp(24 * 27)}"`],
@@ -437,6 +443,7 @@ const python = "--ref needs Python";
 
 const deferred: ReadonlyArray<Case & { reason: string }> = [
   ...otherDefers(proven),
+  ...grantPreviews,
   { name: "a question for the owner", plan: planOf("yes: ship it?", "pending"), reason: owner },
   { name: "a row waiting on the owner", plan: planOf("no", "needs owner"), reason: owner },
   {
@@ -572,6 +579,11 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
 for (const spec of deferred)
   await test(`select defers ${spec.name}`, () => {
     const { python: oracle, result, before, after, marked } = both(spec);
+    if (spec.oracle === "grant") {
+      assert.equal(oracle.code, 0);
+      assert.equal(oracle.stdout.includes("note: grant for claude-fable-5-2 skipped:"), true);
+      assert.notEqual(oracle.ledger, before);
+    }
     if (spec.oracle === "hold") {
       assert.equal(oracle.code, 3);
       assert.equal(oracle.ledger === before, true);
@@ -581,6 +593,6 @@ for (const spec of deferred)
       assert.equal(oracle.ledger.includes("ref_shadow"), true);
     }
     assert.equal(marked, false);
-    assert.equal(result.kind === "defer" ? result.reason : "handled", spec.reason);
+    assert.deepEqual(result, { kind: "defer", reason: spec.reason });
     assert.equal(after, before);
   });

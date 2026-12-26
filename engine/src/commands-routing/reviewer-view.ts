@@ -4,10 +4,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { PyFloat, type PyObject } from "../commands/landing/forge/py-json.ts";
-import { preference } from "../core/assets.ts";
-import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import { preference, type YamlMap, type YamlValue } from "../core/entry.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { casefold } from "../reviewer-selection/text.ts";
 import { skillFile } from "../skill-dir.ts";
 import { emergencyGrants } from "./reviewer-grants.ts";
 import { deferNow } from "./types.ts";
@@ -43,6 +43,8 @@ export type View = {
   assets: YamlMap;
   /** An offer under the pool its provider names; the offered spelling stays the dispatch route. */
   shared: (pair: string) => string;
+  /** `HarnessAssets.canonical_provider`: alias or case-insensitive pool ID to canonical pool ID. */
+  poolId: (provider: string) => string;
   /** The ledger with each provider alias read as its pool, as Python's cooldown reader does. */
   rows: readonly Row[];
 };
@@ -52,7 +54,20 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
   if (assets.has("harnesses")) deferNow("per-harness settings");
   const pools = assets.get("providers");
   const aliases = Array.isArray(pools) ? aliasMap(pools) : new Map<string, string>();
-  if (!Array.isArray(pools) || aliases.size === 0) return { assets, shared: (pair) => pair, rows };
+  const ids = new Map<string, string>();
+  for (const pool of Array.isArray(pools) ? pools : []) {
+    const id = pool instanceof Map ? pool.get("id") : undefined;
+    if (typeof id === "string" && id !== "") {
+      const key = casefold(id);
+      if (!ids.has(key)) ids.set(key, id);
+    }
+  }
+  const poolId = (provider: string): string => {
+    const key = casefold(provider);
+    return aliases.get(key) ?? ids.get(key) ?? provider;
+  };
+  if (!Array.isArray(pools) || aliases.size === 0)
+    return { assets, shared: (pair) => pair, poolId, rows };
   const pooled = (row: Row): Row => {
     const { provider } = row;
     const pool = typeof provider === "string" ? aliases.get(provider.toLowerCase()) : undefined;
@@ -69,7 +84,7 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
     const pool = aliases.get(pair.slice(0, at).toLowerCase());
     return pool === undefined ? pair : `${pool}${pair.slice(at)}`;
   };
-  return { assets: new Map(assets).set("providers", bare), shared, rows: rows.map(pooled) };
+  return { assets: new Map(assets).set("providers", bare), shared, poolId, rows: rows.map(pooled) };
 }
 
 /**
@@ -126,4 +141,12 @@ export function spendsSpare(assets: YamlMap, pool: YamlMap): boolean {
   if (tier === "fast" || (tier === "fast-when-approved" && granted))
     deferNow("a fast service tier");
   return tier !== "fast-when-approved" && tier !== "ultrafast";
+}
+
+export function requireImplementerDefaults(given: YamlMap): void {
+  if (
+    preference(given, "implementer_family") !== undefined ||
+    preference(given, "history") !== undefined
+  )
+    deferNow("configured implementer history");
 }

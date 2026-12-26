@@ -1,3 +1,5 @@
+import { distinctPick, sameIdentity } from "./pick-labels.ts";
+export { sameIdentity };
 import { isAscii, isPrintable } from "../commands-dispatch/pycompat.ts";
 import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
 import { capRefKey } from "../commands/review/review-rows.ts";
@@ -81,16 +83,6 @@ const itemMentionsNumber = (v: unknown, number: string): boolean =>
 export function parseGithubRemote(url: string): string | undefined {
   const match = GH_REMOTE.exec(url);
   return match === null ? undefined : `github.com/${(match[1] ?? "").toLowerCase()}`;
-}
-
-export function sameIdentity(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (!isRecord(left) || !isRecord(right)) return false;
-  const keys = Object.keys(left);
-  return (
-    keys.length === Object.keys(right).length &&
-    keys.every((k) => Object.hasOwn(right, k) && sameIdentity(left[k], right[k]))
-  );
 }
 
 function parseProof(
@@ -339,19 +331,23 @@ const PICK_HISTORY = new Set<unknown>([
   "friction",
 ]);
 
+function plainHistory(row: PlainObject, repo: string): boolean {
+  return row.repo === repo && !hasParentLink(row) && !CONTROLS.some((field) => Boolean(row[field]));
+}
+
 /** Only review rounds and cap decisions enter selection's cap history. A prior pick or
  * implementation can still supply identity evidence, so require a consistent stored label. */
 export function selectHistoryRow(
   row: PlainObject,
-  subject: { repo: string; ref: string; identity: PlainObject },
+  subject: { repo: string; ref: string; identity: PlainObject; trackedImplementer?: true },
 ): "round" | "skip" | "uncertain" | undefined {
-  if (row.repo !== subject.repo || hasParentLink(row) || row.ref_shadow !== undefined) return;
-  if (CONTROLS.some((field) => Boolean(row[field]))) return;
+  if (!plainHistory(row, subject.repo)) return;
   const label = row.ref;
-  if (!safeShortLabel(label) || subject.ref.length >= 64) return;
+  if (ambiguousPath(subject.identity.repo_path)) return;
+  if (subject.trackedImplementer && distinctPick(row, subject)) return "uncertain";
+  if (row.ref_shadow !== undefined || !safeShortLabel(label) || subject.ref.length >= 64) return;
   const round = row.event === "review-round";
   if (!round && !PICK_HISTORY.has(row.event)) return;
-  if (ambiguousPath(subject.identity.repo_path)) return;
   const fact = parseGithubForge(row.ref_identity);
   if (fact === undefined) return selectionLabel(row, label, subject, round);
   if (fact.kind !== "pr" || ambiguousPath(fact.repoPath)) return;

@@ -12,7 +12,13 @@ import { matches, textOf } from "./need-match.ts";
 
 const POOL_DATA = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
 
+export type GrantAccess = (
+  model: YamlMap,
+  provider: string,
+) => { allowed: boolean; blocked: ReadonlySet<string | null> };
 type Scan = {
+  access?: GrantAccess | undefined;
+  poolId?: ((provider: string) => string) | undefined;
   catalog: Catalog;
   assets: YamlMap;
   now: Now;
@@ -20,20 +26,24 @@ type Scan = {
 };
 
 /** The offer's pool and model when both are open to a follow-up. */
-function open(scan: Scan, provider: string, mid: string, closed: readonly string[]) {
+function open(scan: Scan, canon: string, provider: string, mid: string, closed: readonly string[]) {
   const { assets, now, resolve } = scan;
-  const { pool, status } = providerState(assets, provider, now);
+  const { pool, status } = providerState(assets, canon, now);
   const model = offerModel(resolve, mid, pool);
-  if (model === undefined || model.get("cost") === "emergency") return undefined;
+  if (model === undefined) return undefined;
+  const grant = scan.access?.(model, provider);
+  if (!(grant?.allowed ?? model.get("cost") !== "emergency")) return undefined;
   if (model.get("rating") === "unrated") return undefined;
   if (truthy(pool.get("pay_per_use")) || closed.includes(status)) return undefined;
   const policy = modelPolicy(pool, mid, model, undefined, avoidMatch(assets, resolve));
-  return policy === "avoid" ? undefined : { pool, model };
+  return policy === "avoid" ? undefined : { pool, model, grant };
 }
 
 /** A group with nothing but individual locks, which is never a pool. */
 const carriesLocks = (group: YamlMap): boolean =>
   truthy(group.get("exhausted_models")) && !POOL_DATA.some((key) => group.has(key));
+
+const canonOf = (scan: Scan, provider: string): string => scan.poolId?.(provider) ?? provider;
 
 /** The label of the pool that can serve `need` through this offer, else undefined. */
 export function usableThrough(
@@ -46,16 +56,23 @@ export function usableThrough(
   const colon = pair.indexOf(":");
   const provider = colon < 0 ? pair : pair.slice(0, colon);
   const mid = colon < 0 ? "" : pair.slice(colon + 1);
+  const canon = canonOf(scan, provider);
   const closed = failOnLow ? ["exhausted", "low"] : ["exhausted"];
-  const found = open(scan, provider, mid, closed);
+  const found = open(scan, canon, provider, mid, closed);
   if (found === undefined) return undefined;
   const { pool, model } = found;
   const group = modelGroup(pool, mid, model);
   const real = group !== undefined && !carriesLocks(group) ? group : undefined;
   const name = real?.get("name");
   const groupName = truthy(name) ? textOf(name, "a group name") : undefined;
-  const blocked = instanceBlocked(pool, emergencyEfforts(catalog), mid, model, resolve);
-  const offer = { model, blocked, provider, group: groupName };
+  const blocked = instanceBlocked(
+    pool,
+    found.grant?.blocked ?? emergencyEfforts(catalog),
+    mid,
+    model,
+    resolve,
+  );
+  const offer = { model, blocked, provider: canon, group: groupName };
   if (!matches(need, offer, tierFloors(assets))) return undefined;
   if (group === undefined) return provider;
   const lock = modelLock(group, mid, model, now);

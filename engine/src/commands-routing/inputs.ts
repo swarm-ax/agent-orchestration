@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { PULL } from "../commands-dispatch/verdict-subject.ts";
 import { parseAvailableFileContent } from "../host/discovery.ts";
 export { selectJournal, type SelectInputs } from "./select-journal.ts";
 export { admitDiscovery } from "../host/discovery-guard.ts";
@@ -206,4 +207,26 @@ export function badPairsNote(bad: readonly string[]): string {
   const shown =
     bad.length > 10 ? [...bad.slice(0, 10), `… ${bad.length - 10} more (rerun with --full)`] : bad;
   return shown.join(", ");
+}
+
+export function trackedForm(
+  flags: ReadonlyMap<string, string | true>,
+  call: {
+    ref: string;
+    repoDir: string;
+    runId: string | undefined;
+  },
+): boolean {
+  const availableRaw = flags.get("--available");
+  return (
+    flags.get("--role") === "implementer" &&
+    !flags.has("--implementer") &&
+    call.runId === "auto" &&
+    typeof availableRaw === "string" &&
+    !availableRaw.startsWith("@") &&
+    call.repoDir !== "" &&
+    PULL.test(call.ref) &&
+    !flags.has("--repo") &&
+    !flags.has("--rubric")
+  );
 }

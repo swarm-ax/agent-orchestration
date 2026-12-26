@@ -12,7 +12,13 @@ import type { SelectHost } from "./select-host.ts";
 import { deferPlanChain, type Item, itemOf, transferTip } from "./select-subject.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-export type HeldCall = { checkedPlan?: string; ref: string; repo?: string; repoDir?: string };
+export type HeldCall = {
+  checkedPlan?: string;
+  ref: string;
+  repo?: string;
+  repoDir?: string;
+  trackedImplementer?: true;
+};
 
 export type SelectHold = {
   /** The action line; Python prints the advisories, this, and nothing else. */
@@ -135,7 +141,7 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
   const { rounds, round, other } = scanItem(
     rows,
     false,
-    item,
+    call.trackedImplementer ? { ...item, trackedImplementer: true } : item,
     item.identity.kind === "pr" ? caps : undefined,
   );
   if (!at.ancestors.unchanged()) deferNow("Git ancestry changed during select");

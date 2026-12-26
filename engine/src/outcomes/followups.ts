@@ -10,7 +10,7 @@ import { resolver } from "../reviewer-selection/resolve.ts";
 import { Defer } from "../reviewer-selection/text.ts";
 import { parseInstant } from "../supervision/text.ts";
 import { textOf } from "./need-match.ts";
-import { usableThrough } from "./need-offer.ts";
+import { usableThrough, type GrantAccess } from "./need-offer.ts";
 
 const CAP = 10;
 /** `_nonnegative_int` bounds a day count for `timedelta`. */
@@ -77,23 +77,34 @@ export type Due = {
   lines: (held?: ReadonlySet<YamlMap>) => string[];
 };
 
+/** `_pool_need`: resolve `provider:<alias>/...` to its canonical pool ID. */
+function poolNeed(need: string, poolId?: (provider: string) => string): string {
+  if (poolId === undefined || !need.toLowerCase().startsWith("provider:")) return need;
+  const rest = need.slice("provider:".length);
+  const slash = rest.indexOf("/");
+  if (slash < 0) return need;
+  return `provider:${poolId(rest.slice(0, slash))}${rest.slice(slash)}`;
+}
+
 /** `due_followups` for the offers, and `_due_lines` without `--full`. */
 export function dueFollowups(
   catalog: Catalog,
   assets: YamlMap,
   available: readonly string[],
   now: Now,
+  access?: GrantAccess,
+  poolId?: (provider: string) => string,
 ): Due {
   checkView(assets);
   const approvals = preference(assets, "approved_emergency");
-  if (Array.isArray(approvals) && approvals.length > 0) defer("emergency approvals");
-  const scan = { catalog, assets, now, resolve: resolver(catalog) };
+  if (!access && Array.isArray(approvals) && approvals.length > 0) defer("emergency approvals");
+  const scan = { catalog, assets, now, access, poolId, resolve: resolver(catalog) };
   const due: { entry: YamlMap; usable: string }[] = [];
   for (const entry of available.length === 0 ? [] : entries(assets)) {
     if (expired(entry, assets, now) || notYet(entry, now)) continue;
     const need = entry.get("needs");
     if (!truthy(need)) continue;
-    const text = textOf(need, "a need");
+    const text = poolNeed(textOf(need, "a need"), poolId);
     const failOnLow = entry.get("fail_on_low") === true;
     const labels = available.map((pair) => usableThrough(scan, pair, text, failOnLow));
     const usable = [...new Set(labels.filter((label) => label !== undefined))];
