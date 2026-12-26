@@ -216,11 +216,12 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
       if (isDict(id) && [item, id.get("local_id")].includes(ref.raw)) deferMixed();
     } else if ([digits.exec(item ?? "")?.[1], number.exec(label)?.[1]].includes(ref.item))
       deferMixed();
-    for (const m of label.matchAll(suffix)) {
-      const tail = label.slice(m.index + (m[1]?.length ?? 0));
-      const pattern = ref.item === undefined ? token : leading;
-      if (pattern.exec(tail)?.[1] === (ref.item ?? ref.raw)) deferMixed();
-    }
+    for (const source of [label, isDict(id) ? (h.named(id.get("local_id")) ?? "") : ""])
+      for (const m of source.matchAll(suffix)) {
+        const tail = source.slice(m.index + (m[1]?.length ?? 0));
+        const pattern = ref.item === undefined ? token : leading;
+        if (pattern.exec(tail)?.[1] === (ref.item ?? ref.raw)) deferMixed();
+      }
   }
   const projects = new Set<string | null>();
   const visit = (row: PyObject) => {
