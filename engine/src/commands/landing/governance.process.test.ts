@@ -282,6 +282,7 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
     if (args[0] === archive(path)) unlocked();
     const fd = open(...args);
     if (args[0] === path) active = fd;
+    else if (fd === active) active = -1;
     return fd;
   });
   t.mock.method(fs, "readSync", (fd: number, ...args: unknown[]) => {
@@ -563,6 +564,7 @@ for (const name of [...mutations, ...tails.keys()]) {
       }
       const fd = open(...args);
       if (args[0] === path) active = fd;
+      else if (fd === active) active = -1;
       return fd;
     });
     t.mock.method(fs, "readSync", (fd: number, ...args: unknown[]) => {
