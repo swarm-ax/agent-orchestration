@@ -352,7 +352,9 @@ jobs:
                 engine/src/slice-router/wrote.ts engine/src/parity/regex.ts engine/src/skill-dir.ts \
                 engine/src/slice-router/host-shape/ engine/tooling/parity/must-native.ts \
                 engine/tooling/parity/must-native-static.test.ts engine/tooling/parity/write-guard.ts \
-                skills/agent-orchestration/; then
+                skills/agent-orchestration/SKILL.md \
+                skills/agent-orchestration/catalog.yaml \
+                skills/agent-orchestration/assets/; then
                 echo 'run_host=false' >> "$GITHUB_OUTPUT"
               else
                 echo 'run_host=true' >> "$GITHUB_OUTPUT"

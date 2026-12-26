@@ -118,6 +118,32 @@ await test("validate.yml unit_selection uses PR selector for engine/changes on m
       expectMode: "--base",
     },
     {
+      name: "engine + valid engine-changes marker uses --base",
+      files: {
+        "engine/src/commands/review/x.ts": "export const x = 1;\n",
+        "skills/agent-orchestration/engine-changes/0123456789abcdef": "",
+      },
+      expectMode: "--base",
+    },
+    {
+      name: "valid marker + other skills file forces --all",
+      files: {
+        "skills/agent-orchestration/engine-changes/0123456789abcdef": "",
+        "skills/agent-orchestration/SKILL.md": "updated\n",
+      },
+      expectMode: "--all",
+    },
+    {
+      name: "non-hex file in engine-changes forces --all",
+      files: { "skills/agent-orchestration/engine-changes/notes.md": "" },
+      expectMode: "--all",
+    },
+    {
+      name: "nested file in engine-changes forces --all",
+      files: { "skills/agent-orchestration/engine-changes/0123456789abcdef/a": "" },
+      expectMode: "--all",
+    },
+    {
       name: "skills/references change forces --all",
       files: {
         "engine/src/brief.ts": "export const b = 1;\n",

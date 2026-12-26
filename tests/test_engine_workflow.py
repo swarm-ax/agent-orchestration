@@ -758,6 +758,32 @@ class NativePullRequestSelection(unittest.TestCase):
         self.assertEqual(self.select("pull_request", "engine/src/config.ts", details=True),
                          {"run_suite": "false", "run_host": "false", "run_cross": "false"})
 
+    def test_pull_request_run_host_path_set(self):
+        host_block = self.script.split('HEAD -- "${native_build[@]}"; then\n', 1)[1].split("exit 0", 1)[0]
+        for expected in ("SKILL.md", "catalog.yaml", "assets/"):
+            self.assertIn(f"skills/agent-orchestration/{expected}", host_block)
+        self.assertNotRegex(host_block, r"(?<!\S)skills/agent-orchestration/(?:;|\s|$)")
+        cases = (
+            ("skills/agent-orchestration/engine-changes/0123456789abcdef", "false"),
+            ("skills/agent-orchestration/references/review.md", "false"),
+            ("docs/design.md", "false"),
+            ("skills/agent-orchestration/scripts/orch_core.py", "false"),
+            ("engine/src/config.ts", "false"),
+            ("skills/agent-orchestration/SKILL.md", "true"),
+            ("skills/agent-orchestration/catalog.yaml", "true"),
+            ("skills/agent-orchestration/assets/assets.example.yaml", "true"),
+            ("engine/src/native.ts", "true"),
+        )
+        for path, expected_host in cases:
+            with self.subTest(path=path):
+                self.assertEqual(self.select("pull_request", path, details=True),
+                                 {"run_suite": "false", "run_host": expected_host, "run_cross": "false"})
+        for event in ("merge_group", "push"):
+            for path in ("skills/agent-orchestration/SKILL.md", "skills/agent-orchestration/scripts/orch_core.py"):
+                with self.subTest(event=event, path=path):
+                    self.assertEqual(self.select(event, path, details=True),
+                                     {"run_suite": "true", "run_host": "true", "run_cross": "true"})
+
     def test_every_native_build_entry_names_tracked_files_that_run_the_pull_request_suite(self):
         self.assertIn(".github/workflows/native-engine.yml", self.native_build)
         for spec in self.native_build:
