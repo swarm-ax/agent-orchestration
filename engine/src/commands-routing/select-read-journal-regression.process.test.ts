@@ -437,7 +437,11 @@ await test("G25(a) implicit --available with 1,048,577-byte cache defers instead
 
 for (const capped of [false, true]) {
   for (const shape of ["changed", "dangling"]) {
-    await test(shape + " owner plan defers before " + (capped ? "cap" : "C6"), () =>
+    const hold = !capped && shape === "changed";
+    const title = hold
+      ? "changed owner plan preserves the C6 hold without a receipt"
+      : shape + " owner plan defers before " + (capped ? "cap" : "C6");
+    await test(title, () =>
       fixture((b) => {
         const path = join(b.root, "home", "plans", "question.md");
         if (shape === "dangling") fs.symlinkSync("missing", path);
@@ -447,7 +451,9 @@ for (const capped of [false, true]) {
             ? onFirstProbe(b.ledger, () => writeFileSync(path, "# Changed\n"))
             : undefined;
         try {
-          assert.equal(unchanged(b, same).kind, "defer");
+          // Delegating after a proven omission would let Python bypass C6.
+          if (hold) guard(b);
+          else assert.equal(unchanged(b, same).kind, "defer");
         } finally {
           restore?.();
         }

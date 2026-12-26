@@ -1,4 +1,4 @@
-import { evaluateC6Guard, type CrossFamilyC6Context } from "../host/discovery-c6.ts";
+import { uncertainC6, evaluateC6Guard, type CrossFamilyC6Context } from "../host/discovery-c6.ts";
 import { transitionAdmission } from "../host/discovery-guard.ts";
 import { cooled } from "./history.ts";
 import { viewed } from "./reviewer-view.ts";
@@ -16,10 +16,21 @@ export function reviewerItemC6(
   host: SelectHost,
   call: Call,
 ): string[] | undefined {
-  // Let guarded defer the whole call. Unexpected errors must also stop dispatch.
+  // Python has no C6. Even a failure preparing the provider view must block dispatch.
+  let held: string[] | undefined;
+  try {
+    held = check(c6, host, call);
+  } catch {
+    held = uncertainC6("discovery providers");
+  }
+  if (held !== undefined) transitionAdmission("pending", "hold_cross_family_omission");
+  return held;
+}
+
+function check(c6: CrossFamilyC6Context, host: SelectHost, call: Call): string[] | undefined {
   const { assets: given, poolId, rows } = viewed(host.assets, host.rows);
   const assets = cooled(given, rows, host.resolve, host.now);
-  const held = evaluateC6Guard({
+  return evaluateC6Guard({
     c6,
     assets,
     catalog: host.catalog,
@@ -31,6 +42,4 @@ export function reviewerItemC6(
     offeredPairs: call.available,
     canonicalProvider: (id) => poolId(id.trim()),
   });
-  if (held !== undefined) transitionAdmission("pending", "hold_cross_family_omission");
-  return held;
 }
