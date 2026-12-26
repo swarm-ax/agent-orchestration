@@ -236,3 +236,25 @@ for (const item of cases) {
     }
   });
 }
+
+await test("history calibration defers before opening files for unsupported options", () => {
+  const cwd = join(tmpdir(), "history-calibration-missing");
+  const assetsPath = join(cwd, "assets.yaml");
+  const env = { AO_LEDGER_CACHE: "0" };
+  assert.deepEqual(
+    runLedgerCommand("history", [...check, "--risk", "invalid", "--now", NOW], {
+      cwd,
+      assetsPath,
+      env,
+    }),
+    { status: "defer", reason: "invalid choice" },
+  );
+  assert.deepEqual(
+    runLedgerCommand("history", [...check, "--now", NOW], { cwd, assetsPath, env: {} }),
+    { status: "defer", reason: "calibration cache needs Python" },
+  );
+  assert.deepEqual(runLedgerCommand("history", check, { cwd, assetsPath, env }), {
+    status: "defer",
+    reason: "calibration wall clock needs Python",
+  });
+});
