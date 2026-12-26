@@ -13,7 +13,7 @@ import { realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { assetsPath, loadAssets, type ReadBytes } from "../../core/entry.ts";
-import { lineageAccess } from "../../state-store/entry.ts";
+import { lineageAccess, resolveLineageStorePath } from "../../state-store/entry.ts";
 import { repoAliases } from "../landing/identity.ts";
 import { safeRef } from "../ledger/attempt.ts";
 import { git, repoOf } from "../ledger/log-repo.ts";
@@ -108,6 +108,7 @@ function target(argv: readonly string[], ctx: FollowContext): Target | undefined
   const given = found.get("--repo-dir");
   if ([assets, ledger, given ?? ""].some((path) => path.startsWith("~") || dotted(path)))
     return undefined;
+  if (resolveLineageStorePath({ env, cwd, ledgerPath: ledger }).kind === "off") return undefined;
   const loaded = loadAssets(resolve(cwd, assets), ctx.read);
   if (!loaded.ok || repoAliases(loaded.assets).size > 0) return undefined;
   const repoDir = repoDirOf(given, cwd, env);
@@ -151,7 +152,9 @@ export async function followRound(
   };
   try {
     afterPython(ledger, mark, invocation, {
-      lineage: roundLineage(ctx.env, () => Date.now(), warn)(repoDir),
+      lineage: roundLineage(ctx.env, () => Date.now(), warn, { ledgerPath: ledger, cwd: ctx.cwd })(
+        repoDir,
+      ),
     });
   } catch {
     // The bridge and its notes do not throw; whatever might, Python has run and its rc stands.
