@@ -79,7 +79,6 @@ function configuration(source: unknown, project = false): YamlMap | null {
     throw new UnsupportedBacklog("configuration requires original text");
   if (source === "") return new Map();
   if (project) return projectPriority(source);
-  if (tooDeep(source)) throw new UnsupportedBacklog("configuration nesting is too deep");
   const assets = parseYaml(source, {
     pythonNumerals: true,
     number: admitNumber,
@@ -334,6 +333,8 @@ export function admitBacklogConfig(assetsText: string): {
   global: PriorityConfig;
   project: (source: string) => PriorityConfig;
 } {
+  // Only admission bounds depth; the B2 readers keep what they accept today.
+  if (tooDeep(assetsText)) throw new UnsupportedBacklog("configuration nesting is too deep");
   const assets = configuration(assetsText) ?? new Map<string, YamlValue>();
   for (const [key, keys] of preferenceKeys) {
     requireKeys(
