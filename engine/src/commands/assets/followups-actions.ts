@@ -7,14 +7,16 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { shown } from "../../supervision/text.ts";
 import { validPolicyRef } from "../landing/review-exceptions.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { cloneMap, fkey } from "./followups-archive.ts";
+import { cap, displayText } from "./followups-render.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 type OutcomeState = {
   scheduled: boolean;
   existed: boolean;
   affected: readonly YamlMap[];
+  restored: boolean;
   rekeyed: readonly [string, YamlMap][];
 };
 const HARNESS_ID_RE = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
@@ -152,7 +154,7 @@ export function resolvePoolIdForHarness(assets: YamlMap, pid: string, harness?: 
   }
   return own ?? pid;
 }
-export function isValidPolicyRef(ref: string): boolean {
+function isValidPolicyRef(ref: string): boolean {
   try {
     return validPolicyRef(ref);
   } catch (err) {
@@ -228,10 +230,10 @@ function editCmd(
   return sel !== undefined && sel !== "" ? `${cmd} --entry ${sel}` : cmd;
 }
 export function formatOutcome(
-  op: "add" | "done" | "rekey" | "expire" | "entry-only",
+  op: "add" | "done" | "rekey" | "expire" | "stale" | "restore" | "list",
   vals: ReadonlyMap<string, string>,
   st: OutcomeState,
-  display: (v: YamlValue | undefined, limit: number) => string,
+  flags: ReadonlySet<string>,
   quote: (s: string) => string,
 ): { exitCode: number; lines: string[] } {
   if (op === "add") {
@@ -270,14 +272,29 @@ export function formatOutcome(
       exitCode: 0,
       lines: [`action: cleared ${n} followup(s) for ${vals.get("--done") ?? ""}`],
     };
+  return { exitCode: 0, lines: archiveOutcome(op, st, flags.has("--full")) };
+}
+function archiveOutcome(op: string, st: OutcomeState, full: boolean): string[] {
+  const n = st.affected.length;
+  const label = op === "stale" ? "stale" : op === "restore" ? "restored" : "archived";
   const lines = st.affected.map(
-    (e) => `archived: [${display(e.get("kind"), 30)}] ${display(e.get("ref"), 120)}`,
+    (e) =>
+      `${label}: [${displayText(e.get("kind"), 30, full)}] ${displayText(e.get("ref"), 120, full)}`,
   );
-  const act =
-    n > 0
-      ? `archived ${n} follow-up(s); use orch.py followups --restore <ref> to recover an entry`
-      : "no stale follow-ups to archive";
-  return { exitCode: 0, lines: [...lines, `action: ${act}`] };
+  let act = n
+    ? `archived ${n} follow-up(s); use orch.py followups --restore <ref> to recover an entry`
+    : "no stale follow-ups to archive";
+  if (op === "stale")
+    act = n
+      ? "review the listed follow-ups; run orch.py followups --expire to archive stale entries"
+      : "no stale follow-ups";
+  if (op === "restore")
+    act = n
+      ? `restored ${n} follow-up(s)`
+      : st.restored
+        ? "matching follow-ups are already active"
+        : "no archived follow-up matches this ref";
+  return [...cap(lines, full), `action: ${act}`];
 }
 export function resolveDoneOrRekey(
   op: "done" | "rekey",
@@ -323,4 +340,28 @@ export function resolveDoneOrRekey(
   for (let i = 0; i < fus.length; i++) if (fus[i] === entry) fus[i] = moved;
   const dest = fus.filter((f): f is YamlMap => f instanceof Map && f.get("ref") === target);
   return { ok: true, affected, rekeyed: followupSelectors(dest).filter(([, e]) => e === moved) };
+}
+
+export function validateArgs(args: {
+  vals: ReadonlyMap<string, string>;
+  op: string;
+}): CommandResult | undefined {
+  const rekeyVal = args.vals.get("--rekey");
+  const hasEntryOp = (args.vals.get("--done") ?? "") !== "" || (rekeyVal ?? "") !== "";
+  if (args.vals.has("--entry") && !hasEntryOp)
+    return handled(1, ["action: use --entry with --done or --rekey"]);
+  const target = args.vals.get("--ref") ?? "";
+  if (
+    rekeyVal !== undefined &&
+    (rekeyVal.trim() === "" || target === "" || !isValidPolicyRef(target) || rekeyVal === target)
+  )
+    return handled(1, [
+      "action: pass --rekey OLD_REF --ref NEW_REF with a distinct valid policy or forge ref",
+    ]);
+  if (args.op === "add" && target === "")
+    return handled(1, [
+      "error: followups --add requires --ref",
+      "action: rerun followups --add with --ref <item>",
+    ]);
+  return undefined;
 }

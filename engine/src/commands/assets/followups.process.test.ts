@@ -208,7 +208,7 @@ await test("followups --add validation and --entry errors match Python (F1)", (t
     "--now",
     NOW,
   ]);
-  for (const op of [["--add", "--ref", "r"], ["--expire"], []]) {
+  for (const op of [["--add", "--ref", "r"], ["--expire"], ["--stale"], ["--restore", "r"], []]) {
     assertMatchesPython(t, BASE_ASSETS, (a, l) => [
       "followups",
       ...op,
@@ -218,18 +218,6 @@ await test("followups --add validation and --entry errors match Python (F1)", (t
       a,
       "--ledger",
       l,
-      "--now",
-      NOW,
-    ]);
-  }
-  for (const op of [["--stale"], ["--restore", "r"]]) {
-    assertDefersCleanly(t, `F1-defer-${op[0]}`, BASE_ASSETS, (a) => [
-      "followups",
-      ...op,
-      "--entry",
-      "deadbeef",
-      "--assets",
-      a,
       "--now",
       NOW,
     ]);
@@ -706,9 +694,6 @@ await test("defer-before-lock covers F2, F4, F5, F8, F9, F10 and unported ops", 
       "version: 1\nproviders:\n  - id: codex\n    a: &x 1\n",
       (a: string) => ["followups", "--add", "--ref", "r", "--assets", a],
     ],
-    ["listing-mode", BASE_ASSETS, (a: string) => ["followups", "--due", "--assets", a]],
-    ["stale", BASE_ASSETS, (a: string) => ["followups", "--stale", "--assets", a]],
-    ["restore", BASE_ASSETS, (a: string) => ["followups", "--restore", "task-old", "--assets", a]],
   ] as const) {
     assertDefersCleanly(t, label, content, args);
   }

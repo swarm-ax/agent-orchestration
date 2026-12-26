@@ -2,7 +2,6 @@
 import * as fs from "node:fs";
 
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import {
   deferralReason,
   deferNow,
@@ -15,13 +14,14 @@ import {
   effectivePreference,
   formatOutcome,
   hasFloatExpireDays,
-  isValidPolicyRef,
   resolveDoneOrRekey,
   resolvePoolIdForHarness,
+  validateArgs,
 } from "./followups-actions.ts";
 import * as fa from "./followups-archive.ts";
 import { editFollowups } from "./followups-edit.ts";
 import { clearGateFollowups, precheckGateUpdate } from "./followups-gates.ts";
+import * as listing from "./followups-read.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import {
   editAssetsTransaction,
@@ -38,10 +38,12 @@ export type FollowupsOptions = {
   readonly ops?: Partial<AssetsFileOps>;
   readonly hooks?: AssetsHooks;
 };
-type Op = "add" | "done" | "rekey" | "expire" | "entry-only";
+type Op = "add" | "done" | "rekey" | "expire" | "stale" | "restore" | "list";
 type Args = { vals: Map<string, string>; flags: Set<string>; op: Op };
 type RunState = {
   existed: boolean;
+  restored: boolean;
+  observed: boolean;
   scheduled: boolean;
   affected: YamlMap[];
   rekeyed: [string, YamlMap][];
@@ -50,25 +52,19 @@ type RunState = {
   durability: boolean;
   output: { exitCode: number; lines: string[] } | undefined;
 };
-type Ctx = {
+type Ctx = listing.ListingContext & {
   args: Args;
   argv: readonly string[];
   env: Readonly<Record<string, string | undefined>>;
-  harness: string | undefined;
   realPath: string;
   archivePath: string;
   ledgerPath: string;
-  nowIso: string;
-  nowMs: number;
 };
-
 const VALID_KINDS = new Set(["ui-review", "preferred-review", "resume"]);
-const SAFE_SH_RE = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
-const OPS = new Set(["--add", "--expire", "--done", "--rekey"]);
-const DEFER = " --idempotency-key --harness --full --due --available --stale --restore ";
-const BOOL = " --add --expire --on-recovery ";
+const OPS = new Set(["--add", "--expire", "--done", "--rekey", "--stale", "--restore"]);
+const BOOL = " --add --expire --on-recovery --due --full --stale ";
 const VAL =
-  " --assets --catalog --ledger --now --done --rekey --entry --kind --ref --needs --after --plans-dir ";
+  " --assets --catalog --ledger --now --done --rekey --entry --kind --ref --needs --after --plans-dir --available --restore ";
 
 class FollowupEditError extends Error {
   readonly lines: readonly string[];
@@ -77,10 +73,10 @@ class FollowupEditError extends Error {
     this.lines = lines;
   }
 }
-const shQuote = (v: string) =>
-  v === "" ? "''" : SAFE_SH_RE.test(v) ? v : `'${v.replaceAll("'", "'\"'\"'")}'`;
 const newState = (): RunState => ({
   existed: false,
+  restored: false,
+  observed: false,
   scheduled: false,
   affected: [],
   rekeyed: [],
@@ -93,32 +89,17 @@ const expandHome = (p: string, home: string) =>
   p === "~" ? home : p.startsWith("~/") ? joinPath(home, p.slice(2)) : p;
 const joinPath = (d: string, n: string) =>
   `${d === "/" ? "" : d.endsWith("/") ? d.slice(0, -1) : d}/${n}`;
-
-function isExpired(
-  e: YamlMap,
-  assets: YamlMap,
-  nowMs: number,
-  harness: string | undefined,
-): boolean {
-  const raw = effectivePreference(assets, "followups.expire_after_days", harness);
-  const days = typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 7;
-  const stamp = fa.dateMs(e);
-  return days > 0 && stamp !== undefined && (nowMs - stamp) / 1000 > days * 86_400;
-}
-function stampUnseen(fus: YamlValue[], nowIso: string): void {
-  for (let i = 0; i < fus.length; i++) {
-    const e = fus[i];
-    if (e instanceof Map && fa.dateMs(e) === undefined) {
-      const next = fa.cloneMap(e);
-      next.set("seen_at", nowIso);
-      fus[i] = next;
-    }
-  }
-}
 function stripTimes(m: YamlMap): YamlMap {
   const o: YamlMap = new Map();
   for (const [k, v] of m) if (k !== "recorded_at" && k !== "seen_at") o.set(k, v);
   return o;
+}
+function validateFlagValue(flag: string, val: string): void {
+  if (flag === "--available" && val.trimStart().startsWith("@"))
+    deferNow("--available @file needs Python");
+  if (["--assets", "--catalog", "--ledger"].includes(flag) && val.trim() === "")
+    deferNow("empty path option needs Python");
+  if (flag === "--kind" && !VALID_KINDS.has(val)) deferNow("invalid --kind needs Python");
 }
 function readFlag(
   argv: readonly string[],
@@ -130,7 +111,6 @@ function readFlag(
   const tok = argv[i] ?? "";
   const eq = tok.indexOf("=");
   const flag = eq === -1 ? tok : tok.slice(0, eq);
-  if (DEFER.includes(` ${flag} `)) deferNow(`${flag} needs Python`);
   if (BOOL.includes(` ${flag} `)) {
     if (eq !== -1) deferNow(`unexpected value for ${flag}`);
     flags.add(flag);
@@ -141,8 +121,7 @@ function readFlag(
   const val = eq === -1 ? argv[i + 1] : tok.slice(eq + 1);
   if (val === undefined || (eq === -1 && val.startsWith("-")))
     deferNow(`option value needs Python: ${flag}`);
-  if (flag === "--kind" && !VALID_KINDS.has(val)) deferNow("invalid --kind needs Python");
-  if (flag === "--done" && val === "") deferNow("empty --done needs Python");
+  validateFlagValue(flag, val);
   if (flag === "--needs" && val === "") vals.delete(flag);
   else vals.set(flag, val);
   if (OPS.has(flag)) ops.push(flag.slice(2));
@@ -150,16 +129,24 @@ function readFlag(
 }
 function parseArgs(argv: readonly string[]): Args {
   if (argv[0] !== "followups") deferNow("not a followups command");
+  const unknown: string[] = [];
   const vals = new Map<string, string>();
   const flags = new Set<string>();
   const ops: string[] = [];
-  for (let i = 1; i < argv.length; i++) i = readFlag(argv, i, vals, flags, ops);
-  if (ops.length > 1) deferNow("conflicting followups operations");
-  if (ops.length === 0) {
-    if (vals.has("--entry")) return { vals, flags, op: "entry-only" };
-    deferNow("listing mode needs Python");
+  for (let i = 1; i < argv.length; i++) {
+    const tok = argv[i] ?? "";
+    const flag = tok.split("=")[0] ?? "";
+    if (["--archive", "--all", "--provider"].includes(flag)) {
+      unknown.push(tok);
+      while (argv[i + 1] !== undefined && argv[i + 1]?.startsWith("-") === false)
+        unknown.push(argv[++i] ?? "");
+    } else i = readFlag(argv, i, vals, flags, ops);
   }
-  return { vals, flags, op: ops[0] as Op };
+  if (new Set(ops).size > 1) deferNow("conflicting followups operations");
+  if (unknown.length) listing.rejectUnknown(unknown);
+  let op = (ops[0] ?? "list") as Op;
+  if ((op === "done" || op === "restore") && vals.get(`--${op}`) === "") op = "list";
+  return { vals, flags, op };
 }
 function mutateAdd(
   args: Args,
@@ -193,7 +180,7 @@ function mutateAdd(
       st.scheduled = true;
       return;
     }
-    stampUnseen(fus, nowIso);
+    listing.stampUnseen(fus, nowIso);
     if (!same || prev.get("recorded_at") === undefined) {
       const c = fa.cloneMap(item);
       c.set("recorded_at", nowIso);
@@ -201,12 +188,13 @@ function mutateAdd(
     }
     return;
   }
-  stampUnseen(fus, nowIso);
+  listing.stampUnseen(fus, nowIso);
   const c = fa.cloneMap(item);
   c.set("recorded_at", nowIso);
   fus.push(c);
 }
 function runTransform(ctx: Ctx, text: string) {
+  if (ctx.args.op === "list") listing.rejectFlowListing(text);
   const { args, archivePath, env, harness, ledgerPath, nowIso, nowMs } = ctx;
   const st = newState();
   const res = editFollowups(text, nowIso, (assets, fus) => {
@@ -216,35 +204,44 @@ function runTransform(ctx: Ctx, text: string) {
     st.durability = durability === "on";
     if (args.op === "add") {
       mutateAdd(args, assets, fus, nowIso, harness, st);
-      st.output = formatOutcome(args.op, args.vals, st, fa.displayText, shQuote);
       return;
     }
     if (args.op === "done" || args.op === "rekey") {
-      const done = resolveDoneOrRekey(args.op, args.vals, fus, shQuote);
+      const done = resolveDoneOrRekey(args.op, args.vals, fus, listing.shQuote);
       if (!done.ok) throw new FollowupEditError(done.message, done.lines);
       st.affected = done.affected;
       st.rekeyed = done.rekeyed;
       st.gateRotate = precheckGateUpdate(ledgerPath, text, assets, st.affected, env);
+    } else if (args.op === "restore") {
+      listing.stampUnseen(fus, nowIso);
+      const ref = args.vals.get("--restore") ?? "";
+      const restored = fa.restoreEntries(archivePath, fus, ref, nowIso);
+      st.restored = restored.found;
+      st.affected = restored.entries;
+      fus.push(...st.affected);
     } else {
       if (hasFloatExpireDays(text)) deferNow("float expire_after_days needs Python");
-      stampUnseen(fus, nowIso);
+      st.observed = listing.stampUnseen(fus, nowIso);
+      const isListing = args.op === "list";
       st.affected = fus.filter(
-        (f): f is YamlMap => f instanceof Map && isExpired(f, assets, nowMs, harness),
+        (f): f is YamlMap =>
+          f instanceof Map && listing.isExpired(f, assets, nowMs, harness) !== isListing,
       );
-      st.archiveBody = fa.buildArchiveBody(archivePath, st.affected, nowIso);
+      if (isListing) {
+        st.output = { exitCode: 0, lines: listing.listFollowups(assets, st.affected, ctx) };
+        return;
+      }
+      if (args.op === "expire")
+        st.archiveBody = fa.buildArchiveBody(archivePath, st.affected, nowIso);
     }
-    if (args.op !== "rekey" && st.affected.length > 0) {
+    if ((args.op === "done" || args.op === "expire") && st.affected.length > 0) {
       const gone = new Set<YamlValue>();
       for (const item of st.affected) gone.add(item);
       fus.splice(0, fus.length, ...fus.filter((f) => !gone.has(f)));
     }
-    st.output = formatOutcome(args.op, args.vals, st, fa.displayText, shQuote);
+    st.output = formatOutcome(args.op, args.vals, st, args.flags, listing.shQuote);
   });
   return { st, res };
-}
-function formatResult(args: Args, st: RunState, gateLines: readonly string[]): CommandResult {
-  const out = formatOutcome(args.op, args.vals, st, fa.displayText, shQuote);
-  return handled(out.exitCode, [...gateLines, ...out.lines]);
 }
 function formatErr(error: unknown): CommandResult {
   if (error instanceof AssetsContentionError) return handled(1, [error.actionLine]);
@@ -263,6 +260,7 @@ function readCtxPaths(args: Args, options?: FollowupsOptions) {
       joinPath(home, ".config/agent-orchestration/assets.yaml"),
     home,
   );
+  const plansArg = args.vals.get("--plans-dir") ?? "";
   const slash = assetsPath.lastIndexOf("/");
   const dir = slash <= 0 ? (assetsPath.startsWith("/") ? "/" : ".") : assetsPath.slice(0, slash);
   try {
@@ -270,7 +268,10 @@ function readCtxPaths(args: Args, options?: FollowupsOptions) {
     const ledgerPath = resolveAssetsTarget(
       expandHome(args.vals.get("--ledger") ?? joinPath(dir, "ledger.jsonl"), home),
     );
-    return { realPath, ledgerPath, archivePath: fa.followupArchivePath(realPath) };
+    const archivePath = fa.followupArchivePath(realPath);
+    const plans = expandHome(plansArg === "" ? joinPath(dir, "plans") : plansArg, home);
+    const catalog = expandHome(args.vals.get("--catalog") ?? "", home);
+    return { assetsPath, realPath, ledgerPath, archivePath, plans, catalog };
   } catch (err) {
     if (err instanceof AssetsTargetError) deferNow(err.message);
     throw err;
@@ -279,11 +280,13 @@ function readCtxPaths(args: Args, options?: FollowupsOptions) {
 function commitFollowups(
   ctx: Ctx,
   exists: boolean,
-  durability: boolean,
+  create: boolean,
+  dry: RunState,
   options?: FollowupsOptions,
 ): CommandResult {
   const { args, argv, env, ledgerPath, nowIso, realPath, archivePath } = ctx;
   const ops: AssetsFileOps = { ...nodeAssetsFileOps(), ...options?.ops };
+  const { durability } = dry;
   let st = newState();
   try {
     // The archive is written once the assets snapshot is verified, so a retried attempt wrote nothing.
@@ -295,7 +298,7 @@ function commitFollowups(
           fa.writeArchive(archivePath, st.archiveBody, ops, durability);
       },
     };
-    if (exists || args.op === "add")
+    if (exists || create)
       editAssetsTransaction(
         realPath,
         ({ bytes }) => {
@@ -305,13 +308,20 @@ function commitFollowups(
           st = run.st;
           return run.res.changed ? Buffer.from(run.res.text, "utf8") : undefined;
         },
-        { create: args.op === "add", argv, durability, ops, hooks },
+        { create, argv, durability, ops, hooks },
       );
   } catch (err) {
     if (deferralReason(err) !== undefined)
       return handled(1, [
-        `action: assets changed during write; rerun ${argv.map(shQuote).join(" ")}`,
+        `action: assets changed during write; rerun ${argv.map(listing.shQuote).join(" ")}`,
       ]);
+    if (
+      args.op === "list" &&
+      dry.output &&
+      (err instanceof AssetsTargetError ||
+        typeof (err as NodeJS.ErrnoException | null)?.code === "string")
+    )
+      return handled(0, [fa.observationNote, ...dry.output.lines]);
     return formatErr(err);
   }
   const gateLines: string[] = [];
@@ -319,67 +329,51 @@ function commitFollowups(
     const why = args.op === "rekey" ? "resolved-association" : "resolved-followups-done";
     clearGateFollowups(ledgerPath, st.affected, nowIso, why, env, st.gateRotate, gateLines);
   }
-  return st.output !== undefined
-    ? handled(st.output.exitCode, [...gateLines, ...st.output.lines])
-    : formatResult(args, st, gateLines);
-}
-function validateArgs(args: Args): CommandResult | undefined {
-  const rekeyVal = args.vals.get("--rekey");
-  const hasEntryOp = (args.vals.get("--done") ?? "") !== "" || (rekeyVal ?? "") !== "";
-  if (args.vals.has("--entry") && !hasEntryOp)
-    return handled(1, ["action: use --entry with --done or --rekey"]);
-  const target = args.vals.get("--ref") ?? "";
-  if (
-    rekeyVal !== undefined &&
-    (rekeyVal.trim() === "" || target === "" || !isValidPolicyRef(target) || rekeyVal === target)
-  )
-    return handled(1, [
-      "action: pass --rekey OLD_REF --ref NEW_REF with a distinct valid policy or forge ref",
-    ]);
-  if (args.op === "add" && target === "")
-    return handled(1, [
-      "error: followups --add requires --ref",
-      "action: rerun followups --add with --ref <item>",
-    ]);
-  return undefined;
+  const out = st.output ?? formatOutcome(args.op, args.vals, st, args.flags, listing.shQuote);
+  return handled(out.exitCode, [...gateLines, ...out.lines]);
 }
 function execFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {
   const args = parseArgs(argv);
   const bad = validateArgs(args);
   if (bad !== undefined) return bad;
   const env = options?.env ?? process.env;
-  const { realPath, ledgerPath, archivePath } = readCtxPaths(args, options);
+  const paths = readCtxPaths(args, options);
   const nowIso = fa.fmtIso(args.vals.get("--now") ?? options?.nowIso?.());
   const ctx: Ctx = {
     args,
     argv,
     env,
     harness: detectHarness(env),
-    realPath,
-    archivePath,
-    ledgerPath,
+    ...paths,
     nowIso,
     nowMs: fa.parseMs(nowIso) ?? Date.now(),
   };
-  let text: string | undefined;
-  let durability = false;
+  const create = args.op === "add" || (args.op === "restore" && fs.existsSync(paths.archivePath));
+  return prepareFollowups(ctx, fa.readAssetsText(paths.realPath), create, options);
+}
+function prepareFollowups(
+  ctx: Ctx,
+  text: string | undefined,
+  create: boolean,
+  options?: FollowupsOptions,
+): CommandResult {
+  const { op } = ctx.args;
+  if (text === undefined && !create && op !== "list")
+    return commitFollowups(ctx, false, false, newState(), options);
   try {
-    text = fs.readFileSync(realPath, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT")
-      deferNow(`assets unreadable: ${(err as Error).message}`);
-  }
-  if (text !== undefined) {
-    try {
-      const dry = runTransform(ctx, text);
-      if (dry.res.status === "defer") deferNow(dry.res.reason);
-      durability = dry.st.durability;
-    } catch (err) {
-      if (deferralReason(err) !== undefined) throw err;
-      return formatErr(err);
+    const dry = runTransform(ctx, text ?? "");
+    if (dry.res.status === "defer") deferNow(dry.res.reason);
+    if (dry.res.status === "error") {
+      if (op === "list") deferNow(dry.res.message);
+      throw new FollowupEditError(dry.res.message);
     }
+    if (op === "list" && !dry.st.observed && dry.st.output)
+      return handled(dry.st.output.exitCode, dry.st.output.lines);
+    return commitFollowups(ctx, text !== undefined, create, dry.st, options);
+  } catch (err) {
+    if (op === "list" || deferralReason(err) !== undefined) throw err;
+    return formatErr(err);
   }
-  return commitFollowups(ctx, text !== undefined, durability, options);
 }
 export function runFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {
   return guarded(() => execFollowups(argv, options));

@@ -28,6 +28,17 @@ const AWARE_ISO_RE = pythonRegex(
 );
 const pad2 = (n: number): string => String(n).padStart(2, "0");
 
+export const observationNote =
+  "note: follow-up dates could not be saved; check assets access and format";
+export function readAssetsText(path: string): string | undefined {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(path));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT")
+      deferNow(`assets unreadable: ${(err as Error).message}`);
+  }
+  return undefined;
+}
 export function cloneMap(src: YamlMap): YamlMap {
   const out: YamlMap = new Map();
   for (const [k, v] of src) out.set(k, v);
@@ -82,15 +93,9 @@ export function followupArchivePath(assetsPath: string): string {
   const name = real.slice(i + 1);
   return `${i === 0 ? "" : i === -1 ? "." : real.slice(0, i)}/${name === "assets.yaml" ? ARCHIVE_NAME : `${name}.${ARCHIVE_NAME}`}`;
 }
-export function displayText(v: YamlValue | undefined, limit: number): string {
-  const raw =
-    typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "?";
-  let out = "";
-  for (const ch of raw) {
-    const c = ch.codePointAt(0) ?? 0;
-    out += (c >= 0x20 && c < 0x7f) || c >= 0xa0 ? ch : " ";
-  }
-  return out.length <= limit ? out : `${out.slice(0, limit - 1)}…`;
+export function offsetMinutes(iso: string): number {
+  const zone = iso.slice(-6);
+  return (zone.startsWith("-") ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4)));
 }
 export function canonJson(v: YamlValue | undefined): string {
   if (v === undefined || v === null) return "null";
@@ -147,6 +152,41 @@ function readArchiveRows(path: string): PyObject[] {
   return rows.map((row) =>
     isDict(row) && isDict(row.get("followup")) ? row : deferNow("invalid followup archive row"),
   );
+}
+function archiveValue(value: PyJson): YamlValue {
+  if (value instanceof PyFloat || value instanceof PyInt)
+    deferNow("archive number cannot be rendered exactly");
+  if (isList(value)) return value.map(archiveValue);
+  if (isDict(value)) {
+    const out: YamlMap = new Map();
+    for (const [key, child] of value) out.set(key, archiveValue(child));
+    return out;
+  }
+  return value;
+}
+export function restoreEntries(
+  path: string,
+  active: YamlValue[],
+  ref: string,
+  nowIso: string,
+): { entries: YamlMap[]; found: boolean } {
+  const latest = new Map<string, YamlMap>();
+  const present = new Set(active.filter((e): e is YamlMap => e instanceof Map).map(fkey));
+  for (const source of readArchiveRows(path)) {
+    const entry = source.get("followup");
+    if (!isDict(entry) || entry.get("ref") !== ref) continue;
+    const restored = archiveValue(entry);
+    if (!(restored instanceof Map)) deferNow("invalid followup archive row");
+    latest.set(fkey(restored), restored);
+  }
+  const entries: YamlMap[] = [];
+  for (const [key, entry] of latest) {
+    if (present.has(key)) continue;
+    entry.set("recorded_at", nowIso);
+    entry.delete("seen_at");
+    entries.push(entry);
+  }
+  return { entries, found: latest.size > 0 };
 }
 export function buildArchiveBody(
   path: string,
