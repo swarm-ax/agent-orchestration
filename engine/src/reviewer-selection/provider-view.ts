@@ -3,9 +3,9 @@ import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import type { Catalog } from "./catalog.ts";
-import type { Now } from "./quota.ts";
 import { checkView, exposedModels as exposed } from "./exposed.ts";
 import { usableModels as usable } from "./offers.ts";
+import type { Now } from "./quota.ts";
 import { casefold, Defer } from "./text.ts";
 
 const PROVIDER_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
