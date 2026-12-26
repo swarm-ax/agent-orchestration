@@ -13,23 +13,33 @@ const FOUND = /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}/giu;
 export const found = (text: string): string[] =>
   [...text.matchAll(FOUND)].map(([id]) => id.toLowerCase());
 
-/** Each link's target along `path`, a dangling one too, as a process walks it: name by name from
- *  `/`, or from `from` if relative, a link read before a later `..` applies, at most 40 links; and
- *  where it ends. Each name of that is in `from`, `path` or one of the targets. */
+/** Each link's target along `path`, a dangling one too, and where the walk ends, as Python's
+ *  `realpath` walks it, which follows every link the kernel does and more: name by name from `/`,
+ *  or from `from` if relative, a link read before a later `..` applies, each link once, a loop left
+ *  as it stands. A path is its bytes as Latin-1, so a target not in UTF-8 is walked as it is. Each
+ *  name of where the walk ends is in `from`, `path` or a target. */
 function leadsTo(path: string, from = "/"): [string[], string] {
-  const [names, targets] = [path.split("/"), [] as string[]];
-  let [at, links] = [path.startsWith("/") ? "/" : from, 40];
-  for (let name = names.shift(); name !== undefined && links > 0; name = names.shift()) {
+  const rest: (string | null)[] = Buffer.from(path).toString("latin1").split("/").reverse();
+  const [targets, seen] = [[] as string[], new Map<string, string | null>()];
+  let at = path.startsWith("/") ? "/" : from;
+  for (let name = rest.pop(); name !== undefined; name = rest.pop()) {
+    // `null` comes after the names of a link's target, before the link: it leads to `at`.
+    if (name === null) seen.set(String(rest.pop()), at);
     if (name === "..") at = dirname(at);
-    if (name === "" || name === "." || name === "..") continue;
-    try {
-      const to = readlinkSync(join(at, name));
-      [links, at] = [links - 1, to.startsWith("/") ? "/" : at];
-      names.unshift(...to.split("/"));
-      targets.push(to);
-    } catch {
-      at = join(at, name);
-    }
+    if (name === null || name === "" || name === "." || name === "..") continue;
+    const link = join(at, name);
+    // A link met again leads where it led; one met while it is walked is a loop, left as it is.
+    if (seen.has(link)) at = seen.get(link) ?? link;
+    else
+      try {
+        const to = readlinkSync(Buffer.from(link, "latin1"), "latin1");
+        targets.push(to);
+        seen.set(link, null);
+        rest.push(link, null, ...to.split("/").reverse());
+        if (to.startsWith("/")) at = "/";
+      } catch {
+        at = link;
+      }
   }
   return [targets, at];
 }
@@ -49,7 +59,7 @@ export function addIds(ids: Set<string>, root: string, tree: Tree, paths: string
   for (const path of paths) {
     const [kind, full] = [tree.get(path)?.kind, join(root, path)];
     const bytes = kind === "file" ? capped(full) : undefined;
-    const held = kind === "link" ? readlinkSync(full) : (bytes?.toString("latin1") ?? "");
+    const held = kind === "link" ? readlinkSync(full, "latin1") : (bytes?.toString("latin1") ?? "");
     for (const id of found(`${path}\n${held}`)) ids.add(id);
   }
 }

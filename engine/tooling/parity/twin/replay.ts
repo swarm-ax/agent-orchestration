@@ -310,7 +310,11 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       cpSync(dirname(dirname(options.orch)), join(work.engine.tmp, "skill"), { recursive: true });
       writeFileSync(stub, "import sys\nsys.exit(97)\n");
     }
-    const python = snapshot(work.python.root);
+    const [python, engine] = [snapshot(work.python.root), snapshot(work.engine.root)];
+    // Each TMPDIR as it starts: the native engine's holds a copy of the skill folder.
+    const tmps = new Map(
+      [work.python, work.engine, work.again].map(({ tmp }) => [tmp, snapshot(tmp)] as const),
+    );
     const given = [...Object.values(env), options.real.config, options.real.state, work.root];
     const state: State = {
       options,
@@ -321,14 +325,15 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       ids: new Set(found(named(given, "/"))),
       takes: new Map(),
       spent: { python: 0, engine: 0, again: 0, rest: 0 },
-      tmps: new Map(),
-      skipped: notRead(python),
+      tmps,
+      skipped: [python, engine, ...tmps.values()].flatMap(notRead),
       python,
-      engine: snapshot(work.engine.root),
+      engine,
       turns: 0,
       cut: 0,
     };
     addIds(state.ids, work.python.root, python, [...python.keys()]);
+    for (const [tmp, tree] of tmps) addIds(state.ids, tmp, tree, [...tree.keys()]);
     const rows: Row[] = [];
     for (const call of calls) {
       rows.push(replayCall(state, call));

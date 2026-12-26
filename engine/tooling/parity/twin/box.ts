@@ -33,6 +33,7 @@ export interface Boxed {
 }
 
 export interface Ran {
+  /** Each byte as one Latin-1 character, as for `stderr`: two runs print alike only byte for byte. */
   readonly stdout: string;
   readonly stderr: string;
   /** The exit code, or -1 when a signal or the timeout ended the run. */
@@ -75,10 +76,12 @@ function bwrap(options: readonly string[], command: readonly string[], timeoutMs
   if (path === undefined || [...options, ...command].some((arg) => arg.includes("\0")))
     return { stdout: "", stderr: "", status: null, output: [] };
   return spawnSync(path, ["--args", "0", "--", ...command], {
-    input: [...options, "--json-status-fd", "3"].map((option) => `${option}\0`).join(""),
+    input: Buffer.from(
+      [...options, "--json-status-fd", "3"].map((option) => `${option}\0`).join(""),
+    ),
     env: {},
     stdio: ["pipe", "pipe", "pipe", "pipe"],
-    encoding: "utf8",
+    encoding: "latin1",
     timeout: timeoutMs,
     killSignal: "SIGKILL",
     maxBuffer: 256 * 1024 * 1024,
