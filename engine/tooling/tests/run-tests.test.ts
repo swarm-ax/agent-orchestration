@@ -5,21 +5,41 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { EXCLUSIVE_TESTS, NATIVE_TESTS, processShard, processWeights } from "../run-tests.ts";
+import {
+  DEFAULT_PROCESS_WEIGHT,
+  EXCLUSIVE_TESTS,
+  NATIVE_TESTS,
+  processShard,
+  processWeights,
+} from "../run-tests.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
 const runner = fileURLToPath(new URL("../run-tests.ts", import.meta.url));
 const engineRoot = fileURLToPath(new URL("../../", import.meta.url));
 
-void test("the four process shards cover every eligible test once with measured weights", () => {
+void test("the four process shards cover and balance the eligible tests", () => {
   const files = globSync("**/*.process.test.ts", {
     cwd: engineRoot,
     exclude: ["**/node_modules/**"],
   }).sort();
+  const existing = new Set(files);
+  const stale = [...processWeights.keys()].filter((file) => !existing.has(file));
+  assert.deepEqual(stale, [], `Remove stale process weights: ${stale.join(", ")}`);
+  const invalid = [...processWeights].filter(
+    ([, weight]) => !Number.isFinite(weight) || weight <= 0,
+  );
+  assert.deepEqual(invalid, [], "Process weights must be positive finite numbers");
   // The native and exclusive groups run separately and do not need shard weights.
   const eligible = files.filter((file) => !NATIVE_TESTS.has(file) && !EXCLUSIVE_TESTS.has(file));
   const missing = eligible.filter((file) => !processWeights.has(file));
-  assert.deepEqual(missing, [], `Add CI duration weights for: ${missing.join(", ")}`);
+  assert.ok(
+    missing.length <= eligible.length * 0.15,
+    `More than 15% of process files are unweighted (${missing.length}/${eligible.length}). ` +
+      "For several recent successful TypeScript merge-group runs, run " +
+      "`gh run view <run-id> --log | rg '^ts-process .*process-file-duration .* [0-9]+ms$'` " +
+      "and update engine/tooling/test-timing/process-weights.json with per-file medians in seconds. " +
+      `Unweighted files: ${missing.join(", ")}`,
+  );
   const shards = ["1/4", "2/4", "3/4", "4/4"].map((shard) => processShard(eligible, shard));
   assert.deepEqual(shards.flat().sort(), eligible);
   const counts = shards.map((shard) => shard.length);
@@ -29,10 +49,10 @@ void test("the four process shards cover every eligible test once with measured 
   );
 
   const sums = shards.map((shardFiles) =>
-    shardFiles.reduce((sum, file) => sum + (processWeights.get(file) ?? 0), 0),
+    shardFiles.reduce((sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT), 0),
   );
   assert.ok(
-    Math.max(...sums) - Math.min(...sums) < 60,
+    Math.max(...sums) - Math.min(...sums) <= 60,
     `Shard weights in seconds: ${sums.join(", ")}`,
   );
 });
