@@ -25,6 +25,8 @@ export type NodeCompositorOptions = Partial<{
 export type LandCheckCmdOptions = Omit<Env, "out"> &
   Partial<{ home: string; closing: rio.forge.ClosingPorts }>;
 
+const GATE_RECORD_WARNING =
+  "note: gate telemetry could not be recorded; restore the local ledger and gate index";
 const G0 = { lastReason: null, landingDecision: null, protocolReminder: null };
 const revOf = (p: string) => {
   const s = statSync(p, { throwIfNoEntry: false });
@@ -44,11 +46,8 @@ export function nodeCompositorPorts(
   const exp = (p: string) => f.pyJoin(o.cwd, f.expandUser(p, o.env));
   const apOf = (a: ld.LandArgs) =>
     exp(ld.optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? ""));
-  const ledgerOf = (a: ld.LandArgs) => {
-    const raw = ld.optStr(a, "ledger");
-    if (raw !== undefined) return exp(raw);
-    return f.pyJoin(f.pySplit(files.abspath(apOf(a)))[0], "ledger.jsonl");
-  };
+  const ledgerOf = (a: ld.LandArgs) =>
+    exp(ld.optStr(a, "ledger") ?? f.pyJoin(f.pySplit(files.abspath(apOf(a)))[0], "ledger.jsonl"));
   let [snap, snapRev]: [ReturnType<typeof nr.readLedger> | null, unknown] = [null, null];
   const lockPath = (p: string) => f.reviewsLockPath(files.realpath(p));
   const recheck: rio.forge.RecheckPorts = {
@@ -63,27 +62,33 @@ export function nodeCompositorPorts(
   const makeGate = (a: Ns, lp: string, as: rh.RoundAssets, root: () => string) => {
     const grants = new Map<string, rio.forge.PyJson>();
     const [{ id, ref }, ports] = [ld.gateKey(a), rio.nodeGatePorts(lp, as, o.env, o.cwd, o.out)];
-    const g = (): rio.Gate => ({
-      gate: id,
-      label: typeof ref === "string" ? ref : null,
-      repo: () => gate.repo ?? nf.logRepo(o, root(), ld.repoAliases(as.map)),
-      now: () => rio.parseStamp(rh.nowIso(a["now"])),
-      inputs: () => (gate.inputs ? f.toPy(gate.inputs as ld.JsonObject) : null),
-      retryAfter: null,
-      grants,
-    });
+    const record = (result: Parameters<typeof rio.recordGate>[2], rec = true) => {
+      gate.lastReason = result?.reason ?? null;
+      if (!rec || (result && a["_revalidate_only"] === true)) return;
+      const repo = gate.repo ?? nf.logRepo(o, root(), ld.repoAliases(as.map));
+      const data: rio.Gate = {
+        gate: id,
+        label: typeof ref === "string" ? ref : null,
+        repo: () => repo,
+        now: () => rio.parseStamp(rh.nowIso(a["now"])),
+        inputs: () => (gate.inputs ? f.toPy(gate.inputs as ld.JsonObject) : null),
+        retryAfter: null,
+        grants,
+      };
+      try {
+        rio.recordGate(ports, data, result);
+      } catch (e) {
+        if (!(e instanceof rh.Defer) && rh.deferralReason(e) === undefined) throw e;
+        ports.print(GATE_RECORD_WARNING);
+      }
+    };
     const hold = (reason: string, action?: string | null, rec = true, emit = o.out): number => {
-      gate.lastReason = reason;
       const act = action !== undefined && action !== null && action !== "";
-      if (rec && a["_revalidate_only"] !== true)
-        rio.recordGate(ports, g(), act ? { reason, action } : { reason });
+      record(act ? { reason, action } : { reason }, rec);
       if (act) emit(`action: ${action}`);
       return 3;
     };
-    const recordPassed = () => {
-      gate.lastReason = null;
-      rio.recordGate(ports, g(), null);
-    };
+    const recordPassed = () => record(null);
     const gate: NodeGate = { ...G0, deferReminder: () => undefined, hold, recordPassed };
     return { gate, grants };
   };
