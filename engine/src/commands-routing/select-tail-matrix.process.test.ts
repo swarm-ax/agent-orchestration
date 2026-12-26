@@ -435,7 +435,7 @@ const MATRIX: readonly Cell[] = [
   cell("relevant: physical malformed JSON line in tail", "#101", 1, (box) =>
     appendFileSync(box.ledger, '{"event":"usage", broken\n'),
   ),
-  cell("relevant: physical CRLF line in tail", "#101", 1, (box) =>
+  cell("disjoint: CRLF usage line in tail", "#101", 0, (box) =>
     appendFileSync(box.ledger, '{"event":"usage"}\r\n'),
   ),
   cell(
