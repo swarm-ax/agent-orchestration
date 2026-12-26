@@ -9,7 +9,10 @@ import { cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test
 const target = "github.com/org/demo#7";
 type Row = Record<string, unknown>;
 function fixture(t: TestContext, limit?: number, policy = false) {
-  const options = policy ? '- Review-options: {"max_rounds": ' + String(limit) + "}\n" : "";
+  const options =
+    policy && limit !== undefined
+      ? '- Review-options: {"max_rounds": ' + String(limit) + "}\n"
+      : "";
   const fx = makeRepoFixture(
     "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n" + options,
   );

@@ -286,9 +286,12 @@ function observe(t: TestContext, f: Fixture, beforeLock: () => void) {
 }
 
 for (const when of ["execution", "beforeMutate"]) {
-  for (const kind of ["irrelevant", "clean", "findings", "continuous"]) {
+  for (const kind of ["irrelevant", "clean", "findings", "continuous", "cap"]) {
     void test(when + " ledger recheck: " + kind, (t) => {
       const f = fixture(t);
+      // Exercise all eight reloads independently of the ordinary review limit.
+      if (kind === "continuous") fs.appendFileSync(f.assets, "    max_rounds: 10\n");
+      if (kind === "cap") fs.appendFileSync(f.assets, "    max_rounds: 1\n");
       let armed = false;
       let changes = 0;
       const scans = observe(t, f, () => {
@@ -304,6 +307,12 @@ for (const when of ["execution", "beforeMutate"]) {
         if (n === (when === "execution" ? 2 : 3)) armed = true;
         return {};
       });
+      if (kind === "cap") {
+        assert.deepEqual(f.mutations, []);
+        assert.equal(changes, 1);
+        assert.deepEqual(result, { status: "defer", reason: "ordinary review cap" });
+        return;
+      }
       const stdout = expectResult(f, result, kind === "continuous" || kind === "findings" ? 3 : 0);
       assert.equal(changes, kind === "continuous" ? 8 : 1);
       assert.equal(scans(), kind === "irrelevant" ? 1 : 1 + changes);

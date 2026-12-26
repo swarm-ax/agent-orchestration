@@ -152,14 +152,17 @@ function forbidden(ref: string, number: string, linked: unknown) {
 }
 const hygienic = (v: unknown): v is string =>
   typeof v === "string" && isAscii(v) && isPrintable(v) && !v.includes("%");
-function possiblePlan(r: Row, base: string, id: Ns, shape: string) {
+export function possiblePlan(r: Row, p: ld.LandingPolicy, base: string): boolean {
   if (r.event !== "implementation" && r.event !== "review-round") return false;
-  return (
-    typeof r.base === "string" &&
-    r.base.toLowerCase() === base &&
-    rev.truthy(r.head) &&
-    (id["kind"] === "local" || (r.ref_identity === undefined && shape === "local"))
-  );
+  if (typeof r.base !== "string" || r.base.toLowerCase() !== base || !rev.truthy(r.head))
+    return false;
+  if (r.ref === p.ref || r.ref === p.legacyItem?.ref || typeof r.ref !== "string") return false;
+  const repo = ld.aliasRepo(r.repo, p.aliases);
+  if (repo !== null && !p.names.has(repo)) return false;
+  const id = r.ref_identity;
+  return id === undefined
+    ? discover(r.ref, {}).shape === "local"
+    : record(id) && id["kind"] === "local";
 }
 function validLabel(ref: unknown): ref is string {
   return hygienic(ref) && ref.length > 0 && ref.trim() === ref;
@@ -196,8 +199,7 @@ export function disjointLedgerRow(
     (n !== null && block.nums.has(n))
   )
     return false;
-  const { items, spells, shape } = discover(ref, id);
-  if (possiblePlan(r, base, id, shape)) return false;
+  const { items, spells } = discover(ref, id);
   for (const key of items) if (block.nums.has(key)) return false;
   for (const key of spells) if (block.spells.has(key)) return false;
   return true;

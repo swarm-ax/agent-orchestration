@@ -4,8 +4,9 @@ import { strip } from "../../core/yaml.ts";
 import { streamLedgerLines } from "../ledger/reader.ts";
 import * as guard from "../review/entry-e1.ts";
 import { defer, wrapDefer } from "../review/node-round-helpers.ts";
+import { ordinaryBudget, type ReviewOptions } from "../review/outcome.ts";
 import { reviewRow } from "../review/row-types.ts";
-import type { LandingPolicy } from "./entry.ts";
+import { aliasRepo, type LandingPolicy } from "./entry.ts";
 import * as f from "./forge/entry.ts";
 
 export { ledgerRefKey, entryRole } from "../review/ledger-fields.ts";
@@ -65,6 +66,20 @@ type Scope = {
   check: CheckRow;
   checkNames: (entries: Entry[]) => void;
 };
+// Keep the count local to one snapshot. A reload must not charge the same rows twice.
+function checkBudget(p: LandingPolicy, rows: guard.TailRow[]): void {
+  if (rows.length === 0) return;
+  const options = p.options as unknown as ReviewOptions;
+  const { count, capped } = ordinaryBudget(rows, options);
+  if (count > options.max_rounds || (capped && rows.some((r) => r.result !== "clean")))
+    defer("ordinary review cap");
+}
+function ownRound(p: LandingPolicy, row: guard.TailRow) {
+  if (row.event !== "review-round" || (row.ref !== p.ref && row.ref !== p.legacyItem?.ref))
+    return false;
+  const repo = aliasRepo(row.repo, p.aliases);
+  return repo !== null && p.names.has(repo);
+}
 function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   const { a, p, issues, check } = scope;
   const linked = a["_linked_issues"];
@@ -83,8 +98,11 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   };
   add(a["run_id"]);
   add(p.attestation["run_id"]);
+  const rounds: guard.TailRow[] = [];
   for (const [, r] of entries) {
-    check(reviewRow(r, { allowFloat: true }));
+    const row = reviewRow(r, { allowFloat: true });
+    check(row);
+    if (ownRound(p, row)) rounds.push(row);
     if (
       !inScope({
         event: "review-round",
@@ -96,6 +114,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
       continue;
     for (const k of ["run_id", "worker_run", "selection", "review_run"]) add(r.get(k));
   }
+  checkBudget(p, rounds);
   const invalidates = guard.createInvalidates({ ...target, targetRunIds: [...runs] });
   return (row) => {
     if (invalidates(row)) return true;
