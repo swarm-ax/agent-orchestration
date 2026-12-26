@@ -1,3 +1,5 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+
 import type { PendingReducedWrite } from "../../host/ledger-cache.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -7,13 +9,16 @@ import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, pathFlag, type Parsed } from "./args.ts";
 import type { ChildCheck } from "./child-health.ts";
 import { dump, isMap, own } from "./listing.ts";
-import { readJson } from "./read.ts";
 
 export const STATE = ".conversations.tick.json";
+const READ_MAX = 1024 * 1024;
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
 const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const INDEX_KEY = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
-const NON_ASCII = pythonRegex(String.raw`[^\x00-\x7f]`);
+
+/** Corrupt or unreadable conversation claim state (Python exits 1 with `RESTORE`). */
+export class StateError extends Error {}
 
 export const RESTORE = "restore access to valid plan and conversation tick state";
 export const failed = (decision: string): SelectionResult =>
@@ -92,20 +97,56 @@ export function clock(parsed: Parsed, vars: NodeJS.ProcessEnv): Time {
   };
 }
 
+function readClaimState(path: string): unknown {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { days: {} };
+    if (code === "ELOOP") deferNow("conversation state needs Python");
+    throw new StateError("unreadable state");
+  }
+  let bytes: Buffer;
+  try {
+    const stat = fstatSync(fd);
+    if (stat.isDirectory()) throw new StateError("state is a directory");
+    if (!stat.isFile()) deferNow("conversation state needs Python");
+    const buffer = Buffer.alloc(READ_MAX + 1);
+    let size = 0;
+    for (let got = 1; got > 0 && size < buffer.length; size += got) {
+      try {
+        got = readSync(fd, buffer, size, buffer.length - size, size);
+      } catch {
+        throw new StateError("unreadable state");
+      }
+    }
+    if (size > READ_MAX) deferNow("conversation state needs Python");
+    bytes = Buffer.from(buffer.subarray(0, size));
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    return JSON.parse(utf8.decode(bytes)) as unknown;
+  } catch {
+    throw new StateError("invalid state JSON");
+  }
+}
+
 /** `_read_nudge_days` and the rewrite of `_claim_conversations`: today's claims and the alerts. */
 export function nextState(
   path: string,
   when: Time,
 ): { text: string; stalled: boolean; selected: readonly SelectedBlock[] } {
-  const state = readJson(path, '{"days": {}}');
+  const state = readClaimState(path);
   const days = isMap(state) ? own(state, "days") : undefined;
-  if (!isMap(days)) throw new Error("invalid days");
+  if (!isMap(days)) throw new StateError("invalid days");
   const entries = Object.entries(days);
-  if (
-    entries.some(([key, day]) => INDEX_KEY.test(key) || typeof day !== "string" || !DAY.test(day))
-  )
-    throw new Error("invalid or reordered days");
-  if (when.claim === undefined) throw new Error("no evaluation");
+  if (entries.some(([, day]) => typeof day !== "string" || !DAY.test(day)))
+    throw new StateError("invalid days");
+  if (entries.some(([key]) => INDEX_KEY.test(key) || !key.isWellFormed()))
+    deferNow("conversation state needs Python");
+  if (when.claim === undefined) throw new StateError("no evaluation");
   const next = when.claim(days as Days);
   // Python's `_board_conversations` rejects classifications outside `_CONVERSATION_ALERTS`, so
   // persist #498 `self-assigned` alerts under Python's `finished-unreported`.
@@ -114,9 +155,10 @@ export function nextState(
       ? { ...alert, classification: "finished-unreported" }
       : alert,
   );
-  const text = `{"days": ${dump(next.days)}, "observed_at": ${JSON.stringify(when.stamp)}, "alerts": ${dump(persisted)}}\n`;
   // JSON.stringify escapes a lone surrogate, which Python cannot write: look at the raw keys too.
-  if (Object.keys(next.days).some((key) => NON_ASCII.test(key))) throw new Error("non-ASCII key");
-  if (NON_ASCII.test(text)) throw new Error("non-ASCII state");
+  if (Object.keys(next.days).some((key) => !key.isWellFormed()))
+    deferNow("conversation state needs Python");
+  const text = `{"days": ${dump(next.days)}, "observed_at": ${JSON.stringify(when.stamp)}, "alerts": ${dump(persisted)}}\n`;
+  if (!text.isWellFormed()) deferNow("conversation state needs Python");
   return { text, stalled: next.stalled, selected: next.selected };
 }

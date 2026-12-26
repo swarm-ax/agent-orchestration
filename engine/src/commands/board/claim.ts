@@ -7,7 +7,7 @@ import { report } from "./evaluation.ts";
 import type { Rows } from "./input.ts";
 import type { BoardEnv } from "./sandbox.ts";
 import { writeAtomic } from "./snapshot.ts";
-import { clock, failed, nextState, RESTORE, STATE, type TickHost } from "./state.ts";
+import { clock, failed, nextState, RESTORE, STATE, StateError, type TickHost } from "./state.ts";
 import {
   appendQualityClaims,
   isNonRegularFile,
@@ -54,27 +54,28 @@ export function claim(
     if (isNonRegularFile(lock)) return deferNow("lock path is not a regular file");
     return failed(RESTORE);
   }
-  let warning: string | undefined;
+  let next: ReturnType<typeof nextState>;
   try {
-    let next: ReturnType<typeof nextState>;
     try {
       next = nextState(state, when);
-    } catch {
-      return failed(RESTORE);
+    } catch (error) {
+      if (error instanceof StateError) return failed(RESTORE);
+      throw error;
     }
     try {
       if (!writeAtomic(state, next.text)) return failed(RESTORE);
     } catch {
       return failed(RESTORE);
     }
-    if (host.quality && next.stalled) {
-      warning =
-        qualityPlan === undefined
-          ? QUALITY_CLAIM_WARNING
-          : appendQualityClaims(qualityPlan, next.selected, labels, when);
-    }
   } finally {
     held.release();
+  }
+  let warning: string | undefined;
+  if (host.quality && next.stalled) {
+    warning =
+      qualityPlan === undefined
+        ? QUALITY_CLAIM_WARNING
+        : appendQualityClaims(qualityPlan, next.selected, labels, when);
   }
   if (warning !== undefined) lines.unshift("note: " + warning);
   return handled(0, lines);
