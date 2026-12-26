@@ -49,6 +49,14 @@ export function selectRanked(given: Selection, env: RoutingEnv): RoutingResult {
 export function selectLadder(given: Ladder, env: RoutingEnv): RoutingResult {
   return untracked(env, (host) => {
     if (preference(host.assets, "orchestrator") !== undefined) deferNow("orchestrator preferences");
+    // Python suppresses the ignored-flags note for any conditional approval, even
+    // when its target is absent from the offers. requireDefaults checks approved_fast.
+    const emergency = preference(host.assets, "approved_emergency");
+    if (
+      Array.isArray(emergency) &&
+      emergency.some((entry) => entry instanceof Map && entry.has("when"))
+    )
+      deferNow("a pending grant");
     const { scan, floor } = implementerOffers(
       {
         available: given.pairs,

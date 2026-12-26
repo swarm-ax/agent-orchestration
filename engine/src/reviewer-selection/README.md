@@ -53,10 +53,9 @@ not text, raises `Defer`. `quota.process.test.ts` pins the exact list of shapes 
 review, in offer order: provider and group quota state, `models.avoid` and pool policy, per-model locks,
 coordinator and unrated models, emergency cost, and an effort that reaches the floor (`below_tier: proceed`
 retries without a floor). Which effort is picked does not change the list, so only whether one exists is
-computed. Pacing, service tiers and reset times only describe an offer and are not computed. `Defer` (the
-caller leaves the call to Python): non-empty `approved_emergency`, a pool with `service_tier: fast`, and the
-cases the earlier slices defer (unsupported aliases, duplicate pool IDs, non-ASCII text, unusual timestamps). It runs the whole ranking engine (`_candidate_offers`, quota,
-service tiers, pacing), so it needs its own port.
+computed. Pacing and service tiers only describe an offer. Eligibility uses standing emergency
+approvals and defers when a decision requires quota headroom, a reset-bound approval or an unusual
+expiry. The same alias, pool ID, text and timestamp limits apply as above.
 
 Accepted limits:
 

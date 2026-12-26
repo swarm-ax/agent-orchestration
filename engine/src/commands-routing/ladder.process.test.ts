@@ -204,6 +204,27 @@ const ranked: Case[] = [
 ];
 
 const deferred: Case[] = [
+  ...(
+    [
+      ["matching risk", "risk: [high]", "a:gpt-6-3-astra,b:claude-opus-5-5"],
+      ["unoffered target", "risk: [high]", "b:claude-opus-5-5"],
+      ["conditional complexity", "complexity: [hard]", "b:claude-opus-5-5"],
+    ] as const
+  ).map(([name, when, available]) => ({
+    name: "conditional ladder grant: " + name,
+    args: ladder(
+      "1",
+      available,
+      "--risk",
+      "high",
+      ...(name === "conditional complexity" ? ["--complexity", "hard"] : []),
+    ),
+    assets:
+      assets(pool("a"), pool("b")) +
+      `preferences: {approved_emergency: [{target: gpt-6-3-astra, when: {${when}}}]}\n`,
+    reason: "a pending grant",
+    python: "launch the orchestrator on",
+  })),
   {
     name: "coordination past the integer digit limit",
     args: ladder("0".repeat(4301)),
