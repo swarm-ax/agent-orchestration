@@ -13,7 +13,6 @@
     "src/commands/landing/review-rows-gate.ts!",
     "src/commands/landing/review-verification.ts!",
     "src/commands/landing/review-waiver.ts!",
-    "src/commands/review/identity-witnesses.ts!",
     "src/native.ts!",
     "src/backlog/distinct.ts!",
     "src/index-store/fixture.ts",

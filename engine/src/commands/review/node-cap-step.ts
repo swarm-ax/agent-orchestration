@@ -9,6 +9,7 @@ import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
 import { underReviewsLock } from "./reviews-lock.ts";
+import type { Admission } from "./round-admission.ts";
 
 type LA = land.LandArgs;
 type RepCtx = rep.ReplacementContext;
@@ -122,7 +123,13 @@ export function patchHold(
     : `run ${close}`;
 }
 
-export function pinRange(t: rev.CapTurn, ref: string, dec: rev.Row, env: h.Env): Pin {
+export function pinRange(
+  t: rev.CapTurn,
+  ref: string,
+  dec: rev.Row,
+  env: h.Env,
+  admission?: Admission,
+): Pin {
   const retry = `run ${capCmd(t.a, ref, t.repo, t.root)} --base "$REVIEW_BASE" --head "$REVIEW_HEAD" with the current PR range`;
   const [start, head] = [lowSha(t.a.base), lowSha(t.a.head)];
   if (start === null || head === null) return retry;
@@ -130,7 +137,7 @@ export function pinRange(t: rev.CapTurn, ref: string, dec: rev.Row, env: h.Env):
   const ok = rev.reviewCommit(git, start) === start && rev.reviewCommit(git, head) === head;
   const base = ok ? rev.uniqueMergeBase(git, start, head) : undefined;
   if (base === undefined || base === head) return retry;
-  const tip = io.nodeTarget(t.a, t.root, t.assets, env, () => undefined).tip;
+  const tip = io.nodeTarget(t.a, t.root, t.assets, env, () => undefined, admission?.git).tip;
   if (tip !== undefined && tip !== "" && git(["merge-base", "--is-ancestor", base, tip]).code !== 0)
     return retry;
   if (rev.truthy(dec) && base !== dec.base) {
@@ -146,11 +153,15 @@ export function runCapLock<T>(path: string, rp: (p: string) => string, fn: () =>
   return underReviewsLock(rp(path), undefined, fn);
 }
 
-export function capIo(t: rev.CapTurn, cwd: string, env: h.Env): CapIo {
+export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: Admission): CapIo {
   const [al, f] = [io.repoAliases(t.assets.map), io.forge.nodeStateFiles(cwd)];
   const w = io.reviewWriter(t.path, t.assets, { env, skillVersion: h.installedVersion() });
   const append = (row: rev.Row, ready: () => void): void => {
-    const held = w(io.decorateLocal(row, t.a.ref), () => undefined, ready);
+    const held = w(
+      io.decorateLocal(row, t.a.ref, admission?.identity),
+      admission?.verify ?? (() => undefined),
+      ready,
+    );
     if (held !== undefined) throw new io.forge.PyValueError(held);
   };
   return { al, check: w.check, rp: (p) => f.realpath(p), append };

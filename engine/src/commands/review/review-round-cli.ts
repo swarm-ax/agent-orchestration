@@ -1,9 +1,10 @@
 // #617 B7a P10a: CLI adapter for `orch.py review-round` wired through Slice B (under `ts` only).
 import { parseReviewRound } from "../shared/namespace.ts";
 import { deferralReason } from "../shared/result.ts";
-import { nodeRoundCapPorts } from "./node-cap-ports.ts";
+import { deferCapFlags, nodeRoundCapPorts } from "./node-cap-ports.ts";
 import { Defer } from "./report-text.ts";
 import { runReviewRound } from "./review-round.ts";
+import { admitRound } from "./round-admission.ts";
 import type { ScopeCommandContext, ScopeCommandResult } from "./scope-cli.ts";
 
 /** Runs `review-round` over real P4c/P5 Node ports, deferring unported routes silently. */
@@ -18,7 +19,16 @@ export function runReviewRoundCommand(
   if (parsed.status !== "ok") return parsed;
   const [out, err] = [[] as string[], [] as string[]];
   try {
+    deferCapFlags(parsed.namespace);
+    let admission;
+    try {
+      admission = admitRound(parsed.namespace, ctx.cwd, ctx.env);
+    } catch (error) {
+      if (deferralReason(error) !== undefined) throw error;
+      return { status: "defer", reason: "unsupported review inputs" };
+    }
     const ports = nodeRoundCapPorts(parsed.namespace, {
+      admission,
       env: ctx.env,
       cwd: ctx.cwd,
       print: (l) => void out.push(l),
