@@ -131,6 +131,7 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
 }
 
 function skipEntry(r: Row, p: LP): boolean {
+  if (r.event === "identity-correction") defer("identity-correction");
   if (r.event === "gate" || r.event === "friction" || r.ref === undefined || r.ref === null)
     return true;
   if (!ld.parseForgeItem(p.ref) || p.repo === null || ld.aliasRepo(r.repo, p.aliases) !== p.repo)

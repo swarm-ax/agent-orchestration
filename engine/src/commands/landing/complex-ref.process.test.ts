@@ -144,3 +144,68 @@ void test("land-check reads unrelated history natively and hands uncertain rows 
     );
   }
 });
+
+for (const archived of [false, true]) {
+  for (const ref of [undefined, null, "", target]) {
+    for (const repo of ["demo", "other"]) {
+      void test(`land-check defers identity-correction (archive=${archived}, ref=${JSON.stringify(ref)}, repo=${repo})`, (t) => {
+        const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+        t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+        const { base, head, env } = fx;
+        const ledger = join(fx.dir, "ledger.jsonl");
+        const archive = ledger + ".archive-0000000000000001";
+        const receipt = join(fx.dir, "receipt.json");
+        const state = join(fx.repo, "state.json");
+        writeFileSync(
+          state,
+          JSON.stringify({
+            repo: "github.com/org/demo",
+            target,
+            base,
+            head,
+            base_ref: "main",
+            draft: false,
+            merge_queue: false,
+          }),
+        );
+        const correction =
+          JSON.stringify({ event: "identity-correction", repo, ref, ts: "2026-12-25T09:00:00Z" }) +
+          "\n";
+        const live =
+          (archived ? "" : correction) + JSON.stringify(cleanRow(target, base, head, "rev")) + "\n";
+        writeFileSync(ledger, live);
+        if (archived) writeFileSync(archive, correction);
+        const now = Date.now();
+        t.mock.method(Date, "now", () => now + 60000);
+        const args = [
+          "--ref",
+          target,
+          "--target",
+          target,
+          "--risk",
+          "low",
+          "--repo-dir",
+          fx.repo,
+          "--assets",
+          fx.assets,
+          "--forge-state",
+          state,
+          "--ledger",
+          ledger,
+          "--write-receipt",
+          receipt,
+        ];
+        assert.deepEqual(landCheckCmd(args, { cwd: fx.repo, env }), {
+          status: "defer",
+          reason: "identity-correction",
+        });
+        assert.equal(readFileSync(ledger, "utf8"), live);
+        if (archived) assert.equal(readFileSync(archive, "utf8"), correction);
+        assert.ok(!existsSync(receipt));
+        assert.ok(
+          !existsSync(join(fx.dir, "home", ".cache", "agent-orchestration", "ledger-summary")),
+        );
+      });
+    }
+  }
+}
