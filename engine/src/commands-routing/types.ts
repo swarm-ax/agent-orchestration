@@ -50,7 +50,6 @@ export function conflictDefer(reason: string): never {
   throw new ConflictDeferral(reason);
 }
 export const isConflict = (error: unknown): boolean => error instanceof ConflictDeferral;
-export const isFinished = (error: unknown): boolean => error instanceof Finished;
 
 /** Ends the command with a decided result from anywhere below `guarded`. */
 export function finish(result: RoutingResult): never {

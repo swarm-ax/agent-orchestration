@@ -69,10 +69,8 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     : rankReviewer(call, host);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call);
-    if (c6Hold !== undefined) {
-      if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
-      return handled(1, [...held.advisories, ...c6Hold]);
-    }
+    // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
+    if (c6Hold !== undefined) return handled(1, [...held.advisories, ...c6Hold]);
   }
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const selection = ledgerLines(host);

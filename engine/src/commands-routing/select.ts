@@ -33,7 +33,6 @@ import {
   deferNow,
   guarded,
   handled,
-  isFinished,
   type SelectContext,
   type RoutingEnv,
   type RoutingResult,
@@ -178,14 +177,9 @@ function selectItem(
       return { done: deferNow(`${name} needs Python`) };
     return { call: next.c6 !== undefined ? { ...nextCall, c6: next.c6 } : nextCall };
   };
-  try {
-    const initial = resolved.c6 !== undefined ? { ...call, c6: resolved.c6 } : call;
-    return selectReviewer(initial, env, refresh);
-  } catch (error) {
-    if (isFinished(error)) throw error;
-    // The plan and ledger readers end a call with another deferral than `guarded` catches.
-    return deferNow(error instanceof Error ? error.message : "the call needs Python");
-  }
+  // guarded handles CommandDeferral (including reviewer Defer) around the whole selection.
+  const initial = resolved.c6 !== undefined ? { ...call, c6: resolved.c6 } : call;
+  return selectReviewer(initial, env, refresh);
 }
 
 type SelectRequest = { argv: readonly string[]; excluded: readonly string[] };
