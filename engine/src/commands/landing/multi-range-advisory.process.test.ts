@@ -163,7 +163,11 @@ void test("overrun still defers before locking", (t) => {
     aliases: new Map(),
     options: { max_rounds: 2 },
   } as unknown as Parameters<typeof protocolReminder>[1]["lp"];
-  const lines = protocolReminder({}, { lp, assets: new Map(), ledgerPath: "ledger" }, entries)();
+  const lines = protocolReminder(
+    {},
+    { lp, repo: lp.repo, assets: new Map(), ledgerPath: "ledger" },
+    entries,
+  )();
   assert.equal("advisory: " + lines.join("\nadvisory: "), py.stdout.split("\n")[0]);
   assert.ok(py.stdout.includes("advisory: PR-7: 3 review rounds exceed cap 2"), py.stdout);
   assert.equal(actual.status, "defer");
@@ -263,4 +267,18 @@ void test("changes outside text paths include the offending path in recovery", (
   );
   commit("more.ts");
   parity([first], 3, base, "'more.ts' outside the text-only allowance");
+});
+void test("open findings on two matching heads get distinct recovery commands", (t) => {
+  const { first, git, base, parity } = setup(t);
+  git("commit", "--allow-empty", "-qm", "same tree");
+  const later = cleanRow(ref, base, git("rev-parse", "HEAD"), "two");
+  parity(
+    [
+      { ...first, ...findings },
+      { ...later, ...findings },
+    ],
+    3,
+    base,
+    "; then orch.py review-round",
+  );
 });

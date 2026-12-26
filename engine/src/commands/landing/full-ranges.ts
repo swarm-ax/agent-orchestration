@@ -112,6 +112,7 @@ function matcher(git: Git, paths: string[]) {
 function fix(rc: RC, current: Range, rows: readonly Row[], delta: string | null = null): string {
   const { repo, ref } = rc.pol.lp;
   const resolves = rows.map((r) => String(r.run_id));
+  if (delta !== null) resolves.sort();
   const sp = { ...current, repo: repo ?? "", ref, repoDir: rc.pre.repoDir, delta };
   const a = { ...rc.a, cmd: "review-round" };
   return rev.reviewFixCommand(a, { ...sp, rebase: null, resolves });
@@ -125,9 +126,7 @@ function stale(rc: RC, rows: readonly Row[], target: Range, paths: string[], ope
     .filter((h) => rev.reviewCommit(rc.git, h) !== undefined && hasFullCoverage(numbered, base, h));
   const prior = heads.find((h) => ancestor(rc.git, h, head)) ?? heads[0];
   if (prior === undefined) return defer("prior reviewed base");
-  const pending = open
-    .filter((r) => r.base === base && r.head === prior)
-    .sort((x, y) => String(x.run_id).localeCompare(String(y.run_id)));
+  const pending = open.filter((r) => r.base === base && r.head === prior);
   const cmd = fix(rc, target, pending, prior);
   const bad = outside(rc.git, paths, prior, head);
   const details = bad.length
@@ -187,14 +186,9 @@ export function fullRanges(rc: RC, rows: readonly Row[], base: string, head: str
   const first = reviews[0];
   if (!first) return stale(rc, rows, target, paths, open);
   const pending = open.filter((x) => !reviews.some(([, r]) => r.run_id === x.run_id));
-  const start =
-    reviews.findLast(
-      ([, r]) =>
-        r.base === base &&
-        r.head === head &&
-        r.result === "clean" &&
-        !rev.truthy(r._implementer_run),
-    )?.[0] ?? first[0];
+  const exactClean = (r: Row) => r.base === base && r.head === head && r.result === "clean";
+  const last = reviews.findLast(([, r]) => exactClean(r) && !rev.truthy(r._implementer_run));
+  const start = last?.[0] ?? first[0];
   const inheritedFindings = inherited(rc.git, rows, target, start, pending);
   const lines = [
     ...[...text]
@@ -227,4 +221,27 @@ export function checkRanges(context: () => RC, rows: Row[], a: Row): void {
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
   }
+}
+
+export function recoveryCommands(
+  rc: RC,
+  q: { rows: readonly Row[]; fix: boolean },
+): { text: string }[] {
+  const isOk = (r: Row) => rev.truthy(r.base) && typeof r.run_id === "string" && r.run_id !== "";
+  const rs = q.rows.filter(isOk);
+  const groups = new Map<string, Row[]>();
+  for (const r of rs) {
+    const key = String(r.base) + ".." + String(r.head);
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  return [...groups.values()].flatMap((group) => commandFor(rc, group, q.fix));
+}
+function commandFor(rc: RC, rs: Row[], fixing: boolean) {
+  if (rs[0] === undefined) return [];
+  const ids = [...new Set(rs.map((r) => String(r.run_id)))].sort();
+  const [a, p, r0] = [{ ...rc.a, cmd: "review-round" }, rc.pol.lp, rs[0]];
+  const to: unknown = Array.isArray(r0._landing_target) ? r0._landing_target[1] : null;
+  const [base, head, delta] = [r0.base, fixing ? null : to, r0.head];
+  const sp = { repoDir: rc.pre.repoDir, repo: p.repo ?? "", ref: p.ref, base, head, delta };
+  return [{ text: rev.reviewFixCommand(a, { ...sp, rebase: null, resolves: ids }) }];
 }

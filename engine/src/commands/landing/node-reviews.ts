@@ -248,18 +248,6 @@ export const defaultClosing = (
   return { reviewRows: () => rev.ledgerEntries(lp, ev).map(([, r]) => rev.reviewRow(r)), recorder };
 };
 
-function rec(rc: RC, q: { rows: readonly Row[]; fix: boolean }) {
-  const isOk = (r: Row) => rev.truthy(r.base) && typeof r.run_id === "string" && r.run_id !== "";
-  const rs = q.rows.filter(isOk);
-  if (rs[0] === undefined) return [];
-  const ids = [...new Set(rs.map((r) => String(r.run_id)))].sort();
-  const [a, p, r0] = [{ ...rc.a, cmd: "review-round" }, rc.pol.lp, rs[0]];
-  const to: unknown = Array.isArray(r0._landing_target) ? r0._landing_target[1] : null;
-  const [base, head, delta] = [r0.base, q.fix ? null : to, r0.head];
-  const sp = { repoDir: rc.pre.repoDir, repo: p.repo ?? "", ref: p.ref, base, head, delta };
-  return [{ text: rev.reviewFixCommand(a, { ...sp, rebase: null, resolves: ids }) }];
-}
-
 export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
   const [{ lp: p, ledgerPath: lp }, pre, { a }] = [rc.pol, rc.pre, rc];
   if (chainAdv(pre.assets) || chainAdv(p.approvalAssets)) defer("chain_plan advisory");
@@ -308,7 +296,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       verify: { qualifies: () => false, coversGap: () => false, checkoutRef: () => p.ref },
       findings: {
         rebasedResolutionAction: (cur, rows) => p6b.rebased(rc, cur, rows),
-        recoveryCommands: (q) => rec(rc, q),
+        recoveryCommands: (q) => p6b.recoveryCommands(rc, q),
       },
     },
   });

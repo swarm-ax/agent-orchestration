@@ -8,11 +8,7 @@ import { reviewDiscovery } from "./review-linked-gate.ts";
 type Row = rev.Row;
 type Selection = { row: Row; rung: string };
 type Total = { run: string; ref: string; count: number };
-type Policy = {
-  ledgerPath: string;
-  lp: ld.LandingPolicy;
-  assets: Parameters<typeof preference>[0];
-};
+type Policy = import("./compositor.ts").CompositorPolicy & { lp: ld.LandingPolicy };
 const value = (x: unknown) => (typeof x === "string" && x !== "" ? x : undefined);
 const hints = {
   CURRENT_RUNG: "provider:model@effort for the implementer",
@@ -44,13 +40,9 @@ function escalation(
 function remember(map: Map<string, Selection>, row: Row) {
   const { provider, model, effort } = row;
   let rung = value(row.effective) ?? value(row.requested);
-  if (
-    rung === undefined &&
-    typeof provider === "string" &&
-    typeof model === "string" &&
-    typeof effort === "string"
-  )
-    rung = provider + ":" + model + "@" + effort;
+  const partsGiven = [provider, model, effort].every((v) => typeof v === "string");
+  if (rung === undefined && partsGiven)
+    rung = String(provider) + ":" + String(model) + "@" + String(effort);
   if (typeof rung !== "string") return;
   const parts = parsePme(rung);
   if (!parts) return;
@@ -64,11 +56,8 @@ function history(entries: readonly rev.Entry[], p: ld.LandingPolicy, key: string
   let last = -1,
     decision: Row = {};
   for (const [pos, raw] of entries) {
-    if (
-      ld.aliasRepo(raw.get("repo"), p.aliases) !== p.repo ||
-      rev.capRefKey(raw.get("ref")) !== key
-    )
-      continue;
+    if (ld.aliasRepo(raw.get("repo"), p.aliases) !== p.repo) continue;
+    if (rev.capRefKey(raw.get("ref")) !== key) continue;
     const row = rev.reviewRow(raw, { allowFloat: true });
     const { event, run_id: run, note } = row;
     if (event === "review-round") {
@@ -117,9 +106,7 @@ function reviewActions(a: ld.LandArgs, policy: Policy, entries: readonly rev.Ent
     value(rounds.get(rev.runKey(decision.worker_run) ?? "")?.row.cap_decision) ??
     value(decision.decision);
   if (count > options.max_rounds)
-    actions.push(
-      key + ": " + String(count) + " review rounds exceed cap " + String(options.max_rounds),
-    );
+    actions.push(`${key}: ${count} review rounds exceed cap ${options.max_rounds}`);
   if (outcome !== undefined || count >= options.max_rounds) {
     if (
       outcome !== "land" &&
