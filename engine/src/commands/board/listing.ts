@@ -24,6 +24,20 @@ const CONVERSATION_STATUSES = new Set([...new Set(STATUSES.values()), "unknown"]
 const CONVERSATION_OUTCOMES = new Set([...new Set(OUTCOMES.values()), "unknown", "quota"]);
 const WAIT_KINDS = new Set(["command", "approval", "provider-reset"]);
 const workType = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
+const unicode = pythonRegex(String.raw`[^\x00-\x7f]`);
+// fromisoformat accepts a single code point between the date and time. Restrict the new
+// forms to an extended date and time with seconds, microseconds and an offset in whole minutes.
+const unicodeStamp = pythonRegex(
+  String.raw`^(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}[^\x00-\x7f](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
+);
+const asciiStamp = pythonRegex(
+  String.raw`^(?!0000)[0-9]{4}(-?)[0-9]{2}\1[0-9]{2}[^0-9Z](?!24)[0-9]{2}(:?)[0-9]{2}\2[0-9]{2}(?:[.,][0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])\Z`,
+);
+const yearPrefix = pythonRegex(String.raw`^[0-9]{4}`);
+// Without an offset, _ts rejects these even if they name a valid local date and time.
+const unzonedStamp = pythonRegex(
+  String.raw`^[0-9]{4}(-?)[0-9]{2}\1[0-9]{2}(?:[^0-9Z][0-9]{2}(?::?[0-9]{2}){0,2}(?:[.,][0-9]+)?z?)?\Z`,
+);
 
 export const isMap = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -33,9 +47,21 @@ export const own = (from: Json, key: string): unknown =>
 const isInt = (value: unknown): value is number => Number.isInteger(value);
 
 /** `_ts(..., require_offset=True)`: the parsed instant, or undefined without a zone. */
-function stamped(value: unknown) {
+function stamped(value: unknown, t3Snapshot: boolean) {
   if (typeof value === "string" && value.slice(0, -1).includes("Z"))
     deferNow("timestamp form needs Python");
+  if (t3Snapshot && typeof value === "string") {
+    if (unicode.test(value)) {
+      if (!value.isWellFormed()) deferNow("lone surrogate");
+      if (!unicodeStamp.test(value)) deferNow("timestamp form needs Python");
+    } else {
+      if (!yearPrefix.test(value) || unzonedStamp.test(value)) return undefined;
+      if (!asciiStamp.test(value)) deferNow("timestamp form needs Python");
+    }
+    // Leave room for an offset while keeping the local time and instant exact in microseconds.
+    const year = Number(value.slice(0, 4));
+    if (year < 1686 || year > 2254) deferNow("timestamp out of range");
+  }
   const at = parseInstant(value);
   return at?.offset === true ? at : undefined;
 }
@@ -84,17 +110,17 @@ function later(rank: readonly number[], held: readonly number[]): boolean {
 }
 
 /** `_t3_listing_rows`: the freshest observation per conversation, then the rows without a valid ID. */
-export function t3Rows(pages: readonly Page[]): Json[] {
+export function t3Rows(pages: readonly Page[], t3Snapshot = false): Json[] {
   const best = new Map<string, { rank: number[]; row: Json }>();
   const invalid: Json[] = [];
   for (const entry of pages.flatMap((page) => page.rows)) {
     const row = adapt(map(entry));
     const id = row.id;
-    if (typeof id !== "string" || !isThreadId(id)) {
+    if (typeof id !== "string" || !isThreadId(id, t3Snapshot)) {
       invalid.push(row);
       continue;
     }
-    const at = stamped(row.last_activity_at);
+    const at = stamped(row.last_activity_at, t3Snapshot);
     const rank = [at === undefined ? 0 : 1, at?.micros ?? 0, row.last_activity_at === null ? 1 : 0];
     const held = best.get(id);
     if (held === undefined || later(rank, held.rank)) best.set(id, { rank, row });
@@ -128,10 +154,10 @@ export function coverage(pages: readonly Page[]): "open" | "partial" {
 }
 
 /** The checks `_conversation_snapshot` applies to one row whose ID is already valid. */
-function validRow(row: Json): boolean {
+function validRow(row: Json, t3Snapshot: boolean): boolean {
   const optional = (key: string) => {
     const value = own(row, key);
-    return value === null || value === undefined || stamped(value) !== undefined;
+    return value === null || value === undefined || stamped(value, t3Snapshot) !== undefined;
   };
   const kind = own(row, "wait_kind");
   const pending = own(row, "pending_background_work");
@@ -149,7 +175,10 @@ function validRow(row: Json): boolean {
 }
 
 /** `_conversation_snapshot`: the valid rows by ID, and the notes for skipped and duplicate rows. */
-export function conversation(rows: readonly unknown[]): { threads: Json[]; notes: string[] } {
+export function conversation(
+  rows: readonly unknown[],
+  t3Snapshot = false,
+): { threads: Json[]; notes: string[] } {
   const threads = new Map<string, Json>();
   const seen = new Set<string>();
   const duplicates = new Set<string>();
@@ -157,7 +186,7 @@ export function conversation(rows: readonly unknown[]): { threads: Json[]; notes
   for (const entry of rows) {
     const row = map(entry);
     const id = own(row, "id");
-    if (typeof id !== "string" || !isThreadId(id)) {
+    if (typeof id !== "string" || !isThreadId(id, t3Snapshot)) {
       invalid++;
       continue;
     }
@@ -174,7 +203,7 @@ export function conversation(rows: readonly unknown[]): { threads: Json[]; notes
       continue;
     }
     seen.add(id);
-    if (validRow(row)) threads.set(id, row);
+    if (validRow(row, t3Snapshot)) threads.set(id, row);
     else invalid++;
   }
   const notes: string[] = [];

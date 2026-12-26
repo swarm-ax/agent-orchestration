@@ -304,7 +304,6 @@ const cases: Case[] = [
   }),
   snap("repo policy in the checkout", ["--from", "t3", "missing.json"], {
     files: { "AGENTS.md": "# Agents\n" },
-    defers: true,
   }),
 ];
 

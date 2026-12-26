@@ -128,7 +128,6 @@ const cases: Case[] = [
           "2026-12-01T10:00:00.123456-02:00",
           "2026-12-01 10:00:00+00:00",
           "20261201T100000Z",
-          "2026-12-01T24:00:00Z",
           "2026-12-01T10:00:00.5Z",
           "2026-02-30T10:00:00Z",
           "2026-12-01T25:00:00Z",
@@ -389,7 +388,6 @@ const cases: Case[] = [
   }),
   snap("a non-ASCII ID", ["--from", "t3", "l.json"], {
     ...files(listing([thread("caf\u00e9")])),
-    defers: true,
   }),
   snap("an ID with a newline", ["--from", "t3", "l.json"], {
     ...files(listing([thread("a\nb")])),
