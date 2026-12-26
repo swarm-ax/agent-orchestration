@@ -235,6 +235,15 @@ function hardenFiles(path: string): void {
       safe(() => fs.chmodSync(p, 0o600), undefined);
   }
 }
+function prepareWriter(path: string, deadline: number): Probe | LineageOpenError {
+  if (!isPrivateExistingDir(dirname(path))) return E_DIR;
+  const check = checkStore(path, "w");
+  if (check === "unsafe" || (check === "missing" && createZero(path) === "bad")) return E_BAD;
+  const main = statP(path, true);
+  if (main === false || main === null || checkStore(path, "w") !== "ok") return E_BAD;
+  return main.size === 0n ? "empty-wal" : probeExistingFile(path, "w", deadline);
+}
+
 function openBackoff(path: string, busy: number, now: number): SafeWriterResult {
   const deadline = Date.now() + Math.max(busy, 1);
   for (let i = 0; i <= BACKOFF.length; i++) {
@@ -243,12 +252,8 @@ function openBackoff(path: string, busy: number, now: number): SafeWriterResult 
       if (rem <= 0) break;
       Atomics.wait(SLEEPER, 0, 0, Math.min(BACKOFF[i - 1] as number, rem));
     }
-    if (!isPrivateExistingDir(dirname(path))) return E_DIR;
-    const check = checkStore(path, "w");
-    if (check === "unsafe" || (check === "missing" && createZero(path) === "bad")) return E_BAD;
-    const main = statP(path, true);
-    if (main === false || main === null || checkStore(path, "w") !== "ok") return E_BAD;
-    const p = main.size === 0n ? "empty-wal" : probeExistingFile(path, "w", deadline);
+    const p = prepareWriter(path, deadline);
+    if (typeof p !== "string") return p;
     const current = p === "v4-wal" || p === "v4-non-wal";
     if (!current && p !== "legacy" && p !== "empty-wal") return refusal(p);
     const sl = current ? busy : Math.max(1, Math.min(deadline - Date.now(), Math.ceil(busy / 3)));
