@@ -3,7 +3,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { Worker } from "node:worker_threads";
 
 import { openProjectionWithMode } from "./sqlite.ts";
 
@@ -83,4 +85,87 @@ void test("DELETE+OFF fallback recovers hot journal and stale WAL sidecars clean
   );
   assert.equal(recovered.db.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
   assert.ok(!readdirSync(root).includes("proj.sqlite-journal"));
+});
+
+const OPEN_WORKER = `
+import { parentPort, workerData } from "node:worker_threads";
+import { openProjectionWithMode, sqliteCode } from "./src/projection/sqlite.ts";
+const { path, journalMode, barrier } = workerData;
+const view = new Int32Array(barrier);
+Atomics.add(view, 0, 1);
+Atomics.notify(view, 0);
+while (Atomics.load(view, 1) === 0) Atomics.wait(view, 1, 0, 50);
+try {
+  const conn = openProjectionWithMode(path, { journalMode, openBusyTimeout: 1000 });
+  const mode = conn.db.prepare("PRAGMA journal_mode").get()?.journal_mode;
+  const sync = conn.db.prepare("PRAGMA synchronous").get()?.synchronous;
+  const bt = conn.db.prepare("PRAGMA busy_timeout").get()?.timeout;
+  conn.db.close();
+  parentPort.postMessage(mode === journalMode && sync === 0 && bt === 0 ? "OK" : "BAD:" + mode + ":" + sync + ":" + bt);
+} catch (error) {
+  parentPort.postMessage("ERR(" + sqliteCode(error) + "):" + String(error));
+}
+`;
+
+async function openConcurrently(
+  path: string,
+  journalMode: "wal" | "delete",
+  count: number,
+): Promise<string[]> {
+  const barrier = new SharedArrayBuffer(8);
+  const view = new Int32Array(barrier);
+  const promises = Array.from(
+    { length: count },
+    () =>
+      new Promise<string>((resolve, reject) => {
+        const w = new Worker(OPEN_WORKER, {
+          eval: true,
+          workerData: { path, journalMode, barrier },
+        });
+        w.once("message", (msg: string) => resolve(msg));
+        w.once("error", reject);
+      }),
+  );
+  while (Atomics.load(view, 0) < count) Atomics.wait(view, 0, Atomics.load(view, 0), 5);
+  Atomics.store(view, 1, 1);
+  Atomics.notify(view, 1);
+  return Promise.all(promises);
+}
+
+void test("case 4: 4 concurrent workers open a 0-byte WAL file and migrate WAL to DELETE with zero SQLITE_BUSY", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "projection-open-race-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const walFailures: string[] = [];
+  for (let round = 0; round < 10; round++) {
+    const walPath = join(root, `wal-${round}.sqlite`);
+    writeFileSync(walPath, "", { mode: 0o600 });
+    const outcomes = await openConcurrently(walPath, "wal", 4);
+    for (const outcome of outcomes) {
+      if (outcome !== "OK") walFailures.push(`wal round ${round}: ${outcome}`);
+    }
+  }
+  assert.deepEqual(walFailures, []);
+
+  const migrateFailures: string[] = [];
+  for (let round = 0; round < 10; round++) {
+    const migPath = join(root, `mig-${round}.lock.sqlite`);
+    const seed = new DatabaseSync(migPath);
+    seed.exec(
+      "PRAGMA journal_mode=WAL; CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT INTO guard VALUES(1); PRAGMA user_version=1;",
+    );
+    seed.close();
+    const outcomes = await openConcurrently(migPath, "delete", 4);
+    for (const outcome of outcomes) {
+      if (outcome !== "OK") migrateFailures.push(`migrate round ${round}: ${outcome}`);
+    }
+    const verify = new DatabaseSync(migPath);
+    try {
+      assert.equal(verify.prepare("PRAGMA journal_mode").get()?.journal_mode, "delete");
+      assert.equal(verify.prepare("PRAGMA user_version").get()?.user_version, 1);
+    } finally {
+      verify.close();
+    }
+  }
+  assert.deepEqual(migrateFailures, []);
 });

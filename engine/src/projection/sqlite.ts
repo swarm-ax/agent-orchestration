@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 const WAL_MIN_SQLITE_VERSION = 3051003;
+const JOURNAL_RETRY_SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 
 export type JournalMode = "wal" | "delete";
 
@@ -50,37 +51,41 @@ export function openProjectionWithMode(
   path: string,
   options?: OpenProjectionOptions,
 ): ProjectionConnection {
-  const db = new DatabaseSync(path);
-  try {
-    const openTimeout =
-      options?.openBusyTimeout === undefined ? 1000 : count(options.openBusyTimeout);
-    db.exec("PRAGMA busy_timeout=" + openTimeout);
-    const runtimeVersion = sqliteVersionNumber(db);
-    const effectiveVersion =
-      options?.sqliteVersion === undefined
-        ? runtimeVersion
-        : Math.min(count(options.sqliteVersion), runtimeVersion);
-    const targetMode: JournalMode =
-      options?.journalMode === "delete" ? "delete" : journalModeForVersion(effectiveVersion);
-    const pragmas =
-      targetMode === "wal"
-        ? "PRAGMA synchronous=OFF; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=0"
-        : "PRAGMA synchronous=OFF; PRAGMA journal_mode=DELETE; PRAGMA busy_timeout=0";
-    db.exec(pragmas);
-    if (
-      db.prepare("PRAGMA journal_mode").get()?.journal_mode !== targetMode ||
-      db.prepare("PRAGMA synchronous").get()?.synchronous !== 0 ||
-      db.prepare("PRAGMA busy_timeout").get()?.timeout !== 0
-    )
-      throw new Error(
-        targetMode === "wal"
-          ? "Projection requires WAL, synchronous=OFF, and busy_timeout=0"
-          : "Projection requires DELETE, synchronous=OFF, and busy_timeout=0",
-      );
-    return { db, journalMode: targetMode, sqliteVersion: effectiveVersion };
-  } catch (error) {
-    db.close();
-    throw error;
+  const openTimeout =
+    options?.openBusyTimeout === undefined ? 1000 : count(options.openBusyTimeout);
+  const end = performance.now() + openTimeout;
+  for (;;) {
+    const db = new DatabaseSync(path);
+    try {
+      // Retry with a fresh handle on SQLITE_BUSY so a failed WAL->DELETE switch drops its SHM/DMS read lock.
+      db.exec("PRAGMA busy_timeout=0");
+      const runtimeVersion = sqliteVersionNumber(db);
+      const effectiveVersion =
+        options?.sqliteVersion === undefined
+          ? runtimeVersion
+          : Math.min(count(options.sqliteVersion), runtimeVersion);
+      const targetMode: JournalMode =
+        options?.journalMode === "delete" ? "delete" : journalModeForVersion(effectiveVersion);
+      db.exec("PRAGMA synchronous=OFF");
+      db.exec(targetMode === "wal" ? "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=DELETE");
+      if (
+        db.prepare("PRAGMA journal_mode").get()?.journal_mode !== targetMode ||
+        db.prepare("PRAGMA synchronous").get()?.synchronous !== 0 ||
+        db.prepare("PRAGMA busy_timeout").get()?.timeout !== 0
+      )
+        throw new Error(
+          targetMode === "wal"
+            ? "Projection requires WAL, synchronous=OFF, and busy_timeout=0"
+            : "Projection requires DELETE, synchronous=OFF, and busy_timeout=0",
+        );
+      return { db, journalMode: targetMode, sqliteVersion: effectiveVersion };
+    } catch (error) {
+      db.close();
+      const code = sqliteCode(error);
+      const remaining = end - performance.now();
+      if ((code !== 5 && code !== 6) || remaining <= 0) throw error;
+      Atomics.wait(JOURNAL_RETRY_SLEEPER, 0, 0, Math.min(1 + Math.random() * 4, remaining));
+    }
   }
 }
 

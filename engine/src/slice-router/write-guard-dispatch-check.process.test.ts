@@ -61,7 +61,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 
 const mode = process.env.FAULT_MODE ?? "";
-let beginCount = 0;
+let write1Closed = false;
 let closeCount = 0;
 let fsyncCount = 0;
 const exec = DatabaseSync.prototype.exec;
@@ -70,15 +70,22 @@ const fsyncSync = fs.fsyncSync;
 
 DatabaseSync.prototype.exec = function (...args) {
   if (String(args[0]).includes("BEGIN IMMEDIATE")) {
-    beginCount++;
-    if (mode === "pre-lock" && beginCount === 1) throw new Error("injected write-1 pre-lock fault");
-    if (mode === "write2-pre-lock" && beginCount === 5) throw new Error("injected write-2 pre-lock fault");
+    const loc = String(this.location());
+    // Key faults to lock paths and write-1 release instead of raw BEGIN counts (#2180).
+    if (mode === "pre-lock" && !write1Closed && loc.endsWith(".reviews.lock.sqlite")) {
+      throw new Error("injected write-1 pre-lock fault");
+    }
+    if (mode === "write2-pre-lock" && write1Closed && loc.endsWith(".write.lock.sqlite")) {
+      throw new Error("injected write-2 pre-lock fault");
+    }
   }
   return exec.apply(this, args);
 };
 
 DatabaseSync.prototype.close = function () {
+  const loc = String(this.location());
   close.call(this);
+  if (loc.endsWith(".write.lock.sqlite")) write1Closed = true;
   closeCount++;
   if (mode === "write1-post-close" && closeCount === 2) throw new Error("injected write-1 post-close fault");
 };
