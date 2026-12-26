@@ -132,6 +132,8 @@ from .repo_self_test import (
 )
 from .repo_versions import (
     NO_ORCHESTRATOR_CHANGES as NO_ORCHESTRATOR_CHANGES,
+    changed_paths,
+    git_output,
     is_changelog_backfill as is_changelog_backfill,
     release_plan as release_plan,
 )
@@ -451,6 +453,36 @@ def cmd_lint(root, base=None, *, update=False, json_output=False, full=False, ou
     return load_repo_tool("repo_lint").command(Path(root).resolve(), base, update, json_output, None if full else CAP, out, quiet)
 
 
+def local_check_plan(root, base):
+    try:
+        start = git_output(root, sh, "merge-base", "--", base, "HEAD").strip()
+        paths = changed_paths(root, start, "HEAD", sh) | changed_paths(root, start, None, sh)
+        paths.update(git_output(root, sh, "diff", "--cached", "--name-only", "--no-renames", "-z", start).split("\0"))
+        paths.update(git_output(root, sh, "ls-files", "--others", "--exclude-standard", "-z").split("\0"))
+    except ValueError:
+        return True, True
+    return (
+        any(path.startswith("tools/") for path in paths),
+        any(path == "tools/behaviour.py" or path.startswith(("skills/", "tests/fixtures/")) for path in paths),
+    )
+
+
+def run_local_checks(args, root, parser):
+    self_test, behaviour = local_check_plan(root, args.base)
+    failed = 0
+    if self_test:
+        failed |= cmd_self_test(out=lambda line: print(f"self-test: {line}"), full=args.full)
+    else:
+        print("note: self-test skipped (no tools/ changes); run all cases with python3 tools/repo.py check --self-test")
+    if behaviour:
+        options = ["behaviour", "--root", root, *(["--full"] if args.full else [])]
+        failed |= cmd_behaviour(parser.parse_args(options), out=lambda line: print(f"behaviour: {line}"))
+    else:
+        print("note: behaviour skipped (no skills/, tools/behaviour.py or tests/fixtures/ changes); "
+              "run all cases with python3 tools/repo.py behaviour")
+    return failed
+
+
 def main(argv=None):
     from .test_scratch import test_scratch
 
@@ -475,7 +507,15 @@ def _main(argv):
                 parser.error("--merge-group requires --base")
             kwargs = dict(merge_group=a.merge_group, skip_gate_diff=a.skip_gate_diff,
                           gate_diff_success_file=a.gate_diff_success_file)
-        return load_repo_tool("repo_lint").run_with_lint(a, root, cmd_lint, check, kwargs)
+        extra_rc = run_local_checks(a, root, parser) if a.cmd == "check" and a.base and not os.environ.get("CI") else 0
+        lines = []
+        rc = load_repo_tool("repo_lint").run_with_lint(a, root, cmd_lint, check, kwargs,
+                                                      out=lines.append if extra_rc else print)
+        if extra_rc:
+            if not rc:
+                lines[-1] = "error: 1 problem(s); action: fix the self-test or behaviour failures reported above"
+            print("\n".join(lines))
+        return extra_rc | rc
     if a.cmd == "load":
         return cmd_load(os.path.abspath(a.root), full=a.full)
     if a.cmd == "unit-shards":

@@ -1,0 +1,110 @@
+"""Local check selection through the CLI with real Git branch histories."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tests._git_repo_fixture import _git, _init_repo
+from tools import repo
+
+
+class LocalCheck(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(tmp)
+        _init_repo(self.root)
+
+    def change(self, path, *, commit=True):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("changed\n", encoding="utf-8")
+        if commit:
+            _git(self.root, "add", "--", path)
+            _git(self.root, "commit", "-qm", path)
+
+    def verify(self, *, base="origin/main", ci="", check_args=("check",), self_rc=0):
+        out = StringIO()
+
+        def check(_root, _base, *, out, **_kwargs):
+            out("ok: repository rules")
+            return 0
+
+        def run_self_test(*, out=print, **_kwargs):
+            out("error: 1 problem(s); action: fix the broken fixture" if self_rc else "ok: self-test passed")
+            return self_rc
+
+        args = [*check_args, "--root", str(self.root)]
+        if base is not None:
+            args += ["--base", base]
+        with patch.dict(os.environ, {"CI": ci}), redirect_stdout(out), \
+             patch.object(repo, "cmd_lint", return_value=0), patch.object(repo, "cmd_check", side_effect=check), \
+             patch.object(repo, "cmd_self_test", side_effect=run_self_test) as self_test, \
+             patch.object(repo, "cmd_behaviour", return_value=0) as behaviour:
+            rc = repo.main(args)
+        return rc, (self_test.call_count, behaviour.call_count), out.getvalue()
+
+    def test_engine_only_uses_merge_base_and_names_manual_commands(self):
+        _git(self.root, "switch", "-qc", "upstream", "origin/main")
+        self.change("tools/behaviour.py")
+        _git(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(self.root, "switch", "-q", "-")
+        self.change("engine/src/commands/ops/check.ts")
+        rc, calls, output = self.verify()
+        self.assertEqual((rc, calls), (0, (0, 0)))
+        self.assertIn("self-test skipped (no tools/ changes)", output)
+        self.assertIn("behaviour skipped (no skills/, tools/behaviour.py or tests/fixtures/ changes)", output)
+        self.assertIn("python3 tools/repo.py check --self-test", output)
+        self.assertIn("python3 tools/repo.py behaviour", output)
+        self.assertTrue(output.endswith("ok: repository rules\n"))
+
+    def test_real_check_paths_select_affected_checks(self):
+        for path, expected in (
+            ("tools/repo.py", (1, 0)),
+            ("skills/agent-orchestration/scripts/orch_dispatch_check.py", (0, 1)),
+            ("tests/fixtures/gate-stories/queue-in-queue-checks.json", (0, 1)),
+            ("tools/behaviour.py", (1, 1)),
+        ):
+            with self.subTest(path=path):
+                _git(self.root, "reset", "--hard", "origin/main")
+                self.change(path)
+                rc, calls, _ = self.verify()
+                self.assertEqual((rc, calls), (0, expected))
+
+    def test_untracked_gate_story_selects_behaviour(self):
+        self.change("tests/fixtures/gate-stories/new-case.json", commit=False)
+        self.assertEqual(self.verify()[1], (0, 1))
+
+    def test_staged_gate_change_survives_worktree_revert(self):
+        path = "skills/agent-orchestration/scripts/orch_dispatch_check.py"
+        self.change(path)
+        _git(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        (self.root / path).write_text("staged\n", encoding="utf-8")
+        _git(self.root, "add", "--", path)
+        _git(self.root, "restore", "--source=HEAD", "--", path)
+        self.assertEqual(self.verify()[1], (0, 1))
+
+    def test_missing_base_runs_both_checks(self):
+        _git(self.root, "remote", "remove", "origin")
+        self.assertEqual(self.verify()[1], (1, 1))
+
+    def test_ci_and_plain_check_keep_the_previous_output(self):
+        self.change("tools/behaviour.py")
+        cases = ({"ci": "true"}, {"ci": "0"}, {"base": None})
+        for options in cases:
+            with self.subTest(options=options):
+                self.assertEqual(self.verify(**options), (0, (0, 0), "ok: repository rules\n"))
+
+    def test_explicit_checks_keep_the_previous_dispatch(self):
+        self.assertEqual(self.verify(check_args=("check", "--self-test"))[:2], (0, (1, 0)))
+        self.assertEqual(self.verify(check_args=("behaviour",), base=None)[:2], (0, (0, 1)))
+
+    def test_self_test_failure_fails_combined_check(self):
+        self.change("tools/repo.py")
+        rc, calls, output = self.verify(self_rc=1)
+        self.assertEqual((rc, calls), (1, (1, 0)))
+        decisions = [line for line in output.splitlines() if line.startswith(("ok: ", "error: "))]
+        self.assertEqual(decisions, ["error: 1 problem(s); action: fix the self-test or behaviour failures reported above"])
