@@ -31,6 +31,7 @@ export const GIT_KEEP_ENV: readonly string[] = [
 const GIT_STATE_ENV = new Set([
   "GIT_DIR",
   "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
   "GIT_COMMON_DIR",
   "GIT_CEILING_DIRECTORIES",
   "GIT_DISCOVERY_ACROSS_FILESYSTEM",

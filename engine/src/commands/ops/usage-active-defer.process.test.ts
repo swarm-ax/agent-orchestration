@@ -112,6 +112,11 @@ const deferred: Case[] = [
     files: { "work/e/assets.yaml": limits() },
   }),
   no("an agents policy", U(), { git: "work", ...files({ "work/AGENTS.md": policy }) }),
+  no("an agents policy behind a GIT_WORK_TREE that is no directory", U(), {
+    git: "work",
+    env: { GIT_WORK_TREE: "/no-such-tree" },
+    ...files({ "work/AGENTS.md": policy }),
+  }),
   no("an agents policy above the directory", U(), {
     git: "work",
     cwd: "work/sub",

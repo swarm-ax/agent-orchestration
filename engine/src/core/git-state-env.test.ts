@@ -51,6 +51,7 @@ const DROPPED_STATE_VARS: Readonly<Record<string, string>> = {
   GIT_NOGLOB_PATHSPECS: "1",
   GIT_ICASE_PATHSPECS: "1",
   GIT_ATTR_NOSYSTEM: "1",
+  GIT_IMPLICIT_WORK_TREE: "0",
 };
 
 void test("G24: isGitStateEnv classifies benign vs state GIT_* variables", () => {

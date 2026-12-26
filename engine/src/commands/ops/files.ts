@@ -5,6 +5,7 @@ import { deferNow } from "../selection/types.ts";
 import type { OpsContext } from "./result.ts";
 
 export { skillFile } from "../../skill-dir.ts";
+export { checkoutRoot } from "../selection/io.ts";
 
 export type Read = Buffer | "directory" | "special" | "error";
 

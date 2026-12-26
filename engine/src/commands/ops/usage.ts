@@ -7,15 +7,13 @@ import {
   loadAssets,
   loadPolicy,
   preference,
-  runGit,
-  spawnTextExec,
   type PolicyFile,
   type YamlMap,
 } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, type Parsed, type Spec } from "./argv.ts";
-import { assetsFile, fromCwd, readIfPresent } from "./files.ts";
+import { assetsFile, checkoutRoot, fromCwd, readIfPresent } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 import { sessionRows, sessionsRoot, type Source } from "./usage-sessions.ts";
 import {
@@ -112,12 +110,8 @@ function usageFields(estimate: readonly [string, number] | undefined): Record<st
 /** `_usage_project_policy`: a checkout that declares a policy may switch usage off or cap rows. */
 function requireNoPolicy(ctx: OpsContext): void {
   if (hasDroppedGitStateEnv(ctx.env)) deferNow("GIT_* variables need Python");
-  const top = runGit(spawnTextExec, ["rev-parse", "--show-toplevel"], {
-    cwd: ctx.cwd,
-    env: ctx.env,
-  });
-  const found = top.code === 0 ? top.stdout.trim() : "";
-  const root = found === "" ? ctx.cwd : found;
+  // As Python: a top level that is no directory, such as a stale `GIT_WORK_TREE`, is not the root.
+  const root = checkoutRoot(ctx.cwd, ctx.env);
   const read = (file: PolicyFile): Uint8Array | undefined => {
     const bytes = readPlain(join(root, file));
     if (bytes !== undefined) strictText.decode(bytes);
