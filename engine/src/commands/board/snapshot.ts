@@ -2,10 +2,10 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { pythonRegex } from "../../parity/regex.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathArg, pathFlag } from "./args.ts";
+import { codexListing } from "./codex-listing.ts";
 import {
   conversation,
   coverage,
@@ -13,6 +13,7 @@ import {
   readPages,
   t3Rows,
   UNREADABLE,
+  type Fault,
   type Json,
 } from "./listing.ts";
 import { requireRealHost } from "./refusals.ts";
@@ -22,7 +23,7 @@ const VALUED = ["--from", "--out"];
 const PATHS = ["--out"];
 const USAGE = "usage: orch.py snapshot [options]";
 const UNWRITABLE = "provide readable harness input and a writable --out file";
-const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
+const nonAscii = (text: string) => Buffer.byteLength(text) !== text.length;
 
 /**
  * `core._atomic_text`: a private temp file beside the target, then a rename over it. The temp file
@@ -51,6 +52,16 @@ export function writeAtomic(path: string, text: string): boolean {
   }
 }
 
+function snapshotListing(
+  harness: string,
+  paths: string[],
+): { rows: Json[]; notes: string[]; reach: string | undefined } | Fault {
+  if (harness === "codex") return codexListing(paths);
+  const pages = readPages(paths);
+  if ("fault" in pages) return pages;
+  return { rows: t3Rows(pages), notes: [], reach: coverage(pages) };
+}
+
 export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = parseArgs(argv, VALUED, [], PATHS);
   if (absent(resolve(env.cwd, env.assetsPath))) requireQuietHost(env);
@@ -68,19 +79,23 @@ export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): Sele
     );
   if (typeof harness !== "string")
     return handled(1, [action("pass --from for a supported snapshot adapter")]);
-  if (harness !== "t3") return deferNow("Codex rollouts need the harness adapter");
   const failed = (decision: string) => handled(1, ["error: 1 problem(s); action: " + decision]);
   // `resolve` folds `..` before a link is followed; Python does not.
   if (listings.some((file) => lexical.test(pathArg(file))))
     return deferNow("path form needs Python");
-  const pages = readPages(listings.map((file) => resolve(env.cwd, pathArg(file))));
-  if ("fault" in pages) return failed(pages.fault === UNREADABLE ? UNWRITABLE : pages.fault);
-  const { threads, notes } = conversation(t3Rows(pages));
+  const listing = snapshotListing(
+    harness,
+    listings.map((file) => resolve(env.cwd, pathArg(file))),
+  );
+  if ("fault" in listing) return failed(listing.fault === UNREADABLE ? UNWRITABLE : listing.fault);
+  const { threads, notes: validationNotes } = conversation(listing.rows);
+  const notes = [...listing.notes, ...validationNotes];
   const data: Json = { threads };
-  const reach = coverage(pages);
-  if (reach !== "open" || notes.length === 0) data.listing = { harness: "t3", coverage: reach };
+  const { reach } = listing;
+  if (reach !== undefined && (reach !== "open" || notes.length === 0))
+    data.listing = { harness, coverage: reach };
   const payload = dump(data) + "\n";
-  if (nonAscii.test(payload)) return deferNow("non-ASCII text needs Python");
+  if (nonAscii(payload)) return deferNow("non-ASCII text needs Python");
   if (out === undefined) {
     const lines = [
       ...notes.map((note) => "note: " + note),
@@ -88,7 +103,8 @@ export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): Sele
     ];
     return { kind: "handled", exitCode: 0, stdout: payload, stderr: lines.join("\n") + "\n" };
   }
-  if (lexical.test(out)) return deferNow("path form needs Python");
+  if (lexical.test(out) || (harness === "codex" && nonAscii(out)))
+    return deferNow("path form needs Python");
   if (!writeAtomic(resolve(env.cwd, out), payload)) return failed(UNWRITABLE);
   const lines = [
     ...notes.map((note) => "note: " + note),
