@@ -161,7 +161,7 @@ function bucket(reason: string): string {
   const prefix = WRAPPERS.find((part) => reason.startsWith(part));
   if (prefix === undefined) return "other";
   const fixed = reason.slice(prefix.length);
-  return staticReasons.has(fixed) ? fixed : "other";
+  return REASONS.has(fixed) || staticReasons.has(fixed) ? fixed : "other";
 }
 
 /** The names of the flags before `--`; a word that is not a declared flag is `--?`. */

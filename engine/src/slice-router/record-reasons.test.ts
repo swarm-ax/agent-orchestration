@@ -28,6 +28,7 @@ if (!process.argv.includes("--refresh"))
         "flag needs argparse",
         "reviewer selection: cannot read /private/path",
         "unexpected /private/path",
+        "capacity cooldowns: stage not approved",
       ];
       for (const defer of reasons) recordCall(env, argv, Date.now(), { defer });
       const dir = join(root, "agent-orchestration", "engine-calls");
@@ -46,6 +47,7 @@ if (!process.argv.includes("--refresh"))
           "flag needs argparse",
           "catalog-unreadable",
           "other",
+          "stage not approved",
         ],
       );
       for (const row of rows) assert.deepEqual(row.flags, ["--executed-model", "--ref"]);
@@ -471,7 +473,10 @@ function inventory() {
           const name = identifier(value);
           const text = name === undefined ? literal(value) : declared.get(name);
           if (text !== undefined) fixed.add(text);
-          else if (value.type === "TemplateLiteral")
+          else if (
+            value.type === "TemplateLiteral" ||
+            (value.type === "BinaryExpression" && value.operator === "+")
+          )
             interpolated.add(module.file + " " + module.source.slice(value.start, value.end));
         }
   }
