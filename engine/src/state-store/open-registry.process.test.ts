@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs, {
   chmodSync,
+  linkSync,
+  mkdirSync,
   mkdtempSync,
   realpathSync,
   rmSync,
@@ -11,9 +13,10 @@ import fs, {
   writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
+import { Worker } from "node:worker_threads";
 
 import {
   LINEAGE_ACTIONS,
@@ -368,5 +371,202 @@ void test(
     const migrated = openOrCreateLineageStore(delV3, { nowMs: 3 });
     assert.equal(migrated.kind, "ok");
     migrated.store.close();
+  },
+);
+
+const SNAPSHOT_ENTRY = new URL("./snapshot.ts", import.meta.url).href;
+
+const readCursors = (dbPath: string): string[] => {
+  const verify = openSafeLineageReader(dbPath);
+  assert.equal(verify.kind, "ok");
+  try {
+    return (
+      verify.store.db
+        .prepare("SELECT stream_name FROM rollup_cursors ORDER BY stream_name")
+        .all() as { stream_name: string }[]
+    ).map((r) => r.stream_name);
+  } finally {
+    verify.store.close();
+  }
+};
+
+void test(
+  "2067-r3 F1 & sweep: symlink-dotdot, relative, trailing-slash, and file: URI never mismatch registry or drop locks",
+  { timeout: 30_000 },
+  () => {
+    const base = join(ROOT, "r3-f1-base");
+    const altInner = join(base, "alt", "inner");
+    mkdirSync(altInner, { recursive: true });
+    symlinkSync(altInner, join(base, "link"));
+    const realDb = join(base, "alt", "db.sqlite");
+    const decoyDb = join(base, "db.sqlite");
+    for (const p of [realDb, decoyDb]) {
+      const init = openOrCreateLineageStore(p, { nowMs: 1 });
+      assert.equal(init.kind, "ok");
+      init.store.close();
+    }
+    const viaLinkDotDot = `${base}/link/../db.sqlite`;
+
+    // (a) openExistingStore("D/link/../db") must open D/alt/db AND register D/alt/db, never D/db.
+    const s = openExistingStore(viaLinkDotDot);
+    let bShort: ReturnType<typeof runB> | undefined;
+    try {
+      s.tx((db) => {
+        db.prepare(
+          "INSERT INTO rollup_cursors(stream_name, last_seq, updated_at_ms) VALUES ('a1', 1, 1)",
+        ).run();
+        assert.equal(validateSnapshotFiles(realDb), "busy");
+        // (b) file: URI forms and trailing slash are refused before touching SQLite or dropping locks.
+        for (const bad of [`file:${realDb}`, `FILE://${realDb}`, `${realDb}/`]) {
+          assert.throws(() => openStateStore(bad));
+          assert.throws(() => openStateReader(bad));
+          assert.throws(() => openExistingStore(bad));
+          assert.throws(() => openStateSnapshot(bad));
+          assert.equal(openOrCreateLineageStore(bad, { nowMs: 2 }).kind, "error");
+          assert.equal(openSafeLineageReader(bad).kind, "error");
+          assert.notEqual(validateSnapshotFiles(bad), "ok");
+        }
+        bShort = runB(realDb, "short");
+        db.prepare(
+          "INSERT INTO rollup_cursors(stream_name, last_seq, updated_at_ms) VALUES ('a2', 2, 1)",
+        ).run();
+      });
+    } finally {
+      s.close();
+    }
+    assert.ok(bShort !== undefined && bShort.kind !== "ok", JSON.stringify(bShort));
+    assert.deepEqual(runB(realDb, "commit"), { phase: "tx", kind: "ok" });
+    assert.deepEqual(readCursors(realDb), ["a1", "a2", "b_row"]);
+    assert.deepEqual(readCursors(decoyDb), []);
+
+    // Relative path opens and registers the exact same canonical file.
+    const relPath = relative(process.cwd(), realDb);
+    const relOpen = openExistingStore(relPath);
+    try {
+      assert.equal(validateSnapshotFiles(realDb), "busy");
+      assert.equal(validateSnapshotFiles(relPath), "busy");
+    } finally {
+      relOpen.close();
+    }
+  },
+);
+
+void test(
+  "2067-r3 F2: sidecar paths (-shm/-wal/-journal, case, symlink, hardlink) rejected before SQLite open",
+  { timeout: 20_000 },
+  () => {
+    const dbPath = join(ROOT, "r3-f2-sidecar.db");
+    const init = openOrCreateLineageStore(dbPath, { nowMs: 1 });
+    assert.equal(init.kind, "ok");
+    const { store } = init;
+    const shmSym = join(ROOT, "r3-f2-sym.db");
+    const shmHard = join(ROOT, "r3-f2-hard.db");
+    let bShort: ReturnType<typeof runB> | undefined;
+    try {
+      store.tx((db) => {
+        db.prepare(
+          "INSERT INTO rollup_cursors(stream_name, last_seq, updated_at_ms) VALUES ('a1', 1, 1)",
+        ).run();
+        symlinkSync(`${dbPath}-shm`, shmSym);
+        linkSync(`${dbPath}-shm`, shmHard);
+        for (const sc of [
+          `${dbPath}-shm`,
+          `${dbPath}-wal`,
+          `${dbPath}-journal`,
+          `${dbPath}-SHM`,
+          shmSym,
+          shmHard,
+        ]) {
+          assert.throws(() => openStateReader(sc), sc);
+          assert.throws(() => openStateStore(sc), sc);
+          assert.throws(() => openExistingStore(sc), sc);
+          assert.throws(() => openStateSnapshot(sc), sc);
+          assert.equal(openSafeLineageReader(sc).kind, "error", sc);
+          assert.equal(openOrCreateLineageStore(sc, { nowMs: 2 }).kind, "error", sc);
+          assert.notEqual(validateSnapshotFiles(sc), "ok", sc);
+        }
+        bShort = runB(dbPath, "short");
+        db.prepare(
+          "INSERT INTO rollup_cursors(stream_name, last_seq, updated_at_ms) VALUES ('a2', 2, 1)",
+        ).run();
+      });
+    } finally {
+      store.close();
+    }
+    assert.ok(bShort !== undefined && bShort.kind !== "ok", JSON.stringify(bShort));
+    assert.deepEqual(runB(dbPath, "commit"), { phase: "tx", kind: "ok" });
+    assert.deepEqual(readCursors(dbPath), ["a1", "a2", "b_row"]);
+  },
+);
+
+void test(
+  "2067-r3 F3: worker_threads Worker fails closed on all openers/validators and preserves main-thread POSIX locks",
+  { timeout: 20_000 },
+  async () => {
+    const dbPath = join(ROOT, "r3-f3-worker.db");
+    const init = openOrCreateLineageStore(dbPath, { nowMs: 1 });
+    assert.equal(init.kind, "ok");
+    const { store } = init;
+    const sab = new SharedArrayBuffer(16);
+    const ctrl = new Int32Array(sab);
+    const workerCode = `
+      import { parentPort, workerData } from "node:worker_threads";
+      const ss = await import(workerData.storeEntry);
+      const sn = await import(workerData.snapEntry);
+      const ctrl = new Int32Array(workerData.sab);
+      Atomics.store(ctrl, 0, 1);
+      Atomics.notify(ctrl, 0);
+      Atomics.wait(ctrl, 1, 0, 5000);
+      const p = workerData.dbPath;
+      const threw = (fn) => { try { fn(); return false; } catch { return true; } };
+      parentPort.postMessage({
+        val: ss.validateSnapshotFiles(p),
+        reader: ss.openSafeLineageReader(p).kind,
+        writer: ss.openOrCreateLineageStore(p, { nowMs: 2 }).kind,
+        snapThrew: threw(() => sn.openStateSnapshot(p)),
+        existingThrew: threw(() => ss.openExistingStore(p)),
+        stateReaderThrew: threw(() => ss.openStateReader(p)),
+      });
+      Atomics.store(ctrl, 2, 1);
+      Atomics.notify(ctrl, 2);
+    `;
+    const worker = new Worker(workerCode, {
+      eval: true,
+      workerData: { dbPath, storeEntry: STORE_ENTRY, snapEntry: SNAPSHOT_ENTRY, sab },
+    });
+    let workerOut: Record<string, unknown> | undefined;
+    worker.once("message", (msg: Record<string, unknown>) => {
+      workerOut = msg;
+    });
+    let bShort: ReturnType<typeof runB> | undefined;
+    try {
+      assert.notEqual(Atomics.wait(ctrl, 0, 0, 8000), "timed-out");
+      store.tx((db) => {
+        db.prepare(
+          "INSERT INTO rollup_cursors(stream_name, last_seq, updated_at_ms) VALUES ('a1', 1, 1)",
+        ).run();
+        Atomics.store(ctrl, 1, 1);
+        Atomics.notify(ctrl, 1);
+        assert.notEqual(Atomics.wait(ctrl, 2, 0, 8000), "timed-out");
+        bShort = runB(dbPath, "short");
+        db.prepare(
+          "INSERT INTO rollup_cursors(stream_name, last_seq, updated_at_ms) VALUES ('a2', 2, 1)",
+        ).run();
+      });
+    } finally {
+      store.close();
+      await worker.terminate();
+    }
+    assert.deepEqual(workerOut, {
+      val: "busy",
+      reader: "error",
+      writer: "error",
+      snapThrew: true,
+      existingThrew: true,
+      stateReaderThrew: true,
+    });
+    assert.ok(bShort !== undefined && bShort.kind !== "ok", JSON.stringify(bShort));
+    assert.deepEqual(runB(dbPath, "commit"), { phase: "tx", kind: "ok" });
+    assert.deepEqual(readCursors(dbPath), ["a1", "a2", "b_row"]);
   },
 );
