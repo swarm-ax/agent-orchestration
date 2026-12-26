@@ -527,3 +527,12 @@ void test("options that cannot be read say so once without their text, and the c
     [[UNJUDGED("the review options cannot be read")], { certs: [], closed: [[REF, H1, 0]] }],
   );
 });
+
+void test("a float in Python's round leaves the lineage bridge deferred", (t) => {
+  const { ledger, ports, warned, events } = setup(t);
+  const json = JSON.stringify(round("float", H1));
+  writeFileSync(ledger, json.slice(0, -1) + ',"elapsed_s":1.0}\n');
+  afterPython(ledger, 0, { repo: REPO, ref: REF, runId: "float" }, ports);
+  assert.deepEqual(warned, [NOTE("the ledger cannot be read")]);
+  assert.deepEqual(events, ["lock ledger.jsonl.reviews.lock.sqlite", "unlock"]);
+});

@@ -493,3 +493,80 @@ void test("derived lineage.db respects disable switches, prunes expired blobs an
     rmSync(fx.dir, { recursive: true, force: true });
   }
 });
+
+for (const archived of [false, true]) {
+  void test(`differential: landing scans selection floats (archive=${archived})`, (t) => {
+    const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+    t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+    const row = cleanRow("item-1", fx.base, fx.head, "rev-1");
+    const selection =
+      '{"event":"select","repo":"demo","ref":"item-2","score_breakdown":{"metrics":[1.0,1e-05,-0.0,0.0]}}\n';
+    const pyL = join(fx.dir, "state/py-float.jsonl");
+    const tsL = join(fx.dir, "state/ts-float.jsonl");
+    for (const path of [pyL, tsL]) {
+      writeFileSync(archived ? path + ".archive-0000000000000001" : path, selection);
+      appendRow(path, row);
+    }
+    const args = [
+      "--ref",
+      "item-1",
+      "--risk",
+      "low",
+      "--repo-dir",
+      fx.repo,
+      "--base",
+      fx.base,
+      "--head",
+      fx.head,
+      "--assets",
+      fx.assets,
+      "--ledger",
+    ];
+    const py = runPy([...args, pyL], fx.repo, fx.env);
+    assert.equal(py.exitCode, 0, py.stderr || py.stdout);
+    const ts = landCheckCmd([...args, tsL], { cwd: fx.repo, env: fx.env });
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, py.exitCode);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
+    assert.ok(
+      readFileSync(archived ? tsL + ".archive-0000000000000001" : tsL, "utf8").startsWith(
+        selection,
+      ),
+    );
+  });
+}
+
+void test("landing's read-only scan still defers on noncanonical counts and integer-like keys", (t) => {
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+  t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+  const ledger = join(fx.dir, "state/invalid.jsonl");
+  const args = [
+    "--ref",
+    "item-1",
+    "--risk",
+    "low",
+    "--repo-dir",
+    fx.repo,
+    "--base",
+    fx.base,
+    "--head",
+    fx.head,
+    "--assets",
+    fx.assets,
+    "--ledger",
+    ledger,
+  ];
+  for (const [fields, reason] of [
+    ['"charge_v1":1.0', "review row field charge_v1 is not canonical"],
+    ['"max_rounds":3.0', "review row field max_rounds is not canonical"],
+    ['"finding_classes":{"security":1.0}', "review row field finding_classes is not canonical"],
+    ['"extra":{"0":"x"}', "a review row holds an integer-like key"],
+  ]) {
+    writeFileSync(ledger, `{"event":"select","repo":"demo","ref":"item-2",${fields}}\n`);
+    assert.deepEqual(landCheckCmd(args, { cwd: fx.repo, env: fx.env }), {
+      status: "defer",
+      reason,
+    });
+  }
+});

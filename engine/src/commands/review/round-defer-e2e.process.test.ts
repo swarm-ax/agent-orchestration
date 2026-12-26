@@ -112,3 +112,14 @@ void test("a ledger due to rotate is rotated as Python's append rotates it, then
   assert.equal(readFileSync(`${ledger}.archive-${"1".padStart(16, "0")}`, "utf8"), before);
   assert.ok(got.out.length > 0);
 });
+
+void test("review-round defers before writing when a previous round holds a float", () => {
+  const { cwd, base, head, keys } = pr("e2e-float");
+  const [ns] = namespaces(cwd, [clean("12", ...ranged(base, head))]) as [Row];
+  const ledger = String(ns.ledger);
+  const row = { event: "review-round", repo: keys.repo, ref: "12", run_id: "r0", base, head };
+  const before = JSON.stringify(row).slice(0, -1) + ',"elapsed_s":1.0}\n';
+  writeFileSync(ledger, before);
+  const state = { ...stateOf(keys.repo, keys.rows[3]?.[0] ?? ""), warning: "drift" };
+  assert.deepEqual(deferred(ns, state, { cwd, base, head }), [[], before, true]);
+});

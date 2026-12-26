@@ -84,7 +84,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   add(a["run_id"]);
   add(p.attestation["run_id"]);
   for (const [, r] of entries) {
-    check(reviewRow(r));
+    check(reviewRow(r, { allowFloat: true }));
     if (
       !inScope({
         event: "review-round",
@@ -103,7 +103,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
     if (!guard.ALWAYS_IRRELEVANT_EVENTS.has(String(row.event))) {
       const value = archivedValue(row);
       if (!f.isDict(value)) return true;
-      check(reviewRow(value));
+      check(reviewRow(value, { allowFloat: true }));
     }
     return false;
   };
