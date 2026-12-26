@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { test, type TestContext } from "node:test";
+
+import {
+  ALIAS_CANON,
+  makeBox,
+  makeRepo,
+  NOW,
+  pinUuid,
+  runPython,
+} from "./cra5a-fixtures.process.test.ts";
+import { runReviewRoundCommand } from "./review-round-cli.ts";
+
+const forge = "github.com/acme/widget#42";
+const self = ["--self", "--run-id", "s1"];
+const proof = {
+  version: 1,
+  kind: "pr",
+  authority: "github.com",
+  repo_path: "acme/widget",
+  item_id: "42",
+  proof: { fetch: "github.com/acme/widget" },
+};
+const local = (namespace: unknown) => ({
+  version: 1,
+  kind: "local",
+  namespace,
+  local_id: "feat-x",
+});
+const prior = {
+  event: "self-review",
+  run_id: "p1",
+  repo: "widget",
+  ref: forge,
+  ref_identity: proof,
+};
+function setup(t: TestContext) {
+  pinUuid(t);
+  const { cwd, git, base, head } = makeRepo();
+  const { env, assets, tsLedger, gitCalls } = makeBox(ALIAS_CANON);
+  function compare(rows: object[], ref: string, mode: string[], defer: boolean, allowGit = false) {
+    const seed = rows.map((row) => JSON.stringify(row) + "\n").join("");
+    const args = [
+      "--ref",
+      ref,
+      ...mode,
+      "--repo-dir",
+      cwd,
+      "--assets",
+      assets,
+      "--ledger",
+      tsLedger,
+      "--now",
+      NOW,
+    ];
+    writeFileSync(tsLedger, seed);
+    const py = runPython(cwd, args, env);
+    const expected = readFileSync(tsLedger, "utf8");
+    writeFileSync(tsLedger, seed);
+    const calls = gitCalls();
+    const result = runReviewRoundCommand(args, { cwd, env });
+    if (defer) {
+      assert.equal(result.status, "defer", JSON.stringify({ py, result }));
+      assert.equal(readFileSync(tsLedger, "utf8"), seed);
+      if (!allowGit) assert.deepEqual(gitCalls(), calls);
+    } else {
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, py.rc);
+      assert.equal(result.stdout, py.stdout);
+      assert.equal(readFileSync(tsLedger, "utf8"), expected);
+    }
+    return { ...py, expected };
+  }
+  return { git, base, head, compare };
+}
+
+for (const value of [
+  "widget",
+  "canon",
+  " widget ",
+  "dir/widget",
+  "widget/",
+  "dir\\widget",
+  "WIDGET",
+  "",
+  null,
+  42,
+]) {
+  for (const field of ["forge", "local", "namespace"]) {
+    void test("ledger alias " + field + " " + JSON.stringify(value), (t) => {
+      const { compare } = setup(t);
+      const ref = field === "forge" ? forge : "feat-x";
+      const row = {
+        ...prior,
+        ref,
+        repo: field === "namespace" ? "widget" : value,
+        ref_identity: field === "forge" ? proof : local(value),
+      };
+      const defer = value !== "widget" && value !== "canon";
+      for (const mode of [self, ["--cap"]]) {
+        const py = compare([row], ref, mode, defer);
+        if (value === " widget " && field === "forge") {
+          assert.equal(py.rc, 3);
+          assert.ok(py.stdout.includes("verified projects:"), py.stdout);
+        }
+        if (value === " widget " && field === "local" && mode === self) {
+          assert.ok(py.stdout.includes("shadow=distinct"), py.stdout);
+          assert.ok(py.expected.includes("ref_shadow"));
+        }
+      }
+    });
+  }
+}
+
+for (const length of [63, 64, 65, 128]) {
+  void test("legacy plan length " + length, (t) => {
+    const { git, base, head, compare } = setup(t);
+    git("update-ref", "refs/remotes/origin/main", base);
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    git("commit", "--allow-empty", "-m", "extend");
+    const plan = { repo: "widget", ref: "x".repeat(length), base, head };
+    const rows = [
+      { ...plan, event: "implementation", run_id: "i1" },
+      { ...plan, event: "review-round", run_id: "r0", result: "clean" },
+    ];
+    for (const ref of [forge, "PR-1"])
+      for (const mode of [self, ["--cap"]]) {
+        const py = compare(rows, ref, mode, length !== 64, ref === forge);
+        if (length !== 64) {
+          assert.equal(py.rc, 3);
+          assert.ok(py.stdout.includes("local plan "), py.stdout);
+        }
+      }
+  });
+}
+
+for (const label of [
+  "a".repeat(61) + "#42",
+  "a#b#42",
+  "a/pull/7#42",
+  "PR# 42",
+  "https://github.com/acme/widget/pull/4\t2",
+]) {
+  void test("shadow candidate " + JSON.stringify(label), (t) => {
+    const { compare } = setup(t);
+    for (const row of [
+      { event: "self-review", repo: "widget", run_id: "p1", ref: label },
+      {
+        ...prior,
+        ref: "other",
+        ref_identity: { ...local("widget"), external: "unverified", local_id: label },
+      },
+    ]) {
+      const py = compare([row], forge, self, true);
+      assert.ok(py.stdout.includes("shadow=") || py.rc === 3, py.stdout);
+    }
+  });
+}
