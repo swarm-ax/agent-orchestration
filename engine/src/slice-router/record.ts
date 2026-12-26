@@ -127,6 +127,7 @@ const REASONS: ReadonlySet<string> = new Set([
   "expiry form needs Python",
   "flag needs argparse",
   "flag value",
+  "harness text needs Python",
   "lease JSON needs Python",
   "link target needs Python",
   "local catalog needs Python",

@@ -1,6 +1,6 @@
 // What `orch.py policy --check` verifies beyond a plain `policy`: the retro preferences of
-// assets.yaml (`report_retro_cap_preferences`), and the links in policy-links.ts. Every repair of the assets structure keeps Python's wording: the port
-// only proves that Python has none, and defers otherwise.
+// assets.yaml (`report_retro_cap_preferences`), and the links in policy-links.ts. Every repair of
+// the assets structure keeps Python's wording: the port only proves that Python has none.
 import { readFileSync } from "node:fs";
 
 import { parseYaml, pyRepr, type YamlMap, type YamlValue } from "../../core/entry.ts";
@@ -31,9 +31,11 @@ export function plainValue(path: string, key: string, value: unknown): void {
   if (lines.some((line) => line.includes(key) && !plain.test(line))) deferNow("number spelling");
 }
 
-// A tab indent, a line that opens with a flow map, tag or anchor, or the `:` of a split key: with
-// a repeated key or a dropped line, all that Python's reader can diagnose.
-const oddMarkup = re(String.raw`^(?: *\t|\s*(?:- +)*[:&!]|\s*\{)`);
+const ascii = re(String.raw`^[ -~]*\Z`);
+
+// A byte order mark, an indent not of spaces, a line that opens with a flow map, tag or anchor, or
+// the `:` of a split key: with a repeated key or a dropped line, all that Python's reader diagnoses.
+const oddMarkup = re(String.raw`^(?:\ufeff| *(?! )\s|\s*(?:- +)*[:&!]|\s*\{)`);
 
 /** Proves that Python's reader has no diagnostic, and lists the floats with an integral value. */
 function plainMarkup(path: string): number[] {
@@ -85,7 +87,7 @@ const overlayPreferences: Rule = (value) => {
   return isMap(review) && [undefined, true, false, "strict"].some((choice) => choice === cross);
 };
 const effortKey: Rule = (value) =>
-  typeof value === "string" && value.trim() !== "" && pyRepr(value) === `'${value}'`;
+  typeof value === "string" && value.trim() !== "" && ascii.test(value);
 const provider = shaped({
   service_tier: oneOf("default", "fast", "fast-when-approved"),
   effort_key: effortKey,
@@ -174,8 +176,8 @@ const RETRO_KEYS = [
   "upstream_new_cap_per_day",
 ];
 const CAP_EXEMPT = ["off", "critical", "high"];
+const HARNESS_VARS = ["AGENT_ORCHESTRATION_HARNESS", "T3CODE_THREAD_ID", "CODEX_THREAD_ID"];
 const LANES = ["direct", "reviewed-pr", "owner-decision"];
-const ascii = re(String.raw`^[ -~]*\Z`);
 
 /** `_report_retro_preferences`: an optional error line and the repair, or nothing. */
 function retroRepair(scope: YamlMap, space: string): string[] {
@@ -214,6 +216,9 @@ export function retroPreferences(
   let harness: string | undefined;
   if (assets.has("harnesses")) {
     if (env.env === undefined) deferNow("harness preference overlays");
+    // Python strips Unicode whitespace from these, and `openThread` only ASCII.
+    if (!HARNESS_VARS.every((name) => ascii.test(env.env?.[name] ?? "")))
+      deferNow("harness text needs Python");
     harness = openThread({ cwd: env.cwd, assetsPath: env.assetsPath, env: env.env }).harness;
   }
   if (!plainStructure(assets, harness, floats)) deferNow("assets structure needs Python");

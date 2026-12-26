@@ -24,26 +24,32 @@ type Case = {
   /** `catalog.local.yaml`, beside assets.yaml. */
   catalog?: Text;
   harness?: string;
+  /** Harness thread variables. */
+  threads?: Record<string, string>;
   args?: string[];
   /** Changes the sandbox after its files are written. */
   arrange?: (work: string, sandbox: string) => void;
   defers?: string | undefined;
-  /** Text and exit code Python must give, so a case cannot pass on an unrelated answer. */
+  /** What Python must print and its exit code (unless its Unicode version decides it), so a case
+   * cannot pass on an unrelated answer. */
   says: string;
-  exits: number;
+  exits: number | undefined;
 };
 const CATALOG = "local catalog needs Python";
 const REPO = "--repo spelling needs Python";
 const TEXT = "non-ASCII diagnostic";
 const LINK = "link target needs Python";
 const STRUCTURE = "assets structure needs Python";
+const MARKUP = "assets markup needs Python";
+const HARNESS = "harness text needs Python";
 const REASONS = [
   CATALOG,
   REPO,
   TEXT,
   LINK,
   STRUCTURE,
-  "assets markup needs Python",
+  MARKUP,
+  HARNESS,
   "retro key spelling needs Python",
 ];
 
@@ -183,6 +189,68 @@ const cases: Case[] = [
     defers: STRUCTURE,
   },
 
+  // Python drops one byte order mark, then takes any Unicode whitespace as the indent.
+  ...(
+    [
+      ["a byte order mark and a tab", "\ufeff\t"],
+      ["a no-break space and a tab", "\u00a0\t"],
+      ["an ideographic space, a space and a tab", "\u3000 \t"],
+      ["a byte order mark, a no-break space and a tab", "\ufeff\u00a0\t"],
+      ["a separator and a tab", "\x1f\t"],
+    ] as const
+  ).flatMap(([name, indent]) =>
+    ["\n", "\r\n"].map((end) => ({
+      name: `indent: ${name}, ${end === "\n" ? "LF" : "CRLF"}`,
+      files: policy("- Implement: a"),
+      assets: [indent + "preferences:", "  retro:", "    default_lane: direct", ""].join(end),
+      says: "invalid indentation",
+      exits: 1,
+      defers: MARKUP,
+    })),
+  ),
+  {
+    name: "indent: a byte order mark alone",
+    files: policy("- Implement: a"),
+    assets: "\ufeffpreferences:\n  retro:\n    default_lane: direct\n",
+    says: VALID,
+    exits: 0,
+    defers: MARKUP,
+  },
+
+  ...(
+    [
+      ["around the override", { AGENT_ORCHESTRATION_HARNESS: "\u00a0codex\u00a0" }, 1, HARNESS],
+      ["as the T3 thread", { T3CODE_THREAD_ID: "\u3000", CODEX_THREAD_ID: "x" }, 1, HARNESS],
+      ["as the Codex thread", { CODEX_THREAD_ID: "\u2003" }, 0, HARNESS],
+      ["of plain spaces", { AGENT_ORCHESTRATION_HARNESS: "  codex " }, 1, undefined],
+    ] as const
+  ).map(([name, threads, exits, defers]) => ({
+    name: "harness: whitespace " + name,
+    files: policy("- Implement: a"),
+    assets: "harnesses: {codex: {preferences: {retro: {default_lane: bad}}}}\n",
+    threads: { ...threads },
+    says: exits === 1 ? "harnesses.codex.preferences.retro.default_lane" : VALID,
+    exits,
+    defers,
+  })),
+
+  ...(
+    [
+      ["new in Unicode 17", "\u{1faea}", undefined, STRUCTURE],
+      ["new in Unicode 17, right to left", "a\u088f", undefined, STRUCTURE],
+      ["never printable", "a\u200bb", 1, STRUCTURE],
+      ["ASCII", "reasoning effort", 0, undefined],
+    ] as const
+  ).map(([name, key, exits, defers]) => ({
+    name: "effort key: " + name,
+    files: policy("- Implement: a"),
+    assets: `providers: [{id: p}]\nharnesses: {codex: {providers: {p: {effort_key: ${key}}}}}\n`,
+    harness: "codex",
+    says: exits === 1 ? "expected a non-empty option key" : "",
+    exits,
+    defers,
+  })),
+
   {
     name: "repo: ~ beside a directory of that name",
     files: { "~/.agents/orchestration.md": "- Land: b\n" },
@@ -262,6 +330,7 @@ function boxed(spec: Partial<Case>, use: (box: Box) => void): void {
       HOME: sandbox,
       AGENT_ORCHESTRATION_ASSETS: join(sandbox, "assets.yaml"),
       AGENT_ORCHESTRATION_HARNESS: spec.harness ?? "",
+      ...spec.threads,
       LANG: "C.UTF-8",
       PYTHONDONTWRITEBYTECODE: "1",
     };
@@ -288,7 +357,8 @@ for (const spec of cases)
       const actual = guardDefer(["policy", ...argv], () => engine(argv, box));
       const expected = python(argv, box);
       assert.ok(expected.kind === "handled");
-      assert.equal(expected.exitCode, spec.exits, expected.stdout + expected.stderr);
+      if (spec.exits !== undefined)
+        assert.equal(expected.exitCode, spec.exits, expected.stdout + expected.stderr);
       assert.ok(expected.stdout.includes(spec.says), expected.stdout + expected.stderr);
       const pinned = { kind: "defer", reason: spec.defers };
       assert.deepEqual(actual, spec.defers === undefined ? expected : pinned);
