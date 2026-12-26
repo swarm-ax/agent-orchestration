@@ -3,9 +3,9 @@
 - Adding or changing a lifecycle/state enum or admission gate: read [State machines](docs/agents/state-machines.md).
 - Editing or reviewing agent-facing text (`skills/*/SKILL.md`, `references/`, `catalog.yaml`, `.agents/skills/`, this file): run [agent-doc-review-loop](.agents/skills/agent-doc-review-loop/SKILL.md).
 - Run `python3 skills/agent-orchestration/scripts/orch.py check`.
-- Run `python3 tools/repo.py check` and `python3 tools/repo.py check --self-test`.
-- Run `python3 tools/repo.py behaviour` and `python3 tools/repo.py unit-shards --base origin/main --run` under a per-command wall-clock limit below the harness timeout (e.g., `timeout <secs>`, `gtimeout <secs>`, or a shorter harness command limit, since `--run` runs shards serially with no global deadline; reserve time to record any shards without a result as pending. PR CI selects affected shards; the merge queue runs the full suite).
-- For change fragments, run `python3 tools/repo.py check --base origin/main` and follow its final line.
+- Verification: keep each command under a wall-clock limit below the harness timeout (e.g., `timeout <secs>`, `gtimeout <secs>`, or a shorter harness command limit).
+  - Run `python3 tools/repo.py check --base origin/main` and follow its final line, including any fragment instructions. The command selects self-test and behaviour locally.
+  - Run `python3 tools/repo.py unit-shards --base origin/main --run` and record shards without a result as pending. PR CI selects affected shards and the merge queue runs the full suite.
 - New `orch.py` checks and gates: each saves more agent calls or decisions than it adds, or guards an irreversible or high-risk action (report added calls under Friction). Only such guards hold; other checks warn. Every hold or warning names the exact next command or edit. Without a harness or forge adapter, advisories still warn and guards still hold, naming the manual route. Prefer automation and advisories over receipts the agent must produce.
 - Gate changes: prove the happy path with a `python3 tools/repo.py behaviour` scenario and report growth, including newly required flags, under [Friction](.github/pull_request_template.md#friction).
 - Changes to gate modules under `skills/agent-orchestration/scripts/` (`orch_review_*`, `orch_landing*`, `orch_cap_update`, `orch_merge_review`, `orch_dispatch_check`) require `python3 tools/repo.py gate-diff --base origin/main` to pass. Assert each changed decision in a story or explain it under Verification in the PR.

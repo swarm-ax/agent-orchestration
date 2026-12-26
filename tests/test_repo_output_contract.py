@@ -67,7 +67,8 @@ class RepoContract(unittest.TestCase):
             Case(["check", "--root", broken], 25, CHECK_FINAL, rc=1, last="missing099", env=missing_terms),
             Case(["check", "--root", clean], 2, CHECK_FINAL, env=missing_terms,
                  shows=("note: private-terms: scan skipped; configure AO_PRIVATE_TERMS or ~/.config/agent-orchestration/private-terms.txt",)),
-            Case(["check", "--root", no_base, "--base", "origin/no-such-ref"], 6, CHECK_FINAL, rc=1, env=missing_terms),
+            Case(["check", "--root", no_base, "--base", "origin/no-such-ref"], 6, CHECK_FINAL,
+                 rc=1, env={**missing_terms, "CI": "true"}),
             Case(["check", "--root", private], 12, CHECK_FINAL, rc=1, last="README.md:40:",
                  env={"AO_PRIVATE_TERMS": term_path}, shows=("error: private-terms: README.md:",)),
             self.self_test_case(),
@@ -297,7 +298,8 @@ class RepoContract(unittest.TestCase):
         root = self.fixture(lambda r: self.repo._append(r, "README.md", "\n[x](docs/missing.md)\n"))
         (_, lines), _ = run(REPO, Case(["check", "--root", root], 5, CHECK_FINAL, rc=1))
         self.assertIn("fix or remove the broken link", lines[-1])
-        (_, lines), _ = run(REPO, Case(["check", "--root", root, "--base", "origin/no-such-ref"], 7, CHECK_FINAL, rc=1))
+        (_, lines), _ = run(REPO, Case(["check", "--root", root, "--base", "origin/no-such-ref"], 7, CHECK_FINAL,
+                                       rc=1, env={"CI": "true"}))
         self.assertIn("run: git fetch", lines[-1])  # the closing line carries the git hint, not "run bump"
         self.assertNotIn("bump", lines[-1])
 
