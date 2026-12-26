@@ -33,6 +33,12 @@ export type LoadedAttempt = {
   file?: FileObservation | undefined;
 };
 
+function requireUnshadowed(args: Args, bound: unknown, shadowed: boolean): void {
+  if (!shadowed) return;
+  if (bound !== undefined) deferNow("receipt shadow needs Python");
+  if ((flagValue(args, "--repo-name")?.trim() ?? "") !== "") deferNow("repo name");
+}
+
 function decide(
   args: Args,
   accepted: Accepted,
@@ -71,7 +77,7 @@ function decide(
   if (checked.ancestry.readObjects())
     deferNow("cross-repo shadow depends on git state read before the lock");
   journal.addCheck(checked.ancestry.unchanged);
-  if (checked.bound !== undefined && shadowed) deferNow("receipt shadow needs Python");
+  requireUnshadowed(args, checked.bound, shadowed);
   if (checked.role === "implementer")
     checkRetroEntries(view.entries, view.real, checked.subject.repo, checked.subject.ref, assets);
   const mismatch = contextMismatch(args, row);

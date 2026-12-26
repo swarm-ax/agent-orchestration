@@ -26,7 +26,7 @@ import {
   handled,
   readArgs,
 } from "./result.ts";
-import { shorthandScope } from "./shorthand-scope.ts";
+import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
 import { finalCheckout, finalFlags } from "./verdict-range.ts";
 import { runVerdict, type LoadedAttempt } from "./verdict.ts";
 
@@ -45,6 +45,8 @@ const roles = ["implementer", "reviewer", "orchestrator"];
 
 function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
   if (args.flags.has("--resumed")) deferNow("observed or resumed");
+  const rawRepo = flagValue(args, "--repo-name");
+  if (rawRepo !== undefined && (!isAscii(rawRepo) || !isPrintable(rawRepo))) deferNow("repo name");
   if (pyStrip(ref) === "" || !isPrintable(ref)) return;
   for (const name of observation) {
     const raw = flagValue(args, name);
@@ -83,20 +85,29 @@ function selectionRefusal(
   const prepared = prepareReceiptInput(input, env);
   const checkout = finalCheckout(args, env);
   const rawObs = flagValue(args, "--observed");
+  const rawRepo = flagValue(args, "--repo-name");
+  const repoName = rawRepo === undefined || rawRepo === "" ? undefined : rawRepo;
   const loadAttempt = (insideLock: boolean): LoadedAttempt | DispatchResult => {
     const attemptArgs = { flags: new Map(args.flags), positionals: args.positionals };
     let found: ReturnType<typeof readReceipt>;
     let file: ReturnType<typeof normalizeObserved>;
+    let assets: ReturnType<typeof receiptAssets>;
     try {
       const journal = openDispatchJournal(prepared, checkout, rawObs === "-" ? undefined : rawObs);
-      const assets = receiptAssets(checkout, prepared.assetsPath);
+      assets = receiptAssets(checkout, prepared.assetsPath);
       file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
       found = readReceipt(input, prepared, assets, journal, checkout, insideLock, hooks);
     } catch (error) {
       return deferKeepingReason(error, "receipt state needs Python");
     }
-    if (typeof found === "string") return handled(1, [action(found)]);
+    if (typeof found === "string")
+      return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
     if (found.row.role === "orchestrator") deferNow("orchestrator receipt");
+    if (repoName !== undefined) {
+      if (found.row.exact_shorthand === true) deferNow("a shorthand receipt");
+      if (!matchesRepoName(repoName, found.row.repo, assets))
+        deferNow("the receipt is for another repository");
+    }
     if (!attemptArgs.flags.has("--final-review")) {
       const scoped = shorthandScope(ref, found, checkout);
       if (scoped.status === "defer") deferNow(scoped.reason);
@@ -123,6 +134,7 @@ export function runDispatchCheck(
       "--ref",
       "--expected",
       "--selection",
+      "--repo-name",
       "--ledger",
       "--now",
       ...observation,
