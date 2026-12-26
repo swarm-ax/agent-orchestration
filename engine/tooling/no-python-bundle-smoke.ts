@@ -83,6 +83,7 @@ function setupSandbox(scratch: string, bundle: string, launcher: string) {
   return {
     homeDir,
     workDir,
+    skillDir,
     staged,
     realHome: process.env.HOME,
     skip,
@@ -133,7 +134,9 @@ function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): stri
     if (r.status === null) return "hybrid process terminated by signal or timeout";
     const outside = fs.readdirSync(probeDir).filter((n) => n !== "home");
     if (outside.length > 0) return `hybrid probe wrote outside HOME: ${outside.join(", ")}`;
-    return r.status !== xf.exit || r.stdout !== xf.stdout || !isDispatchEnoent(r.stderr)
+    return r.status !== xf.exit ||
+      r.stdout !== xf.stdout ||
+      !isDispatchEnoent(r.stderr, sb.skillDir)
       ? `hybrid mismatch: exit=${String(r.status)}`
       : undefined;
   } finally {
@@ -189,7 +192,9 @@ function runRow(sb: Sb, entry: CommandCase, ledger: string): Verdict {
   const mismatch =
     xf === undefined || contract.length === 0
       ? undefined
-      : run.status === xf.exit && run.stdout === xf.stdout && isDispatchEnoent(run.stderr)
+      : run.status === xf.exit &&
+          run.stdout === xf.stdout &&
+          isDispatchEnoent(run.stderr, sb.skillDir)
         ? verifyHybrid(sb, entry, args)
         : "xfail signature mismatch";
   const after = snapshotAll(sb.roots, sb.realHome, sb.skip);
@@ -224,6 +229,11 @@ function main(): number {
   const scratch = fs.mkdtempSync(join(tmpdir(), "ao-no-py-"));
   try {
     const sb = setupSandbox(scratch, args.bundle, args.launcher);
+    const initial = snapshotAll(sb.roots, sb.realHome, sb.skip);
+    if (initial.error !== undefined) {
+      console.error(`FAIL snapshot: ${initial.error}`);
+      return 1;
+    }
     const ledger = join(sb.homeDir, "ledger.jsonl");
     const counts: Record<Verdict, number> = { pass: 0, xfail: 0, xpass: 0, fail: 0 };
     for (const entry of COMMANDS) counts[runRow(sb, entry, ledger)] += 1;

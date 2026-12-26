@@ -16,9 +16,12 @@ function makeTmp(prefix: string): string {
   return fs.mkdtempSync(join(tmpdir(), prefix));
 }
 
+const STAGED_FALLBACK = `case "$1" in select) echo "orch.py select: error: the following arguments are required:" >&2; exit 2;; *) ref=$(dirname "$(dirname "$0")")/references/no-python.md; printf 'Cannot run Python dispatcher: spawn python3 ENOENT\\naction: Python is unavailable for this command. Install python3, or follow %s\\n' "$ref" >&2; exit 1;; esac`;
+
 function makeFakeLauncher(dir: string, body: string): string {
   const path = join(dir, "orch");
-  fs.writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const scriptBody = body.replaceAll(`exec sh "${defaultLauncher}" "$@"`, STAGED_FALLBACK);
+  fs.writeFileSync(path, `#!/bin/sh\n${scriptBody}\n`, { mode: 0o755 });
   return path;
 }
 
@@ -332,7 +335,8 @@ void test("case 9: snapshot cap fails closed even in the last root (real HOME)",
   const ctx = runSmoke({ env: { HOME: home, AO_SMOKE_SHARED_ROOTS: shared } });
   try {
     assert.equal(ctx.res.status, 1, ctx.out);
-    assert.match(ctx.out, /snapshot cap exceeded/u);
+    assert.match(ctx.out, /FAIL snapshot:.*snapshot cap exceeded/u);
+    assert.doesNotMatch(ctx.out, /^(PASS|XFAIL) (log|check|item|dispatch-check|select):/mu);
   } finally {
     cleanup(ctx.root);
     cleanup(root);
@@ -491,7 +495,7 @@ void test("contract: two-line ENOENT fallback stays XFAIL on dispatch-check (nev
   const dir = makeTmp("ao-dc-enoent-");
   const launcher = makeFakeLauncher(
     dir,
-    `if [ "$1" = "dispatch-check" ]; then printf 'Cannot run Python dispatcher: spawn python3 ENOENT\\naction: Python is unavailable for this command. Install python3, or follow /x/references/no-python.md\\n' >&2; exit 1; fi\nexec sh "${defaultLauncher}" "$@"`,
+    `if [ "$1" = "dispatch-check" ]; then ref=$(dirname "$(dirname "$0")")/references/no-python.md; printf 'Cannot run Python dispatcher: spawn python3 ENOENT\\naction: Python is unavailable for this command. Install python3, or follow %s\\n' "$ref" >&2; exit 1; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const ctx = runSmoke({ launcher });
   try {
@@ -500,6 +504,54 @@ void test("contract: two-line ENOENT fallback stays XFAIL on dispatch-check (nev
     assert.doesNotMatch(ctx.out, /XPASS dispatch-check:/u);
   } finally {
     cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+void test("F1: rejects bogus action line prefix and trailing blank lines in ENOENT fallback", () => {
+  const dir = makeTmp("ao-f1-");
+  const bogus = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "dispatch-check" ]; then printf 'Cannot run Python dispatcher: spawn python3 ENOENT\\naction: Python is unavailable for this command. Install python3, or follow bundle audit failed: /bogus/references/no-python.md\\n' >&2; exit 1; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const blank = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "dispatch-check" ]; then printf 'Cannot run Python dispatcher: spawn python3 ENOENT\\n\\n' >&2; exit 1; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const c1 = runSmoke({ launcher: bogus });
+  const c2 = runSmoke({ launcher: blank });
+  try {
+    assert.equal(c1.res.status, 1, c1.out);
+    assert.match(c1.out, /FAIL dispatch-check: xfail signature mismatch/u);
+    assert.equal(c2.res.status, 1, c2.out);
+    assert.match(c2.out, /FAIL dispatch-check: xfail signature mismatch/u);
+  } finally {
+    cleanup(c1.root);
+    cleanup(c2.root);
+    cleanup(dir);
+  }
+});
+
+void test("F2: rejects spawn git ENOENT and spawn node ENOENT on xfail row", () => {
+  const dir = makeTmp("ao-f2-enoent-");
+  const gitEnoent = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "log" ]; then printf 'Cannot run Python dispatcher: spawn git ENOENT\\n' >&2; exit 1; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const nodeEnoent = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "log" ]; then printf 'Cannot run Python dispatcher: spawn node ENOENT\\n' >&2; exit 1; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const c1 = runSmoke({ launcher: gitEnoent });
+  const c2 = runSmoke({ launcher: nodeEnoent });
+  try {
+    assert.equal(c1.res.status, 1, c1.out);
+    assert.match(c1.out, /FAIL log: xfail signature mismatch/u);
+    assert.equal(c2.res.status, 1, c2.out);
+    assert.match(c2.out, /FAIL log: xfail signature mismatch/u);
+  } finally {
+    cleanup(c1.root);
+    cleanup(c2.root);
     cleanup(dir);
   }
 });

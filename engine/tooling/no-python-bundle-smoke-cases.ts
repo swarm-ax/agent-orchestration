@@ -17,15 +17,10 @@ const ACTION_PREFIX = "action: Python is unavailable for this command. Install p
 const DISPATCH = { exit: 1, stdout: "", stderr: `${DISPATCH_LINE}\n` };
 export const KNOWN_ENGINE_VERSIONS = new Set(["0.144.7", "0.145.0", "0.146.0"]);
 
-export function isDispatchEnoent(stderr: string): boolean {
-  const lines = stderr.trimEnd().split(/\r?\n/u);
-  if (lines[0] !== DISPATCH_LINE) return false;
-  if (lines.length === 1) return true;
-  return (
-    lines.length === 2 &&
-    (lines[1] ?? "").startsWith(ACTION_PREFIX) &&
-    (lines[1] ?? "").endsWith("/references/no-python.md")
-  );
+export function isDispatchEnoent(stderr: string, skillDir: string): boolean {
+  const oneLine = `${DISPATCH_LINE}\n`;
+  const twoLine = `${DISPATCH_LINE}\n${ACTION_PREFIX}${join(skillDir, "references/no-python.md")}\n`;
+  return stderr === oneLine || stderr === twoLine;
 }
 
 const xf = (reason: string, hybridStage: number | null, hybridDefer: string) => ({
