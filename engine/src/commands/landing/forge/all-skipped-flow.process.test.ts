@@ -25,7 +25,6 @@ function landingFixture(dir: string) {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: dir,
     AO_HOST_ID: "all-skipped-flow-test",
-    GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
     AO_WAIT_CHECKS_BASE_SECONDS: "0.005",
   };
@@ -38,6 +37,7 @@ function landingFixture(dir: string) {
       input: new Uint8Array(),
       env: {
         ...env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_AUTHOR_NAME: "Test",
         GIT_AUTHOR_EMAIL: "test@example.com",
         GIT_COMMITTER_NAME: "Test",
