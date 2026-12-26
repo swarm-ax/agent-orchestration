@@ -16,9 +16,11 @@ const offerParts = (pair: string): [string, string] => {
 const poolData = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
 const realGroup = (g: YamlMap) =>
   !models.truthy(g.get("exhausted_models")) || poolData.some((key) => g.has(key));
-function assetOffers(assets: YamlMap, catalog: YamlMap): { pair: string; partitioned: boolean }[] {
+type PoolOffer = { pair: string; partitioned: boolean };
+function assetOffers(assets: YamlMap, catalog: YamlMap): PoolOffer[] {
+  const resolve = models.resolver(catalog);
   const catalogModels = catalog.get("models");
-  return pools(assets).flatMap<{ pair: string; partitioned: boolean }>((pool) => {
+  return pools(assets).flatMap<PoolOffer>((pool) => {
     const id = pool.get("id");
     if (typeof id !== "string" || !id || models.truthy(pool.get("pay_per_use"))) return [];
     const probe = pool.get("probe");
@@ -28,15 +30,18 @@ function assetOffers(assets: YamlMap, catalog: YamlMap): { pair: string; partiti
     const maps = Array.isArray(groups) ? groups.filter((g): g is YamlMap => g instanceof Map) : [];
     const real = maps.filter((g) => !models.truthy(g.get("unprobed")) && realGroup(g));
     if (real.length && partitions(pool)) {
-      const pairs = real.flatMap((group) => {
+      return real.flatMap((group) => {
+        const mids = group.get("models");
+        if (!Array.isArray(mids)) return [];
         if (models.modelPolicy(pool, undefined, undefined, group, () => false) === "avoid")
           return [];
-        const mids = group.get("models");
-        return Array.isArray(mids) ? mids.map((mid) => `${id}:${scalarText(mid)}`) : [];
+        return mids.map((value) => {
+          const mid = scalarText(value);
+          if (models.modelGroup(pool, mid, offerModel(resolve, mid, pool)) !== group)
+            deferNow("partitioned model shadowed by earlier group");
+          return { pair: `${id}:${mid}`, partitioned: true };
+        });
       });
-      if (new Set(pairs.map(models.norm)).size !== pairs.length)
-        deferNow("partitioned model appears in multiple groups");
-      return pairs.map((pair) => ({ pair, partitioned: true }));
     }
     const hints = [
       ["anthropic", "claude"],
@@ -67,22 +72,17 @@ export function readiness(
   checkView(assets);
   if (models.truthy(preference(assets, "approved_emergency")))
     deferNow("followup emergency approvals");
+  const scan = { assets, catalog, now, resolve: models.resolver(catalog) };
   const candidates =
     available?.map((pair) => ({ pair, partitioned: true })) ?? assetOffers(assets, catalog);
-  const scan = { assets, catalog, now, resolve: models.resolver(catalog) };
   const avoid = models.avoidMatch(assets, scan.resolve);
   const floors = models.tierFloors(assets);
   const emergency = models.emergencyEfforts(catalog);
   function matchesOffer(provider: string, mid: string, need: string): boolean {
     const pool = providerConfig(pools(assets), provider) ?? new Map<string, YamlValue>();
     const model = offerModel(scan.resolve, mid, pool);
-    if (
-      model === undefined ||
-      model.get("cost") === "emergency" ||
-      model.get("rating") === "unrated" ||
-      models.truthy(pool.get("pay_per_use"))
-    )
-      return false;
+    if (model === undefined || models.truthy(pool.get("pay_per_use"))) return false;
+    if (model.get("cost") === "emergency" || model.get("rating") === "unrated") return false;
     const group = models.modelGroup(pool, mid, model);
     if (models.modelPolicy(pool, mid, model, group, avoid) === "avoid") return false;
     const name = group !== undefined && realGroup(group) ? group.get("name") : undefined;

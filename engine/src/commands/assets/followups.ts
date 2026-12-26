@@ -21,15 +21,7 @@ import {
 import * as fa from "./followups-archive.ts";
 import { editFollowups } from "./followups-edit.ts";
 import { clearGateFollowups, precheckGateUpdate } from "./followups-gates.ts";
-import {
-  listFollowups,
-  rejectFlowListing,
-  rejectUnknown,
-  shQuote,
-  isExpired,
-  stampUnseen,
-  type ListingContext,
-} from "./followups-read.ts";
+import * as listing from "./followups-read.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import {
   editAssetsTransaction,
@@ -60,7 +52,7 @@ type RunState = {
   durability: boolean;
   output: { exitCode: number; lines: string[] } | undefined;
 };
-type Ctx = ListingContext & {
+type Ctx = listing.ListingContext & {
   args: Args;
   argv: readonly string[];
   env: Readonly<Record<string, string | undefined>>;
@@ -151,13 +143,10 @@ function parseArgs(argv: readonly string[]): Args {
     } else i = readFlag(argv, i, vals, flags, ops);
   }
   if (new Set(ops).size > 1) deferNow("conflicting followups operations");
-  if (unknown.length) rejectUnknown(unknown);
-  const op = (ops[0] ?? "list") as Op;
-  return {
-    vals,
-    flags,
-    op: (op === "done" || op === "restore") && (vals.get(`--${op}`) ?? "") === "" ? "list" : op,
-  };
+  if (unknown.length) listing.rejectUnknown(unknown);
+  let op = (ops[0] ?? "list") as Op;
+  if ((op === "done" || op === "restore") && vals.get(`--${op}`) === "") op = "list";
+  return { vals, flags, op };
 }
 function mutateAdd(
   args: Args,
@@ -191,7 +180,7 @@ function mutateAdd(
       st.scheduled = true;
       return;
     }
-    stampUnseen(fus, nowIso);
+    listing.stampUnseen(fus, nowIso);
     if (!same || prev.get("recorded_at") === undefined) {
       const c = fa.cloneMap(item);
       c.set("recorded_at", nowIso);
@@ -199,13 +188,13 @@ function mutateAdd(
     }
     return;
   }
-  stampUnseen(fus, nowIso);
+  listing.stampUnseen(fus, nowIso);
   const c = fa.cloneMap(item);
   c.set("recorded_at", nowIso);
   fus.push(c);
 }
 function runTransform(ctx: Ctx, text: string) {
-  if (ctx.args.op === "list") rejectFlowListing(text);
+  if (ctx.args.op === "list") listing.rejectFlowListing(text);
   const { args, archivePath, env, harness, ledgerPath, nowIso, nowMs } = ctx;
   const st = newState();
   const res = editFollowups(text, nowIso, (assets, fus) => {
@@ -218,13 +207,13 @@ function runTransform(ctx: Ctx, text: string) {
       return;
     }
     if (args.op === "done" || args.op === "rekey") {
-      const done = resolveDoneOrRekey(args.op, args.vals, fus, shQuote);
+      const done = resolveDoneOrRekey(args.op, args.vals, fus, listing.shQuote);
       if (!done.ok) throw new FollowupEditError(done.message, done.lines);
       st.affected = done.affected;
       st.rekeyed = done.rekeyed;
       st.gateRotate = precheckGateUpdate(ledgerPath, text, assets, st.affected, env);
     } else if (args.op === "restore") {
-      stampUnseen(fus, nowIso);
+      listing.stampUnseen(fus, nowIso);
       const ref = args.vals.get("--restore") ?? "";
       const restored = fa.restoreEntries(archivePath, fus, ref, nowIso);
       st.restored = restored.found;
@@ -232,13 +221,14 @@ function runTransform(ctx: Ctx, text: string) {
       fus.push(...st.affected);
     } else {
       if (hasFloatExpireDays(text)) deferNow("float expire_after_days needs Python");
-      st.observed = stampUnseen(fus, nowIso);
-      const listing = args.op === "list";
+      st.observed = listing.stampUnseen(fus, nowIso);
+      const isListing = args.op === "list";
       st.affected = fus.filter(
-        (f): f is YamlMap => f instanceof Map && isExpired(f, assets, nowMs, harness) !== listing,
+        (f): f is YamlMap =>
+          f instanceof Map && listing.isExpired(f, assets, nowMs, harness) !== isListing,
       );
-      if (listing) {
-        st.output = { exitCode: 0, lines: listFollowups(assets, st.affected, ctx) };
+      if (isListing) {
+        st.output = { exitCode: 0, lines: listing.listFollowups(assets, st.affected, ctx) };
         return;
       }
       if (args.op === "expire")
@@ -249,7 +239,7 @@ function runTransform(ctx: Ctx, text: string) {
       for (const item of st.affected) gone.add(item);
       fus.splice(0, fus.length, ...fus.filter((f) => !gone.has(f)));
     }
-    st.output = formatOutcome(args.op, args.vals, st, args.flags, shQuote);
+    st.output = formatOutcome(args.op, args.vals, st, args.flags, listing.shQuote);
   });
   return { st, res };
 }
@@ -323,7 +313,7 @@ function commitFollowups(
   } catch (err) {
     if (deferralReason(err) !== undefined)
       return handled(1, [
-        `action: assets changed during write; rerun ${argv.map(shQuote).join(" ")}`,
+        `action: assets changed during write; rerun ${argv.map(listing.shQuote).join(" ")}`,
       ]);
     if (
       args.op === "list" &&
@@ -339,7 +329,7 @@ function commitFollowups(
     const why = args.op === "rekey" ? "resolved-association" : "resolved-followups-done";
     clearGateFollowups(ledgerPath, st.affected, nowIso, why, env, st.gateRotate, gateLines);
   }
-  const out = st.output ?? formatOutcome(args.op, args.vals, st, args.flags, shQuote);
+  const out = st.output ?? formatOutcome(args.op, args.vals, st, args.flags, listing.shQuote);
   return handled(out.exitCode, [...gateLines, ...out.lines]);
 }
 function execFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {

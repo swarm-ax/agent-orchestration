@@ -7,7 +7,7 @@ import { more, shown } from "../../supervision/text.ts";
 import { viewPlan } from "../plans/plan-file.ts";
 import { holdOf, itemHolds } from "../plans/records.ts";
 import { itemsLayout } from "../plans/table.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferralReason, deferNow } from "../shared/result.ts";
 
 export function scalarText(value: YamlValue | undefined): string {
   if (value === undefined || value === null) return "None";
@@ -18,15 +18,23 @@ export function scalarText(value: YamlValue | undefined): string {
 export const field = (entry: YamlMap, key: string, fallback: string): string =>
   entry.has(key) ? scalarText(entry.get(key)) : fallback;
 
+function pauseIO<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (deferralReason(error) !== undefined) throw error;
+    return deferNow("unreadable pause state needs Python");
+  }
+}
 export function planHolds(dir: string, entries: YamlMap[]): Map<YamlMap, string> {
   const holds = new Map<YamlMap, string>();
   if (entries.length === 0 || !existsSync(dir)) return holds;
-  const names = readdirSync(dir).sort();
+  const names = pauseIO(() => readdirSync(dir)).sort();
   const paused = [];
   for (const name of names) {
     if (!name.endsWith(".md") || name.endsWith(".log.md")) continue;
     const path = join(dir, name);
-    const plan = viewPlan(path);
+    const plan = pauseIO(() => viewPlan(path));
     if (plan.span === undefined) continue;
     const layout = itemsLayout(plan);
     const records = itemHolds(plan, layout);
@@ -35,20 +43,21 @@ export function planHolds(dir: string, entries: YamlMap[]): Map<YamlMap, string>
       deferNow("pause snapshot needs Python");
     paused.push({ name, path, layout, records });
   }
+  if (paused.length === 0) return holds;
   for (const entry of entries) {
-    const ref = field(entry, "ref", "");
-    if (paused.length && (ref.includes("/") || ref.includes("#")))
-      deferNow("paused forge ref needs Python");
+    const ref = field(entry, "ref", "").trim();
+    if (ref.includes("/") || ref.includes("#")) deferNow("paused forge ref needs Python");
+    if (field(entry, "thread", "") !== "" && entry.get("thread") !== null)
+      deferNow("paused thread matching needs Python");
+    if (ref === "") continue;
     paused.some(({ name, path, layout, records }) => {
-      if (field(entry, "thread", "") !== "" && entry.get("thread") !== null)
-        deferNow("paused thread matching needs Python");
-      const row = layout?.rows.find(
+      const rows = layout?.rows.filter(
         (item) => item.id === ref || item.cells[layout.columns.get("ref") ?? -1] === ref,
       );
-      if (records.has("plan") && (row !== undefined || ref === name.slice(0, -3)))
+      const row = rows?.find(({ id }) => records.has(`item ${id}`));
+      if (records.has("plan") && ((rows?.length ?? 0) > 0 || ref === name.slice(0, -3)))
         holds.set(entry, holdOf(path, "plan"));
-      else if (row !== undefined && records.has(`item ${row.id}`))
-        holds.set(entry, holdOf(path, `item ${row.id}`));
+      else if (row !== undefined) holds.set(entry, holdOf(path, `item ${row.id}`));
       return holds.has(entry);
     });
   }

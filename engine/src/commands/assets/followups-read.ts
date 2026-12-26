@@ -10,13 +10,14 @@ import { readiness } from "./followups-readiness.ts";
 import { cap, field, planHolds } from "./followups-render.ts";
 
 export { shellQuote as shQuote } from "../../supervision/text.ts";
+const expirePreference = "followups.expire_after_days";
 export function isExpired(
   entry: YamlMap,
   assets: YamlMap,
   nowMs: number,
   harness: string | undefined,
 ): boolean {
-  const raw = effectivePreference(assets, "followups.expire_after_days", harness);
+  const raw = effectivePreference(assets, expirePreference, harness);
   const days = typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 7;
   const stamp = dateMs(entry);
   return days > 0 && stamp !== undefined && (nowMs - stamp) / 1000 > days * 86_400;
@@ -25,9 +26,7 @@ export function stampUnseen(entries: YamlValue[], nowIso: string): boolean {
   let changed = false;
   for (const [i, entry] of entries.entries()) {
     if (entry instanceof Map && dateMs(entry) === undefined) {
-      const next = cloneMap(entry);
-      next.set("seen_at", nowIso);
-      entries[i] = next;
+      entries[i] = cloneMap(entry).set("seen_at", nowIso);
       changed = true;
     }
   }
@@ -47,10 +46,7 @@ export function listFollowups(assets: YamlMap, entries: YamlMap[], ctx: ListingC
   const harnesses = assets.get("harnesses");
   const scope = harnesses instanceof Map ? harnesses.get(ctx.harness ?? "") : undefined;
   const prefs = scope instanceof Map ? scope.get("preferences") : undefined;
-  if (
-    prefs instanceof Map &&
-    [...prefs.keys()].some((key) => key !== "followups.expire_after_days")
-  )
+  if (prefs instanceof Map && [...prefs.keys()].some((key) => key !== expirePreference))
     deferNow("harness preferences need Python for followup listing");
   try {
     return listing(assets, entries, ctx);
@@ -73,10 +69,8 @@ function listing(assets: YamlMap, entries: YamlMap[], ctx: ListingContext): stri
   const checked = entries
     .map((entry) => ({ entry, ...ready(entry) }))
     .filter((e) => !dueOnly || e.usable !== "");
-  const holds = planHolds(
-    ctx.plans,
-    checked.map(({ entry }) => entry),
-  );
+  const holdEntries = checked.map(({ entry }) => entry);
+  const holds = planHolds(ctx.plans, holdEntries);
   const exposed = models.exposedModels(catalog, assets, available);
   const groups = new Map<string, string[]>();
   const due: string[] = [];
@@ -104,16 +98,12 @@ function listing(assets: YamlMap, entries: YamlMap[], ctx: ListingContext): stri
       pending.push(`followup pending: needs ${need} — [${kind}] ${ref} (${wait})`);
     }
   }
-  const lines = [
-    ...cap([...due, ...[...groups].map(([key, refs]) => key + cap(refs, full).join(", "))], full),
-    ...pending,
-  ];
+  const grouped = Array.from(groups, ([key, refs]) => key + cap(refs, full).join(", "));
+  const lines = cap(due.concat(grouped), full).concat(pending);
   if (!dueOnly && !lines.length) lines.push("no followups");
   const actions = [...new Set(holds.values())];
-  if (count)
-    actions.push(
-      `run the ${count} due follow-up(s) above, then clear each with followups --done <ref>`,
-    );
+  const clear = "then clear each with followups --done <ref>";
+  if (count) actions.push(`run the ${count} due follow-up(s) above, ${clear}`);
   return [
     ...cap(lines, full),
     `action: ${actions.join("; ") || "no follow-up is due" + (available === undefined ? "; pass --available to check this harness" : "")}`,
@@ -133,7 +123,7 @@ function needLabel(
   }
   if (need.startsWith("provider:")) {
     const pool = need.slice(9).split("/")[0];
-    if (!available.some((pair) => pair.split(":")[0] === pool)) return "a matching model";
+    return available.some((pair) => pair.split(":")[0] === pool) ? need : "a matching model";
   }
   return need;
 }
