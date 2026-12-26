@@ -14,12 +14,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
 import {
   LINEAGE_ACTIONS,
   listRecentPrLineage,
+  openOrCreateLineageStore,
   openSafeLineageReader,
 } from "../../state-store/entry.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
@@ -302,10 +302,10 @@ void test("T14 E2E & T19: cold start creates 0600 lineage.db; nodeRoundPorts & n
   const reader = openSafeLineageReader(dbPath);
   assert.equal(reader.kind, "ok");
   try {
-    const closed = listRecentPrLineage(reader.store, "demo", 0);
-    assert.equal(closed.length, 1);
-    assert.equal(closed[0]?.prRef, "v1");
-    assert.equal(closed[0]?.closedHeadSha, repo.head1);
+    const [first] = listRecentPrLineage(reader.store, "demo", 0);
+    assert.ok(first !== undefined);
+    assert.equal(first.prRef, "v1");
+    assert.equal(first.closedHeadSha, repo.head1);
   } finally {
     reader.store.close();
   }
@@ -399,7 +399,10 @@ void test("T11 & T15 E2E: corrupt lineage.db preserves rc/bytes with fixed actio
   );
   assert.deepEqual(readFileSync(dbPath), before);
   assert.equal(warned.length, 1, JSON.stringify(warned));
-  assert.ok(warned[0]?.includes(`action: ${LINEAGE_ACTIONS.unreadable}`), JSON.stringify(warned));
+  assert.ok(
+    warned[0]?.includes(`action: ${LINEAGE_ACTIONS.unreadable}`) === true,
+    JSON.stringify(warned),
+  );
   assert.equal(readRows(sb.ledger).find((r) => r.ref === "v1")?.lineage_depth, undefined);
 
   const sb15 = makeSandbox("t15-e2e");
@@ -441,12 +444,18 @@ void test("T13: real Python turn writes nothing; TS certify & close writers run 
   assert.ok(readRows(sb.ledger).some((r) => r.ref === "py-v1"));
   assert.equal(existsSync(dbPath), false);
 
+  type Connection = { exec: (sql: string) => void; location: () => string | null };
+  const probeDb = join(sb.dir, "proto.sqlite");
+  const probeOpen = openOrCreateLineageStore(probeDb, { nowMs: 1 });
+  assert.equal(probeOpen.kind, "ok");
+  const sqlite = Object.getPrototypeOf(probeOpen.store.db) as Connection;
+  probeOpen.store.close();
   const lockPath = `${sb.ledger}.reviews.lock.sqlite`;
   const runObserved = (ns: Row, cap = false) => {
     const events: string[] = [];
     let lockHeld = false;
-    const origExec = DatabaseSync.prototype.exec;
-    DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+    const { exec } = sqlite;
+    sqlite.exec = function (this: Connection, sql: string) {
       const loc = this.location();
       if (loc === lockPath) {
         if (sql.includes("BEGIN")) {
@@ -460,7 +469,7 @@ void test("T13: real Python turn writes nothing; TS certify & close writers run 
         assert.equal(lockHeld, false, `lineage.db write started while ${lockPath} was held`);
         events.push("lineage-write");
       }
-      return origExec.call(this, sql);
+      exec.call(this, sql);
     };
     try {
       const factory = cap ? nodeRoundCapPorts : nodeRoundPorts;
@@ -470,7 +479,7 @@ void test("T13: real Python turn writes nothing; TS certify & close writers run 
       );
       return { rc, events };
     } finally {
-      DatabaseSync.prototype.exec = origExec;
+      sqlite.exec = exec;
     }
   };
 
@@ -560,5 +569,8 @@ void test("T5 & T6 E2E: anti-leak isolates --ledger with single warning; world-w
   );
   assert.equal(existsSync(join(wwDir, "suelto.jsonl.lineage.db")), false);
   assert.equal(warn6.length, 1, JSON.stringify(warn6));
-  assert.ok(warn6[0]?.includes(`action: ${LINEAGE_ACTIONS.unsafeDir}`), JSON.stringify(warn6));
+  assert.ok(
+    warn6[0]?.includes(`action: ${LINEAGE_ACTIONS.unsafeDir}`) === true,
+    JSON.stringify(warn6),
+  );
 });

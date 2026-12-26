@@ -15,6 +15,23 @@ const unavailable = (reason: string, action: string): LineageSection => ({
   action,
 });
 
+/** Enforces spec §1.1 rows 1-2 disable switches before either derived or explicit --state-db reads. */
+export function lineageDisabled(
+  env: Readonly<Record<string, string | undefined>>,
+): LineageSection | undefined {
+  const res = resolveLineageStorePath({ env, cwd: process.cwd(), stateDb: "__check__" });
+  if (res.kind !== "off") return undefined;
+  return res.reason === "python-engine"
+    ? unavailable(
+        "degraded mode (AO_ENGINE=python) skips state-store reads",
+        "unset AO_ENGINE to read the state store",
+      )
+    : unavailable(
+        "lineage is disabled by environment",
+        "unset AO_LINEAGE or AO_DAEMON_STATE_STORE to read the state store",
+      );
+}
+
 /** Resolves the default lineage.db for review-pack; ENOENT on derived paths is silent v1 r1. */
 export function readDerivedLineage(
   req: LineageRequest,

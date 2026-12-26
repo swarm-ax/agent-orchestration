@@ -66,7 +66,7 @@ const rawJoin = (raw: string, cwd: string, home?: string): string => {
 const statD = (p: string) =>
   safe(() => fs.statSync(p, { throwIfNoEntry: false }) ?? null, false as const);
 /** Expands `~` for absolute HOME and resolves symlinks left-to-right before applying `..` segments. */
-export function canonicalPath(raw: string, cwd: string, home?: string): string {
+export function canonicalPath(raw: string, cwd: string, home?: string, followLeaf = true): string {
   const start = rawJoin(raw, cwd, home);
   let cur = parse(start).root || sep;
   const q = segs(start.slice(cur.length));
@@ -76,7 +76,7 @@ export function canonicalPath(raw: string, cwd: string, home?: string): string {
     else {
       const next = join(cur, seg);
       const getLk = () => (fs.lstatSync(next).isSymbolicLink() ? fs.readlinkSync(next) : null);
-      const lk = hops < 40 ? safe(getLk, null) : null;
+      const lk = (followLeaf || q.length > 0) && hops < 40 ? safe(getLk, null) : null;
       if (lk === null) cur = next;
       else {
         hops++;
@@ -147,11 +147,20 @@ export function resolveLineageStorePath(input: LineagePathInput = {}): LineagePa
       ? asDerived(derived, w)
       : { kind: "off", reason: "no-state-store", explicit: false };
   if (!hasStr(ao)) return fb();
-  const aoReal = canonicalPath(ao, cwd, home);
-  if (pDirs.some((d) => aoReal === canonicalPath(join(d, "state.db"), cwd, home))) return fb();
+  const [aoReal, aoEff] = [canonicalPath(ao, cwd, home), canonicalPath(ao, cwd, home, false)];
+  const targets = [aoReal, aoEff];
+  if (
+    pDirs.some((d) => {
+      const sd = join(d, "state.db");
+      const sdReal = canonicalPath(sd, cwd, home);
+      return targets.some((t) => t === sd || t === sdReal);
+    })
+  )
+    return fb();
   const leaked = pDirs.some(
-    (d) => inside(aoReal, d) && (derived === undefined || !inside(dirname(derived), d)),
+    (d) =>
+      targets.some((t) => inside(t, d)) && (derived === undefined || !inside(dirname(derived), d)),
   );
   if (leaked) return fb(LEAK_WARN);
-  return { kind: "path", path: resolve(rawJoin(ao, cwd, home)), derived: false };
+  return { kind: "path", path: aoEff, derived: false };
 }

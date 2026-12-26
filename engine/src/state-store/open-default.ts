@@ -143,6 +143,8 @@ export function classifyLineageOpenError(e: unknown): LineageOpenError {
     return Number.isFinite(e.found) && e.found > e.expected ? E_FUT : E_BAD;
   }, E_BAD);
 }
+const EMPTY_SQL =
+  "SELECT name FROM sqlite_master WHERE (type = 'table' OR name = 'meta' COLLATE NOCASE) AND substr(name, 1, 7) != 'sqlite_' LIMIT 1";
 function probeNonWal(
   path: string,
   busy: number,
@@ -151,13 +153,14 @@ function probeNonWal(
   try {
     db = new DatabaseSync(path, { readOnly: true });
     db.exec(`PRAGMA busy_timeout=${busy}`);
+    if (db.prepare(EMPTY_SQL).get() === undefined) return "empty";
     const v = st.readSchemaVersion(db);
     if (isLegacy(v)) return "legacy";
     if (v === STATE_STORE_SCHEMA_VERSION)
       return db.prepare("PRAGMA journal_mode").get()?.journal_mode === "wal" ? "wal-v4" : "other";
     return Number.isFinite(v) && v > STATE_STORE_SCHEMA_VERSION ? "future" : "other";
   } catch (e) {
-    return isBusy(e) ? "busy" : isNanVer(e) ? "empty" : "other";
+    return isBusy(e) ? "busy" : "other";
   } finally {
     safe(() => db?.close(), undefined);
   }
@@ -167,9 +170,8 @@ function canMigrate(
   e: unknown,
   busy: number,
 ): "migrate" | "busy" | "future" | "retry-fast" | "no" {
-  if (safe(() => e instanceof st.SchemaVersionError && isLegacy(e.found), false) || isNanVer(e))
-    return "migrate";
-  if (!msgStarts(e, "State writer needs WAL")) return "no";
+  if (safe(() => e instanceof st.SchemaVersionError && isLegacy(e.found), false)) return "migrate";
+  if (!isNanVer(e) && !msgStarts(e, "State writer needs WAL")) return "no";
   const p = probeNonWal(path, busy);
   if (p === "wal-v4") return "retry-fast";
   return p === "busy" || p === "future" ? p : p === "other" ? "no" : "migrate";
@@ -203,9 +205,17 @@ function validateRetry(path: string): LineageOpenError | "empty" | "nonempty" {
   const sz = statP(path, true);
   return sz !== null && sz !== false && sz.size > 0n ? "nonempty" : "empty";
 }
+const auxStatOk = (p: string): boolean => {
+  const a = statP(p, true);
+  return (
+    a === null ||
+    (a !== false && (entryOk(a, "w") || (a.isFile() && modeOk(a, "w") && a.nlink === 0n)))
+  );
+};
 function openGuarded(path: string, sl: number, now: number): st.StateStore {
   const exp = statP(path, true);
   if (exp === null || exp === false || !entryOk(exp, "w")) throw new Error("State store replaced");
+  // lstat-only check: opening/closing any independent fd on path or -shm would drop SQLite's POSIX locks.
   const beforeWrite = () => {
     const cur = statP(path, true);
     if (
@@ -214,7 +224,8 @@ function openGuarded(path: string, sl: number, now: number): st.StateStore {
       !entryOk(cur, "w") ||
       cur.dev !== exp.dev ||
       cur.ino !== exp.ino ||
-      checkStore(path, "w") !== "ok"
+      !auxStatOk(`${path}-wal`) ||
+      !auxStatOk(`${path}-shm`)
     )
       throw new Error("State store replaced");
   };

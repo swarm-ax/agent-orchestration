@@ -28,16 +28,20 @@ const SKIPPED: LineagePruneResult = {
   deletedLineage: 0,
   checkpointed: false,
 };
+const DEL_VOID =
+  "DELETE FROM certified_blobs WHERE rowid IN (SELECT rowid FROM certified_blobs WHERE verified_head_sha LIKE '%!' AND created_at_ms < ? LIMIT ?)";
+const DEL_BLOB =
+  "DELETE FROM certified_blobs WHERE rowid IN (SELECT rowid FROM certified_blobs WHERE created_at_ms < ? LIMIT ?)";
+const DEL_LIN =
+  "DELETE FROM pr_lineage WHERE rowid IN (SELECT p.rowid FROM pr_lineage p WHERE p.updated_at_ms < ? AND NOT EXISTS (SELECT 1 FROM pr_lineage a WHERE a.repo = p.repo AND a.lineage_id = p.lineage_id AND a.updated_at_ms >= ?) LIMIT ?)";
+const UPSERT_CUR =
+  "INSERT INTO rollup_cursors(stream_name, last_seq, updated_at_ms) VALUES (?, 0, ?) ON CONFLICT(stream_name) DO UPDATE SET updated_at_ms = excluded.updated_at_ms";
 
-function readLastPruneMs(db: DatabaseSync): number | undefined {
+function isDue(db: DatabaseSync, nowMs: number): boolean {
   const row = db
     .prepare("SELECT updated_at_ms FROM rollup_cursors WHERE stream_name = ?")
     .get(LINEAGE_PRUNE_CURSOR);
-  return row === undefined ? undefined : readCount(row.updated_at_ms, "updated_at_ms");
-}
-
-function isDue(db: DatabaseSync, nowMs: number): boolean {
-  const last = readLastPruneMs(db);
+  const last = row === undefined ? undefined : readCount(row.updated_at_ms, "updated_at_ms");
   return last === undefined || nowMs - last >= LINEAGE_PRUNE_INTERVAL_MS;
 }
 
@@ -50,42 +54,10 @@ export function pruneLineageIfDue(store: StateStore, nowMs: number): LineagePrun
   const activeCutoff = Math.max(0, nowMs - ACTIVE_RETENTION_MS);
   const pruned = store.tx((db) => {
     if (!isDue(db, nowMs)) return undefined;
-    const voidRes = db
-      .prepare(
-        `DELETE FROM certified_blobs WHERE rowid IN (
-           SELECT rowid FROM certified_blobs
-           WHERE verified_head_sha LIKE '%!' AND created_at_ms < ?
-           LIMIT ?
-         )`,
-      )
-      .run(voidCutoff, LINEAGE_PRUNE_BATCH_LIMIT);
-    const blobRes = db
-      .prepare(
-        `DELETE FROM certified_blobs WHERE rowid IN (
-           SELECT rowid FROM certified_blobs
-           WHERE created_at_ms < ?
-           LIMIT ?
-         )`,
-      )
-      .run(activeCutoff, LINEAGE_PRUNE_BATCH_LIMIT);
-    const linRes = db
-      .prepare(
-        `DELETE FROM pr_lineage WHERE rowid IN (
-           SELECT p.rowid FROM pr_lineage p
-           WHERE p.updated_at_ms < ?
-             AND NOT EXISTS (
-               SELECT 1 FROM pr_lineage a
-               WHERE a.repo = p.repo AND a.lineage_id = p.lineage_id AND a.updated_at_ms >= ?
-             )
-           LIMIT ?
-         )`,
-      )
-      .run(activeCutoff, activeCutoff, LINEAGE_PRUNE_BATCH_LIMIT);
-    db.prepare(
-      `INSERT INTO rollup_cursors(stream_name, last_seq, updated_at_ms)
-       VALUES (?, 0, ?)
-       ON CONFLICT(stream_name) DO UPDATE SET updated_at_ms = excluded.updated_at_ms`,
-    ).run(LINEAGE_PRUNE_CURSOR, nowMs);
+    const voidRes = db.prepare(DEL_VOID).run(voidCutoff, LINEAGE_PRUNE_BATCH_LIMIT);
+    const blobRes = db.prepare(DEL_BLOB).run(activeCutoff, LINEAGE_PRUNE_BATCH_LIMIT);
+    const linRes = db.prepare(DEL_LIN).run(activeCutoff, activeCutoff, LINEAGE_PRUNE_BATCH_LIMIT);
+    db.prepare(UPSERT_CUR).run(LINEAGE_PRUNE_CURSOR, nowMs);
     return {
       deletedVoidBlobs: Number(voidRes.changes),
       deletedBlobs: Number(blobRes.changes),

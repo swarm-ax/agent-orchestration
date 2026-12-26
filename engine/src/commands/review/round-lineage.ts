@@ -146,6 +146,13 @@ export const roundLineage =
     const git = { cwd: repoDir, env };
     let warnedLeak = false;
     let lastFail: FailNote | undefined;
+    const seenFails = new Set<string>();
+    const markFail = (cause: string, action: string): boolean => {
+      const key = `${cause}\0${action}`;
+      if (seenFails.has(key)) return false;
+      seenFails.add(key);
+      return true;
+    };
     const resolveTarget = () => {
       const res = ss.resolveLineageStorePath({ env, cwd: target?.cwd ?? repoDir, ...target });
       if (res.kind === "path" && res.warning !== undefined && !warnedLeak) {
@@ -154,21 +161,19 @@ export const roundLineage =
       }
       return res;
     };
+    const startFail = (cause: string, action: string): Started =>
+      markFail(cause, action) ? { notice: `${withoutLineage(cause)}; action: ${action}` } : {};
     const start = (row: Row): Started => {
       if (env.AO_NO_DAEMON === "1") return none(lineageOff("daemon-disabled"));
       const res = resolveTarget();
       if (res.kind === "off") return res.explicit ? {} : none(lineageOff(res.reason));
-      if (res.kind === "unsafe-dir")
-        return { notice: `${withoutLineage(res.cause)}; action: ${res.action}` };
+      if (res.kind === "unsafe-dir") return startFail(res.cause, res.action);
       const opened = ss.openSafeLineageReader(res.path);
       if (opened.kind === "missing")
         return res.derived
           ? {}
-          : {
-              notice: `${withoutLineage("the state store cannot be opened")}; action: ${ss.LINEAGE_ACTIONS.unreadable}`,
-            };
-      if (opened.kind === "error")
-        return { notice: `${withoutLineage(opened.cause)}; action: ${opened.action}` };
+          : startFail("the state store cannot be opened", ss.LINEAGE_ACTIONS.unreadable);
+      if (opened.kind === "error") return startFail(opened.cause, opened.action);
       return lineageStart(res.path, env, git, () => ({ ok: true, store: opened.store }))(row);
     };
     const writer = (): LineageWriter => {
@@ -197,17 +202,19 @@ export const roundLineage =
       ) {
         const { cause, action } = lastFail;
         lastFail = undefined;
+        if (!markFail(cause, action)) return;
         const head = isCert
           ? "certified blobs not recorded"
           : "lineage: redesign close not recorded";
         warn(`${head} (${cause}); action: ${action}`);
         return;
       }
-      warn(
-        line.includes("(the state store is locked)") && !line.includes("action:")
-          ? `${line}; action: ${ss.LINEAGE_ACTIONS.locked}`
-          : line,
-      );
+      if (line.includes("(the state store is locked)") && !line.includes("action:")) {
+        if (markFail("the state store is locked", ss.LINEAGE_ACTIONS.locked))
+          warn(`${line}; action: ${ss.LINEAGE_ACTIONS.locked}`);
+        return;
+      }
+      warn(line);
     };
     const metrics = (base: string, head: string) => collectMetrics(hermeticRange(base, head, git));
     return {

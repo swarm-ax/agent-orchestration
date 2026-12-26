@@ -24,7 +24,7 @@ import {
 } from "../state-store/entry.ts";
 import { openStateSnapshot } from "../state-store/snapshot.ts";
 import type { HermeticRange } from "./hermetic-git.ts";
-import { readDerivedLineage } from "./lineage-derived.ts";
+import { lineageDisabled, readDerivedLineage } from "./lineage-derived.ts";
 import { observeBlobs } from "./observed-blobs.ts";
 
 export type LineageRequest = {
@@ -252,6 +252,8 @@ export function readLineage(
       `degraded mode (${degraded.join("=")}) skips state-store reads`,
       `unset ${degraded[0]} to read the state store`,
     );
+  const disabled = lineageDisabled(process.env);
+  if (disabled !== undefined) return disabled;
   const pack = paths === undefined ? undefined : { range: range.git, paths };
   let metrics: LineageMetrics | undefined;
   try {
