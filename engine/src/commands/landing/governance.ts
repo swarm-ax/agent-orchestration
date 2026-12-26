@@ -2,7 +2,7 @@
 import { preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
 import * as guard from "../review/entry-e1.ts";
-import { defer } from "../review/node-round-helpers.ts";
+import { defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { reviewRow } from "../review/row-types.ts";
 import type { LandingPolicy } from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -147,7 +147,7 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     const journal = guard.createReadJournal();
     let batch: Batch;
     try {
-      batch = journal.scanLedger(path, (scan) => readGovernanceLedger(scan, env));
+      batch = wrapDefer(() => journal.scanLedger(path, (scan) => readGovernanceLedger(scan, env)));
     } catch (e) {
       if (e instanceof Error && ("code" in e || e.constructor === Error || e instanceof RangeError))
         return defer("unreadable governance ledger");
@@ -195,7 +195,7 @@ export function watchInputs(root: string, inputs: string[], env: Env): () => voi
     f.pyJoin(root, "AGENTS.md"),
     f.pyJoin(root, ".agents/orchestration.md"),
   ])
-    journal.readFile(path);
+    wrapDefer(() => journal.readFile(path));
   try {
     guard.watchPlainGit(journal, root, env);
   } catch {
