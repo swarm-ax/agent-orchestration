@@ -219,12 +219,18 @@ function legacyAdvice(
   strict: boolean,
   catalog: () => unknown,
   gi: Obj,
+  canonical: Rows,
+  impl: StrSet,
 ): HoldRes | null {
   const { policy: p, ports, a } = i;
   const cap = truthy(a.cap_source);
   if (i.itemRef !== null && !p.legacyItem && ports.authorRunsForRef && i.capRecovery === null) {
-    const base = ld.optStr(a, "base"),
-      head = ld.optStr(a, "head");
+    const base = ld.optStr(a, "base")?.toLowerCase(),
+      head = ld.optStr(a, "head")?.toLowerCase();
+    const exact = canonical.filter((r) => r.base === base && r.head === head);
+    const blocked = ports.disqualifiedRuns(exact, catalog);
+    if (exact.some((r) => !impl.has(String(r.run_id)) && !blocked.includes(String(r.run_id))))
+      return null;
     const excluded = (ref: string, row: Row) => {
       const id = String(row.run_id);
       return (
@@ -273,10 +279,8 @@ export function landingReviewEvidence(i: Input): LandingReviewEvidenceResult {
     const [trusted, all] = [read(p.trustedNames, false), read(p.names, true)];
     run.hasPr = all.length > 0;
     const impl = implementationRuns(i, run);
-    if (!run.hasPr || all.every((row) => impl.has(String(row.run_id)))) {
-      const advice = legacyAdvice(i, r0, strict, catalog, gi);
-      if (advice) return advice;
-    }
+    const advice = legacyAdvice(i, r0, strict, catalog, gi, all, impl);
+    if (advice) return advice;
     const ctx: Ctx = { catalog, authorFor, impl };
     for (const passRows of sameSets(p.names, p.trustedNames) ? [all] : [all, trusted]) {
       const next = runPass(passRows, i, ctx, run);

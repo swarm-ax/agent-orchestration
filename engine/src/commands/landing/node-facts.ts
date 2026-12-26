@@ -229,13 +229,7 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     missingTarget: (a) => missingTarget(o, d, a),
     realpath: (p) => files.realpath(f.expandUser(p, env)),
     checkoutCompatibility: () => ({ warnings: [], hold: rev.compatibility(d, { ...env }) ?? null }),
-    reviewOptions: (p) => {
-      if (ld.scopedLegacyRefs(as))
-        throw new ld.LandingError(
-          ld.HOLD + "put preferences.review.legacy_item_refs in base assets.yaml",
-        );
-      return rev.reviewOptions({ map: as, text: "" }, p) as ld.JsonObject;
-    },
+    reviewOptions: (p) => rev.reviewOptions({ map: as, text: "" }, p) as ld.JsonObject,
     identityPolicy: (t) => (t === null ? sel() : readTip(d, t, git, false))?.parsed ?? {},
   };
 }

@@ -4,7 +4,7 @@ import { preference } from "../../core/assets.ts";
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { fingerprint } from "./args.ts";
 import { given } from "./command.ts";
-import { policyKey, aliasRepo } from "./legacy-item-refs.ts";
+import { policyKey, aliasRepo, scopedLegacyRefs } from "./legacy-item-refs.ts";
 import type { JsonObject, LegacyOwner } from "./ports.ts";
 import { queueEnabled } from "./queue.ts";
 import { repoIdentity, type PolicyInput, type RepoIdentity } from "./repo-identity.ts";
@@ -42,15 +42,6 @@ function isLandFollowup(entry: YamlValue): boolean {
   const kind = entry.get("kind");
   return (
     need !== "" && (kind === "preferred-review" || (kind === "resume" && need.startsWith("!")))
-  );
-}
-
-/** `_has_scoped_legacy_item_refs`. */
-export function scopedLegacyRefs(raw: YamlMap): boolean {
-  const scopes = raw.get("harnesses");
-  if (!(scopes instanceof Map)) return false;
-  return [...scopes.values()].some(
-    (scope) => scope instanceof Map && preference(scope, "review.legacy_item_refs") !== undefined,
   );
 }
 

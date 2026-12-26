@@ -7,14 +7,7 @@ import { truthy, type Row } from "../review/projection.ts";
 import { Defer } from "../review/report-text.ts";
 import { reviewRowShape, runKey } from "../review/resolutions.ts";
 import { reviewRow } from "../review/row-types.ts";
-import {
-  aliasRepo,
-  type Aliases,
-  parseForgeItem,
-  legacyEvidence,
-  legacyIdentity,
-  legacyLabel,
-} from "./legacy-item-refs.ts";
+import * as legacy from "./legacy-item-refs.ts";
 import { LandingError } from "./stop.ts";
 
 export interface LandingRowsInput {
@@ -24,7 +17,7 @@ export interface LandingRowsInput {
   readonly legacyItem?: { ref: string } | null;
   readonly names: ReadonlySet<string>;
   readonly trustedNames: ReadonlySet<string>;
-  readonly aliases: Aliases;
+  readonly aliases: legacy.Aliases;
   readonly options: ReviewOptions;
   readonly validate: boolean;
   readonly legacy: boolean;
@@ -38,8 +31,8 @@ function pyRefStr(value: unknown): string {
   if (value === null || value === undefined) return "None";
   throw new Defer("non-text review ref");
 }
-const matchesRow = (row: Row, names: ReadonlySet<string>, aliases: Aliases): boolean => {
-  const name = aliasRepo(row.repo, aliases);
+const matchesRow = (row: Row, names: ReadonlySet<string>, aliases: legacy.Aliases): boolean => {
+  const name = legacy.aliasRepo(row.repo, aliases);
   return name !== null && names.has(name);
 };
 function mappedRow(input: LandingRowsInput, raw: Entry[1]): boolean {
@@ -48,23 +41,23 @@ function mappedRow(input: LandingRowsInput, raw: Entry[1]): boolean {
     raw.get("ref") === input.legacyItem.ref &&
     typeof input.repo === "string" &&
     input.trustedNames.has(input.repo) &&
-    aliasRepo(raw.get("repo"), input.aliases) === input.repo
+    legacy.aliasRepo(raw.get("repo"), input.aliases) === input.repo
   );
 }
 
 function validLegacy(
   row: Row,
-  item: Parameters<typeof legacyIdentity>[1],
-  aliases: Aliases,
+  item: Parameters<typeof legacy.legacyIdentity>[1],
+  aliases: legacy.Aliases,
 ): boolean {
   return (
-    legacyIdentity(row, item, aliases) &&
+    legacy.legacyIdentity(row, item, aliases) &&
     reviewRowShape(row) &&
     runKey(row.run_id) !== undefined &&
     row.dirty === false &&
     truthy(row.base) &&
-    legacyEvidence(row) &&
-    !Object.hasOwn(row, "_adjudications") &&
+    legacy.legacyEvidence(row) &&
+    !["_adjudications", "cap_decision", "carb_decision"].some((k) => Object.hasOwn(row, k)) &&
     !hasRangeDiff(row) &&
     !truthy(row.delta_from) &&
     !truthy(row.adjudication_ids) &&
@@ -79,7 +72,7 @@ function validLegacy(
 /** `_landing_rows` (orch_landing_check.py) over streamed review-round entries, without shadow router. */
 export function landingRows(input: LandingRowsInput): Row[] {
   const matched: Positioned<readonly [number, unknown]>[] = [];
-  const item = parseForgeItem(input.ref);
+  const item = legacy.parseForgeItem(input.ref);
   for (const [pos, raw] of input.entries) {
     if (raw.get("event") !== "review-round" && raw.get("event") !== "review-cap") continue;
     const mapped = mappedRow(input, raw);
@@ -119,12 +112,8 @@ function validatedRounds(
       throw new LandingError("repair the malformed review round in the review ledger");
     const key = JSON.stringify([pyRefStr(rowRef), runKey(row.run_id) ?? pos]);
     const prior = rounds.get(key);
-    if (
-      prior &&
-      input.legacyItem &&
-      rowRef === input.legacyItem.ref &&
-      JSON.stringify(roundEvidence(prior)) !== JSON.stringify(roundEvidence(row))
-    )
+    const replay = prior && input.legacyItem && rowRef === input.legacyItem.ref;
+    if (replay === true && JSON.stringify(prior) !== JSON.stringify(row))
       throw new LandingError("reconcile conflicting legacy review rounds for the same run");
     rounds.set(key, row);
   }
@@ -183,20 +172,16 @@ export function legacyCandidate(
   head: unknown,
   excluded: (ref: string, row: Row) => boolean,
 ): { ref: string; run: string } | null {
-  const item = parseForgeItem(input.ref);
-  if (
-    !item ||
-    input.legacyItem ||
-    typeof input.repo !== "string" ||
-    !input.trustedNames.has(input.repo)
-  )
+  const item = legacy.parseForgeItem(input.ref);
+  const repo = input.repo;
+  if (!item || input.legacyItem || typeof repo !== "string" || !input.trustedNames.has(repo))
     return null;
   for (const [, raw] of input.entries) {
     if (
       raw.get("event") !== "review-round" ||
       raw.get("base") !== base ||
       raw.get("head") !== head ||
-      aliasRepo(raw.get("repo"), input.aliases) !== input.repo
+      legacy.aliasRepo(raw.get("repo"), input.aliases) !== input.repo
     )
       continue;
     const row = reviewRow(raw);
@@ -205,7 +190,7 @@ export function legacyCandidate(
     if (
       typeof ref !== "string" ||
       run === undefined ||
-      legacyLabel(item, ref) === null ||
+      legacy.legacyLabel(item, ref) === null ||
       !validLegacy(row, item, input.aliases) ||
       row.result !== "clean" ||
       Object.hasOwn(row, "unexecuted") ||

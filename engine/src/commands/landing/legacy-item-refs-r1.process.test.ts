@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
 
+import { landingReviewEvidence } from "./entry-p6b.ts";
+import { pyJsonLoads, type PyObject } from "./forge/py-json.ts";
 import { fixture, target, label, map } from "./legacy-fixture.test.ts";
+import { evidenceInput } from "./review-evidence-gate.test.ts";
 
 for (const ref of ["#7", "PR-7", "github.com/ORG/demo#7"]) {
   for (const event of ["select", "review-round"]) {
@@ -28,7 +31,7 @@ for (const change of [
 ]) {
   void test("F2: reject legacy decision " + JSON.stringify(change), (t) => {
     const { row, held } = fixture(t);
-    held(change.result ? [{ ...row, ...change }] : [{ ...row, ...change }, row]);
+    held(change.result !== undefined ? [{ ...row, ...change }] : [{ ...row, ...change }, row]);
   });
 }
 void test("F2: replay cannot change the same-family reviewer into another family", (t) => {
@@ -96,3 +99,24 @@ for (const variant of ["older", "disqualified"]) {
     assert.ok(out.includes("legacy review: rev"), out);
   });
 }
+
+void test("F4: uppercase arguments match lowercase review object IDs", () => {
+  const base = "a".repeat(40),
+    head = "b".repeat(40);
+  const row = {
+    event: "review-round",
+    repo: "example",
+    ref: "PR-42",
+    run_id: "lower",
+    base,
+    head,
+    result: "clean",
+    evidence: ["ok"],
+    dirty: false,
+  };
+  const input = evidenceInput([[1, pyJsonLoads(JSON.stringify(row)) as PyObject]], {
+    a: { base: base.toUpperCase(), head: head.toUpperCase() },
+  });
+  const res = landingReviewEvidence(input);
+  assert.ok(res.lines.includes("legacy review: lower repo=example ref=PR-42 head=" + head));
+});

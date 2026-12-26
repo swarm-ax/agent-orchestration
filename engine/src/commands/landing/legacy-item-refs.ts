@@ -1,7 +1,7 @@
+import { preference } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { isMap, type Row } from "../review/projection.ts";
-import { isAscii } from "../review/report-text.ts";
 import { reviewReport } from "../review/review-identity.ts";
 import { reviewPointer } from "../review/reviewed-range.ts";
 import { forgeRef, parseForgeItem, policyKey, type ForgeItem } from "./forge-item.ts";
@@ -15,7 +15,6 @@ const decimal = pythonRegex(String.raw`^[0-9]+\Z`);
 const separators = pythonRegex("[^a-z0-9]+");
 const printable = (v: unknown): v is string =>
   typeof v === "string" &&
-  isAscii(v) &&
   Array.from(v).every((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) < 127);
 
 // The two admissible policy scopes (possible and unscoped), keyed as _legacy_policy_key.
@@ -65,6 +64,7 @@ export function legacyItemRefs(
   return owners;
 }
 
+const kinds = new Set<unknown>([undefined, "", "unknown", "pr", "issue"]);
 const external = new Set(["version", "kind", "item_id", "item_kind", "claim"]);
 const local = new Set(["version", "kind", "namespace", "local_id", "external"]);
 export function legacyIdentity(row: Row, item: ForgeItem, aliases: Aliases): boolean {
@@ -91,11 +91,7 @@ function externalIdentity(id: Row, item: ForgeItem): boolean {
     Object.keys(id).every((k) => external.has(k)) &&
     (id.item_id === "" || id.item_id === item.itemId) &&
     (id.claim === undefined || (printable(id.claim) && compatibleClaim(id.claim, item))) &&
-    (id.item_kind === undefined ||
-      id.item_kind === "" ||
-      id.item_kind === "unknown" ||
-      id.item_kind === "pr" ||
-      id.item_kind === "issue")
+    kinds.has(id.item_kind)
   );
 }
 
@@ -112,4 +108,13 @@ function compatibleClaim(claim: string, item: ForgeItem): boolean {
   if (!claim.includes("/")) return true;
   const ref = claim + "#" + item.itemId;
   return ref === forgeRef(item) || legacyLabel(item, ref) !== null;
+}
+
+/** `_has_scoped_legacy_item_refs`. */
+export function scopedLegacyRefs(raw: Parameters<typeof preference>[0]): boolean {
+  const scopes = raw.get("harnesses");
+  if (!(scopes instanceof Map)) return false;
+  return [...scopes.values()].some(
+    (scope) => scope instanceof Map && preference(scope, "review.legacy_item_refs") !== undefined,
+  );
 }

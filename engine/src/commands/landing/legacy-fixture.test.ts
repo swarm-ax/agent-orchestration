@@ -13,7 +13,10 @@ const owner = { repo: "demo", ref: label };
 const map = { [target]: owner };
 export { target, label, owner, map };
 type Row = Record<string, unknown>;
-export function fixture(t: TestContext, extra = "") {
+export function fixture(t: TestContext, extra = ""): ReturnType<typeof setup> {
+  return setup(t, extra);
+}
+function setup(t: TestContext, extra: string) {
   const dir = fs.mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "legacy-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const env = { HOME: dir, PATH: process.env.PATH };

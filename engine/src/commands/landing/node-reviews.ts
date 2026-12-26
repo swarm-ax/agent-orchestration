@@ -149,21 +149,14 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
 }
 
 function skipEntry(r: Row, p: LP): boolean {
+  if (r.event === "gate" || r.event === "friction" || r.ref === undefined || r.ref === null)
+    return true;
+  if (r.event === "review-round" && r.ref === p.legacyItem?.ref) return true;
+  if (!ld.parseForgeItem(p.ref) || ld.aliasRepo(r.repo, p.aliases) !== p.repo) return false;
   return (
-    associationEntry(r, p) ||
-    r.event === "gate" ||
-    r.event === "friction" ||
-    r.ref === undefined ||
-    r.ref === null
+    r.ref === p.legacyItem?.ref ||
+    (r.ref === p.ref && (r.event === "implementation" || r.event === "select"))
   );
-}
-
-// The evidence pass validates mapped rows and can only suggest other labels.
-function associationEntry(r: Row, p: LP): boolean {
-  if (!ld.parseForgeItem(p.ref)) return false;
-  if (r.ref !== p.ref && r.event === "review-round") return true;
-  if (r.ref === p.legacyItem?.ref) return true;
-  return ["implementation", "select", "self-review", "complete"].includes(String(r.event));
 }
 
 function checkEntry(r: Row, p: LP, pNum: Str, bArg: string, hSha?: string): void {
@@ -210,7 +203,21 @@ export function ledgerNames(entries: readonly rev.Entry[], ref: string, git: G):
 export function entryCheck(a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): (r: Row) => void {
   const [base, head] = precheckPolicy(a, p, git, env, cl);
   const num = prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
-  return (r) => checkEntry(r, p, num, base, head);
+  // Alternate labels and stale rounds may explain a missing review. Recheck
+  // them on the same snapshot before any range can qualify for admission.
+  const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
+  return (r) => {
+    const alternate = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
+    if (
+      advice &&
+      alternate &&
+      ["select", "implementation", "complete", "self-review"].includes(String(r.event))
+    )
+      return;
+    if (advice && r.event === "review-round" && (alternate || r.base !== base || r.head !== head))
+      return;
+    checkEntry(r, p, num, base, head);
+  };
 }
 export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): void {
   const check = entryCheck(a, p, git, env, cl);
@@ -289,7 +296,13 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
         };
       },
       checkedRangeDiffs: () => defer("range-diff"),
-      landingReview: (rows, allow) => matchRange(rc, rows, allow),
+      landingReview: (rows, allow) => {
+        if (prepared && (rows.length > 0 || allow)) {
+          const check = entryCheck(a, p, rc.git, rc.o.env);
+          for (const [, raw] of entries()) check(rev.reviewRow(raw));
+        }
+        return matchRange(rc, rows, allow);
+      },
       verify: { qualifies: () => false, coversGap: () => false, checkoutRef: () => p.ref },
       findings: { rebasedResolutionAction: () => defer("r"), recoveryCommands: (q) => rec(rc, q) },
     },
