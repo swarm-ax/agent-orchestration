@@ -131,11 +131,15 @@ class BridgeChecks(unittest.TestCase):
                 for args in (["severity"], ["check"], *views, ranking, ladder, deferred):
                     with self.subTest(args=args, pin=pin, engine=engine):
                         entry = [sys.executable, "-I", "-c", AUDITED_ENTRY, SCRIPT]
-                        status, _, errors = self.invoke(entry, args, 0)
-                        self.assertEqual(status, 0, errors)
-                        ported = args in (["severity"], ["check"], ["history"]) or (args in (ranking, ladder) and not pin)
+                        expected = self.invoke(entry, args, 0)
+                        self.assertEqual(expected[0], 0, expected[2])
+                        ported = args in (["severity"], ["check"], ["history"], ranking, ladder)
                         children = 0 if (ported and engine == "ts") or (args == ["check"] and engine == "hybrid") else 1
-                        self.assertEqual(self.invoke(ENTRY, args, children)[0], status)
+                        actual = self.invoke(ENTRY, args, children)
+                        if args in (ranking, ladder):
+                            self.assertEqual(actual, expected)
+                        else:
+                            self.assertEqual(actual[0], expected[0])
 
     def test_hot_path_file_access(self):
         assets = self.root / "assets.yaml"

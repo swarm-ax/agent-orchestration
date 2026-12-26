@@ -64,6 +64,7 @@ function untrackedAssets(path: string, inputs: SelectInputs) {
       !(error instanceof Error) ||
       ![
         "YAML needs Python",
+        "assets/assets.example.yaml is not pinned",
         "the assets file needs the full check",
         "the merged catalog needs Python's report",
       ].includes(error.message)
