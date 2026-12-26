@@ -464,10 +464,12 @@ const specs: Spec[] = [
   ),
   ro("worktrees outside a repository", [["worktrees"]]),
   ro("prod-check outside production", [["prod-check", "--repo-dir", ".", "--target", "dev"]]),
-  // Retro: only the empty-sandbox answers; ledgers, plans, reservations and upstream filing defer.
+  // Backlog admits ledger-only queries. Retro reservations and plans use other paths.
   ro("retro-check without --repo", [["retro-check"]]),
   ro("backlog without --repo", [["backlog"]]),
-  ro("backlog of a plan that is absent", [["backlog", "--repo", "r", "--plan", "gone"]]),
+  dfr("backlog of a plan that is absent", "backlog plans need Python", [
+    ["backlog", "--repo", "r", "--plan", "gone"],
+  ]),
   ro("backlog of an empty sandbox", [["backlog", "--repo", "r"]]),
   ro("retro-check of an empty ledger", [["retro-check", "--repo", "r"]]),
   ro("retro-check mode refusal", [["retro-check", "--repo", "r", "--severity", "P1"]]),
@@ -501,7 +503,7 @@ const specs: Spec[] = [
   dfr("retro-check with a ledger", "not an upstream route", [["retro-check", "--repo", "r"]], {
     home: LEDGER,
   }),
-  dfr("backlog with a ledger", "plans or ledger present", [["backlog", "--repo", "r"]], {
+  ro("backlog with a ledger", [["backlog", "--repo", "r"]], {
     home: LEDGER,
   }),
   // Ops: operator-turn leases are real writes; usage and check answer only their refusals.
@@ -634,7 +636,12 @@ function runOracle(command: string, argv: string[], cwd: string, env: Box["env"]
     encoding: "utf8",
     input: "",
     timeout: 60_000,
-    env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
+    env: {
+      ...env,
+      PYTHONDONTWRITEBYTECODE: "1",
+      _AO_HANDED_OFF: "1",
+      ...(command === "backlog" ? { AO_LEDGER_CACHE: "0" } : {}),
+    },
   });
   return { code: done.status, stdout: done.stdout, stderr: done.stderr };
 }

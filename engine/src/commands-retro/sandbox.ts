@@ -8,13 +8,17 @@ import { deferNow, type RetroEnv } from "./types.ts";
 /** Variables that steer git, the ledger caches or the engine; the oracle reads them. */
 const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
 
+export function requireNoSteering(env: RetroEnv["env"]): void {
+  if (Object.keys(env ?? {}).some((key) => STEERING.test(key))) deferNow("steering variable");
+}
+
 /**
  * The oracle reads assets.yaml, the plans directory, the ledger (and its segments) next to it,
  * the checkout policy and git state before it decides anything. Only a sandbox where none of
  * them exists has one fixed outcome, so anything present, linked or unreadable defers.
  */
 export function requireEmptySandbox(env: RetroEnv): void {
-  if (Object.keys(env.env ?? {}).some((key) => STEERING.test(key))) deferNow("steering variable");
+  requireNoSteering(env.env);
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow("assets path needs expansion");
   requireNoAssetsOrLedger(resolve(env.cwd, env.assetsPath));
