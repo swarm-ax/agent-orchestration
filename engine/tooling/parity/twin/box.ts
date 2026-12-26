@@ -49,6 +49,9 @@ export interface Ran {
   readonly exit: number;
   /** Whether bwrap started the command and saw it end. */
   readonly started: boolean;
+  /** Whether the run printed more than its box keeps, 256 MiB on all its pipes together, so it was
+   *  cut there and what it printed past that is lost. */
+  readonly overflowed: boolean;
 }
 
 export const REFUSAL =
@@ -104,5 +107,7 @@ export const bwrapWorks = (): boolean =>
 export function inBox(copy: Copy, real: Real, call: Boxed, timeoutMs: number): Ran {
   const done = bwrap(boxArgs(copy, real, call), call.command, timeoutMs);
   const started = /"exit-code"/u.test(String(done.output[3] ?? ""));
-  return { stdout: done.stdout, stderr: done.stderr, exit: done.status ?? -1, started };
+  // spawnSync cuts a run whose pipes hold more than `maxBuffer` bytes in all, and says so.
+  const overflowed = (done as { error?: { code?: unknown } }).error?.code === "ENOBUFS";
+  return { stdout: done.stdout, stderr: done.stderr, exit: done.status ?? -1, started, overflowed };
 }

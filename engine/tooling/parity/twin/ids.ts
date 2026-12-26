@@ -14,19 +14,19 @@ const FOUND = /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}/giu;
 export const found = (text: string): string[] =>
   [...text.matchAll(FOUND)].map(([id]) => id.toLowerCase());
 
-/** Errors of a read that say no link is there. */
-const NONE = new Set(["EINVAL", "ENOENT", "ENOTDIR"]);
+/** No link has an empty target, so this stands for no entry, and none below it. */
+const NOTHING = "";
 
-/** The target of the link at `link`, named `name`, as a box with `binds` (in Latin-1) shows it, in
- *  the copy the last bind over it mounts: null where no link is, as for a name over 255 bytes or a
- *  path of 4096, which the kernel refuses in the box too; undefined when the read failed otherwise. */
-function readIn(link: string, name: string, binds: Binds): string | null | undefined {
-  if (name.length > 255 || link.length >= 4096) return null;
+/** The target of the link at `link` as a box with `binds` (in Latin-1) shows it, in the copy the
+ *  last bind over it mounts: null for an entry that is no link, `NOTHING` where no entry is, and
+ *  undefined when the read failed otherwise, as for a whole path the kernel refuses as too long. */
+function readIn(link: string, binds: Binds): string | null | undefined {
   const [at, from] = binds.findLast(([to]) => link === to || link.startsWith(`${to}/`)) ?? ["", ""];
   try {
     return readlinkSync(Buffer.from(from + link.slice(at.length), "latin1"), "latin1");
   } catch (error) {
-    return NONE.has(String((error as { code?: unknown }).code)) ? null : undefined;
+    const code = (error as { code?: unknown }).code;
+    return code === "EINVAL" ? null : code === "ENOENT" || code === "ENOTDIR" ? NOTHING : undefined;
   }
 }
 
@@ -39,7 +39,8 @@ function readIn(link: string, name: string, binds: Binds): string | null | undef
 function leadsTo(path: string, binds: Binds, from = "/"): [string[], string] | undefined {
   const rest: (string | null)[] = Buffer.from(path).toString("latin1").split("/").reverse();
   const [targets, seen] = [[] as string[], new Map<string, string | null>()];
-  let at = path.startsWith("/") ? "/" : from;
+  // Below `gone` no entry is, so no name there is read; no path holds NUL.
+  let [at, gone] = [path.startsWith("/") ? "/" : from, "\0"];
   for (let name = rest.pop(); name !== undefined; name = rest.pop()) {
     // `null` comes after the names of a link's target, before the link: it leads to `at`.
     if (name === null) seen.set(String(rest.pop()), at);
@@ -47,9 +48,12 @@ function leadsTo(path: string, binds: Binds, from = "/"): [string[], string] | u
     if (name === null || name === "" || name === "." || name === "..") continue;
     const link = join(at, name);
     // A link met again leads where it led; one met while it is walked is a loop, left as it is.
-    const to = seen.has(link) ? null : readIn(link, name, binds);
+    // No entry is below where none is, nor has a name over 255 bytes, as the kernel finds.
+    const below = `${at}/`.startsWith(gone);
+    const to = seen.has(link) || below ? null : name.length > 255 ? NOTHING : readIn(link, binds);
     if (to === undefined) return undefined;
-    if (to === null) at = seen.get(link) ?? link;
+    if (to === NOTHING) gone = `${link}/`;
+    if (to === null || to === NOTHING) at = seen.get(link) ?? link;
     else {
       targets.push(to);
       seen.set(link, null);
@@ -83,33 +87,38 @@ export function named(
   return shown.join("\n");
 }
 
-/** Adds the UUIDs at `paths` of `tree` to `ids`: in each name, file read and link's target. */
-export function addIds(ids: Set<string>, root: string, tree: Tree, paths: string[]): void {
+/** Adds the UUIDs at `paths` of `tree` to `ids`: in each name, file read and link's target; gives
+ *  each file it could not read whole. */
+export function addIds(ids: Set<string>, root: string, tree: Tree, paths: string[]): string[] {
+  const short: string[] = [];
   for (const path of paths) {
     const [kind, full] = [tree.get(path)?.kind, join(root, path)];
     const bytes = kind === "file" ? capped(full) : undefined;
+    if (kind === "file" && bytes === undefined) short.push(path);
     const held = kind === "link" ? readlinkSync(full, "latin1") : (bytes?.toString("latin1") ?? "");
     for (const id of found(`${path}\n${held}`)) ids.add(id);
   }
+  return short;
 }
 
 /** The entries of `tree` whose bytes no scan or comparison reads: over the cap, or unreadable. */
 export const notRead = (tree: Tree): string[] =>
   [...tree].filter(([, { digest }]) => digest === UNREAD).map(([path]) => path);
 
-/** Adds to `ids` the UUIDs each of `sides` showed or wrote, for a later call on a chain. */
-export function remember(ids: Set<string>, sides: readonly Side[]): void {
-  for (const { root, before, after, stdout, stderr } of sides) {
+/** Adds to `ids` the UUIDs each of `sides` showed or wrote, for a later call on a chain; gives
+ *  each file it could not read whole. */
+export function remember(ids: Set<string>, sides: readonly Side[]): string[] {
+  return sides.flatMap(({ root, before, after, stdout, stderr }) => {
     for (const id of found(`${stdout}\n${stderr}`)) ids.add(id);
-    addIds(ids, root, after, touched(before, after));
-  }
+    return addIds(ids, root, after, touched(before, after));
+  });
 }
 
 /** As `addIds` for what changed in `tmp`, a TMPDIR a side's calls all share and none compares;
  *  gives its entries not read. */
 export function scanTmp(ids: Set<string>, trees: Map<string, Tree>, tmp: string): string[] {
   const after = snapshot(tmp, trees.get(tmp));
-  addIds(ids, tmp, after, touched(trees.get(tmp) ?? new Map(), after));
+  const short = addIds(ids, tmp, after, touched(trees.get(tmp) ?? new Map(), after));
   trees.set(tmp, after);
-  return notRead(after);
+  return [...notRead(after), ...short];
 }

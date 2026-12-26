@@ -15,8 +15,9 @@
 // the copies. On a chain the engine's copy is never made Python's again: Python runs on it every
 // other call, where an equal answer is equal on Python's turn, and after each call the engine hands
 // over; what either side showed or wrote is found (`ids.ts`), and what a call names is walked in
-// each copy as its box shows it. An entry not read or a walk that failed leaves every verdict from
-// then on unknown, so diverged. Each call reports time and cut runs.
+// each copy as its box shows it. An entry any snapshot or scan could not read, a walk that failed
+// or a run cut at the cap on all it prints leaves every verdict from then on unknown, so diverged.
+// Each call reports time and cut runs.
 import { cpSync, existsSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
@@ -152,6 +153,7 @@ export function verdictOf(
 
 const unread = (path: string): Difference => ({ where: "tree", path, what: "content" });
 const UNWALKED = "(a path a call names, its walk failed)";
+const UNHEARD = "(what a run printed, cut at the cap)";
 
 interface State {
   readonly options: ReplayOptions;
@@ -185,6 +187,13 @@ function timed<T>(state: State, phase: Phase, work: () => T): T {
   }
 }
 
+/** The tree under `root`; each entry it could not read joins those no scan reads. */
+function taken(state: State, root: string, previous?: Tree): Tree {
+  const tree = snapshot(root, previous);
+  state.skipped.push(...notRead(tree));
+  return tree;
+}
+
 /** Adds the ids `texts` name, walked from `cwd`; a walk that failed is an entry not read. */
 function walk(state: State, texts: readonly string[], cwd: string): void {
   const shown = named(texts, cwd, state.views);
@@ -214,18 +223,18 @@ function engineSide(state: State, run: Runner, onPython: OnPython, argv: readonl
   const copy = state.work.engine;
   const turn = state.options.chain === true && state.turns++ % 2 === 1;
   let output = turn ? undefined : timed(state, "engine", () => engineAnswer(state, run, argv));
-  let after = snapshot(copy.root, state.engine);
+  let after = taken(state, copy.root, state.engine);
   const unchanged = same(state.engine, after);
   const deferred = state.options.chain === true && output?.deferred === true;
   const handed = turn ? "turn" : deferred ? "deferred" : undefined;
   if (deferred) {
     // Python on the engine's copy may undo what the engine left there, so that is scanned first.
-    addIds(state.ids, copy.root, after, touched(state.engine, after));
-    state.skipped.push(...notRead(after), ...scanTmp(state.ids, state.tmps, copy.tmp));
+    const short = addIds(state.ids, copy.root, after, touched(state.engine, after));
+    state.skipped.push(...short, ...scanTmp(state.ids, state.tmps, copy.tmp));
   }
   if (handed !== undefined) {
     output = answerOf(timed(state, "engine", () => onPython(copy, argv)));
-    after = snapshot(copy.root, after);
+    after = taken(state, copy.root, after);
   }
   return { output, after, unchanged, handed } as const;
 }
@@ -234,7 +243,7 @@ function engineSide(state: State, run: Runner, onPython: OnPython, argv: readonl
  *  once its marks are excused; none when it was cut or never started, as it then tells nothing. */
 function secondRun(state: State, onPython: OnPython, argv: readonly string[], compared: Again) {
   const rerun = timed(state, "again", () => onPython(state.work.again, argv));
-  const after = snapshot(state.work.again.root);
+  const after = taken(state, state.work.again.root);
   const steady = { root: state.work.again.root, before: state.python, after, ...rerun };
   const left = rerun.started ? compared(steady) : undefined;
   return { touched: touched(state.python, after), left };
@@ -252,6 +261,7 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     const call = { cwd, env: { ...env, AO_NO_DAEMON: "1" }, command: line, words };
     const ran = inBox(copy, state.real, call, options.timeoutMs ?? 60_000);
     heard.push(ran.stdout, ran.stderr);
+    if (ran.overflowed) state.skipped.push(UNHEARD);
     if (!ran.started && ran.exit === -1) state.cut++;
     return ran;
   };
@@ -268,13 +278,12 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const ran = timed(state, "python", () => onPython(work.python, argv));
   // A box that never started Python (its folder is not in the box) leaves nothing to compare.
   if (!ran.started && ran.exit !== -1) return { command, ...gone, differences: [] };
-  const pythonAfter = snapshot(work.python.root, state.python);
+  const pythonAfter = taken(state, work.python.root, state.python);
   const { output, after: engineAfter, unchanged, handed } = engineSide(state, run, onPython, argv);
   const wrote = touched(state.python, pythonAfter);
   const theirsTouched = touched(state.engine, engineAfter);
   // An entry not read may hold an id this or a later call shows: none of them is compared.
-  const tmps = [work.python, work.engine].map(({ tmp }) => snapshot(tmp, state.tmps.get(tmp)));
-  state.skipped.push(...[pythonAfter, engineAfter, ...tmps].flatMap(notRead));
+  for (const { tmp } of [work.python, work.engine]) taken(state, tmp, state.tmps.get(tmp));
   const blind = [...new Set(state.skipped)].map(unread);
   const window = pinned ? null : { start, end: Date.now() };
   const ours = { root: work.python.root, before: state.python, after: pythonAfter, ...ran };
@@ -296,14 +305,14 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
       result = { verdict: "not reproducible", differences: result.differences };
   }
   const said = { deferred: false, exit: null, stdout: heard.join("\n"), stderr: "" };
-  if (options.chain === true) remember(ids, [theirs(said)]);
+  if (options.chain === true) state.skipped.push(...remember(ids, [theirs(said)]));
   else resync(work.python.root, work.engine.root, [...new Set([...wrote, ...theirsTouched])]);
   resync(work.python.root, work.again.root, [...new Set([...wrote, ...again])]);
-  addIds(ids, work.python.root, pythonAfter, wrote);
+  state.skipped.push(...addIds(ids, work.python.root, pythonAfter, wrote));
   for (const { tmp } of [work.python, work.engine, work.again])
     state.skipped.push(...scanTmp(ids, state.tmps, tmp));
   state.python = pythonAfter;
-  state.engine = snapshot(work.engine.root, engineAfter);
+  state.engine = taken(state, work.engine.root, engineAfter);
   return { command, ...result, pinned, wrote: wrote.length, reran };
 }
 
@@ -322,11 +331,6 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       cpSync(dirname(dirname(options.orch)), join(work.engine.tmp, "skill"), { recursive: true });
       writeFileSync(stub, "import sys\nsys.exit(97)\n");
     }
-    const [python, engine] = [snapshot(work.python.root), snapshot(work.engine.root)];
-    // Each TMPDIR as it starts: the native engine's holds a copy of the skill folder.
-    const tmps = new Map(
-      [work.python, work.engine, work.again].map(({ tmp }) => [tmp, snapshot(tmp)] as const),
-    );
     const given = [...Object.values(env), options.real.config, options.real.state, work.root];
     const state: State = {
       options,
@@ -338,16 +342,20 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       views: [work.python, work.engine].map((copy) => bound(copy, real)),
       takes: new Map(),
       spent: { python: 0, engine: 0, again: 0, rest: 0 },
-      tmps,
-      skipped: [python, engine, ...tmps.values()].flatMap(notRead),
-      python,
-      engine,
+      tmps: new Map(),
+      skipped: [],
+      python: new Map(),
+      engine: new Map(),
       turns: 0,
       cut: 0,
     };
+    [state.python, state.engine] = [taken(state, work.python.root), taken(state, work.engine.root)];
+    // Each TMPDIR as it starts: the native engine's holds a copy of the skill folder.
+    for (const { tmp } of [work.python, work.engine, work.again])
+      state.tmps.set(tmp, taken(state, tmp));
     walk(state, given, "/");
-    addIds(state.ids, work.python.root, python, [...python.keys()]);
-    for (const [tmp, tree] of tmps) addIds(state.ids, tmp, tree, [...tree.keys()]);
+    for (const [root, tree] of [[work.python.root, state.python], ...state.tmps] as const)
+      state.skipped.push(...addIds(state.ids, root, tree, [...tree.keys()]));
     const rows: Row[] = [];
     for (const call of calls) {
       rows.push(replayCall(state, call));
