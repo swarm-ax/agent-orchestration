@@ -181,7 +181,7 @@ for (const name of [" widget ", " canon ", "widget", "canon"]) {
 }
 
 for (const run of [undefined, "", 0, " ", "r".repeat(201), "0"]) {
-  void test("cap position versus textual run " + String(run).slice(0, 10), (t) => {
+  void test("cap position versus textual run " + String(JSON.stringify(run)).slice(0, 10), (t) => {
     const { compare } = setup(t);
     const review = { ...prior, event: "review-round", result: "clean" };
     const py = compare(
@@ -191,7 +191,8 @@ for (const run of [undefined, "", 0, " ", "r".repeat(201), "0"]) {
       ],
       forge,
       ["--cap"],
-      false,
+      run === 0,
+      true,
     );
     assert.ok(py.stdout.includes(run === "0" ? "(1/3)" : "(2/3)"), py.stdout);
   });
