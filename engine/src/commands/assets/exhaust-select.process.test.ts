@@ -282,6 +282,46 @@ await test("unsupported selection inputs defer before acquiring a write lock", a
       yaml: YAML + "    " + field + "\n",
       reason: "selection provider options need Python",
     })),
+    ...[
+      "status: bogus",
+      "policy: bogus",
+      "groups:\n      - name: primary\n        models: [gpt-6-2-sol]\n        status: bogus",
+      "groups:\n      - name: primary\n        models: [gpt-6-2-sol]\n        policy: bogus",
+      "probe: {kind: codex, home: /tmp/example}",
+      "efforts: [low, low]",
+      "efforts: [bogus]",
+      "model_efforts: {gpt-6-2-sol: [bogus]}",
+      "model_efforts: [low]",
+    ].map((field) => ({
+      name: `invalid provider or group option ${field}`,
+      flags: SELECT,
+      yaml: YAML.replace("id: codex\n    status: ok", `id: codex\n    ${field.trimEnd()}`),
+      reason: "a provider needs the full check",
+    })),
+    ...["max_concurrent: 0", "tpm_limit: 0"].map((field) => ({
+      name: field,
+      flags: SELECT,
+      yaml: YAML + "    " + field + "\n",
+      reason: "a provider cap or manual reset needs Python",
+    })),
+    {
+      name: "invalid tier floor outside the active tier",
+      flags: SELECT,
+      yaml: YAML + "preferences:\n  tier_floors: {T4: bogus}\n",
+      reason: "preferences need Python",
+    },
+    ...["provider", "group"].map((scope) => ({
+      name: `${scope} windows need pacing advisory`,
+      flags: SELECT,
+      yaml:
+        YAML +
+        "    probe: {kind: codex}\n" +
+        (scope === "group"
+          ? "    groups:\n      - name: primary\n        models: [gpt-6-2-sol]\n"
+          : "") +
+        `${scope === "group" ? "        " : "    "}windows: [{window: 5h, used_percent: 20, resets_at: '2026-12-25T13:00:00+00:00'}]\n`,
+      reason: "selection provider options need Python",
+    })),
     {
       name: "group reset time",
       flags: SELECT,
