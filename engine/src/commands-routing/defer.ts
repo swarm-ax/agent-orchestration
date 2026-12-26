@@ -155,13 +155,11 @@ function poolRefusal(
   return deferNow("pool caps need Python");
 }
 
-function pathFlag(flags: Flags, name: string, checkAssets: boolean): string | undefined {
-  const value = flags.get(name);
-  if (typeof value !== "string") return undefined;
-  return value.startsWith("~") ||
-    (checkAssets && (value.endsWith("/") || value.split("/").includes("..")))
-    ? deferNow(`${name.slice(2)} path form`)
-    : value;
+const badPath = pythonRegex(String.raw`^~|^\.\Z|/\Z|/\.\Z|(?:^|/)\.\.(?:/|\Z)`);
+function pathFlag(flags: Flags, name: string): string | undefined {
+  const v = flags.get(name);
+  if (typeof v !== "string") return undefined;
+  return badPath.test(v) ? deferNow(`${name.slice(2)} path form`) : v;
 }
 
 /**
@@ -172,8 +170,8 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
   return guarded(() => {
     if (blankPathOption(argv, ["--assets", "--ledger"])) deferNow("blank path");
     const flags = parseFlags(DEFER, argv);
-    const assetsFlag = pathFlag(flags, "--assets", true);
-    const ledgerFlag = pathFlag(flags, "--ledger", false);
+    const assetsFlag = pathFlag(flags, "--assets");
+    const ledgerFlag = pathFlag(flags, "--ledger");
     const runEnv = assetsFlag === undefined ? env : { ...env, assetsPath: assetsFlag };
     const present = assetsPresent(runEnv);
     if (!present) requireQuietState(runEnv);
@@ -216,6 +214,7 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
           "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
         ),
       ]);
+    if (flags.get("--implementer") === "") deferNow("empty --implementer");
     const rawCap = flags.get("--pool-cap");
     if (typeof rawCap === "string" && !Number.isSafeInteger(Number(rawCap)))
       deferNow("pool cap past 2**53");

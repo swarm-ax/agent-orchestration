@@ -131,10 +131,10 @@ function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
     ref: call.ref,
     repo,
   };
-  precheckGate(target);
+  const now = precheckGate(target, stamp);
   const gateNotes: string[] = [];
   saveArchiveCache(loaded.pending, env.env);
-  recordDeferRefusal(target, stamp, digest, gateNotes);
+  recordDeferRefusal(target, now, digest, gateNotes);
   return handled(5, [...gateNotes, ...lines, action(act)]);
 }
 

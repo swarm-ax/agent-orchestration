@@ -33,13 +33,14 @@ type Target = {
   repo: string;
 };
 
-export function precheckGate(t: Target): void {
+export function precheckGate(t: Target, stamp: string): { stamp: string; micros: number } {
+  const now = parseGateStamp(stamp);
   checkDeferWriter(t.ledger, t.assets, t.env);
   gateLabel(t.ref);
   gateRepoLabel(t.repo);
   const index = `${nodeStateFiles(t.env.cwd).realpath(t.ledger)}.gates.json`;
   const info = lstatSync(index, { throwIfNoEntry: false });
-  if (info === undefined) return;
+  if (info === undefined) return now;
   if (!info.isFile()) deferNow("gate index is not a plain file");
   let loaded: unknown;
   try {
@@ -47,25 +48,25 @@ export function precheckGate(t: Target): void {
       new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(index)),
     );
   } catch {
-    return;
+    return now;
   }
-  if (!isDict(loaded as never)) return;
+  if (!isDict(loaded as never)) return now;
   for (const [k, v] of loaded as Map<string, unknown>) {
     if (!validEntry(k, v as never)) continue;
     const retry = (v as Map<string, unknown>).get("retry_after") ?? null;
     if (retry !== null && typeof retry !== "string") deferNow("retry_after needs str()");
     instant(retry);
   }
+  return now;
 }
 
 export function recordDeferRefusal(
   t: Target,
-  stamp: string,
+  now: { stamp: string; micros: number },
   digest: string,
   notes: string[],
 ): void {
   const ports = deferGatePorts(t.ledger, t.assets, t.env, notes);
-  const now = parseGateStamp(stamp);
   const gate = (name: string): Gate => ({
     gate: name,
     label: t.ref,
