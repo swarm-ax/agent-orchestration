@@ -29,8 +29,15 @@ export function readHost(env: PlansEnv): ReadHost {
 }
 
 /** Any `ledger.jsonl*` beside the assets file: done transitions read it for the retro advisory. */
-const hasLedger = (dir: string): boolean =>
-  readdirSync(dir).some((name) => name.startsWith("ledger.jsonl"));
+function hasLedger(dir: string): boolean {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return deferNow("assets directory unreadable");
+  }
+  return names.some((name) => name.startsWith("ledger.jsonl"));
+}
 
 /** The host of a plan row edit: `readHost`, plus what only a write depends on. */
 export function itemHost(env: PlansEnv): Host {

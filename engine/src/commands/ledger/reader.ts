@@ -61,10 +61,19 @@ const codeOf = (error: unknown): string => {
 };
 
 /** What follows the ledger's own name in every file beside it, such as `.order`. */
-export const suffixesOf = (real: string): string[] =>
-  readdirSync(dirname(real))
-    .filter((entry) => entry.startsWith(`${basename(real)}.`))
-    .map((entry) => entry.slice(basename(real).length));
+export function suffixesOf(real: string, fail: Fail = defers): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(dirname(real));
+  } catch (error) {
+    codeOf(error);
+    return fail("defer", "the ledger folder cannot be listed");
+  }
+  const name = basename(real);
+  return names
+    .filter((entry) => entry.startsWith(`${name}.`))
+    .map((entry) => entry.slice(name.length));
+}
 
 /**
  * `_ledger_archives` without a rollup: the numbered archives, oldest first; other names are not
@@ -72,13 +81,7 @@ export const suffixesOf = (real: string): string[] =>
  * rollup between two.
  */
 export function archivesOf(real: string, fail: Fail = defers): string[] {
-  let suffixes: string[];
-  try {
-    suffixes = suffixesOf(real);
-  } catch (error) {
-    codeOf(error);
-    return fail("defer", "the ledger folder cannot be listed");
-  }
+  const suffixes = suffixesOf(real, fail);
   if (suffixes.some((suffix) => suffix.startsWith(".rollup")))
     fail("defer", "rotated ledger segments");
   if (suffixes.includes(".order") || suffixes.includes(".usage.jsonl"))

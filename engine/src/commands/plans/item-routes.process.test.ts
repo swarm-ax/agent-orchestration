@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { checkCli, d } from "../ledger/harness.process.test.ts";
 import { runPlansItem } from "./entry.ts";
 import { type Case, NOW, plan, runCases } from "./item-harness.process.test.ts";
 
@@ -43,6 +44,20 @@ const historyRepo = plan(["| a | First | pending | #1 | no |  |  |  |  |"]).repl
   "- x\n",
   "- x\n\nRepo: o/r\n",
 );
+
+for (const bits of [0o300, 0o100, 0o000]) {
+  await checkCli(
+    d(
+      `item route scan with plans directory mode ${bits.toString(8)}`,
+      [["item", "p.md", "a", "--state", "done", ...NOW]],
+      {
+        home: { "assets.yaml": HOST, "plans/other.md": waiting("#1") },
+        work: { "p.md": edited("https://github.com/o/r/pull/1") },
+      },
+    ),
+    { mode: { dir: "plans", bits } },
+  );
+}
 
 const cases: Case[] = [
   beside("a forge ref beside a plan without a repo", "#1", waiting("#1")),

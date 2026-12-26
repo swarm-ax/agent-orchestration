@@ -1,4 +1,12 @@
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+} from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { stateSpan, unfenced } from "../../commands-plans/plan-table.ts";
@@ -203,19 +211,26 @@ export function readPlan(
 export type Edit = { result: CommandResult; lines?: readonly string[] | undefined };
 
 /**
- * Decides `work` on an unlocked read first, so every deferral happens before anything is written.
+ * Preflights `work` on an unlocked read before opening the plan lock.
  * Then, under the plan's Items lock (the SQLite file Python takes too), decides it again
  * on the locked read and replaces the plan only when `work` returned new lines.
  */
 export function editPlan(env: PlansEnv, path: string, work: (plan: Plan) => Edit): CommandResult {
   utf8Io(env.env);
-  // Deferrals, the output's encoding included, happen before anything is written.
+  // Check the output's encoding during preflight and again after taking the lock.
   const decided = (plan: Plan): Edit => {
     const edit = work(plan);
     if (edit.result.status === "handled") printable(edit.result.stdout, env.env);
     return edit;
   };
-  decided(viewPlan(path));
+  if (decided(viewPlan(path)).lines !== undefined && process.platform !== "win32") {
+    // Replacing the plan syncs its parent directory after rename, which requires read access.
+    try {
+      accessSync(dirname(path), constants.R_OK);
+    } catch {
+      return deferNow("plan directory cannot be opened for sync");
+    }
+  }
   let release: () => void;
   try {
     release = holdPlanLock(path, env.env);
