@@ -51,7 +51,11 @@ const NATIVE_TESTS = new Set([
   "src/core/policy-native.process.test.ts",
   "src/supervision/classify-native.process.test.ts",
 ]);
-const EXCLUSIVE_TEST = "src/daemon.process.test.ts";
+const EXCLUSIVE_TESTS = new Set([
+  "src/daemon.process.test.ts",
+  // The smoke test snapshots the repository and must not overlap Python-writing tests.
+  "tooling/no-python-bundle-smoke.process.test.ts",
+]);
 
 // Approximate hosted CI test durations in seconds; unmeasured files default to 4.
 const processWeights = new Map([
@@ -176,7 +180,6 @@ const processWeights = new Map([
   ["tooling/evals/adapter.process.test.ts", 7.4],
   ["tooling/guard/hook-native.process.test.ts", 6.0],
   ["tooling/native-build.process.test.ts", 5.0],
-  ["tooling/no-python-bundle-smoke.process.test.ts", 80.7],
   ["tooling/parity/must-native.process.test.ts", 8.6],
   ["tooling/parity/twin/copies.process.test.ts", 12.1],
   ["tooling/parity/twin/engine-call.process.test.ts", 70.5],
@@ -211,9 +214,9 @@ function processShard(paths: string[], shard: string | undefined): string[] {
 
 const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
 const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
-const exclusiveTests = processTests.filter((file) => file === EXCLUSIVE_TEST);
+const exclusiveTests = processTests.filter((file) => EXCLUSIVE_TESTS.has(file));
 const nativeTests = processTests.filter((file) => NATIVE_TESTS.has(file));
-const parallelProcessTests = processTests.filter((file) => file !== EXCLUSIVE_TEST);
+const parallelProcessTests = processTests.filter((file) => !EXCLUSIVE_TESTS.has(file));
 const unitTests = files.filter((file) => !file.endsWith(".process.test.ts"));
 const { values } = parseArgs({ options: { group: { type: "string" }, shard: { type: "string" } } });
 const group = values.group;
@@ -238,10 +241,20 @@ const groups: [string, string[], number][] = [
   ],
   ["exclusive", exclusiveTests, 1],
   ["native", nativeTests, 1],
-  ["references", referenceReaders(files), processConcurrency],
+  [
+    "references",
+    referenceReaders(files.filter((file) => !EXCLUSIVE_TESTS.has(file))),
+    processConcurrency,
+  ],
+  ["references-exclusive", referenceReaders(exclusiveTests), 1],
 ];
 const selected =
-  group === undefined ? groups.slice(0, 3) : groups.filter(([label]) => label === group);
+  group === undefined
+    ? groups.slice(0, 3)
+    : groups.filter(
+        ([label]) =>
+          label === group || (group === "references" && label === "references-exclusive"),
+      );
 if (selected.length === 0 || (group !== undefined && selected[0]?.[1].length === 0)) {
   throw new Error(`No tests selected for --group ${group}`);
 }
