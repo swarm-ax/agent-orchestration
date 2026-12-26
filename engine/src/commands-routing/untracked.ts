@@ -63,7 +63,7 @@ export function selectLadder(given: Ladder, env: RoutingEnv): RoutingResult {
         available: given.pairs,
         implementer: "",
         complexity: "",
-        risk: "",
+        risk: given.risk,
         untracked: true,
         coordination: given.coordination,
       },
