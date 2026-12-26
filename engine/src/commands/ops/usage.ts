@@ -274,7 +274,12 @@ export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandRe
     const parsed = parseArgs(SPEC, argv);
     const { flags, on } = parsed;
     if (on.has("--refresh") && flags.has("--refresh-from")) deferNow("exclusive refresh flags");
-    if (HARNESS_ENV.some((name) => (ctx.env[name] ?? "").trim() !== ""))
+    const from = flags.get("--from");
+    if (
+      from !== "claude" &&
+      from !== "codex" &&
+      HARNESS_ENV.some((name) => (ctx.env[name] ?? "").trim() !== "")
+    )
       deferNow("harness overlay can change the preferences");
     const assetsArg = assetsFile(ctx, flags.get("--assets"));
     const load = loadAssets(fromCwd(ctx.cwd, assetsArg), (file) => {
@@ -286,7 +291,6 @@ export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandRe
       return deferNow("provider layout overlays the preferences");
     if (preference(load.assets, "ledger.usage_enabled") !== true)
       return handled(0, ["ok: usage telemetry disabled (preferences.ledger.usage_enabled)"]);
-    const from = flags.get("--from");
     // Without `--sessions`, Codex is a single-run capture.
     return from === "claude" || (from === "codex" && flags.has("--sessions"))
       ? recordSessions(parsed, ctx, assetsArg, load.assets, from)

@@ -17,6 +17,7 @@ import {
   CFG,
   ENABLED,
   LEDGER,
+  NOW,
   PROJECTS,
   climbAll,
   compare,
@@ -61,6 +62,11 @@ const local = (text: string): Files => ({
 });
 const handled: Scenario[] = [
   { name: "one request", files: session(request("a")) },
+  ...["T3CODE_THREAD_ID", "CODEX_THREAD_ID", "AGENT_ORCHESTRATION_HARNESS"].map((name) => ({
+    name: `capture with ${name}`,
+    files: session(request("a", {}, { usage: usage({ speed: "fast" }) })),
+    env: { [name]: name === "AGENT_ORCHESTRATION_HARNESS" ? "t3" : "thread-1" },
+  })),
   { name: "captured twice", files: session(request("a"), request("b")), runs: 2 },
   { name: "no sessions", files: { [`${PROJECTS}p/notes.txt`]: "x" } },
   {
@@ -369,3 +375,26 @@ const climbing: Scenario[] = [
 await compare(handled);
 await deferAll(deferred, BASE);
 await climbAll(climbing, BASE);
+
+await test("provider and harness layouts defer before writing even with harness signals", () => {
+  for (const section of ["providers: []\n", "harnesses: {}\n"]) {
+    for (const from of ["claude", "codex"]) {
+      const spec = {
+        name: section,
+        files: { ...session(request("a")), [`${CFG}assets.yaml`]: ENABLED + section },
+        env: { T3CODE_THREAD_ID: "thread-1" },
+      };
+      const dir = sandbox(spec);
+      try {
+        const before = snapshot(dir);
+        assert.deepEqual(port(dir, spec, ["--from", from, ...NOW]), {
+          status: "defer",
+          reason: "provider layout overlays the preferences",
+        });
+        assert.deepEqual(snapshot(dir), before);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+});

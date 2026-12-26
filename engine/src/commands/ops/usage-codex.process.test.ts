@@ -54,6 +54,13 @@ const CODEX = ["--from", "codex", "--sessions", "in", ...NOW];
 
 const codex: Scenario[] = [
   { name: "one codex turn, captured twice", files: rollout(turn("t1")), runs: 2 },
+  ...["T3CODE_THREAD_ID", "CODEX_THREAD_ID", "AGENT_ORCHESTRATION_HARNESS"].map((name) => ({
+    name: `capture with ${name}`,
+    files: rollout(
+      event("thread_settings_applied", { thread_settings: { service_tier: "fast" } }) + turn("t1"),
+    ),
+    env: { [name]: name === "AGENT_ORCHESTRATION_HARNESS" ? "t3" : "thread-1" },
+  })),
   { name: "an empty codex sessions folder", files: { "work/in/notes.txt": "x" } },
   {
     name: "codex file names, order and linked files",
