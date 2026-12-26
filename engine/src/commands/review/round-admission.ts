@@ -143,14 +143,28 @@ function verifiedRepo(id: ReturnType<PyObject["get"]>, item: string | undefined)
     : undefined;
 }
 
-function validateIdentity(ref: ReturnType<typeof classify>, row: PyObject) {
+function validateIdentity(
+  ref: ReturnType<typeof classify>,
+  row: PyObject,
+  aliases: ReturnType<typeof repoAliases>,
+) {
   const id = row.get("ref_identity");
   if (ref.forge) {
     if (verifiedRepo(id, ref.item) !== ref.forge.name) h.defer("unverified review history");
-  } else if (
-    isDict(id)
-      ? id.get("kind") === "local" && id.get("local_id") !== ref.raw
-      : ref.raw !== row.get("ref")
+    return;
+  }
+  const repo = aliasRepo(row.get("repo"), aliases);
+  if (
+    ref.item !== undefined ||
+    (row.has("ref_identity")
+      ? !isDict(id) ||
+        id.size !== 4 ||
+        id.get("version") !== 1 ||
+        id.get("kind") !== "local" ||
+        id.get("local_id") !== ref.raw ||
+        repo === null ||
+        aliasRepo(id.get("namespace"), aliases) !== repo
+      : ref.raw !== row.get("ref") || ref.raw.length >= 64)
   )
     h.defer("local ref collision");
 }
@@ -244,7 +258,7 @@ function history(
       !h.isSet(a.selection)
     )
       h.defer("target tip requires network or unported policy");
-    validateIdentity(ref, row);
+    validateIdentity(ref, row, aliases);
   });
   const base = h.named(a.base)?.toLowerCase();
   if (plans.bases.size > 0 && base !== undefined && (!isCommitSha(base) || plans.bases.has(base)))
