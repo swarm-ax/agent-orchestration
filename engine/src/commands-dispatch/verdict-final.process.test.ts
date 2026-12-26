@@ -157,6 +157,17 @@ const cases: Case[] = [
       cap(),
     ),
   }),
+  made({
+    name: "a foreign name declared only on an unrelated branch",
+    ledger: lines(receipt(range), ...rounds(3), round({ repo: "s", ref: "PR-12", ref_identity: undefined }), cap()),
+    prepare(repo) {
+      fetched(repo);
+      const current = repo.git("branch", "--show-current");
+      repo.git("checkout", "-b", "unrelated");
+      repo.commit("AGENTS.md", "## Orchestration\n\n- Repo-name: s\n");
+      repo.git("checkout", current);
+    },
+  }),
   made({ name: "a never preference", files: { "assets.yaml": preferred("never") } }),
   held("an empty preference", { files: { "assets.yaml": preferred("null") } }),
   held("the once preference", { files: { "assets.yaml": preferred("once") } }),
