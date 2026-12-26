@@ -64,7 +64,7 @@ const hasLongInt = (s: string): boolean => {
 const { O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
 let writeSeq = 0;
 
-const trimOpt = (v: string | undefined): string | undefined => pyStrip(v ?? "") || undefined;
+export const trimOpt = (v: string | undefined): string | undefined => pyStrip(v ?? "") || undefined;
 const isRec = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const posInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;

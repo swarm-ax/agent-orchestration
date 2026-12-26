@@ -1,11 +1,11 @@
 import { isAbsolute, resolve } from "node:path";
 
-import { probeOf } from "../commands/board/tick-pools.ts";
 import { assetsPath, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { catalogModels, loadCatalog } from "../reviewer-selection/catalog.ts";
 import { skillFile } from "../skill-dir.ts";
 import type { DiscoveryEnv } from "./discovery-guard.ts";
+import { assetPools } from "./discovery-integrity.ts";
 import { exportPath, profileFor, readExport } from "./discovery-live.ts";
 import { captureProcess } from "./discovery-process.ts";
 
@@ -96,18 +96,13 @@ function configuredCapture(command: unknown, opts: Capture): string | undefined 
 }
 
 function activePools(assets: YamlMap | undefined, kind: string): string[] {
-  const rows = assets?.get("providers");
-  if (!Array.isArray(rows)) return [];
-  const pools = rows.flatMap((row) => {
-    const id = row instanceof Map ? row.get("id") : undefined;
-    return row instanceof Map && typeof id === "string" && probeOf(row, id)?.get("kind") === kind
-      ? [id]
-      : [];
-  });
-  return pools;
+  return assetPools(assets)
+    .pools.filter((pool) => pool.kind === kind)
+    .map((pool) => pool.id);
 }
 function localCodexPool(assets: YamlMap | undefined) {
   const pools = activePools(assets, "codex");
+  if (!pools.length && assetPools(assets).excluded.has("codex")) return undefined;
   return pools.includes("codex") || pools.length === 0
     ? "codex"
     : pools.length === 1

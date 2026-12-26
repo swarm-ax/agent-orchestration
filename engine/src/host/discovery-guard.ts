@@ -91,9 +91,11 @@ export const hasHelpFlag = (argv: readonly string[]): boolean =>
 export const extractFlag = (argv: readonly string[], name: string): string | undefined =>
   scanFlag(argv, name).values.at(-1);
 export const missingCacheAction = (h: string | undefined, env: DiscoveryEnv = {}): string =>
-  hasDiscoveryHook(env)
-    ? `action: call orchestrator_capabilities (unfiltered) to refresh ${h ?? "harness"} discovery automatically, then rerun select`
-    : `action: configure a PostToolUse hook (scripts/orch discover --hook) or set AO_HARNESS_DISCOVERY_FILE to the harness export, or pass --available for this call`;
+  h !== "t3"
+    ? "action: set AO_HARNESS_DISCOVERY_FILE to the harness export or pass --available for this call"
+    : hasDiscoveryHook(env)
+      ? `action: call orchestrator_capabilities (unfiltered) to refresh t3 discovery automatically, then rerun select`
+      : `action: configure a PostToolUse hook (scripts/orch discover --hook) or set AO_HARNESS_DISCOVERY_FILE to the harness export, or pass --available for this call`;
 function issueAction(
   i: DiscoveryIntegrityIssue,
   cmd?: string,

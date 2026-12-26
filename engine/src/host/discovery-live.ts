@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { preference, type YamlMap } from "../core/entry.ts";
@@ -10,6 +11,7 @@ import {
   detectDiscoveryHarness,
   discoveryCachePath,
   readDiscoveryCache,
+  trimOpt,
   type DiscoveryCache,
 } from "./discovery.ts";
 
@@ -73,12 +75,12 @@ function registered(path: string): boolean {
   return false;
 }
 export function hasDiscoveryHook(env: DiscoveryEnv): boolean {
-  const home = env.HOME;
+  const home = env.HOME?.trim();
   return (
     home !== undefined &&
     home !== "" &&
     [
-      join(env.CLAUDE_CONFIG_DIR ?? join(home, ".claude"), "settings.json"),
+      join(trimOpt(env.CLAUDE_CONFIG_DIR) ?? join(home, ".claude"), "settings.json"),
       join(home, ".gemini", "antigravity", "hooks.json"),
       join(home, ".gemini", "config", "hooks.json"),
       join(home, ".antigravity", "hooks.json"),
@@ -91,7 +93,7 @@ export function setupNote(
   assets: YamlMap | undefined,
   h = detectDiscoveryHarness(env),
 ): string {
-  if (h !== "t3") return "";
+  if (h !== "t3" || env._AO_RELEASED === "1") return "";
   const profile = profileFor(assets, h);
   if (exportPath(env) !== undefined || profile?.has("discovery_command") === true) return "";
   try {
@@ -135,7 +137,7 @@ export function staleAdvice(env: DiscoveryEnv, text: string): string {
   ).exec(text);
   if (!match) return text;
   const dir = join(
-    env.XDG_STATE_HOME ?? join(env.HOME ?? "", ".local", "state"),
+    trimOpt(env.XDG_STATE_HOME) ?? join(trimOpt(env.HOME) ?? homedir(), ".local", "state"),
     "agent-orchestration",
     "discovery",
   );

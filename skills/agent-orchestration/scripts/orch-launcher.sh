@@ -618,6 +618,15 @@ engine_only_fail() {
 }
 
 skill_main() {
+  if [ "${1:-}" = discover ] && [ "${2:-}" = --hook ]; then
+    export AO_ENGINE_INSTALL=off
+    (skill_dispatch "$@") >/dev/null 2>&1 || :
+    exit 0
+  fi
+  skill_dispatch "$@"
+}
+
+skill_dispatch() {
   # exec keeps $$: orch.py is this process or the engine's child, never asked to hand off again.
   export AO_PYTHON_CLI="$scripts/orch.py" _AO_LAUNCHER_PID=$$
   unset _AO_NODE_REASON

@@ -280,3 +280,22 @@ void test("timed-out adapter and hook reap their descendant processes", (t) => {
   assert.equal(result.status, 0);
   check();
 });
+
+void test("launcher silently skips hooks without an enabled engine", (t) => {
+  const box = sandbox(t);
+  const script = new URL("../../../skills/agent-orchestration/scripts/orch", import.meta.url)
+    .pathname;
+  for (const options of [{ AO_ENGINE: "python" }, { AO_NATIVE: "0" }, {}, { AO_ENGINE: "" }]) {
+    writeFileSync(
+      box.assets,
+      options.AO_ENGINE === "" ? "preferences:\n  runtime:\n    engine: python\n" : "{}\n",
+    );
+    const result = spawnSync("/bin/sh", [script, "discover", "--hook"], {
+      cwd: box.cwd,
+      env: { ...box.env, AO_ENGINE_INSTALL: "off", ...options },
+      input: "{",
+      encoding: "utf8",
+    });
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, "", ""]);
+  }
+});

@@ -290,8 +290,10 @@ function receiveHook(opts: DiscoverOptions, scope: readonly string[]): DiscoverR
   return silent;
 }
 export function runDiscover(argv: readonly string[], opts: DiscoverOptions): DiscoverResult {
-  if (argv[0] === "--hook" && (argv.length === 1 || (argv.length === 3 && argv[1] === "--assets")))
-    return receiveHook(opts, argv.slice(1));
+  if (argv[0] === "--hook") {
+    const assets = extractFlag(argv, "--assets");
+    return receiveHook(opts, assets === undefined ? [] : ["--assets", assets]);
+  }
   const prepared = prepareDiscovery(argv, opts);
   if ("exitCode" in prepared) return prepared;
   return saveDiscovery(prepared);

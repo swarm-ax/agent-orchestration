@@ -41,7 +41,7 @@ function inferredKind(entry: YamlMap, id: string): string | undefined {
   }
 }
 
-function assetPools(assets: YamlMap | undefined): AssetPools {
+export function assetPools(assets: YamlMap | undefined): AssetPools {
   const pools: { id: string; kind: string | undefined }[] = [];
   const excluded = new Set<string>();
   const byHarness = new Map<string, Set<string>>();

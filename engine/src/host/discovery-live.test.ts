@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 
 import { runDiscover } from "../commands/ops/discover.ts";
 import { prepareBridgeArgv } from "../slice-router/bridge-discovery.ts";
-import { admitDiscovery } from "./discovery-guard.ts";
+import { admitDiscovery, missingCacheAction, staleAdvice } from "./discovery-guard.ts";
 import { readDiscoveryCache } from "./discovery.ts";
 
 function fixture(t: TestContext) {
@@ -127,6 +127,7 @@ void test("check suggests registration only before PostToolUse is configured", (
   const result = admitDiscovery({ ...box, assets: undefined, command: "select", argv: [] });
   assert.equal(result.kind, "held");
   assert.ok(result.stdout.includes("call orchestrator_capabilities"));
+  assert.ok(!missingCacheAction("claude", box.env).includes("orchestrator_capabilities"));
 });
 
 void test("stale advice is emitted once, never for a fresh snapshot or a filtered call", (t) => {
@@ -181,4 +182,41 @@ void test("stale verified offers remain visible to the high-risk omission guard"
   });
   assert.equal(admitted.kind, "admitted");
   assert.deepEqual(admitted.freshCache?.pairs, ["pool:m"]);
+});
+
+void test("hook accepts both assets forms and ignores extra flags", (t) => {
+  const box = fixture(t);
+  const stdin = JSON.stringify({
+    hook_event_name: "PostToolUse",
+    tool_name: "orchestrator_capabilities",
+    tool_response: response,
+  });
+  for (const args of [["--assets=" + box.assets], ["--extra", "--assets", box.assets]]) {
+    assert.deepEqual(runDiscover(["--hook", ...args], { ...box, stdin }), {
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+    });
+    assert.ok(readDiscoveryCache(box.cache));
+    rmSync(box.cache);
+  }
+});
+void test("declared profiles honor pay per use opt-in", (t) => {
+  const box = fixture(t);
+  const ppu = "{id: paid, probe: {kind: claude}, pay_per_use: true}";
+  const capture = () => runDiscover(["--capture", "--harness", "claude"], box);
+  writeFileSync(box.assets, "providers: [" + ppu + "]\n");
+  assert.equal(capture().exitCode, 1);
+  writeFileSync(box.assets, "providers: [" + ppu + ", {id: pool, probe: {kind: claude}}]\n");
+  assert.equal(capture().exitCode, 0);
+  rmSync(box.cache);
+  writeFileSync(box.assets, "preferences: {pay_per_use: ask}\nproviders: [" + ppu + "]\n");
+  assert.equal(capture().exitCode, 0);
+});
+void test("blank state roots fall back to HOME", (t) => {
+  const box = fixture(t);
+  const note = "note: using stale t3 discovery cache\n";
+  const env = { ...box.env, XDG_STATE_HOME: " " };
+  staleAdvice({ ...env, XDG_STATE_HOME: join(box.cwd, ".local", "state") }, note);
+  assert.equal(staleAdvice(env, note), "");
 });

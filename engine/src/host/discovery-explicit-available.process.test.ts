@@ -394,7 +394,7 @@ void test("§5.6: selectItem preserves offlineNote on exit 0 and end-to-end thro
     //    - $CROSS_FAMILY_OFFERS -> exit 0, 0 notes, matches Python
     //    - omitted sibling -> exit 0, matches both Python streams
     //    - invalid flags & args after `--` -> match Python exit 2, 0 notes
-    //    - released check -> one setup note, no cache write
+    //    - released check -> isolated, no discover output, no cache write
     const shimEnv = isoEnv(dir, assets, {
       AO_ENGINE: "ts",
       AO_BIN_PATH: wrapper,
@@ -460,7 +460,7 @@ void test("§5.6: selectItem preserves offlineNote on exit 0 and end-to-end thro
     const relCache = discoveryCachePath({ harness: "t3", env: relEnv });
     const shimCheck = runShim(["check"], relEnv);
     assert.ok(!shimCheck.stdout.includes("discover"), shimCheck.stdout);
-    assert.equal(shimCheck.stderr.split("discover --hook").length, 2, shimCheck.stderr);
+    assert.ok(!shimCheck.stderr.includes("discover"), shimCheck.stderr);
     assert.equal(existsSync(relCache), false);
   });
 });
