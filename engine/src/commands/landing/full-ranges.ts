@@ -7,6 +7,7 @@ import { defer } from "./complex-ref.ts";
 import type { RC } from "./node-reviews.ts";
 import { authorRuns } from "./review-authors.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
+import { reviewDecisions } from "./review-rows-gate.ts";
 
 type Range = { base: string; head: string };
 type Row = rev.Row;
@@ -76,12 +77,14 @@ function outside(git: Git, paths: readonly string[], from: string, to: string) {
       const left = front(git, String(before)),
         right = front(git, String(after));
       if (left === right) continue;
-      const lines = (s: string) => s.split("\n");
+      const lines = (s: string) =>
+        new Set(s.match(pythonRegex(String.raw`[^\n]*\n|[^\n]+`, "g")) ?? []);
+      const beforeLines = lines(left),
+        afterLines = lines(right);
       const keys = new Set<string>();
-      for (const line of [...lines(left), ...lines(right)]) {
+      for (const line of [...beforeLines, ...afterLines]) {
         const k = pythonRegex(String.raw`^([\w.-]+):`).exec(line)?.[1];
-        if (k !== undefined && lines(left).includes(line) !== lines(right).includes(line))
-          keys.add(k);
+        if (k !== undefined && beforeLines.has(line) !== afterLines.has(line)) keys.add(k);
       }
       metadata.push(
         path + " (front matter" + (keys.size ? ": " + [...keys].sort().join(", ") : "") + ")",
@@ -190,7 +193,9 @@ export function fullRanges(rc: RC, rows: Rows, base: string, head: string): Matc
     });
   const first = reviews[0];
   if (!first) return stale(rc, rows, target, paths, open);
-  const pending = open.filter((x) => !reviews.some(([n]) => n === x._position));
+  const pending = open.filter(
+    (x) => x.result !== "clean" && !reviews.some(([n]) => n === x._position),
+  );
   const exactClean = (r: Row) => r.base === base && r.head === head && r.result === "clean";
   const receipt = rc.entries?.some(
     ([, r]) =>
@@ -236,6 +241,18 @@ function classify(rc: RC & { catalog: Catalog }, rows: Rows) {
   const excluded = (r: Row) => runs.has(rev.runKey(r.run_id) ?? "");
   return rows.map((r) => ({ ...r, _implementer_run: excluded(r) }));
 }
+function checkRecovery(rc: RC, reviews: Match["reviews"], target: Range) {
+  const options = rc.pol.lp.options as unknown as rev.ReviewOptions;
+  for (const row of reviewDecisions(reviews, options).blocked) {
+    if (row.base === target.base) continue;
+    const old = range(row);
+    if (preserves(rc.git, old, target) || preserves(rc.git, target, old)) continue;
+    if (rc.pol.lp.options["chain_automatic_merges"] === false && automatic(rc.git, old, target))
+      continue;
+    defer("indirect review recovery");
+  }
+}
+
 // A stale rebase without a matching review still needs Python. Decide before reviews.lock.
 export function checkRanges(context: () => RC & { catalog: Catalog }, input: Row[], a: Row): void {
   const latest = new Map<string | number, Row>();
@@ -258,7 +275,8 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, input: Row
     for (const r of rows) if (r.head !== head) requireLinear(rc.git, String(r.head), head);
   }
   try {
-    fullRanges(rc, classify(rc, rows), base, head);
+    const { reviews } = fullRanges(rc, classify(rc, rows), base, head);
+    checkRecovery(rc, reviews, { base, head });
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
   }
