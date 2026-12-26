@@ -6,6 +6,7 @@ import { isCommitSha } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
 import { given, landCheckCommand, named, oneCall, optStr } from "./command.ts";
 import type { LandArgs } from "./command.ts";
+import { floatRepr, PyFloat } from "./forge/py-json.ts";
 import type { Json } from "./ports.ts";
 import { HOLD, hold, stop } from "./stop.ts";
 import type { LandingStop } from "./stop.ts";
@@ -37,7 +38,15 @@ function dumpString(value: string): string {
 /** `json.dumps(value, sort_keys=True, separators=(",", ":"))` with ASCII escapes. */
 function dumps(value: unknown): string {
   if (typeof value === "string") return dumpString(value);
-  if (typeof value === "number" && !Number.isSafeInteger(value)) throw new Defer("float JSON");
+  if (value instanceof PyFloat) {
+    if (!Number.isFinite(value.value)) throw new Defer("float JSON");
+    return floatRepr(value.value);
+  }
+  if (typeof value === "number") {
+    if (Number.isSafeInteger(value)) return JSON.stringify(value);
+    if (!Number.isFinite(value) || Number.isInteger(value)) throw new Defer("float JSON");
+    return floatRepr(value);
+  }
   if (Array.isArray(value)) return `[${value.map((entry: unknown) => dumps(entry)).join(",")}]`;
   if (!isMap(value)) return JSON.stringify(value);
   const keys = Object.keys(value).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
@@ -45,8 +54,14 @@ function dumps(value: unknown): string {
   return `{${keys.map((key) => `${dumpString(key)}:${dumps(value[key] ?? null)}`).join(",")}}`;
 }
 
+type FingerprintValue =
+  | Json
+  | PyFloat
+  | readonly FingerprintValue[]
+  | { readonly [key: string]: FingerprintValue };
+
 /** `_landing_fingerprint`. */
-export const fingerprint = (value: Json): string =>
+export const fingerprint = (value: FingerprintValue): string =>
   createHash("sha256").update(dumps(value)).digest("hex");
 
 /** The `_Gate` id and item `_landing_inputs` opens for this invocation. */

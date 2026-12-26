@@ -18,14 +18,17 @@ const KEYS = ["repo", "ref", "base", "head", "approval"] as const;
 type RepoCtx = { readonly repo: string | null; readonly aliases: Aliases };
 type Match = readonly [RepoCtx, ReadonlySet<string>, unknown, string];
 type Sh = (r: Row, ok: boolean) => boolean;
-export function yamlToPlain(v: unknown, depth?: number): unknown {
+type ScalarOf = (parent: object, key: string, value: unknown) => unknown;
+export function yamlToPlain(v: unknown, scalar?: ScalarOf, depth?: number): unknown {
   const n = depth ?? 0;
   if (n > 100 || (typeof v === "number" && !Number.isFinite(v))) throw new Defer("bad YAML");
-  if (Array.isArray(v)) return (v as readonly unknown[]).map((x) => yamlToPlain(x, n + 1));
+  const child = (parent: object, key: string, val: unknown) =>
+    yamlToPlain(scalar === undefined ? val : scalar(parent, key, val), scalar, n + 1);
+  if (Array.isArray(v)) return (v as readonly unknown[]).map((x, i) => child(v, String(i), x));
   if (!(v instanceof Map)) return v;
   if (v.has("__proto__")) throw new Defer("__proto__ key");
   const out: Record<string, unknown> = {};
-  for (const [k, val] of v as ReadonlyMap<string, unknown>) out[k] = yamlToPlain(val, n + 1);
+  for (const [k, val] of v as ReadonlyMap<string, unknown>) out[k] = child(v, k, val);
   return out;
 }
 export function validPolicyRef(ref: string): boolean {

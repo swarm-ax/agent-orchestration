@@ -1,5 +1,6 @@
 // Assets lookup and tolerant loading, matching def_assets and _read_assets (without
 // validation) in skills/agent-orchestration/scripts/orch_assets.py. I/O is injected.
+import { markDecimal } from "./yaml-decimals.ts";
 import { parseYaml, strip } from "./yaml.ts";
 import type { YamlMap, YamlValue } from "./yaml.ts";
 
@@ -27,13 +28,20 @@ export function assetsPath(
   return `${home.slice(0, end)}/${DEFAULT_ASSETS}`;
 }
 
+export { isWholeDecimal } from "./yaml-decimals.ts";
+
 /** A missing file or an empty document yields an empty mapping; other top-level values fail. */
 export function parseAssets(
   text: string,
   path: string,
   plain?: (text: string) => void,
+  trackDecimals = false,
 ): AssetsLoad {
-  const assets = parseYaml(text, plain === undefined ? {} : { plain });
+  const options = {
+    ...(plain === undefined ? {} : { plain }),
+    ...(trackDecimals ? { wholeDecimal: markDecimal } : {}),
+  };
+  const assets = parseYaml(text, options);
   if (assets === null) return { ok: true, assets: new Map() };
   if (assets instanceof Map) return { ok: true, assets };
   return { ok: false, reason: "not-a-mapping", message: `${path}: expected a top-level mapping` };

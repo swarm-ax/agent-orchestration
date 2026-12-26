@@ -2,14 +2,20 @@
 import { readFileSync } from "node:fs";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
-import { GIT_TIMEOUT_CODE, runGit, spawnExec, type YamlMap } from "../../core/entry.ts";
+import { assetsPath, GIT_TIMEOUT_CODE, runGit, spawnExec, type YamlMap } from "../../core/entry.ts";
 import * as rev from "../review/entry.ts";
 import { Defer, defer, nowIso, installedVersion } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import { defaultClosing } from "./node-reviews.ts";
-import { repoOf, retroField } from "./tip-policy-fields.ts";
+import {
+  modelsField,
+  repoOf,
+  retroField,
+  tipFamilies,
+  type TipCatalog,
+} from "./tip-policy-fields.ts";
 type Env = p9a.NodeLandingEnv;
 type Emit = (l: string) => void;
 const PL = "Land Implement Review PR Evidence Verification Checkpoints Conversations";
@@ -155,23 +161,37 @@ function extendedField(k: string, raw: string, hasLanes: boolean): ld.Json {
   }
   return defer(`tip ${k}`);
 }
-function tipFields(p: ReturnType<typeof rev.policyAtCommit>): ld.TipPolicy {
+type Families = () => ReadonlySet<string>;
+const defaultTipCatalog = (o: Env): TipCatalog => ({
+  assetsPath: assetsPath(o.env, o.env["HOME"] ?? ""),
+});
+
+function tipFields(p: ReturnType<typeof rev.policyAtCommit>, families: Families): ld.TipPolicy {
   if (!p.found) return ET;
   if (p.invalidFields.has("Skill-version")) defer("Skill-version");
   const parsed: Record<string, ld.Json> = {};
   for (const [k, raw] of p.fields) {
     const sig = k === "Review-signal" && ld.reviewSignal(raw) !== undefined;
     if (PLAIN.has(k) || sig || CH[k]?.split(" ").includes(raw) === true) parsed[k] = raw;
-    else parsed[k] = extendedField(k, raw, p.fields.has("Retro lanes"));
+    else if (k === "Models") {
+      if (p.warnings.length > 0 || p.errors.length > 0) return defer("tip Models");
+      parsed[k] = modelsField(raw, families());
+    } else parsed[k] = extendedField(k, raw, p.fields.has("Retro lanes"));
   }
   const [errors, invalidFields] = [[...p.errors], [...p.invalidFields]];
   const r = { errors, invalidFields, sourceRel: p.source ?? null };
   return { ...ET, ...r, fields: Object.fromEntries(p.fields), parsed };
 }
 
-function readTip(d: string, t: string, g: rev.Git, to: boolean): ld.TipPolicy | null {
+function readTip(
+  d: string,
+  t: string,
+  g: rev.Git,
+  to: boolean,
+  families: Families,
+): ld.TipPolicy | null {
   try {
-    return tipFields(rev.policyAtCommit(d, t, g));
+    return tipFields(rev.policyAtCommit(d, t, g), families);
   } catch (e) {
     if (!(e instanceof f.PyValueError)) throw e;
     if (to && g(["cat-file", "-t", t]).code === GIT_TIMEOUT_CODE) throw new ld.LandingTimeout("t");
@@ -179,10 +199,16 @@ function readTip(d: string, t: string, g: rev.Git, to: boolean): ld.TipPolicy | 
   }
 }
 
-export function nodeTargetReader(o: Env, root: string, as: YamlMap, emit: Emit): ld.TargetReader {
+export function nodeTargetReader(
+  o: Env,
+  root: string,
+  as: YamlMap,
+  emit: Emit,
+  families: Families = () => tipFamilies(defaultTipCatalog(o)),
+): ld.TargetReader {
   const git = ld.faithfulGit(nodeCheckoutGit(o, root), root);
   const rem = f.remotePorts({ exec: o.exec ?? spawnExec, git, root, env: o.env });
-  const tipPolicy = (t: string) => readTip(root, t, git, true);
+  const tipPolicy = (t: string) => readTip(root, t, git, true, families);
   const ports = { ...rem, readState: nodeReadJson(o.env, o.cwd), tipPolicy };
   return ld.targetReader({ git, root, assets: as, emit, ports });
 }
@@ -191,6 +217,7 @@ export type NodePreflightFactsOptions = Record<"repoDir" | "ledgerPath", string>
   assets: YamlMap;
   emit: Emit;
   full?: boolean;
+  catalog?: TipCatalog;
   decidedAssets?: f.DecidedAssets;
   closing?: f.ClosingPorts;
   onPrepared?: (pf: f.LandingPreflight) => void;
@@ -221,11 +248,12 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
       closingIssues: p9a.f1ClosingIssues(o),
     };
   };
-  const sel = () => tipFields(rev.selectedPolicy(d, true, { ...env })[1]);
+  const families = () => tipFamilies(opts.catalog ?? defaultTipCatalog(o));
+  const sel = () => tipFields(rev.selectedPolicy(d, true, { ...env })[1], families);
   const st = (a: ld.LandArgs) =>
     p9a.nodeStatusPorts(o, a, opts.closing ?? defaultClosing(o, lp, d));
   return {
-    target: nodeTargetReader(o, d, as, out),
+    target: nodeTargetReader(o, d, as, out, families),
     reconcileMergedReceipt: (a) => f.reconcileMergedGithubReceipt(st(a), a, d),
     prepare: (a, once, saved) => {
       const r = f.preparedLanding({ range: range(a), git: prepGit, repoDir: d }, a, once, saved);
@@ -237,7 +265,7 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     realpath: (p) => files.realpath(f.expandUser(p, env)),
     checkoutCompatibility: () => ({ warnings: [], hold: rev.compatibility(d, { ...env }) ?? null }),
     reviewOptions: (p) => rev.reviewOptions({ map: as, text: "" }, p) as ld.JsonObject,
-    identityPolicy: (t) => (t === null ? sel() : readTip(d, t, git, false))?.parsed ?? {},
+    identityPolicy: (t) => (t === null ? sel() : readTip(d, t, git, false, families))?.parsed ?? {},
   };
 }
 

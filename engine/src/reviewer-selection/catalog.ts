@@ -5,6 +5,8 @@
 import { readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
+import { PyFloat } from "../commands/landing/forge/py-json.ts";
+import { isWholeDecimal, markDecimal } from "../core/yaml-decimals.ts";
 import { parseYaml, strip } from "../core/yaml.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { Defer, casefold, norm } from "./text.ts";
@@ -13,6 +15,15 @@ import { Defer, casefold, norm } from "./text.ts";
 export type Catalog = YamlMap;
 /** A catalog model entry as `orch_assets` loads it (`id`, `family`, `rating`, `aliases`, ...). */
 export type CatalogModel = YamlMap;
+
+export function catalogScalar(parent: object, key: string, value: unknown): unknown {
+  return typeof value === "number" && isWholeDecimal(parent, key) ? new PyFloat(value) : value;
+}
+
+function copyField(target: YamlMap, source: YamlMap, key: string, value: YamlValue): void {
+  target.set(key, value);
+  markDecimal(target, key, isWholeDecimal(source, key));
+}
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789-";
@@ -70,13 +81,13 @@ export function modelNames(model: CatalogModel): string[] {
 
 function copy(source: YamlMap): YamlMap {
   const out: YamlMap = new Map();
-  for (const [key, value] of source) out.set(key, value);
+  for (const [key, value] of source) copyField(out, source, key, value);
   return out;
 }
 
 /** `{**target, **source}`, written into `target`. */
 function overlay(target: YamlMap, source: YamlMap): YamlMap {
-  for (const [key, value] of source) target.set(key, value);
+  for (const [key, value] of source) copyField(target, source, key, value);
   return target;
 }
 
@@ -149,7 +160,7 @@ function mergeRefusalPatterns(cat: YamlMap, extra: YamlValue | undefined): YamlV
     const previous = textList(base.has(key) ? base.get(key) : []);
     const added = textList(patterns);
     const both = previous !== undefined && added !== undefined;
-    base.set(key, both ? unique([...previous, ...added]) : patterns);
+    copyField(base, extra, key, both ? unique([...previous, ...added]) : patterns);
   }
   return base;
 }
@@ -201,7 +212,7 @@ function mergeModels(cat: YamlMap, loc: YamlMap): YamlValue[] {
       model.set("coordinator", true);
     } else if (previous.has("coordinator") && !model.has("coordinator")) {
       model = copy(model);
-      model.set("coordinator", previous.get("coordinator") ?? null);
+      copyField(model, previous, "coordinator", previous.get("coordinator") ?? null);
     }
     byId.set(key, model);
   }
@@ -218,7 +229,12 @@ function merge(cat: YamlMap, loc: YamlMap): Catalog {
   );
   merged.set("index_versions", versions);
   if (loc.has("refusal_patterns"))
-    merged.set("refusal_patterns", mergeRefusalPatterns(cat, loc.get("refusal_patterns")));
+    copyField(
+      merged,
+      loc,
+      "refusal_patterns",
+      mergeRefusalPatterns(cat, loc.get("refusal_patterns")),
+    );
   if (truthy(loc.get("emergency_efforts")))
     merged.set(
       "emergency_efforts",
@@ -231,7 +247,7 @@ function merge(cat: YamlMap, loc: YamlMap): Catalog {
     const quirks = loc.get("quirks") ?? null;
     const own = cat.get("quirks");
     const base: YamlMap = own instanceof Map ? copy(own) : new Map();
-    merged.set("quirks", quirks instanceof Map ? overlay(base, quirks) : quirks);
+    copyField(merged, loc, "quirks", quirks instanceof Map ? overlay(base, quirks) : quirks);
   }
   merged.set("models", mergeModels(cat, loc));
   return merged;
@@ -243,10 +259,11 @@ export function loadCatalog(
   assetsPath: string,
   readLocal = (path: string): string | undefined => readText(path, true),
 ): Catalog {
-  const cat = parseYaml(readText(catalogPath, false) ?? "");
+  const options = { wholeDecimal: markDecimal };
+  const cat = parseYaml(readText(catalogPath, false) ?? "", options);
   if (!(cat instanceof Map)) return defer("the catalog is not a mapping");
   for (const model of catalogModels(cat)) model.set("_review_vouched", true);
   const localText = readLocal(resolve(dirname(resolve(assetsPath)), "catalog.local.yaml"));
-  const loc = localText === undefined ? undefined : parseYaml(localText);
+  const loc = localText === undefined ? undefined : parseYaml(localText, options);
   return loc instanceof Map ? merge(cat, loc) : cat;
 }
