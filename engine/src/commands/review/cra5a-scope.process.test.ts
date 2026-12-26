@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { makeBox, makeRepo, NOW, pinUuid, runPython } from "./cra5a-fixtures.process.test.ts";
+import { runReviewRoundCommand } from "./review-round-cli.ts";
+
+const forge = "github.com/acme/widget#1";
+const self = ["--self", "--run-id", "s1"];
+const json = (value: object) => JSON.stringify(value) + "\n";
+function setup() {
+  const { cwd, git, base, head } = makeRepo();
+  const { tsLedger, assets, env, gitCalls } = makeBox();
+  const flags = ["--repo-dir", cwd, "--assets", assets, "--ledger", tsLedger, "--now", NOW];
+  const seed = (ref: string) => {
+    const py = runPython(cwd, ["--ref", ref, "--self", "--run-id", "p1", ...flags], env);
+    assert.equal(py.rc, 0, py.stdout);
+  };
+  function compare(ref: string, args: string[], reason?: string, allowGit = false) {
+    const argv = ["--ref", ref, ...args, ...flags];
+    const before = readFileSync(tsLedger);
+    const py = runPython(cwd, argv, env);
+    const expected = readFileSync(tsLedger);
+    writeFileSync(tsLedger, before);
+    const calls = gitCalls().length;
+    const result = runReviewRoundCommand(argv, { cwd, env });
+    if (reason !== undefined) {
+      assert.deepEqual(
+        result,
+        { status: "defer", reason },
+        py.stdout + " " + JSON.stringify(result),
+      );
+      assert.deepEqual(readFileSync(tsLedger), before);
+      if (!allowGit) assert.equal(gitCalls().length, calls);
+    } else {
+      assert.equal(py.rc, 0, py.stdout);
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, py.rc);
+      assert.equal(result.stdout, py.stdout);
+      assert.deepEqual(readFileSync(tsLedger), expected);
+    }
+    return py;
+  }
+  return { cwd, git, base, head, seed, compare, tsLedger };
+}
+const prior = {
+  event: "self-review",
+  repo: "other",
+  run_id: "p1",
+  ref: "github.com/acme/other#1",
+  ref_identity: {
+    version: 1,
+    kind: "pr",
+    authority: "github.com",
+    repo_path: "acme/other",
+    item_id: "1",
+    proof: { fetch: "github.com/acme/other" },
+  },
+};
+for (const witness of [true, false]) {
+  for (const args of [self, ["--cap"]]) {
+    void test(
+      (witness ? "ID14a commit witness " : "ID14b unrelated self-review ") + args[0],
+      () => {
+        const { compare, tsLedger, head } = setup();
+        writeFileSync(tsLedger, json(witness ? { ...prior, head } : prior));
+        const py = compare(forge, args, "mixed review ref spellings");
+        if (witness) assert.equal(py.rc, 3, py.stdout);
+      },
+    );
+  }
+}
+for (const kind of ["fork", "rename"]) {
+  void test("ID14c same-project history in " + kind, (t) => {
+    pinUuid(t);
+    const { cwd, git, seed, compare } = setup();
+    if (kind === "fork") {
+      git("remote", "set-url", "origin", "https://github.com/user/widget.git");
+      git("remote", "add", "upstream", "https://github.com/acme/widget.git");
+    } else {
+      for (const name of ["other", "widget"]) {
+        writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: " + name + "\n");
+        git("commit", "-am", "Rename to " + name);
+        git("remote", "set-url", "origin", "https://github.com/acme/" + name + ".git");
+      }
+    }
+    seed(forge);
+    const py = compare(forge, self);
+    assert.ok(
+      py.stdout.includes("self-review: 2/2") && !py.stdout.includes("advisory:"),
+      py.stdout,
+    );
+  });
+}
+for (const mode of ["self", "cap", "range", "unrelated"]) {
+  void test("ID15 local plan " + mode, (t) => {
+    pinUuid(t);
+    const { git, base, head, tsLedger, compare } = setup();
+    git("update-ref", "refs/remotes/origin/main", base);
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    git("commit", "--allow-empty", "-m", "extend plan");
+    const tip = git("rev-parse", "HEAD");
+    const control = mode === "unrelated";
+    const ref = control ? "plan-old" : "plan-x";
+    const common = {
+      repo: "widget",
+      ref,
+      base: control ? head : base,
+      head: control ? tip : head,
+      ref_identity: { version: 1, kind: "local", namespace: "widget", local_id: ref },
+    };
+    writeFileSync(
+      tsLedger + (control ? ".archive-0000000000000001" : ""),
+      json({ ...common, event: "implementation", run_id: "i1" }) +
+        json({ ...common, event: "review-round", run_id: "r1", result: "clean" }),
+    );
+    const args =
+      mode === "range"
+        ? ["--cap", "--base", base, "--head", tip]
+        : mode === "cap"
+          ? ["--cap"]
+          : self;
+    const py = compare(
+      forge,
+      args,
+      control ? undefined : "unported review history",
+      mode !== "range",
+    );
+    if (!control) {
+      assert.equal(py.rc, 3, py.stdout);
+      assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
+    }
+  });
+}
+for (const kind of ["unverified", "namespace", "valid"]) {
+  void test("ID16 local identity " + kind, (t) => {
+    pinUuid(t);
+    const { tsLedger, seed, compare } = setup();
+    if (kind === "valid") seed("PR-1");
+    else if (kind === "unverified") seed("PR 1");
+    else
+      writeFileSync(
+        tsLedger,
+        json({
+          event: "self-review",
+          repo: "widget",
+          ref: "PR-1",
+          run_id: "p1",
+          ref_identity: {
+            version: 1,
+            kind: "local",
+            namespace: "other",
+            local_id: "PR-1",
+            external: "unverified",
+          },
+        }),
+      );
+    const py = compare("PR-1", self, kind === "valid" ? undefined : "local ref collision");
+    assert.ok(
+      py.stdout.includes(kind === "valid" ? "self-review: 2/2" : "shadow=unresolved"),
+      py.stdout,
+    );
+  });
+}
+for (const label of ["pr_1", "PR 001", "pr#1", "item"]) {
+  void test("ID17a short form or padded item " + label, () => {
+    const { tsLedger, compare } = setup();
+    writeFileSync(
+      tsLedger,
+      json({
+        ...prior,
+        ref: label,
+        ref_identity: label === "item" ? { ...prior.ref_identity, item_id: "001" } : undefined,
+      }),
+    );
+    compare(forge, self, "mixed review ref spellings");
+  });
+}
+void test("ID17b identity without a ref", () => {
+  const { tsLedger, compare } = setup();
+  writeFileSync(
+    tsLedger,
+    json({
+      ...prior,
+      ref: undefined,
+      ref_identity: {
+        ...prior.ref_identity,
+        repo_path: "acme/widget",
+        proof: { fetch: "github.com/acme/widget" },
+      },
+    }),
+  );
+  assert.equal(compare(forge, self, "unported review history").rc, 3);
+});
