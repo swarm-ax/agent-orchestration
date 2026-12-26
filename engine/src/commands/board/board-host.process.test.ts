@@ -156,19 +156,19 @@ const adversarial: Spec[] = [
     name: "ledger that is not UTF-8",
     plans: PLANS,
     home: { "ledger.jsonl": '{"event": "select", "x": "\xff"}\n' },
-    defers: "handler failed: the ledger is not UTF-8",
+    defers: "the ledger is not UTF-8",
   },
   {
     name: "rotated ledger",
     plans: PLANS,
     home: { "ledger.jsonl": "", "ledger.jsonl.rollup.json": "{}" },
-    defers: "handler failed: rotated ledger segments",
+    defers: "rotated ledger segments",
   },
   {
     name: "split ledger setting",
     assets: "preferences: {ledger: {layout: split}}\n",
     plans: PLANS,
-    defers: "handler failed: ledger.layout needs Python",
+    defers: "ledger.layout needs Python",
   },
   {
     name: "recent model event",
