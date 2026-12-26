@@ -284,25 +284,25 @@ function explicitAdvisory(
     disc.isDiscoveryCacheFresh(ctx.ex, { now: ctx.now, assets: ctx.assets })
       ? ctx.ex
       : undefined;
-  const rev =
-    impl !== undefined &&
-    ((cmd === "select" && (role === undefined || role === "reviewer")) ||
-      (cmd === "escalate" && role === "reviewer"));
   const implExcl =
-    rev && freshVerified !== undefined
+    cmd === "escalate" && role === "reviewer" && impl !== undefined && freshVerified !== undefined
       ? implementerOnlyPools(freshVerified, impl, ctx.canon, ctx.assetsFile)
       : [];
-  const res = checkDiscoveryIntegrity({
-    assets: ctx.assets,
-    existingCache: ctx.ex,
-    now: ctx.now,
-    harness: ctx.h,
-    offeredPairs,
-    excludeProviders: [...ctx.excl, ...extraExcl, ...implExcl],
-    canonicalProvider: ctx.canon,
-    explicitAdvisory: true,
-  });
-  const issue = res.ok ? undefined : res.issues[0];
+  // Python select uses the explicit offers without reporting omissions from discovery.
+  const res =
+    cmd === "select"
+      ? undefined
+      : checkDiscoveryIntegrity({
+          assets: ctx.assets,
+          existingCache: ctx.ex,
+          now: ctx.now,
+          harness: ctx.h,
+          offeredPairs,
+          excludeProviders: [...ctx.excl, ...extraExcl, ...implExcl],
+          canonicalProvider: ctx.canon,
+          explicitAdvisory: true,
+        });
+  const issue = res?.ok === false ? res.issues[0] : undefined;
   const act =
     issue !== undefined ? issueAction(issue, cmd, ctx.cross ? ctx.path : undefined, fromSpec) : "";
   return admitWith(event, {

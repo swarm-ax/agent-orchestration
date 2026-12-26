@@ -204,7 +204,9 @@ void test("differential: orch_cli.build_parser().parse_args over every flag of t
           errText += s;
         },
       });
-      if (pyStatus === "ok" && (res.status !== "run" || !errText.startsWith("note:")))
+      const command = head.startsWith("-") ? argv[2] : head;
+      const stderrMatches = command === "select" ? errText === "" : errText.startsWith("note:");
+      if (pyStatus === "ok" && (res.status !== "run" || !stderrMatches))
         failures.push(
           `BRIDGE FALSE PASS: ${label} :: ${argv.join(" ")} (status=${res.status}, err=${errText})`,
         );

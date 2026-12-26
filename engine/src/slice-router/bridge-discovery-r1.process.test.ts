@@ -404,8 +404,7 @@ void test("F2: hold action with --assets X carries shell-quoted --assets X and r
         );
         assert.equal(regAdv.status, dropPy.status, `${engine} ${eLabel} reg: ${regAdv.stdout}`);
         assert.equal(regAdv.stdout, dropPy.stdout);
-        assert.ok(regAdv.stderr.startsWith("note:"), regAdv.stderr);
-        assert.ok(regAdv.stderr.includes("codex"), regAdv.stderr);
+        assert.equal(regAdv.stderr, dropPy.stderr);
         const discHeld = runEntry(
           entry,
           ["discover", "--from", dropFile, "--assets", fx.custom],
