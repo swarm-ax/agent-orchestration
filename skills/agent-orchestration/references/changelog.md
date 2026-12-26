@@ -1,5 +1,16 @@
 # Orchestrator changelog
 
+## 0.146.2
+
+- Capture harness model discovery from Codex, configured local commands, MCP tool hooks, or a declared single-provider profile without transcribing the model list.
+- Refresh a missing discovery cache on the selection bridge and invalidate it when native failure recording reports a provider or model availability error.
+- Port the plain `defer` gate verdict (`defer` for implementer, reviewer stages 1-3, and orchestrator without `--pool-busy`, `--user-hold`, `--plan`, `--ui`, `--prefer-family`, `--below-tier`, `--catalog`, or `--full`) to the TypeScript engine using `recordGate` via a narrow `deferGatePorts` adapter (with optional `Gate.inputDigest` and two `SC6001` array-copy fixes in `gate-state.ts`/`state-files.ts`); reuse `blankPathOption` for blank `--assets`/`--ledger`, reuse `ladder.ts:buildLadder`, and anchor relative `--ledger` to `env.cwd`. `--user-hold`, `--pool-busy`, and unmodelled forms continue deferring to Python before any write (Part of #618).
+- Resolve the installed skill catalog when the native engine verifies dispatch receipts and reviews, so the binary works without its build checkout (Part of #618).
+- Port read-only `prod-check` decisions to the TypeScript engine, including successful verification against the fetched remote default branch. Python still records production holds and resolves pending gate entries (part of #618).
+- Native reviewer selection recognizes prior shorthand receipts and verified pull request history when checking the review cap.
+- Bound the usage rows retained by the TypeScript engine for `history --role orchestrator --context --last N` while preserving ledger order and full validation.
+- Pin the verified engine 0.146.1 binaries and Node 26 bundle.
+
 ## 0.146.1
 
 - Preload `LedgerSnapshot` outside `reviews.lock.sqlite` and validate the lock-entry delta fail-closed via `refresh_locked_scope(core, inv)` and `LedgerSnapshot.advance_if_unaffected(store, inv)` in `review-round`.
