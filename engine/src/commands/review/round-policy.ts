@@ -190,7 +190,10 @@ const older = (left: readonly string[], right: readonly string[]): boolean =>
 
 /** `report_compatibility(root, gate=True)`: the hold, else undefined; it prints no warning here. */
 export function compatibility(root: string, env?: NodeJS.ProcessEnv): string | undefined {
-  const [, policy] = selectedPolicy(root, false, env);
+  return policyCompatibility(selectedPolicy(root, false, env)[1]);
+}
+
+export function policyCompatibility(policy: Policy): string | undefined {
   if (!policy.found) return undefined;
   for (const [key, raw] of policy.fields)
     if (Object.hasOwn(PROCESS_MAPS, key) && typed(key, raw)?.[1] === true)

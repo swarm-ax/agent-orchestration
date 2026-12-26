@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+
+import {
+  fixture,
+  jsonLine,
+  provenRound,
+  pythonSelect,
+  taken,
+  type Box,
+} from "../../tooling/parity/select-journal-fixture.ts";
+import { writeGuard } from "../slice-router/wrote.ts";
+import { runSelect } from "./entry.ts";
+
+const ref = "github.com/acme/orchard#7";
+const offers = "claude:claude-sonnet-5-5,codex:gpt-6-2-sol";
+const high = '- High risk: src/**\n- Review-options: {"cross_family_high_risk":true}\n';
+const git = (b: Box, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args], {
+    cwd: b.work,
+    env: b.env.env,
+    encoding: "utf8",
+  }).trim();
+
+type Example = {
+  name: string;
+  policy?: string;
+  path?: string;
+  final?: "open" | "reserved" | "absent";
+  floor?: boolean;
+  moved?: boolean;
+  stale?: boolean;
+  risk?: string;
+  extra?: string[];
+  reason?: string;
+  marker?: string;
+  race?: boolean;
+  implicit?: boolean;
+  named?: boolean;
+  exit?: number;
+};
+function checkout(b: Box, spec: Example) {
+  const commit = (file: string, body: string) => {
+    writeFileSync(join(b.work, file), body);
+    git(b, "add", ".");
+    git(b, "commit", "-qm", "test");
+    return git(b, "rev-parse", "HEAD");
+  };
+  const policy = "## Orchestration\n\n- Repo-name: orchard\n";
+  const first = commit("AGENTS.md", policy + (spec.policy ?? ""));
+  git(b, "checkout", "-qb", "feature");
+  writeFileSync(join(b.work, "AGENTS.md"), policy);
+  mkdirSync(join(b.work, "src"));
+  const fork = commit("other", "work");
+  const head = commit(spec.path ?? "src/code", "change");
+  git(b, "checkout", "-q", "--detach", first);
+  const tip = spec.moved === true ? commit("target", "new") : first;
+  git(b, "checkout", "-q", "feature");
+  git(b, "update-ref", "refs/remotes/origin/main", tip);
+  git(b, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  return { base: spec.stale === true ? fork : tip, head };
+}
+function exercise(b: Box, spec: Example) {
+  const { base, head } = checkout(b, spec);
+  const { ref_identity } = provenRound(0);
+  const cap = {
+    event: "review-cap",
+    ref,
+    repo: "orchard",
+    ref_identity,
+    decision: "final-review",
+    ...(spec.final === "reserved" ? { worker_run: "claimed" } : {}),
+  };
+  const start = spec.final && spec.final !== "absent" ? jsonLine(cap) : "";
+  writeFileSync(b.ledger, start);
+  const args = [
+    ...(spec.implicit === true ? [] : ["--role", "reviewer"]),
+    "--ref",
+    ref,
+    ...(spec.implicit === true ? [] : ["--repo-dir", "."]),
+    "--implementer",
+    "claude-opus-5-5",
+    "--complexity",
+    "trivial",
+    "--risk",
+    spec.risk ?? "low",
+    "--available",
+    offers,
+    "--base",
+    base,
+    "--head",
+    head,
+    ...(spec.final ? ["--final-review"] : []),
+    ...(spec.floor === true
+      ? []
+      : ["--run-id", spec.named === true ? "review-" + head + "-1" : "turn-1"]),
+    ...(spec.extra ?? []),
+  ];
+  const p = pythonSelect(b, args);
+  assert.equal(
+    p.status,
+    spec.exit ?? (spec.final === "reserved" || spec.final === "absent" ? 3 : 0),
+    p.stdout + p.stderr,
+  );
+  if (spec.marker !== undefined) assert.ok(p.stdout.includes(spec.marker), p.stdout);
+  const expected = taken(b, start, { exit: p.status, stdout: p.stdout, stderr: p.stderr });
+  if (spec.race === true)
+    b.env.selectHooks = {
+      beforeLock: () => git(b, "update-ref", "refs/remotes/origin/main", head),
+    };
+  const result = runSelect(args, b.env);
+  if (spec.reason !== undefined) {
+    assert.deepEqual(result, { kind: "defer", reason: spec.reason });
+    assert.equal(readFileSync(b.ledger, "utf8"), start);
+    assert.equal(writeGuard(["select", ...args]), undefined);
+    return;
+  }
+  assert.equal(result.kind, "handled", JSON.stringify(result));
+  assert.deepEqual(
+    taken(b, start, { exit: result.exitCode, stdout: result.stdout, stderr: result.stderr }),
+    expected,
+  );
+}
+const examples: Example[] = [
+  { name: "ordinary range" },
+  {
+    name: "semicolon in parenthesized glob requires independent review",
+    policy: high.replace("src/**", "src/(a;b)"),
+    path: "src/(a;b)",
+    marker: "risk promoted",
+  },
+  {
+    name: "semicolon in backtick glob promotes final review",
+    policy: high.replace("src/**", "docs/**; src/`a;b`"),
+    path: "src/`a;b`",
+    final: "open",
+    marker: "risk promoted",
+  },
+  {
+    name: "semicolon in parenthesized class does not expose a glob",
+    policy: high.replace("src/**", "class:billing (foo; src/**; bar)"),
+  },
+  {
+    name: "semicolon in backtick class does not expose a glob",
+    policy: high.replace("src/**", "class:billing `foo; src/**; bar`; docs/**"),
+  },
+  {
+    name: "semicolon in glob with only same-family offers",
+    policy: high.replace("src/**", "src/(a;b)"),
+    path: "src/(a;b)",
+    extra: ["--exclude-provider", "codex"],
+    exit: 2,
+    reason: "target needs an independent reviewer",
+  },
+  { name: "nonmatching rule", policy: "- High risk: docs/**\n" },
+  { name: "stale final uses checkout policy", final: "open", stale: true, policy: high },
+  { name: "final floor without a decision", final: "absent", floor: true },
+  {
+    name: "overridden final with short prefix",
+    extra: ["--fi", "--ba=bad"],
+    final: "open",
+    reason: "select review target needs Python",
+  },
+  {
+    name: "invalid target policy",
+    policy: "- Review-options: broken\n",
+    reason: "unresolved review target",
+  },
+  { name: "implicit reviewer floor", implicit: true, floor: true },
+  { name: "implicit final with named observation", implicit: true, final: "open", named: true },
+  { name: "recheck target under lock", race: true, reason: "unresolved review target" },
+  { name: "risk promotion before cap", policy: high, final: "reserved", marker: "risk promoted" },
+  {
+    name: "target review unavailable",
+    extra: ["--head", "0".repeat(40)],
+    reason: "unresolved review target",
+  },
+  {
+    name: "unsupported correction",
+    policy: '- Review-options: {"post_cap_fix_review":"once"}\n',
+    final: "open",
+    reason: "final review correction policy",
+  },
+  {
+    name: "exclusions remove independent review",
+    policy: high,
+    extra: ["--exclude-provider", "codex"],
+    exit: 2,
+    reason: "target needs an independent reviewer",
+  },
+  {
+    name: "below floor after promotion",
+    policy: high,
+    extra: ["--complexity", "standard"],
+    reason: "no reviewer meets the tier",
+  },
+  { name: "repeated final switch and short form", extra: ["--fi"], final: "open" },
+  {
+    name: "unsupported revision",
+    extra: ["--head", "HEAD"],
+    reason: "select review target needs Python",
+  },
+  { name: "fresh target promotes and filters", policy: high, marker: "risk promoted" },
+  { name: "already high target still filters", policy: high, risk: "high" },
+  { name: "stale target only promotes", policy: high, stale: true, marker: "risk promoted" },
+  { name: "final without decision", final: "absent" },
+  { name: "reserved worker is not verification", final: "reserved" },
+  { name: "unclaimed final", final: "open" },
+  { name: "final floor", final: "open", floor: true },
+  { name: "moved target resolves base", final: "open", moved: true, marker: "review base:" },
+  { name: "promoted final records families", final: "open", policy: high },
+  { name: "exclusion with range", extra: ["--exclude-provider=claude"] },
+];
+for (const spec of examples)
+  await test("select target " + spec.name, () => fixture((b) => exercise(b, spec)));

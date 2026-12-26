@@ -13,6 +13,7 @@ import { deferPlanChain, type Item, itemOf, transferTip } from "./select-subject
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export type HeldCall = {
+  range?: { final: boolean } | undefined;
   checkedPlan?: string;
   ref: string;
   repo?: string;
@@ -47,6 +48,16 @@ function budgetRows(rounds: Scan["rounds"], ref: string): Scan["rounds"] {
   return rounds.map((row) => new Map(row).set("ref", ref));
 }
 
+/** select does not verify a previous dispatch. Only an unbound final slot is open. */
+function unclaimed(caps: Scan["rounds"]): boolean {
+  const decision = caps.at(-1);
+  if (decision === undefined) return false;
+  if (!decision.has("worker_run")) return true;
+  const run = decision.get("worker_run");
+  if (typeof run !== "string" || run === "") deferNow("ambiguous final worker binding");
+  return false;
+}
+
 /** The action line when the ref's rounds use up its cap; `own` reads the repository's policy. */
 function capHold(
   rounds: Scan["rounds"],
@@ -58,11 +69,21 @@ function capHold(
     repo,
     own,
     checkout,
-  }: { ref: string; repo: string; own: boolean; checkout: string | undefined },
+    range,
+  }: {
+    ref: string;
+    repo: string;
+    own: boolean;
+    checkout: string | undefined;
+    range: HeldCall["range"];
+  },
 ): string | undefined {
-  if (caps.length === 0 && rounds.length === 0) return undefined;
-  // With no final-review or range flags, dispatch_hold always stops at a saved
-  // final-review decision, including after its worker recorded a landing.
+  if (range?.final !== true && caps.length === 0 && rounds.length === 0) return undefined;
+  if (
+    range &&
+    (caps.some((row) => row.has("cap_v1")) || rounds.some((row) => row.has("cap_decision")))
+  )
+    deferNow("review correction or range update");
   if (
     caps.some(
       (row) =>
@@ -80,8 +101,9 @@ function capHold(
     return read.kind === "file" ? read.bytes : undefined;
   });
   const reached = capped(budgetRows(rounds, ref), { repo, ref }, options);
+  if (range?.final === true && unclaimed(caps)) return undefined;
   if (caps.length > 0) return capAction({ ref }, ref, repo, { on_cap: "final-review" }, checkout);
-  if (!reached) return undefined;
+  if (!reached && range?.final !== true) return undefined;
   if (!ON_CAP.has(options.on_cap)) deferNow("on_cap needs Python");
   const canonical = rounds.at(-1)?.get("ref") ?? ref;
   return capAction({ ref }, canonical, repo, { on_cap: options.on_cap }, checkout);
@@ -164,7 +186,7 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
   requireSayableRounds(rounds.length > 0, kind, other);
   const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
   const shadowed = round ? true : undefined;
-  const scope = { ref, repo, own, checkout: inside ? root : undefined };
+  const scope = { ref, repo, own, range: call.range, checkout: inside ? root : undefined };
   const hold = capHold(rounds, caps, host, { ...env, repoRoot: root }, scope);
   // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
   if (hold === undefined && external === "unverified") requireUnmarked(rounds.length);

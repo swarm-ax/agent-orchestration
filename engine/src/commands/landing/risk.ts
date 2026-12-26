@@ -24,7 +24,8 @@ const isKind = (kind: unknown): kind is HighRiskRule["kind"] =>
 /** A parsed rule is exactly `{kind, value}`: `auto_activating` compares whole dicts. */
 function rule(entry: Json): HighRiskRule {
   if (!isMap(entry) || Object.keys(entry).length !== 2) throw new Defer("High risk rule");
-  const { kind, value } = entry;
+  const kind = entry["kind"];
+  const value = entry["value"];
   if (!isKind(kind) || typeof value !== "string") throw new Defer("High risk rule");
   return { kind, value };
 }

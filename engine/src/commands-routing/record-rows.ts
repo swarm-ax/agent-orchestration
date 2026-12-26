@@ -1,15 +1,18 @@
+import { pyStrip, shellQuote } from "../commands-dispatch/pycompat.ts";
 // What a reviewer `select` records for a pick: the rows of `receipt_row` and `record_floor`, the
 // rubric they carry and the bind suffix of the action.
-import { pyStrip, shellQuote } from "../commands-dispatch/pycompat.ts";
+import { orchCommand } from "../commands/landing/command.ts";
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import { ledgerRefKey } from "../commands/review/ledger-fields.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
+import type { ReviewRange } from "./argv.ts";
 import { deferNow } from "./types.ts";
 
 /** What the record reads of the call. */
 export type RecordedCall = {
+  range?: ReviewRange | undefined;
   trackedImplementer?: true;
   complexity: string;
   risk: string;
@@ -108,6 +111,18 @@ export function receiptRow(
   ]);
   if (ref.startsWith("#") && ITEM.test(ref.slice(1)) && cleanRef(ref) === ref)
     row.set("exact_shorthand", true);
+  if (call.range?.final === true) {
+    row.set("base", call.range.base);
+    row.set("head", call.range.head);
+    const families: PyJson[] = [];
+    for (const family of call.range.families ?? []) families.push(family);
+    row.set("review_families", families);
+    if (call.range.usable) {
+      const usable: PyJson[] = [];
+      for (const family of call.range.usable) usable.push(family);
+      row.set("usable_review_families", usable);
+    }
+  }
   row.set("task_shape", new Map<string, PyJson>([["touches_high_risk", risk === "high"]]));
   row.set("quota_reason_mask", pick.quotaReasonMask);
   return decorated(row, stamp);
@@ -123,13 +138,44 @@ export function floorRow(call: RecordedCall, stamp: Stamp): Row {
     ["complexity", call.complexity],
     ["risk", call.risk],
   ]);
+  if (call.range?.final === true) {
+    row.set("base", call.range.base);
+    row.set("head", call.range.head);
+  }
   return decorated(row, stamp);
 }
 
 /** The action of a pick whose receipt `run` holds. */
-export function boundAction(action: string, run: string): string {
+export function boundAction(action: string, run: string, call?: RecordedCall): string {
   const separator = run.startsWith("-") ? "=" : " ";
   const command = `orch.py dispatch-check --selection${separator}${shellQuote(run)}`;
   const firm = action.replaceAll("; mark it provisional (log --provisional)", "");
+  if (call?.range?.final === true) {
+    const { base, head } = call.range;
+    const dir =
+      call.repoDir !== undefined && call.repoDir !== "" ? ["--repo-dir", call.repoDir] : [];
+    const bind = orchCommand(
+      { ref: call.ref },
+      "dispatch-check",
+      [
+        "--final-review",
+        "--ref",
+        call.ref,
+        "--selection=" + run,
+        ...dir,
+        "--base",
+        base,
+        "--head",
+        head,
+      ],
+      [],
+    );
+    const prefix = "review-" + head + "-";
+    const suffix = run.startsWith(prefix) ? run.slice(prefix.length) : run;
+    const observed = pythonRegex(String.raw`^[0-9]+\Z`).test(suffix)
+      ? shellQuote(run + ".json")
+      : '"$DISPATCH_OBSERVATION"';
+    return firm + "; bind its run with " + bind + " --observed " + observed;
+  }
   return `${firm}; bind its run with ${command} ...`;
 }

@@ -6,6 +6,8 @@ export type { SelectInputs };
 import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { type HeldCall, type HeldItem, heldItem, selectHold } from "./select-holds.ts";
 export { selectHold };
+export { prepareRange } from "./select-range.ts";
+export type { ReviewRange } from "./argv.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import type { RoutingEnv } from "./types.ts";
 
