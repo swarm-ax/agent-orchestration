@@ -105,6 +105,7 @@ void test("invalid repo name precedes cross-project admission", () => {
 for (const [name, id] of Object.entries({
   route: { ...identity, proof: { fetch: fetchRepo, route: "issues" } },
   proof: { ...identity, proof: { fetch: fetchRepo, extra: true } },
+  fetch: { ...identity, proof: { fetch: "github.com/acme/other" } },
   identity: { ...identity, extra: true },
 })) {
   void test("invalid prior identity: " + name, () => {
