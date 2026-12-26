@@ -1,30 +1,168 @@
 """Private temporary storage for maintainer commands and test fixtures."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
+from pathlib import Path
 import shutil
 import signal
+import sqlite3
+import stat
+import subprocess
 import tempfile
 import threading
+import time
 
 
 FAST_TEMP_ROOT = "/run/agent-test-tmp"
 SHM_ROOT = "/dev/shm"
+OWNER_LOCK = ".owner.lock.sqlite"
+PRUNE_LOCK = ".prune.lock.sqlite"
+SHARED_ROOTS = (FAST_TEMP_ROOT, "/var/tmp", "/tmp", SHM_ROOT)
+PRUNE_INTERVAL_SECONDS = 60
+UNLOCKED_AGE_SECONDS = 6 * 60 * 60
+REMOVE = r'find "$0" -user "$(id -u)" -type d ! -perm -700 -exec chmod u+rwx {} \; ; rm -rf -- "$0"'
 
 
-def _private_test_scratch():
-    for root in (os.getenv("AO_TEST_TMPDIR"), FAST_TEMP_ROOT, SHM_ROOT):
-        if not root:
-            continue
+def is_own(path, is_kind):
+    info = os.lstat(path)
+    return is_kind(info.st_mode) and info.st_uid == os.getuid()
+
+
+def try_lock(path):
+    """Lock as the engine's `tryLock` does; match the text of a busy error because `sqlite_errorcode` needs Python 3.11."""
+    with suppress(FileExistsError):
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL, 0o600))
+    if not is_own(path, stat.S_ISREG):
+        raise PermissionError(f"{path} is not a file of this user")
+    os.chmod(path, 0o600)  # SQLite does not lock a file that it can only read.
+    db = sqlite3.connect(path, timeout=0, isolation_level=None, check_same_thread=False)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        return db
+    except sqlite3.Error as error:
+        db.close()
+        if str(error) == "database is locked":
+            return None
+        raise
+
+
+def _scratch_root():
+    if fixed := os.environ.get("AO_TEST_TMPDIR"):
+        return os.path.abspath(fixed)
+    for root in (os.environ.get("TMPDIR"), FAST_TEMP_ROOT, SHM_ROOT):
         try:
+            if not root or not os.path.isdir(root) or not os.access(root, os.W_OK | os.X_OK):
+                continue
             if root == SHM_ROOT:
                 if shutil.disk_usage(root).free < 2**30:
                     continue
                 if hasattr(os, "ST_NOEXEC") and os.statvfs(root).f_flag & os.ST_NOEXEC:
                     continue
-            return tempfile.TemporaryDirectory(prefix="ao-test-", dir=root)
+            return os.path.abspath(root)
         except OSError:
             continue
+    return None
+
+
+def _user_folder(root):
+    """Return this user's scratch folder in `root`, unless it is missing, a link or another user's."""
+    path = Path(root) / f"ao-scratch-{os.getuid()}"
+    return path if os.path.lexists(path) and is_own(path, stat.S_ISDIR) else None
+
+
+def _create_user_folder(root):
+    path = Path(root) / f"ao-scratch-{os.getuid()}"
+    if not os.path.lexists(path):
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if _user_folder(root) is None:
+        raise PermissionError(f"{path} is not a folder of this user; set AO_TEST_TMPDIR to another folder")
+    path.chmod(0o700)
+    return path
+
+
+def _remove(path):
+    subprocess.run(["/bin/sh", "-c", REMOVE, str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=False)
+
+
+def _watcher(path):
+    """Start a detached shell that removes `path` once this process ends, however it ends."""
+    return subprocess.Popen(["/bin/sh", "-c", f"read -r line; {REMOVE}", str(path)], cwd="/", start_new_session=True,
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _prune_entry(path, now):
+    owner, info = path / OWNER_LOCK, path.lstat()
+    locked = stat.S_ISDIR(info.st_mode) and os.path.lexists(owner) and stat.S_ISREG(owner.lstat().st_mode)
+    if not locked and now - info.st_mtime <= UNLOCKED_AGE_SECONDS:
+        return
+    lock = try_lock(owner) if locked else None
+    if locked and lock is None:
+        return
+    try:
+        dead = path if path.name.startswith(".dead-") else path.with_name(f".dead-{path.name}")
+        path.rename(dead)
+        _remove(dead)
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+def _prune_root(root, force, now):
+    folder = _user_folder(root)
+    if folder is None:
+        return
+    gate = folder / PRUNE_LOCK
+    last = gate.lstat().st_mtime if os.path.lexists(gate) else 0
+    if not force and abs(now - last) < PRUNE_INTERVAL_SECONDS:
+        return
+    lock = try_lock(gate)
+    if lock is None:
+        return
+    try:
+        os.utime(gate, (now, now))
+        for path in list(folder.iterdir()):
+            with suppress(OSError, sqlite3.Error):
+                _prune_entry(path, now)
+    finally:
+        lock.close()
+
+
+def prune_scratch(roots, *, force=False, now=None):
+    """Remove the scratch folders of dead processes by the rules of the engine's `pruneScratch`."""
+    for root in dict.fromkeys(map(str, roots)):
+        with suppress(OSError, sqlite3.Error):
+            _prune_root(root, force, time.time() if now is None else now)
+
+
+def _managed(root):
+    managed = os.environ.get("AO_SCRATCH_MANAGED_DIR")
+    return bool(managed) and f"{root}/".startswith(f"{managed}/")
+
+
+@contextmanager
+def scratch_dir(prefix, root):
+    """Yield a private folder in `root` that disappears with this process, even after SIGKILL."""
+    folder = _create_user_folder(root)
+    prune_scratch([root] if os.environ.get("AO_TEST_TMPDIR") else [root, *SHARED_ROOTS])
+    lock = None
+    while lock is None:
+        path = Path(tempfile.mkdtemp(prefix=prefix, dir=folder))
+        with _watcher(path):  # Leaving this block removes the folder and waits for that.
+            try:
+                try:
+                    lock = try_lock(path / OWNER_LOCK)
+                except (OSError, sqlite3.Error):
+                    if path.exists():
+                        raise
+                if lock is not None and (path / OWNER_LOCK).exists():
+                    yield str(path)
+                elif lock is not None:
+                    lock.close()
+                    lock = None
+            finally:
+                if lock is not None:
+                    lock.close()
 
 
 def _exit_on_sigterm(signum, _frame):
@@ -33,36 +171,29 @@ def _exit_on_sigterm(signum, _frame):
 
 @contextmanager
 def test_scratch():
-    """Honor TMPDIR even after tempfile caches a root, or prefer local RAM."""
-    previous_tmpdir = os.environ.get("TMPDIR")
+    """Point TMPDIR and tempfile at a private folder; reuse the one a parent process manages."""
     previous = tempfile.tempdir
-    if previous_tmpdir:
-        tempfile.tempdir = None
-        try:
-            yield
-        finally:
-            tempfile.tempdir = previous
-        return
-
-    scratch = _private_test_scratch()
-    if scratch is None:
+    root = _scratch_root()
+    if root is None or _managed(root):
         yield
         return
 
     restore_sigterm = (threading.current_thread() is threading.main_thread()
                        and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL)
-    with scratch as path:
+    exported = {name: os.environ.get(name) for name in ("TMPDIR", "AO_SCRATCH_MANAGED_DIR")}
+    with scratch_dir("ao-test-", root) as path:
         try:
             if restore_sigterm:
                 signal.signal(signal.SIGTERM, _exit_on_sigterm)
             tempfile.tempdir = path
-            os.environ["TMPDIR"] = path
+            os.environ.update(dict.fromkeys(exported, path))
             yield
         finally:
-            if previous_tmpdir is None:
-                os.environ.pop("TMPDIR", None)
-            else:
-                os.environ["TMPDIR"] = previous_tmpdir
+            for name, value in exported.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
             tempfile.tempdir = previous
             if restore_sigterm:
                 signal.signal(signal.SIGTERM, signal.SIG_DFL)

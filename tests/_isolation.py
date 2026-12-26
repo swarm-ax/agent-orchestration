@@ -101,8 +101,9 @@ def _cli_env(env):
     child_env = dict(os.environ if env is None else env)
     for key in ("HOME", "AGENT_ORCHESTRATION_ASSETS", "AO_PRIVATE_TERMS", "XDG_CONFIG_HOME"):
         child_env.setdefault(key, os.environ[key])
-    if "TMPDIR" in os.environ:
-        child_env.setdefault("TMPDIR", os.environ["TMPDIR"])
+    for key in ("TMPDIR", "AO_SCRATCH_MANAGED_DIR"):
+        if key in os.environ:
+            child_env.setdefault(key, os.environ[key])
     child_env["USERPROFILE"] = child_env["HOME"]
     return child_env
 

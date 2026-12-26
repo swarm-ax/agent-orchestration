@@ -9,7 +9,7 @@ export function isExecutableTmpfs(mounts: readonly string[], root: string): bool
 }
 
 export function scratchRoot(): string {
-  for (const override of [process.env.TMPDIR, process.env.AO_TEST_TMPDIR]) {
+  for (const override of [process.env.AO_TEST_TMPDIR, process.env.TMPDIR]) {
     if (override !== undefined && override !== "") return resolve(override);
   }
   if (process.platform !== "linux") return tmpdir();

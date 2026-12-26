@@ -88,10 +88,10 @@ exit ${status}
 `,
     );
     const result = box.check({
-      TMPDIR: "",
+      TMPDIR: other,
       TMP: other,
       TEMP: other,
-      AO_TEST_TMPDIR: other,
+      AO_TEST_TMPDIR: "",
       [key]: selected,
     });
     assert.equal(result.status, status, result.stderr);
