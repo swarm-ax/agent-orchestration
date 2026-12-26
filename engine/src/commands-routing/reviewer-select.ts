@@ -54,9 +54,6 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
       return handled(1, [...held.advisories, ...c6Hold]);
     }
   }
-  // Object presence may change without a ref moving, so a receipt cannot rely on it.
-  if (at?.ancestors.readObjects() === true)
-    deferNow("cross-repo shadow depends on git state read before the lock");
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const selection = ledgerLines(host);
   // Natively a map of a narrower value type does not lift into a row's.
