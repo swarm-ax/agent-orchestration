@@ -12,7 +12,7 @@ const UNREAD = pythonRegex(
 const INTERPRETED = pythonRegex(String.raw`^[\t\x20-\x7e\xc0-\xd6\xd8-\xde\xe0-\xf6\xf8-\xff]*\Z`);
 // Assets take no control characters: both YAML readers must see the same lines and spaces.
 const CONTROL = pythonRegex(String.raw`[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]`);
-const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
+export const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const UTF8_LOCALE = pythonRegex(String.raw`^(?:C|POSIX|.*\.utf-?8)\Z`, "i");
 // `PYTHONIOENCODING` is `encoding[:errors]`; an empty encoding keeps the default.
 const UTF8_IO = pythonRegex(String.raw`^(?:utf-?8)?(?::.*)?\Z`, "i");

@@ -1202,7 +1202,78 @@
   },
   {
     "args": ["prod-check", "--target", "host-a"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: prod-check gate index requires Python",
+    "stage": 4
+  },
+  {
+    "args": ["prod-check", "--repo-dir", ".", "--target", "host-a", "--assets", "absent.yaml"],
+    "expect": "handled",
+    "stage": 4
+  },
+  {
+    "args": [
+      "prod-check",
+      "--target",
+      "host-a",
+      "--landed",
+      "--revision",
+      "{head}",
+      "--remote",
+      "origin"
+    ],
+    "expect": "deferred: prod-check gate index requires Python",
+    "stage": 4
+  },
+  {
+    "args": ["prod-check", "--target", "host-a", "--plan-exception"],
+    "expect": "deferred: prod-check gate index requires Python",
+    "stage": 4
+  },
+  {
+    "args": ["prod-check", "--target", "host-a", "--active-incident", "INC-1"],
+    "expect": "deferred: prod-check gate index requires Python",
+    "stage": 4
+  },
+  {
+    "args": ["prod-check", "--target", "host-a", "--active-incident", " "],
+    "expect": "handled: refusal",
+    "stage": 4
+  },
+  {
+    "args": ["prod-check", "--repo-dir", ".", "--target", "host-a", "--ledger", "ledger.jsonl"],
+    "expect": "deferred: prod-check --ledger needs argparse",
+    "stage": 4
+  },
+  {
+    "args": [
+      "prod-check",
+      "--repo-dir",
+      "production",
+      "--target",
+      "prod.example.invalid",
+      "--assets",
+      "absent.yaml",
+      "--landed",
+      "--revision",
+      "{base}"
+    ],
+    "expect": "handled",
+    "stage": 4
+  },
+  {
+    "args": [
+      "prod-check",
+      "--repo-dir",
+      "production",
+      "--target",
+      "prod.example.invalid",
+      "--assets",
+      "absent.yaml",
+      "--landed",
+      "--revision",
+      "{head}"
+    ],
+    "expect": "deferred: prod-check landed verification may write gate telemetry",
     "stage": 4
   },
   {

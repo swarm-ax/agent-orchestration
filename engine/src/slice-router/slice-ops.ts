@@ -2,6 +2,8 @@ import { runOpsCommand, type OpsCommandResult } from "../commands/ops/entry.ts";
 import { ASSETS_ENV } from "../core/entry.ts";
 import type { Env } from "./router.ts";
 
+export { runProdCheck } from "../commands/prod-check/entry.ts";
+
 /**
  * The ops handlers read the assets location from the environment, so an explicit `assetsPath` of
  * the caller must reach them there (a `--assets` flag in `argv` still wins, as in `orch.py`).

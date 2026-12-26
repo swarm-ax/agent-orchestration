@@ -58,6 +58,7 @@ const ARGV: Record<SliceCCommand, string[]> = {
   backlog: [],
   usage: ["--from", "manual"],
   check: ["--available", "@missing.json"],
+  "prod-check": ["--target", "host-a"],
   "operator-turn": ["status", "--resource", "ci"],
 };
 
@@ -93,9 +94,9 @@ function counted(base: SliceCContext, reads: string[], version = "1.2.3"): Slice
   };
 }
 
-void test("the 20 Slice C commands are unique, ported and disjoint from Slice A", () => {
-  assert.equal(SLICE_C_COMMANDS.length, 20);
-  assert.equal(new Set(SLICE_C_COMMANDS).size, 20);
+void test("the 21 Slice C commands are unique, ported and disjoint from Slice A", () => {
+  assert.equal(SLICE_C_COMMANDS.length, 21);
+  assert.equal(new Set(SLICE_C_COMMANDS).size, 21);
   for (const command of SLICE_C_COMMANDS) {
     assert.ok(PORTED_COMMANDS.includes(command), command);
     assert.ok(!(SLICE_A_COMMANDS as readonly string[]).includes(command), command);
