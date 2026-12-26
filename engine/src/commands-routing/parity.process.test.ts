@@ -376,6 +376,8 @@ for (const spec of cases) {
           PATH: process.env.PATH,
           HOME: home,
           AGENT_ORCHESTRATION_ASSETS: env.assetsPath,
+          // The oracle is Python even though the launcher releases `select`.
+          AO_ENGINE: "python",
           LANG: "C.UTF-8",
           PYTHONDONTWRITEBYTECODE: "1",
         },
