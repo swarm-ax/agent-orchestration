@@ -4,7 +4,14 @@ Reach this file for the delegation surface, the quota recovery order, and each h
 
 ## Harness configuration
 
-Pass discovery as `--available` to selection, review gates, and reports. Use [harness settings](harness-settings.md) when discovery needs shared provider aliases, an exposed-pool allowlist, or scoped defaults. Apply each matrix row inside its named harness.
+Use [harness settings](harness-settings.md) for shared provider aliases, exposed pools, and scoped defaults. Apply each matrix row inside its named harness.
+
+## Capture discovery
+
+1. **Capture**: Run the engine command `discover --capture` through `scripts/orch` for a CLI adapter or declared profile. Where a PostToolUse hook is configured, an unfiltered `orchestrator_capabilities` call captures its response automatically. When the harness saves a response to disk, register it with `discover --from <file>` through the same launcher. Follow the command's `action:` on error.
+2. **Use**: Pass `--available @<file>` with the cache path printed by `discover`, or with the original discovery file, to commands that need explicit discovery. With cache-aware routing, omit `--available` to reuse the current cache; follow the command's `action:` when it asks for a refresh. Use complete `provider:model` pairs only when the harness offers neither capture nor a machine-readable file. A Python pin can consume the harness file directly as `--available @<file>`.
+
+*Done when*: the command consumes the captured response or a complete fallback, and `check` has identified any catalog entries requiring research.
 
 ## Delegation surface
 

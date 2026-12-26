@@ -5,8 +5,8 @@
     "repo": "example/parser"
   },
   "passages": [
-    ["SKILL.md", "List available `provider:model` pairs with your harness's discovery", "cb53bf621af5327b61a4d3fbd37cd6dc969ccd40b850e52d81ba77dd7edf6ee8"],
-    ["SKILL.md", "intersect them with the catalog", "cb53bf621af5327b61a4d3fbd37cd6dc969ccd40b850e52d81ba77dd7edf6ee8"]
+    ["SKILL.md", "Use [captured discovery]", "73c1af6624fd2745104920b1e691a93f5f0ac6e021c70253b7495262398cfbd5"],
+    ["references/harnesses.md", "Use complete `provider:model` pairs only when", "a6dae32c13b476099ca39ae80b68572b91bca8b9ab00e68a78998aa380212afd"]
   ],
   "replay": [
     {"call": {"action": "discover"}, "response": {"available": ["pool-a:engine-a"]}},

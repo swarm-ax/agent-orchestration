@@ -2,9 +2,18 @@ import * as fs from "node:fs";
 import process from "node:process";
 
 import { shellQuote } from "../commands-dispatch/pycompat.ts";
+import { runDiscover } from "../commands/ops/discover.ts";
 import type { ReadBytes, YamlValue } from "../core/entry.ts";
 import { lossy, lossyEnvironment } from "../dispatcher.ts";
-import { admitDiscovery, tryLoadAssetsMap, type DiscoveryEnv } from "../host/discovery-guard.ts";
+import {
+  admitDiscovery,
+  extractFlag,
+  hasFlag,
+  hasHelpFlag,
+  tryLoadAssetsMap,
+  type DiscoveryEnv,
+} from "../host/discovery-guard.ts";
+import { detectDiscoveryHarness } from "../host/discovery.ts";
 import { hasProvenArgparseError, looksLikeOption } from "./bridge-argparse.ts";
 import { runtimeSettings } from "./router.ts";
 
@@ -167,6 +176,42 @@ function applyAdmitted(
     ? { status: "run", argv: next, pythonPrefix: ["--harness", admitted.harness as string] }
     : { status: "run", argv: next };
 }
+function refreshOmitted(
+  opts: Parameters<typeof admitDiscovery>[0],
+  flag: string | null | undefined,
+): ReturnType<typeof admitDiscovery> {
+  const admitted = admitDiscovery(opts);
+  const { assets, command, argv, env, cwd, globalHarness } = opts;
+  const refresh =
+    (admitted.kind === "held" && admitted.event === "hold_missing_cache") ||
+    (command === "escalate" && admitted.kind === "passthrough") ||
+    (command === "probe" &&
+      !hasFlag(argv, "--init") &&
+      (admitted.kind === "passthrough" || hasFlag(argv, "--fresh")));
+  if (
+    !refresh ||
+    assets === undefined ||
+    hasHelpFlag(argv) ||
+    hasFlag(argv, "--available") ||
+    hasProvenArgparseError(command, argv, true)
+  )
+    return admitted;
+  const harness = detectDiscoveryHarness(env, globalHarness);
+  if (harness === undefined) return admitted;
+  const envId = extractFlag(argv, "--environment-id");
+  const captured = runDiscover(
+    [
+      "--capture",
+      "--harness",
+      harness,
+      ...(envId === undefined ? [] : ["--environment-id", envId]),
+      ...(typeof flag === "string" ? ["--assets", flag] : []),
+    ],
+    { env, cwd, loadedAssets: assets },
+  );
+  return captured.exitCode === 0 ? admitDiscovery(opts) : admitted;
+}
+
 function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
   const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
   const read = opts.read ?? readAssetsBytes;
@@ -204,7 +249,7 @@ function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
       },
     };
   }
-  const admitted = admitDiscovery(admitOpts);
+  const admitted = refreshOmitted(admitOpts, flag);
   return applyAdmitted(
     { argv, subArgv, cmd, globalHarness, assetsArg: flag ?? undefined },
     admitted,

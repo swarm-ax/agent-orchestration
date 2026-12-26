@@ -43,7 +43,7 @@ function resolveGraceMs(env: NodeJS.ProcessEnv, override?: number): number {
   return Math.min(Math.floor(raw), MAX_GRACE_MS);
 }
 
-function signalGroup(pgid: number, signal: NodeJS.Signals | 0): boolean {
+export function signalGroup(pgid: number, signal: NodeJS.Signals | 0): boolean {
   try {
     process.kill(-pgid, signal);
     return true;

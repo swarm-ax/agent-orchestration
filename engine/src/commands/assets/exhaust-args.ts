@@ -1,0 +1,38 @@
+import { deferNow } from "../shared/result.ts";
+
+export type ExhaustArgs = { p: string; m: string; vals: Map<string, string> };
+
+const VF = new Set("--run-id --ledger --repo --assets --group --model --ref --now".split(" "));
+const DF = new Set(
+  "--idempotency-key --catalog --self --schedule --coordination --complexity --risk --available --role --implementer --ui --below-tier --full --help -h".split(
+    " ",
+  ),
+);
+const BAD_EMPTY = new Set(["--group", "--run-id", "--model"]);
+
+function providerArg(pos: string[]): string {
+  const p = pos[0] ?? "";
+  if (pos.length !== 2 || p === "" || p !== p.trim()) deferNow("exhaust args");
+  return p;
+}
+
+export function parseExhaustArgs(argv: readonly string[]): ExhaustArgs {
+  const [vals, pos] = [new Map<string, string>(), [] as string[]];
+  for (let i = 0; i < argv.length; i++) {
+    const t = argv[i] ?? "";
+    if (t.includes("\ufffd")) deferNow(`arg ${t}`);
+    const eq = t.indexOf("=");
+    const k = eq >= 0 ? t.slice(0, eq) : t;
+    if (DF.has(k)) deferNow(`arg ${k}`);
+    if (!VF.has(k)) {
+      if (t.startsWith("-")) deferNow(`flag ${t}`);
+      pos.push(t);
+      continue;
+    }
+    const v = eq >= 0 ? t.slice(eq + 1) : argv[++i];
+    const bad = v === undefined || (eq < 0 && v.startsWith("-")) || v.includes("\ufffd");
+    if (bad || vals.has(k) || (v === "" && BAD_EMPTY.has(k))) deferNow(`flag ${k}`);
+    vals.set(k, v);
+  }
+  return { p: providerArg(pos), m: pos[1] ?? "", vals };
+}

@@ -4,6 +4,7 @@ import { prepareAssetsLines } from "./provider-edit.ts";
 
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 export { admitAssetsMapping, resolvePoolId } from "./admit.ts";
+export { parseExhaustArgs, type ExhaustArgs } from "./exhaust-args.ts";
 
 const FLOAT = pythonRegex(
   String.raw`^( +(?:- )?used_percent:[ \t]*)(-?[0-9]+\.0+)([ \t]*(?:#.*)?)\Z`,

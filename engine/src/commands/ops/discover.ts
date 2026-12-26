@@ -2,6 +2,12 @@ import { readSync } from "node:fs";
 import { dirname } from "node:path";
 import process from "node:process";
 
+import type { YamlMap } from "../../core/yaml.ts";
+import {
+  captureDiscovery,
+  hookResponse,
+  MAX_DISCOVERY_BYTES,
+} from "../../host/discovery-capture.ts";
 import {
   canonicalProviderResolver,
   extractFlag,
@@ -15,11 +21,10 @@ import {
 import { checkDiscoveryIntegrity } from "../../host/discovery-integrity.ts";
 import * as disc from "../../host/discovery.ts";
 
-const MAX_STDIN_BYTES = 1024 * 1024;
 const STDIN_WAIT_MS = 5_000;
 const SOURCES: ReadonlySet<string> = new Set("cli hook file declared manual".split(" "));
 const USAGE =
-  "usage: orch discover --from <path|-> [--harness ID] [--environment-id ID] [--source cli|hook|file|declared|manual] [--replace] [--assets PATH]\n";
+  "usage: orch discover (--from <path|-> | --capture) [--harness ID] [--environment-id ID] [--source cli|hook|file|declared|manual] [--replace] [--assets PATH]\n";
 export type DiscoverResult = { exitCode: number; stdout: string; stderr: string };
 function readStdinBounded(): string | undefined {
   const chunks: Buffer[] = [];
@@ -44,7 +49,7 @@ function readStdinBounded(): string | undefined {
       if (got === 0) break;
       deadline = undefined;
       total += got;
-      if (total > MAX_STDIN_BYTES) return undefined;
+      if (total > MAX_DISCOVERY_BYTES) return undefined;
       chunks.push(Buffer.from(buf.subarray(0, got)));
     }
     return Buffer.concat(chunks).toString("utf8");
@@ -58,7 +63,7 @@ const fail = (message: string, actionLine: string): DiscoverResult => ({
   stderr: "",
 });
 const VALUED_FLAGS = new Set("--from --harness --environment-id --source --assets".split(" "));
-const SWITCH_FLAGS = new Set(["--replace", "-h", "--help"]);
+const SWITCH_FLAGS = new Set(["--capture", "--replace", "-h", "--help"]);
 const errArg = (m: string, a: string) => ({ ok: false as const, res: fail(m, a) });
 function checkUnknownArgs(argv: readonly string[]): DiscoverResult | undefined {
   for (let i = 0; i < argv.length; i++) {
@@ -83,7 +88,13 @@ function parseDiscoverArgs(argv: readonly string[], env: DiscoveryEnv) {
   const bad = checkUnknownArgs(argv);
   if (bad !== undefined) return { ok: false as const, res: bad };
   const from = extractFlag(argv, "--from");
-  if (from === undefined || from.trim() === "")
+  const capture = hasFlag(argv, "--capture");
+  if (capture && (from !== undefined || hasFlag(argv, "--source")))
+    return errArg(
+      "--capture supplies its own discovery input and source",
+      "rerun scripts/orch discover --capture without --from or --source",
+    );
+  if (!capture && (from === undefined || from.trim() === ""))
     return errArg(
       "discover requires --from <path|->",
       "rerun scripts/orch discover --from <file|-> with structured discovery JSON",
@@ -101,25 +112,52 @@ function parseDiscoverArgs(argv: readonly string[], env: DiscoveryEnv) {
       "cannot detect harness for discovery cache",
       "pass --harness <id> (e.g. t3, codex, claude) and rerun scripts/orch discover --harness <id> --from <file>",
     );
-  return { ok: true as const, from, source, harness: harness ?? "harness" };
+  return { ok: true as const, from, capture, source, harness: harness ?? "harness" };
 }
 
-export function runDiscover(
-  argv: readonly string[],
-  opts: { env: DiscoveryEnv; cwd: string; stdin?: string | undefined; now?: Date | undefined },
-): DiscoverResult {
-  const args = parseDiscoverArgs(argv, opts.env);
-  if (!args.ok) return args.res;
-  const text =
-    args.from === "-"
+type DiscoverOptions = {
+  env: DiscoveryEnv;
+  cwd: string;
+  stdin?: string | undefined;
+  now?: Date | undefined;
+  loadedAssets?: YamlMap;
+};
+
+function readDiscoveryInput(
+  args: Extract<ReturnType<typeof parseDiscoverArgs>, { ok: true }>,
+  opts: DiscoverOptions,
+  assets: YamlMap | undefined,
+  assetsArg: string | undefined,
+): { source: disc.DiscoverySource; providers: disc.DiscoveryProvider[] } | DiscoverResult {
+  const captured = args.capture
+    ? captureDiscovery({ ...opts, harness: args.harness, assets, assetsArg })
+    : undefined;
+  if (args.capture && captured === undefined)
+    return fail(
+      "no automatic discovery returned models",
+      "pass a harness-generated file to scripts/orch discover --from <file>",
+    );
+  const inputLabel = args.from ?? "automatic discovery";
+  const input =
+    captured?.text ??
+    (args.from === "-"
       ? (opts.stdin ?? readStdinBounded())
-      : readBoundedUtf8File(args.from, opts.cwd);
+      : readBoundedUtf8File(inputLabel, opts.cwd));
+  const source = captured?.source ?? args.source;
+  let text = input;
+  if (input !== undefined && source === "hook") {
+    try {
+      text = hookResponse(input);
+    } catch {
+      text = undefined;
+    }
+  }
   if (text === undefined)
     return fail(
-      `cannot read discovery input ${args.from}`,
+      `cannot read discovery input ${inputLabel}`,
       "pass a readable UTF-8 JSON file (<= 1 MiB) to scripts/orch discover --from <file>",
     );
-  const parsed = disc.parseAvailableFileContent(args.from, text);
+  const parsed = disc.parseAvailableFileContent(inputLabel, text);
   if (!parsed.ok)
     return fail(
       `invalid discovery payload: ${parsed.reason}`,
@@ -130,18 +168,27 @@ export function runDiscover(
       "plain pair lists without providers[] cannot update the shared discovery cache",
       "pass structured discovery JSON (with providers[]) to scripts/orch discover --from <file>",
     );
+  return { source, providers: parsed.providers };
+}
+
+export function runDiscover(argv: readonly string[], opts: DiscoverOptions): DiscoverResult {
+  const args = parseDiscoverArgs(argv, opts.env);
+  if (!args.ok) return args.res;
   const envId = extractFlag(argv, "--environment-id") ?? opts.env.T3_ENVIRONMENT_ID;
   const assetsArg = extractFlag(argv, "--assets");
   const hasAssets = hasFlag(argv, "--assets");
   const assets =
     hasAssets && (assetsArg === undefined || assetsArg.trim() === "")
       ? undefined
-      : tryLoadAssetsMap(opts.env, opts.cwd, assetsArg);
+      : (opts.loadedAssets ?? tryLoadAssetsMap(opts.env, opts.cwd, assetsArg));
   if (hasAssets && assets === undefined)
     return fail(
       `cannot read assets file ${assetsArg ?? ""}`.trimEnd(),
       "pass a readable YAML file to --assets and rerun discover",
     );
+  const input = readDiscoveryInput(args, opts, assets, assetsArg);
+  if ("exitCode" in input) return input;
+  const { source, providers } = input;
   let cachePath: string;
   let candidate: ReturnType<typeof disc.buildDiscoveryCache>;
   try {
@@ -154,8 +201,8 @@ export function runDiscover(
     candidate = disc.buildDiscoveryCache({
       harness: args.harness,
       environmentId: envId,
-      source: args.source,
-      providers: parsed.providers,
+      source,
+      providers,
       assets,
       now: opts.now,
     });

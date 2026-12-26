@@ -7,7 +7,7 @@ import re
 
 _HARNESS_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _PROVIDER_ID = re.compile(r"[A-Za-z0-9._/-]+")
-_OVERLAY_KEYS = ("providers", "preferences", "routines", "adapters")
+_OVERLAY_KEYS = ("providers", "preferences", "routines", "adapters", "discovery_command", "discovery_profile")
 _SHARED_APPROVALS = ("approved_emergency", "approved_fast")
 _SERVICE_TIERS = ("default", "fast", "fast-when-approved")
 _SNAPSHOT_ADAPTERS = ("codex", "t3")
