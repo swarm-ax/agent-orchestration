@@ -1,4 +1,5 @@
 // A negative identity result only relaxes preflight. The full ledger still feeds every reader.
+import { isAscii, isPrintable } from "../../commands-dispatch/pycompat.ts";
 import { classifyOtherItem } from "../../host/other-identity.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
@@ -7,7 +8,9 @@ import type { Row } from "../review/projection.ts";
 import * as ld from "./entry.ts";
 export { defer } from "../review/node-round-helpers.ts";
 
-const TARGET = pythonRegex(String.raw`^github\.com/([a-z0-9-]+/[a-z0-9_.-]+)#([1-9][0-9]*)\Z`);
+const TARGET = pythonRegex(
+  String.raw`^github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)\Z`,
+);
 const DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
 const ROUTE = pythonRegex(
   String.raw`(?:/(?:pull-requests|pulls?|merge_requests|issues)/|-(?:pull-requests|pulls?|merge_requests|issues)-)`,
@@ -24,40 +27,129 @@ function prIdentity(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && "kind" in value && value.kind === "pr";
 }
 
-function consistentLabel(r: Row, id: unknown, path: string, number: string): boolean {
-  if (typeof id !== "string") return false;
-  // The shared classifier checks both cut and uncut nonnumeric spellings itself.
-  if (!DIGITS.test(id)) return true;
-  if (id === number || r.ref_shadow !== undefined || typeof r.ref !== "string") return false;
-  const canonical = "github.com/" + path + "#" + id;
-  return (r.ref === canonical || r.ref === cleanRef(canonical)) && !ROUTE.test(r.ref);
+const NUMERIC = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
+const GH_REPO_PATH = pythonRegex(String.raw`^[a-z0-9-]+/[a-z0-9_.-]+\Z`);
+const PARENTS = ["amendment_of", "amends", "parent_digest", "parent_row_id", "parent_conflict"];
+const PR_ROUTES = ["pull", "pulls", "pull-requests", "merge_requests"];
+
+function shortRef(ref: unknown): ref is string {
+  return (
+    typeof ref === "string" &&
+    ref.length > 0 &&
+    ref.length < 64 &&
+    (cleanRef(ref)?.length ?? 64) < 64 &&
+    isAscii(ref) &&
+    isPrintable(ref) &&
+    ref.trim() === ref &&
+    !ref.includes("%")
+  );
 }
 
-// classifyOtherItem also recognizes local, unverified and foreign histories. Landing only
-// consumes its same-project PR proofs. For numeric IDs require the exact raw or ledger
-// spelling as well: a different stored number alone cannot disprove a route witness.
+function distinctIssues(linked: unknown, item: string): boolean {
+  if (linked === undefined) return true;
+  if (!Array.isArray(linked)) return false;
+  for (const issue of linked) {
+    const number = typeof issue === "string" ? TARGET.exec(issue)?.[2] : undefined;
+    if (number === undefined || number === item) return false;
+  }
+  return true;
+}
+
+function provedLabel(ref: string, proof: unknown, path: string, item: string): boolean {
+  if (typeof proof !== "object" || proof === null || Array.isArray(proof)) return false;
+  const { fetch, route, adapter, target } = proof as Ns;
+  const size = Object.keys(proof).length;
+  const endpoint = "github.com/" + path;
+  const canon = endpoint + "#" + item;
+  const routed =
+    size === 2 && fetch === endpoint && typeof route === "string" && PR_ROUTES.includes(route);
+  const label = ref.toLowerCase();
+  if (label === canon || label === cleanRef(canon)) {
+    const fetched = size === 1 && fetch === endpoint;
+    const adapted = size === 2 && adapter === "github" && target === canon;
+    return !ROUTE.test(ref) && (fetched || adapted || routed);
+  }
+  const flatPath = cleanRef(path);
+  if (!routed || ROUTE.test("-" + flatPath + "-")) return false;
+  const suffix = ":-github.com-" + flatPath + "-" + route + "-" + item;
+  return label === "https" + suffix || label === "http" + suffix;
+}
+
+// A different PR number is conclusive only when neither side is a cut prefix,
+// the proof agrees with the entire label and no issue or parent can link them.
+export function unrelatedNumericPr(r: Row, p: ld.LandingPolicy, linked: unknown): boolean {
+  if (p.repo === null || p.legacyItem || r.repo !== p.repo || !shortRef(p.ref)) return false;
+  if (!PICKS.has(r.event) && r.event !== "review-round" && r.event !== "review-cap") return false;
+  if (PARENTS.some((key) => Boolean(r[key])) || !shortRef(r.ref)) return false;
+  const issues = r.linked_issues;
+  if (issues !== undefined && (!Array.isArray(issues) || issues.length !== 0)) return false;
+  const match = TARGET.exec(p.ref);
+  const path = match?.[1]?.toLowerCase();
+  const number = match?.[2];
+  if (path === undefined || number === undefined || !GH_REPO_PATH.test(path)) return false;
+  return distinctIdentity(r.ref_identity, r.ref, path, number, linked);
+}
+
+function distinctIdentity(
+  id: unknown,
+  ref: string,
+  path: string,
+  number: string,
+  linked: unknown,
+): boolean {
+  if (
+    !prIdentity(id) ||
+    Object.keys(id).length !== 6 ||
+    id.version !== 1 ||
+    id.authority !== "github.com" ||
+    id.repo_path !== path
+  )
+    return false;
+  const item = id.item_id;
+  return (
+    typeof item === "string" &&
+    NUMERIC.test(item) &&
+    item !== number &&
+    distinctIssues(linked, item) &&
+    provedLabel(ref, id.proof, path, item)
+  );
+}
+
+// Fold only the GitHub path of a cut label. Keep the suffix and stored proof exact.
+function cutLabel(ref: unknown, path: string): unknown {
+  if (typeof ref !== "string" || ref.length !== 64 || !isAscii(ref)) return ref;
+  for (const prefix of ["github.com/" + path, cleanRef("github.com/" + path), cleanRef(path)]) {
+    if (prefix !== null && ref.toLowerCase().startsWith(prefix + "#"))
+      return prefix + ref.slice(prefix.length);
+  }
+  return ref;
+}
+
 export function unrelatedPick(r: Row, p: ld.LandingPolicy, linked: unknown): boolean {
   if (p.repo === null || r.repo !== p.repo || p.legacyItem || !PICKS.has(r.event)) return false;
   if (linked !== undefined && (!Array.isArray(linked) || linked.length !== 0)) return false;
   if (r.linked_issues !== undefined || CONTROLS.some((field) => Boolean(r[field]))) return false;
   const match = TARGET.exec(p.ref);
-  const path = match?.[1];
+  const path = match?.[1]?.toLowerCase();
   const number = match?.[2];
   const held = r.ref_identity;
   if (path === undefined || number === undefined || !prIdentity(held) || held.repo_path !== path)
     return false;
-  if (!consistentLabel(r, held.item_id, path, number)) return false;
+  if (typeof held.item_id !== "string" || DIGITS.test(held.item_id)) return false;
   return (
-    classifyOtherItem(r, {
-      repo: p.repo,
-      ref: p.ref,
-      path,
-      number,
-      remotes: undefined,
-      fold: (name) => name,
-      isForeign: () => false,
-      isDeclared: () => true,
-    }) === false
+    classifyOtherItem(
+      { ...r, ref: cutLabel(r.ref, path) },
+      {
+        repo: p.repo,
+        ref: p.ref,
+        path,
+        number,
+        remotes: undefined,
+        fold: (name) => name,
+        isForeign: () => false,
+        isDeclared: () => true,
+      },
+    ) === false
   );
 }
 
@@ -83,6 +175,16 @@ export function isPlainRef(v: unknown): boolean {
   for (const k of FK) if (lo.includes(k)) return false;
   return true;
 }
+function matchesRef(value: unknown, ref: string): boolean {
+  return (
+    value === ref ||
+    (typeof value === "string" &&
+      TARGET.test(value) &&
+      TARGET.test(ref) &&
+      value.toLowerCase() === ref.toLowerCase())
+  );
+}
 const exactTarget = (a: Ns, r: string) => a["target"] === r && ld.parseForgeItem(r) !== undefined;
 export const badRef = (a: Ns, r: string): boolean =>
-  (!exactTarget(a, r) && prNum(r) === null && !isPlainRef(r)) || (ld.optStr(a, "ref") ?? r) !== r;
+  (!exactTarget(a, r) && prNum(r) === null && !isPlainRef(r)) ||
+  !matchesRef(ld.optStr(a, "ref") ?? r, r);

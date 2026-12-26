@@ -1,7 +1,14 @@
 // B7a P9b: P6b review-evidence, P7a review-approval, and P8b approved-landing adapters (#617).
 import { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
-import { defer, unrelatedPick, badRef, prNum, isPlainRef } from "./complex-ref.ts";
+import {
+  defer,
+  unrelatedPick,
+  unrelatedNumericPr,
+  badRef,
+  prNum,
+  isPlainRef,
+} from "./complex-ref.ts";
 import * as p6b from "./entry-p6b.ts";
 import * as p7a from "./entry-p7a.ts";
 import * as p8b from "./entry-p8b.ts";
@@ -156,7 +163,8 @@ function checkEntry(r: Row, p: LP, pNum: Str, linked: unknown, bArg: string, hSh
   if (repo === null && (same || !ok)) defer("missing repo");
   if (repo !== null && same && p.fixedRepo && p.repo !== null && repo !== p.repo) defer("repo");
   if (repo === null || !p.names.has(repo)) return;
-  if (!ok && (same || !unrelatedPick(r, p, linked))) defer("complex ref");
+  if (!ok && !same && (unrelatedNumericPr(r, p, linked) || unrelatedPick(r, p, linked))) return;
+  if (!ok) defer("complex ref");
   if (same) checkRow(r, p.ref, sC, bArg, hSha);
 }
 
@@ -201,6 +209,10 @@ export function entryCheck(
       const alt = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
       const repo = ld.aliasRepo(r.repo, p.aliases);
       const other = r.ref === p.legacyItem?.ref && repo !== null && !p.names.has(repo);
+      // A mixed-case --ref can name the normalized target itself. Do not treat
+      // a review under that spelling as unrelated history during legacy advice.
+      if (alt && r.event === "review-round" && typeof r.ref === "string" && r.ref === a["ref"])
+        defer("complex ref");
       if (alt && AUTH_EV.has(r.event)) return;
       if (r.event === "review-round" && (alt || other || r.base !== base || r.head !== head))
         return;
