@@ -1,4 +1,3 @@
-import type { selectAncestors } from "../commands-routing/select-ancestors.ts";
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
@@ -9,7 +8,6 @@ import type { BoundGuard, WorkerRole } from "./verdict-state.ts";
 import type { Subject } from "./verdict-subject.ts";
 
 export type Plan = {
-  ancestry?: ReturnType<typeof selectAncestors>;
   role: WorkerRole;
   now: string;
   subject: Subject;
@@ -21,6 +19,8 @@ export type Plan = {
   budget: BudgetOptions;
   /** The final review this dispatch claims. */
   slot: Slot | undefined;
+  /** The bound `review-cap` claim row for a final review, when claiming an unbound slot. */
+  claim?: Row | undefined;
   /** Another repository's round shares the number: Python says so and marks both rows. */
   shadowed: boolean;
   /** Set when replaying a receipt already bound to this turn. */

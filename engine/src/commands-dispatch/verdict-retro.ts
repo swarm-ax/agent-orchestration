@@ -1,12 +1,11 @@
 import { Buffer } from "node:buffer";
-import { realpathSync } from "node:fs";
 
 import { nodeLocks } from "../commands/landing/forge/node-locks.ts";
+import type { PyObject } from "../commands/landing/forge/py-json.ts";
 import { pySplit } from "../commands/landing/forge/state-files.ts";
 import { repoAliases, repoKey } from "../commands/landing/identity.ts";
-import { ledgerLines } from "../commands/ledger/reader.ts";
-import { parseJson } from "../commands/selection/io.ts";
-import type { YamlMap } from "../core/entry.ts";
+import { createInvalidates, type TailInvalidates } from "../commands/review/entry-e1.ts";
+import { preference, type YamlMap } from "../core/entry.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow } from "./result.ts";
 
@@ -25,15 +24,18 @@ export function underRetroLock<T>(real: string, work: () => T): T {
   return nodeLocks({ sleep }).lock(retroLockPath(real), work);
 }
 
-export function checkRetro(ledger: string, repo: string, ref: string, assets: YamlMap): void {
-  retroLockPath(realpathSync.native(ledger));
+export function checkRetroEntries(
+  entries: readonly { row: Readonly<Record<string, unknown>> }[],
+  realLedger: string,
+  repo: string,
+  ref: string,
+  assets: YamlMap,
+): void {
+  retroLockPath(realLedger);
   const key = repoKey(repo);
   const retroRepo = repoAliases(assets).get(key) ?? key;
   const target = cleanRef(ref);
-  for (const { text } of ledgerLines(ledger, { events: RETRO_EVENTS })) {
-    const row = parseJson(text) as Record<string, unknown> | null;
-    if (typeof row !== "object" || row === null || Array.isArray(row))
-      return deferNow("ledger line needs Python");
+  for (const { row } of entries) {
     if (
       typeof row.event === "string" &&
       RETRO_EVENTS.includes(row.event) &&
@@ -43,4 +45,32 @@ export function checkRetro(ledger: string, repo: string, ref: string, assets: Ya
     )
       deferNow("retro dispatch reservation needs Python");
   }
+}
+
+export function buildDispatchInvalidates(
+  assets: YamlMap,
+  row: Readonly<Record<string, unknown>>,
+  repo: string,
+  ref: string,
+  runsIn: readonly unknown[],
+  rounds: readonly PyObject[],
+): TailInvalidates {
+  const runs = new Set<string>();
+  for (const v of runsIn) if (typeof v === "string" && v !== "") runs.add(v);
+  for (const r of rounds) {
+    const id = r.get("run_id");
+    if (typeof id === "string" && id !== "") runs.add(id);
+  }
+  const linked = Array.isArray(row.linked_issues)
+    ? row.linked_issues.filter((x): x is string => typeof x === "string")
+    : [];
+  return createInvalidates({
+    targetRepos: [repo],
+    aliases: repoAliases(assets),
+    targetRefs: [ref],
+    ...(linked.length > 0 ? { linkedIssues: linked } : {}),
+    targetRunIds: [...runs],
+    repoTransfers: preference(assets, "review.repo_transfers"),
+    legacyItemRefs: preference(assets, "review.legacy_item_refs"),
+  });
 }
