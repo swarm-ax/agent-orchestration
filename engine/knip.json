@@ -18,6 +18,7 @@
     "src/backlog/evidence.ts!",
     "src/backlog/config.ts!",
     "src/backlog/score.ts!",
+    "src/backlog/promotion.ts!",
     "src/backlog/forge-cache.ts!",
     "src/backlog/ledger-source.ts!",
     "src/index-store/fixture.ts",
