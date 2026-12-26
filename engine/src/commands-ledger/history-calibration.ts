@@ -39,7 +39,8 @@ function checkDecay(
   const rho = 1 - decay + e;
   for (const cells of fit.rungs.values()) {
     const tiers = new Map<string, number>();
-    for (const [, { stratum, counts }] of [...cells].sort(([a], [b]) => cmp(a, b))) {
+    for (const [, info] of [...cells].sort(([a], [b]) => cmp(a, b))) {
+      const { stratum, counts } = info;
       const level = stratum[0] ?? "";
       const scaled = counts.weight * 10;
       if (Math.abs(scaled - Math.floor(scaled) - 0.5) < scaled * rho)

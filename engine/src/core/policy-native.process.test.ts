@@ -3,7 +3,7 @@
 // for the host with clang; without it on PATH the build cannot run, and the test is skipped.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -37,5 +37,69 @@ void test(
     const native = spawnSync(binary, [], { encoding: "utf8", timeout: 20_000 });
     assert.equal(native.stdout, "true false 0\n", native.stderr);
     assert.equal(native.status, 0, native.stderr);
+  },
+);
+
+// https://github.com/vercel-labs/scriptc/issues/5798
+const loopRepro = `
+function deferNow(msg: string): never { throw new Error(msg); }
+function report(minItems: number, decay: number): string[] {
+  const efforts: string[] = [];
+  for (const label of ["a", "b"]) {
+    const tiers = new Map<string, { weight: number; n: number }>();
+    const tier = tiers.get("standard") ?? { weight: 0, n: 0 };
+    tiers.set("standard", { weight: tier.weight + 1.29, n: tier.n });
+    for (const [level, { weight, n }] of tiers) {
+      if (weight >= minItems && weight * decay < minItems) deferNow("x");
+      if (weight >= minItems) efforts.push(\`\${label} \${level} (\${n})\`);
+    }
+  }
+  return efforts;
+}
+console.log(report(5, 1));
+`;
+
+void test(
+  "scriptc release builds crash on the nested loop destructuring repro",
+  { skip: !CLANG && "clang is not on PATH, so scriptc cannot build the native probe here" },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), "orch-scriptc-loop-native-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const source = join(root, "repro.ts");
+    const binary = join(root, "repro");
+    writeFileSync(source, loopRepro);
+    const env = {
+      ...process.env,
+      SCRIPTC_CHECKER_SERVER: "0",
+      SCRIPTC_CODEGEN_SERVER: "0",
+      SCRIPTC_STATE_DIR: join(root, "scriptc-state"),
+      SCRIPTC_CACHE_DIR: join(root, "scriptc-cache"),
+    };
+    const build = spawnSync(
+      scriptc,
+      [
+        "build",
+        source,
+        "--optimization",
+        "release",
+        "--node-islands",
+        "off",
+        "--strip",
+        "--no-keep-llvm",
+        "-o",
+        binary,
+      ],
+      { encoding: "utf8", env, cwd: root, timeout: 90_000 },
+    );
+    assert.ifError(build.error);
+    assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
+    const native = spawnSync(binary, [], { cwd: root, encoding: "utf8", timeout: 20_000 });
+    assert.ifError(native.error);
+    if (native.status === 0) {
+      assert.fail("scriptc fixed #5798: delete the lint rule, its fixtures and this test");
+    }
+    assert.equal(native.signal, "SIGSEGV", native.stderr);
+    assert.equal(native.stdout, "");
+    assert.equal(native.stderr, "");
   },
 );
