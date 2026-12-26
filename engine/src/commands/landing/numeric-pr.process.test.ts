@@ -58,6 +58,69 @@ function history() {
         );
   return rows;
 }
+const own = (event: string, proof: Row = { fetch }) => other(event, "github.com-o-r#7", proof, "7");
+const issue = "https:-github.com-o-r-issues-400";
+const local = { kind: "local", local_id: "plan:step-400" };
+function unrelated(base: string, head: string): Row[] {
+  const events = [
+    ...rounds,
+    ...picks,
+    "escalate",
+    "complete",
+    "merge-review-chain",
+    "self-review",
+    "dispatch",
+    "filing",
+  ];
+  return [
+    ...events.flatMap((event) =>
+      ["repo#400", "github.com-o-r#400", fetch + "#400", "plan:step-400"].map((ref) => ({
+        event,
+        repo: "demo",
+        ref,
+        base,
+        head,
+        decision: "close-and-redesign",
+      })),
+    ),
+    ...["#400-part1", "https:-github.com-o-r-pull-400"].map((ref) => ({
+      ...round,
+      ref,
+      ref_identity: { kind: "unverified", claim: ref },
+    })),
+    { ...round, ref: issue, linked_issues: [], ref_identity: { kind: "issue", item_id: "400" } },
+    ...["implementation", "review-round"].map((event) => ({
+      event,
+      repo: "demo",
+      ref: "plan:step-400",
+      base,
+      head,
+      ref_identity: local,
+    })),
+    { event: "select", repo: "demo", ref: "plan:step-400", ref_identity: local },
+    ...["merge-review-chain", "review-cap"].map((event) =>
+      other(event, "https://github.com/o/r/pull/2080", route),
+    ),
+    ...["github.com-o-r#7-", "repo#400-"].map((ref) => ({
+      ...round,
+      ref: ref.padEnd(64, "a"),
+      ref_identity: undefined,
+    })),
+    { event: "dispatch-check", ref: "#400-suffix" },
+    ...rounds.map((event) => other(event, fetch + "#12-ab1c", { fetch }, "12-ab1c")),
+    ...[flat, flat + "-files", flat.replace("pull", "issues"), fetch + "#002080"].map((ref) => ({
+      ...web,
+      ref,
+    })),
+    ...[
+      { repo_path: "O/R" },
+      { authority: "GITHUB.COM" },
+      { version: true },
+      { extra: true },
+      { proof: { fetch, extra: true } },
+    ].map((change) => ({ ...round, ref_identity: { ...round.ref_identity, ...change } })),
+  ];
+}
 function misses(digest: string): Row[] {
   const id = round.ref_identity;
   return [
@@ -75,47 +138,37 @@ function misses(digest: string): Row[] {
       ),
     ),
     { ...round, linked_issues: [target] },
-    ...rounds.map((event) => other(event, fetch + "#12-ab1c", { fetch }, "12-ab1c")),
-    ...[undefined, { ...id, kind: "unverified" }].map((ref_identity) => ({
-      ...other("select"),
+    other("review-round", flat.replace("2080", "2116#7"), route, "2116"),
+    other("review-round", flat.replace("-pull-2080", "/pull/7-pull-2116"), route, "2116"),
+    ...["%37", "07", "7-files"].map((end) => ({ ...web, ref: flat.replace("2080", end) })),
+    ...[
+      "repo#7",
+      "github.com-o-r#007",
+      "https://github.com/o/r/pull/%37",
+      "old-org/r#7",
+      "a".repeat(62) + "#7",
+    ].map((ref) => ({ ...round, ref })),
+    { event: "dispatch-check", ref: "github.com-o-r#7" },
+    ...[{ claim: "#7" }, { item_id: "007" }, { local_id: "007" }].map((ref_identity) => ({
+      ...round,
       ref_identity,
     })),
-    ...["2116#7", "2116-files"].map((end) =>
-      other("review-round", flat.replace("2080", end), route, "2116"),
-    ),
-    other("review-round", flat.replace("-pull-2080", "/pull/7-pull-2116"), route, "2116"),
+    ...["%", "é", "\t"].flatMap((ch) => [
+      { ...round, ref: "repo" + ch + "#400" },
+      ...["claim", "item_id", "local_id"].map((key) => ({
+        ...round,
+        ref_identity: { [key]: "a" + ch + "b" },
+      })),
+    ]),
     ...[
-      flat.replace("2080", "%37"),
-      flat.replace("2080", "07"),
-      flat.replace("pull", "pulls"),
-      flat.replace("pull", "issues"),
-    ].map((ref) => ({ ...web, ref })),
-    other("review-round", flat),
-    other("review-round", flat, { fetch, route: "PULL" }),
-    other("review-round", flat.replace("pull", "issues"), { fetch, route: "issues" }),
-    ...["07", "002080"].map((n) => ({ ...round, ref: fetch + "#" + n })),
-    ...["7", "2080"].map((n) =>
-      other(
-        "review-round",
-        "github.com/old-org/r#" + n,
-        { fetch: "github.com/old-org/r" },
-        n,
-        "old-org/r",
-      ),
-    ),
-    ...[
-      { repo_path: "O/R" },
-      { authority: "GITHUB.COM" },
-      { version: true },
-      { extra: true },
-      { proof: { fetch, extra: true } },
-      { proof: { fetch: "github.com/O/R" } },
-    ].map((change) => ({ ...round, ref_identity: { ...id, ...change } })),
-    ...[64, 65].map((size) => {
-      const ref = canon.padEnd(size, "1");
-      return other("review-round", ref, { fetch }, ref.slice(fetch.length + 1));
-    }),
-    other("review-round", flat.padEnd(64, "1"), route, flat.padEnd(64, "1").slice(flat.length - 4)),
+      undefined,
+      { ...id, kind: "unverified" },
+      { ...id, repo_path: "O/R" },
+      { ...id, repo_path: "o/s" },
+      { ...id, proof: { fetch, extra: true } },
+    ].map((change) => ({ ...own("select"), ref_identity: change && { ...change, item_id: "7" } })),
+    own("scope"),
+    { ...own("select"), ref: "https:-github.com-o-r-pull-7" },
   ];
 }
 
@@ -132,6 +185,7 @@ void test("numeric PR preflight agrees with Python land-check", async (t) => {
     subject = target,
     linked_issues: string[] = [],
     review = cleanRow(subject.toLowerCase(), base, head, "rev"),
+    archive = false,
   ) {
     return t.test(name, () => {
       const endpoint = subject.split("#")[0];
@@ -183,7 +237,12 @@ void test("numeric PR preflight agrees with Python land-check", async (t) => {
           : r,
       );
       // One-call landing canonicalizes the GitHub target before selecting its review.
-      const before = [...entries, review].map((r) => JSON.stringify(r) + "\n").join("");
+      const rotated = ledger + ".archive-0000000000000001";
+      const archived = entries.map((r) => JSON.stringify(r) + "\n").join("");
+      if (archive) writeFileSync(rotated, archived);
+      const before = [...(archive ? [] : entries), review]
+        .map((r) => JSON.stringify(r) + "\n")
+        .join("");
       writeFileSync(ledger, before);
       const expected = runPy(args, repo, env);
       if (native) assert.equal(expected.exitCode, 0, expected.stdout);
@@ -202,6 +261,8 @@ void test("numeric PR preflight agrees with Python land-check", async (t) => {
       if (actual.status === "defer") {
         assert.equal(readFileSync(ledger, "utf8"), before);
         assert.ok(!existsSync(receipt));
+        assert.deepEqual(Object.keys(actual).sort(), ["reason", "status"]);
+        if (archive) assert.equal(readFileSync(rotated, "utf8"), archived);
       } else {
         assert.deepEqual(actual, { ...expected, status: "handled" });
         assert.equal(decision(), wanted);
@@ -256,10 +317,54 @@ void test("numeric PR preflight agrees with Python land-check", async (t) => {
           path,
         ),
       ],
-      false,
+      path === "org/issues",
       endpoint + "#7",
     );
   }
+  for (const archive of [false, true])
+    await compare(
+      "disjoint history archive=" + String(archive),
+      unrelated("b".repeat(40), head),
+      true,
+      target,
+      [],
+      undefined,
+      archive,
+    );
+  for (const subject of [target, mixedSubject]) {
+    for (const proof of [{ fetch }, { adapter: "github", target }, route]) {
+      await compare(
+        "own verified " + subject + JSON.stringify(proof),
+        [...picks, "escalate", "complete", "self-review", "dispatch", "failure"].map((e) =>
+          own(e, proof),
+        ),
+        true,
+        subject,
+      );
+    }
+  }
+  for (const ref_identity of [undefined, local]) {
+    const plan = { repo: "demo", ref: "plan:step-400", ref_identity, base, head };
+    for (const event of ["implementation", "review-round"])
+      await compare("same base " + event, [{ ...plan, event }], false);
+    await compare(
+      "same base plan chain",
+      [
+        { ...plan, event: "implementation" },
+        { ...plan, event: "review-round" },
+      ],
+      false,
+    );
+  }
+  for (const ref_identity of [undefined, { kind: "issue", item_id: "400" }]) {
+    const row = { ...round, ref: issue, ref_identity };
+    await compare("linked issue", [row], false, target, [fetch + "#400"]);
+    await compare("row linkage", [{ ...row, linked_issues: [fetch + "#999"] }], false);
+  }
+  execFileSync("git", ["branch", "-m", "feat/x"], { cwd: repo, env });
+  execFileSync("git", ["pack-refs", "--all"], { cwd: repo, env });
+  assert.ok(!existsSync(join(repo, ".git/refs/heads/feat")));
+  await compare("packed branch", [], true);
   const subjectRow = cleanRow(target, base, head, "rev");
   const digest = createHash("sha256")
     .update(JSON.stringify(subjectRow, Object.keys(subjectRow).sort()))
@@ -281,4 +386,81 @@ void test("numeric PR preflight agrees with Python land-check", async (t) => {
     "preferences:\n  review:\n    legacy_item_refs: " + JSON.stringify(legacy) + "\n",
   );
   await compare("legacy", [round], false);
+});
+
+void test("cleaned selection receipts raise the reviewer floor for a same-family review", (t) => {
+  const fx = makeRepoFixture(
+    '## Orchestration\n- Repo-name: demo\n- Land: squash merge\n- Review-options: {"cross_family_high_risk": true}\n',
+  );
+  t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+  const { repo, base, head, env, assets } = fx;
+  execFileSync("git", ["remote", "set-url", "origin", "https://" + fetch + ".git"], {
+    cwd: repo,
+    env,
+  });
+  const adapter = join(fx.dir, "adapter");
+  const state = {
+    repo: fetch,
+    target,
+    base,
+    head,
+    base_ref: "main",
+    draft: false,
+    merge_queue: false,
+  };
+  writeFileSync(adapter, "#!/bin/sh\ncat >/dev/null\necho '" + JSON.stringify(state) + "'\n", {
+    mode: 0o755,
+  });
+  const catalog = join(fx.dir, "catalog.yaml");
+  writeFileSync(
+    catalog,
+    "models:\n  - { id: alpha, family: a, provider: pool-a, rating: 30, scores: { high: 30 } }\n  - { id: beta, family: b, provider: pool-b, rating: 52, scores: { high: 52 } }\n",
+  );
+  const ledger = join(fx.dir, "ledger.jsonl");
+  const args = [
+    "--ref",
+    target,
+    "--target",
+    target,
+    "--risk",
+    "high",
+    "--repo-dir",
+    repo,
+    "--adapter",
+    adapter,
+    "--assets",
+    assets,
+    "--catalog",
+    catalog,
+    "--available",
+    "pool-a:alpha,pool-b:beta",
+    "--ledger",
+    ledger,
+    "--write-receipt",
+    join(fx.dir, "receipt"),
+  ];
+  const model = { model: "alpha", family: "a", provider: "pool-a", effort: "high" };
+  const impl = { ...own("implementation"), base, head, role: "implementer", ...model };
+  const review = {
+    ...cleanRow(target, base, head, "review"),
+    ...model,
+    author_family: "a",
+    implementer: "alpha",
+    role: "reviewer",
+    relation: "same-family",
+  };
+  for (const event of ["select-receipt", "select-floor", "select"]) {
+    for (const complexity of ["hard", "complex"]) {
+      const selection = { ...own(event), base, head, role: "reviewer", complexity };
+      const before = [impl, selection, review].map((r) => JSON.stringify(r) + "\n").join("");
+      writeFileSync(ledger, before);
+      const expected = runPy(args, repo, env);
+      assert.equal(expected.exitCode, complexity === "hard" ? 0 : 3, JSON.stringify(expected));
+      if (complexity === "hard") assert.match(expected.stdout, /same-family/);
+      rmSync(join(fx.dir, "receipt"), { force: true });
+      writeFileSync(ledger, before);
+      assert.deepEqual(landCheckCmd(args, { cwd: repo, env }), { ...expected, status: "handled" });
+      rmSync(join(fx.dir, "receipt"), { force: true });
+    }
+  }
 });
