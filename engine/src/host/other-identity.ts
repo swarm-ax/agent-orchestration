@@ -37,6 +37,8 @@ const FLAT_REF = pythonRegex(
 );
 const GH_REPO_PATH = pythonRegex(String.raw`^[a-z0-9-]+/[a-z0-9_.-]+\Z`);
 const NUMERIC = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
+const ALL_DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
+const SUFFIXED_ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const PARENTS = ["amendment_of", "amends", "parent_digest", "parent_row_id", "parent_conflict"];
 const CONTROLS = ["pin", "pinned", "disputed_authorship", "author_conflict", "cap_decision"];
 const PR_ROUTES = ["pull", "pulls", "pull-requests", "merge_requests"];
@@ -306,6 +308,35 @@ function classifyForeignLegacy(
   return undefined;
 }
 
+function nonNumericPrId(held: PlainObject, path: string): string | undefined {
+  const keys = Object.keys(held);
+  if (keys.length !== FORGE_KEYS.size || !keys.every((k) => FORGE_KEYS.has(k))) return undefined;
+  const { version, kind, authority, repo_path: repoPath, item_id: itemId, proof } = held;
+  if (version !== 1 || kind !== "pr" || authority !== "github.com" || repoPath !== path)
+    return undefined;
+  if (!isRecord(proof) || Object.keys(proof).length !== 1 || proof.fetch !== `github.com/${path}`)
+    return undefined;
+  return typeof itemId === "string" && SUFFIXED_ITEM_ID.test(itemId) && !ALL_DIGITS.test(itemId)
+    ? itemId
+    : undefined;
+}
+
+function isNonNumericPrRow(
+  row: PlainObject,
+  label: string,
+  held: PlainObject,
+  ctx: OtherContext,
+): boolean {
+  if (row.repo !== ctx.repo || !PICK_HISTORY.has(row.event)) return false;
+  if (CONTROLS.some((f) => Boolean(row[f]))) return false;
+  const itemId = nonNumericPrId(held, ctx.path);
+  if (itemId === undefined) return false;
+  if (label.includes("://") || label.includes("@") || label.includes("?") || label.includes("%"))
+    return false;
+  const hash = label.indexOf("#");
+  return hash >= 0 && label.indexOf("#", hash + 1) < 0 && label.slice(hash + 1) === itemId;
+}
+
 export function classifyOtherItem(row: PlainObject, ctx: OtherContext): boolean | undefined {
   if (row.event === "review-cap" || hasParentLink(row)) return undefined;
   const label = row.ref;
@@ -316,7 +347,8 @@ export function classifyOtherItem(row: PlainObject, ctx: OtherContext): boolean 
   if (held.kind === "local") return classifyLocal(row, label, held, ctx, !ctx.isForeign(row));
   if (held.kind === "unverified") return classifyUnverified(row, label, held, ctx);
   const forge = parseGithubForge(held);
-  return forge === undefined ? undefined : classifyForge(row, label, forge, ctx);
+  if (forge !== undefined) return classifyForge(row, label, forge, ctx);
+  return isNonNumericPrRow(row, label, held, ctx) ? false : undefined;
 }
 
 // Python can read a path component as the start of a forge route, or strip a Git suffix.

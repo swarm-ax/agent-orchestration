@@ -361,6 +361,17 @@ const handledCases: Case[] = [
     ),
     env: handedOff,
   })),
+  {
+    name: "same-repo suffixed PR select-receipt row is ignored as Python does",
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        ref: "github.com-o-r#12-ab1c",
+        ref_identity: prId("o/r", "12-ab1c"),
+      }),
+    ),
+    env: handedOff,
+  },
 ];
 
 await runCases(handledCases);
