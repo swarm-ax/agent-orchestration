@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { strip } from "../../core/yaml.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathArg, pathFlag } from "./args.ts";
@@ -73,7 +74,10 @@ export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): Sele
   const t3 = harness === "t3" && listings.length > 0;
   requireSnapshotHost(env, parsed, t3);
   const out = pathFlag(parsed, "--out");
-  if (t3 && out !== undefined && nonAscii(out)) return deferNow("path form needs Python");
+  if (t3 && out !== undefined) {
+    if (nonAscii(out)) return deferNow("path form needs Python");
+    if (strip(out) === "") return deferNow("empty path is an argparse error");
+  }
   if (typeof harness === "string" && !["t3", "codex"].includes(harness))
     return deferNow("harness choice needs argparse");
   if (listings.length === 0)

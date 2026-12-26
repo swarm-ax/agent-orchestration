@@ -25,13 +25,9 @@ const CONVERSATION_OUTCOMES = new Set([...new Set(OUTCOMES.values()), "unknown",
 const WAIT_KINDS = new Set(["command", "approval", "provider-reset"]);
 const workType = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
 const unicode = pythonRegex(String.raw`[^\x00-\x7f]`);
-// fromisoformat accepts a single code point between the date and time. Restrict the new
-// forms to an extended date and time with seconds, microseconds and an offset in whole minutes.
-const unicodeStamp = pythonRegex(
-  String.raw`^(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}[^\x00-\x7f](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
-);
-const asciiStamp = pythonRegex(
-  String.raw`^(?!0000)[0-9]{4}(-?)[0-9]{2}\1[0-9]{2}[^0-9Z](?!24)[0-9]{2}(:?)[0-9]{2}\2[0-9]{2}(?:[.,][0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])\Z`,
+// Python 3.10 requires extended dates, colon offsets and three or six fractional digits.
+const portableStamp = pythonRegex(
+  String.raw`^(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}[^0-9Z](?!24)[0-9]{2}:[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{3}(?:[0-9]{3})?)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
 );
 const yearPrefix = pythonRegex(String.raw`^[0-9]{4}`);
 // Without an offset, _ts rejects these even if they name a valid local date and time.
@@ -51,13 +47,10 @@ function stamped(value: unknown, t3Snapshot: boolean) {
   if (typeof value === "string" && value.slice(0, -1).includes("Z"))
     deferNow("timestamp form needs Python");
   if (t3Snapshot && typeof value === "string") {
-    if (unicode.test(value)) {
-      if (!value.isWellFormed()) deferNow("lone surrogate");
-      if (!unicodeStamp.test(value)) deferNow("timestamp form needs Python");
-    } else {
-      if (!yearPrefix.test(value) || unzonedStamp.test(value)) return undefined;
-      if (!asciiStamp.test(value)) deferNow("timestamp form needs Python");
-    }
+    if (!value.isWellFormed()) deferNow("lone surrogate");
+    if (!unicode.test(value) && (!yearPrefix.test(value) || unzonedStamp.test(value)))
+      return undefined;
+    if (!portableStamp.test(value)) deferNow("timestamp form needs Python");
     // Leave room for an offset while keeping the local time and instant exact in microseconds.
     const year = Number(value.slice(0, 4));
     if (year < 1686 || year > 2254) deferNow("timestamp out of range");

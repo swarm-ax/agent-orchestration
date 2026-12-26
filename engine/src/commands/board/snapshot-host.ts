@@ -27,9 +27,19 @@ function requireSnapshotPolicy(env: BoardEnv, parsed: Parsed): void {
   if (openPolicy(root).fields.has("Board")) deferNow("repository policy overrides Board options");
 }
 
+function requireSnapshotEnvironment(vars: NodeJS.ProcessEnv): void {
+  utf8Io(vars);
+  if (
+    (vars.PYTHONWARNDEFAULTENCODING ?? "") !== "" ||
+    (vars.PYTHONWARNINGS ?? "") !== "" ||
+    vars.PYTHONCOERCECLOCALE === "warn"
+  )
+    deferNow("Python startup diagnostics need Python");
+}
+
 export function requireSnapshotHost(env: BoardEnv, parsed: Parsed, t3: boolean): void {
   if (t3) {
-    utf8Io(env.env ?? process.env);
+    requireSnapshotEnvironment(env.env ?? process.env);
     if (nonAscii(env.cwd) || nonAscii(env.assetsPath) || lexical.test(env.assetsPath))
       deferNow("path form needs Python");
   }

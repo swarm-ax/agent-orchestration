@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { runSnapshot, type BoardEnv } from "./entry.ts";
+import { dispatchSliceC } from "../../slice-router/slice-c.ts";
+import { runSnapshot } from "./entry.ts";
 import { board, runCases, snap, tick } from "./harness.process.test.ts";
 
 const listingArgs = ["--from", "t3", "listing.json"];
@@ -42,6 +43,27 @@ const host = {
 };
 
 const root = new URL("../../../../", import.meta.url).pathname;
+const oracleSnapshot = (cwd: string, env: NodeJS.ProcessEnv, args: readonly string[]) =>
+  spawnSync(
+    "python3",
+    [join(root, "skills/agent-orchestration/scripts/orch.py"), "snapshot", ...args],
+    {
+      cwd,
+      env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_LAUNCHER_PID: String(process.pid) },
+      timeout: 20_000,
+    },
+  );
+const dispatch = (cwd: string, env: NodeJS.ProcessEnv, args: readonly string[]) =>
+  dispatchSliceC("snapshot", args, {
+    cwd,
+    route: {
+      assets: { preferences: { runtime: { engine: "ts" } } },
+      env,
+      nativeAvailable: true,
+      nodeAvailable: true,
+    },
+  });
+
 async function byteParity(
   title: string,
   args: string[],
@@ -76,16 +98,11 @@ async function byteParity(
         PYTHONDONTWRITEBYTECODE: "1",
         _AO_LAUNCHER_PID: String(process.pid),
       };
-      const portEnv: BoardEnv = { cwd, home, assetsPath, env };
-      const result = runSnapshot(args, portEnv);
+      const result = dispatch(cwd, env, args);
       assert.equal(result.status, "handled", JSON.stringify(result));
       const actualFile = args.includes("--out") ? readFileSync(output) : undefined;
       if (actualFile !== undefined) rmSync(output);
-      const oracle = spawnSync(
-        "python3",
-        [join(root, "skills/agent-orchestration/scripts/orch.py"), "snapshot", ...args],
-        { cwd, env, timeout: 20_000 },
-      );
+      const oracle = oracleSnapshot(cwd, env, args);
       assert.equal(oracle.error, undefined);
       assert.equal(oracle.status, 0);
       assert.equal(result.exitCode, oracle.status);
@@ -103,9 +120,61 @@ await byteParity("T3 Unicode output file byte parity with assets", outArgs, unic
 await byteParity(
   "T3 stdout byte parity on a checkout without assets",
   listingArgs,
-  page(row("plain")),
+  page(row("plain", "2026-12-01T10:00Z"), row("café", "2026-12-01🧪10:00:00.123+01:00")),
   false,
 );
+
+await test("T3 dispatcher defers before creating or replacing an output without a bridge", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "snapshot-dispatch-"));
+  try {
+    mkdirSync(join(cwd, "plans"));
+    writeFileSync(join(cwd, "listing.json"), page(row("a")));
+    writeFileSync(join(cwd, "out.json"), "keep\n");
+    const env = {
+      PATH: process.env.PATH,
+      HOME: cwd,
+      LANG: "C.UTF-8",
+      AGENT_ORCHESTRATION_ASSETS: join(cwd, "assets.yaml"),
+    };
+    const before = readdirSync(cwd);
+    for (const arg of ["\x1c", "\x1d", "\x1e", "\x1f", " \x1c\t"]) {
+      const args = [...listingArgs, "--out", arg];
+      assert.deepEqual(dispatch(cwd, env, args), {
+        status: "defer",
+        reason: "empty path is an argparse error",
+      });
+      assert.equal(oracleSnapshot(cwd, env, args).status, 1);
+      assert.deepEqual(readdirSync(cwd), before);
+    }
+    const warnings = { ...env, PYTHONWARNDEFAULTENCODING: "1" };
+    const warned = oracleSnapshot(cwd, warnings, listingArgs);
+    assert.equal(warned.status, 0);
+    assert.ok(warned.stderr.includes("EncodingWarning"));
+    const rejected = oracleSnapshot(
+      cwd,
+      { ...warnings, PYTHONWARNINGS: "error::EncodingWarning" },
+      outArgs,
+    );
+    assert.equal(rejected.status, 1);
+    assert.ok(rejected.stderr.includes("EncodingWarning"));
+    assert.deepEqual(readFileSync(join(cwd, "out.json")), Buffer.from("keep\n"));
+    for (const vars of [
+      { PYTHONWARNDEFAULTENCODING: "1" },
+      { PYTHONWARNINGS: "error::EncodingWarning" },
+      { PYTHONWARNDEFAULTENCODING: "1", PYTHONWARNINGS: "error::EncodingWarning" },
+      { PYTHONCOERCECLOCALE: "warn", LC_ALL: "C", PYTHONUTF8: "0" },
+    ]) {
+      assert.deepEqual(dispatch(cwd, { ...env, ...vars }, outArgs), {
+        status: "defer",
+        reason: "Python startup diagnostics need Python",
+      });
+      assert.deepEqual(readFileSync(join(cwd, "out.json")), Buffer.from("keep\n"));
+      assert.deepEqual(readdirSync(cwd), before);
+    }
+  } finally {
+    rmSync(cwd, { force: true, recursive: true });
+  }
+});
 await byteParity(
   "T3 output file byte parity on a checkout without assets",
   outArgs,
@@ -146,6 +215,19 @@ const unsupported = (name: string, data: string, reason: string) =>
   });
 
 await runCases([
+  ...[
+    "2026-12-01🧪10:00:00.1Z",
+    "2026-12-01T10:00:00.5Z",
+    "20261201T100000Z",
+    "2026-12-01T10:00:00+0130",
+    "2026-12-01🧪10:00:00,123Z",
+  ].map((stamp) =>
+    unsupported(
+      `defers a timestamp outside the portable grammar ${stamp}`,
+      page(row("a", stamp)),
+      "timestamp form needs Python",
+    ),
+  ),
   unsupported("defers a lone surrogate in an ID", page(row("a\ud800")), "lone surrogate"),
   unsupported(
     "defers a lone surrogate in a separator",
