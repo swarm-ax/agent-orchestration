@@ -226,3 +226,41 @@ void test("a stale changed base without a matching review defers before locking"
   commit("more.ts");
   assert.equal(run([first], b).actual.status, "defer");
 });
+for (const reset of [false, true]) {
+  void test(
+    "escalation uses the selected rung and resets after escalation=" + String(reset),
+    (t) => {
+      const { first, base, parity } = setup(t);
+      const select = {
+        event: "select",
+        ref,
+        repo: "demo",
+        effective: "pool:worker@high",
+        role: "implementer",
+        risk: "medium",
+        complexity: "complex",
+      };
+      const row = {
+        ...first,
+        result: "findings",
+        implementer: "worker",
+        finding_classes: { security: 3 },
+      };
+      const escalated = { event: "escalate", ref, repo: "demo", role: "implementer" };
+      parity(
+        reset ? [select, row, escalated] : [select, row],
+        3,
+        base,
+        reset ? undefined : "--current pool:worker@high",
+      );
+    },
+  );
+}
+void test("changes outside text paths include the offending path in recovery", (t) => {
+  const { first, base, commit, parity } = setup(
+    t,
+    '- Review-options: {"text_only_paths":["README.md"]}\n',
+  );
+  commit("more.ts");
+  parity([first], 3, base, "'more.ts' outside the text-only allowance");
+});

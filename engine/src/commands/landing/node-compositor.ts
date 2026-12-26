@@ -49,6 +49,7 @@ export function nodeCompositorPorts(
   const ledgerOf = (a: ld.LandArgs) =>
     exp(ld.optStr(a, "ledger") ?? f.pyJoin(f.pySplit(files.abspath(apOf(a)))[0], "ledger.jsonl"));
   let snap = nr.governanceSnapshot(activeLedger, o.env);
+  let reminder: ReturnType<typeof nr.protocolReminder> | undefined;
   let checkNames: (entries: ReturnType<typeof nr.readLedger>) => void = () => undefined;
   let verifyInputs: () => void = () => undefined;
   const lockPath = (p: string) => f.reviewsLockPath(files.realpath(p));
@@ -166,7 +167,8 @@ export function nodeCompositorPorts(
     refreshLockedScope: () => false,
     admissionHold: (r) => nf.p9a.minimalIdentityRouter(new Map(), r).admissionHold(r),
     readReviewEntries: (p) => snap.entries() ?? nr.readLedger(p),
-    protocolReminder: (a, pol, entries) => nr.protocolReminder(a, pol as NodePol, entries),
+    protocolReminder: (a, pol, entries) =>
+      reminder ?? nr.protocolReminder(a, pol as NodePol, entries),
     capLandingRecovery: () => ({ stopped: null, recovery: null, final: null }),
     landingInputs(a) {
       const emit = this.out;
@@ -280,7 +282,10 @@ export function nodeCompositorPorts(
         issues: pre.prepared?.state.linked_issues ?? [],
         check,
         checkNames,
-        checkRanges: (rows) => nr.checkRanges(() => ctxOf(ctx), rows, a),
+        checkRanges: (rows, entries) => {
+          nr.checkRanges(() => ctxOf(ctx), rows, a);
+          reminder = nr.protocolReminder(a, pol, entries);
+        },
       });
     },
     reviewEvidence: (c, cr, em) => nr.nodeReviewEvidence(ctxOf(c), cr, em),

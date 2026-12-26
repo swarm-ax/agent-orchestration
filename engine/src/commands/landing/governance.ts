@@ -64,7 +64,7 @@ type Scope = {
   p: LandingPolicy;
   issues: readonly string[];
   check: CheckRow;
-  checkRanges?: (rounds: guard.TailRow[]) => void;
+  checkRanges?: (rounds: guard.TailRow[], entries: Entry[]) => void;
   checkNames: (entries: Entry[]) => void;
 };
 // Keep the count local to one snapshot. A reload must not charge the same rows twice.
@@ -116,7 +116,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
     for (const k of ["run_id", "worker_run", "selection", "review_run"]) add(r.get(k));
   }
   checkBudget(p, rounds);
-  scope.checkRanges?.(rounds);
+  scope.checkRanges?.(rounds, entries);
   const invalidates = guard.createInvalidates({ ...target, targetRunIds: [...runs] });
   return (row) => {
     if (invalidates(row)) return true;
