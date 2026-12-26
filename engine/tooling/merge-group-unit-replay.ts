@@ -3,6 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { localWorkerCap, lowerPriorityLocally } from "./local-priority.ts";
+
 export const FORCE_ALL_PREFIXES = ["skills/", "tools/", "tests/", ".github/"] as const;
 export const FALLBACK_SHARD_COUNT = 24;
 
@@ -302,6 +304,7 @@ const argVal = (argv: readonly string[], flag: string): string | undefined =>
   argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined;
 
 async function main(argv: readonly string[]): Promise<void> {
+  lowerPriorityLocally();
   const inputPath = argVal(argv, "--input");
   const [runsPath, cloneSrc] = [argVal(argv, "--runs"), argVal(argv, "--clone")];
   let records: ReplayRunInput[];
@@ -318,7 +321,11 @@ async function main(argv: readonly string[]): Promise<void> {
     const workRoot = mkdtempSync(join(tmpdir(), "ao-mg-replay-"));
     const results = Array.from<ReplayRunInput | undefined>({ length: runs.length });
     try {
-      const count = Math.max(1, Number(argVal(argv, "--workers") ?? "4"));
+      const workers = argVal(argv, "--workers");
+      const count = localWorkerCap(
+        4,
+        workers === undefined ? undefined : Math.max(1, Number(workers)),
+      );
       const clones = Array.from({ length: count }, (_, i) => {
         const dir = join(workRoot, `w${String(i)}`);
         execFileSync("git", ["clone", "--quiet", "--shared", resolve(cloneSrc), dir]);

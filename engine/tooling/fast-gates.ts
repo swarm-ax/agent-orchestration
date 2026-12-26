@@ -1,5 +1,7 @@
 import { exec } from "node:child_process";
 
+import { localWorkerCap, lowerPriorityLocally } from "./local-priority.ts";
+
 type Logger = { log(line: string): void; warn(line: string): void; error(line: string): void };
 const defaultGates = new Map([
   ["format:check", "pnpm run format:check"],
@@ -18,6 +20,11 @@ export async function runGates(
   warningGates: ReadonlySet<string> = defaultWarningGates,
   logger: Logger = console,
 ): Promise<number> {
+  const setting =
+    (process.env["CI"] ?? "") === "" ? process.env["AO_ENGINE_FAST_GATE_WORKERS"] : undefined;
+  const workers = setting === undefined || setting === "" ? undefined : Number(setting);
+  if (workers !== undefined && (!Number.isSafeInteger(workers) || workers < 1))
+    throw new Error("AO_ENGINE_FAST_GATE_WORKERS must be a positive integer");
   const run = ([gate, command]: [string, string]) =>
     new Promise<{ gate: string; failed: boolean; code: number; output: string }>((resolve) => {
       exec(command, { maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) =>
@@ -31,8 +38,14 @@ export async function runGates(
         }),
       );
     });
+  const entries = [...gates];
+  const limit = localWorkerCap(entries.length, workers);
+  const results: Awaited<ReturnType<typeof run>>[] = [];
+  for (let start = 0; start < entries.length; start += limit) {
+    results.push(...(await Promise.all(entries.slice(start, start + limit).map(run))));
+  }
   let exitCode = 0;
-  for (const { gate, failed, code, output } of await Promise.all([...gates].map(run))) {
+  for (const { gate, failed, code, output } of results) {
     if (warningGates.has(gate)) {
       logger.log(`${gate} ${failed ? "warned" : "passed"}`);
       logger.log(`${gate} would-hold=${failed ? 1 : 0} exit=${code}`);
@@ -48,4 +61,7 @@ export async function runGates(
   return exitCode;
 }
 
-if (import.meta.main) process.exitCode = await runGates();
+if (import.meta.main) {
+  lowerPriorityLocally();
+  process.exitCode = await runGates();
+}

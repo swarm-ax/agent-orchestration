@@ -20,8 +20,8 @@
 // Each call reports time and cut runs.
 import { cpSync, existsSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import process from "node:process";
 
+import { lowerPriorityLocally } from "../../local-priority.ts";
 import { isWriteGuardOutput } from "../write-guard.ts";
 import { bound, bwrapWorks, inBox, REFUSAL } from "./box.ts";
 import type { Binds, Copy, Ran, Real } from "./box.ts";
@@ -321,6 +321,7 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
 
 /** Replays `calls` in order; it refuses before copying anything when bwrap cannot run. */
 export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
+  lowerPriorityLocally();
   if (!bwrapWorks()) throw new Error(REFUSAL);
   const began = performance.now();
   const resolved = (path: string) => (existsSync(path) ? realpathSync(path) : path);
