@@ -1,0 +1,133 @@
+import { pythonRegex } from "../parity/regex.ts";
+import * as models from "../reviewer-selection/entry.ts";
+import { text, type Flags } from "./argv.ts";
+import { calibrated, cooled } from "./history.ts";
+import { implementerHost } from "./implementer-host.ts";
+import { before, dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
+import { supersede } from "./reviewer-identity.ts";
+import { consider, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
+import { requireDefaults, viewed } from "./reviewer-view.ts";
+import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+
+function ranked(
+  host: ReturnType<typeof implementerHost>,
+  pairs: readonly string[],
+  family: string,
+  surface: string,
+): RoutingResult {
+  const { catalog, resolve, now } = host;
+  const { assets: given, shared, rows } = viewed(host.assets, host.rows);
+  models.checkView(given);
+  if (rows.some((row, index) => row !== host.rows[index]))
+    deferNow("a ledger provider alias needs resolution");
+  if (pairs.some((pair) => shared(pair) !== pair)) deferNow("a harness alias needs resolution");
+  const call = { complexity: "standard", risk: "low" };
+  const grants = requireDefaults(given, catalog, call);
+  const assets = cooled(given, rows, resolve, now);
+  const floors = models.tierFloors(assets);
+  const floor = Number(floors.get("T2"));
+  const context = {
+    assets,
+    resolve,
+    now,
+    floor,
+    paced: floor >= Number(floors.get("T3")),
+    emergency: models.emergencyEfforts(catalog),
+    avoid: models.avoidMatch(assets, resolve),
+  };
+  const scan: Scanned = {
+    rows: [],
+    notes: [],
+    granted: new Set(),
+    surplus: [],
+    excluded: new Map(),
+  };
+  for (const pair of pairs) consider({ context, grants, shared, highRisk: false }, scan, pair);
+  if (scan.notes.length || scan.granted.size) deferNow("skipped implementer offers");
+  if (new Set(scan.rows.map((row) => row.provider + "\n" + row.id)).size !== scan.rows.length)
+    deferNow("two routes to one model");
+  if (family)
+    for (const row of scan.rows) {
+      const strengths = row.model.get("strengths");
+      const tags = Array.isArray(strengths) ? strengths : [];
+      row.key[0] = Number(!tags.includes("ui-ux-review"));
+      row.key[1] = Number(
+        models.norm(row.id) !== models.norm(family) &&
+          models.family(row.model) !== family &&
+          !tags.some((tag) => typeof tag === "string" && tag.toLowerCase() === family),
+      );
+    }
+  supersede(catalog, scan.rows);
+  scan.rows.sort((a, b) => before(a.key, b.key));
+  const order = calibrated(scan.rows, { rows, assets, catalog, resolve, now: now.ms, ...call });
+  const pick = pickable({ ...scan, rows: [...order.rows] });
+  const lines = [...spareAdvisory(scan), ...order.lines];
+  if (surface) lines.unshift("surface: conversation (stacked)");
+  else if (pick.key[0] === 1 || pick.key[1] === 1) lines.push(preferenceNote(pick));
+  const dispatch = action(
+    `dispatch ${dispatchRef(pick)} now; choose the reviewer when its step starts`,
+  );
+  host.passed?.();
+  lines.push(dispatch);
+  return handled(0, lines);
+}
+
+function preferenceNote(row: Row): string {
+  const score = row.rated.find(([effort]) => effort === row.effort)?.[1];
+  if (score === undefined || Number.isInteger(score)) deferNow("score spelling needs Python");
+  const policy = POLICIES[row.key[4] ?? -1];
+  return (
+    "[note] preferred option unavailable in this harness; using best available model " +
+    `(${row.provider} / ${row.id} @ ${row.effort} (score ${score}, policy ${policy}))`
+  );
+}
+
+const simpleFamily = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
+function requireForm(flags: Flags, family: string, surface: string): void {
+  if (flags.has("--plan")) {
+    if (
+      !text(flags, "--plan") ||
+      !text(flags, "--ref") ||
+      flags.has("--surface-rule") ||
+      flags.has("--prefer-family") ||
+      flags.has("--ui") ||
+      text(flags, "--role") !== "implementer"
+    )
+      deferNow("plan implementer arguments");
+  } else if (flags.has("--role")) deferNow("explicit role needs Python");
+  else if (flags.has("--prefer-family")) {
+    if (
+      !flags.has("--ui") ||
+      flags.has("--surface-rule") ||
+      !simpleFamily.test(family) ||
+      family === "any" ||
+      ["t1", "t2", "t3", "t4"].includes(family)
+    )
+      deferNow("UI family preference");
+  } else if (surface !== "stacked" || flags.has("--ui")) deferNow("surface rule needs Python");
+}
+
+export function selectImplementer(
+  flags: Flags,
+  pairs: readonly string[],
+  env: RoutingEnv,
+): RoutingResult {
+  const family = text(flags, "--prefer-family").toLowerCase();
+  const surface = text(flags, "--surface-rule");
+  if (
+    text(flags, "--complexity") !== "standard" ||
+    text(flags, "--risk") !== "low" ||
+    !flags.has("--available") ||
+    pairs.length === 0 ||
+    flags.has("--implementer") ||
+    flags.has("--coordination")
+  )
+    deferNow("untracked implementer arguments");
+  requireForm(flags, family, surface);
+  try {
+    const host = implementerHost(env, text(flags, "--plan"), text(flags, "--ref"));
+    return ranked(host, pairs, family, surface);
+  } catch (error) {
+    return deferNow(error instanceof Error ? error.message : "implementer ranking needs Python");
+  }
+}

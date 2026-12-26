@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { readBounded } from "../commands/ops/files.ts";
 import { parseYaml, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
+import { openPolicy } from "../host/policy.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
@@ -154,4 +155,17 @@ export function rankingAssets(env: RoutingEnv, readsLedger = false): YamlMap {
   if (env.repoRoot === "") deferNow("checkout root");
   requireReadablePolicy(env.repoRoot);
   return plainAssets(env, readsLedger);
+}
+
+/** Python reads the policy of the working directory's checkout even under `--repo-dir`: one it
+ * cannot read stops it, and a `Board` block changes what the plans say. */
+export function requirePlainPolicy(root: string): void {
+  let board: boolean;
+  try {
+    requireReadablePolicy(root);
+    board = openPolicy(root).fields.has("Board");
+  } catch {
+    return deferNow("repository policy cannot be read");
+  }
+  if (board) deferNow("repository policy overrides Board options");
 }

@@ -11,7 +11,7 @@ import type { SelectHost } from "./select-host.ts";
 import { deferPlanChain, type Item, itemOf, transferTip } from "./select-subject.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-export type HeldCall = { ref: string; repo?: string; repoDir?: string };
+export type HeldCall = { checkedPlan?: string; ref: string; repo?: string; repoDir?: string };
 
 export type SelectHold = {
   /** The action line; Python prints the advisories, this, and nothing else. */
@@ -86,7 +86,7 @@ export function heldItem(
   const repo = named(call.repo ?? "");
   const item = itemOf(ref, repo, host.assets, where, env);
   const label = item.number === undefined ? ref : undefined;
-  requireNoPause(host.plansDir, ref, item.number, label);
+  requireNoPause(host.plansDir, ref, item.number, label, call.checkedPlan);
   const tip = item.number === undefined ? undefined : transferTip(where);
   const own = inside || (call.repo ?? "") === "" || repo === named("");
   return { root, repo, item, tip, where, own };
