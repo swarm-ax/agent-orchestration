@@ -7,6 +7,8 @@ import type { ReadBytes, YamlValue } from "../core/entry.ts";
 import { lossy, lossyEnvironment } from "../dispatcher.ts";
 import {
   admitDiscovery,
+  setupNote,
+  staleAdvice,
   extractFlag,
   hasFlag,
   hasHelpFlag,
@@ -145,7 +147,8 @@ function applyAdmitted(
     hasProvenArgparseError(ctx.cmd, ctx.subArgv, true)
   )
     return run(ctx.argv);
-  if (admitted.offlineNote !== undefined) emit(opts.stderr, 2, admitted.offlineNote);
+  if (admitted.offlineNote !== undefined)
+    emit(opts.stderr, 2, staleAdvice(opts.env, admitted.offlineNote));
   if (!injects) return run(ctx.argv);
   const needPrefix =
     admitted.harness !== undefined &&
@@ -168,6 +171,7 @@ function refreshOmitted(
   const admitted = admitDiscovery(opts);
   const { assets, command, argv } = opts;
   const refresh =
+    (admitted.kind === "passthrough" && admitted.refresh === true) ||
     (admitted.kind === "held" && admitted.event === "hold_missing_cache") ||
     (command === "escalate" && admitted.kind === "passthrough") ||
     (command === "probe" &&
@@ -181,7 +185,8 @@ function refreshOmitted(
     hasProvenArgparseError(command, argv, true)
   )
     return admitted;
-  return captureOmitted(opts, flag, selectCapture) ? admitDiscovery(opts) : admitted;
+  captureOmitted(opts, flag, selectCapture);
+  return admitDiscovery({ ...opts, attempted: true });
 }
 
 function captureOmitted(
@@ -239,9 +244,13 @@ function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
       status: "run",
       argv: [...argv],
       afterSuccess: () => {
+        if (!hasFlag(subArgv, "--available") && !hasHelpFlag(subArgv)) {
+          const note = setupNote(env, cwd, assets, detectDiscoveryHarness(env, globalHarness));
+          if (note) emit(opts.stderr, 2, note);
+        }
         const admitted = admitDiscovery(admitOpts);
         if (admitted.kind === "admitted" && admitted.offlineNote !== undefined)
-          emit(opts.stderr, 2, admitted.offlineNote);
+          emit(opts.stderr, 2, staleAdvice(opts.env, admitted.offlineNote));
       },
     };
   }

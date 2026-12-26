@@ -1,6 +1,13 @@
 import { closeSync, constants, openSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
+import {
+  extractFlag,
+  hasHelpFlag,
+  setupNote,
+  staleAdvice,
+  tryLoadAssetsMap,
+} from "../host/discovery-guard.ts";
 import { ownDir, recordDir } from "./record.ts";
 import type { Env } from "./router.ts";
 
@@ -55,4 +62,18 @@ export function failureNote(env: Env, command: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Only a completed command can claim the hourly advisory. */
+export function discoveryOutput(
+  argv: readonly string[],
+  env: Env,
+  cwd: string,
+  exitCode: number,
+  stderr: string,
+): string {
+  if (argv[0] === "select") return staleAdvice(env, stderr);
+  if (argv[0] !== "check" || exitCode !== 0 || hasHelpFlag(argv)) return stderr;
+  const assets = tryLoadAssetsMap(env, cwd, extractFlag(argv, "--assets"));
+  return stderr + setupNote(env, cwd, assets);
 }

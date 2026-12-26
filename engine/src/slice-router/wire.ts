@@ -19,7 +19,7 @@ import {
   type YamlValue,
 } from "../core/entry.ts";
 import { captureDispatch, lossy, lossyEnvironment, type Captured } from "../dispatcher.ts";
-import { deferHealthNote, failureNote } from "./failure-note.ts";
+import { deferHealthNote, failureNote, discoveryOutput } from "./failure-note.ts";
 import { recordCall, recordStateExists, type Outcome } from "./record.ts";
 import {
   NODE_SLICES,
@@ -320,7 +320,11 @@ async function answer(
       }
     }
     write(options.stdout, process.stdout, result.stdout);
-    write(options.stderr, process.stderr, result.stderr);
+    write(
+      options.stderr,
+      process.stderr,
+      discoveryOutput(argv, env, cwd, result.exitCode, result.stderr),
+    );
     healthAdvice(options, env, command);
     record({ exit: result.exitCode });
     return result.exitCode;

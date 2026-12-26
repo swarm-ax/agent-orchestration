@@ -105,7 +105,7 @@ void test("select with omitted --available reads fresh cache, handles offline fa
       argv: ["--complexity", "standard", "--risk", "low"],
       env,
       cwd: dir,
-      now: new Date(NOW.getTime() + 4_000_000),
+      now: new Date(NOW.getTime() + 604_801_000),
     });
     assert.equal(expired.kind, "held");
     assert.equal(expired.event, "hold_missing_cache");
@@ -115,7 +115,7 @@ void test("select with omitted --available reads fresh cache, handles offline fa
       argv: ["--complexity", "standard", "--risk", "low"],
       env: { ...env, AO_OFFLINE: "1" },
       cwd: dir,
-      now: new Date(NOW.getTime() + 4_000_000),
+      now: new Date(NOW.getTime() + 604_801_000),
     });
     assert.equal(offline.kind, "admitted");
     assert.equal(offline.event, "admit_cache");
@@ -126,7 +126,7 @@ void test("select with omitted --available reads fresh cache, handles offline fa
       argv: ["--override", "pool_alpha_1:m1@high", "--reason", "owner"],
       env,
       cwd: dir,
-      now: new Date(NOW.getTime() + 4_000_000),
+      now: new Date(NOW.getTime() + 604_801_000),
     });
     assert.equal(override.kind, "passthrough");
   });
@@ -531,7 +531,7 @@ providers:
       env: { ...env, AO_OFFLINE: "1" },
       cwd: dir,
       assets: changedAssets,
-      now: new Date(NOW.getTime() + 4_000_000),
+      now: new Date(NOW.getTime() + 604_801_000),
     });
     assert.equal(offlineChanged.kind, "held");
 

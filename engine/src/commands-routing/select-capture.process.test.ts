@@ -235,3 +235,21 @@ ${adapter}`,
     assert.equal(existsSync(box.cache), false);
   });
 }
+
+void test("failed CLI refresh uses a verified snapshot once per hour without publishing on defer", (t) => {
+  const box = sandbox(t, "exit 1");
+  const cache = buildDiscoveryCache({
+    harness: "codex",
+    source: "cli",
+    assets: box.assets,
+    now: new Date(Date.now() - 600000),
+    providers: [{ id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] }],
+  });
+  writeDiscoveryCache(box.cache, cache);
+  const deferred = runNative([...args, "--ui"], box.options);
+  assert.deepEqual([deferred.status, deferred.stdout, deferred.stderr], [97, "", ""]);
+  const first = runNative(args, box.options);
+  assert.deepEqual([first.status, first.stderr], [0, "note: using stale codex discovery cache\n"]);
+  assert.equal(runNative(args, box.options).stderr, "");
+  assert.equal(readDiscoveryCache(box.cache)?.captured_at, cache.captured_at);
+});

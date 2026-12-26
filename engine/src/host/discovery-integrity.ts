@@ -112,7 +112,8 @@ function checkRegression(
       `unverified ${cand.source} discovery cannot overwrite fresh verified ${existing.source} cache`,
       `capture verified discovery via CLI, hook, or dumped file instead of ${cand.source}`,
     );
-  if (replace || cand.source === "cli" || cand.source === "hook") return undefined;
+  if (replace || cand.source === "cli" || cand.source === "hook" || cand.source === "harness")
+    return undefined;
   if (existing.verified && Date.parse(cand.captured_at) < Date.parse(existing.captured_at))
     return mk(
       "verified_regression",
@@ -189,6 +190,7 @@ export function checkDiscoveryIntegrity(opts: {
   now?: Date | undefined;
   offeredPairs?: readonly string[] | undefined;
   candidate?: DiscoveryCache | undefined;
+  localCodex?: boolean;
   forCacheWrite?: boolean | undefined;
   replace?: boolean | undefined;
   excludeProviders?: readonly string[] | undefined;
@@ -219,9 +221,15 @@ export function checkDiscoveryIntegrity(opts: {
   const excluded = new Set([...ap.excluded, ...(opts.excludeProviders ?? []).map(canon)]);
   const hSet = harness !== undefined ? ap.byHarness.get(casefold(harness)) : undefined;
   if (opts.candidate !== undefined) {
-    push(
-      checkSiblings(new Set(opts.candidate.providers.map((p) => canon(p.id))), ap, hSet, excluded),
-    );
+    if (opts.localCodex !== true)
+      push(
+        checkSiblings(
+          new Set(opts.candidate.providers.map((p) => canon(p.id))),
+          ap,
+          hSet,
+          excluded,
+        ),
+      );
     if (fresh !== undefined)
       push(checkRegression(opts.candidate, fresh, excluded, hSet, canon, opts.replace === true));
   } else if (opts.offeredPairs !== undefined) {

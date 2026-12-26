@@ -53,8 +53,8 @@ printf '%s' '{"models":[{"slug":"m1","visibility":"list","ignored":"discard-me"}
   assert.equal(runDiscover(["--capture"], { ...box, env }).exitCode, 0);
   assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex_work:m1"]);
   writeFileSync(box.assets, "providers: [{id: codex_work, probe: {kind: codex}}, {id: codex}]\n");
-  assert.equal(runDiscover(["--capture"], { ...box, env }).exitCode, 1);
-  assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex_work:m1"]);
+  assert.equal(runDiscover(["--capture"], { ...box, env }).exitCode, 0);
+  assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex:m1"]);
 });
 
 void test("omitted bridge input captures configured argv literally and reuses the fresh cache", (t) => {
@@ -181,7 +181,7 @@ void test("hook normalizes a structured MCP result and discards malformed or fai
   assert.equal(runDiscover(argv, { ...box, stdin: JSON.stringify(response) }).exitCode, 0);
   const cache = readDiscoveryCache(box.cache);
   assert.equal(cache?.source, "hook");
-  assert.equal(cache.ttl_seconds, 3600);
+  assert.equal(cache.ttl_seconds, 86400);
   assert.deepEqual(cache.pairs, ["pool:m1"]);
   const failed = [
     "{",

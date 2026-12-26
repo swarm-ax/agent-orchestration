@@ -154,14 +154,14 @@ void test("integrity checks catch subset omission, sibling accounts, and verifie
 
   // Expired cache allows update; older verified candidate is rejected without --replace.
   assert.equal(
-    isDiscoveryCacheFresh(fullCache, { now: plusSec(3601), assets: twoSiblings }),
+    isDiscoveryCacheFresh(fullCache, { now: plusSec(604801), assets: twoSiblings }),
     false,
   );
   assert.deepEqual(
     checkDiscoveryIntegrity({
       assets: twoSiblings,
       existingCache: fullCache,
-      now: plusSec(3601),
+      now: plusSec(604801),
       candidate: manualCand,
     }),
     { ok: true },

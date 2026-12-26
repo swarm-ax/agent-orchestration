@@ -10,7 +10,7 @@ import type { YamlMap } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
 import { HARNESS_ID } from "./text.ts";
 
-export type DiscoverySource = "cli" | "hook" | "file" | "declared" | "manual";
+export type DiscoverySource = "cli" | "hook" | "harness" | "file" | "declared" | "manual";
 export type DiscoveryProvider = {
   id: string;
   can_run_child: boolean;
@@ -37,13 +37,21 @@ type Env = Readonly<Record<string, string | undefined>>;
 
 export const DEFAULT_DISCOVERY_TTLS: Readonly<Record<DiscoverySource, number>> = {
   cli: 300,
-  hook: 3600,
-  file: 3600,
-  declared: 3600,
+  hook: 86400,
+  file: 86400,
+  declared: 86400,
+  harness: 86400,
   manual: 1800,
 };
 
-const SOURCES: ReadonlySet<string> = new Set(["cli", "hook", "file", "declared", "manual"]);
+const SOURCES: ReadonlySet<string> = new Set([
+  "cli",
+  "hook",
+  "harness",
+  "file",
+  "declared",
+  "manual",
+]);
 const MAX_BYTES = 1024 * 1024;
 const hasLongInt = (s: string): boolean => {
   let run = 0;
