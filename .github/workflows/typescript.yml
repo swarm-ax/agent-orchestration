@@ -438,11 +438,12 @@ jobs:
           fi
 
   # Explicit dependencies let the required check verify each shard's conclusion.
+  # Temporary 15 minute cap (#840): hosted shards took 217-616 s; restore 10 with the shard rebalance.
   ts-process-1:
     needs: ts-selection
     if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: 1/4
@@ -461,7 +462,7 @@ jobs:
     needs: ts-selection
     if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: 2/4
@@ -472,7 +473,7 @@ jobs:
     needs: ts-selection
     if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: 3/4
@@ -483,7 +484,7 @@ jobs:
     needs: ts-selection
     if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: 4/4
