@@ -267,7 +267,7 @@ const cases: Case[] = [
   d("complete reads a NaN", [close()], {
     ...ledger(row({ outcome: "NaN" }).replace('"NaN"', "NaN")),
   }),
-  d("complete reads carriage returns", [close()], { ...ledger(row({}).replace("\n", "\r\n")) }),
+  c("complete reads CRLF", [close()], { ...ledger(row({}).replace("\n", "\r\n")) }),
   d("complete reads a bare carriage return", [close()], {
     home: { "ledger.jsonl": "\r" + row({}) },
   }),
@@ -296,7 +296,7 @@ const cases: Case[] = [
     },
   }),
   d("complete reads a damaged archive", [close()], {
-    home: { "ledger.jsonl": row({}), "ledger.jsonl.archive-0000000000000001": "\r\n" },
+    home: { "ledger.jsonl": row({}), "ledger.jsonl.archive-0000000000000001": "\r" },
   }),
   d("complete reads an integer past Python's digit limit", [close()], {
     ...ledger(

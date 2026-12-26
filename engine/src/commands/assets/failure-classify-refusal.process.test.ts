@@ -394,9 +394,10 @@ await test("refusalStep and handleRefusalFailure match Python differentially (re
   assert.match(badRes.stdout, pythonRegex("action: rerun failure with the target --repo"));
   assert.equal(existsSync(refusalsLockPath(box.ledger)), false);
 
-  // Differential comparison against Python _refusal_failure for first record, replay, and provider mismatch
+  // Compare Python and TypeScript against an existing CRLF ledger.
   const tsLedger = join(box.home, "ts.jsonl");
   const pyLedger = join(box.home, "py.jsonl");
+  for (const path of [tsLedger, pyLedger]) writeFileSync(path, '{"event":"usage"}\r\n');
   const firstTs = handleRefusalFailure({ ...baseInput, ledgerReal: tsLedger });
   const replayTs = handleRefusalFailure({ ...baseInput, ledgerReal: tsLedger });
   const mismatchTs = handleRefusalFailure({
@@ -462,10 +463,10 @@ print(json.dumps({
     assert.equal(tsRes.stdout, pyRes.stdout, `${label} stdout`);
   }
 
-  // Dedup check: replay did NOT add a duplicate row (3 distinct runs recorded)
   const rows = readFileSync(tsLedger, "utf8")
     .trim()
     .split("\n")
+    .slice(1)
     .map((l) => JSON.parse(l) as Record<string, unknown>);
   assert.equal(rows.length, 3);
   assert.deepEqual(
@@ -476,7 +477,6 @@ print(json.dumps({
   assert.equal(rows[0].family, "anthropic");
   assert.equal(rows[0].component, "skill:agent-orchestration");
 
-  // Dry-run does not write or create lockfile
   const dryLedger = join(box.home, "dry-refusal.jsonl");
   const dryRes = handleRefusalFailure({
     ...baseInput,
@@ -491,7 +491,7 @@ print(json.dumps({
   for (const [name, content] of [
     ["corrupt.jsonl", "{bad json\n"],
     ["nonobj.jsonl", "[1,2,3]\n"],
-    ["cr.jsonl", '{"event":"friction"}\r\n'],
+    ["cr.jsonl", '{"event":"friction"}\r'],
   ] as const) {
     const p = join(box.home, name);
     writeFileSync(p, content);

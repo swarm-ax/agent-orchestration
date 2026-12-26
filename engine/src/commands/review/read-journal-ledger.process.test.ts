@@ -362,10 +362,10 @@ void test("L9, L10, L11, L12, L13: disappear, chmod 0, appear (0 or rows), missi
 void test("L14, L15, L16, L17: relevant, malformed/boundary, valid append, >maxHashBytes", () => {
   withDir((dir) => {
     const ledger = join(dir, "ledger.jsonl");
-    const base = '{"event":"usage"}\n';
+    const base = '{"event":"usage"}\r\n';
 
     for (const row of [
-      jsonLine(provenRound(0)),
+      jsonLine(provenRound(0)).replace("\n", "\r\n"),
       '{"event":"select-receipt","repo":"orchard","ref":"github.com/acme/orchard#7"}\n',
       '{"event":"review-cap","repo":"orchard","ref":"github.com/acme/orchard#7"}\n',
       '{"event":"identity-correction","repo":"orchard"}\n',
@@ -382,7 +382,9 @@ void test("L14, L15, L16, L17: relevant, malformed/boundary, valid append, >maxH
     const bigIntLine = `{"event":"usage","n":${"9".repeat(4301)}}\n`;
     for (const bad of [
       Buffer.from('{"event":"usage"}'),
-      Buffer.from('{"event":"usage"}\r\n'),
+      Buffer.from('{"event":"usage"}\r'),
+      Buffer.from('{"event":\r"usage"}\r\n'),
+      Buffer.from('\ufeff{"event":"usage"}\r\n'),
       Buffer.from([0x7b, 0xff, 0x7d, 0x0a]),
       Buffer.from('{"event":"usage","event":"usage"}\n'),
       Buffer.from(deep),
@@ -410,7 +412,7 @@ void test("L14, L15, L16, L17: relevant, malformed/boundary, valid append, >maxH
       scanAll(rOk, ledger);
       appendFileSync(
         ledger,
-        '{"event":"usage"}\n{"event":"review-round","repo":"other","ref":"#99"}\n',
+        '{"event":"usage"}\r\n\r\n{"event":"review-round","repo":"other","ref":"#99"}\n',
       );
       assert.equal(rOk.verify({ invalidates: inv }), true);
     }

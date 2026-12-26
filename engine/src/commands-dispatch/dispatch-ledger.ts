@@ -3,6 +3,7 @@ import { Buffer, isUtf8 } from "node:buffer";
 import { dirname, join, resolve } from "node:path";
 
 import { PyFloat, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
+import { hasBareCarriageReturn } from "../commands/ledger/reader.ts";
 import {
   createReadJournal,
   GOVERNANCE_DROPPED_EVENTS,
@@ -65,12 +66,13 @@ function consumeBlock(
   hold: (chars: number) => void,
   state: { pos: number; malformed: 0 | 1 | 2 },
 ): void {
-  if (block.includes(0x0d)) deferNow("ledger has carriage returns");
+  if (hasBareCarriageReturn(block)) deferNow("ledger has carriage returns");
   if (!isUtf8(block)) deferNow("the ledger is not UTF-8");
   for (let from = 0; from < block.length;) {
     const nl = block.indexOf(0x0a, from);
     const to = nl < 0 ? block.length : nl;
-    const text = block.toString("utf8", from, to);
+    const end = block[to - 1] === 0x0d ? to - 1 : to;
+    const text = block.toString("utf8", from, end);
     state.malformed = parseActiveLine(text, state.pos++, entries, hold, state.malformed);
     from = to + 1;
   }

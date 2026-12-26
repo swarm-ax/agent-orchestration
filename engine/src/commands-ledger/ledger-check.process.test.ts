@@ -83,6 +83,7 @@ const provider = (text: string): Setup["home"] => ({
 });
 
 const handled: [string, string[], Setup][] = [
+  ["CRLF", [], ledger(CLEAN.replaceAll("\n", "\r\n"))],
   ["clean", [], ledger(CLEAN)],
   ["clean without a flag", [], ledger(CLEAN, { "assets.yaml": "providers: []\n" })],
   ["empty ledger", [], ledger("")],
@@ -201,7 +202,7 @@ const deferred: [string, string[], Setup][] = [
   ["path as a repository", [], ledger(select("a", { repo: "o/r" }))],
   ["torn line", [], ledger(CLEAN + '{"event":')],
   ["byte order mark", [], ledger("\ufeff" + CLEAN)],
-  ["CRLF", [], ledger(CLEAN.replaceAll("\n", "\r\n"))],
+  ["bare CR", [], ledger(CLEAN.replaceAll("\n", "\r"))],
   ["lone surrogate", [], ledger(CLEAN + '{"event":"retro","repo":"\\ud800"}\n')],
   ["huge integer", [], ledger(CLEAN + `{"event":"retro","repo":"a","n":${"9".repeat(4301)}}\n`)],
   ["provider warning", [], ledger(CLEAN, provider("tpm_limit: 0"))],

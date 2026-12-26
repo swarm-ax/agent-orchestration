@@ -285,9 +285,9 @@ await test("real-host exhaust forms match Python output, assets bytes, and ledge
 
 await test("capacity defers on an unsupported or busy ledger before writing", async (t) => {
   for (const busy of [false, true]) {
-    await t.test(busy ? "exclusive writer lock" : "CRLF ledger", () => {
+    await t.test(busy ? "exclusive writer lock" : "bare CR ledger", () => {
       const sb = makeSandbox(CUSTOM);
-      const bytes = busy ? "{}\n" : "{}\r\n";
+      const bytes = busy ? "{}\n" : "{}\r";
       const lockPath = sb.ledger + ".write.lock.sqlite";
       const db = busy ? new DatabaseSync(lockPath) : undefined;
       try {

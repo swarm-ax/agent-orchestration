@@ -1,10 +1,10 @@
 // Fail-closed ledger tail verification and relevance predicates (E1, Part of #617).
-// Implements design §2.1 (`unaffectedTail`) and §2.2 (`isRelevantRow` / `createInvalidates`).
 import { Buffer, isUtf8 } from "node:buffer";
 import * as fs from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { strip as pyStrip } from "../../core/yaml.ts";
+import { parseEntryLine } from "../../host/ledger.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { parseForgeItem, policyForgeRepo, policyKey } from "../landing/forge-item.ts";
@@ -12,7 +12,6 @@ import { aliasRepo, repoKey, type Aliases } from "../landing/identity.ts";
 import { decodedRun, runKey } from "../shared/run-id.ts";
 
 export const DEFAULT_TAIL_MAX_BYTES = 262_144;
-const MAX_JSON_DEPTH = 200;
 const ARCHIVE_SUFFIX = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const NUMS = pythonRegex(String.raw`0*([1-9][0-9]*)`, "g");
 const HOST_REPO = String.raw`[a-z0-9][a-z0-9-]*\.[a-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)*`;
@@ -61,7 +60,6 @@ export type RelevanceTarget = {
 };
 type NormStamp = readonly [bigint, bigint, bigint, bigint, bigint];
 type TailPlan = { offset: number; delta: number; dev: bigint; ino: bigint };
-
 const isObj = (v: unknown): v is TailRow =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const strVal = (v: unknown): string | undefined =>
@@ -118,7 +116,7 @@ function readExact(fd: number, buf: Buffer, pos: number): boolean {
   return true;
 }
 
-function hasDuplicateOrDeepJson(raw: string, maxDepth: number): boolean {
+function hasDuplicateOrDeepJson(raw: string): boolean {
   const stack: (Set<string> | null)[] = [];
   let expectKey = false;
   for (let at = 0; at < raw.length; at++) {
@@ -137,7 +135,7 @@ function hasDuplicateOrDeepJson(raw: string, maxDepth: number): boolean {
         expectKey = false;
       }
     } else if (c === 0x7b || c === 0x5b) {
-      if (stack.length + 1 >= maxDepth) return true;
+      if (stack.length + 1 >= 200) return true;
       stack.push(c === 0x7b ? new Set<string>() : null);
       expectKey = c === 0x7b;
     } else if (c === 0x7d || c === 0x5d) {
@@ -185,13 +183,14 @@ function planTailRead(
 }
 
 export function parseDeltaRows(chunk: Buffer): TailRow[] | null {
-  if (chunk[chunk.length - 1] !== 0x0a || chunk.includes(0x0d) || !isUtf8(chunk)) return null;
+  if (chunk[chunk.length - 1] !== 0x0a || !isUtf8(chunk)) return null;
+  const text = chunk.toString("utf8").replaceAll("\r\n", "\n");
+  if (text.includes("\r")) return null;
   const rows: TailRow[] = [];
-  for (const line of chunk.toString("utf8").slice(0, -1).split("\n")) {
-    if (pyStrip(line) === "") continue;
-    const val: unknown = JSON.parse(line);
-    if (!isObj(val) || hasDuplicateOrDeepJson(line, MAX_JSON_DEPTH)) return null;
-    rows.push(val);
+  for (const line of text.slice(0, -1).split("\n")) {
+    if (parseEntryLine(line, true) === undefined) continue;
+    if (hasDuplicateOrDeepJson(line)) return null;
+    rows.push(JSON.parse(line) as TailRow);
   }
   return rows;
 }

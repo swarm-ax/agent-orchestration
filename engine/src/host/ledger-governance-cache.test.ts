@@ -210,7 +210,7 @@ void test("loadGovernanceArchives batches global positions, stopOnInvalid, and m
   });
 });
 
-void test("governance-summary respects 2 s racy-stat guard, afterRead mutation, AO_LEDGER_CACHE=0, and CR/UTF-8", () => {
+void test("governance-summary respects 2 s racy-stat guard, afterRead mutation, AO_LEDGER_CACHE=0, and CRLF", () => {
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
     writeFileSync(archive, '{"event":"review-round","ref":"#1"}\n');
@@ -247,10 +247,17 @@ void test("governance-summary respects 2 s racy-stat guard, afterRead mutation, 
     const nz = loadGovernanceArchive(negZero, env, { nowNs: settledClock(negZero) });
     assert.equal(nz.pending, undefined);
 
-    // CR throws cleanly
     const cr = join(ledgerDir, "ledger.jsonl.archive-0000000000000003");
     writeFileSync(cr, '{"event":"review-round"}\r\n');
-    assert.throws(() => loadGovernanceArchive(cr, env, { nowNs: settledClock(cr) }));
+    const { summary } = loadGovernanceArchive(cr, env, { nowNs: settledClock(cr) });
+    assert.equal(summary.malformedLine, null);
+    assert.equal(summary.lineCount, 1);
+    assert.deepEqual(summary.entries, [[0, { event: "review-round" }]]);
+
+    writeFileSync(cr, '{"event":"review-round"}\r');
+    assert.throws(() => loadGovernanceArchive(cr, env, { nowNs: settledClock(cr) }), {
+      message: "ledger has carriage returns",
+    });
   });
 });
 

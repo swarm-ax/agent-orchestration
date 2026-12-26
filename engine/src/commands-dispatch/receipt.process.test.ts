@@ -229,7 +229,8 @@ const cases: Case[] = [
   },
   { name: "non-ASCII ref", args: ["--ref", "r\u00e9f", "--selection", "sel-1"], defers: true },
   { name: "non-ASCII run ID", args: ["--ref", "x", "--selection", "s\u00e9l"], defers: true },
-  { name: "carriage returns", defers: true, home: { "ledger.jsonl": "{}\r\n" } },
+  { name: "CRLF ledger without a receipt", home: { "ledger.jsonl": "{}\r\n" } },
+  { name: "bare carriage return", defers: true, home: { "ledger.jsonl": "{}\r" } },
   ...[".order", ".usage.jsonl", ".rollup"].map((suffix) => ({
     name: `split ledger ${suffix}`,
     defers: true,

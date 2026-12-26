@@ -1,8 +1,8 @@
 // The one streaming reader of the ledger (`_ledger_snapshot` and `_ledger_lines` in orch_ledger.py):
 // the numbered archives in order, then the active file, a line at a time, in memory that grows with
-// its longest line and not with the ledger. A layout only Python reads (a rollup, ordered or split streams), a carriage
-// return, a link or special file, or a rotation under the snapshot fails the read. Takes no lock and
-// writes nothing.
+// its longest line and not with the ledger. A layout only Python reads (a rollup, ordered or split
+// streams), a bare carriage return, a link or special file, or a rotation fails the read.
+// Takes no lock and writes nothing.
 import { isUtf8 } from "node:buffer";
 import {
   closeSync,
@@ -175,7 +175,14 @@ function wanted(block: Buffer, { events, refs }: ReadRequest) {
     (event(from, to) && ref(from, to)) || escaped(from, to) || deep(from, to);
 }
 
-/** The blocks of whole lines of one open segment, checked for size, `\r` and UTF-8. */
+/** Python also splits on bare CR, which the LF-based ledger readers defer. */
+export function hasBareCarriageReturn(block: Buffer): boolean {
+  for (let at = block.indexOf(0x0d); at >= 0; at = block.indexOf(0x0d, at + 2))
+    if (block[at + 1] !== 0x0a) return true;
+  return false;
+}
+
+/** The blocks of whole lines of one open segment, checked for size, bare CR and UTF-8. */
 function* blocks(fd: number, fail: Fail): Generator<Buffer> {
   let buffer = Buffer.alloc(CHUNK);
   let held = 0;
@@ -192,7 +199,7 @@ function* blocks(fd: number, fail: Fail): Generator<Buffer> {
     const cut = read === 0 ? end : buffer.subarray(0, end).lastIndexOf(0x0a) + 1;
     if (cut > 0) {
       const block = buffer.subarray(0, cut);
-      if (block.includes(0x0d)) fail("defer", "ledger has carriage returns");
+      if (hasBareCarriageReturn(block)) fail("defer", "ledger has carriage returns");
       if (!isUtf8(block)) fail("encoding", "the ledger is not UTF-8");
       yield block;
       buffer.copyWithin(0, cut, end);
@@ -223,10 +230,37 @@ export function* linesOf(
       if (to < 0) to = block.length;
       const pos = seen.pos++;
       number++;
-      if (want === undefined || want(from, to))
-        yield { pos, segment, number, text: block.toString("utf8", from, to) };
+      const end = block[to - 1] === 0x0d ? to - 1 : to;
+      if (want === undefined || want(from, end))
+        yield { pos, segment, number, text: block.toString("utf8", from, end) };
       from = to + 1;
     }
+  }
+}
+
+/** Decode a journal stream without changing the bytes it hashes. */
+export function* streamLedgerLines(
+  chunks: Iterable<Buffer>,
+  defer: (reason: string) => never = deferNow,
+  onUnterminated?: () => void,
+): Generator<string> {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let pending = "";
+  for (const chunk of chunks) {
+    const lines = decoder.decode(chunk, { stream: true }).split("\n");
+    lines[0] = pending + lines[0];
+    pending = lines.pop() ?? "";
+    for (const raw of lines) {
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      if (line.includes("\r")) defer("ledger has carriage returns");
+      yield line;
+    }
+  }
+  pending += decoder.decode();
+  if (pending.includes("\r")) defer("ledger has carriage returns");
+  if (pending !== "") {
+    onUnterminated?.();
+    yield pending;
   }
 }
 

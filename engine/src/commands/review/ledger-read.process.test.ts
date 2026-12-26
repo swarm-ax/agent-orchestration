@@ -144,8 +144,38 @@ void test("invalid UTF-8 is a ledger access error; under validation, or when not
   assert.throws(() => ledgerEntries(path, { events: ["review-round"], strict: false }), Defer);
 });
 
-void test("a carriage return anywhere defers: Python splits lines at it", () => {
-  defers({ active: [`${line("r1")}\r`, line("r2")] });
+void test("mixed LF and CRLF count blank physical lines across segments as Python does", () => {
+  const path = ledger({
+    archives: [[`${line("r1")}\r`, "\r"]],
+    active: [line("r2"), "\r", `${line("r3")}\r`],
+  });
+  same([entries(path, true), rounds(path)]);
+  assert.deepEqual(
+    answer<[number]>(entries(path, true)).map(([pos]) => pos),
+    [0, 2, 4],
+  );
+});
+
+void test("a UTF-8 BOM remains a malformed first line in native validation", () => {
+  const ops = ["\ufeff\n", `\ufeff${line("bom")}\n`, `\ufeff${line("bom")}\r\n`].map((tail) =>
+    entries(ledger({ active: [], tail }), true),
+  );
+  same(ops);
+  for (const op of ops)
+    assert.deepEqual(JSON.parse(local(op)), [
+      "invalid",
+      "repair malformed review ledger row in ledger.jsonl line 1 and rerun land-check",
+    ]);
+});
+
+void test("a bare carriage return defers to Python's line splitting", () => {
+  const path = ledger({ active: [], tail: `${line("r1")}\r${line("r2")}\r` });
+  const op = entries(path, true);
+  assert.deepEqual(
+    (JSON.parse(python([op])[0] ?? "") as [string, [number][]])[1].map(([pos]) => pos),
+    [0, 1],
+  );
+  assert.equal(local(op), DEFER);
   defers({ active: [`{"event":"select","note":"a\rb"}`] });
 });
 

@@ -22,6 +22,7 @@ import {
   ledgerCacheDir,
   loadArchiveSummaries,
   loadArchiveSummary,
+  loadGovernanceArchive,
   persistArchiveSummaries,
   type ArchiveKey,
   type LedgerSummarySpec,
@@ -149,15 +150,44 @@ void test("F3: file changing during read omits pending write", () => {
   });
 });
 
-void test("F3: carriage returns and invalid UTF-8 throw", () => {
+void test("rotated archive summaries count CRLF across a read boundary", () => {
   withSandbox((_root, ledgerDir, env) => {
-    const crlf = join(ledgerDir, "ledger.jsonl.archive-crlf");
-    writeFileSync(crlf, '{"event":"select","provider":"p1"}\r\n');
-    assert.throws(
-      () => loadArchiveSummary(crlf, SPEC, env, SETTLED),
-      (err: unknown) => err instanceof Error && err.message.includes("carriage returns"),
+    const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
+    const row = '{"event":"select","provider":"p1"}';
+    const prefix = row.padEnd(256 * 1024 - 1);
+    writeFileSync(archive, `${prefix}\r\n\r\n${row}\n`);
+    const selection = loadArchiveSummary(archive, SPEC, env, SETTLED).summary;
+    assert.equal(selection.strict_invalid, false);
+    assert.equal(selection.line_count, 3);
+    assert.equal(selection.retained_chars, prefix.length + row.length);
+    const governance = loadGovernanceArchive(archive, env, SETTLED).summary;
+    assert.equal(governance.malformedLine, null);
+    assert.equal(governance.lineCount, 3);
+    assert.deepEqual(
+      governance.entries.map(([offset]) => offset),
+      [0, 2],
     );
+  });
+});
 
+void test("a BOM in a rotated CRLF archive marks line 1 malformed", () => {
+  withSandbox((_root, ledgerDir, env) => {
+    const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
+    for (const first of ["\ufeff", '\ufeff{"event":"usage"}']) {
+      writeFileSync(archive, `${first}\r\n{"event":"select"}\r\n`);
+      assert.equal(loadArchiveSummary(archive, SPEC, env, SETTLED).summary.strict_invalid, true);
+      const governance = loadGovernanceArchive(archive, env, SETTLED).summary;
+      assert.deepEqual(governance.malformedLine, { line: 1 });
+      assert.deepEqual(
+        governance.entries.map(([offset]) => offset),
+        [1],
+      );
+    }
+  });
+});
+
+void test("F3: bare carriage returns and invalid UTF-8 throw", () => {
+  withSandbox((_root, ledgerDir, env) => {
     const bareCr = join(ledgerDir, "ledger.jsonl.archive-cr");
     writeFileSync(bareCr, '{"event":"select","provider":"p1"}\r{"event":"usage"}\n');
     assert.throws(
