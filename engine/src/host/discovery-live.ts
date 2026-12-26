@@ -1,6 +1,5 @@
 import * as fs from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 import { preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -140,11 +139,11 @@ export function staleAdvice(env: DiscoveryEnv, text: string): string {
   return text.slice(match[0].length);
 }
 function hourlyNote(env: DiscoveryEnv, name: string): boolean {
-  const dir = join(
-    trimOpt(env.XDG_STATE_HOME) ?? join(trimOpt(env.HOME) ?? homedir(), ".local", "state"),
-    "agent-orchestration",
-    "discovery",
-  );
+  const xdg = trimOpt(env.XDG_STATE_HOME) ?? "";
+  const home = trimOpt(env.HOME) ?? "";
+  const state = isAbsolute(xdg) ? xdg : isAbsolute(home) ? join(home, ".local", "state") : "";
+  if (state === "") return false;
+  const dir = join(state, "agent-orchestration", "discovery");
   const marker = join(dir, name);
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

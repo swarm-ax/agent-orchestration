@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -385,5 +393,37 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
       }
     }
     assert.equal(count, 99);
+  });
+});
+
+void test("check never creates discovery markers in cwd without an absolute state root", () => {
+  withTemp((dir, assets) => {
+    const { binDir } = makeShim(dir, 0);
+    for (const roots of [
+      { HOME: "", XDG_STATE_HOME: undefined },
+      { HOME: "   ", XDG_STATE_HOME: "   " },
+      { HOME: undefined, XDG_STATE_HOME: "relative/dir" },
+      { HOME: "relative/home", XDG_STATE_HOME: undefined },
+    ]) {
+      for (const mode of [{ _AO_RELEASED: "1" }, { AO_ENGINE: "ts" }]) {
+        const cwd = mkdtempSync(join(dir, "empty-"));
+        const env = isoEnv(dir, assets, binDir, {
+          ...roots,
+          ...mode,
+          T3CODE_THREAD_ID: "fixture",
+          AO_DISCOVERY_FILE: join(dir, "missing.json"),
+          AO_HARNESS_DISCOVERY_FILE: undefined,
+          CLAUDE_CONFIG_DIR: undefined,
+        });
+        const result = spawnSync(process.execPath, [NATIVE, "check"], {
+          cwd,
+          encoding: "utf8",
+          env,
+        });
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(readdirSync(cwd), []);
+        assert.ok(!result.stderr.includes("discover"), result.stderr);
+      }
+    }
   });
 });
