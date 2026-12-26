@@ -14,19 +14,24 @@ import { deferNow, type LedgerEnv } from "./types.ts";
 export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv) {
   if (env === undefined) return deferNow("calibration environment needs Python");
   const file = namedLedger(assetsPath, cwd) ?? deferNow("assets path needs Python");
-  const { assets, text, pool } = logAssets(cwd, file, env);
+  const { assets, text } = logAssets(cwd, file, env);
   if (assets.has("harnesses") || preference(assets, "history.continuation_hours") !== undefined)
     deferNow("calibration preferences need Python");
   requirePlainProviders(assets, text, false);
-  return { file, assets, pool, env };
+  return { file, assets, env };
 }
 
 export function calibrationInputs(input: LedgerEnv, source: ReturnType<typeof calibrationAssets>) {
-  const { assets, file, pool, env } = source;
+  const { assets, file, env } = source;
   const settings = calibrationSettings(assets);
-  const pacing = preference(assets, "select.tie_margin");
-  const pacingMargin =
-    typeof pacing === "number" && pacing >= 0 && Number.isFinite(pacing) ? pacing : 0.5;
+  if (
+    settings.prior < 1 ||
+    settings.halfLife < 1 ||
+    settings.scale > 1 ||
+    settings.exclude.length > 0 ||
+    preference(assets, "select.tie_margin") !== undefined
+  )
+    deferNow("calibration numeric settings need Python");
   const catalog = openCatalog({ cwd: input.cwd, assetsPath: file, env });
   const lookup = resolver(catalog);
   const canonical: Canonical = (raw) => {
@@ -34,7 +39,7 @@ export function calibrationInputs(input: LedgerEnv, source: ReturnType<typeof ca
     const id = lookup(raw, true, true)[0]?.get("id");
     return typeof id === "string" ? id : norm(raw) || null;
   };
-  return { settings, pacingMargin, catalog, canonical, pool };
+  return { settings, catalog, canonical };
 }
 
 export function calibrationRows(path: string): Row[] {

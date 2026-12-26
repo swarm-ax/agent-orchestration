@@ -103,7 +103,11 @@ const cases: Case[] = [
   },
   {
     name: "covered replay changes the winner",
-    rows: [...turn(1, "model-a", "failed"), ...turn(2, "model-b"), receipt(false, "02")],
+    rows: [
+      ...[1, 2, 3, 4].flatMap((index) => turn(index, "model-a", "failed")),
+      ...[5, 6, 7, 8].flatMap((index) => turn(index, "model-b")),
+      receipt(false, "02"),
+    ],
     extra: { "catalog.local.yaml": LOCAL },
     match: pythonRegex(String.raw`flip rate: 100\.0% \(1/1\)`),
   },

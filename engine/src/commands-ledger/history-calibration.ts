@@ -1,6 +1,5 @@
 import { dirname, join } from "node:path";
 
-import { namedLedger } from "../commands/ledger/log-assets.ts";
 import { parseFlagsWith, type Spec } from "../commands/shared/argv.ts";
 import { calibrationDataset, calibrationFit, quality } from "../outcomes/entry.ts";
 import { CAP, more, shown } from "../supervision/text.ts";
@@ -18,7 +17,6 @@ const SPEC: Spec = {
   command: "history",
   valued: {
     "--now": null,
-    "--ledger": null,
     "--since": null,
     "--role": ["implementer", "reviewer", "orchestrator", "unknown"],
     "--complexity": ["trivial", "standard", "hard", "frontier"],
@@ -75,7 +73,6 @@ export function calibrationView(argv: readonly string[], input: LedgerEnv): Ledg
   if (input.env?.AO_LEDGER_CACHE !== "0" && role === "implementer")
     return deferNow("calibration cache needs Python");
   const now = compareStamp(text(flags, "--now"), true);
-  const path = namedLedger(text(flags, "--ledger"), input.cwd);
   const source = calibrationAssets(input);
   if (now === undefined) return refuse("pass an ISO timestamp with UTC offset for --now");
   if (role !== "implementer")
@@ -83,7 +80,7 @@ export function calibrationView(argv: readonly string[], input: LedgerEnv): Ledg
       `ok: calibration evidence unavailable for ${role}; pass --role implementer`,
     ]);
   const data = calibrationInputs(input, source);
-  const rows = calibrationRows(path ?? join(dirname(source.file), "ledger.jsonl"));
+  const rows = calibrationRows(join(dirname(source.file), "ledger.jsonl"));
   const { settings, catalog, canonical } = data;
   const dataset = calibrationDataset(
     rows,

@@ -21,7 +21,7 @@ const DAY = 86_400_000_000;
 
 export function digits(value: number, places: number): string {
   const scaled = value * 10 ** places;
-  if (!Number.isFinite(value) || Math.abs(scaled - Math.floor(scaled) - 0.5) < 1e-7)
+  if (!Number.isFinite(value) || Math.abs(scaled - Math.floor(scaled) - 0.5) < 1e-4)
     return deferNow("calibration rounding boundary needs Python");
   return value.toFixed(places);
 }
@@ -47,12 +47,17 @@ function offer(
   const { hard, tail, pacing, emergency } = detail;
   const surplus = typeof pacing === "number" ? pacing : mapping(pacing)["\0float"];
   if (
+    [...(Array.isArray(hard) ? hard : []), tail].some(
+      (value) => typeof value === "number" && !Number.isSafeInteger(value),
+    )
+  )
+    deferNow("large replay integer needs Python");
+  if (
     !Array.isArray(hard) ||
     hard.length !== 6 ||
-    !hard.every(Number.isSafeInteger) ||
+    !hard.every((value) => typeof value === "number") ||
     (hard[0] !== 0 && hard[0] !== 1) ||
     typeof tail !== "number" ||
-    !Number.isSafeInteger(tail) ||
     tail < 0 ||
     typeof emergency !== "boolean" ||
     typeof surplus !== "number" ||
@@ -67,7 +72,7 @@ function offer(
     provider,
     id,
     pair: `${provider}:${id}`,
-    pool: data.pool(provider),
+    pool: provider,
     effort,
     surplus: model.get("cost") === "emergency" ? 0 : surplus,
   };
@@ -111,15 +116,11 @@ function inverted(a: Offer, b: Offer): boolean {
   return at >= 0 && (a.key[at] ?? 0) > (b.key[at] ?? 0);
 }
 
-function replay(
-  fit: Fit,
-  { offers, complexity, risk }: Receipt,
-  { settings, pacingMargin }: Inputs,
-) {
+function replay(fit: Fit, { offers, complexity, risk }: Receipt, { settings }: Inputs) {
   const { rows } = calibrateRanking(offers, fit, {
     complexity,
     risk,
-    pacingMargin,
+    pacingMargin: 0.5,
     settings: { ...settings, mode: "on" },
   });
   return {
@@ -131,6 +132,8 @@ function replay(
 }
 
 const logLoss = (actual: number, raw: number): number => {
+  const distance = Math.min(raw, 1 - raw);
+  if (distance > 1e-12 && distance < 1e-4) deferNow("log-loss near an endpoint needs Python");
   const p = Math.min(1 - 1e-9, Math.max(1e-9, raw));
   return -actual * Math.log(p) - (1 - actual) * Math.log(1 - p);
 };
@@ -169,6 +172,7 @@ export function checkCalibration(
   covered: boolean,
   lines: string[],
 ): LedgerCommandResult {
+  if (dataset.samples.length > 2048) deferNow("large walk-forward fold needs Python");
   const preds = new Map<number, Sample[]>();
   for (const [sample] of dataset.samples)
     if (sample.model && sample.effort && sample.complexity && sample.risk && sample.state !== null)
@@ -186,7 +190,7 @@ export function checkCalibration(
   let flips = 0,
     decisions = 0,
     violations = 0;
-  for (const stamp of times) {
+  times.forEach((stamp) => {
     const fit = advance(stamp);
     for (const sample of preds.get(stamp) ?? []) {
       const model = sample.model ?? "";
@@ -211,7 +215,7 @@ export function checkCalibration(
       violations += result.violations;
       decisions++;
     }
-  }
+  });
   lines.push(
     total > 0
       ? `walk-forward: ${n} predictions; Brier ${digits(brier / total, 4)} vs ${digits(baseBrier / total, 4)}; log-loss ${digits(loss / total, 4)} vs ${digits(baseLoss / total, 4)}`
@@ -227,14 +231,12 @@ export function checkCalibration(
       ...lines,
       "action: inspect calibration ledger evidence before enabling calibration",
     ]);
-  const ready =
-    n >= 30 &&
-    rungs.size >= 2 &&
-    covered &&
-    baseBrier / total - brier / total >= 0.005 &&
-    loss / total < baseLoss / total &&
-    rate > 0 &&
-    rate <= 0.4;
+  const eligible = n >= 30 && rungs.size >= 2 && covered && rate > 0 && rate <= 0.4;
+  const brierGain = baseBrier / total - brier / total;
+  const lossGain = baseLoss / total - loss / total;
+  if (eligible && (Math.abs(brierGain - 0.005) < 1e-8 || Math.abs(lossGain) < 1e-8))
+    deferNow("calibration evidence gate boundary needs Python");
+  const ready = eligible && brierGain >= 0.005 && lossGain > 0;
   return handled(0, [
     ...lines,
     `ok: calibration walk-forward check; evidence gates ${ready ? "passed" : "pending"}`,
