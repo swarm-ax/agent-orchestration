@@ -1,4 +1,3 @@
-import { formatIso } from "../../circuit/quota-status.ts";
 import { partitions } from "../../commands-routing/reviewer-pacing.ts";
 import { preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
@@ -130,9 +129,10 @@ export function scanFollowupQuota(
   return { check, exposed };
 }
 export function resetText(reset: Reset, margin = 0, full = false): string {
-  const ms = reset.ms + margin,
-    iso = formatIso(ms, reset.offset);
-  if (!full || ms % 1000 === 0) return iso;
-  const fraction = new Date(ms).toISOString().slice(19, 23) + "000";
-  return iso.slice(0, 19) + fraction + iso.slice(19);
+  const clock = new Date(reset.ms + margin + reset.offset * 60_000).toISOString();
+  const abs = Math.abs(reset.offset);
+  const two = (n: number) => String(n).padStart(2, "0");
+  const zone = `${reset.offset < 0 ? "-" : "+"}${two(Math.floor(abs / 60))}:${two(abs % 60)}`;
+  const fraction = full && clock.slice(20, 23) !== "000" ? clock.slice(19, 23) + "000" : "";
+  return clock.slice(0, 19) + fraction + zone;
 }
