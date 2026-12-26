@@ -527,7 +527,7 @@ class UnitShards(unittest.TestCase):
         self.assertIn("shard selection failed", err.getvalue())
 
     def test_run_uses_the_ci_budget_and_reports_failure(self):
-        calls, output = self.run_paths({"engine/src/circuit/quota-status.ts", "changes/example.md"}, ci="true")
+        calls, output = self.run_paths({"engine/src/pipe/entry.ts", "changes/example.md"}, ci="true")
         self.assertEqual(output, b'["1/3"]\n')
         self.assertEqual(calls[0].args[0], self.shard_command("1/3"))
         self.assertEqual(len(calls), 1)
@@ -549,7 +549,7 @@ class UnitShards(unittest.TestCase):
         return run.call_args_list, output.getvalue().encode()
 
     def test_local_ts_and_fragment_runs_only_validated_selectors(self):
-        calls, output = self.run_paths({"engine/src/circuit/quota-status.ts", "changes/example.md"})
+        calls, output = self.run_paths({"engine/src/pipe/entry.ts", "changes/example.md"})
         self.assertEqual(output, b'["1/3"]\n')
         (call,) = calls
         argv = call.args[0]
@@ -557,7 +557,7 @@ class UnitShards(unittest.TestCase):
         self.assertEqual(call.kwargs["env"]["PYTHONPATH"], str(self.root / "tests"))
 
     def test_local_code_changes_and_unresolved_selectors_keep_full_coverage(self):
-        paths = {"engine/src/circuit/quota-status.ts", "changes/example.md"}
+        paths = {"engine/src/pipe/entry.ts", "changes/example.md"}
         for change in ("skills/agent-orchestration/scripts/orch_core.py", "tools/unit_shards.py"):
             with self.subTest(change=change):
                 calls, output = self.run_paths(paths | {change, "tests/test_unit_shards.py"})
