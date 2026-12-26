@@ -16,6 +16,9 @@ const implement = ["--role", "implementer", ...item, ...run];
 const receipt = "plans/p.md.dispatch.json";
 const key = "launch-" + "a".repeat(32);
 const paused = (scope: string) => plan + '\n<!-- orch:paused {"' + scope + '":"wait"} -->\n';
+// A repeated key keeps its last value, but Python still decodes the first one.
+const repeated = (first: string) =>
+  paused("item grow").replace('{"', '{"item grow":' + first + ',"');
 
 export const planAnswers: Case[] = [
   { name: "plan item reviewer floor", plan, args: review },
@@ -30,6 +33,11 @@ export const planAnswers: Case[] = [
   },
   { name: "plan item filename", plan, args: [...review, "--plan", "p.md", ...run] },
   { name: "plan item other pause", plan: paused("item grow"), args: [...review, ...run] },
+  {
+    name: "plan item repeated pause",
+    plan: repeated("9".repeat(300)),
+    args: [...review, ...run],
+  },
   {
     name: "plan item launch receipt",
     plan,
@@ -71,6 +79,16 @@ export const planDefers: (Case & { reason: string })[] = [
   },
   { name: "item pause", plan: paused("item seed"), reason: "plan item paused" },
   { name: "plan pause", plan: paused("plan"), reason: "plan item paused" },
+  {
+    name: "pause int past Python's digit limit",
+    plan: repeated("9".repeat(5000)),
+    reason: "invalid pause record",
+  },
+  {
+    name: "deeply nested pause",
+    plan: repeated("[".repeat(100_000) + "]".repeat(100_000)),
+    reason: "invalid pause record",
+  },
   {
     name: "decision",
     plan: plan.replace(

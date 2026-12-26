@@ -79,6 +79,7 @@ function plan(root: string, name: string, before: string[], body = rows, after: 
 
 const pause = (records: Record<string, string>) =>
   `<!-- orch:paused ${JSON.stringify(records)} -->`;
+const repeated = (first: string) => `<!-- orch:paused {"item b": ${first}, "item b": "x"} -->`;
 
 void test("plan ready matches Python for active, fenced and scoped pause records", async (t) => {
   const root = temporary(t);
@@ -106,6 +107,10 @@ void test("plan ready matches Python for active, fenced and scoped pause records
     ["malformed", [repo, "<!-- orch:paused { -->"]],
     ["bad-key", [repo, pause({ nope: "x" })]],
     ["bad-value", [repo, '<!-- orch:paused {"plan": 1} -->']],
+    ["repeated-int", [repo, repeated("9".repeat(300))]],
+    ["repeated-nan", [repo, repeated("NaN")]],
+    ["repeated-int-past-limit", [repo, repeated("9".repeat(5000))]],
+    ["repeated-deep", [repo, repeated("[".repeat(100_000) + "]".repeat(100_000))]],
     ["two-markers", [repo, pause({ plan: "x" }), pause({ "item a": "x" })]],
     ["trailing-text", [repo, `${pause({ plan: "x" })} tail`]],
   ];

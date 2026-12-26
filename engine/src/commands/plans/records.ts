@@ -42,16 +42,15 @@ export function readRecords(plan: Plan): { index: number | undefined; records: R
   const first = found[0];
   if (first === undefined) return { index: undefined, records: new Map() };
   if (found.length > 1 || !first[1].endsWith(END)) deferNow("invalid pause record");
-  let parsed: unknown;
+  let parsed: PyJson;
   try {
-    parsed = JSON.parse(first[1].slice(MARKER.length, first[1].length - END.length));
+    parsed = pyJsonLoads(first[1].slice(MARKER.length, -END.length), false, true);
   } catch {
     return deferNow("invalid pause record");
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-    deferNow("invalid pause record");
+  if (!isDict(parsed)) deferNow("invalid pause record");
   const records: Records = new Map();
-  for (const [key, reason] of Object.entries(parsed)) {
+  for (const [key, reason] of parsed) {
     const scoped = key === "plan" || key.startsWith("item ") || key.startsWith("ref ");
     if (!scoped || typeof reason !== "string") deferNow("invalid pause record");
     pyPrintable(key); // a `\\u` escape can name text the plan's bytes did not
