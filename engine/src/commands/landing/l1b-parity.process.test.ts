@@ -163,3 +163,38 @@ for (const [name, assets, catalog] of [
     assert.deepEqual(result, { exitCode: 77, stdout: "", stderr: "" });
   });
 }
+
+for (const [name, assets] of [
+  ["hold hours", "preferences: {land_hold_hours: 4.0}"],
+  [
+    "followup field",
+    `followups: [{kind: preferred-review, ref: "${target}", needs: beta/T2, x: 2.0}]`,
+  ],
+] as const) {
+  void test(`--write-receipt handles integral decimal ${name} safely`, (t) => {
+    const fx = fixture(t, "high");
+    writeFileSync(fx.assets, assets);
+    const args = ["--adapter", fx.adapter, "--write-receipt", fx.receipt];
+    const policy = () =>
+      (JSON.parse(readFileSync(fx.receipt, "utf8")) as { policy: string }).policy;
+    const py = fx.python(args);
+    assert.equal(py.exitCode, 0, py.stdout + py.stderr);
+    const expected = policy();
+    rmSync(fx.receipt);
+    rmSync(fx.ledger + ".reviews.lock.sqlite", { force: true });
+    writeFileSync(fx.ledger, fx.row);
+    const files = () =>
+      readdirSync(fx.dir, { recursive: true })
+        .map(String)
+        .sort((a, b) => a.localeCompare(b));
+    const before = files();
+    const result = fx.node(args);
+    if (name === "followup field") {
+      assert.deepEqual(result, { exitCode: 77, stdout: "", stderr: "" });
+      assert.deepEqual(files(), before);
+    } else {
+      assert.deepEqual(result, py);
+      assert.equal(policy(), expected);
+    }
+  });
+}

@@ -310,3 +310,31 @@ void test("fast-when-approved does not filter reviewer offers", () => {
     usableModels(catalog, toMap(map) as YamlMap, available, { ms: NOW, offsetMinutes: 0 }, 50),
   );
 });
+
+for (const [name, grant, approved, deferred] of [
+  ["headroom", { target: "emerg-3", when: { min_headroom: 25 } }, true, true],
+  ["compact expiry", { target: "emerg-3", until: "20261227T000000-0500" }, true, true],
+  ["hour offset", { target: "emerg-3", until: "2026-12-27T00-05" }, true, true],
+  ["space-prefixed expiry", { target: "emerg-3", until: " 2026-12-27T00:00:00Z" }, false, false],
+  [
+    "expired headroom",
+    { target: "emerg-3", until: at(-60), when: { min_headroom: 25 } },
+    false,
+    false,
+  ],
+] as const) {
+  void test(`emergency approval with ${name} follows Python's offer decision or defers`, () => {
+    const { path, assets, catalog } = catalogAt(name, models);
+    const map = { ...lab({ used_percent: 40 }), preferences: { approved_emergency: [grant] } };
+    const available = ["lab:emerg-3"];
+    const item = { assets: map, available, floor: 50, now: NOW, offset: 0 };
+    const oracle = python([item], path, assets);
+    const first = oracle[0];
+    assert.ok(first && "ok" in first && Array.isArray(first.ok));
+    assert.equal(first.ok.length, approved ? 1 : 0);
+    const run = () =>
+      usableModels(catalog, toMap(map) as YamlMap, available, { ms: NOW, offsetMinutes: 0 }, 50);
+    if (deferred) assert.throws(run, Defer);
+    else compare(name, [item], oracle, run);
+  });
+}

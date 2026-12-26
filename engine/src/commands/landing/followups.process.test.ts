@@ -28,6 +28,15 @@ void test("landing followups match Python decisions and record the same hold rea
     ];
     const cases = [
       {
+        name: "quota headroom approval",
+        rows: [entry],
+        discovery: true,
+        emergency: true,
+        grants: [{ target: "model-x", when: { min_headroom: 25 } }],
+        headroom: true,
+        code: 3,
+      },
+      {
         name: "standing emergency approval",
         rows: [entry],
         discovery: true,
@@ -111,6 +120,7 @@ void test("landing followups match Python decisions and record the same hold rea
                 id: "pool-a",
                 family: "beta",
                 ...(c.alias === true ? { aliases: ["pool-alias"] } : {}),
+                ...(c.headroom === true ? { used_percent: 40 } : {}),
                 status: c.reset === undefined ? "ok" : "exhausted",
                 ...(c.reset !== undefined && c.reset !== ""
                   ? { exhausted_until: `2026-12-26T${c.reset}:00:00+00:00` }
@@ -180,13 +190,15 @@ void test("landing followups match Python decisions and record the same hold rea
       const ledgerBefore = readFileSync(ledger);
       const assetsBefore = readFileSync(fx.assets);
       const ts = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
-      if (c.defer === true || (c.alias === true && ts.status === "defer")) {
+      if (c.headroom === true || c.defer === true || (c.alias === true && ts.status === "defer")) {
         assert.deepEqual(ts, {
           status: "defer",
           reason:
-            c.alias === true
-              ? "reviewer selection: provider aliases need the harness view"
-              : "followup-association",
+            c.headroom === true
+              ? "reviewer selection: emergency approval depends on quota headroom"
+              : c.alias === true
+                ? "reviewer selection: provider aliases need the harness view"
+                : "followup-association",
         });
         assert.deepEqual(readdirSync(state), before);
         assert.deepEqual(readFileSync(ledger), ledgerBefore);
