@@ -245,8 +245,10 @@ export function promotionConfig(
   const assets = configuration(assetsText) ?? new Map();
   const project = configuration(priorityJson, true);
   const rawReach = project?.get("default_reach");
-  // Python promotion reports an explicit null but skips it as a priority override.
-  if (rawReach === null) project?.delete("default_reach");
+  // Python skips null overrides but reports an explicit null reach.
+  for (const key of ["enabled", "default_reach", "skill_reach", "thresholds"]) {
+    if (project?.get(key) === null) project.delete(key);
+  }
   return {
     config: configuredPriority(assets, project),
     prefs: preferencesFrom(assets),

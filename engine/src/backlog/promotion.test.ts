@@ -82,6 +82,14 @@ void test("promotion uses project reach and preserves explicit null independentl
   assert.equal(evaluatePromotion(ledger, ledger, { ...options, assets: strictAssets }), null);
 });
 
+void test("Python treats null project priority fields as omitted overrides", () => {
+  const ledger = entries(oracle.rows);
+  for (const field of ["enabled", "skill_reach", "thresholds"]) {
+    const priority = JSON.stringify({ [field]: null });
+    assert.deepEqual(evaluatePromotion(ledger, ledger, { ...options, priority }), oracle.expected);
+  }
+});
+
 void test("promotion applies numeric admission to original local config text", () => {
   const ledger = entries(oracle.rows);
   const skill = '{"default_reach":"skill","skill_reach":4}';
