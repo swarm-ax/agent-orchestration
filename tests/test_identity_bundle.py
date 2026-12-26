@@ -2,8 +2,8 @@
 
 import json
 from argparse import Namespace
-from pathlib import Path
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 from tests._isolation import isolate_module
@@ -65,12 +65,12 @@ class LockedRefresh(ReceiptFixture):
         self.assertEqual(self.history[0]["finding_classes"]["security"], 1)
 
     def test_cap_round(self):
-        self.record("second", self.edit("second"))
+        self.record("second", self.edit("second"), "--finding-class", "security", result="findings")
         head = self.edit("third")
         with self.changing_refs():
             out = self.record("third", head)
         self.assertIn("round: 3/3", out)
-        self.assertEqual(self.history[0]["finding_classes"]["security"], 1)
+        self.assertEqual([row["finding_classes"]["security"] for row in self.history], [1, 1])
 
     def test_delta(self):
         head = self.edit("second")
@@ -137,7 +137,13 @@ class CandidateReaders(ReceiptFixture):
     def test_receipt_replay(self):
         self.start()
         check = ("unknown", None, None, None, {"binding": dict(run="turn", worker=None, executed=None)})
-        with patch.object(orch, "_append_ledger", return_value=False), self.assertRaises(ValueError):
+
+        def lost_race(*args, **kwargs):
+            self.assert_project()
+            router.configure_context(orch, force_refresh=True)
+            return False
+
+        with patch.object(orch, "_append_ledger", lost_race), self.assertRaisesRegex(ValueError, "already bound"):
             self.receipts.bind(orch, str(self.ledger), self.foreign, self.ref, orch.get_now(None), check)
         self.assert_project()
 

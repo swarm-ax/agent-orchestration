@@ -155,7 +155,7 @@ def configure_context(core, *, force_refresh: bool = False, **kwargs) -> None:
 def ensure_bundle(
     core, *, reader: str = "scope", path: str | None = None, repo: str | None = None,
     ref: str | None = None, repo_dir: str | None = None, raw_assets: Mapping | None = None,
-    assets_path: str | None = None, pre_derived_request=None,
+    assets_path: str | None = None,
 ):
     """Return the command's cached immutable ScopeProjectionBundle (projecting once unless refreshed)."""
     change = core._refs.current_change()
@@ -190,8 +190,6 @@ def ensure_bundle(
             raw_rows = ()
         else:
             raw_rows = None
-        if pre_derived_request is None and eff_repo in change.source_requests:
-            pre_derived_request = change.source_requests[eff_repo]
         assets_view = core._asset_view(eff_raw_assets) if eff_raw_assets is not None else {}
         rev_opts = core._review_options(assets_view, {})
         spend_limit = ctx.get("spend_limit")
@@ -223,7 +221,7 @@ def ensure_bundle(
             is_unnamed_manual_land_or_plan=is_unnamed_manual,
             require_implementation=ctx.get("require_implementation", True),
             catalog=core._opt_str(change.args, "catalog") or core.DEF_CATALOG,
-            load_corrections=True, pre_derived_request=pre_derived_request,
+            load_corrections=True, pre_derived_request=change.source_requests.get(eff_repo),
         )
         state.effects["revision"] = eff_ledger, eff_repo_dir, eff_assets_path, rev
         state.effects["policy"] = core._sibling_module("orch_identity_admission").policy_revision(eff_raw_assets)
@@ -245,8 +243,8 @@ def ensure_bundle(
 
 
 def compare_row(
-    change, row: Mapping, admitted: bool, reader: str, namespace: str | None, *,
-    aliases=None, pre_derived_request=None, pre_derived_candidate=None, decoded_prior=None,
+    change, row: Mapping, admitted: bool, reader: str, repo: str | None, *,
+    aliases=None, pre_derived_candidate=None, decoded_prior=None,
 ) -> bool:
     """Decide row eligibility from the command snapshot and record diagnostic deltas."""
     if change is None or not change.admission or not change.raw:
@@ -254,7 +252,7 @@ def compare_row(
     core = change.core
     state = _state(change)
     try:
-        bundle = ensure_bundle(core, reader=reader, repo=namespace, pre_derived_request=pre_derived_request)
+        bundle = ensure_bundle(core, reader=reader, repo=repo)
         if bundle is None:
             return False
         views = core._sibling_module("orch_gate_identity_views")
@@ -526,8 +524,10 @@ def observe_selection_receipt_lookup(
         return
     try:
         ref_hint = receipt.get("ref") if isinstance(receipt, Mapping) else (receipts[0].get("ref") if receipts else None)
-        repo_hint = receipt.get("repo") if isinstance(receipt, Mapping) else (receipts[0].get("repo") if receipts else None)
-        bundle = ensure_bundle(core, reader="selection_receipts", path=path, repo=repo_hint, ref=ref_hint)
+        change = core._refs.current_change()
+        if active_allow and not _resolve_repo_name(core, change, state.context, None):
+            configure_context(core, repo_name=receipt["repo"])
+        bundle = ensure_bundle(core, reader="selection_receipts", path=path, ref=ref_hint)
         if bundle is None:
             return
         shd_receipts = [
@@ -557,7 +557,7 @@ def observe_selection_receipt_bind(
     if (state := _active_state(core)) is None:
         return
     try:
-        bundle = ensure_bundle(core, reader="selection_receipts", path=path, repo=receipt.get("repo"), ref=ref)
+        bundle = ensure_bundle(core, reader="selection_receipts", path=path, ref=ref)
         if bundle is None:
             return
         sel_id = receipt.get("run_id")

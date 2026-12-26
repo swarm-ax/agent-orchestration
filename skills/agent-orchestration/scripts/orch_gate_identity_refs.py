@@ -490,8 +490,7 @@ def shadow_match(row, admitted, reader, namespace, *, aliases=None, target=None)
     observation = (namespace, reader, decoded) if target is None else None
     prior = change.historical_key(row, observation=observation)
     allowed = change.core._sibling_module("orch_identity_shadow_router").compare_row(
-        change, row, admitted, reader, namespace, aliases=aliases,
-        pre_derived_request=change.source_requests.get(namespace),
+        change, row, admitted, reader, None, aliases=aliases,
         decoded_prior=prior,
     )
     if prior and decoded and prior[1] in change.checkout_names and decoded[1] in change.checkout_names:

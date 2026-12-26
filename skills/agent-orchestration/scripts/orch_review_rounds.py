@@ -250,7 +250,7 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
         with core._reviews_lock(path):
             if core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv) or not snap.advance_if_unaffected(store, inv):
                 snap.invalidate()
-                core._sibling_module("orch_identity_shadow_router").configure_context(core, force_refresh=True)
+                core._sibling_module("orch_identity_shadow_router").configure_context(core, force_refresh=True, repo_name=record["repo"])
             core._repo_identity.ref_rows(core, path, record["ref"], names, repo_dir, None, strict=True)
             names.update(core._alias_repo(name, aliases) for name in tuple(names))
             peers = {}
