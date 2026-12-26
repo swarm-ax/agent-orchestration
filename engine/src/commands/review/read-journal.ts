@@ -29,6 +29,7 @@ import {
 } from "./tail-guard.ts";
 
 export const DEFAULT_JOURNAL_MAX_FILE_BYTES = 8 * 1024 * 1024;
+export const DEFAULT_JOURNAL_MAX_LEDGER_BYTES = 64 * 1024 * 1024;
 const [HASH_CHUNK, RACY_NS] = [64 * 1024, 2_000_000_000n];
 const EMPTY_SHA = createHash("sha256").digest("hex");
 const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
@@ -68,9 +69,11 @@ export type JournalLedgerSnap = {
   readonly activeSize: bigint;
   readonly missingParent: boolean;
 };
+export type JournalLedgerRead = JournalLedgerSnap & { readonly activeBytes: Buffer };
 export type ReadJournalOptions = {
   readonly defer?: Fail;
   readonly maxFileBytes?: number;
+  readonly maxLedgerBytes?: number;
   readonly exec?: Exec;
 };
 export type JournalVerifyOptions = {
@@ -81,20 +84,26 @@ export interface ReadJournal {
   readFile(path: string): JournalFileRead;
   readDir(path: string): JournalDirRead;
   git(where: JournalWhere, argv: readonly string[]): GitResult;
+  readLedger(ledgerPath: string): JournalLedgerRead;
   recordLedger(ledgerPath: string, precomputed?: JournalLedgerPrecomputed): JournalLedgerSnap;
   verify(options?: JournalVerifyOptions): boolean;
 }
 type Tagged<T> = readonly [T, Tag | undefined];
 type Node = Tagged<JournalFileRead | JournalDirRead>;
 type GitRec = readonly [string, string, EnvMap, readonly string[], GitResult];
-type LedgerRec = readonly [JournalLedgerSnap, string, bigint];
+type LedgerRec = readonly [JournalLedgerSnap, string, boolean, boolean, Buffer | undefined];
 type LinkProbe =
   | { kind: "absent" }
   | { kind: "dangling"; link: string; ltag: Tag }
   | { kind: "target"; st: fs.BigIntStats; link: string | undefined; ltag: Tag };
 type Pre = JournalLedgerPrecomputed;
+type OptPre = Pre | undefined;
+type LSnap = JournalLedgerSnap;
+type LRead = JournalLedgerRead;
+type GRes = GitResult;
+type DiskRes = readonly [string, Buffer | undefined];
 type GitCtx = { exec: Exec; cache: Map<string, GitRec>; fail: Fail };
-type LedgerCtx = { cache: Map<string, LedgerRec>; fail: Fail };
+type LedgerCtx = { cache: Map<string, LedgerRec>; maxBytes: number; fail: Fail };
 function tryOpt<T>(fn: () => T): T | undefined {
   try {
     return fn();
@@ -118,6 +127,17 @@ const realOf = (p: string) => tryOpt(() => fs.realpathSync.native(p));
 const sha256 = (buf: Buffer) => createHash("sha256").update(buf).digest("hex");
 const isSide = (s: string) => s.startsWith(".rollup") || s === ".order" || s === ".usage.jsonl";
 const plainLayout = (real: string) => tryOpt(() => !suffixesOf(real).some(isSide)) === true;
+const bigVal = (v: bigint | number) =>
+  typeof v === "bigint" ? v : Number.isSafeInteger(v) ? BigInt(v) : undefined;
+const sameStamp = (a: SegmentStamp | null, b: SegmentStamp | null): boolean =>
+  a === null || b === null
+    ? a === b
+    : a.every((v, i) => bigVal(v) !== undefined && bigVal(v) === bigVal(b[i] ?? -1));
+const sameRev = (a: LedgerRevision, b: LedgerRevision): boolean =>
+  a.length === b.length &&
+  a.every(([n, s], i) => b[i] !== undefined && n === b[i][0] && sameStamp(s, b[i][1]));
+const cloneGit = (r: GRes): GRes => ({ ...r, stdoutBytes: new Uint8Array(r.stdoutBytes) });
+const cloneLedger = (s: LSnap, b: Buffer): LRead => ({ ...s, activeBytes: Buffer.from(b) });
 function hashFdOpt(fd: number, len: number): string | undefined {
   if (!Number.isSafeInteger(len) || len < 0) return undefined;
   if (len === 0) return EMPTY_SHA;
@@ -167,8 +187,8 @@ function probeFile(path: string, max: number): Tagged<JournalFileRead> | undefin
   if (fd === undefined) return undefined;
   try {
     const f = fs.fstatSync(fd, { bigint: true });
-    if (!f.isFile() || f.dev !== p.st.dev || f.ino !== p.st.ino) return undefined;
-    const bytes = readBoundedFd(fd, max);
+    const bytes =
+      f.isFile() && f.dev === p.st.dev && f.ino === p.st.ino ? readBoundedFd(fd, max) : undefined;
     if (bytes === undefined) return undefined;
     const [real, hash] = [fs.realpathSync.native(path), sha256(bytes)];
     return [{ kind: "file", bytes, real, hash, link: p.link }, p.ltag];
@@ -207,8 +227,8 @@ function withActive<T>(real: string, st: SegmentStamp, fn: (fd: number) => T): T
   if (fd === undefined) return undefined;
   try {
     const f = fs.fstatSync(fd, { bigint: true });
-    const same = f.isFile() && f.dev === BigInt(st[0]) && f.ino === BigInt(st[1]);
-    return same && f.size === BigInt(st[2]) ? fn(fd) : undefined;
+    const ok = f.isFile() && f.dev === BigInt(st[0]) && f.ino === BigInt(st[1]);
+    return ok && f.size === BigInt(st[2]) ? fn(fd) : undefined;
   } catch {
     return undefined;
   } finally {
@@ -228,7 +248,8 @@ function verifyTail(fd: number, offset: number, delta: number): boolean {
   };
   return buf[buf.length - 1] === 0x0a && tryOpt(parse) === true;
 }
-function verifyLedger([s, parent, ct]: LedgerRec, inv: TailInvalidates, max: number): boolean {
+function verifyLedger(rec: LedgerRec, inv: TailInvalidates, max: number): boolean {
+  const [s, parent, bound, racy] = rec;
   if (s.missingParent) return tryOpt(() => fs.lstatSync(parent, BIG) === undefined) === true;
   if (!sameLedger(s.ledger, s.real) || !plainLayout(s.real)) return false;
   const rev = captureLedgerRevision(s.real);
@@ -239,7 +260,7 @@ function verifyLedger([s, parent, ct]: LedgerRec, inv: TailInvalidates, max: num
   const [size, delta] = [BigInt(st[2]), BigInt(st[2]) - s.activeSize];
   if (delta < 0n || delta > BigInt(max) || size > BigInt(Number.MAX_SAFE_INTEGER)) return false;
   const small = s.activeSize <= BigInt(DEFAULT_TAIL_MAX_BYTES);
-  const needPre = s.activeSize > 0n && (delta > 0n || small || isRacy(ct));
+  const needPre = s.activeSize > 0n && (delta > 0n || small || !bound || racy);
   if (!needPre && delta === 0n) return true;
   const check = (fd: number) =>
     (!needPre || hashFdOpt(fd, Number(s.activeSize)) === s.prefixHash) &&
@@ -253,27 +274,23 @@ function resolveLedger(ledger: string, fail: Fail): string | undefined {
   if (!p.st.isDirectory()) return fail("ledger folder is not a directory");
   return join(realOf(dir) ?? fail("ledger folder cannot be resolved"), basename(ledger));
 }
-function diskPrefix(real: string, st: SegmentStamp | null, pre: Pre | undefined, f: Fail): string {
-  if (pre !== undefined) return pre.prefixHash;
-  if (st === null) return EMPTY_SHA;
-  const size = BigInt(st[2]);
-  if (size > BigInt(Number.MAX_SAFE_INTEGER)) return f("ledger too large to journal");
-  return withActive(real, st, (fd) => hashFdOpt(fd, Number(size))) ?? f("ledger unreadable");
+function diskRead(real: string, st: SegmentStamp | null, want: boolean, ctx: LedgerCtx): DiskRes {
+  const f: Fail = ctx.fail;
+  if (st === null) return [EMPTY_SHA, want ? Buffer.alloc(0) : undefined];
+  const [size, lim] = [BigInt(st[2]), BigInt(want ? ctx.maxBytes : Number.MAX_SAFE_INTEGER)];
+  if (size > lim) return f("ledger too large to journal");
+  const n = Number(size);
+  if (!want) return [withActive(real, st, (fd) => hashFdOpt(fd, n)) ?? f("unreadable"), undefined];
+  const b = withActive(real, st, (fd) => readBoundedFd(fd, n)) ?? f("ledger unreadable");
+  return b.length === n ? [sha256(b), b] : f("ledger changed while reading");
 }
-function recordLedgerRec(ledger: string, pre: Pre | undefined, ctx: LedgerCtx): JournalLedgerSnap {
+function captureLedger(ledger: string, pre: OptPre, want: boolean, ctx: LedgerCtx): LedgerRec {
   const fail: Fail = ctx.fail;
-  const c = ctx.cache.get(ledger);
-  if (c !== undefined) {
-    const clash = pre !== undefined && (c[0].missingParent || c[0].real !== pre.real);
-    if (clash || (pre !== undefined && c[0].prefixHash !== pre.prefixHash))
-      return fail("conflicting ledger snapshot recorded");
-    return c[0];
-  }
   if (badPath(ledger)) return fail("ledger path cannot be recorded");
   const [parent, real] = [dirname(ledger), resolveLedger(ledger, fail)];
-  let revision: LedgerRevision = [];
-  let prefixHash = EMPTY_SHA;
-  let [activeSize, ct] = [0n, 0n];
+  let [revision, prefixHash]: [LedgerRevision, string] = [[], EMPTY_SHA];
+  let [activeSize, bound, racy] = [0n, pre === undefined, false];
+  let bytes: Buffer | undefined = want ? Buffer.alloc(0) : undefined;
   if (real === undefined) {
     if (pre !== undefined) return fail("ledger folder missing for precomputed snapshot");
   } else {
@@ -282,10 +299,16 @@ function recordLedgerRec(ledger: string, pre: Pre | undefined, ctx: LedgerCtx): 
     revision = pre === undefined ? captureLedgerRevision(real) : pre.revision;
     const st = stampFor(revision, real);
     if (st === undefined) return fail("ledger revision missing active segment");
-    if (st !== null) [activeSize, ct] = [BigInt(st[2]), BigInt(st[4])];
-    prefixHash = diskPrefix(real, st, pre, fail);
+    if (st !== null) [activeSize, racy] = [BigInt(st[2]), isRacy(BigInt(st[4]))];
+    if (pre !== undefined) {
+      if (st === null && pre.prefixHash !== EMPTY_SHA) return fail("precomputed prefix mismatch");
+      [prefixHash, racy] = [pre.prefixHash, true];
+    } else {
+      [prefixHash, bytes] = diskRead(real, st, want, ctx);
+      if (!sameRev(revision, captureLedgerRevision(real))) return fail("ledger changed");
+    }
   }
-  const snap: JournalLedgerSnap = {
+  const snap: LSnap = {
     ledger,
     real: real ?? ledger,
     revision,
@@ -293,14 +316,29 @@ function recordLedgerRec(ledger: string, pre: Pre | undefined, ctx: LedgerCtx): 
     activeSize,
     missingParent: real === undefined,
   };
-  ctx.cache.set(ledger, [snap, parent, ct]);
-  return snap;
+  const rec: LedgerRec = [snap, parent, bound, racy, bytes];
+  return (ctx.cache.set(ledger, rec), rec);
+}
+function recordLedgerRec(ledger: string, pre: OptPre, ctx: LedgerCtx): LSnap {
+  const c = ctx.cache.get(ledger);
+  if (c === undefined) return captureLedger(ledger, pre, false, ctx)[0];
+  if (pre !== undefined) {
+    const ok = !c[0].missingParent && c[0].real === pre.real && c[0].prefixHash === pre.prefixHash;
+    if (!ok || !sameRev(c[0].revision, pre.revision)) return ctx.fail("conflicting ledger");
+  }
+  return c[0];
+}
+function readLedgerRec(ledger: string, ctx: LedgerCtx): LRead {
+  const c = ctx.cache.get(ledger);
+  if (c !== undefined) return c[4] === undefined ? ctx.fail("no bytes") : cloneLedger(c[0], c[4]);
+  const r = captureLedger(ledger, undefined, true, ctx);
+  return cloneLedger(r[0], r[4] ?? Buffer.alloc(0));
 }
 function verifyGit([cwd, cwdReal, env, argv, prev]: GitRec, exec: Exec): boolean {
   if (realOf(cwd) !== cwdReal) return false;
   const c = runGit(exec, argv, { cwd, env });
-  const ok = c.code === prev.code && c.stdout === prev.stdout;
-  return ok && sameBytes(c.stdoutBytes, prev.stdoutBytes);
+  const eq = c.code === prev.code && c.stdout === prev.stdout && c.stderr === prev.stderr;
+  return eq && c.text === prev.text && sameBytes(c.stdoutBytes, prev.stdoutBytes);
 }
 function recordGit(w: JournalWhere, argv: readonly string[], ctx: GitCtx): GitResult {
   const fail: Fail = ctx.fail;
@@ -311,43 +349,43 @@ function recordGit(w: JournalWhere, argv: readonly string[], ctx: GitCtx): GitRe
   const cwdReal = realOf(w.cwd) ?? fail("git working directory cannot be resolved");
   const key = JSON.stringify([w.cwd, argv, Object.entries(kept).sort(cmp)]);
   const cached = ctx.cache.get(key);
-  if (cached !== undefined) return cached[4];
+  if (cached !== undefined) return cloneGit(cached[4]);
   const res = runGit(ctx.exec, argv, { cwd: w.cwd, env: w.env });
-  if (res.code === GIT_TIMEOUT_CODE || res.code === GIT_SPAWN_CODE)
-    fail("git query cannot be recorded");
+  if (res.code === GIT_TIMEOUT_CODE || res.code === GIT_SPAWN_CODE) fail("git query failed");
   ctx.cache.set(key, [w.cwd, cwdReal, Object.fromEntries(Object.entries(w.env)), [...argv], res]);
-  return res;
+  return cloneGit(res);
 }
 const okNode = (a: Node | undefined, b: Node) => a !== undefined && sameNode(b, a);
 /** Creates a fail-closed read journal for one pre-lock pass and its under-lock verification. */
 export function createReadJournal(options?: ReadJournalOptions): ReadJournal {
   const fail: Fail = options?.defer ?? deferNow;
   const maxFile = options?.maxFileBytes ?? DEFAULT_JOURNAL_MAX_FILE_BYTES;
+  const maxLedger = options?.maxLedgerBytes ?? DEFAULT_JOURNAL_MAX_LEDGER_BYTES;
   const exec = options?.exec ?? spawnTextExec;
   const files = new Map<string, Tagged<JournalFileRead>>();
   const dirs = new Map<string, Tagged<JournalDirRead>>();
   const gitCtx: GitCtx = { exec, cache: new Map<string, GitRec>(), fail };
-  const ledgerCtx: LedgerCtx = { cache: new Map<string, LedgerRec>(), fail };
+  const ledgerCtx: LedgerCtx = { cache: new Map<string, LedgerRec>(), maxBytes: maxLedger, fail };
+  let closed = false;
+  const open = () => (closed ? fail("read journal already verified") : undefined);
   return {
     readFile(path) {
+      open();
       const e = files.get(path) ?? probeFile(path, maxFile) ?? fail("file read cannot be recorded");
       files.set(path, e);
-      const s = e[0];
-      return s.kind !== "file"
-        ? s
-        : { kind: "file", bytes: Buffer.from(s.bytes), real: s.real, hash: s.hash, link: s.link };
+      return e[0].kind !== "file" ? e[0] : { ...e[0], bytes: Buffer.from(e[0].bytes) };
     },
     readDir(path) {
+      open();
       const e = dirs.get(path) ?? probeDir(path) ?? fail("directory listing cannot be recorded");
       dirs.set(path, e);
-      const s = e[0];
-      return s.kind !== "dir"
-        ? s
-        : { kind: "dir", entries: [...s.entries], real: s.real, link: s.link };
+      return e[0].kind !== "dir" ? e[0] : { ...e[0], entries: [...e[0].entries] };
     },
-    git: (where, argv) => recordGit(where, argv, gitCtx),
-    recordLedger: (ledgerPath, pre) => recordLedgerRec(ledgerPath, pre, ledgerCtx),
+    git: (where, argv) => (open(), recordGit(where, argv, gitCtx)),
+    readLedger: (ledgerPath) => (open(), readLedgerRec(ledgerPath, ledgerCtx)),
+    recordLedger: (ledgerPath, pre) => (open(), recordLedgerRec(ledgerPath, pre, ledgerCtx)),
     verify(opts) {
+      closed = true;
       const inv = opts?.invalidates ?? defaultInv;
       const max = opts?.tailMaxBytes ?? DEFAULT_TAIL_MAX_BYTES;
       for (const [p, b] of files) if (!okNode(probeFile(p, maxFile), b)) return false;
