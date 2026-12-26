@@ -1,7 +1,8 @@
 // Read the same ledger snapshot as the landing gate. Keep the first position of a corrected run.
-import { preference } from "../../core/assets.ts";
+import { isWholeDecimal, preference } from "../../core/assets.ts";
 import * as rev from "../review/entry.ts";
 import { entryRole, ledgerRefKey, parsePme } from "../review/ledger-fields.ts";
+import { Defer } from "../review/report-text.ts";
 import * as ld from "./entry.ts";
 import { reviewDiscovery } from "./review-linked-gate.ts";
 
@@ -26,24 +27,50 @@ function escalation(a: Args, repo: string, ledger: string, total: Total, pick?: 
   args.push("--cause", "findings", "--findings", String(count));
   args.push("--complexity", value(selected.complexity) ?? "$TASK_COMPLEXITY");
   args.push("--risk", value(selected.risk) ?? value(a.risk) ?? "$TASK_RISK");
-  args.push("--available", value(reviewDiscovery(a)?.join(",")) ?? "$AVAILABLE_MODELS");
+  const discovery = reviewDiscovery({
+    review_discovery: a.review_discovery,
+    available: a.available,
+  });
+  args.push("--available", value(discovery?.join(",")) ?? "$AVAILABLE_MODELS");
   args.push("--repo-name", repo, "--ledger", ledger);
   let cmd = ld.orchCommand(a, "escalate", args, ["assets", "catalog"]);
   for (const [name, hint] of Object.entries(hints))
     cmd = cmd.replaceAll("'$" + name + "'", '"$' + "{" + name + ":?set " + hint + '}"');
   return run + " for " + ref + "; run: " + cmd;
 }
-function remember(map: Map<string, Selection>, row: Row) {
+function selectionRung(row: Row): string | undefined {
   const { provider, model, effort } = row;
-  let rung = value(row.effective) ?? value(row.requested);
-  const partsGiven = [provider, model, effort].every((v) => typeof v === "string");
-  if (rung === undefined && partsGiven)
-    rung = String(provider) + ":" + String(model) + "@" + String(effort);
-  if (typeof rung !== "string") return;
+  const rung = value(row.effective) ?? value(row.requested);
+  return (
+    rung ??
+    (typeof provider === "string" && typeof model === "string" && typeof effort === "string"
+      ? `${provider}:${model}@${effort}`
+      : undefined)
+  );
+}
+
+export function protocolSelectionCheck(p: ld.LandingPolicy): (row: Row) => void {
+  const key = rev.capRefKey(ledgerRefKey(p.ref));
+  return (row) => {
+    if (
+      key !== undefined &&
+      value(p.repo) !== undefined &&
+      row.event === "select" &&
+      entryRole(row) === "implementer" &&
+      ld.aliasRepo(row.repo, p.aliases) === p.repo &&
+      rev.capRefKey(row.ref) === key
+    )
+      parsePme(selectionRung(row));
+  };
+}
+
+function remember(map: Map<string, Selection>, row: Row) {
+  const rung = selectionRung(row);
+  if (rung === undefined) return;
   const parts = parsePme(rung);
   if (!parts) return;
   map.set(parts[1], { row, rung });
-  if (typeof model === "string") map.set(model, { row, rung });
+  if (typeof row.model === "string") map.set(row.model, { row, rung });
 }
 function history(entries: Entries, p: ld.LandingPolicy, key: string) {
   const rounds = new Map<string | number, { pos: number; row: Row }>();
@@ -82,8 +109,8 @@ function blocking(row: Row) {
 function reviewActions(a: Args, policy: Policy, entries: Entries) {
   const { lp: p, ledgerPath: ledger } = policy;
   const key = rev.capRefKey(ledgerRefKey(p.ref));
-  const repo = p.repo;
-  if (repo === null || key === undefined) return [];
+  const repo = value(p.repo);
+  if (repo === undefined || key === undefined) return [];
   const h = history(entries, p, key);
   const { rounds, decision } = h;
   const options = p.options as unknown as rev.ReviewOptions;
@@ -103,7 +130,7 @@ function reviewActions(a: Args, policy: Policy, entries: Entries) {
       (outcome !== undefined ||
         !["clean", "nonblocking"].includes(rev.reviewOutcome(latest, count, options)))
     ) {
-      const root = ld.optStr(a, "repo");
+      const root = value(a.repo);
       const args = ["--cap", "--ref", value(latest.ref) ?? key, "--repo-name", repo];
       if (root !== undefined) args.push("--repo-dir", root);
       args.push("--ledger", ledger);
@@ -140,7 +167,11 @@ function ordinaryActions(a: Args, policy: Policy, repo: string, h: History, numb
     if (pos > last && typeof impl === "string" && impl && n)
       totals.set(impl, { run, ref, count: (totals.get(impl)?.count ?? 0) + n });
   }
-  const limit = preference(assets, "escalation.findings");
+  const escalationPrefs = preference(assets, "escalation");
+  const limit: unknown =
+    escalationPrefs instanceof Map && !isWholeDecimal(escalationPrefs, "findings")
+      ? escalationPrefs.get("findings")
+      : undefined;
   const threshold = typeof limit === "number" && Number.isInteger(limit) && limit >= 1 ? limit : 3;
   for (const [impl, total] of totals)
     if (total.count >= threshold)
@@ -148,9 +179,18 @@ function ordinaryActions(a: Args, policy: Policy, repo: string, h: History, numb
   return actions;
 }
 export function protocolReminder(a: Args, policy: Policy, entries: Entries): () => string[] {
-  const lines = reviewActions(a, policy, entries);
-  return () =>
-    a.full === true || lines.length <= 10
+  return () => {
+    let lines: string[];
+    try {
+      lines = reviewActions(a, policy, entries);
+    } catch (error) {
+      // Preflight validates the snapshot. A reporting failure cannot restart a decided landing.
+      if (error instanceof Defer)
+        throw new Error("protocol reminder inputs changed", { cause: error });
+      throw error;
+    }
+    return a.full === true || lines.length <= 10
       ? lines
       : [...lines.slice(0, 10), "… " + String(lines.length - 10) + " more (rerun with --full)"];
+  };
 }

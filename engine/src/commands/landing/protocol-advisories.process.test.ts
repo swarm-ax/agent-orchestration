@@ -364,3 +364,20 @@ void test("the compositor isolates exceptions while producing the protocol remin
     "advisory: reminder unavailable; retry on the next run",
   ]);
 });
+
+void test("amendments that push a patch budget over the cap preserve Python's hold", (t) => {
+  const { write, first, native, ledger, python } = fixture(t, {
+    max_rounds: 3,
+    round_counting: "patch",
+  });
+  const rows = [
+    ...["r1", "r2", "r3", "r4"].map((run_id) => ({ ...first, run_id, patch_id: "p1" })),
+    ...["r1", "r3"].map((run_id) => ({ ...first, run_id, patch_id: "p2" })),
+  ];
+  write(rows);
+  assert.deepEqual(native(), { status: "defer", reason: "ordinary review cap" });
+  assert.equal(existsSync(ledger + ".reviews.lock.sqlite"), false);
+  const py = python();
+  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("advisory: PR-7: 4 review rounds exceed cap 3"), py.stdout);
+});

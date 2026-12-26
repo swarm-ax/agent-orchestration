@@ -21,7 +21,7 @@ import * as f from "./forge/entry.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
 export { governanceSnapshot, watchInputs } from "./governance.ts";
 export { planFollowups } from "./entry-p8b.ts";
-export { protocolReminder } from "./protocol-advisories.ts";
+export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
 type Row = rev.Row;
 type Emit = (l: string) => void;
 type Ns = Record<string, unknown>;
