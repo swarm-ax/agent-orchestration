@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync, type SpawnOptions } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
@@ -64,9 +65,37 @@ await test("node: locks that stay busy end in an error, one shell at a time", li
 await test("node: folders in sequence keep one shell at a time", limit, async (t) => {
   const names = useRoot(t);
   const seen: number[] = [];
+  const files = readdirSync("/dev/fd").length;
   // Work without real waits gives the event loop no turn of its own.
   for (let i = 0; i < 20; i++) await withScratchDir("t-", () => seen.push(watchers()));
   assert.deepEqual(new Set(seen), new Set([1]));
   assert.equal(watchers(), 0);
+  assert.ok(readdirSync("/dev/fd").length < files + 10, "every lock file is closed");
   assert.deepEqual(names(), [".prune.lock.sqlite"]);
+});
+
+await test("node: a shell that cannot start does not block the work", limit, async (t) => {
+  const names = useRoot(t);
+  const { spawn } = childProcess;
+  const fail = (_: string, args: string[], options: SpawnOptions) =>
+    spawn("/missing/sh", args, options);
+  const spawned = t.mock.method(childProcess, "spawn", fail);
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawned.mock.restore();
+    syncBuiltinESMExports();
+  });
+  assert.equal(await withScratchDir("t-", () => names().length), 2);
+  assert.equal(spawned.mock.callCount(), 1);
+  assert.deepEqual(names(), [".prune.lock.sqlite"]);
+});
+
+await test("node: a shell does not keep a process alive", limit, (t) => {
+  const names = useRoot(t);
+  const url = JSON.stringify(new URL("../scratch-dir.ts", import.meta.url).href);
+  const code = `import { withScratchDir } from ${url}; await withScratchDir("t-", () => new Promise(() => undefined));`;
+  const args = ["--input-type=module", "--eval", code];
+  const { status, stderr } = spawnSync(process.execPath, args, { timeout: 20_000 });
+  assert.equal(status, 13, String(stderr)); // Node's code for a promise that nothing can settle.
+  assert.ok(names().includes(".prune.lock.sqlite"));
 });
