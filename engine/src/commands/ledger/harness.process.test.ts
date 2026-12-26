@@ -196,8 +196,10 @@ export function tree(dir: string): Record<string, string> {
     const info = lstatSync(path);
     const mode = (info.mode & 0o7777).toString(8);
     if (info.isDirectory()) {
-      found[name] = `dir ${mode}`;
-      for (const child of readdirSync(path).sort()) visit(join(path, child), join(name, child));
+      const listed = (info.mode & 0o500) === 0o500;
+      found[name] = `dir ${mode}${listed ? "" : " (unreadable)"}`;
+      if (listed)
+        for (const child of readdirSync(path).sort()) visit(join(path, child), join(name, child));
     } else if (info.isSymbolicLink()) found[name] = `link ${readlinkSync(path)}`;
     else if (info.isFile() && name.endsWith(".git/index")) found[name] = `file ${mode} (stat data)`;
     else if (info.isFile())

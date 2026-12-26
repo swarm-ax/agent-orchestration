@@ -123,6 +123,17 @@ await answers([
     "exempt dispatches: 1 in",
   ],
   [
+    "a filing has no reservation",
+    APP,
+    ledger(
+      LIVE,
+      exempt({ signature: "a:b:c", reservation_state: "confirmed" }),
+      dispatch({ event: "filing", signature: "a:b:c", reservation_state: "released" }),
+      dispatch({ event: "filing", ref: "#2", signature: 7, reservation_state: "reserved" }),
+    ),
+    "exempt dispatches: 1 in",
+  ],
+  [
     "a reservation ignores a later release",
     APP,
     ledger(
@@ -228,6 +239,11 @@ await answers([
         "closed_dedup_days: 2",
         "cap_exempt_severity: off",
         "advise_on_land: false",
+        "advise_on_item_done: true",
+        "max_groups_per_day: 2",
+        "min_gap_hours: 1",
+        "reservation_hours: 2",
+        "upstream_new_cap_per_day: 1",
       ),
     ),
     QUIET,

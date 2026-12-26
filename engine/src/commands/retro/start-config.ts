@@ -101,7 +101,7 @@ export function configWith(assets: LogAssets, project: () => ReadonlyMap<string,
   // One type per lookup: a union of the policy's and the assets' values has no native layout.
   const checked = (key: string): void => {
     const set = preference(assets.assets, `retro.${key}`);
-    if (set !== undefined && CHECKS[key]?.(set) !== true) deferNow(`retro.${key} needs Python`);
+    if (set !== undefined && CHECKS[key]?.(set) !== true) deferNow("a retro setting needs Python");
   };
   checked("bypass_severity");
   const named = options.get("bypass_severity");

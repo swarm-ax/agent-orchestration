@@ -101,6 +101,8 @@ export function onHost(args: readonly string[], host: Host, check: (seen: Seen) 
       },
     });
   } finally {
+    // A case may have closed a folder.
+    spawnSync("chmod", ["-R", "u+rwx", base]);
     rmSync(base, { recursive: true, force: true });
   }
 }

@@ -123,7 +123,12 @@ await answers([
   [
     "a version of another form",
     APP,
-    ledger(both, hit({ skill_version: "1.2" }), hit({ skill_version: 1 })),
+    ledger(
+      both,
+      hit({ skill_version: "1.2" }),
+      hit({ skill_version: "1.2.0-a.long.suffix" }),
+      hit({ skill_version: 1 }),
+    ),
     "; unchanged 1.2.0",
   ],
   [
