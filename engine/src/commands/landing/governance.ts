@@ -6,6 +6,7 @@ import * as guard from "../review/entry-e1.ts";
 import { defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { ordinaryBudget, type ReviewOptions } from "../review/outcome.ts";
 import { reviewRow } from "../review/row-types.ts";
+import { runKey } from "../shared/run-id.ts";
 import { aliasRepo, type LandingPolicy } from "./entry.ts";
 import * as f from "./forge/entry.ts";
 
@@ -70,9 +71,7 @@ type Scope = {
 function checkBudget(p: LandingPolicy, rows: guard.TailRow[]): void {
   if (rows.length === 0) return;
   const options = p.options as unknown as ReviewOptions;
-  const { count, capped } = ordinaryBudget(rows, options);
-  if (count > options.max_rounds || (capped && rows.some((r) => r.result !== "clean")))
-    defer("ordinary review cap");
+  if (ordinaryBudget(rows, options).capped) defer("ordinary review cap");
 }
 function ownRound(p: LandingPolicy, row: guard.TailRow) {
   if (row.event !== "review-round" || (row.ref !== p.ref && row.ref !== p.legacyItem?.ref))
@@ -98,11 +97,11 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   };
   add(a["run_id"]);
   add(p.attestation["run_id"]);
-  const rounds: guard.TailRow[] = [];
-  for (const [, r] of entries) {
+  const rounds = new Map<string | number, guard.TailRow>();
+  for (const [position, r] of entries) {
     const row = reviewRow(r, { allowFloat: true });
     check(row);
-    if (ownRound(p, row)) rounds.push(row);
+    if (ownRound(p, row)) rounds.set(runKey(row.run_id) ?? position, row);
     if (
       !inScope({
         event: "review-round",
@@ -114,7 +113,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
       continue;
     for (const k of ["run_id", "worker_run", "selection", "review_run"]) add(r.get(k));
   }
-  checkBudget(p, rounds);
+  checkBudget(p, [...rounds.values()]);
   const invalidates = guard.createInvalidates({ ...target, targetRunIds: [...runs] });
   return (row) => {
     if (invalidates(row)) return true;

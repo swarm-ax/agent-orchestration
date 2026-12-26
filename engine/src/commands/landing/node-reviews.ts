@@ -21,6 +21,7 @@ import * as f from "./forge/entry.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
 export { governanceSnapshot, watchInputs } from "./governance.ts";
 export { planFollowups } from "./entry-p8b.ts";
+export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
 type Row = rev.Row;
 type Emit = (l: string) => void;
 type Ns = Record<string, unknown>;
@@ -137,7 +138,6 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
   if (r.ref !== ref || !rev.truthy(r.base) || r.dirty !== false) defer("alt-unbound-dirty");
   if (UN2.some((k) => Object.hasOwn(r, k)) || rev.truthy(r.adjudication_ids)) defer("row");
   if (r.base !== b || h === undefined || r.head !== h) defer("cross-range");
-  if (r.result === "regression" || r.result === "design-gap") defer("redesign advisory");
 }
 function skipEntry(r: Row, p: LP): boolean {
   if (r.event === "identity-correction") defer("identity-correction");
