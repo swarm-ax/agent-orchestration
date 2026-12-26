@@ -102,7 +102,8 @@ function hold(
     state.status !== "exhausted" ||
     until === undefined ||
     state.pool.has("groups") ||
-    state.pool.has("windows")
+    state.pool.has("windows") ||
+    (context.ladderCap !== undefined && state.pool.get("id") !== provider)
   )
     deferNow("scoped or unknown reset needs Python");
   const open = new Map(context.assets);
