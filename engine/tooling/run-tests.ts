@@ -107,7 +107,10 @@ const processWeights = new Map([
   ["src/commands/review/independence-e2e.process.test.ts", 17.2],
   ["src/commands/review/ledger-read.process.test.ts", 8.5],
   ["src/commands/review/new-round.process.test.ts", 10.2],
-  ["src/commands/review/node-cap-diff.process.test.ts", 265.9],
+  ["src/commands/review/node-cap-diff.process.test.ts", 66.5],
+  ["src/commands/review/node-cap-part1.process.test.ts", 66.5],
+  ["src/commands/review/node-cap-part2.process.test.ts", 66.5],
+  ["src/commands/review/node-cap-part3.process.test.ts", 66.5],
   ["src/commands/review/node-round-diff.process.test.ts", 323.1],
   ["src/commands/review/node-round-ports.process.test.ts", 31.3],
   ["src/commands/review/p10a-r1-findings.process.test.ts", 124.4],
@@ -202,7 +205,8 @@ function processShard(paths: string[], shard: string | undefined): string[] {
   }
   const buckets = Array.from({ length: count }, () => ({ paths: [] as string[], weight: 0 }));
   const weighted = paths.map((path) => ({ path, weight: processWeights.get(path) ?? 4 }));
-  // The input is sorted by path. A stable sort and first-bucket tie break keep the split repeatable.
+  // Keep this order in each bucket: node:test starts the supplied files in order, longest first.
+  // The input is sorted by path; stable sorting and first-bucket ties keep the split repeatable.
   weighted.sort((a, b) => b.weight - a.weight);
   for (const { path, weight } of weighted) {
     const bucket = buckets.reduce((best, next) => (next.weight < best.weight ? next : best));
