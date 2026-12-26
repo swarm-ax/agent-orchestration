@@ -202,7 +202,11 @@ export type Scan = {
 export type Source = { row: unknown; text?: string | undefined };
 
 function parsedRow({ row, text }: Source): PyObject {
-  return text !== undefined ? (pyJsonLoads(text) as PyObject) : rowToPyObject(row);
+  if (text !== undefined) return pyJsonLoads(text) as PyObject;
+  // `parseJson` keeps a float apart, which a parsed row cannot be written back from.
+  if (JSON.stringify(row).includes(String.raw`\u0000float`))
+    deferNow("a float in a review round needs Python");
+  return rowToPyObject(row);
 }
 
 function validBoundRow(
