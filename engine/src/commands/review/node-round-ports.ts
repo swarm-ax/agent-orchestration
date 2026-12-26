@@ -21,8 +21,10 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
   const { env, cwd, print } = opts;
   const alias = (s: h.RoundAssets) => (n: string) => io.aliasRepo(n, io.repoAliases(s.map)) ?? n;
   const ledgerFor = (ap: string) => join(dirname(resolve(cwd, ap)), "ledger.jsonl");
-  const ap = () => h.named(a.assets) ?? assetsPath(env, env.HOME ?? "");
-  const ledger = () => h.named(a.ledger) ?? ledgerFor(ap());
+  const explicitAssets = h.named(a.assets);
+  const ap = () => explicitAssets ?? assetsPath(env, env.HOME ?? "");
+  const ledgerPath = h.named(a.ledger);
+  const ledger = () => ledgerPath ?? ledgerFor(ap());
   let last: h.RoundAssets = { map: new Map(), text: "" };
   return {
     print,
@@ -132,7 +134,11 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         },
       );
     },
-    lineage: ad.roundLineage(env, () => Date.now(), opts.warn ?? (() => undefined)),
+    lineage: ad.roundLineage(env, () => Date.now(), opts.warn ?? (() => undefined), {
+      ...(ledgerPath === undefined ? {} : { ledgerPath }),
+      ...(explicitAssets === undefined ? {} : { assetsPath: explicitAssets }),
+      cwd,
+    }),
     selection: () => ({
       ap: ap(),
       ledger: ledger(),

@@ -1,5 +1,5 @@
 // The real ports of a round's cross-PR lineage (CRA #1329 P1-1; cases.md "Lineage wiring" LW1-LW6b):
-// the v4 store at AO_DAEMON_STATE_STORE, the round's range through review-pack's hermetic git, and
+// the default v4 store or its explicit override, the round's range through review-pack's hermetic git, and
 // the clock, then the order the command runs them in. Python writes no lineage: the notice, the
 // warning and the redesign close's note go to `warn` (stderr), so stdout stays Python's, and
 // without a store so does the row.
@@ -7,13 +7,7 @@ import { hermeticRange } from "../../review-pack/hermetic-git.ts";
 import type { GitContext } from "../../review-pack/hermetic-git.ts";
 import { collectMetrics } from "../../review-pack/lineage-section.ts";
 import { observeBlobs } from "../../review-pack/observed-blobs.ts";
-import {
-  lineageAccess,
-  openExistingStore,
-  openLineageReader,
-  resolveLineageStart,
-  SchemaVersionError,
-} from "../../state-store/entry.ts";
+import * as ss from "../../state-store/entry.ts";
 import type { LineageAccess, NoLineageReason } from "../../state-store/entry.ts";
 import { independenceReader } from "./independence.ts";
 import { certifyRound, lineageNotice, lineageOff, withoutLineage } from "./lineage-round.ts";
@@ -48,7 +42,7 @@ export interface RoundLineage {
 /** Why an existing-only open failed, read by class inside a `try`, as the reader reports it. */
 function unopened(error: unknown): NoLineageReason {
   try {
-    if (!(error instanceof SchemaVersionError)) return "state-store-unavailable";
+    if (!(error instanceof ss.SchemaVersionError)) return "state-store-unavailable";
     return error.found < error.expected ? "state-store-outdated" : "state-store-unsupported";
   } catch {
     return "state-store-unavailable";
@@ -61,7 +55,7 @@ function unopened(error: unknown): NoLineageReason {
  * AO_NO_DAEMON=1, AO_ENGINE=python, no store, and a missing, older, newer or unreadable one refuse.
  */
 export const lineageWriter = (statePath: string | undefined, env: Env) => (): LineageWriter => {
-  const off = lineageAccess(undefined, env);
+  const off = ss.lineageAccess(undefined, env);
   if (!off.ok && off.reason !== "no-state-store") return off;
   const refused = (reason: NoLineageReason): LineageWriter => ({
     ok: false,
@@ -70,7 +64,10 @@ export const lineageWriter = (statePath: string | undefined, env: Env) => (): Li
   });
   if (!given(statePath)) return refused("no-state-store");
   try {
-    return { ok: true, store: openExistingStore(statePath) };
+    return {
+      ok: true,
+      store: ss.openExistingStore(statePath, { busyTimeoutMs: ss.DEFAULT_LINEAGE_BUSY_TIMEOUT_MS }),
+    };
   } catch (error) {
     return refused(unopened(error));
   }
@@ -96,11 +93,16 @@ const none = (cause: string): Started => ({ notice: withoutLineage(cause) });
  * is named by its stage, never by its text.
  */
 export const lineageStart =
-  (statePath: string | undefined, env: Env, context: GitContext) =>
+  (
+    statePath: string | undefined,
+    env: Env,
+    context: GitContext,
+    openReader: () => LineageAccess = () => ss.openLineageReader(statePath, env),
+  ) =>
   (row: Row): Started => {
     let access: LineageAccess | undefined;
     try {
-      access = openLineageReader(statePath, env);
+      access = openReader();
       if (!access.ok) return none(lineageOff(access.reason));
       const { repo, ref, base, head } = row;
       if (!given(repo) || !given(ref) || !given(base) || !given(head))
@@ -114,7 +116,7 @@ export const lineageStart =
       if (metrics === undefined) return none("a changed path is not UTF-8");
       const { prodFiles, allFiles, effectiveLoc: prodLoc } = metrics;
       const input = { repo, prRef: ref, prodFiles, allFiles, prodLoc, linkedIssues: [] };
-      const start = resolveLineageStart(access, input);
+      const start = ss.resolveLineageStart(access, input);
       const notice = lineageNotice(start);
       return notice === undefined ? { start } : { start, notice };
     } catch {
@@ -128,20 +130,78 @@ export const lineageStart =
     }
   };
 
-/** The real ports over `env` (AO_DAEMON_STATE_STORE, AO_NO_DAEMON, AO_ENGINE, git's PATH). */
+function attempt<T>(open: () => T): T | ss.LineageOpenError {
+  try {
+    return open();
+  } catch (error) {
+    return ss.classifyLineageOpenError(error);
+  }
+}
+
+type TargetKey = "ledgerPath" | "assetsPath" | "storeRoot" | "cwd";
+export type RoundLineageTarget = Readonly<Partial<Record<TargetKey, string>>>;
+
+/** The real ports over `env` and optional ledger/assets/storeRoot target (defaulting to lineage.db). */
 export const roundLineage =
-  (env: Env, nowMs: () => number, warn: (line: string) => void) =>
+  (env: Env, nowMs: () => number, warn: (line: string) => void, target?: RoundLineageTarget) =>
   (repoDir: string): RoundLineage => {
-    const statePath = env.AO_DAEMON_STATE_STORE;
-    const git = { cwd: repoDir, env };
-    const writer = lineageWriter(statePath, env);
-    const metrics = (base: string, head: string) => collectMetrics(hermeticRange(base, head, git));
-    return {
-      start: lineageStart(statePath, env, git),
-      certify: { writer, observe: rangeObserve(git), nowMs },
-      close: { writer, metrics, nowMs },
-      warn,
+    const [git, seen, L] = [{ cwd: repoDir, env }, new Set<string>(), ss.LINEAGE_ACTIONS];
+
+    let lastFail: { cause: string; action: string } | undefined;
+    const once = (k: string) => (seen.has(k) ? false : (seen.add(k), true));
+    const resolveTarget = () => {
+      const r = attempt(() => ss.resolveLineageStorePath({ env, cwd: repoDir, ...target }));
+      if (r.kind === "path" && r.warning !== undefined && once(r.warning)) {
+        warn(r.warning);
+      }
+      return r;
     };
+    const failStart = (c: string, a: string): Started =>
+      once(`${c}\0${a}`) ? { notice: `${withoutLineage(c)}; action: ${a}` } : {};
+    const start = (row: Row): Started => {
+      if (env.AO_NO_DAEMON === "1") return none(lineageOff("daemon-disabled"));
+      const r = resolveTarget();
+      if (r.kind === "off") return r.explicit ? {} : none(lineageOff(r.reason));
+      if (r.kind !== "path") return failStart(r.cause, r.action);
+      const op = attempt(() => ss.openSafeLineageReader(r.path));
+      if (op.kind === "missing")
+        return r.derived ? {} : failStart("the state store cannot be opened", L.unreadable);
+      if (op.kind === "error") return failStart(op.cause, op.action);
+      return lineageStart(r.path, env, git, () => ({ ok: true, store: op.store }))(row);
+    };
+    const off = (r: NoLineageReason) => ({ ok: false as const, reason: r, detail: lineageOff(r) });
+    const writer = (): LineageWriter => {
+      lastFail = undefined;
+      if (env.AO_NO_DAEMON === "1") return off("daemon-disabled");
+      const r = resolveTarget();
+      if (r.kind === "off") return off(r.reason);
+      const op =
+        r.kind !== "path"
+          ? r
+          : attempt(() => ss.openOrCreateLineageStore(r.path, { nowMs: nowMs() }));
+      if (op.kind === "ok") return { ok: true, store: op.store };
+      lastFail = op;
+      const reason = op.kind === "unsafe-dir" ? "unsafe-dir" : op.reason;
+      return { ok: false, reason, detail: op.cause };
+    };
+    const formatWarn = (line: string): void => {
+      const isCert = line.startsWith("certified blobs not recorded (");
+      if (lastFail && (isCert || line.startsWith("lineage: redesign close not recorded ("))) {
+        const { cause, action } = lastFail;
+        lastFail = undefined;
+        const h = isCert ? "certified blobs not recorded" : "lineage: redesign close not recorded";
+        if (once(`${cause}\0${action}`)) warn(`${h} (${cause}); action: ${action}`);
+        return;
+      }
+      const lk = "the state store is locked";
+      if (line.includes(`(${lk})`) && !line.includes("action:"))
+        return once(`${lk}\0${L.locked}`) ? warn(`${line}; action: ${L.locked}`) : undefined;
+      warn(line);
+    };
+    const metrics = (b: string, h: string) => collectMetrics(hermeticRange(b, h, git));
+    const certify = { writer, observe: rangeObserve(git), nowMs };
+    const close = { writer, metrics, nowMs };
+    return { start, certify, close, warn: formatWarn };
   };
 
 /**

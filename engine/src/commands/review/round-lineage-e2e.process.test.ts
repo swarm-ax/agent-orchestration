@@ -11,7 +11,7 @@ import { appendFileSync, lstatSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { openStateStore, recordInferredLineage } from "../../state-store/entry.ts";
+import { LINEAGE_ACTIONS, openStateStore, recordInferredLineage } from "../../state-store/entry.ts";
 import { ISSUES, LABELS, temp } from "../landing/forge/merged-lineage-harness.process.test.ts";
 import type { Row } from "./entry.ts";
 import {
@@ -22,7 +22,6 @@ import {
   paths,
   pr,
   ranged,
-  REPAIR,
   run,
   stateOf,
   v4,
@@ -120,7 +119,7 @@ void test("lineage off or a broken store keeps the row and says why once; findin
   ]) as [Row, Row, Row, Row, Row];
   const state = stateOf(keys.repo, ref);
   const without = run(plain, state, range);
-  const missing = run(none, state, range, {});
+  const missing = run(none, state, range, { HOME: "" });
   assert.deepEqual(missing.warned, [`${NOTICE} (no state store is configured)`]);
   assert.deepEqual([missing.ledger, missing.out], [without.ledger, without.out]);
   const stateDb = v4("e2e-off.sqlite");
@@ -132,11 +131,18 @@ void test("lineage off or a broken store keeps the row and says why once; findin
   const bytes = readFileSync(file);
   const bad = run(broken, state, range, { AO_DAEMON_STATE_STORE: file }, null);
   assert.deepEqual(bad.warned, [
-    `${NOTICE} (the state store cannot be opened)`,
-    `certified blobs not recorded (the state store cannot be opened); ${REPAIR}`,
+    `${NOTICE} (the state store cannot be opened); action: ${LINEAGE_ACTIONS.unreadable}`,
   ]);
   assert.deepEqual([bad.ledger, bad.out], [without.ledger, without.out]);
   assert.deepEqual(readFileSync(file), bytes);
+  for (const path of [file + "-wal", "file:/invalid", temp + "/missing/../store.db"]) {
+    const [args] = namespaces(cwd, [clean("12", ...ranges)]);
+    assert.ok(args);
+    const refused = run(args, state, range, { AO_DAEMON_STATE_STORE: path }, null);
+    assert.deepEqual([refused.rc, refused.ledger, refused.out], [0, without.ledger, without.out]);
+    assert.equal(refused.warned.length, 1);
+    assert.equal(refused.warned[0]?.includes("action:"), true);
+  }
   const blocked = run(found, state, range, { AO_DAEMON_STATE_STORE: stateDb });
   assert.deepEqual([blocked.rc, blocked.warned], [0, []]);
   assert.deepEqual(certified(stateDb), []);
@@ -448,10 +454,7 @@ void test("a store error whose text throws keeps the round, its row and stdout, 
     sqlite.exec = exec;
   }
   const cause = "the state store cannot be opened";
-  assert.deepEqual(got.warned, [
-    `${NOTICE} (${cause})`,
-    `certified blobs not recorded (${cause}); ${REPAIR}`,
-  ]);
+  assert.deepEqual(got.warned, [`${NOTICE} (${cause}); action: ${LINEAGE_ACTIONS.unreadable}`]);
   assert.deepEqual([got.rc, got.ledger, got.out], [0, without.ledger, without.out]);
   assert.deepEqual(certified(stateDb), []);
 });

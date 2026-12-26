@@ -10,6 +10,7 @@ import {
   type ConvergenceInput,
 } from "../review-budget/entry.ts";
 import {
+  classifyLineageOpenError,
   collapseCertifiedBlobs,
   evaluateLineageGuard,
   isSafeRelativePath,
@@ -24,6 +25,7 @@ import {
 } from "../state-store/entry.ts";
 import { openStateSnapshot } from "../state-store/snapshot.ts";
 import type { HermeticRange } from "./hermetic-git.ts";
+import { lineageDisabled, readDerivedLineage } from "./lineage-derived.ts";
 import { observeBlobs } from "./observed-blobs.ts";
 
 export type LineageRequest = {
@@ -251,7 +253,9 @@ export function readLineage(
       `degraded mode (${degraded.join("=")}) skips state-store reads`,
       `unset ${degraded[0]} to read the state store`,
     );
-  if (request.stateDb === undefined) return unavailable("no state store", "pass --state-db PATH");
+  const disabled = lineageDisabled(process.env);
+  if (disabled !== undefined) return disabled;
+  const pack = paths === undefined ? undefined : { range: range.git, paths };
   let metrics: LineageMetrics | undefined;
   try {
     metrics = collectMetrics(range.git);
@@ -267,17 +271,20 @@ export function readLineage(
       "rename the path to valid UTF-8 or review without lineage",
     );
   try {
+    if (request.stateDb === undefined)
+      return readDerivedLineage(request, metrics, paths, carryRule, (db) =>
+        infer(request, db, metrics, pack),
+      );
     const stateDb = realpathSync.native(request.stateDb, { encoding: "buffer" }).toString();
     // A lossy UTF-8 decode (of argv or of the real path) always yields U+FFFD and names another file.
     if (`${request.stateDb}${stateDb}`.includes("\uFFFD"))
       return unavailable("--state-db is not valid UTF-8", "move the state store to a UTF-8 path");
-    return infer(
-      request,
-      stateDb,
-      metrics,
-      paths === undefined ? undefined : { range: range.git, paths },
-    );
+    return infer(request, stateDb, metrics, pack);
   } catch (error) {
+    if (request.stateDb === undefined) {
+      const { cause, action } = classifyLineageOpenError(error);
+      return unavailable(cause, action);
+    }
     return unavailable(`state store unreadable: ${message(error)}`, storeAction);
   }
 }
