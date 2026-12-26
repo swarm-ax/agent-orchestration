@@ -10,7 +10,7 @@ import type { HostInput } from "./types.ts";
 
 const MAX_BYTES = 1024 * 1024;
 
-export function openCatalog(input: HostInput): Catalog {
+export function openCatalog(input: HostInput, path?: string): Catalog {
   const assets = resolve(input.cwd, input.assetsPath);
   const local = resolve(dirname(assets), "catalog.local.yaml");
   // A pipe or device would block or be consumed: only a plain file is opened.
@@ -18,7 +18,11 @@ export function openCatalog(input: HostInput): Catalog {
     const info = statSync(local, { throwIfNoEntry: false });
     if (info !== undefined && (!info.isFile() || info.size > MAX_BYTES))
       deferNow("local catalog is not a plain file");
-    return loadCatalog(skillFile("catalog.yaml"), assets);
+    if (path !== undefined) {
+      const file = statSync(path);
+      if (!file.isFile() || file.size > MAX_BYTES) deferNow("local catalog is not a plain file");
+    }
+    return loadCatalog(path ?? skillFile("catalog.yaml"), assets);
   } catch (error) {
     if (error instanceof Defer) return deferNow(error.message);
     if (error instanceof Error && "code" in error) deferNow("local catalog cannot be inspected");
