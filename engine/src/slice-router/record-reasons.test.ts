@@ -29,6 +29,8 @@ if (!process.argv.includes("--refresh"))
         "reviewer selection: cannot read /private/path",
         "unexpected /private/path",
         "capacity cooldowns: stage not approved",
+        `prod-check ${argv[3] ?? ""} path needs Python`,
+        `follow-ups: ${argv[3] ?? ""}`,
       ];
       for (const defer of reasons) recordCall(env, argv, Date.now(), { defer });
       const dir = join(root, "agent-orchestration", "engine-calls");
@@ -48,8 +50,11 @@ if (!process.argv.includes("--refresh"))
           "catalog-unreadable",
           "other",
           "stage not approved",
+          "other",
+          "other",
         ],
       );
+      assert.ok(!JSON.stringify(rows).includes("private"), "a value reached the record");
       for (const row of rows) assert.deepEqual(row.flags, ["--executed-model", "--ref"]);
     } finally {
       rmSync(root, { force: true, recursive: true });
@@ -514,11 +519,17 @@ if (process.argv.includes("--refresh")) {
     const legacy = new Set(JSON.parse(readFileSync(legacyPath, "utf8")) as string[]);
     for (const site of interpolated.filter((item) => !legacy.has(item)))
       t.diagnostic(
-        `warning: interpolated defer reason records as "other"; use fixed text: ${site}`,
+        `warning: interpolated defer reason records as "other"; in engine/ replace it with a plain string literal at: ${site}`,
       );
-    if (readFileSync(catalogPath, "utf8") !== render(fixed))
+    const catalog = readFileSync(catalogPath, "utf8");
+    if (catalog !== render(fixed)) {
+      const listed = new Set(
+        JSON.parse(catalog.slice(catalog.indexOf("[\n"), catalog.lastIndexOf("`"))) as string[],
+      );
+      const missing = fixed.filter((reason) => !listed.has(reason));
       t.diagnostic(
-        "warning: stale defer registry; run: pnpm exec node src/slice-router/record-reasons.test.ts --refresh",
+        `warning: engine/src/slice-router/record-reason-catalog.ts is stale (unregistered: ${missing.join(" | ") || "none"}); in engine/ run: pnpm exec node src/slice-router/record-reasons.test.ts --refresh`,
       );
+    }
   });
 }
