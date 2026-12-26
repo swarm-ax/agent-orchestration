@@ -34,7 +34,9 @@ def try_lock(path):
         os.close(os.open(path, os.O_CREAT | os.O_EXCL, 0o600))
     if not is_own(path, stat.S_ISREG):
         raise PermissionError(f"{path} is not a file of this user")
-    os.chmod(path, 0o600)  # SQLite does not lock a file that it can only read.
+    # SQLite does not lock a file that it can only read. A hard link shares its mode with another file.
+    if os.lstat(path).st_nlink == 1:
+        os.chmod(path, 0o600)
     db = sqlite3.connect(path, timeout=0, isolation_level=None, check_same_thread=False)
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -92,7 +94,21 @@ def _watcher(path):
 
 
 def _prune_entry(path, now):
-    owner, info = path / OWNER_LOCK, path.lstat()
+    info = path.lstat()
+    shut = is_own(path, stat.S_ISDIR) and info.st_mode & 0o700 != 0o700
+    # The owner lock of a closed folder cannot be read. A folder that stays gets its mode back, and
+    # the caller ignores that a removed one is gone.
+    if shut:
+        path.chmod(stat.S_IMODE(info.st_mode) | 0o700)
+    try:
+        _remove_dead(path, info, now)
+    finally:
+        if shut:
+            path.chmod(stat.S_IMODE(info.st_mode))
+
+
+def _remove_dead(path, info, now):
+    owner = path / OWNER_LOCK
     locked = stat.S_ISDIR(info.st_mode) and os.path.lexists(owner) and stat.S_ISREG(owner.lstat().st_mode)
     if not locked and now - info.st_mtime <= UNLOCKED_AGE_SECONDS:
         return
@@ -137,7 +153,7 @@ def prune_scratch(roots, *, force=False, now=None):
 
 def _managed(root):
     managed = os.environ.get("AO_SCRATCH_MANAGED_DIR")
-    return bool(managed) and f"{root}/".startswith(f"{managed}/")
+    return bool(managed) and f"{root}/".startswith(f"{os.path.abspath(managed)}/")
 
 
 @contextmanager
@@ -170,30 +186,42 @@ def _exit_on_sigterm(signum, _frame):
 
 
 @contextmanager
+def _exported(path, *names):
+    """Point tempfile and the variables at `path` until the block ends."""
+    previous, saved = tempfile.tempdir, {name: os.environ.get(name) for name in names}
+    try:
+        tempfile.tempdir = path
+        os.environ.update(dict.fromkeys(names, path))
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        tempfile.tempdir = previous
+
+
+@contextmanager
 def test_scratch():
     """Point TMPDIR and tempfile at a private folder; reuse the one a parent process manages."""
-    previous = tempfile.tempdir
     root = _scratch_root()
-    if root is None or _managed(root):
+    if root is None:
         yield
+        return
+    if _managed(root):
+        os.makedirs(root, exist_ok=True)
+        with _exported(root, "TMPDIR"):
+            yield
         return
 
     restore_sigterm = (threading.current_thread() is threading.main_thread()
                        and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL)
-    exported = {name: os.environ.get(name) for name in ("TMPDIR", "AO_SCRATCH_MANAGED_DIR")}
-    with scratch_dir("ao-test-", root) as path:
+    with scratch_dir("ao-test-", root) as path, _exported(path, "TMPDIR", "AO_SCRATCH_MANAGED_DIR"):
         try:
             if restore_sigterm:
                 signal.signal(signal.SIGTERM, _exit_on_sigterm)
-            tempfile.tempdir = path
-            os.environ.update(dict.fromkeys(exported, path))
             yield
         finally:
-            for name, value in exported.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
-            tempfile.tempdir = previous
             if restore_sigterm:
                 signal.signal(signal.SIGTERM, signal.SIG_DFL)

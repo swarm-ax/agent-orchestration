@@ -9,13 +9,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -186,18 +187,76 @@ for (const language of languages) {
     });
   }
 
+  for (const mode of [0o700, 0o500, 0])
+    await test(
+      `${language}: a folder of mode ${mode.toString(8)} disappears after SIGKILL of the process group`,
+      limit,
+      async (t) => {
+        const { outer, root, folder } = box(t);
+        const { child, path } = await hold(t, language, root);
+        const verify = readOnlyTree(outer, path);
+        chmodSync(path, mode);
+        assert.equal(signalGroup(Number(child.pid), "SIGKILL"), true);
+        await ended(child);
+        await gone(path);
+        assert.deepEqual(entries(folder), []);
+        verify();
+      },
+    );
+
   await test(
-    `${language}: the folder disappears after SIGKILL of the process group`,
+    `${language}: the pruner opens closed folders of dead owners only`,
     limit,
     async (t) => {
       const { outer, root, folder } = box(t);
-      const { child, path } = await hold(t, language, root);
-      const verify = readOnlyTree(outer, path);
-      assert.equal(signalGroup(Number(child.pid), "SIGKILL"), true);
-      await ended(child);
-      await gone(path);
-      assert.deepEqual(entries(folder), []);
-      verify();
+      const live = await Promise.all(languages.map((other) => hold(t, other, root)));
+      const modes = new Map<string, number>();
+      const close = (path: string, mode: number) => {
+        chmodSync(path, mode);
+        modes.set(basename(path), mode);
+      };
+      const make = (name: string) => {
+        mkdirSync(join(folder, name));
+        return join(folder, name);
+      };
+      for (const [name, mode] of [
+        ["shut", 0],
+        ["read-only", 0o500],
+      ] as const) {
+        const dead = make(name);
+        writeFileSync(join(dead, OWNER), "");
+        mkdirSync(join(dead, "inner", "deep"), { recursive: true });
+        writeFileSync(join(dead, "inner", "deep", "file"), "");
+        chmodSync(join(dead, "inner", "deep"), 0o555);
+        chmodSync(join(dead, "inner"), 0);
+        chmodSync(dead, mode);
+      }
+      close(make("young"), 0);
+      for (const { path } of live) close(path, 0o600);
+      // A lock file that is also a file elsewhere keeps its mode; one that locks still tells who is dead.
+      const foreign = join(outer, "foreign.jsonl");
+      const shared = join(outer, "shared");
+      writeFileSync(foreign, "kept", { mode: 0o444 });
+      writeFileSync(shared, "", { mode: 0o640 });
+      linkSync(foreign, join(make("foreign"), OWNER));
+      linkSync(shared, join(make("shared"), OWNER));
+      const archive = join(outer, "archive.jsonl");
+      writeFileSync(archive, "kept", { mode: 0o444 });
+      utimesSync(archive, 0, 0);
+      linkSync(archive, join(folder, "archive.jsonl"));
+
+      run(language, root, "prune", "1", "true");
+      assert.deepEqual(entries(folder).toSorted(), ["foreign", ...modes.keys()].toSorted());
+      for (const [name, mode] of modes)
+        assert.equal(statSync(join(folder, name)).mode & 0o777, mode);
+      assert.equal(readFileSync(foreign, "utf8"), "kept");
+      assert.equal(statSync(foreign).mode & 0o777, 0o444);
+      assert.deepEqual([statSync(shared).mode & 0o777, statSync(shared).nlink], [0o640, 1]);
+      assert.deepEqual([statSync(archive).mode & 0o777, statSync(archive).nlink], [0o444, 1]);
+      for (const { child } of live) {
+        child.stdin.end();
+        assert.equal(await ended(child), 0);
+      }
     },
   );
 
@@ -327,18 +386,19 @@ function useRoot(t: TestContext, root: string): void {
   });
 }
 
+/** The shells of this process that wait to remove a folder. */
+const watchers = () => {
+  const found = spawnSync("pgrep", ["-P", String(process.pid), "-f", "read -r line"]);
+  assert.ok(found.status === 0 || found.status === 1, String(found.stderr));
+  return String(found.stdout).split("\n").filter(Boolean);
+};
+
 await test(
   "node: a live folder is safe in its own process and leaves no shell",
   limit,
   async (t) => {
     const { root, folder } = box(t);
     useRoot(t, root);
-    const watchers = () =>
-      spawnSync("ps", ["-A", "-o", "ppid=,args="], { encoding: "utf8" })
-        .stdout.split("\n")
-        .filter(
-          (line) => Number.parseInt(line, 10) === process.pid && line.includes("read -r line"),
-        );
     const result = await withScratchDir("t-", (path) => {
       pruneScratch([root], true);
       // Closing that attempt must not free the lock for other processes.
@@ -360,19 +420,26 @@ await test("a managed folder is reused without another level", limit, (t) => {
     import { readdirSync } from "node:fs";
     import { withScratchDir } from ${JSON.stringify(module)};
     await withScratchDir("t-", (path) => console.log(path, readdirSync(path).length));
-    console.log(readdirSync(${JSON.stringify(path)}).length);`;
+    console.log(readdirSync(${JSON.stringify(path)}).filter((name) => /^(t-|ao-)/u.test(name)).length);`;
   mkdirSync(join(managed, "inner"), { recursive: true });
   const at = (path: string, AO_SCRATCH_MANAGED_DIR: string) =>
     spawnSync(process.execPath, ["--input-type=module", "-e", script(path)], {
       encoding: "utf8",
       env: { ...process.env, AO_TEST_TMPDIR: "", TMPDIR: path, AO_SCRATCH_MANAGED_DIR },
     }).stdout.split("\n");
-  for (const path of [managed, join(managed, "inner")]) {
-    const [line = "", left] = at(path, managed);
-    assert.equal(line.startsWith(`${path}/t-`), true, line);
-    assert.equal(line.endsWith(" 0"), true, line);
-    assert.equal(left, path === managed ? "1" : "0");
-  }
+  const spellings = [
+    managed,
+    `${managed}/`,
+    relative(process.cwd(), managed),
+    `${managed}/../managed`,
+  ];
+  for (const spelling of spellings)
+    for (const path of [managed, join(managed, "inner"), join(managed, "missing", "deep")]) {
+      const [line = "", left] = at(path, spelling);
+      assert.equal(line.startsWith(`${path}/t-`), true, line);
+      assert.equal(line.endsWith(" 0"), true, line);
+      assert.equal(left, "0");
+    }
   // A sibling whose name only starts like the managed folder is not inside it.
   const sibling = `${managed}-x`;
   mkdirSync(sibling);

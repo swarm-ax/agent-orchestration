@@ -9,9 +9,10 @@ import {
   renameSync,
   utimesSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
 import type { Socket } from "node:net";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { scratchRoot } from "./scratch-root.ts";
@@ -40,7 +41,8 @@ export function tryLock(path: string): DatabaseSync | undefined {
   }
   const found = lstatSync(path);
   if (!found.isFile() || found.uid !== process.getuid?.()) refuse(path, "file");
-  chmodSync(path, 0o600); // SQLite does not lock a file that it can only read.
+  // SQLite does not lock a file that it can only read. A hard link shares its mode with another file.
+  if (found.nlink === 1) chmodSync(path, 0o600);
   const db = new DatabaseSync(path);
   try {
     db.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
@@ -91,8 +93,22 @@ function watcher(path: string): Socket {
 
 function pruneEntry(folder: string, name: string, now: number): void {
   const path = join(folder, name);
-  const owner = join(path, OWNER_LOCK);
   const stat = lstatSync(path);
+  const shut =
+    stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o700) !== 0o700;
+  // The owner lock of a closed folder cannot be read. A folder that stays gets its mode back, and
+  // the caller ignores that a removed one is gone.
+  if (shut) chmodSync(path, stat.mode | 0o700);
+  try {
+    removeDead(folder, name, stat, now);
+  } finally {
+    if (shut) chmodSync(path, stat.mode);
+  }
+}
+
+function removeDead(folder: string, name: string, stat: Stats, now: number): void {
+  const path = join(folder, name);
+  const owner = join(path, OWNER_LOCK);
   const locked = stat.isDirectory() && lstatSync(owner, { throwIfNoEntry: false })?.isFile();
   if (locked !== true && now - stat.mtimeMs <= UNLOCKED_AGE_MS) return;
   const lock = locked === true ? tryLock(owner) : undefined;
@@ -152,7 +168,8 @@ export function pruneRoots(root: string): string[] {
 function openScratchDir(prefix: string): { path: string; close(): void } {
   const root = scratchRoot();
   const managed = process.env["AO_SCRATCH_MANAGED_DIR"] ?? "";
-  if (managed !== "" && `${root}/`.startsWith(`${managed}/`)) {
+  if (managed !== "" && `${root}/`.startsWith(`${resolve(managed)}/`)) {
+    mkdirSync(root, { recursive: true });
     const path = mkdtempSync(join(root, prefix));
     return { path, close: () => remove(path) };
   }
@@ -163,16 +180,19 @@ function openScratchDir(prefix: string): { path: string; close(): void } {
     const watching = watcher(path);
     const owner = join(path, OWNER_LOCK);
     let lock: DatabaseSync | undefined;
-    try {
-      lock = tryLock(owner);
-    } catch (error) {
-      if (existsSync(path)) throw error;
-    }
     const close = () => {
       remove(path);
       lock?.close();
       watching.end();
     };
+    try {
+      lock = tryLock(owner);
+    } catch (error) {
+      if (existsSync(path)) {
+        close();
+        throw error;
+      }
+    }
     if (lock !== undefined && existsSync(owner)) return { path, close };
     close();
   }
