@@ -161,6 +161,12 @@ const cases: Case[] = [
   }),
 
   resume("a plan", P),
+  resume("an item", [...P, "--item", "a"], {
+    files: { "p.md": state([mark('{"item a": "waiting"}')]) },
+  }),
+  resume("an item under a plan hold", [...P, "--item=a"], {
+    files: { "p.md": state([mark('{"item a": "waiting", "plan": "all"}')]) },
+  }),
   resume("with = form", ["--plan=p.md"]),
   resume("a plan that is not paused", P, { files: { "p.md": plain } }),
   resume("leaving an item pause", P, {
@@ -298,7 +304,6 @@ for (const args of [
   cases.push(pause(`flags ${JSON.stringify(args)}`, args, { defers: true }));
 for (const args of [
   [...P, "--reason", "r"],
-  [...P, "--item", "a"],
   [...P, "--ref", "#4"],
   [...P, "--plans-dir", "d"],
   ["--plan", "p.md", "--plan", "p.md"],
