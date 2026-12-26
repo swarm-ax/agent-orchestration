@@ -212,12 +212,13 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
   append("shadow", true, json({ ...other, event: "review-round", ref: "#7" }));
   append("moved", true, json({ ...other, event: "complete", run_id: "rev" }));
   append("linked", true, json({ ...other, event: "review-round", linked_issues: ["#7"] }));
+  append("CRLF usage", false, usage.replace("\n", "\r\n"));
   for (const raw of [
     "{\n",
     "[]\n",
     "123\n",
     usage.trim(),
-    usage.replace("\n", "\r\n"),
+    usage.replace("\n", "\r"),
     " ".repeat(262145) + usage,
   ])
     append("physical " + raw.length, true, raw);

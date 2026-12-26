@@ -156,6 +156,18 @@ void test("mixed LF and CRLF count blank physical lines across segments as Pytho
   );
 });
 
+void test("a UTF-8 BOM remains a malformed first line in native validation", () => {
+  const ops = ["\ufeff\n", `\ufeff${line("bom")}\n`, `\ufeff${line("bom")}\r\n`].map((tail) =>
+    entries(ledger({ active: [], tail }), true),
+  );
+  same(ops);
+  for (const op of ops)
+    assert.deepEqual(JSON.parse(local(op)), [
+      "invalid",
+      "repair malformed review ledger row in ledger.jsonl line 1 and rerun land-check",
+    ]);
+});
+
 void test("a bare carriage return defers to Python's line splitting", () => {
   const path = ledger({ active: [], tail: `${line("r1")}\r${line("r2")}\r` });
   const op = entries(path, true);

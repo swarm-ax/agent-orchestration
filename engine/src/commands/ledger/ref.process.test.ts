@@ -296,7 +296,7 @@ const cases: Case[] = [
     },
   }),
   d("complete reads a damaged archive", [close()], {
-    home: { "ledger.jsonl": row({}), "ledger.jsonl.archive-0000000000000001": "\r\n" },
+    home: { "ledger.jsonl": row({}), "ledger.jsonl.archive-0000000000000001": "\r" },
   }),
   d("complete reads an integer past Python's digit limit", [close()], {
     ...ledger(
