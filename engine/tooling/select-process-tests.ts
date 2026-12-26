@@ -10,6 +10,7 @@ import {
   NATIVE_TESTS,
   processWeights,
 } from "./run-tests.ts";
+import { extractPathLiteralSpecs } from "./select-process-paths.ts";
 
 export const MAX_PROCESS_SHARDS = 4;
 export const TARGET_SHARD_WEIGHT = 1400;
@@ -17,21 +18,16 @@ export const MUST_ANSWER_TEST = "src/slice-router/must-answer.process.test.ts";
 
 const SOURCE_EXT = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/u;
 const TEST_FILE = /\.test\.[^/]+$/u;
-const URL_LITERAL =
-  /\bnew\s+URL\(\s*(?:"([^"\\]+)"|'([^'\\]+)'|`([^`$\\]+)`)\s*,\s*import\.meta\.url\s*,?\s*\)/gu;
-const DIRNAME_JOIN =
-  /(?:\b(?:path\.)?(?:posix\.)?)?\b(?:resolve|join)\(\s*(?:import\.meta\.dirname|__dirname)((?:\s*,\s*(?:"[^"\\]+"|'[^'\\]+'|`[^`$\\]+`))+)\s*,?\s*\)/gu;
-const STRING_LITERAL = /"([^"\\]+)"|'([^'\\]+)'|`([^`$\\]+)`/gu;
 
 const GLOBAL_INPUT_FILES = new Set(
   (
     "engine/package.json engine/pnpm-lock.yaml pnpm-lock.yaml engine/pnpm-workspace.yaml " +
     "pnpm-workspace.yaml engine/tsconfig.json tsconfig.json engine/.oxlintrc.json .nvmrc " +
-    ".github/workflows/typescript.yml engine/src/cli.ts engine/src/native.ts " +
+    ".agents/orchestration.md .github/workflows/typescript.yml engine/src/cli.ts engine/src/native.ts " +
     "engine/src/slice-router/router.ts engine/src/slice-router/wire.ts " +
     "engine/src/slice-router/wire-native.ts engine/src/slice-router/resolve.ts " +
     "engine/src/slice-router/stages.ts engine/tooling/run-tests.ts " +
-    "engine/tooling/select-process-tests.ts " +
+    "engine/tooling/select-process-paths.ts engine/tooling/select-process-tests.ts " +
     "skills/agent-orchestration/assets/assets.example.yaml skills/agent-orchestration/catalog.yaml"
   ).split(" "),
 );
@@ -69,18 +65,17 @@ export type ProcessSelectionResult = {
 };
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
-function normalizeRepoPath(path: string): string {
-  return path.replaceAll("\\", "/").replace(/^\.\//u, "");
-}
+const normalizeRepoPath = (path: string): string =>
+  path.replaceAll("\\", "/").replace(/^\.\//u, "");
 
 export function isGlobalInput(repoPath: string): boolean {
   const path = normalizeRepoPath(repoPath);
-  if (GLOBAL_INPUT_FILES.has(path)) return true;
-  if (path.startsWith("engine/src/core/")) return true;
-  if (path.startsWith("skills/agent-orchestration/scripts/") && path.endsWith(".py")) return true;
-  if (path.startsWith("tests/fixtures/")) return true;
-  return false;
+  return (
+    GLOBAL_INPUT_FILES.has(path) ||
+    path.startsWith("engine/src/core/") ||
+    (path.startsWith("skills/agent-orchestration/scripts/") && path.endsWith(".py")) ||
+    path.startsWith("tests/fixtures/")
+  );
 }
 
 export function isIgnoredPath(repoPath: string): boolean {
@@ -93,43 +88,25 @@ export function isTestFile(engineRelPath: string): boolean {
 }
 
 function isEngineScopedPath(repoPath: string): boolean {
-  if (!repoPath.startsWith("engine/src/") && !repoPath.startsWith("engine/tooling/")) return false;
-  return !repoPath.split("/").includes("..");
+  return (
+    (repoPath.startsWith("engine/src/") || repoPath.startsWith("engine/tooling/")) &&
+    !repoPath.split("/").includes("..")
+  );
 }
 
 export function isNonScriptToolingPath(repoPath: string): boolean {
   const path = normalizeRepoPath(repoPath);
-  if (!path.startsWith("engine/tooling/") || SOURCE_EXT.test(path)) return false;
-  return !path.split("/").includes("fixtures");
+  return (
+    path.startsWith("engine/tooling/") &&
+    !SOURCE_EXT.test(path) &&
+    !path.split("/").includes("fixtures")
+  );
 }
 
 function addReverseEdge(reverse: Map<string, Set<string>>, target: string, importer: string): void {
   const importers = reverse.get(target);
   if (importers === undefined) reverse.set(target, new Set([importer]));
   else importers.add(importer);
-}
-
-export function extractPathLiteralSpecs(source: string): string[] {
-  const specs: string[] = [];
-  for (const match of source.matchAll(URL_LITERAL)) {
-    const spec = match[1] ?? match[2] ?? match[3] ?? "";
-    if (
-      spec !== "" &&
-      !spec.startsWith("/") &&
-      !spec.endsWith("/") &&
-      !/^[a-z][a-z0-9+.-]*:/iu.test(spec)
-    ) {
-      specs.push(spec);
-    }
-  }
-  for (const match of source.matchAll(DIRNAME_JOIN)) {
-    const segments = [...(match[1] ?? "").matchAll(STRING_LITERAL)]
-      .map((part) => part[1] ?? part[2] ?? part[3] ?? "")
-      .filter((seg) => seg !== "");
-    const spec = segments.length > 0 ? posix.join(...segments) : "";
-    if (spec !== "" && !spec.startsWith("/") && !spec.endsWith("/")) specs.push(spec);
-  }
-  return specs;
 }
 
 export function buildReverseImportGraph(
@@ -150,10 +127,12 @@ export function buildReverseImportGraph(
         if (fileSet.has(tsTarget)) addReverseEdge(reverse, tsTarget, file);
       }
     }
-    for (const spec of extractPathLiteralSpecs(source)) {
-      const target = posix.normalize(posix.join(dir, spec));
-      if (fileSet.has(target) && !isGlobalInput(`engine/${target}`))
-        addReverseEdge(reverse, target, file);
+    const repoDir = posix.dirname(`engine/${file}`);
+    for (const spec of extractPathLiteralSpecs(source, file)) {
+      const resolved = posix.normalize(posix.join(repoDir, spec));
+      if (!resolved.startsWith("engine/")) continue;
+      const target = resolved.slice("engine/".length);
+      if (fileSet.has(target) && !isGlobalInput(resolved)) addReverseEdge(reverse, target, file);
     }
   }
   return reverse;
@@ -192,8 +171,11 @@ export function computeShardPlan(
     ? MAX_PROCESS_SHARDS
     : Math.max(1, Math.ceil(rawWeight / TARGET_SHARD_WEIGHT));
   const shardCount = Math.min(MAX_PROCESS_SHARDS, files.length, desired);
-  const shards = Array.from({ length: shardCount }, (_, index) => `${index + 1}/${shardCount}`);
-  return { shards, shardCount, totalWeight };
+  return {
+    shards: Array.from({ length: shardCount }, (_, index) => `${index + 1}/${shardCount}`),
+    shardCount,
+    totalWeight,
+  };
 }
 
 function gitChangedPaths(repoRoot: string, base: string): string[] {
@@ -201,11 +183,7 @@ function gitChangedPaths(repoRoot: string, base: string): string[] {
   const raw = execFileSync(
     "git",
     ["diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"],
-    {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    },
+    { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   );
   return raw.split("\0").filter((entry) => entry !== "");
 }
@@ -226,8 +204,7 @@ function discoverEngineFiles(engineRoot: string): string[] {
 function candidateProcessTests(allFiles: readonly string[]): string[] {
   return allFiles
     .filter(
-      (file) =>
-        file.endsWith(".process.test.ts") && !EXCLUSIVE_TESTS.has(file) && !NATIVE_TESTS.has(file),
+      (f) => f.endsWith(".process.test.ts") && !EXCLUSIVE_TESTS.has(f) && !NATIVE_TESTS.has(f),
     )
     .sort(cmp);
 }
@@ -238,8 +215,7 @@ function buildResult(
   reason: string,
   weights: ReadonlyMap<string, number>,
 ): ProcessSelectionResult {
-  const plan = computeShardPlan(files, full, weights);
-  return { full, reason, files, ...plan };
+  return { full, reason, files, ...computeShardPlan(files, full, weights) };
 }
 
 function resolveChangedPaths(
@@ -314,7 +290,6 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   const allFiles = options.allFiles ?? discoverEngineFiles(engineRoot);
   const candidates = candidateProcessTests(allFiles);
   const failClosed = (reason: string) => buildResult(candidates, true, reason, weights);
-
   if (options.event !== "pull_request") {
     return failClosed(`event=${options.event === "" ? "unknown" : options.event}`);
   }
@@ -325,7 +300,6 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   if (classified.engineChanged.length === 0) {
     return buildResult([], false, "no engine paths changed", weights);
   }
-
   const readSource =
     options.readSource ??
     ((engineRelPath: string) => readFileSync(join(engineRoot, engineRelPath), "utf8"));
@@ -335,7 +309,6 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   } catch (error) {
     return failClosed(`import graph failed: ${String(error)}`);
   }
-
   const files = collectSelectedTests(classified.engineChanged, candidates, reverse);
   const full = candidates.length > 0 && files.length === candidates.length;
   return buildResult(
@@ -344,19 +317,6 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
     full ? "selection covered all process tests" : "selective",
     weights,
   );
-}
-
-function warnIfFallback(event: string, result: ProcessSelectionResult): void {
-  const errPrefix = ["missing ", "git diff failed", "import graph failed", "selector error"];
-  if (
-    event === "pull_request" &&
-    result.full &&
-    errPrefix.some((p) => result.reason.startsWith(p))
-  ) {
-    console.warn(
-      `::warning::Process test selection failed closed (${result.reason}); running all shards.`,
-    );
-  }
 }
 
 function runCli(): void {
@@ -377,7 +337,16 @@ function runCli(): void {
     const candidates = candidateProcessTests(discoverEngineFiles(join(repoRoot, "engine")));
     result = buildResult(candidates, true, `selector error: ${String(error)}`, processWeights);
   }
-  warnIfFallback(values.event, result);
+  const errPrefix = ["missing ", "git diff failed", "import graph failed", "selector error"];
+  if (
+    values.event === "pull_request" &&
+    result.full &&
+    errPrefix.some((p) => result.reason.startsWith(p))
+  ) {
+    console.warn(
+      `::warning::Process test selection failed closed (${result.reason}); running all shards.`,
+    );
+  }
   if (values["github-output"] !== undefined && values["github-output"] !== "") {
     const out = `shards=${JSON.stringify(result.shards)}\nshard_count=${result.shardCount}\nfull=${result.full}\n`;
     appendFileSync(values["github-output"], out, "utf8");
