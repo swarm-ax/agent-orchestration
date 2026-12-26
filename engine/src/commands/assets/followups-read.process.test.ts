@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -25,7 +34,10 @@ const archived =
 
 function seed(t: TestContext, assets?: string, archiveBody?: string): string {
   const home = mkdtempSync(join(tmpdir(), "followups-read-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => {
+    chmodSync(home, 0o700);
+    rmSync(home, { recursive: true, force: true });
+  });
   writeFileSync(join(home, "catalog.yaml"), catalog);
   if (assets !== undefined) writeFileSync(join(home, "assets.yaml"), assets);
   if (archiveBody !== undefined) writeFileSync(join(home, archive), archiveBody);
@@ -45,9 +57,17 @@ const bytes = (home: string, name: string) => {
   const path = join(home, name);
   return existsSync(path) ? readFileSync(path) : undefined;
 };
-function compare(t: TestContext, mode: readonly string[], assets?: string, archiveBody?: string) {
+function compare(
+  t: TestContext,
+  mode: readonly string[],
+  assets?: string,
+  archiveBody?: string,
+  setup?: (home: string) => void,
+) {
   const py = seed(t, assets, archiveBody);
   const en = seed(t, assets, archiveBody);
+  setup?.(py);
+  setup?.(en);
   const oracle = spawnSync("python3", ["-I", "-B", ORCH, ...args(py, mode)], {
     encoding: "utf8",
     env: { PATH: process.env.PATH, HOME: py, TMPDIR: py, AGENT_ORCHESTRATION_ENGINE: "python" },
@@ -167,3 +187,69 @@ await test("followups read defers unsupported bytes before locking or staging", 
     assert.equal(bytes(home, archive)?.toString(), archived);
   }
 });
+
+const overlay = "harnesses:\n  codex:\n    preferences:\n      tier_floors:\n        T1: 99\n";
+const duplicateGroups =
+  "    groups:\n      - name: first\n        window: 5h\n        models: [gpt-5.4]\n      - name: second\n        window: 5h\n        models: [gpt-5.4]\n";
+function paused(home: string) {
+  mkdirSync(join(home, "plans"));
+  for (const slug of ["a-plan", "z-plan"])
+    writeFileSync(
+      join(home, "plans", slug + ".md"),
+      '# Plan\n\n## Current state\n<!-- orch:paused {"plan": "waiting"} -->\n',
+    );
+}
+await test("R1 F3: hold actions follow followup order", (t) => {
+  const entries = ["z-plan", "a-plan"].map(
+    (slug) => active.replace("pending-ref", slug) + recorded,
+  );
+  compare(t, [], heading + entries.join(""), undefined, paused);
+});
+await test("R1 F5: listing still shows entries when observation cannot be saved", (t) => {
+  compare(t, [], heading + active, undefined, (home) => {
+    chmodSync(home, 0o500);
+  });
+});
+
+const defers = [
+  { name: "F1 available file", mode: ["--available", "@offers.txt"] },
+  ...["assets", "catalog", "ledger"].map((key) => ({
+    name: "F2 empty " + key,
+    mode: [`--${key}=`],
+  })),
+  {
+    name: "F3 paused forge ref",
+    assets: heading + active.replace("pending-ref", "acme/repo#1"),
+    setup: paused,
+  },
+  { name: "F4 harness preferences", assets: heading + active + overlay },
+  {
+    name: "F6 duplicate partition models",
+    assets: heading.replace(provider, provider + duplicateGroups) + active,
+  },
+  {
+    name: "F7 reviewer-selection deferral",
+    assets: heading.replace(provider, provider + "    aliases: [alternate]\n") + active,
+    reason: "reviewer selection: provider aliases need the harness view",
+  },
+];
+for (const { name, mode = [], assets = heading + active, setup, reason } of defers) {
+  await test(`R1 ${name} leaves fallback to Python before writing`, (t) => {
+    const py = seed(t, assets);
+    const en = seed(t, assets);
+    setup?.(py);
+    setup?.(en);
+    const env = { AGENT_ORCHESTRATION_HARNESS: "codex" };
+    const oracle = spawnSync("python3", ["-I", "-B", ORCH, ...args(py, mode)], {
+      encoding: "utf8",
+      env: { ...env, PATH: process.env.PATH, HOME: py, AGENT_ORCHESTRATION_ENGINE: "python" },
+    });
+    assert.equal(oracle.status, mode.length > 0 ? 1 : 0, oracle.stdout + oracle.stderr);
+    const before = readdirSync(en);
+    const result = runFollowups(args(en, mode), { home: en, env: { ...env, HOME: en } });
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    if (reason !== undefined) assert.deepEqual(result, { status: "defer", reason });
+    assert.deepEqual(readdirSync(en), before);
+    assert.equal(bytes(en, "assets.yaml")?.toString(), assets);
+  });
+}
