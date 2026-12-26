@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import test, { after } from "node:test";
 
 import { runDispatchCheck } from "../../commands-dispatch/entry.ts";
 import { runLedgerCommand } from "../../commands-ledger/entry.ts";
 import { runRetroCommand } from "../../commands-retro/entry.ts";
 import { runSelect } from "../../commands-routing/entry.ts";
+import { landCheckCmd } from "../landing/node-compositor.ts";
 import { runPlansItem } from "../plans/entry.ts";
 
 // Differential parity for the static help texts: the real orch.py says what `--help` prints, so an
@@ -19,14 +19,14 @@ const orch =
     ? { file: oracle, lead: [] as string[] }
     : { file: "python3", lead: [`${root}skills/agent-orchestration/scripts/orch.py`] };
 
-const box = mkdtempSync(`${tmpdir()}/help-`);
+const box = mkdtempSync(`${process.env.TMPDIR ?? "/tmp"}/help-`);
 after(() => rmSync(box, { recursive: true, force: true }));
 // A hostile host: help must not care that assets and ledger are unreadable garbage.
 const assets = `${box}/assets.yaml`;
 writeFileSync(assets, "\0not: [yaml");
 mkdirSync(`${box}/ledger.jsonl`);
 
-const commands = ["select", "log", "dispatch-check", "retro-check", "item"] as const;
+const commands = ["select", "log", "dispatch-check", "retro-check", "item", "land-check"] as const;
 type Command = (typeof commands)[number];
 type Vars = Readonly<Record<string, string>>;
 
@@ -50,6 +50,7 @@ function engine(command: Command, argv: string[], vars: Vars = {}, tty = false) 
   try {
     const scope = { cwd: box, assetsPath: assets };
     const env = { ...baseEnv, ...vars };
+    if (command === "land-check") return landCheckCmd(argv, { cwd: box, env });
     if (command === "select") {
       const found = runSelect(argv, { cwd: box, assetsPath: assets, repoRoot: box, env });
       if (found.kind === "defer") return { status: "defer" };
@@ -136,6 +137,7 @@ for (const command of commands) {
     assert.equal(engine(command, ["--help"], {}, true).status, "defer", "terminal");
     for (const argv of [
       ["--full", "--help"],
+      ...(command === "land-check" ? [["--ref", "PR-1", "--help"]] : []),
       ["--help", "--full"],
       ...(command === "item" ? [] : [["--help", "extra"]]),
       ["--help", "--help"],
@@ -177,4 +179,23 @@ void test("item help beside another flag, or that Python may colour, defers", ()
     assert.equal(engine("item", argv).status, "defer", argv.join(" "));
   assert.equal(engine("item", ["p", "--help"], { FORCE_COLOR: "1" }).status, "defer");
   assert.equal(engine("item", ["p", "a", "--help"], {}, true).status, "defer", "terminal");
+});
+
+void test("land-check accepts its command prefix and defers a harness prefix", () => {
+  assert.deepEqual(engine("land-check", ["land-check", "-h"]), python("land-check", ["-h"], {}));
+  assert.equal(engine("land-check", ["--harness", "t3", "land-check", "--help"]).status, "defer");
+});
+
+void test("CLI routes land-check help to the native handler", () => {
+  for (const flag of ["--help", "-h"]) {
+    const run = spawnSync(process.execPath, [`${root}engine/src/cli.ts`, "land-check", flag], {
+      cwd: box,
+      env: { HOME: box, PATH: "" },
+      encoding: "utf8",
+    });
+    assert.deepEqual(
+      { status: "handled", exitCode: run.status, stdout: run.stdout, stderr: run.stderr },
+      python("land-check", [flag], {}),
+    );
+  }
 });

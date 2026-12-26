@@ -11,8 +11,8 @@ import {
   nodeGatePorts,
   type Gate,
 } from "../review/node-round-io.ts";
+import { helpText } from "../shared/help.ts";
 import { parseLandCheck } from "../shared/namespace.ts";
-import type { CommandResult } from "../shared/result.ts";
 import * as p8 from "./entry-p8.ts";
 import * as ld from "./entry.ts";
 import * as nf from "./node-facts.ts";
@@ -285,9 +285,14 @@ export function nodeCompositorPorts(
   };
 }
 
-export function landCheckCmd(argv: readonly string[], opts: LandCheckCmdOptions): CommandResult {
+export function landCheckCmd(
+  argv: readonly string[],
+  opts: LandCheckCmdOptions,
+): Exclude<ReturnType<typeof parseLandCheck>, { status: "ok" }> {
   const a0 = argv[0] ?? "";
   const lead = a0 === "land-check" || a0 === "--harness" || a0.startsWith("--harness=");
+  const help = helpText("land-check", a0 === "land-check" ? argv.slice(1) : argv, opts.env);
+  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   const home = opts.home ?? opts.env["HOME"];
   const p = parseLandCheck(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
   if (p.status !== "ok") return p;
