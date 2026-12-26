@@ -189,6 +189,8 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   if (offer === undefined) return;
   const { provider, mid, found, pool, group, state } = offer;
   if (ranking.author === undefined && state !== "ok") deferNow("implementer quota status");
+  if (ranking.author === undefined && pool.has("id") && pool.get("id") !== provider)
+    deferNow("implementer calibration pool");
   const spare = spendsSpare(context.assets, pool);
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");

@@ -256,6 +256,24 @@ await compare(
   [],
   [
     {
+      name: "dispatch spelling differs from the calibration pool",
+      args: surface,
+      assets: assets(pool("Claude"), pool("codex")),
+      reason: "implementer calibration pool",
+    },
+    {
+      name: "custom continuation window",
+      args: surface,
+      assets: plain + "preferences:\n  history:\n    continuation_hours: 1\n",
+      reason: "configured implementer history",
+    },
+    {
+      name: "approved emergency effort",
+      args: surface,
+      assets: plain + "preferences:\n  approved_emergency: [claude-opus-5-5@max]\n",
+      reason: "implementer emergency grants",
+    },
+    {
       name: "scalar strengths on a local UI candidate",
       args: localOffer,
       assets: assets(pool("pool")),

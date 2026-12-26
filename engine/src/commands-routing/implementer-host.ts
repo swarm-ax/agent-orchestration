@@ -117,6 +117,9 @@ export function implementerHost(
 ): SelectHost & { passed?: () => void } {
   const host = loadSelectHost(env, "", undefined, { project });
   requireQuietFollowups(host);
+  if (preference(host.assets, "history") !== undefined) deferNow("configured implementer history");
+  const grants = preference(host.assets, "approved_emergency");
+  if (Array.isArray(grants) && grants.length > 0) deferNow("implementer emergency grants");
   if (preference(host.assets, "implementer_family") !== undefined)
     deferNow("configured implementer family");
   if (plan || ref) {
