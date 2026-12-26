@@ -241,8 +241,9 @@ export function calibrateRanking<T extends Candidate>(
   fit: Fit | undefined,
   context: Calibration,
   replay = false,
+  measured: readonly T[] = rows,
 ): Calibrated<T> {
-  const unchanged = { rows, lines: [], applied: false };
+  const unchanged = { rows: measured, lines: [], applied: false };
   if (rows.length === 0 || fit === undefined) return unchanged;
   if (!fit.covered) return { ...unchanged, lines: [UNCOVERED] };
   let trials = rows.map((row) => tried(row, fit, context));
@@ -251,7 +252,7 @@ export function calibrateRanking<T extends Candidate>(
     new Set(trials.map((trial) => trial.secondary.join())).size > 1;
   if (changed) trials = reorder(trials, context, replay);
   const applied = changed && (replay || context.settings.mode === "on");
-  const ordered = applied ? trials.map((trial) => trial.row) : rows;
+  const ordered = applied ? trials.map((trial) => trial.row) : measured;
   const [actual] = ordered;
   if (actual === undefined) return unchanged;
   const told = changed

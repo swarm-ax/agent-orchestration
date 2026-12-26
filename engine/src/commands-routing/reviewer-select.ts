@@ -1,4 +1,4 @@
-// The reviewer `select` of one item: Python's order of holds, refusals, ranking and record. Every
+// The tracked `select` of one item: Python's order of holds, refusals, ranking and record. Every
 // defer comes before the one write. On a relevant tail or host conflict under the reviews lock,
 // performs at most ONE bounded re-read outside `reviews.lock.sqlite` before deferring fail-closed.
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
@@ -7,9 +7,9 @@ import { REPORT_CONTRACT } from "./rank.ts";
 import { recordSelection } from "./record-selection.ts";
 import { runInputs } from "./record-state.ts";
 import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./reviewer-rank.ts";
-import { loadHeldHost, type SelectInputs } from "./select-early.ts";
-import { selectHold } from "./select-holds.ts";
+import { loadHeldHost, selectHold, type SelectInputs } from "./select-early.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
+import { rankTracked } from "./tracked-rank.ts";
 import {
   action,
   deferNow,
@@ -20,8 +20,9 @@ import {
 } from "./types.ts";
 
 export type ReviewerCall = {
-  /** `--role reviewer` was named; Python then prints the report contract. */
+  /** An explicit reviewer role adds the report contract. */
   explicit: boolean;
+  trackedImplementer?: true;
   available: readonly string[];
   inputs: SelectInputs;
   implementer: string;
@@ -45,8 +46,8 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
     return handled(3, [...held.advisories, action(held.hold)]);
   }
   runInputs(call, host);
-  const pick = rankReviewer(call, host);
-  if (pick.stage > 1 && call.c6 !== undefined) {
+  const pick = call.trackedImplementer ? rankTracked(call, host, env) : rankReviewer(call, host);
+  if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call);
     if (c6Hold !== undefined) {
       if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
@@ -81,11 +82,12 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
     observedRuns: held.roundRuns,
     linkedIssues: held.linkedIssues,
     hasCooldown: pick.hasCooldown,
+    trackedImplementer: call.trackedImplementer,
     attempt,
   });
   saveArchiveCache(host.pending, env.env);
   if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
-  const contract = call.explicit ? REPORT_CONTRACT : [];
+  const contract = call.explicit && !call.trackedImplementer ? REPORT_CONTRACT : [];
   return handled(0, [
     ...held.advisories,
     ...contract,

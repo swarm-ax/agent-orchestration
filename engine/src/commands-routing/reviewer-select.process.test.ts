@@ -26,6 +26,7 @@ import {
   otherAnswers,
   otherDefers,
   resetAnswers,
+  trackedCases,
 } from "./reviewer-other-cases.test.ts";
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
@@ -309,6 +310,7 @@ export const answered: readonly Case[] = [
 
   ...otherAnswers(proven),
   ...resetAnswers(granting, [...ROLE, "--ref", "#7", ...RECEIPT]),
+  ...trackedCases(ASSETS),
   ...[
     ["near its reset", 30, `"${stamp(24)}"`],
     ["early in its month", 5, `"${stamp(24 * 27)}"`],

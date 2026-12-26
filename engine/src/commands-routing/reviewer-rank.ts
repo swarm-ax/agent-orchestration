@@ -59,7 +59,7 @@ export type Pick = {
 
 const QUOTABLE = pythonRegex(String.raw`^[A-Za-z0-9_-]{1,40}\Z`);
 /** `selection_exclusions` lists every reason, counted or not. */
-const REASONS = ["exhausted", "capacity", "capped", "over_pace"];
+export const REASONS = ["exhausted", "capacity", "capped", "over_pace"];
 const COMPLEXITY = ["trivial", "standard", "hard", "frontier"];
 
 export type Scanned = Scan & {
@@ -71,7 +71,7 @@ export type Scanned = Scan & {
 
 type Ranking = {
   context: Context;
-  author?: Model;
+  author?: Model | undefined;
   highRisk: boolean;
   grants: ReturnType<typeof requireDefaults>;
   shared: View["shared"];
@@ -209,7 +209,11 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const key = precedence(context, found, pool, { group, policy, state, nearFloor, cost, best });
   const id = found.get("id") as string;
   const { effort, rated } = best;
-  const calibration = { pool: provider, surplus: 0, emergency: false };
+  const calibration = {
+    pool: provider,
+    surplus: 0,
+    emergency: found.get("cost") === "emergency" || context.emergency.has(effort),
+  };
   scan.rows.push({ pair, provider, model: found, id, ...calibration, effort, rated, key });
   scan.surplus.push({ pair, provider, surplus: read.surplus });
 }
@@ -229,7 +233,7 @@ export function spareAdvisory(scan: Scanned): string[] {
   ];
 }
 
-const rungOf = (row: Row): string =>
+export const rungOf = (row: Row): string =>
   `${row.provider}:${strip(row.pair.slice(row.pair.indexOf(":") + 1))}@${row.effort}`;
 
 function sameFamily(stage: 1 | 2 | 3, native: boolean, rt: string): string[] {
@@ -244,18 +248,18 @@ function sameFamily(stage: 1 | 2 | 3, native: boolean, rt: string): string[] {
   ];
 }
 
-function rank(call: RankCall, host: SelectHost): Pick {
+function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean) {
   const { catalog, resolve, now } = host;
   const { assets: given, shared, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
-  const grants = requireDefaults(given, catalog, call);
+  const grants = requireDefaults(given, catalog, { complexity: call.complexity, risk: call.risk });
   const assets = cooled(given, rows, resolve, now);
   const hasCooldown = assets !== given;
-  const author = models.resolveImplementer(catalog, call.implementer);
-  if (author === undefined) return deferNow("unknown implementer");
+  const author = implementing ? undefined : models.resolveImplementer(catalog, call.implementer);
+  if (!implementing && author === undefined) return deferNow("unknown implementer");
   const bump = call.risk === "high" ? 1 : 0;
   const base = Math.min(4, COMPLEXITY.indexOf(call.complexity) + 1 + bump);
-  const rt = `T${Math.min(4, base + bump)}`;
+  const rt = `T${Math.min(4, base + (implementing ? 0 : bump))}`;
   const floors = models.tierFloors(assets);
   const floor = Number(floors.get(rt));
   const context: Context = {
@@ -268,8 +272,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
     avoid: models.avoidMatch(assets, resolve),
     author,
   };
-  const granted = grants.resetNotes(call.available, shared, resolve);
-  for (const line of grants.skipped(author.get("id") as string)) granted.add(line);
+  const granted = new Set(author === undefined ? [] : grants.skipped(author.get("id") as string));
   const scan: Scanned = { rows: [], notes: [], excluded: new Map(), surplus: [], granted };
   const ranking = {
     context,
@@ -283,6 +286,20 @@ function rank(call: RankCall, host: SelectHost): Pick {
   const meet = [...scan.rows];
   if (new Set(meet.map((row) => `${row.provider}\n${row.id}`)).size !== meet.length)
     deferNow("two routes to one model");
+  return { author, shared, grants, assets, rt, hasCooldown, scan, meet };
+}
+
+export function implementerOffers(
+  call: RankCall,
+  host: SelectHost,
+): ReturnType<typeof scanItemOffers> {
+  return scanItemOffers(call, host, true);
+}
+
+function rank(call: RankCall, host: SelectHost): Pick {
+  const { catalog, now } = host;
+  const { author, shared, assets, rt, hasCooldown, scan, meet } = scanItemOffers(call, host, false);
+  if (author === undefined) return deferNow("unknown implementer");
   supersede(catalog, meet);
   const sorted = [...meet].sort((a, b) => before(a.key, b.key));
   for (const stage of [1, 2, 3] as const) {
@@ -328,4 +345,9 @@ export function rankReviewer(call: RankCall, host: SelectHost): Pick {
     if (error instanceof models.Defer) return deferNow(error.message);
     throw error;
   }
+}
+
+export function orderOffers(catalog: models.Catalog, rows: Row[]): void {
+  supersede(catalog, rows);
+  rows.sort((a, b) => before(a.key, b.key));
 }
