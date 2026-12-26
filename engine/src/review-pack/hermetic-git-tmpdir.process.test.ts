@@ -47,6 +47,8 @@ function run(cwd: string, ...args: string[]): string {
 }
 const git = (...args: string[]) => run(repo, ...args);
 git("init", "-q");
+git("config", "maintenance.auto", "false");
+git("config", "gc.auto", "0");
 git("commit", "-q", "--allow-empty", "-m", "base");
 const base = git("rev-parse", "HEAD");
 writeFileSync(join(repo, "notes.txt"), "hello\n");
@@ -110,7 +112,19 @@ void test("a review-pack killed while git runs leaves nothing in TMPDIR", async 
 
 void test("a blob-less partial clone exits 2 and fetches nothing", () => {
   const clone = join(root, "partial");
-  run(root, "clone", "-q", "--no-checkout", "--filter=blob:none", `file://${repo}`, clone);
+  run(
+    root,
+    "clone",
+    "-q",
+    "-c",
+    "maintenance.auto=false",
+    "-c",
+    "gc.auto=0",
+    "--no-checkout",
+    "--filter=blob:none",
+    `file://${repo}`,
+    clone,
+  );
   const files = () =>
     readdirSync(join(clone, ".git"), { recursive: true, encoding: "utf8" }).sort();
   const before = files();
