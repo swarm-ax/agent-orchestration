@@ -193,6 +193,7 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_unit_shards.py", "src/state-store/lineage-pack.ts"),
             ("tests/test_unit_shards.py", "src/parity/regex.ts"),
             ("tests/test_unit_shards.py", "tooling/projection-parity.ts"),
+            ("tests/test_repo_local_check.py", "src/p3-selection-probe.ts"),
             ("tests/test_engine_workflow.py", "src/daemon-http.ts"),
             ("tests/test_engine_workflow.py", "src/new-module/config.json"),
             ("tests/test_engine_workflow.py", "other/settings.json"),

@@ -52,7 +52,7 @@ class LocalCheck(unittest.TestCase):
         self.change("tools/behaviour.py")
         _git(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
         _git(self.root, "switch", "-q", "-")
-        self.change("engine/src/commands/ops/check.ts")
+        self.change("engine/src/p3-selection-probe.ts")
         rc, calls, output = self.verify()
         self.assertEqual((rc, calls), (0, (0, 0)))
         self.assertIn("self-test skipped (no tools/ changes)", output)
