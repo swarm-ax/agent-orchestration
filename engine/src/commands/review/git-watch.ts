@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 
-import { runGit, spawnTextExec, type Exec } from "../../core/entry.ts";
+import { isGitStateEnv, runGit, spawnTextExec, type Exec } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 import { createReadJournal, type ReadJournal } from "./read-journal.ts";
@@ -17,43 +17,12 @@ export type PlainGitOptions = {
 type EnvMap = Readonly<Record<string, string | undefined>>;
 const BIG = { bigint: true } as const;
 const GIT_KEEP = ["GIT_CONFIG_NOSYSTEM", "GIT_NO_LAZY_FETCH", "GIT_TERMINAL_PROMPT"];
-const DISALLOWED_GIT_ENV = new Set([
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_COMMON_DIR",
-  "GIT_CEILING_DIRECTORIES",
-  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-  "GIT_NAMESPACE",
-  "GIT_CONFIG",
-  "GIT_CONFIG_PARAMETERS",
-  "GIT_CONFIG_COUNT",
-  "GIT_CONFIG_GLOBAL",
-  "GIT_CONFIG_SYSTEM",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_GRAFT_FILE",
-  "GIT_SHALLOW_FILE",
-  "GIT_REPLACE_REF_BASE",
-  "GIT_NO_REPLACE_OBJECTS",
-  "GIT_QUARANTINE_PATH",
-  "GIT_EXEC_PATH",
-  "GIT_INDEX_FILE",
-  "GIT_LITERAL_PATHSPECS",
-  "GIT_GLOB_PATHSPECS",
-  "GIT_NOGLOB_PATHSPECS",
-  "GIT_ICASE_PATHSPECS",
-  "GIT_ATTR_NOSYSTEM",
-]);
 const DARWIN_SYSTEM_CONFIGS = [
   "/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig",
   "/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig",
   "/opt/homebrew/etc/gitconfig",
   "/usr/local/etc/gitconfig",
 ];
-const isDisallowedGitEnv = (key: string): boolean =>
-  DISALLOWED_GIT_ENV.has(key) ||
-  key.startsWith("GIT_CONFIG_KEY_") ||
-  key.startsWith("GIT_CONFIG_VALUE_");
 const isNoSystem = (value: string | undefined): boolean =>
   value === "1" || value?.toLowerCase() === "true";
 const GITFILE = pythonRegex(String.raw`^gitdir: ([^\x00\r\n]+)\r?\n?\Z`);
@@ -163,7 +132,7 @@ function envSignature(env: EnvMap): string {
     if (key === "HOME" || key === "XDG_CONFIG_HOME") {
       if (value !== "" && !isAbsolute(value)) unsupported();
     } else if (key.startsWith("GIT_")) {
-      if (isDisallowedGitEnv(key)) unsupported();
+      if (isGitStateEnv(key)) unsupported();
       if (
         key === "GIT_CONFIG_NOSYSTEM" &&
         !["", "0", "1", "false", "true"].includes(value.toLowerCase())

@@ -3,7 +3,7 @@
 import { basename, join } from "node:path";
 
 import {
-  gitEnv,
+  hasDroppedGitStateEnv,
   loadPolicy,
   runGit,
   spawnTextExec,
@@ -43,9 +43,7 @@ const ORIGIN = pythonRegex(
 
 /** git with the caller's environment; a variable the engine would drop means Python must run it. */
 export function git(where: Where, argv: readonly string[]): GitResult {
-  const kept = gitEnv(where.env);
-  if (Object.keys(where.env).some((name) => name.startsWith("GIT_") && !(name in kept)))
-    deferNow("GIT_* variables need Python");
+  if (hasDroppedGitStateEnv(where.env)) deferNow("GIT_* variables need Python");
   return runGit(spawnTextExec, argv, { cwd: where.cwd, env: where.env });
 }
 
