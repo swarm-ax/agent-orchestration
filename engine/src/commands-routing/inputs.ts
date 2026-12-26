@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { parseAvailableFileContent } from "../host/discovery.ts";
+export { selectJournal, type SelectInputs } from "./select-journal.ts";
 export { admitDiscovery } from "../host/discovery-guard.ts";
 export { stageSelectDiscovery, commitSelectDiscovery } from "./select-capture.ts";
 export type { CrossFamilyC6Context } from "../host/discovery-c6.ts";
@@ -74,7 +75,12 @@ function openRegularAvailable(filePath: string, env: RoutingEnv, command: string
   }
 }
 
-function readAvailableFile(filePath: string, env: RoutingEnv, command: string): string {
+function readAvailableFile(
+  filePath: string,
+  env: RoutingEnv,
+  command: string,
+  read?: (file: string) => Buffer | undefined,
+): string {
   const badPath =
     filePath.endsWith("/") ||
     filePath.endsWith("/.") ||
@@ -82,10 +88,17 @@ function readAvailableFile(filePath: string, env: RoutingEnv, command: string): 
     filePath.split("/").includes("..") ||
     env.cwd.split("/").includes("..");
   if (badPath) deferNow("discovery file path form");
-  const fd = openRegularAvailable(filePath, env, command);
+  let fd: number | undefined;
   try {
-    if (!regularBounded(fs.fstatSync(fd))) deferNow("discovery file is special or oversized");
-    const bytes = fs.readFileSync(fd);
+    let bytes: Buffer | undefined;
+    if (read === undefined) {
+      fd = openRegularAvailable(filePath, env, command);
+      if (!regularBounded(fs.fstatSync(fd))) deferNow("discovery file is special or oversized");
+      bytes = fs.readFileSync(fd);
+    } else {
+      bytes = read(resolve(env.cwd, filePath));
+      if (bytes === undefined) failAvailableFile(filePath, env, command);
+    }
     if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf)
       deferNow("discovery file has UTF-8 BOM");
     let text: string;
@@ -97,7 +110,7 @@ function readAvailableFile(filePath: string, env: RoutingEnv, command: string): 
     if (fileNonAscii.test(text)) deferNow("discovery file holds non-ASCII text");
     return text;
   } finally {
-    fs.closeSync(fd);
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -108,7 +121,12 @@ export function requireInlineText(raw: string): string {
 }
 
 /** `--available` as the oracle normalises it: inline CSV or `@file` (capabilities JSON or pairs text). */
-export function offeredPairs(raw: string, env?: RoutingEnv, command?: string): string[] {
+export function offeredPairs(
+  raw: string,
+  env?: RoutingEnv,
+  command?: string,
+  read?: (file: string) => Buffer | undefined,
+): string[] {
   if (nonAscii.test(raw)) deferNow("non-ASCII text");
   if (!raw.startsWith("@"))
     return raw
@@ -118,7 +136,10 @@ export function offeredPairs(raw: string, env?: RoutingEnv, command?: string): s
   if (env === undefined || command === undefined) deferNow("discovery file needs routing env");
   const filePath = raw.slice(1).trimStart();
   if (filePath === "") failAvailableFile("@", env, command);
-  const parsed = parseAvailableFileContent(filePath, readAvailableFile(filePath, env, command));
+  const parsed = parseAvailableFileContent(
+    filePath,
+    readAvailableFile(filePath, env, command, read),
+  );
   if (!parsed.ok) {
     if (parsed.defer === true) deferNow(parsed.reason);
     failAvailableFile(parsed.reason, env, command);

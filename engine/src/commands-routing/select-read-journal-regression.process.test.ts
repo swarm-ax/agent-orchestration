@@ -95,12 +95,7 @@ function pythonHolds(b: Box) {
   return { kind: "handled", exitCode: 3, stdout: result.stdout, stderr: result.stderr };
 }
 
-function underLock(
-  b: Box,
-  oracle: ReturnType<typeof pythonHolds>,
-  mutate: () => void,
-  setup?: () => void,
-): void {
+function underLock(b: Box, oracle: ReturnType<typeof pythonHolds>, mutate: () => void): void {
   let expectedLedger = "";
   const originalExec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")
     ?.value as DatabaseSync["exec"];
@@ -116,7 +111,6 @@ function underLock(
     return result;
   };
   try {
-    setup?.();
     resetWrite();
     const result = runSelect(argv, {
       ...b.env,
@@ -170,37 +164,12 @@ await test("E3 select rejects policy changes between first check and policy read
   const line = '- Review-options: {"max_rounds":1}\n';
   const policy = readFileSync(path, "utf8") + line;
   writeFileSync(path, policy);
-  const originalRead = fs.readFileSync;
-  let removed = false;
+  const oracle = pythonHolds(b);
+  const restore = onFirstProbe(path, () => writeFileSync(path, policy.replace(line, "")));
   try {
-    const oracle = pythonHolds(b);
-    underLock(
-      b,
-      oracle,
-      () => {
-        assert.equal(removed, true, "first check must read original policy before lock");
-        writeFileSync(path, policy);
-      },
-      () => {
-        fs.readFileSync = ((...args: Parameters<typeof originalRead>) => {
-          const data = originalRead(...args);
-          if (
-            !removed &&
-            String(args[0]) === path &&
-            new Error().stack?.includes("requireReadablePolicy") === true
-          ) {
-            removed = true;
-            writeFileSync(path, policy.replace(line, ""));
-          }
-          return data;
-        }) as typeof fs.readFileSync;
-        syncBuiltinESMExports();
-      },
-    );
-    assert.equal(removed, true, "first check must read original policy");
+    underLock(b, oracle, () => writeFileSync(path, policy));
   } finally {
-    fs.readFileSync = originalRead;
-    syncBuiltinESMExports();
+    restore();
     rmSync(b.root, { recursive: true, force: true });
   }
 });
@@ -271,3 +240,54 @@ await test("concurrent growth during the initial scan uses the bounded retry", (
     rmSync(box.root, { recursive: true, force: true });
   }
 });
+
+function onFirstProbe(path: string, change: () => void) {
+  const original = fs.lstatSync;
+  let changed = false;
+  fs.lstatSync = new Proxy(original, {
+    apply(target, self, args: unknown[]) {
+      if (!changed && args[0] === path && new Error().stack?.includes("probeFile") === true) {
+        changed = true;
+        change();
+      }
+      return Reflect.apply(target, self, args) as unknown;
+    },
+  });
+  syncBuiltinESMExports();
+  return () => {
+    fs.lstatSync = original;
+    syncBuiltinESMExports();
+    assert.equal(changed, true);
+  };
+}
+
+for (const input of ["policy", "offers"])
+  await test(`select cannot use stale ${input} before the journal's first probe`, () => {
+    const box = createBox({ rawLedger: "" });
+    const policy = input === "policy";
+    const file = join(box.work, policy ? "AGENTS.md" : "offers.txt");
+    const args = [...argv];
+    if (!policy) {
+      const index = args.indexOf("--available") + 1;
+      writeFileSync(file, args[index] ?? "");
+      args[index] = "@" + file;
+    }
+    const restore = onFirstProbe(file, () =>
+      writeFileSync(
+        file,
+        policy
+          ? '## Orchestration\n\n- Repo-name: orchard\n- Board: {"state_prefixes":{"needs-owner":["decide"]}}\n'
+          : "",
+      ),
+    );
+    try {
+      resetWrite();
+      const result = runSelect(args, box.env);
+      assert.ok(result.kind === "defer" || result.exitCode !== 0);
+      assert.equal(statSync(box.ledger).size, 0);
+      assert.equal(writeGuard(["select", ...args]), undefined);
+    } finally {
+      rmSync(box.root, { recursive: true, force: true });
+      restore();
+    }
+  });

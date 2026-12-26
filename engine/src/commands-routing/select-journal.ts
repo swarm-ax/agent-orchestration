@@ -3,36 +3,82 @@ import { join } from "node:path";
 
 import { textOf } from "../commands/ops/files.ts";
 import { createReadJournal, watchPlainGit, type ReadJournal } from "../commands/review/entry-e1.ts";
-import { detectDiscoveryHarness, discoveryCachePath } from "../host/discovery.ts";
+import { loadPolicy } from "../core/policy.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-function cacheFile(env: RoutingEnv["env"], cwd: string): string[] {
-  const h = detectDiscoveryHarness(env);
-  if (h === undefined && (env.AO_DISCOVERY_FILE ?? "").trim() === "") return [];
-
-  return [
-    discoveryCachePath({
-      harness: h ?? "harness",
-      environmentId: env.T3_ENVIRONMENT_ID,
-      env,
-      cwd,
-    }),
-  ];
-}
-
-export function selectJournal(
-  env: RoutingEnv,
-  extra: readonly string[],
-): { journal: ReadJournal; read: (file: string, max: number) => string | undefined } {
+export type SelectInputs = {
+  journal: ReadJournal;
+  read: (file: string, max: number) => string | undefined;
+  bytes: (file: string, noFollow?: boolean) => Buffer | undefined;
+  check: () => void;
+};
+export function selectJournal(): SelectInputs {
   const journal = createReadJournal();
-  for (const path of [...cacheFile(env.env, env.cwd), ...extra]) journal.readFile(path);
+  let failed = false;
+  const bytes = (file: string, noFollow = false) => {
+    try {
+      if (noFollow && lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
+        failed = true;
+        return undefined;
+      }
+      const entry = journal.readFile(file);
+      if (entry.kind === "absent") return undefined;
+      if (
+        entry.kind !== "file" ||
+        entry.bytes.length > 1024 * 1024 ||
+        (noFollow && entry.real !== file)
+      ) {
+        failed = true;
+        return undefined;
+      }
+      return entry.bytes;
+    } catch {
+      failed = true;
+      return undefined;
+    }
+  };
+  const check = () => {
+    if (failed) deferNow("discovery input needs Python");
+  };
   const read = (file: string, max: number) => {
     const entry = journal.readFile(file);
     if (entry.kind === "absent") return undefined;
     if (entry.kind !== "file") return deferNow("dangling input");
     return textOf(entry.bytes, max) ?? deferNow("file needs Python");
   };
-  return { journal, read };
+  return { journal, read, bytes, check };
+}
+
+export function checkSelectPolicies(
+  journal: ReadJournal,
+  roots: readonly string[],
+  plainRoot?: string,
+): void {
+  let board = false;
+  try {
+    for (const root of new Set(roots)) {
+      const read = (file: string) => {
+        const path = join(root, file);
+        const entry = journal.readFile(path);
+        if (entry.kind === "absent") return undefined;
+        if (entry.kind !== "file" || (root === plainRoot && !lstatSync(path).isFile()))
+          return deferNow("invalid policy");
+        return entry.bytes;
+      };
+      for (const file of [".agents/orchestration.md", "AGENTS.md"]) {
+        const bytes = read(file);
+        if (bytes !== undefined) new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      }
+      if (root === plainRoot) {
+        const policy = loadPolicy(root, read);
+        if (policy.errors.length) deferNow("invalid policy");
+        board = policy.fields.has("Board");
+      }
+    }
+  } catch {
+    return deferNow("repository policy cannot be read");
+  }
+  if (board) deferNow("repository policy overrides Board options");
 }
 
 export function watchSelectCheckouts(
@@ -41,8 +87,6 @@ export function watchSelectCheckouts(
   env: RoutingEnv,
 ): void {
   for (const root of new Set(roots)) {
-    for (const file of ["AGENTS.md", ".agents/orchestration.md"])
-      journal.readFile(join(root, file));
     if (lstatSync(join(root, ".git"), { throwIfNoEntry: false }) === undefined) {
       journal.addCheck(() => false);
     } else watchPlainGit(journal, root, env.env, { mode: "refs" });

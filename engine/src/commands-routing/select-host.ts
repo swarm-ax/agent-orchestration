@@ -7,8 +7,13 @@ import { checkedAssets } from "../commands/ops/check.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
-import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
-import { selectJournal, watchSelectCheckouts } from "./select-journal.ts";
+import { assetsPresent } from "./assets-shape.ts";
+import {
+  selectJournal,
+  watchSelectCheckouts,
+  checkSelectPolicies,
+  type SelectInputs,
+} from "./select-journal.ts";
 import { loadSelectLedger, type PendingArchiveWrite, type Row } from "./select-ledger.ts";
 import { conflictDefer, deferNow, type RoutingEnv } from "./types.ts";
 
@@ -39,15 +44,6 @@ function dated(followups: YamlValue | undefined): boolean {
   );
 }
 
-/** Python stops on a policy it cannot read, under `--repo-dir` too and with no round there. */
-function requireReadable(roots: readonly string[]): void {
-  try {
-    for (const root of roots) requireReadablePolicy(root);
-  } catch {
-    deferNow("repository policy cannot be read");
-  }
-}
-
 /** A stop the call can decide before the ledger is read, which costs most of the load. */
 export type Early = (host: Pick<SelectHost, "assets" | "plansDir" | "journal">) => void;
 
@@ -56,7 +52,7 @@ function read(
   repoDir: string,
   early: Early | undefined,
   afterRead: (() => void) | undefined,
-  extraFiles: readonly string[],
+  captured: SelectInputs | undefined,
   project?: (assets: YamlMap) => YamlMap,
 ): SelectHost {
   const given = env.assetsPath;
@@ -68,8 +64,8 @@ function read(
   const roots = [env.repoRoot, repoDir === "" ? "" : absolute(env.cwd, repoDir)].filter(
     (root) => root !== "",
   );
-  requireReadable(roots);
-  const inputs = selectJournal(env, extraFiles);
+  const inputs = captured ?? selectJournal();
+  checkSelectPolicies(inputs.journal, roots, captured === undefined ? undefined : env.repoRoot);
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
   const { assets, local } = checkedAssets(path, 0, false, project, inputs.read);
@@ -106,18 +102,11 @@ export function loadSelectHost(
   options?: {
     project?: (assets: YamlMap) => YamlMap;
     readonly afterRead?: () => void;
-    readonly extraFiles?: readonly string[];
+    readonly inputs?: SelectInputs;
   },
 ): SelectHost {
   try {
-    return read(
-      env,
-      repoDir,
-      early,
-      options?.afterRead,
-      options?.extraFiles ?? [],
-      options?.project,
-    );
+    return read(env, repoDir, early, options?.afterRead, options?.inputs, options?.project);
   } catch (error) {
     // The readers throw their own defers, and a failed read is Python's to report.
     const reason = error instanceof Error ? error.message : "state Python cannot read";

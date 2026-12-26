@@ -7,7 +7,7 @@ import { REPORT_CONTRACT } from "./rank.ts";
 import { recordSelection } from "./record-selection.ts";
 import { runInputs } from "./record-state.ts";
 import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./reviewer-rank.ts";
-import { loadHeldHost } from "./select-early.ts";
+import { loadHeldHost, type SelectInputs } from "./select-early.ts";
 import { selectHold } from "./select-holds.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
 import {
@@ -23,7 +23,7 @@ export type ReviewerCall = {
   /** `--role reviewer` was named; Python then prints the report contract. */
   explicit: boolean;
   available: readonly string[];
-  availableRaw?: string | undefined;
+  inputs: SelectInputs;
   implementer: string;
   complexity: string;
   risk: string;
