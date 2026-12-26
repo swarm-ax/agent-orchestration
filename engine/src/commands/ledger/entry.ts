@@ -1,10 +1,11 @@
+import { runLedgerCommand } from "../../commands-ledger/entry.ts";
+import { logRetroStart } from "../retro/start.ts";
 /**
  * Slice C2-mut: the ledger commands (`log`, `history`, `report`, `ledger-check`, `handback`,
  * `digest`) with the native mutations `log --event select|complete|friction|revert` (`--ref` included) and `log --event retro --phase start`, on top of the read-first
  * refusals of `commands-ledger`. `defer` means: run the Python oracle (fail closed, never a guess).
  */
-import { runLedgerCommand } from "../../commands-ledger/entry.ts";
-import { logRetroStart } from "../retro/start.ts";
+import { blankPathOption } from "../shared/blank-path.ts";
 import { guarded, type CommandResult } from "../shared/result.ts";
 import { forgeRef } from "./forge-ref.ts";
 import { argparseRefusal } from "./log-refusals.ts";
@@ -17,6 +18,11 @@ export function runLedgerMutation(
   argv: readonly string[],
   env: LedgerMutationEnv,
 ): CommandResult {
+  if (
+    command === "log" &&
+    blankPathOption(argv, ["--assets", "--catalog", "--ledger", "--repo-dir"])
+  )
+    return { status: "defer", reason: "blank path needs Python" };
   // Python strips URL credentials from `--ref` and says so on stderr: any other URL text is its to read.
   if (command === "log" && argv.some(isForeignUrl))
     return { status: "defer", reason: "URL text needs Python" };

@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { helpText } from "../commands/shared/help.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
 import { prepareReceiptInput, readReceipt } from "./receipt-lookup.ts";
@@ -120,6 +121,8 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
 }
 
 export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {
+  if (blankPathOption(argv, ["--assets", "--catalog", "--ledger", "--repo-dir"]))
+    return { status: "defer", reason: "blank path needs Python" };
   const help = helpText("dispatch-check", argv);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   return guarded(() => {
