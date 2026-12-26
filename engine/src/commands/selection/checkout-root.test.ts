@@ -47,3 +47,26 @@ void test("the board's policy probe finds the root through the caller's environm
     requireQuietHost({ ...base, env: { PATH: "/nonexistent" } });
   });
 });
+
+void test("checkoutRoot strips the root git prints as Python's str.strip does", () => {
+  withRepo((top) => {
+    const env = { PATH: process.env.PATH, HOME: top };
+    // The stripped name exists too, so a wrong strip answers with another directory.
+    for (const [char, stripped] of [
+      ["\ufeff", false],
+      ["\x1c", true],
+      ["\x1f", true],
+      ["\x85", true],
+      ["\u00a0", true],
+    ] as const) {
+      const [odd, plain] = [join(top, `work${char}`), join(top, "work")];
+      for (const dir of [odd, plain]) mkdirSync(join(dir, "sub"), { recursive: true });
+      execFileSync("git", ["init", "-q", odd], { env });
+      assert.equal(
+        checkoutRoot(join(odd, "sub"), env),
+        stripped ? plain : odd,
+        JSON.stringify(char),
+      );
+    }
+  });
+});

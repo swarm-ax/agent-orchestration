@@ -16,6 +16,12 @@ export const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const UTF8_LOCALE = pythonRegex(String.raw`^(?:C|POSIX|.*\.utf-?8)\Z`, "i");
 // `PYTHONIOENCODING` is `encoding[:errors]`; an empty encoding keeps the default.
 const UTF8_IO = pythonRegex(String.raw`^(?:utf-?8)?(?::.*)?\Z`, "i");
+// Printable ASCII, then Latin-1 marks, general punctuation, arrows, technical and box symbols without
+// the numeric ones: neither a letter, a digit nor whitespace to Python or Node.
+const SYMBOLS = String.raw`\x20-\x7e\xa1\xa7\xab\xb0\xb1\xb6\xb7\xbb\xbf\xd7\xf7\u2010-\u2027\u2030-\u205e\u2190-\u23ff\u2500-\u2775\u2794-\u27bf`;
+export const NOTE_TEXT = pythonRegex(String.raw`^[${SYMBOLS}]*\Z`);
+// Those, LF and the Latin-1 letters with one-to-one case (not `ß`, `ª`, `º` or `µ`).
+const MODELLED = pythonRegex(String.raw`^[\n${SYMBOLS}\xc0-\xde\xe0-\xff]*\Z`);
 // Keys whose string value is only shown, never matched.
 const SHOWN = new Set(["plan", "note", "notes", "name"]);
 
@@ -25,6 +31,11 @@ export const PROVIDER_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 export const HARNESS_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 
 export const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** Defers text that some supported Python may read, strip, match or print another way. */
+export function modelledText(...texts: string[]): void {
+  if (!texts.every((text) => MODELLED.test(text))) deferNow("text needs Python");
+}
 
 const CONTROLS = pythonRegex(String.raw`[\x00-\x1f\x7f]`);
 

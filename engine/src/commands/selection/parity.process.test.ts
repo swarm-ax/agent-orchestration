@@ -141,7 +141,6 @@ const unsure: [string, string][] = [
   ["auto-activating risk", "- High risk: class:auto-activating"],
   ["negated glob", "- High risk: a[!b]/**"],
   ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
-  ["invalid publish mode", "- Publish-mode: now"],
   ["invalid retro", '- Retro: {"max_groups_per_day": 0}'],
   ["duplicate retro key", '- Retro: {"max_groups_per_day": 1, "max_groups_per_day": 2}'],
   ["unported option map", '- Board: {"stale_hours": 2}'],
@@ -190,9 +189,9 @@ const cases: Case[] = [
   ),
   policyCase(
     "non-ASCII repo",
-    { "配置/.agents/orchestration.md": "- Implement: a\n" },
+    { "señal/.agents/orchestration.md": "- Implement: a\n" },
     {
-      args: ["--repo", "配置"],
+      args: ["--repo", "señal"],
     },
   ),
   classify("empty harnesses", rubric(0, 0, 0, 0, 0, 0), { assets: "harnesses: {}\n" }),
@@ -407,18 +406,26 @@ const cases: Case[] = [
   policyCase("key spelling is case-insensitive", policy("- implement: a", "* LAND: queue")),
   policyCase(
     "continuation lines join with one space",
-    policy("- Implement: first", "  continued here", "\tand here"),
+    policy("- Implement: first", "  continued here", "    and here"),
   ),
   policyCase("headings reset continuation", policy("- Implement: a", "## Notes", "- Land: b")),
   policyCase("preamble text before bullets is ignored", {
     ".agents/orchestration.md": "Intro prose\n\n- Implement: a\n",
   }),
-  policyCase("invalid UTF-8 is replaced", {
-    ".agents/orchestration.md": invalid,
-  }),
-  policyCase("CRLF and BOM", {
-    ".agents/orchestration.md": "\ufeff- Implement: a\r\n- Land: b\r\n",
-  }),
+  policyCase(
+    "invalid UTF-8 needs Python",
+    {
+      ".agents/orchestration.md": invalid,
+    },
+    { defers: true, exits: 0, says: "\ufffd" },
+  ),
+  policyCase(
+    "CRLF and BOM need Python",
+    {
+      ".agents/orchestration.md": "\ufeff- Implement: a\r\n- Land: b\r\n",
+    },
+    { defers: true, exits: 0, says: "Land: b" },
+  ),
   policyCase("long field is truncated", policy("- Implement: " + "word ".repeat(70))),
   policyCase("long field is kept in full mode", policy("- Implement: " + "word ".repeat(70)), {
     args: ["--repo", ".", "--full"],
@@ -659,8 +666,8 @@ const cases: Case[] = [
   policyCase("check without policy", undefined, { args: ["--repo", ".", "--check"] }),
   policyCase("check with a link", policy("- Implement: [x](missing.md)"), {
     args: ["--repo", ".", "--check"],
-    defers: true,
   }),
+  policyCase("invalid publish mode", policy("- Publish-mode: now")),
   policyCase("context tokens", policy("- Land: queue"), {
     args: ["--repo", ".", "--context-tokens", "5"],
   }),

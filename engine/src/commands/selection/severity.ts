@@ -32,7 +32,7 @@ const SCALE: YamlMap = new Map<string, YamlValue>([
   ["P4", "Cosmetic or cleanup"],
 ]);
 
-const asMap = (value: YamlValue | undefined): YamlMap =>
+export const asMap = (value: YamlValue | undefined): YamlMap =>
   value instanceof Map ? value : new Map<string, YamlValue>();
 
 // Python reads unquoted digits of any script as numbers; the engine's reader keeps them as text.

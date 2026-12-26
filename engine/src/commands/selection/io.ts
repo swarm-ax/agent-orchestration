@@ -11,6 +11,7 @@ import {
   type PolicyFile,
   type YamlMap,
 } from "../../core/entry.ts";
+import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { deferNow } from "./types.ts";
@@ -70,7 +71,7 @@ export function checkoutRoot(cwd: string, env: NodeJS.ProcessEnv = process.env):
     cwd: resolve(cwd),
     env,
   });
-  const root = result.code === 0 ? result.stdout.trim() : "";
+  const root = result.code === 0 ? strip(result.stdout) : "";
   return statSync(root, { throwIfNoEntry: false })?.isDirectory() === true ? root : resolve(cwd);
 }
 
@@ -140,15 +141,22 @@ export function parseJson(raw: string): unknown {
 /**
  * `.agents/orchestration.md` or the AGENTS.md section, read the way Python reads it. A read
  * Python reports as an error (dangling link, ENOTDIR, non-file, no permission, bad UTF-8) ends
- * in `errors` starting `cannot read `, whose text is not Python's.
+ * in `errors` starting `cannot read `, whose text is not Python's. `seen` gets each text read.
  */
-export function readPolicy(dir: string, check: FieldCheck, strict: boolean, full = false): Policy {
+export function readPolicy(
+  dir: string,
+  check: FieldCheck,
+  strict: boolean,
+  full = false,
+  seen?: (text: string) => void,
+): Policy {
   const read = (file: PolicyFile): Uint8Array | undefined => {
     const path = join(dir, file);
     try {
       const info = statSync(path);
       if (info.isFile() && (info.mode & 0o444) !== 0) {
         const bytes = readFileSync(path);
+        seen?.(bytes.toString("utf8"));
         return strict ? (new TextDecoder("utf-8", { fatal: true }).decode(bytes), bytes) : bytes;
       }
     } catch (error) {
