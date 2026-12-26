@@ -25,14 +25,14 @@ const hostDots = pythonRegex(String.raw`\.+\Z`);
 const directory = (path: string): boolean =>
   statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
 
-function safePath(value: string, what: string): string {
+function safePath(value: string, reason: string): string {
   if (
     !printable.test(value) ||
     value.startsWith("~") ||
     value.startsWith("//") ||
     value.split("/").includes("..")
   )
-    deferNow(`prod-check ${what} path needs Python`);
+    deferNow(reason);
   return value;
 }
 
@@ -107,12 +107,12 @@ export function workingDirectory(scope: Scope): string {
 }
 
 export function checkoutPath(cwd: string, given: string): string {
-  const path = resolve(cwd, safePath(given, "checkout"));
+  const path = resolve(cwd, safePath(given, "prod-check checkout path needs Python"));
   if (given === "" || !directory(path)) deferNow("prod-check checkout needs argparse");
   return path;
 }
 
 export function assetPath(cwd: string, rawPath: string): string {
   if (rawPath.endsWith("/")) deferNow("prod-check assets path needs Python");
-  return resolve(cwd, safePath(rawPath, "assets"));
+  return resolve(cwd, safePath(rawPath, "prod-check assets path needs Python"));
 }

@@ -43,7 +43,7 @@ const iso = pythonRegex(
 );
 const startsDate = pythonRegex(String.raw`^[0-9]{4}`);
 const answer = (code: number, action: string) => handled(code, [`action: ${action}`]);
-const hold = (reason: string): never => deferNow(`prod-check ${reason} writes gate telemetry`);
+const hold = (reason: string): never => deferNow(reason);
 function timestamp(raw: string) {
   if (!startsDate.test(raw)) return undefined;
   if (!iso.test(raw)) return deferNow("prod-check timestamp needs Python");
@@ -72,7 +72,7 @@ function checkObservation(rawNow: string | undefined, until: Instant): void {
   const explicit = hasNow ? timestamp(rawNow) : undefined;
   if (hasNow && explicit?.offset !== true) deferNow("prod-check --now needs Python");
   const now = explicit?.micros ?? Date.now() * 1000;
-  if (now < until.micros) hold("observation-window");
+  if (now < until.micros) hold("prod-check observation-window writes gate telemetry");
 }
 
 function production(
@@ -85,7 +85,7 @@ function production(
   until: Instant | undefined,
 ): CommandResult {
   if (!flags.has("--landed") && !flags.has("--plan-exception") && incident === "")
-    return hold("pending-land");
+    return hold("prod-check pending-land writes gate telemetry");
 
   const assets = productionAssets(path, scope);
   const windowMode =
@@ -93,7 +93,8 @@ function production(
   if (until !== undefined && windowMode !== "allow" && !flags.has("--window-approved"))
     checkObservation(text(flags, "--now"), until);
   const mode = policy.fields.get("Prod-changes") ?? preference(assets, "prod_changes");
-  if (mode === "ask" && !flags.has("--change-approved")) return hold("prod-approval");
+  if (mode === "ask" && !flags.has("--change-approved"))
+    return hold("prod-check prod-approval writes gate telemetry");
   const action =
     mode === "direct-on-incident" && incident !== ""
       ? `act directly within incident ${cleanRef(incident)} and log the change`
@@ -149,7 +150,7 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
         policy = policyAt(root);
       }
     }
-    if (policy.errors.length > 0) return hold("prod-policy");
+    if (policy.errors.length > 0) return hold("prod-check prod-policy writes gate telemetry");
     const assets = text(flags, "--assets") ?? scope.assetsPath;
     const path = assetPath(cwd, assets);
     const target = text(flags, "--target") ?? "";
