@@ -490,9 +490,20 @@ void test("L18 & L21(a,c): symlinks, racy archive, side files, double scan, undr
     const rDup = createLedgerRecorder();
     scanAll(rDup, ledgerA);
     assertDefers(() => rDup.scanLedger(ledgerA, () => undefined));
-    assert.equal(rDup.verify({ invalidates: inv }), true);
+    assert.equal(rDup.verify({ invalidates: inv }), false);
     assertDefers(() => rDup.scanLedger(ledgerB, () => undefined));
     assertDefers(() => createLedgerRecorder().scanLedger(ledgerA, () => "stopped-early"));
+
+    // A re-entered or failed scan leaves nothing to vouch for, even if the caller swallows it.
+    const rNested = createLedgerRecorder();
+    rNested.scanLedger(ledgerA, (view) => {
+      assertDefers(() => rNested.scanLedger(ledgerB, () => undefined));
+      return [...view.readActiveChunks()].length;
+    });
+    assert.equal(rNested.verify({ invalidates: inv }), false);
+    const rFailed = createLedgerRecorder();
+    assertDefers(() => rFailed.scanLedger(ledgerA, () => "stopped-early"));
+    assert.equal(rFailed.verify({ invalidates: inv }), false);
 
     // normStamp / sameStamp parity on null, bigint, safe int, negative, float, NaN, Infinity, unsafe int.
     assert.equal(sameStamp(null, null), true);

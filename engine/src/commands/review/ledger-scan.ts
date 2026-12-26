@@ -313,6 +313,9 @@ export class LedgerRecorder {
   readonly #maxRacy: number;
   readonly #ledgers = new Map<string, LedgerSnap>();
   #closed = false;
+  #scanning = false;
+  /** A scan that threw, or was re-entered, leaves nothing to vouch for. */
+  #poisoned = false;
   constructor(opts?: LedgerRecorderOptions) {
     this.#maxH = opts?.maxHashBytes ?? DEFAULT_JOURNAL_MAX_HASH_BYTES;
     this.#maxRacy = opts?.maxRacyArchiveHashBytes ?? DEFAULT_MAX_RACY_ARCHIVE_HASH_BYTES;
@@ -336,14 +339,27 @@ export class LedgerRecorder {
     this.#ledgers.set(abs, snap);
   }
   scanLedger<T>(absLedgerPath: string, consumer: (view: LedgerScan) => T): T {
+    if (this.#scanning) {
+      this.#poisoned = true;
+      deferNow("re-entrant ledger scan");
+    }
+    this.#scanning = true;
     let out!: T;
-    this.#scan(absLedgerPath, (view) => {
-      out = consumer(view);
-    });
+    let done = false;
+    try {
+      this.#scan(absLedgerPath, (view) => {
+        out = consumer(view);
+      });
+      done = true;
+    } finally {
+      this.#scanning = false;
+      if (!done) this.#poisoned = true;
+    }
     return out;
   }
   verify(verifyOpts?: VOpts): boolean {
     this.#closed = true;
+    if (this.#poisoned || this.#scanning) return false;
     return [...this.#ledgers.values()].every((e) => verifyLedger(e, this.#maxH, verifyOpts));
   }
 }
