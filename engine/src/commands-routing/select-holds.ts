@@ -83,7 +83,11 @@ export function heldItem(
   const named = repoNamer(host.assets, where);
   const repo = named(call.repo ?? "");
   let tip: string | undefined;
-  const ancestors = selectAncestors({ ...where, cwd: root }, host.assets, () => tip);
+  const ancestors = selectAncestors(
+    inside ? { ...where, cwd: root } : where,
+    host.assets,
+    () => tip,
+  );
   const item = itemOf(ref, repo, host.assets, where, env, ancestors.evidence);
   const label = item.number === undefined ? ref : undefined;
   requireNoPause(host.plansDir, ref, item.number, label, call.checkedPlan);

@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 import { aliasRepo, repoAliases, repoKey } from "../commands/landing/identity.ts";
 import { checkoutIdentity } from "../commands/review/checkout-identity.ts";
@@ -68,9 +68,17 @@ export function selectAncestors(
         "info/grafts",
       ]);
       const files = resolved.stdout.trimEnd().split("\n");
-      if (resolved.code !== 0 || files.length !== 2 || !files.every(isAbsolute))
+      const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+      const commonDir = common.stdout.endsWith("\n") ? common.stdout.slice(0, -1) : common.stdout;
+      if (
+        resolved.code !== 0 ||
+        files.length !== 2 ||
+        !files.every(isAbsolute) ||
+        common.code !== 0 ||
+        !isAbsolute(commonDir)
+      )
         deferNow("Git ancestry paths are not readable");
-      paths = files;
+      paths = [...files, join(commonDir, "shallow"), join(commonDir, "info", "grafts")];
       const partial = git([
         "config",
         "--get-regexp",
@@ -82,6 +90,9 @@ export function selectAncestors(
   };
   const evidence: OtherItemEvidence = {
     declaredNames: () => {
+      const prefix = git(["rev-parse", "--show-prefix"]);
+      if (prefix.code !== 0 || prefix.stdout.trimEnd() !== "")
+        deferNow("repository name history from a subdirectory needs Python");
       guard();
       const baseTip = tip() ?? null;
       const head = git(["rev-parse", "--verify", "HEAD"]);

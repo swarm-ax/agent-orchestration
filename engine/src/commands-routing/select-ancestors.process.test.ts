@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -40,10 +40,12 @@ const mask = (text: string) =>
 
 type Case = {
   name: string;
-  shape?: "shallow" | "grafts" | "linked" | "linked-grafts" | "tip" | "partial";
+  shape?: "shallow" | "grafts" | "linked" | "linked-grafts" | "tip" | "partial" | "subdirectory";
+  dangling?: "shallow" | "info/grafts";
   row?: Record<string, unknown>;
   defer?: string;
   addGraftsBeforeWrite?: true;
+  oracleHold?: true;
 };
 
 function fixture(root: string, spec: Case) {
@@ -88,8 +90,13 @@ function fixture(root: string, spec: Case) {
   writeFileSync(ledger, initial);
 
   git(root, "init", "-q", "-b", "main", original);
-  writeFileSync(join(original, "AGENTS.md"), policy("orchard"));
-  git(original, "add", "AGENTS.md");
+  const cap = spec.oracleHold ? '- Review-options: {"max_rounds": 1}\n' : "";
+  writeFileSync(join(original, "AGENTS.md"), policy("orchard") + cap);
+  if (spec.shape === "subdirectory") {
+    mkdirSync(join(original, "sub"));
+    writeFileSync(join(original, "sub/AGENTS.md"), policy("grove") + cap);
+  }
+  git(original, "add", ".");
   git(original, "commit", "-qm", "base");
   git(original, "commit", "-qm", "head", "--allow-empty");
   const head = git(original, "rev-parse", "HEAD");
@@ -113,8 +120,11 @@ function fixture(root: string, spec: Case) {
   if (spec.shape === "partial") git(work, "config", "remote.origin.promisor", "true");
   const grafts = () => writeFileSync(join(common, ".git/info/grafts"), head + "\n");
   if (spec.shape === "grafts" || spec.shape === "linked-grafts") grafts();
-  const cwd = spec.shape === "grafts" ? original : work;
-  return { cwd, env, ledger, initial, grafts };
+  if (spec.dangling !== undefined)
+    symlinkSync(join(root, "absent"), join(common, ".git", spec.dangling));
+  const repoRoot = spec.shape === "grafts" ? original : work;
+  const cwd = spec.shape === "subdirectory" ? join(repoRoot, "sub") : repoRoot;
+  return { cwd, repoRoot, env, ledger, initial, grafts };
 }
 
 function compare(spec: Case): void {
@@ -129,11 +139,12 @@ function compare(spec: Case): void {
       timeout: 60_000,
     });
     assert.ifError(expected.error);
-    assert.equal(expected.status, 0, expected.stderr + expected.stdout);
+    assert.equal(expected.status, spec.oracleHold ? 3 : 0, expected.stderr + expected.stdout);
+    if (spec.oracleHold) assert.equal(readFileSync(oracle.ledger, "utf8"), oracle.initial);
     resetWrite();
     const result = runSelect(ARGS, {
       cwd: native.cwd,
-      repoRoot: native.cwd,
+      repoRoot: native.repoRoot,
       assetsPath: native.env.AGENT_ORCHESTRATION_ASSETS,
       env: native.env,
       ...(spec.addGraftsBeforeWrite ? { selectHooks: { beforeLock: native.grafts } } : {}),
@@ -166,6 +177,20 @@ function compare(spec: Case): void {
 }
 
 const cases: Case[] = [
+  { name: "a subdirectory without a history-dependent row", shape: "subdirectory" },
+  {
+    name: "a subdirectory policy makes a same-number round local to Python",
+    shape: "subdirectory",
+    row: FOREIGN,
+    oracleHold: true,
+    defer: "repository name history from a subdirectory needs Python",
+  },
+  ...(["shallow", "info/grafts"] as const).map((dangling) => ({
+    name: `a dangling ${dangling} symlink in a linked worktree's common directory`,
+    dangling,
+    row: FOREIGN,
+    defer: ANCESTRY,
+  })),
   { name: "a shallow clone without an ancestor walk", shape: "shallow" },
   {
     name: "a shallow clone requiring an ancestor walk",
