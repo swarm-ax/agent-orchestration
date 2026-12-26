@@ -166,12 +166,6 @@ const cases: Case[] = [
       harness: "codex",
     },
   ),
-  run(
-    "the owner's own finished thread",
-    one([row("a-1", "owner-1")]),
-    [thread("owner-1", "completed")],
-    { defers: true },
-  ),
   run("a text harness", one([row("a-1", "t-1")]), [thread("t-1", "failed", { harness: "t3" })]),
   ...["2026-03-05T01:02:03Z", "2026-03-05 01:02:03.25-03:30", "0001-01-01T00:00:00+23:59"].map(
     (reset_at) =>

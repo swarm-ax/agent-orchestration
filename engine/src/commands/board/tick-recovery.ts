@@ -51,11 +51,10 @@ export function requirePlainInput({ plain }: Rows): void {
   }
 }
 
-/** What the blocks do not port: Codex resumes, the owner's own thread and text beyond ASCII. */
+/** What the blocks do not port: Codex resumes and text beyond ASCII. */
 export function requireRecoverable(alerts: readonly Observation[], pdir: string): void {
   for (const alert of alerts) {
     if (alert.harness === "codex") deferNow("Codex recovery steps need Python");
-    if (alert.classification === "self-assigned") deferNow("the owner's own thread needs Python");
     const texts = [pdir, alert.plan, alert.item, alert.thread ?? "", alert.owning_thread ?? ""];
     texts.push(alert.harness ?? "", alert.last_activity_at ?? "");
     if (texts.some((text) => unprintable.test(text))) deferNow("recovery text needs Python");
@@ -132,6 +131,12 @@ function recovery(pdir: string, assignments: readonly Observation[], alert: Obse
       filled(alert.owning_thread)
         ? `decide ${decision}`
         : `ask the owning orchestrator ${decision}`,
+    ];
+  }
+  if (kind === "self-assigned") {
+    return [
+      "reconcile the item with its next milestone; no child result to collect",
+      ...command("Run: ", [...item, "--state", "<state>"]),
     ];
   }
   if (kind === "finished-unreported" || kind === "not open") {
