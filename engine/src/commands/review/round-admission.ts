@@ -31,8 +31,8 @@ import {
   forgeRef,
 } from "./round-adapters.ts";
 
-const number = pythonRegex(String.raw`^(?:pr-|#)?([0-9]+)\Z`, "i");
-const suffix = pythonRegex(String.raw`(?:#|-pull-)([0-9]+)\Z`);
+const number = pythonRegex(String.raw`^(?:pr-|#)?0*([0-9]+)\Z`, "i");
+const suffix = pythonRegex(String.raw`(?:#|-pull-)0*([0-9]+)\Z`);
 const github = pythonRegex(String.raw`^github\.com/[a-z0-9._-]+/[a-z0-9._-]+\Z`);
 function classify(a: h.Row) {
   const raw = strip(h.named(a.ref) ?? "");
@@ -157,16 +157,14 @@ function validateIdentity(ref: ReturnType<typeof classify>, row: PyObject) {
 
 function outsideScope(row: PyObject) {
   const event = row.get("event");
+  const skill = row.get("component") === "skill:agent-orchestration";
+  if (skill && (event === "review-round" || event === "self-review" || event === "review-cap"))
+    h.defer("unported review history");
   if (event === "identity-correction") {
     if (typeof row.get("row_digest") === "string") h.defer("unported review history");
     return true;
   }
-  return (
-    row.get("component") === "skill:agent-orchestration" ||
-    event === "gate" ||
-    event === "usage" ||
-    event === "quota-sample"
-  );
+  return skill || event === "gate" || event === "usage" || event === "quota-sample";
 }
 
 function history(
@@ -198,7 +196,8 @@ function history(
         if (
           row.get("event") !== "self-review" ||
           other === undefined ||
-          other === ref.forge?.name ||
+          ref.forge === undefined ||
+          other === ref.forge.name ||
           label !== other + "#" + ref.item
         )
           deferMixed();
@@ -260,11 +259,17 @@ export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
     return read.kind === "file" ? read.bytes : undefined;
   });
   const options = policy.fields.get("Review-options");
-  if (options !== undefined && reviewOptionsField(options)?.post_cap_fix_review === "once")
-    h.defer("post_cap_fix_review=once is not ported");
-  const project = h.named(a.repo) ?? policy.fields.get("Repo-name");
+  const aliases = repoAliases(assets.map);
+  const checkout = policy.fields.get("Repo-name");
+  const applies =
+    h.isStr(a.repo_dir) ||
+    !h.isStr(a.repo) ||
+    aliasRepo(a.repo, aliases) === aliasRepo(checkout, aliases);
+  const once = options !== undefined && reviewOptionsField(options)?.post_cap_fix_review === "once";
+  if (applies && once) h.defer("post_cap_fix_review=once is not ported");
+  const project = h.named(a.repo) ?? checkout;
   if (project !== undefined && validRepoName(strip(project)))
-    admissionHold(aliasRepo(project, repoAliases(assets.map)) ?? project);
+    admissionHold(aliasRepo(project, aliases) ?? project);
   const read = checkoutGit({ cwd: root, env });
   const { git, identity } = ref.forge
     ? verifyForge(ref.forge, journal, root, env, read)
