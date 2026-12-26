@@ -16,6 +16,7 @@ export type Candidate = {
   /** `_precedence_key`; index 5 holds the negated sum of the adjustments. */
   key: readonly number[];
   emergency: boolean;
+  demoted?: number;
   /** Expiring quota to spend; 0 for a metered pool, a non-default tier or an emergency model. */
   surplus: number;
 };
@@ -122,8 +123,10 @@ function banded<T extends Candidate>(
   return [...anchored(ahead, margin), ...bands, ...anchored(behind, margin)];
 }
 
-const prefix = <T extends Candidate>(trial: Trial<T>): readonly number[] =>
-  trial.row.key.slice(0, PREFIX);
+const prefix = <T extends Candidate>(trial: Trial<T>): readonly number[] => [
+  trial.row.demoted ?? 0,
+  ...trial.row.key.slice(0, PREFIX),
+];
 const tail = <T extends Candidate>(trial: Trial<T>): readonly number[] =>
   trial.row.key.slice(PREFIX + 1);
 

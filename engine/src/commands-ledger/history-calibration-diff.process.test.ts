@@ -7,6 +7,7 @@ import test from "node:test";
 
 import type { Row } from "../outcomes/entry.ts";
 import { of, write } from "../outcomes/synthetic.test.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { runLedgerCommand } from "./entry.ts";
 
 const ORCH = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
@@ -34,9 +35,9 @@ function turn(index: number, model = "model-a", outcome = "ok", day = "01"): Row
   ];
 }
 
-function receipt(inverted = false): Row {
+function receipt(inverted = false, day = "01"): Row {
   const candidates = ["pool-a:model-a@high", "pool-a:model-b@high"];
-  return of("select-receipt", "01T09:00:00", {
+  return of("select-receipt", `${day}T09:00:00`, {
     role: "implementer",
     complexity: "standard",
     risk: "low",
@@ -78,33 +79,50 @@ type Case = {
 };
 
 const cases: Case[] = [
-  { name: "empty check", match: /0 predictions; Brier n\/a/ },
-  { name: "one sample", rows: turn(1), match: /1 predictions; Brier/ },
+  { name: "empty check", match: pythonRegex(String.raw`0 predictions; Brier n/a`) },
+  { name: "one sample", rows: turn(1), match: pythonRegex(String.raw`1 predictions; Brier`) },
   {
     name: "exactly five same-time samples",
     rows: threshold,
-    match: /effort-evidence coverage: model-a@high standard \(0 escalated\)/,
+    match: pythonRegex(String.raw`effort-evidence coverage: model-a@high standard \(0 escalated\)`),
     extra: {},
     flags: [...check, "--now", "2026-12-01T11:00:00Z"],
   },
   {
     name: "multiple models, ties, Unicode, first and last folds",
     rows: mixed,
-    match: /4 predictions; Brier/,
+    match: pythonRegex(String.raw`4 predictions; Brier`),
   },
   {
     name: "valid receipt",
     rows: [receipt(), ...mixed],
     extra: { "catalog.local.yaml": LOCAL },
-    match:
-      /flip rate: 0\.0% \(0\/1\); 0 receipt\(s\) without replay inputs; invariant violations: 0/,
+    match: pythonRegex(
+      String.raw`flip rate: 0\.0% \(0/1\); 0 receipt\(s\) without replay inputs; invariant violations: 0`,
+    ),
+  },
+  {
+    name: "covered replay changes the winner",
+    rows: [...turn(1, "model-a", "failed"), ...turn(2, "model-b"), receipt(false, "02")],
+    extra: { "catalog.local.yaml": LOCAL },
+    match: pythonRegex(String.raw`flip rate: 100\.0% \(1/1\)`),
+  },
+  {
+    name: "split storage stays with Python",
+    defer: true,
+    extra: { "assets.yaml": "preferences:\n  ledger:\n    layout: split\n" },
+  },
+  {
+    name: "revised samples stay with Python",
+    defer: true,
+    rows: [...turn(1), of("revert", "02T10:00:00", { ref: "item-1" })],
   },
   {
     name: "inverted hard precedence",
     rows: [receipt(true)],
     extra: { "catalog.local.yaml": LOCAL },
     code: 1,
-    match: /invariant violations: 1/,
+    match: pythonRegex(String.raw`invariant violations: 1`),
   },
   {
     name: "missing replay inputs",
@@ -115,14 +133,19 @@ const cases: Case[] = [
         risk: "low",
       }),
     ],
-    match: /1 receipt\(s\) without replay inputs/,
+    match: pythonRegex(String.raw`1 receipt\(s\) without replay inputs`),
   },
-  { name: "check alone", flags: ["--check"], code: 1, match: /pass --calibration with --check/ },
+  {
+    name: "check alone",
+    flags: ["--check"],
+    code: 1,
+    match: pythonRegex(String.raw`pass --calibration with --check`),
+  },
   {
     name: "accepted unused filters",
     rows: mixed,
     flags: [...check, "--since", "invalid", "--complexity", "trivial", "--risk", "high"],
-    match: /4 predictions; Brier/,
+    match: pythonRegex(String.raw`4 predictions; Brier`),
   },
   { name: "argparse option error", flags: [...check, "--risk", "invalid"], code: 2, defer: true },
   { name: "argparse exclusivity", flags: [...check, "--models"], code: 2, defer: true },
@@ -130,12 +153,12 @@ const cases: Case[] = [
     name: "invalid clock",
     flags: [...check, "--now", "2026-12-01"],
     code: 1,
-    match: /pass an ISO timestamp/,
+    match: pythonRegex(String.raw`pass an ISO timestamp`),
   },
   {
     name: "another role",
     flags: [...check, "--role", "reviewer"],
-    match: /unavailable for reviewer/,
+    match: pythonRegex(String.raw`unavailable for reviewer`),
   },
   {
     name: "archive, malformed JSON and an unknown event",
@@ -146,14 +169,14 @@ const cases: Case[] = [
           .join("\n") + "\n",
       "ledger.jsonl": 'invalid JSON\n{"event":"future-event","ts":"2026-12-01T00:00:00Z"}\n',
     },
-    match: /1 predictions; Brier/,
+    match: pythonRegex(String.raw`1 predictions; Brier`),
   },
   ...["off", "advisory", "on", "auto"].map((mode): Case => ({
     name: `report for ${mode}`,
     rows: mixed,
     flags: report,
     extra: { "assets.yaml": `preferences:\n  selection:\n    calibration: ${mode}\n` },
-    match: new RegExp(`ok: calibration ${mode}; 4 finished attempts`),
+    match: pythonRegex(`ok: calibration ${mode}; 4 finished attempts`),
   })),
 ];
 

@@ -7,6 +7,7 @@
  */
 import { runDigest } from "./digest.ts";
 import { runHandback } from "./handback.ts";
+import { calibrationView } from "./history-calibration.ts";
 import { compareView } from "./history-compare.ts";
 import { runHistory } from "./history.ts";
 import { runLedgerCheck } from "./ledger-check.ts";
@@ -43,6 +44,8 @@ export function runLedgerCommand(
 ): LedgerCommandResult {
   if (command === "history" && argv.some((arg) => arg.split("=", 1)[0] === "--compare"))
     return guarded(() => compareView(argv, env));
+  if (command === "history" && argv.some((arg) => arg.split("=", 1)[0] === "--calibration"))
+    return guarded(() => calibrationView(argv, env));
   if (!Object.hasOwn(HANDLERS, command)) return { status: "defer", reason: "not a ledger command" };
   return HANDLERS[command as LedgerCommand](argv, env);
 }

@@ -856,7 +856,7 @@
   },
   {
     "args": ["history", "--calibration", "--check"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: calibration wall clock needs Python",
     "stage": 2
   },
   {
@@ -1710,7 +1710,7 @@
   },
   {
     "args": ["history", "--calibration", "--check", "--now", "2026-12-02T00:00:00+00:00"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "deferred: calibration cache needs Python",
     "stage": 2
   },
   {
