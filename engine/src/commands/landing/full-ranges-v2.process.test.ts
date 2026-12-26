@@ -174,3 +174,57 @@ void test("cross-range cap_decision on review-round defers pre-lock", (t) => {
   const { actual } = run([{ ...first, ...findings }, final]);
   assert.deepEqual(actual, { status: "defer", reason: "cap decision" });
 });
+
+// R1 F1: annotated tag SHA as historical base or head must defer pre-lock (never false-pass).
+for (const endpoint of ["base", "head"] as const) {
+  void test(`R1 F1: annotated tag SHA as ${endpoint} defers pre-lock`, (t) => {
+    const { base, head, git, run } = setup(t, opts({ text_only_paths: [] }));
+    const targetObj = endpoint === "base" ? base : head;
+    git("tag", "-a", "v-tag", "-m", "annotated", targetObj);
+    const tagSha = git("rev-parse", "v-tag");
+    assert.equal(git("cat-file", "-t", tagSha), "tag");
+    git("commit", "--allow-empty", "-qm", "same-tree");
+    const row = cleanRow(
+      ref,
+      endpoint === "base" ? tagSha : base,
+      endpoint === "head" ? tagSha : head,
+      "one",
+    );
+    const { actual, py, saved, expected } = run([row]);
+    assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+    assert.equal(expected, null);
+    assert.equal(saved, null);
+    assert.deepEqual(actual, { status: "defer", reason: "non-commit review object" });
+  });
+}
+
+void test("R1 F1 control: genuine commit SHAs on same-tree empty commit stay native", (t) => {
+  const { base, first, git, parity } = setup(t, opts({ text_only_paths: [] }));
+  git("commit", "--allow-empty", "-qm", "same-tree");
+  parity([first], 0, base, "equivalent patch");
+});
+
+// R1 F2: Unicode code-point sort order for front-matter keys and binary paths.
+void test("R1 F2: front matter keys sort by Unicode code point (Ａ before 𐐀)", (t) => {
+  const { repo, git, base, parity } = setup(t, opts({ text_only_paths: ["README.md"] }));
+  const write = (val: string) => {
+    writeFileSync(repo + "/README.md", `---\n𐐀: ${val}\nＡ: ${val}\n---\nbody\n`);
+    git("commit", "-qam", "fm-unicode");
+    return git("rev-parse", "HEAD");
+  };
+  const row = cleanRow(ref, base, write("1"), "one");
+  write("2");
+  parity([row], 3, base, "front matter: Ａ, 𐐀");
+});
+
+void test("R1 F2: binary paths sort by Unicode code point (Ａ before 𐐀)", (t) => {
+  const { repo, git, base, first, parity } = setup(
+    t,
+    opts({ text_only_paths: ["𐐀.bin", "Ａ.bin"] }),
+  );
+  writeFileSync(repo + "/𐐀.bin", Buffer.from([0, 1, 2]));
+  writeFileSync(repo + "/Ａ.bin", Buffer.from([0, 3, 4]));
+  git("add", "𐐀.bin", "Ａ.bin");
+  git("commit", "-qm", "add bins");
+  parity([first], 3, base, "'Ａ.bin', '𐐀.bin'");
+});
