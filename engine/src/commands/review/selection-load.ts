@@ -5,8 +5,6 @@
 // dispatch-check and retry an unbound or mismatched receipt asks for (`retry_dispatch`,
 // `retry_args`), a range only git matches, the identity router's admission and lookup observer, and
 // any text Python would print from an error (a path, a YAML or catalog read).
-import { fileURLToPath } from "node:url";
-
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { checkView, loadCatalog, resolver } from "../../reviewer-selection/entry.ts";
@@ -14,15 +12,13 @@ import type { CatalogModel, Resolve } from "../../reviewer-selection/entry.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
 import { Defer } from "./report-text.ts";
-import { parsePme } from "./review-identity.ts";
+import { catalogFile, parsePme } from "./review-identity.ts";
 import { lookup } from "./selection-receipt.ts";
 import type { Lookup } from "./selection-receipt.ts";
 import { PythonRaises, pyEquals } from "./values.ts";
 
 type Args = Readonly<Record<string, unknown>>;
 type PyObject = Lookup["receipt"];
-
-const CATALOG = new URL("../../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
 
 /** What `_load_selection` reads around the command's arguments. */
 export interface SelectionPorts {
@@ -111,7 +107,7 @@ function boundReviewer(a: Args, ports: SelectionPorts, assets: YamlMap, bound: P
   if (parsed === undefined) return reviewer;
   const [provider, mid, effort] = parsed;
   // `loadCatalog` defers wherever Python prints a catalog error.
-  const resolve = resolver(loadCatalog(named(a.catalog) ?? fileURLToPath(CATALOG), ports.ap));
+  const resolve = resolver(loadCatalog(catalogFile(a.catalog), ports.ap));
   const model: CatalogModel | undefined = offerModel(
     resolve,
     mid,

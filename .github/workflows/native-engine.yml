@@ -562,6 +562,11 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: node tooling/parity/must-native.ts "$RUNNER_TEMP/orch"
+      - name: Verify an installed dispatch receipt without the build checkout
+        working-directory: engine
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: node tooling/parity/installed-dispatch.ts "$RUNNER_TEMP/orch"
 
       - name: Compute host validation marker
         id: host-key

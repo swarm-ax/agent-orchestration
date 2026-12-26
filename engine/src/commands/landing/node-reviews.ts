@@ -26,11 +26,10 @@ export type RevApp = Exclude<p7a.Approved, p7a.Stop>;
 const UN = ["scope", "old_base", "old_head", "delta_from", "candidate_sha256"];
 const UN2 = [...UN, "candidate_manifest_sha256", "unexecuted", "resolves"];
 const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
-const CAT = new URL(`${"../".repeat(4)}skills/agent-orchestration/catalog.yaml`, import.meta.url);
 const FU0 = { exposed: [], holdHours: 24, allFollowups: [], followups: [], hold: null };
 const nowOf = (d: Date) => ({ ms: d.getTime(), offsetMinutes: -d.getTimezoneOffset() });
 const chainOf = (ev: RevEv) => (Object.keys(ev.chain).length > 0 ? ev.chain : null);
-const loadCat = (p: PreSlice) => loadCatalog(p.catalogPath || CAT.pathname, p.assetsPath);
+const loadCat = (p: PreSlice) => loadCatalog(rev.catalogFile(p.catalogPath), p.assetsPath);
 const hasFu = (as: Assets, u = as.get("followups")) =>
   u !== undefined && u !== null && (!Array.isArray(u) || u.length > 0);
 const g = (m: unknown, k: string): unknown => (m instanceof Map ? m.get(k) : undefined);

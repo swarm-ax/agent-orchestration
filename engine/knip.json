@@ -1,4 +1,5 @@
 {
+  "ignoreBinaries": ["bwrap"],
   "entry": [
     "src/*/entry.ts!",
     "src/commands/*/entry.ts!",
@@ -20,6 +21,7 @@
     "tooling/guard/pre-tool-use.mjs!",
     "tooling/ci-edit-reuse.ts",
     "tooling/no-python-bundle-smoke.ts",
+    "tooling/parity/installed-dispatch.ts",
     "tooling/projection-parity.ts",
     "tooling/**/*-probe.ts",
     "src/commands/shared/namespace.ts!",
