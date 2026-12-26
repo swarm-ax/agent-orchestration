@@ -1,11 +1,27 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { NOW, OWNED, versions, writeFile } from "./owner-harness.process.test.ts";
+import {
+  CURRENT_VERSION,
+  fp,
+  NOW,
+  nudges,
+  OWNED,
+  versions,
+  writeFile,
+} from "./owner-harness.process.test.ts";
 
 const ENTRY_URL = new URL("./entry.ts", import.meta.url).href;
 const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -13,7 +29,6 @@ const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 type BoardOutcome = { status: string; exitCode?: number; stdout?: string; stderr?: string };
 
 type BoardChild = {
-  child: ChildProcess;
   exited: () => boolean;
   ready: Promise<void>;
   result: Promise<BoardOutcome>;
@@ -50,8 +65,16 @@ function makeFixture(skillVersion: string, changelog: string, initialVersions?: 
 }
 
 async function holdFlock(lockPath: string) {
-  const py =
-    "import fcntl,sys\nwith open(sys.argv[1],'a+b') as fh:\n fcntl.flock(fh.fileno(),fcntl.LOCK_EX)\n print('locked',flush=True)\n sys.stdin.read()\n";
+  const py = `
+import fcntl, json, pathlib, sys
+with open(sys.argv[1], "a+b") as fh:
+    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    print("locked", flush=True)
+    update = sys.stdin.read()
+    if update:
+        path, contents = json.loads(update)
+        pathlib.Path(path).write_text(contents, encoding="utf-8")
+`;
   const child = spawn("python3", ["-c", py, lockPath], { stdio: ["pipe", "pipe", "pipe"] });
   const exit = new Promise<number | null>((r) => child.once("exit", r));
   await new Promise<void>((resolveReady, rejectReady) => {
@@ -65,8 +88,8 @@ async function holdFlock(lockPath: string) {
     });
   });
   return {
-    async release() {
-      child.stdin.end();
+    async release(update?: readonly [path: string, contents: string]) {
+      child.stdin.end(update === undefined ? "" : JSON.stringify(update));
       assert.equal(await exit, 0);
     },
     kill() {
@@ -119,19 +142,11 @@ process.stdout.write("RESULT:" + JSON.stringify(res) + "\\n");`;
     });
   });
   return {
-    child,
     exited: () => isExited,
     ready,
     result,
     kill() {
-      if (child.exitCode === null) {
-        try {
-          child.kill("SIGCONT");
-        } catch {
-          /* ignore */
-        }
-        child.kill("SIGKILL");
-      }
+      if (child.exitCode === null) child.kill("SIGKILL");
     },
   };
 }
@@ -141,10 +156,16 @@ async function waitForTempFiles(
   minCount: number,
   children: readonly BoardChild[],
   freeLock?: string,
+  expectedBytes?: number,
 ): Promise<void> {
   for (let i = 0; i < 200; i++) {
     for (const c of children) assert.equal(c.exited(), false, "child exited while lock was held");
-    const temps = readdirSync(pdir).filter((f) => f.startsWith(".orch-"));
+    const temps = readdirSync(pdir).filter(
+      (f) =>
+        f.startsWith(".orch-") &&
+        (expectedBytes === undefined ||
+          statSync(join(pdir, f), { throwIfNoEntry: false })?.size === expectedBytes),
+    );
     const lockFree =
       freeLock === undefined ||
       spawnSync("flock", ["-x", "-n", freeLock, "/bin/true"], { stdio: "pipe" }).status === 0;
@@ -154,10 +175,12 @@ async function waitForTempFiles(
   assert.fail(`timed out waiting for ${minCount} casWrite temp file(s) in ${pdir}`);
 }
 
-const CHANGELOG = "## 0.146.1\n- Added step X.\n\n## 0.146.0\n- Initial.\n";
+const PREVIOUS_VERSION = "0.1.0";
+const CHANGELOG = `## ${CURRENT_VERSION}\n- Added step X.\n\n## ${PREVIOUS_VERSION}\n- Initial.\n`;
+const ACKNOWLEDGED = versions({ "owner-1": CURRENT_VERSION });
 
 void test("F1: two concurrent board --mine processes deliver an owner question exactly once", async () => {
-  const { box, pdir, env } = makeFixture("0.146.1", CHANGELOG, versions({ "owner-1": "0.146.1" }));
+  const { box, pdir, env } = makeFixture(CURRENT_VERSION, CHANGELOG, ACKNOWLEDGED);
   const holder = await holdFlock(join(pdir, ".board-nudges.json.lock"));
   const children: BoardChild[] = [];
   try {
@@ -192,49 +215,66 @@ void test("F1: two concurrent board --mine processes deliver an owner question e
   }
 });
 
+void test("I1: concurrent board --mine delivers once when an already-reported question becomes due under the lock", async () => {
+  const { box, pdir, env } = makeFixture(CURRENT_VERSION, CHANGELOG, ACKNOWLEDGED);
+  const path = join(pdir, ".board-nudges.json");
+  const initial = nudges({
+    "owner-1": { '["alpha", "a2"]': { fingerprint: fp(["pick a name", "pending"]), ts: NOW } },
+  });
+  writeFileSync(path, initial);
+  const holder = await holdFlock(path + ".lock");
+  const children: BoardChild[] = [];
+  try {
+    const args = ["--mine", "owner-1", "--now", NOW];
+    children.push(spawnBoard(args, env), spawnBoard(args, env));
+    await Promise.all(children.map((c) => c.ready));
+    // The delivery snapshot has a different size from the skill-version snapshot.
+    await waitForTempFiles(pdir, 2, children, undefined, Buffer.byteLength(initial));
+    await holder.release([path, nudges({})]);
+
+    const results = await Promise.all(children.map((c) => c.result));
+    for (const res of results) {
+      assert.equal(res.status, "handled", JSON.stringify(res));
+      assert.equal(res.exitCode, 0, res.stderr);
+    }
+    const outs = results.map((r) => r.stdout ?? "");
+    assert.equal(outs.filter((s) => s.includes("bring the 1 owner decision")).length, 1);
+    assert.equal(outs.filter((s) => s.includes("yes, already reported")).length, 1);
+  } finally {
+    holder.kill();
+    for (const c of children) c.kill();
+    await Promise.allSettled(children.map((c) => c.result));
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
 for (const [label, initial] of [
   ["absent skill-versions", undefined],
-  ["unchanged first read at 0.146.0", versions({ "owner-1": "0.146.0" })],
+  ["unchanged first read", versions({ "owner-1": PREVIOUS_VERSION })],
 ] as const) {
-  void test(`F1: concurrent board --mine never reverts 0.146.1 ack (${label})`, async () => {
-    const { box, pdir, env } = makeFixture("0.146.1", CHANGELOG, initial);
-    const holder = await holdFlock(join(pdir, ".skill-versions.json.lock"));
+  void test(`F1: concurrent board --mine never reverts an ack (${label})`, async () => {
+    const { box, pdir, env } = makeFixture(CURRENT_VERSION, CHANGELOG, initial);
+    const path = join(pdir, ".skill-versions.json");
+    const holder = await holdFlock(path + ".lock");
     const children: BoardChild[] = [];
     try {
       const reader = spawnBoard(["--mine", "owner-1", "--now", NOW], env);
       children.push(reader);
       await reader.ready;
       await waitForTempFiles(pdir, 1, [reader]);
-      // Freeze reader after its pre-lock read so acker deterministically commits 0.146.1 first.
-      reader.child.kill("SIGSTOP");
-      await holder.release();
-
-      const acker = spawnBoard(
-        ["--mine", "owner-1", "--ack-version", "0.146.1", "--now", NOW],
-        env,
-      );
-      children.push(acker);
-      const ackRes = await acker.result;
-      assert.equal(ackRes.status, "handled", JSON.stringify(ackRes));
-      assert.equal(ackRes.exitCode, 0, ackRes.stderr);
-
-      reader.child.kill("SIGCONT");
+      // Commit the ack before releasing the lock the reader is waiting on.
+      await holder.release([path, ACKNOWLEDGED]);
       const readRes = await reader.result;
       assert.equal(readRes.status, "handled", JSON.stringify(readRes));
       assert.equal(readRes.exitCode, 0, readRes.stderr);
 
-      // Ack must never revert from 0.146.1 back to 0.146.0, and reader must not emit stale update notes.
-      assert.deepEqual(JSON.parse(readFileSync(join(pdir, ".skill-versions.json"), "utf8")), {
-        "owner-1": "0.146.1",
+      assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), {
+        "owner-1": CURRENT_VERSION,
       });
       assert.ok(
         !(readRes.stdout ?? "").includes("skill updated"),
         `reader emitted stale skill update note: ${readRes.stdout}`,
       );
-      // Exactly one of the two concurrent runs delivers the pending owner question.
-      const outs = [ackRes.stdout ?? "", readRes.stdout ?? ""];
-      assert.equal(outs.filter((s) => s.includes("bring the 1 owner decision")).length, 1);
-      assert.equal(outs.filter((s) => s.includes("yes, already reported")).length, 1);
     } finally {
       holder.kill();
       for (const c of children) c.kill();
