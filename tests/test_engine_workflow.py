@@ -182,6 +182,7 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_gate_diff.py", "/unknown"),
             ("tests/test_gate_diff.py", "rules.ts"),
             ("tests/test_gate_diff.py", "src/sample.ts"),
+            ("tests/test_gate_diff_paths.py", "src/sample.ts"),
             ("tests/test_unit_shards.py", "src/selection/sample.ts"),
             ("tests/test_unit_shards.py", "src/pipe/entry.ts"),
             ("tests/test_unit_shards.py", "src/unknown.ts"),

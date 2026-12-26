@@ -12,16 +12,10 @@ import subprocess
 import tempfile
 import zipfile
 
-from . import behaviour, gate_diff_worker, gate_observations, repo_common
+from . import behaviour, gate_diff_worker, gate_observations
+from .gate_diff_paths import SKILL, STORIES, git, replay_needed as replay_needed, replay_path as replay_path
 from .repo_golden import action_parts
 
-STORIES = Path("tests/fixtures/gate-stories")
-SKILL = Path(behaviour.SKILL_PATH)
-NON_REPLAY_FILES = {
-    ".claude-plugin/plugin.json", "README.md", "tools/suite-weights.json", "tools/unit_shards.py",
-    f"{SKILL}/references/supervision.md",
-}
-NON_REPLAY_TREES = ("bin/", "engine/", "tools/added-comments/")
 REVIEWER = "pool-b:engine-b@high"
 AVAILABLE = "pool-a:engine-a,pool-b:engine-b"
 NON_UTF8_PATH = b"bad-\xff"
@@ -30,37 +24,6 @@ UNFETCHED_SHA = "f" * 40
 MISSING_REF = "nonexistent-ref"
 GENERATED_CYCLE = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 STORY_ERRORS = (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, subprocess.SubprocessError)
-
-
-def git(root, *args):
-    env = dict(os.environ, GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1")
-    return subprocess.run(["git", *args], cwd=root, env=env, check=True, capture_output=True, timeout=30).stdout
-
-
-def replay_path(path):
-    """Skip only audited paths outside the replay's code and fixture inputs."""
-    if {"", ".", ".."}.intersection(path.split("/")):
-        return True
-    # Replay runs the archived Python skill, with a synthetic Git checkout and
-    # behaviour inputs. It never executes the engine or the repo's bin wrappers.
-    return not (path in NON_REPLAY_FILES or path.startswith(NON_REPLAY_TREES)
-                or (path.startswith(("docs/", "changes/")) and path.endswith(".md")))
-
-
-def replay_needed(root, base):
-    """Check both archive endpoints and every layer of local changes."""
-    diff = ("diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z")
-    try:
-        start = git(root, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").decode().strip()
-        paths = b"".join((
-            git(root, *diff, start, "HEAD", "--"),
-            git(root, *diff, "--cached", "HEAD", "--"),
-            git(root, *diff, "--"),
-            git(root, "ls-files", "--others", "--exclude-standard", "-z"),
-        ))
-        return any(replay_path(p) and not repo_common.engine_marker_inert(root, p, start) for p in paths.decode().split("\0") if p)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return True
 
 
 def archive(root, ref, destination, *, paths=(SKILL,)):
