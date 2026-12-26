@@ -339,12 +339,12 @@ function plainHistory(row: PlainObject, repo: string): boolean {
  * implementation can still supply identity evidence, so require a consistent stored label. */
 export function selectHistoryRow(
   row: PlainObject,
-  subject: { repo: string; ref: string; identity: PlainObject },
+  subject: { repo: string; ref: string; identity: PlainObject; trackedImplementer?: true },
 ): "round" | "skip" | "uncertain" | undefined {
   if (!plainHistory(row, subject.repo)) return;
   const label = row.ref;
   if (ambiguousPath(subject.identity.repo_path)) return;
-  if (distinctPick(row, subject)) return "uncertain";
+  if (subject.trackedImplementer && distinctPick(row, subject)) return "uncertain";
   if (row.ref_shadow !== undefined || !safeShortLabel(label) || subject.ref.length >= 64) return;
   const round = row.event === "review-round";
   if (!round && !PICK_HISTORY.has(row.event)) return;

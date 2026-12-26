@@ -95,6 +95,12 @@ export function otherAnswers(proven: (at: number) => Row): HistoryCase[] {
 
 export function otherDefers(proven: (at: number) => Row): (HistoryCase & { reason: string })[] {
   const reason = "other rows name the pull request";
+  const fetch = "github.com/acme/orchard";
+  const task = {
+    ...short,
+    ref: pull + "-task",
+    ref_identity: { ...adapter, item_id: "7-task", proof: { fetch } },
+  };
   return [
     ...ambiguousPaths(proven, reason),
     ...["ask", undefined].map((decision) => ({
@@ -113,16 +119,23 @@ export function otherDefers(proven: (at: number) => Row): (HistoryCase & { reaso
       name: "other rows: a separate task cannot suppress uncertainty beside a round",
       args,
       reason,
+      rows: [proven(0), task],
+    },
+    {
+      name: "reviewer with a subordinate receipt and no rounds",
+      args: [...args, "--run-id", "auto"],
+      reason,
+      rows: [task],
+    },
+    {
+      name: "reviewer with a same-number issue receipt and no rounds",
+      args: [...args, "--run-id", "auto"],
+      reason,
       rows: [
-        proven(0),
         {
           ...short,
-          ref: pull + "-task",
-          ref_identity: {
-            ...adapter,
-            item_id: "7-task",
-            proof: { fetch: "github.com/acme/orchard" },
-          },
+          ref: "https:-github.com-acme-orchard-issues-7",
+          ref_identity: { ...adapter, kind: "issue", proof: { fetch, route: "issues" } },
         },
       ],
     },
