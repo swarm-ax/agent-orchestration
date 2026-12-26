@@ -13,7 +13,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import * as assetsCommands from "./entry.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { runProbeCapabilities } from "./entry.ts";
 
 const ORCH = fileURLToPath(
   new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
@@ -63,6 +64,7 @@ function fixture(t: TestContext, assets?: string): Fixture {
     HOME: cwd,
     TMPDIR: cwd,
     PATH: "/usr/bin:/bin",
+    AO_REQUIRE_ENGINE_SANDBOX: "1",
     TZ: "UTC",
     AO_NATIVE: "0",
     AO_LEDGER_CACHE: "0",
@@ -99,11 +101,9 @@ function python(argv: readonly string[], { cwd, env }: Fixture) {
   };
 }
 
-function native(argv: readonly string[], input: Fixture): unknown {
+function native(argv: readonly string[], input: Fixture) {
   const before = snapshot(input.cwd);
-  const run = Reflect.get(assetsCommands, "runProbeCapabilities");
-  assert.equal(typeof run, "function", "the assets entry must export the capability runner");
-  const result: unknown = run(argv, input);
+  const result = runProbeCapabilities(argv, input);
   assert.deepEqual(snapshot(input.cwd), before);
   return result;
 }
@@ -125,7 +125,7 @@ function compare(
   assert.deepEqual(native(args, engine), expected);
 }
 
-test("replays numbered archives before the active ledger beside relative assets", (t) => {
+void test("replays numbered archives before the active ledger beside relative assets", (t) => {
   compare(
     t,
     ["--now", NOW],
@@ -141,11 +141,13 @@ test("replays numbered archives before the active ledger beside relative assets"
       );
       writeFileSync(join(cwd, "ledger.jsonl"), jsonl([...evidence.slice(8), ...checks(NOW, 2)]));
     },
-    /h\/pool-a effort quarantined.*\(2\/5 consecutive verified checks\)\naction:/u,
+    pythonRegex(
+      String.raw`h/pool-a effort quarantined.*\(2/5 consecutive verified checks\)\naction:`,
+    ),
   );
 });
 
-test("honors explicit ledger, offset and microsecond cutoff", (t) => {
+void test("honors explicit ledger, offset and microsecond cutoff", (t) => {
   const setup = ({ cwd }: Fixture) => {
     mkdirSync(join(cwd, "evidence"));
     writeFileSync(join(cwd, "ledger.jsonl"), jsonl(quarantine("wrong-pool")));
@@ -160,25 +162,35 @@ test("honors explicit ledger, offset and microsecond cutoff", (t) => {
   };
   compare(
     t,
-    ["--ledger=evidence/custom.jsonl", "--now=2026-12-25T07:00:00.000001-05:00"],
+    ["--ledger=./evidence/custom.jsonl", "--now=2026-12-25T07:00:00.000001-05:00"],
     setup,
-    /^advisory: h\/pool-a .*\(2\/5 consecutive verified checks\)\naction:/u,
+    pythonRegex(String.raw`^advisory: h/pool-a .*\(2/5 consecutive verified checks\)\naction:`),
   );
-  compare(t, ["--ledger", "evidence/custom.jsonl", "--now", "2026-12-25"], setup, /^action:/u);
+  compare(
+    t,
+    ["--ledger", "evidence/custom.jsonl", "--now", "2026-12-25"],
+    setup,
+    pythonRegex(String.raw`^action:`),
+  );
 });
 
-test("caps output unless --full is supplied", (t) => {
+void test("caps output unless --full is supplied", (t) => {
   const setup = ({ cwd }: Fixture) => {
     const rows = Array.from({ length: 12 }, (_, index) =>
       quarantine("pool-" + String(index).padStart(2, "0")),
     ).flat();
     writeFileSync(join(cwd, "ledger.jsonl"), jsonl(rows.reverse()));
   };
-  compare(t, ["--now", NOW], setup, /… 2 more \(rerun with --full\)\naction:/u);
-  compare(t, ["--full", "--now", NOW], setup, /h\/pool-11 .*\naction:/u);
+  compare(
+    t,
+    ["--now", NOW],
+    setup,
+    pythonRegex(String.raw`… 2 more \(rerun with --full\)\naction:`),
+  );
+  compare(t, ["--full", "--now", NOW], setup, pythonRegex(String.raw`h/pool-11 .*\naction:`));
 });
 
-test("uses default assets and wall clock when flags are absent", (t) => {
+void test("uses default assets and wall clock when flags are absent", (t) => {
   for (const useEnv of [false, true]) {
     const oracle = fixture(t);
     const engine = fixture(t);
@@ -195,36 +207,36 @@ test("uses default assets and wall clock when flags are absent", (t) => {
     }
     const args = ["--capabilities"];
     const expected = python(args, oracle);
-    assert.match(expected.stdout, /h\/past effort quarantined/u);
+    assert.match(expected.stdout, pythonRegex(String.raw`h/past effort quarantined`));
     assert.deepEqual(native(args, engine), expected);
   }
 });
 
-test("handles absent, unreadable, and invalid UTF-8 ledger evidence", (t) => {
+void test("handles absent, unreadable, and invalid UTF-8 ledger evidence", (t) => {
   const args = ["--now", NOW];
-  compare(t, args, () => {}, /^action:/u);
+  compare(t, args, () => {}, pythonRegex(String.raw`^action:`));
   compare(
     t,
     args,
     ({ cwd }) => mkdirSync(join(cwd, "ledger.jsonl")),
-    /^advisory: restore read access to the ledger/u,
+    pythonRegex(String.raw`^advisory: restore read access to the ledger`),
   );
   compare(
     t,
     args,
     ({ cwd }) => writeFileSync(join(cwd, "ledger.jsonl"), CORRUPT),
-    /^advisory: restore read access to the ledger/u,
+    pythonRegex(String.raw`^advisory: restore read access to the ledger`),
   );
 });
 
-test("defers unsupported flags before any writes", (t) => {
+void test("defers unsupported flags before any writes", (t) => {
   const input = fixture(t, EMPTY_ASSETS);
   for (const flag of ["--as-of", "--window"]) {
     const args = ["--capabilities", "--assets", "assets.yaml", flag, NOW];
     const expected = python(args, input);
     assert.equal(expected.exitCode, 2);
-    assert.match(expected.stderr, /unrecognized arguments/u);
-    assert.equal(Reflect.get(Object(native(args, input)), "status"), "defer");
+    assert.match(expected.stderr, pythonRegex(String.raw`unrecognized arguments`));
+    assert.equal(native(args, input).status, "defer");
   }
   for (const flags of [
     ["--init"],
@@ -235,16 +247,13 @@ test("defers unsupported flags before any writes", (t) => {
     ["--avail", "pool-a:model"],
   ]) {
     assert.equal(
-      Reflect.get(
-        Object(native(["--capabilities", "--assets", "assets.yaml", ...flags], input)),
-        "status",
-      ),
+      native(["--capabilities", "--assets", "assets.yaml", ...flags], input).status,
       "defer",
     );
   }
 });
 
-test("defers unsupported state and ledger layouts before any writes", (t) => {
+void test("defers unsupported state and ledger layouts before any writes", (t) => {
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
   for (const assets of [
     undefined,
@@ -254,15 +263,60 @@ test("defers unsupported state and ledger layouts before any writes", (t) => {
     "providers:\nfollowups:\n  - needs: any\n",
     "providers:\npreferences:\n  approved_fast: [pool-a]\n",
   ]) {
-    assert.equal(Reflect.get(Object(native(args, fixture(t, assets))), "status"), "defer");
+    assert.equal(native(args, fixture(t, assets)).status, "defer");
   }
   for (const suffix of [".order", ".usage.jsonl", ".rollup-0000000000000001"]) {
     const input = fixture(t, EMPTY_ASSETS);
     writeFileSync(join(input.cwd, "ledger.jsonl" + suffix), "");
-    assert.equal(Reflect.get(Object(native(args, input)), "status"), "defer");
+    assert.equal(native(args, input).status, "defer");
   }
   const linked = fixture(t, EMPTY_ASSETS);
   writeFileSync(join(linked.cwd, "actual.jsonl"), jsonl(quarantine()));
   symlinkSync("actual.jsonl", join(linked.cwd, "ledger.jsonl"));
-  assert.equal(Reflect.get(Object(native(args, linked)), "status"), "defer");
+  assert.equal(native(args, linked).status, "defer");
+});
+
+void test("replays friction and same-time verified checks for a manual pool with caching enabled", (t) => {
+  compare(
+    t,
+    ["--now", NOW],
+    ({ cwd, env }) => {
+      env.AO_LEDGER_CACHE = "1";
+      writeFileSync(
+        join(cwd, "assets.yaml"),
+        [
+          "providers:",
+          "  - id: pool-a",
+          "    status: ok",
+          "preferences:",
+          "  approved_emergency: []",
+          "followups: []",
+          "",
+        ].join("\n"),
+      );
+      const friction = Array.from({ length: 12 }, () => ({
+        event: "friction",
+        harness: "h",
+        provider: "pool-a",
+        ts: NOW,
+        failure_class: "tool",
+        capability_field: "effort",
+      }));
+      writeFileSync(join(cwd, "ledger.jsonl"), jsonl([...checks(NOW, 2), ...friction]));
+    },
+    pythonRegex(String.raw`^advisory: h/pool-a .*\(2/5 consecutive verified checks\)\naction:`),
+  );
+});
+
+void test("declines evidence outside the native reader's supported representations", (t) => {
+  const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
+  for (const data of ["not JSON\n", jsonl(quarantine("pool-a", "2026-W52-5T10:00:00Z"))]) {
+    const input = fixture(t, EMPTY_ASSETS);
+    writeFileSync(join(input.cwd, "ledger.jsonl"), data);
+    assert.equal(native(args, input).status, "defer");
+  }
+  const cached = fixture(t, EMPTY_ASSETS);
+  cached.env.AO_LEDGER_CACHE = "1";
+  writeFileSync(join(cached.cwd, "ledger.jsonl.selection-cache.json"), "{}");
+  assert.equal(native(args, cached).status, "defer");
 });

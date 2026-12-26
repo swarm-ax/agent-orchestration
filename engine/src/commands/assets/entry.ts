@@ -17,3 +17,5 @@ export { runFollowups } from "./followups.ts";
 export type { FollowupsOptions } from "./followups.ts";
 export { runStatusCommand } from "./status.ts";
 export type { StatusCommandOptions } from "./status.ts";
+export { runProbeCapabilities } from "./probe-capabilities.ts";
+export type { ProbeCapabilitiesOptions } from "./probe-capabilities.ts";
