@@ -1,6 +1,7 @@
 import { badPairs, badPairsNote } from "../../commands-routing/inputs.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
+import { withSelection } from "./exhaust-model.ts";
 import { COMPLEXITY, pairsOf } from "./exhaust-select.ts";
 import { prepareAssetsLines } from "./provider-edit.ts";
 
@@ -39,42 +40,44 @@ export const restoreSamples = (lines: readonly string[]): string[] =>
   lines.map((line) => line.replace(QUOTED, "$1$2"));
 
 export type Parsed = { p: string; m: string; vals: Map<string, string> };
-const VF = new Set(
+const VALUED =
   "--run-id --ledger --repo --assets --group --model --ref --now --catalog --schedule --coordination --complexity --risk --available --role --implementer --below-tier".split(
     " ",
-  ),
-);
-const SWITCHES = new Set(["--self", "--ui", "--full"]);
-const BAD_EMPTY = new Set(["--group", "--run-id", "--model"]);
-function flagValue(flag: string, v: string | undefined, separate: boolean): string {
+  );
+const SWITCHES = ["--self", "--ui", "--full"];
+const BAD_EMPTY = ["--group", "--run-id", "--model"];
+function readOption(
+  flag: string,
+  inline: string | undefined,
+  following: string | undefined,
+): string {
+  if (SWITCHES.includes(flag) && inline === undefined) return "true";
+  const value = inline ?? following;
   if (
-    v === undefined ||
-    v.includes("\ufffd") ||
-    (separate && v.startsWith("-")) ||
-    (v === "" && BAD_EMPTY.has(flag))
+    !VALUED.includes(flag) ||
+    value === undefined ||
+    (inline === undefined && value.startsWith("-"))
   )
     deferNow(`flag ${flag}`);
-  return v;
+  if (flag === "--ref" && value.includes("://")) deferNow("--ref URL needs Python");
+  if (value === "" && BAD_EMPTY.includes(flag)) deferNow(`flag ${flag}`);
+  return value;
 }
+
 export function parseArgs(argv: readonly string[]): Parsed {
-  const vals = new Map<string, string>();
-  const pos: string[] = [];
+  if (argv.some((arg) => arg.includes("\ufffd"))) deferNow("exhaust argument is not UTF-8");
+  const [vals, pos] = [new Map<string, string>(), [] as string[]];
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i] ?? "";
-    if (token.includes("\ufffd")) deferNow("exhaust argument is not UTF-8");
-    if (!token.startsWith("-")) {
-      pos.push(token);
-      continue;
+    if (!token.startsWith("-")) pos.push(token);
+    else {
+      const eq = token.indexOf("=");
+      const flag = eq < 0 ? token : token.slice(0, eq);
+      if (vals.has(flag) && !SWITCHES.includes(flag)) deferNow(`flag ${flag}`);
+      const inline = eq < 0 ? undefined : token.slice(eq + 1);
+      vals.set(flag, readOption(flag, inline, argv[i + 1]));
+      if (inline === undefined && VALUED.includes(flag)) i += 1;
     }
-    const eq = token.indexOf("=");
-    const flag = eq < 0 ? token : token.slice(0, eq);
-    if (SWITCHES.has(flag) && eq < 0) {
-      vals.set(flag, "true");
-      continue;
-    }
-    if (!VF.has(flag) || vals.has(flag)) deferNow(`flag ${flag}`);
-    const v = eq < 0 ? argv[++i] : token.slice(eq + 1);
-    vals.set(flag, flagValue(flag, v, eq < 0));
   }
   const p = pos[0] ?? "";
   if (pos.length !== 2 || p === "" || p !== p.trim()) deferNow("exhaust args");
@@ -95,16 +98,15 @@ const CHOICES = new Map([
 
 export function selectionFlags(vals: Flags): boolean {
   return [...WORKER, "--self", "--role", "--coordination", "--available"].some((key) =>
-    Boolean(vals.get(key)),
+    key === "--available" ? vals.has(key) : Boolean(vals.get(key)),
   );
 }
 
 const error = (why: string, next: string) => [`error: ${why}`, `action: ${next}`];
-function validateRole(vals: Flags): string[] | undefined {
+function validateRole(vals: Flags, available: boolean): string[] | undefined {
   const coord = vals.has("--coordination");
   const self = vals.has("--self");
   const role = vals.get("--role");
-  const available = value(vals, "--available");
   if (value(vals, "--schedule") !== "" && !self)
     return error(
       "--schedule only applies with --self (the orchestrator's own supervision schedule)",
@@ -112,9 +114,13 @@ function validateRole(vals: Flags): string[] | undefined {
     );
   if (!selectionFlags(vals)) return undefined;
   if (self || role === "orchestrator") {
-    if (WORKER.some((key) => Boolean(vals.get(key))) || (self && role !== undefined))
+    if (
+      !coord ||
+      !available ||
+      WORKER.some((key) => Boolean(vals.get(key))) ||
+      (self && role !== undefined)
+    )
       deferNow("orchestrator selection flags need Python");
-    if (!coord || !available) deferNow("incomplete orchestrator selection needs Python");
     return undefined;
   }
   if (
@@ -136,15 +142,17 @@ export function validateSelection(vals: Flags): string[] | undefined {
     if (vals.has(flag) && !choices.includes(value(vals, flag))) deferNow(`invalid ${flag}`);
   const coord = vals.get("--coordination");
   if (coord !== undefined && !COORDINATION.test(coord)) deferNow("invalid --coordination");
-  const invalid = validateRole(vals);
-  if (invalid !== undefined) return invalid;
+  if (value(vals, "--available").trimStart().startsWith("@"))
+    deferNow("--available @file needs Python");
   const pairs = pairsOf(vals);
+  const invalid = validateRole(vals, pairs.length > 0);
+  if (invalid !== undefined) return invalid;
   if (pairs.some((pair) => NON_ASCII.test(pair))) deferNow("available display text needs Python");
-  const bad = badPairs(pairs);
+  const bad = withSelection(() => badPairs(pairs));
   if (bad.length === 0) return undefined;
-  const shown = vals.has("--full") ? bad.join(", ") : badPairsNote(bad);
   return error(
-    "--available entries are not provider:model: " + shown,
+    "--available entries are not provider:model: " +
+      (vals.has("--full") ? bad.join(", ") : badPairsNote(bad)),
     "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun exhaust; nothing was recorded",
   );
 }

@@ -112,7 +112,7 @@ function storedOffset(raw: string | undefined, fallback: number): number {
 export function parseWinTime(
   raw: YamlValue | undefined,
   now: Now,
-): { ts: string; ms: number } | undefined {
+): { ts: string; ms: number; off: number } | undefined {
   if (typeof raw !== "string" && typeof raw !== "number") return undefined;
   const m = WIN_ISO_RE.exec(String(raw).trim());
   if (m === null) return undefined;
@@ -127,7 +127,7 @@ export function parseWinTime(
   );
   const off = storedOffset(m[8], now.off);
   const ms = wall - off * 60_000 + fractionMs(m[7]);
-  return Number.isFinite(ms) ? { ts: fmtOff(wall - off * 60_000, off), ms } : undefined;
+  return Number.isFinite(ms) ? { ts: fmtOff(wall - off * 60_000, off), ms, off } : undefined;
 }
 
 export function parseReset(

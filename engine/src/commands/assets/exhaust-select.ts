@@ -1,4 +1,3 @@
-import { requireReadablePolicy } from "../../commands-routing/assets-shape.ts";
 import {
   candRef,
   dispatchRef,
@@ -14,6 +13,7 @@ import * as models from "../../reviewer-selection/entry.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { deferNow } from "../shared/result.ts";
 import { manualResetAction } from "./exhaust-ledger.ts";
+import { maps, withSelection } from "./exhaust-model.ts";
 import { fmtOff, parseWinTime, type Now } from "./exhaust-reset.ts";
 import { editFollowups } from "./followups-edit.ts";
 
@@ -33,9 +33,15 @@ type Run = { provider: string; scoped: boolean; manual: boolean };
 function selectionHistory(path: string, capacity?: Row): Row[] {
   const rows: Row[] = [];
   for (const { text } of ledgerLines(path)) {
-    const row = JSON.parse(text) as Row;
-    if (row.event === "capacity") rows.push(row);
-    else if (row.event !== "friction" && row.event !== "capacity-success")
+    if (text.trim() === "") continue;
+    let row: Row | null;
+    try {
+      row = JSON.parse(text) as Row | null;
+    } catch {
+      deferNow("selection history needs Python");
+    }
+    if (row?.event === "capacity") rows.push(row);
+    else if (row?.event !== "friction" && row?.event !== "capacity-success")
       deferNow("selection history needs Python");
   }
   if (capacity !== undefined) rows.push(capacity);
@@ -43,43 +49,31 @@ function selectionHistory(path: string, capacity?: Row): Row[] {
 }
 
 function finish(run: Run, rc: number, lines: string[], action: string, text: string): Redirect {
-  if (run.manual && rc !== 1)
-    return { rc: 3, lines: [...lines, manualResetAction(run.provider, run.scoped, action)], text };
-  return { rc, lines: [...lines, `action: ${action}`], text };
+  const next = run.manual
+    ? manualResetAction(run.provider, run.scoped, action)
+    : `action: ${action}`;
+  return { rc: run.manual ? 3 : rc, lines: [...lines, next], text };
 }
 
 function resume(text: string, now: Now, ref: string, needs: string, after: string) {
-  const entry: YamlMap = new Map<string, YamlValue>([
-    ["kind", "resume"],
-    ["ref", ref],
-    ["needs", needs],
-    ["after", after],
-    ["on_recovery", true],
-    ["recorded_at", now.ts],
-  ]);
-  const label = `[resume] ${ref} (needs ${needs}, after ${after})`;
-  const state = { replay: false };
+  const fields = { kind: "resume", ref, needs, after, on_recovery: true, recorded_at: now.ts };
+  const entry = new Map(Object.entries(fields));
   const edited = editFollowups(text, now.ts, (_, rows) => {
+    if (rows.length === 0) return void rows.push(entry);
     const old = rows[0];
-    if (rows.length === 0) rows.push(entry);
-    else if (
-      rows.length === 1 &&
-      old instanceof Map &&
-      old.size === entry.size &&
-      [...entry].every(([key, item]) =>
-        key === "recorded_at" ? typeof old.get(key) === "string" : old.get(key) === item,
-      )
+    if (
+      rows.length !== 1 ||
+      !(old instanceof Map) ||
+      old.size !== entry.size ||
+      typeof old.get("recorded_at") !== "string" ||
+      [...entry].some(([key, item]) => key !== "recorded_at" && old.get(key) !== item)
     )
-      state.replay = true;
-    else deferNow("existing follow-ups need Python");
+      deferNow("existing follow-ups need Python");
   });
   if (edited.status !== "ok") deferNow("resume follow-up needs Python");
-  const line = state.replay ? "followup already scheduled" : "followup recorded";
-  return {
-    text: edited.text,
-    line: `${line}: ${label}`,
-    recorded: state.replay ? "in place" : "recorded",
-  };
+  const verb = edited.changed ? "recorded" : "already scheduled";
+  const line = `followup ${verb}: [resume] ${ref} (needs ${needs}, after ${after})`;
+  return { text: edited.text, line, recorded: edited.changed ? "recorded" : "in place" };
 }
 
 function hold(
@@ -104,14 +98,12 @@ function hold(
   )
     deferNow("scoped or unknown reset needs Python");
   const open = new Map(context.assets);
-  const pool = new Map(state.pool).set("status", "ok");
-  open.set("providers", [pool]);
+  open.set("providers", [new Map(state.pool).set("status", "ok")]);
   const candidate = pickable(rank({ ...context, assets: open }, pairs));
   const { vals, now } = input;
-  const after = fmtOff(until.ms + 120_000, now.off);
+  const after = fmtOff(until.ms + 120_000, until.off);
   const needs = context.ladderCap !== undefined ? `provider:${provider}/${candidate.id}` : tier;
-  const ref = value(vals, "--ref") || "current-task";
-  const followup = resume(text, now, ref, needs, after);
+  const followup = resume(text, now, value(vals, "--ref") || "current-task", needs, after);
   notes.push(followup.line);
   const schedule = value(vals, "--schedule");
   const action = vals.has("--self")
@@ -135,11 +127,11 @@ function ladder(scan: Scan, tier: string, floor: number, coordination: string, s
         top = score;
         same.push(candRef(row, effort));
       }
-  const lines = noteLines(scan.notes);
-  lines.unshift(
+  const lines = [
     `orchestrator tier ${tier} (>= ${floor}; coordination ${coordination})`,
     `ladder: ${same.join(" -> ")}`,
-  );
+    ...noteLines(scan.notes),
+  ];
   const action = self
     ? `switch this conversation to ${candRef(pick)} in place, or hand off with orch.py launch <spec> (references/orchestrator.md "Orchestrator's own quota")`
     : `launch the orchestrator on ${dispatchRef(pick)}; climb the ladder only on an escalation trigger (references/escalation.md)`;
@@ -173,22 +165,18 @@ function selectionContext(input: Selection, assets: YamlMap, capacity?: Row) {
   return { context, tier };
 }
 
-export function redirect(
-  input: Selection,
-  run: Run,
-  assets: YamlMap,
-  text: string,
-  capacity?: Row,
-): Redirect {
+function select(input: Selection, run: Run, assets: YamlMap, text: string, capacity?: Row) {
   const { vals } = input;
   if (vals.has("--full") || vals.has("--ui")) deferNow("selection output needs Python");
-  requireReadablePolicy(input.cwd);
+  const providers = maps(assets.get("providers"));
+  const fast = new Set<YamlValue | undefined>(["fast", "fast-when-approved"]);
+  const resets = ["resets_at", "resets", "renews"];
+  if (providers.some((p) => fast.has(p.get("service_tier")) || resets.some((key) => p.has(key))))
+    deferNow("selection provider options need Python");
   const prefs = assets.get("preferences");
   const supported =
-    "tier_floors models capacity quota_reset_timezone relative_reset_lag_minutes below_tier".split(
-      " ",
-    );
-  if (prefs instanceof Map && [...prefs.keys()].some((key) => !supported.includes(key)))
+    "tier_floors models capacity quota_reset_timezone relative_reset_lag_minutes below_tier";
+  if (prefs instanceof Map && [...prefs.keys()].some((key) => !supported.split(" ").includes(key)))
     deferNow("selection preferences need Python");
   const { context, tier } = selectionContext(input, assets, capacity);
   const pairs = pairsOf(vals);
@@ -204,24 +192,14 @@ export function redirect(
     if (context.author || scan.notes.some(([, reason]) => reason.endsWith(", skipped")))
       deferNow("selection fallback needs Python");
     const research = notes.some((line) => line.includes("research-unrated.md"));
-    return finish(
-      run,
-      2,
-      notes,
-      "no tier match: " +
-        (research ? "run references/research-unrated.md or ask the user" : "ask the user"),
-      text,
-    );
+    const next = research ? "run references/research-unrated.md or ask the user" : "ask the user";
+    return finish(run, 2, notes, `no tier match: ${next}`, text);
   }
   if (context.paced) deferNow("selection pacing needs Python");
   if (context.ladderCap !== undefined) {
-    const selected = ladder(
-      scan,
-      tier,
-      context.floor,
-      vals.get("--coordination") ?? "",
-      vals.has("--self") && !run.manual,
-    );
+    const coord = value(vals, "--coordination");
+    const self = vals.has("--self") && !run.manual;
+    const selected = ladder(scan, tier, context.floor, coord, self);
     return finish(run, 0, selected.lines, selected.action, text);
   }
   if (!context.author && context.assets.get("followups") !== undefined)
@@ -232,6 +210,9 @@ export function redirect(
     : `dispatch ${pick} now; choose the reviewer when its step starts`;
   return finish(run, 0, context.author ? [] : notes, action, text);
 }
+
+export const redirect = (...args: Parameters<typeof select>): Redirect =>
+  withSelection(() => select(...args), args[0].cwd);
 
 export function capacityRedirect(
   input: Omit<Selection, "ledger">,

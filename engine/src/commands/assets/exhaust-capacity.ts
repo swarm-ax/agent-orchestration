@@ -148,23 +148,18 @@ export function runCapacity(
   const expected = select && cooldown(p, assets, cat, provider, info.cid, now, run);
   const next = expected && preview(expected);
   let backoff: Backoff = { until: "", step: 0 };
-  const effect = { entered: false, replay: false };
+  const effect = { entered: false };
   try {
     for (const _ of history(p.real)) {
       /* Validate the complete ledger before locking. */
     }
     const prepare = (): void => {
       effect.entered = true;
-      backoff = cooldown(p, assets, cat, provider, info.cid, now, run);
-      if (
-        expected &&
-        JSON.stringify([expected, next]) !== JSON.stringify([backoff, preview(backoff)])
-      )
+      const fresh = cooldown(p, assets, cat, provider, info.cid, now, run);
+      if (expected && JSON.stringify([expected, next]) !== JSON.stringify([fresh, preview(fresh)]))
         throw new Error("capacity selection changed before append");
-      if (backoff.step === null) {
-        effect.replay = true;
-        throw new Error("capacity replay");
-      }
+      backoff = fresh;
+      if (backoff.step === null) throw new Error("capacity replay");
     };
     const line = (): string => {
       const rows = hostLine(p.env, (host_id) => {
@@ -183,7 +178,7 @@ export function runCapacity(
     appendLine(p.real, line, p.dur, prepare, undefined, p.at);
   } catch (error) {
     if (!effect.entered && deferralReason(error) !== undefined) throw error;
-    if (!effect.replay)
+    if (backoff.step !== null)
       return handled(1, [
         `action: restore access to the ledger at ${vals.get("--ledger") ?? p.ledger} and rerun exhaust`,
       ]);

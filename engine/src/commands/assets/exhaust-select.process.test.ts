@@ -185,7 +185,13 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
 });
 
 await test("unsupported selection inputs defer before acquiring a write lock", async (t) => {
-  const cases = [
+  const cases: {
+    name: string;
+    flags: string[];
+    reason?: string;
+    yaml?: string;
+    ledger?: string;
+  }[] = [
     ...[
       "https://example.invalid/p?tab=files#diff",
       "https://sample:secret@example.invalid/p",
@@ -211,7 +217,12 @@ await test("unsupported selection inputs defer before acquiring a write lock", a
       "resets_at: 2026-12-25T11:00:00+00:00",
       "resets: weekly",
       "renews: weekly",
-    ].map((field) => ({ name: field, flags: SELECT, yaml: YAML + "    " + field + "\n" })),
+    ].map((field) => ({
+      name: field,
+      flags: SELECT,
+      yaml: YAML + "    " + field + "\n",
+      reason: "selection provider options need Python",
+    })),
     {
       name: "invalid ledger JSON",
       flags: SELECT,

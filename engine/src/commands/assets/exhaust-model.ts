@@ -1,6 +1,8 @@
 // Native `--model` lookup, lock-carrier, and window confirmation helpers for K5 `exhaust` (#618).
 import { existsSync } from "node:fs";
 
+import { requireReadablePolicy } from "../../commands-routing/assets-shape.ts";
+import { guarded } from "../../commands-routing/types.ts";
 import type { YamlMap, YamlValue } from "../../core/entry.ts";
 import {
   Defer,
@@ -29,14 +31,19 @@ const stripPid = (ma: string, pid: string): string => {
   const i = ma.indexOf(":");
   return i >= 0 && norm(ma.slice(0, i)) === norm(pid) ? ma.slice(i + 1) : ma;
 };
-const withCat = <T>(fn: () => T): T => {
+export function withSelection<T>(run: () => T, cwd?: string): T {
   try {
-    return fn();
-  } catch (e) {
-    if (e instanceof Defer) return deferNow(e.message);
-    throw e;
+    if (cwd !== undefined) requireReadablePolicy(cwd);
+    return run();
+  } catch (error) {
+    if (error instanceof Defer) deferNow(error.message);
+    const result = guarded(() => {
+      throw error;
+    });
+    return deferNow(result.kind === "defer" ? result.reason : "selection needs Python");
   }
-};
+}
+
 export const maps = (v: YamlValue | undefined): YamlMap[] => {
   const out: YamlMap[] = [];
   if (Array.isArray(v)) for (const x of v) if (x instanceof Map) out.push(x);
@@ -53,12 +60,12 @@ export const toFv = (v: YamlValue): P.YamlFieldValue => {
 
 export const loadExhaustCatalog = (ap: string, catalog?: string): Catalog => {
   const p = catalog ?? skillFile("catalog.yaml");
-  return existsSync(p) ? withCat(() => loadCatalog(p, ap)) : new Map([["models", []]]);
+  return existsSync(p) ? withSelection(() => loadCatalog(p, ap)) : new Map([["models", []]]);
 };
 
 export function resolveModelInfo(cat: Catalog, prov: string, ma: string | undefined): ModelInfo {
   const rawMid = ma === undefined ? "" : stripPid(ma, prov);
-  const [model, amb] = withCat(() => resolver(cat)(rawMid, true, true));
+  const [model, amb] = withSelection(() => resolver(cat)(rawMid, true, true));
   const id = model?.get("id");
   return { rawMid, model, amb, cid: typeof id === "string" && id !== "" ? id : rawMid };
 }
@@ -72,7 +79,7 @@ export function findModelGroup(
 ): number {
   const pid = p?.get("id");
   const findRaw = stripProvider && typeof pid === "string" ? stripPid(ma, pid) : ma;
-  const mg = withCat(() => modelGroup(p, findRaw, resolver(cat)(findRaw, true, true)[0]));
+  const mg = withSelection(() => modelGroup(p, findRaw, resolver(cat)(findRaw, true, true)[0]));
   return mg === undefined ? -1 : ex.indexOf(mg);
 }
 
