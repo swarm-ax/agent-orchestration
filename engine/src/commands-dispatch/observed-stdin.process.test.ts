@@ -45,10 +45,11 @@ const feeds = {
   closed: '"$@" <&-',
   // The writer stays open, so reading to the end would outlast the timeout.
   open: '{ sleep 30 & echo $! >"$IN.pid"; wait; } | { "$@"; code=$?; kill "$(cat "$IN.pid")"; exit $code; }',
-  // Slower than the engine waits for the end, then an end.
-  late: '{ head -c 20 "$IN"; sleep 1.7; tail -c +21 "$IN"; sleep 0.3; } | "$@"',
+  // Slower than the engine waits for the end, then an end. The wait starts when the engine first
+  // reads, so the margin also covers a slow engine start on a loaded runner.
+  late: '{ head -c 20 "$IN"; sleep 8; tail -c +21 "$IN"; sleep 0.3; } | "$@"',
   // Everything at once, but the end only later.
-  held: '{ cat "$IN"; sleep 2; } | "$@"',
+  held: '{ cat "$IN"; sleep 8; } | "$@"',
   socket: `"${python}" -c 'import os, socket, subprocess, sys
 ours, theirs = socket.socketpair()
 child = subprocess.Popen(sys.argv[1:], stdin=theirs)
