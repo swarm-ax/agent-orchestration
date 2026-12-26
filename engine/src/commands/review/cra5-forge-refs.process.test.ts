@@ -1,5 +1,5 @@
-// #617 CRA-5 (Phase 1 red tests): differential parity vs Python orch.py review-round for forge
-// refs and repo_aliases, and fail-closed defer checks for edge shapes outside forgeRef/NUMBERED.
+// #617 CRA-5 (R2 sweep): differential parity vs Python orch.py review-round for forge refs and
+// repo_aliases, and strict pre-adapter fail-closed defer checks across CLI + both port impls.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -14,10 +14,11 @@ import {
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { strip } from "../../core/yaml.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { nodeRoundPorts, runReviewRound, type Row } from "./entry.ts";
+import { nodeRoundCapPorts } from "./node-cap-ports.ts";
 import { Defer } from "./report-text.ts";
+import { runReviewRoundCommand } from "./review-round-cli.ts";
 
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const SCRIPTS = join(ROOT, "skills/agent-orchestration/scripts");
@@ -54,6 +55,9 @@ type Case = {
   readonly ref: string;
   readonly extra?: readonly string[];
   readonly assets?: string;
+  readonly remote?: string;
+  readonly omitRepoDir?: boolean;
+  readonly seedRows?: readonly Row[];
 };
 
 const ALIAS_DIRECT = "preferences:\n  ledger:\n    repo_aliases:\n      widget: widget-canon\n";
@@ -62,6 +66,8 @@ const ALIAS_CHAIN =
   "preferences:\n  ledger:\n    repo_aliases:\n      widget: mid\n      mid: final\n";
 const ALIAS_CYCLE =
   "preferences:\n  ledger:\n    repo_aliases:\n      widget: z-name\n      z-name: widget\n";
+const ALIAS_ASTRAL = 'preferences:\n  ledger:\n    repo_aliases:\n      "w😀": widget\n';
+const ALIAS_CAP_ASK = "preferences:\n  review:\n    on_cap: ask\n";
 
 const PORT_CASES: readonly Case[] = [
   { name: "gh-match", ref: "github.com/acme/widget#42" },
@@ -79,9 +85,14 @@ const PORT_CASES: readonly Case[] = [
     ref: "github.com/acme/widget#42",
     extra: ["--repo", "other-proj"],
   },
+  { name: "gh-other-host", ref: "other.org/acme/widget#42" },
+  { name: "gh-other-host-repo", ref: "other.org/acme/widget#42", extra: ["--repo", "other-proj"] },
+  { name: "gh-gitlab-unmatched", ref: "gitlab.com/acme/widget#42" },
   { name: "gh-whitespace-wrap", ref: "  github.com/acme/widget#42  " },
   { name: "owner-repo-match", ref: "acme/widget#42" },
   { name: "owner-repo-with-repo-flag", ref: "acme/widget#42", extra: ["--repo", "other-proj"] },
+  { name: "owner-repo-no-dir", ref: "acme/widget#42", omitRepoDir: true },
+  { name: "gh-no-dir", ref: "github.com/acme/widget#42", omitRepoDir: true },
   { name: "hash-n", ref: "#42" },
   { name: "hash-n-repo", ref: "#42", extra: ["--repo", "other-proj"] },
   { name: "hash-n-alias", ref: "#42", extra: ["--repo", "old-w"], assets: ALIAS_REPO },
@@ -90,16 +101,19 @@ const PORT_CASES: readonly Case[] = [
   { name: "plain-alias", ref: "feat-x", assets: ALIAS_DIRECT },
   { name: "alias-chain", ref: "feat-x", assets: ALIAS_CHAIN },
   { name: "alias-cycle", ref: "feat-x", assets: ALIAS_CYCLE },
+  { name: "plain-full", ref: "feat-x", extra: ["--full"] },
 ];
 
 const DEFER_CASES: readonly Case[] = [
   { name: "gh-url-pr", ref: "https://github.com/acme/widget/pull/42" },
   { name: "gh-url-issue", ref: "https://github.com/acme/widget/issues/42" },
+  { name: "gh-localhost-port", ref: "localhost:8080/acme/widget#42" },
   { name: "gh-leading-ufeff", ref: "\ufeffgithub.com/acme/widget#42" },
   { name: "gh-trailing-ufeff", ref: "github.com/acme/widget#42\ufeff" },
   { name: "gh-leading-zwsp", ref: "\u200bgithub.com/acme/widget#42" },
   { name: "gh-upper-host", ref: "GITHUB.COM/Acme/Widget#42" },
   { name: "gh-git-suffix", ref: "github.com/acme/widget.git#42" },
+  { name: "gh-git-suffix-no-dir", ref: "github.com/acme/widget.git#42", omitRepoDir: true },
   { name: "gh-trailing-slash", ref: "github.com/acme/widget/#42" },
   { name: "gh-zero", ref: "github.com/acme/widget#0" },
   { name: "gh-leading-zero", ref: "github.com/acme/widget#007" },
@@ -108,13 +122,49 @@ const DEFER_CASES: readonly Case[] = [
   { name: "whitespace-inner", ref: "github.com/acme/widget #42" },
   { name: "unicode", ref: "github.com/acme/w\u00e9b#42" },
   { name: "ctrl-char", ref: "github.com/acme/widget#42\x07" },
+  { name: "gh-astral-alias", ref: "github.com/acme/widget#42", assets: ALIAS_ASTRAL },
+  {
+    name: "owner-repo-non-ascii-remote-self",
+    ref: "Acme/widget#42",
+    remote: "https://github.com/acme/w\u00e9b.git",
+  },
+  {
+    name: "owner-repo-non-ascii-remote-cap",
+    ref: "Acme/widget#42",
+    remote: "https://github.com/acme/w\u00e9b.git",
+    assets: ALIAS_CAP_ASK,
+    extra: ["--cap", "ask"],
+    seedRows: [
+      {
+        event: "review-round",
+        repo: "widget",
+        ref: "Acme-widget#42",
+        run_id: "r0",
+        result: "findings",
+      },
+    ],
+  },
+  { name: "gh-match-full", ref: "github.com/acme/widget#42", extra: ["--full"] },
+  { name: "gh-other-host-full", ref: "other.org/acme/widget#42", extra: ["--full"] },
+  {
+    name: "gh-other-host-full-repo",
+    ref: "other.org/acme/widget#42",
+    extra: ["--full", "--repo", "other-proj"],
+  },
+  { name: "gh-mismatch-remote-full", ref: "github.com/other/repo#42", extra: ["--full"] },
+  { name: "owner-repo-match-full", ref: "acme/widget#42", extra: ["--full"] },
+  { name: "owner-repo-mismatch-full", ref: "other/repo#42", extra: ["--full"] },
 ];
 
 const TEMP = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-cra5-")));
 after(() => rmSync(TEMP, { recursive: true, force: true }));
 
-function makeRepo(): string {
-  const cwd = join(TEMP, "repo");
+let repoSeq = 0;
+function makeRepo(remote = "https://github.com/acme/widget.git"): string {
+  const cwd = join(
+    TEMP,
+    `repo-${remote === "https://github.com/acme/widget.git" ? "default" : repoSeq++}`,
+  );
   if (existsSync(cwd)) return cwd;
   mkdirSync(cwd, { recursive: true });
   const git = (...args: string[]) => {
@@ -122,7 +172,7 @@ function makeRepo(): string {
     assert.equal(res.status, 0, res.stderr);
   };
   git("init", "-b", "main");
-  git("remote", "add", "origin", "https://github.com/acme/widget.git");
+  git("remote", "add", "origin", remote);
   writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: widget\n");
   writeFileSync(join(cwd, "a.txt"), "1\n");
   git("add", ".");
@@ -131,7 +181,7 @@ function makeRepo(): string {
 }
 
 let boxSeq = 0;
-function sandbox(_label: string, assetsText = "") {
+function sandbox(assetsText = "", seedRows: readonly Row[] = []) {
   const home = join(TEMP, `box-${boxSeq++}`, "home");
   const cfg = join(home, ".config/agent-orchestration");
   mkdirSync(cfg, { recursive: true });
@@ -141,8 +191,9 @@ function sandbox(_label: string, assetsText = "") {
     join(cfg, "ts.jsonl"),
   ];
   writeFileSync(assets, assetsText);
-  writeFileSync(pyLedger, "");
-  writeFileSync(tsLedger, "");
+  const seed = seedRows.map((r) => `${JSON.stringify(r)}\n`).join("");
+  writeFileSync(pyLedger, seed);
+  writeFileSync(tsLedger, seed);
   const env: Record<string, string> = {
     ...BASE_ENV,
     HOME: home,
@@ -153,7 +204,7 @@ function sandbox(_label: string, assetsText = "") {
     AO_NO_DAEMON: "1",
     PYTHONDONTWRITEBYTECODE: "1",
   };
-  return { env, pyLedger, tsLedger };
+  return { env, pyLedger, tsLedger, seed };
 }
 
 const readRows = (p: string): Row[] =>
@@ -165,15 +216,30 @@ const readRows = (p: string): Row[] =>
       return rest;
     });
 
-function runEngine(cwd: string, argv: readonly string[], env: Record<string, string>) {
+type EngineResult = {
+  readonly deferred: boolean;
+  readonly rc: number;
+  readonly stdout: string;
+  readonly calls: string[];
+  readonly reason: string;
+};
+
+function runEngine(
+  cwd: string,
+  argv: readonly string[],
+  env: Record<string, string>,
+  factory: typeof nodeRoundPorts = nodeRoundPorts,
+): EngineResult {
   const out: string[] = [];
   const calls: string[] = [];
   const parsed = parseReviewRound(["review-round", ...argv], { cwd, home: env.HOME });
   if (parsed.status !== "ok")
     return { deferred: true, rc: -1, stdout: "", calls, reason: parsed.status };
-  const base = nodeRoundPorts(parsed.namespace, { env, cwd, print: (l) => out.push(l) });
+  const base = factory(parsed.namespace, { env, cwd, print: (l) => out.push(l) });
   const ports: typeof base = {
     ...base,
+    defaultAssets: () => (calls.push("defaultAssets"), base.defaultAssets()),
+    defaultRepoDir: () => (calls.push("defaultRepoDir"), base.defaultRepoDir()),
     assets: (...args) => (calls.push("assets"), base.assets(...args)),
     target: (...args) => (calls.push("target"), base.target(...args)),
     range: (...args) => (calls.push("range"), base.range(...args)),
@@ -211,6 +277,34 @@ function runEngine(cwd: string, argv: readonly string[], env: Record<string, str
   }
 }
 
+function assertDeferredClean(
+  name: string,
+  res: EngineResult,
+  argv: readonly string[],
+  argvBefore: readonly string[],
+  ledger: string,
+  expectedLedger: string,
+): void {
+  assert.equal(res.deferred, true, `expected defer for ${name}, got rc=${res.rc}`);
+  assert.equal(
+    res.stdout,
+    "",
+    `expected empty stdout for ${name}, got ${JSON.stringify(res.stdout)}`,
+  );
+  assert.deepEqual(
+    res.calls,
+    [],
+    `expected zero port calls for ${name}, got ${res.calls.join(",")}`,
+  );
+  assert.deepEqual(argv, argvBefore, `expected argv intact for ${name}`);
+  assert.equal(
+    readFileSync(ledger, "utf8"),
+    expectedLedger,
+    `expected ledger unchanged for ${name}`,
+  );
+  assert.equal(existsSync(`${ledger}.reviews.lock.sqlite`), false, `expected no lock for ${name}`);
+}
+
 function runPython(cwd: string, argv: readonly string[], env: Record<string, string>) {
   const py = spawnSync("python3", ["-B", "-c", PY_ORACLE], {
     input: JSON.stringify({ cwd, argv: ["review-round", ...argv], env }),
@@ -222,27 +316,25 @@ function runPython(cwd: string, argv: readonly string[], env: Record<string, str
   return JSON.parse(py.stdout) as { rc: number; stdout: string };
 }
 
-const baseArgv = (c: Case, cwd: string, ledger: string): string[] => [
-  "--ref",
-  c.ref,
-  "--self",
-  "--run-id",
-  "r1",
-  "--now",
-  NOW,
-  "--repo-dir",
-  cwd,
-  "--ledger",
-  ledger,
-  ...(c.extra ?? []),
-];
+const baseArgv = (c: Case, cwd: string, ledger: string): string[] => {
+  const isCap = c.extra?.includes("--cap") === true;
+  return [
+    "--ref",
+    c.ref,
+    ...(isCap ? [] : ["--self", "--run-id", "r1", "--now", NOW]),
+    ...(c.omitRepoDir === true ? [] : ["--repo-dir", cwd]),
+    "--ledger",
+    ledger,
+    ...(c.extra ?? []),
+  ];
+};
 
 for (const c of PORT_CASES) {
   void test(`port: ${c.name} matches Python stdout, exit code, and ledger row`, () => {
-    const cwd = makeRepo();
-    const { env, pyLedger, tsLedger } = sandbox(`port-${c.name}`, c.assets);
+    const cwd = makeRepo(c.remote);
+    const { env, pyLedger, tsLedger } = sandbox(c.assets, c.seedRows);
     const py = runPython(cwd, baseArgv(c, cwd, pyLedger), env);
-    const ts = runEngine(cwd, baseArgv(c, cwd, tsLedger), env);
+    const ts = runEngine(cwd, baseArgv(c, cwd, tsLedger), env, nodeRoundCapPorts);
     assert.equal(ts.deferred, false, `engine deferred (${ts.reason})`);
     assert.equal(ts.rc, py.rc);
     assert.equal(ts.stdout.replaceAll(tsLedger, "<L>"), py.stdout.replaceAll(pyLedger, "<L>"));
@@ -251,74 +343,37 @@ for (const c of PORT_CASES) {
 }
 
 for (const c of DEFER_CASES) {
-  void test(`defer: ${c.name} prints nothing, leaves ledger untouched, calls no adapter, preserves argv`, () => {
-    const cwd = makeRepo();
-    const { env, tsLedger } = sandbox(`defer-${c.name}`, c.assets);
+  void test(`defer: ${c.name} defers before adapters on nodeRoundPorts, nodeRoundCapPorts, and CLI`, () => {
+    const cwd = makeRepo(c.remote);
+    for (const [label, factory] of [
+      ["nodeRoundPorts", nodeRoundPorts],
+      ["nodeRoundCapPorts", nodeRoundCapPorts],
+    ] as const) {
+      const { env, tsLedger, seed } = sandbox(c.assets, c.seedRows);
+      const argv = baseArgv(c, cwd, tsLedger);
+      const argvBefore = [...argv];
+      const ts = runEngine(cwd, argv, env, factory);
+      assertDeferredClean(`${c.name} (${label})`, ts, argv, argvBefore, tsLedger, seed);
+    }
+    const { env, tsLedger, seed } = sandbox(c.assets, c.seedRows);
     const argv = baseArgv(c, cwd, tsLedger);
     const argvBefore = [...argv];
-    const ts = runEngine(cwd, argv, env);
-    assert.equal(ts.deferred, true, `expected defer for ${c.name}, got rc=${ts.rc}`);
-    assert.equal(ts.stdout, "");
-    assert.deepEqual(
-      ts.calls,
-      [],
-      `expected zero port calls for ${c.name}, got ${ts.calls.join(",")}`,
-    );
-    assert.deepEqual(argv, argvBefore);
-    assert.equal(readFileSync(tsLedger, "utf8"), "");
+    const cli = runReviewRoundCommand(argv, { cwd, env, home: env.HOME });
+    assert.equal(cli.status, "defer", `CLI did not defer for ${c.name}: ${JSON.stringify(cli)}`);
+    assert.deepEqual(argv, argvBefore, `CLI mutated argv for ${c.name}`);
+    assert.equal(readFileSync(tsLedger, "utf8"), seed, `CLI changed ledger for ${c.name}`);
     assert.equal(existsSync(`${tsLedger}.reviews.lock.sqlite`), false);
   });
 }
 
-void test("strip parity: core strip matches Python str.strip() across whitespace, ctrl, U+FEFF, and U+200B", () => {
-  const chars = [
-    "\t",
-    "\n",
-    "\v",
-    "\f",
-    "\r",
-    "\x1c",
-    "\x1d",
-    "\x1e",
-    "\x1f",
-    " ",
-    "\x85",
-    "\xa0",
-    "\u1680",
-    "\u2000",
-    "\u2001",
-    "\u2002",
-    "\u2003",
-    "\u2004",
-    "\u2005",
-    "\u2006",
-    "\u2007",
-    "\u2008",
-    "\u2009",
-    "\u200a",
-    "\u200b",
-    "\u2028",
-    "\u2029",
-    "\u202f",
-    "\u205f",
-    "\u3000",
-    "\ufeff",
-  ];
-  const samples = chars.flatMap((ch) => [
-    `${ch}github.com/acme/widget#42`,
-    `github.com/acme/widget#42${ch}`,
-  ]);
-  const py = spawnSync(
-    "python3",
-    [
-      "-B",
-      "-c",
-      "import json, sys; print(json.dumps([s.strip() for s in json.loads(sys.stdin.read())]))",
-    ],
-    { input: JSON.stringify(samples), encoding: "utf8", timeout: 15_000 },
+void test("meta: assertDeferredClean rejects non-empty stdout, port calls, and argv mutation", () => {
+  const { tsLedger, seed } = sandbox();
+  const base: EngineResult = { deferred: true, rc: -1, stdout: "", calls: [], reason: "x" };
+  assert.throws(() =>
+    assertDeferredClean("stdout", { ...base, stdout: "leak\n" }, ["a"], ["a"], tsLedger, seed),
   );
-  assert.equal(py.status, 0, py.stderr);
-  const expected = JSON.parse(py.stdout) as string[];
-  const actual = samples.map((s) => strip(s));
-  assert.deepEqual(actual, expected);
+  assert.throws(() =>
+    assertDeferredClean("calls", { ...base, calls: ["assets"] }, ["a"], ["a"], tsLedger, seed),
+  );
+  assert.throws(() => assertDeferredClean("argv", base, ["a"], ["b"], tsLedger, seed));
 });

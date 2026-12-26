@@ -71,6 +71,7 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly home: string | undefined;
   readonly isDir: (path: string) => boolean;
   readonly defaultRepoDir: () => string;
+  readonly precheck?: () => void;
   /** `report_compatibility(root, gate=True)`: it prints its warnings to `print`; the hold, else undefined. */
   readonly compatibility: (root: string, print: Print) => string | undefined;
   readonly defaultAssets: () => string;
@@ -345,6 +346,7 @@ export function runReviewRound<G>(a: Row, ports: RoundPorts<G>): number {
 }
 
 function reviewRoundCmd<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
+  ports.precheck?.();
   const root =
     a.repo_dir === undefined || a.repo_dir === null
       ? ports.defaultRepoDir()

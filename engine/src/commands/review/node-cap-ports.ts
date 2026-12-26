@@ -227,7 +227,7 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
     ...base,
     compatibility: (root) => (
       deferCapFlags(a),
-      deferUnsupportedRef(a, rev.cleanRef, rev.strip),
+      deferUnsupportedRef(a, rev.cleanRef, rev.strip, { env: o.env, ap: base.defaultAssets, root }),
       rev.compatibility(root)
     ),
     cap: (turn) => rev.capTurn(turn, nodeCapDecideHooks(turn, o)),

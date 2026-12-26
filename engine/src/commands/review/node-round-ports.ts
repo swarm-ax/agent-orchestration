@@ -30,10 +30,14 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     defaultAssets: ap,
     defaultLedger: ledgerFor,
     isDir: (p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() === true,
-    defaultRepoDir: () => h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd),
+    precheck: () => io.deferUnsupportedRef(a, ad.cleanRef, ad.strip),
+    defaultRepoDir: () => (
+      io.deferUnsupportedRef(a, ad.cleanRef, ad.strip),
+      h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd)
+    ),
     compatibility: (root) => (
       h.deferUnsupportedFlags(a),
-      io.deferUnsupportedRef(a, ad.cleanRef, ad.strip),
+      io.deferUnsupportedRef(a, ad.cleanRef, ad.strip, { env, ap, root }),
       ad.compatibility(root)
     ),
     assets: (p) => (last = h.readAssetsFile(p)),

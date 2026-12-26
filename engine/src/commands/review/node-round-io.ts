@@ -118,14 +118,23 @@ export function deferUnsupportedRef(
   a: h.Row,
   pyClean: (s: string) => string | null,
   pyStrip: (s: string) => string,
+  precheck?: { readonly env: h.Env; readonly ap: () => string; readonly root?: string },
 ): void {
   if (!h.isStr(a.ref) || pyStrip(a.ref) === "") return;
   const raw = a.ref;
   const clean = pyClean(pyStrip(raw));
   if (clean === null) return h.defer("the ref has no ledger key");
-  if (portedLocalRef(raw, clean) !== undefined || portedForgeRef(raw, pyStrip) !== undefined)
-    return;
-  h.defer("non-local ref_identity needs Python");
+  const isLocal = portedLocalRef(raw, clean) !== undefined;
+  const parsedForge = isLocal ? undefined : portedForgeRef(raw, pyStrip);
+  if (!isLocal && parsedForge === undefined) return h.defer("non-local ref_identity needs Python");
+  if (parsedForge !== undefined && a.full === true)
+    return h.defer("--full forge ref advisory needs Python");
+  if (precheck !== undefined) {
+    // Validate alias closure and fetch remotes before any adapter port runs (F2a/F2b).
+    repoAliases(h.readAssetsFile(precheck.ap()).map);
+    if (parsedForge !== undefined && precheck.root !== undefined)
+      h.fetchedRepositories({ cwd: precheck.root, env: precheck.env });
+  }
 }
 export function decorateLocal(
   row: h.Row,
