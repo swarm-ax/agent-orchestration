@@ -68,9 +68,10 @@ export function missingTarget(o: Env, root: string, a: ld.LandArgs): string {
 
 function validOption(key: string, name: string, v: f.PyJson): boolean {
   if (key === "Review-options") return rev.REVIEW_OPTION_CHECKS[name]?.(v) === true;
+  const integer = typeof v === "number" && Number.isInteger(v) && v <= 2 ** 31 - 1;
   if (key === "Worktrees") {
     if (name === "retire") return v === "advise" || v === "auto" || v === "off";
-    return typeof v === "number" && v >= 0;
+    return integer && v >= 0;
   }
   if (name === "usage_enabled") return typeof v === "boolean";
   if (name === "daily_min_ratio") {
@@ -78,26 +79,38 @@ function validOption(key: string, name: string, v: f.PyJson): boolean {
     return typeof ratio === "number" && ratio >= 0 && ratio <= 1;
   }
   if (["usage_max_rows", "usage_source_bytes", "daily_min_baseline_rows"].includes(name))
-    return typeof v === "number" && v > 0;
+    return integer && v > 0;
   return false;
+}
+
+// highRiskRules splits at every semicolon. Each fragment must stand on its own.
+function standalone(value: string): boolean {
+  let [paren, bracket, tick] = [0, 0, false];
+  for (const c of value) {
+    if (c === "`") tick = !tick;
+    if (tick) continue;
+    if (c === "(") paren++;
+    if (c === ")") paren--;
+    if (c === "[") bracket++;
+    if (c === "]") bracket--;
+    if (paren < 0 || bracket < 0) return false;
+  }
+  return !tick && paren === 0 && bracket === 0;
 }
 
 function riskRules(raw: string): ld.Json {
   const k = "High risk";
   const rules = rev.highRiskRules(raw);
   for (const { kind, value } of rules) {
-    if (!value || value.includes("\\") || value.includes("{") || value.includes("}"))
-      return defer(k);
+    if (!value || !standalone(value)) return defer(k);
     if (kind === "class") continue;
-    if (
-      value.startsWith("/") ||
-      value.includes("..") ||
-      value.includes("***") ||
-      value.includes(":")
-    )
+    if (p9a.INVALID_RISK_PATH.test(value) || (kind === "source" && rev.hasGlobMagic(value)))
       return defer(k);
-    if (kind === "source" && rev.hasGlobMagic(value)) return defer(k);
-    if (kind === "glob") rev.globRegExp(value);
+    try {
+      if (kind === "glob") rev.globRegExp(value);
+    } catch {
+      return defer(k);
+    }
   }
   return rules;
 }
@@ -121,18 +134,7 @@ function skillRequirement(raw: string): string {
 
 function extendedField(k: string, raw: string): ld.Json {
   if (k === "High risk") return riskRules(raw);
-  if (k === "Owner-language") {
-    const parts = raw.split("-");
-    const valid = parts.every(
-      (s, i) =>
-        s.length <= 8 &&
-        s.length >= (i === 0 ? 2 : 1) &&
-        Array.from(s.toLowerCase()).every(
-          (c) => (c >= "a" && c <= "z") || (i > 0 && c >= "0" && c <= "9"),
-        ),
-    );
-    return valid ? raw : defer(k);
-  }
+  if (k === "Owner-language") return p9a.OWNER_LANGUAGE.test(raw) ? raw : defer(k);
   if (k === "Skill-version") return skillRequirement(raw);
   if (k === "Merged-result check") {
     let value: ld.Json;

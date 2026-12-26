@@ -65,6 +65,8 @@ export function stopHold(a: Ns, gt: GateLike, s: ld.LandingStop, fb: string, em?
 }
 
 export type GateLike = {
+  repo?: Str;
+  inputs?: Ns;
   landingDecision: unknown;
   deferReminder: (fn: () => string | readonly string[] | null, prefix?: string) => void;
   hold: (r: string, act?: Str, rec?: boolean, em?: Emit) => number;
@@ -227,7 +229,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       findings: { rebasedResolutionAction: () => defer("r"), recoveryCommands: (q) => rec(rc, q) },
     },
   });
-  pre.gateInputs = res.gateInputs;
+  pre.gate.inputs = pre.gateInputs = res.gateInputs;
   for (const l of res.lines) em(l);
   return res.kind !== "hold" ? res.evidence : stopHold(a, pre.gate, res.stop, "review", em);
 }

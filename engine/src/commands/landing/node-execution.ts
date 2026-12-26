@@ -11,6 +11,8 @@ import { optStr, orchCommand, type LandArgs } from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import * as nf from "./node-forge.ts";
 
+export const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
+export const INVALID_RISK_PATH = pythonRegex(String.raw`^[/~]|[{},\\]|\s|\.\.|\*\*\*|:|\[\]|\]\(`);
 const URL_KEY = pythonRegex(String.raw`\Ahttps?:-`, "i");
 const FIX_TAIL =
   ' --from-report "$REVIEW_REPORT_FILE" --run-id "$REVIEW_RUN_ID"' +
@@ -224,7 +226,8 @@ export function nodeLineageWriter(
     if (path.kind !== "path" || path.path.endsWith(".lock.sqlite"))
       return off("state-store-unavailable");
     const opened = state.openOrCreateLineageStore(path.path, { busyTimeoutMs: 750 });
-    if (opened.kind !== "ok") return off(opened.reason);
+    if (opened.kind !== "ok")
+      return off(opened.reason === "unsafe-dir" ? "state-store-unavailable" : opened.reason);
     try {
       pruneLineageIfDue(opened.store, Date.now());
     } catch {

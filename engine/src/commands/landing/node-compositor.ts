@@ -61,14 +61,14 @@ export function nodeCompositorPorts(
     return rio.reviewWriter(lp, sa, { env: o.env, skillVersion: rh.installedVersion() });
   };
   const makeGate = (a: Ns, lp: string, as: rh.RoundAssets, dir: string) => {
-    const [grants, gi] = [new Map<string, rio.forge.PyJson>(), {} as Ns];
+    const grants = new Map<string, rio.forge.PyJson>();
     const [{ id, ref }, ports] = [ld.gateKey(a), rio.nodeGatePorts(lp, as, o.env, o.cwd, o.out)];
     const g = (): rio.Gate => ({
       gate: id,
       label: typeof ref === "string" ? ref : null,
-      repo: () => ld.repoKey(dir),
+      repo: () => gate.repo ?? ld.repoKey(dir),
       now: () => rio.parseStamp(rh.nowIso(a["now"])),
-      inputs: () => f.toPy(gi as ld.JsonObject),
+      inputs: () => (gate.inputs ? f.toPy(gate.inputs as ld.JsonObject) : null),
       retryAfter: null,
       grants,
     });
@@ -80,9 +80,12 @@ export function nodeCompositorPorts(
       if (act) emit(`action: ${action}`);
       return 3;
     };
-    const recordPassed = () => rio.recordGate(ports, g(), null);
+    const recordPassed = () => {
+      gate.lastReason = null;
+      rio.recordGate(ports, g(), null);
+    };
     const gate: NodeGate = { ...G0, deferReminder: () => undefined, hold, recordPassed };
-    return { gate, grants, gi };
+    return { gate, grants };
   };
   const ctxOf = (c: Ctx): nr.RC => {
     const [a, pre, pol] = [c[0], c[1] as NodePre, c[2] as NodePol];
@@ -140,13 +143,15 @@ export function nodeCompositorPorts(
       const [ap, lp] = [apOf(a), ledgerOf(a)];
       const [as, lr] = [rh.readAssetsFile(ap), files.realpath(lp)];
       p9a.minimalIdentityRouter(as.map, null);
-      const repoDir = ld.named(a, "repo") ? f.expandUser(String(a["repo"]), o.env) : dirOf(a);
+      const dir = exp(ld.optStr(a, "repo") ?? ".");
       const read = (x: ld.LandArgs) => (existsSync(apOf(x)) ? readFileSync(apOf(x), "utf8") : "");
       const decided = { decided: as.text, read };
-      const { gate, grants, gi } = makeGate(a, lp, as, repoDir);
-      const dirOk = statSync(repoDir, { throwIfNoEntry: false })?.isDirectory() === true;
+      const { gate, grants } = makeGate(a, lp, as, dir);
+      const dirOk = statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
       const argStop = ld.preflightArgumentsStop(a, lr, dirOk);
       if (argStop !== undefined) return nr.stopHold(a, gate, argStop, "preflight");
+      const repoDir = dirOf(a);
+      gate.repo = ld.repoKey(repoDir);
       let pfObj: rio.forge.LandingPreflight | null = null;
       const closing = opts.closing ?? nr.defaultClosing(envO, lp, repoDir, true);
       const onPrepared = (pf: rio.forge.LandingPreflight) => void (pfObj = pf);
@@ -166,7 +171,7 @@ export function nodeCompositorPorts(
       const [catalogPath, assets] = [ld.optStr(a, "catalog") ?? "", as.map];
       const m1 = { gate, replay: res.replay, clearing, item, prepared, li: res, repoDir };
       const m2 = { assetsPath: ap, catalogPath, ledgerPath: lp, assets, decidedAssets: decided };
-      return { ...m1, ...m2, closing, landingPreflight: pfObj, grants, gateInputs: gi };
+      return { ...m1, ...m2, closing, landingPreflight: pfObj, grants, gateInputs: {} };
     },
     landingPolicy: (a, basePre) => {
       const pre = basePre as NodePre;
@@ -179,6 +184,7 @@ export function nodeCompositorPorts(
       const p2 = { receiptMode: li.receiptMode, localTip: li.localTip, loaded: li.loaded, facts };
       const res = ld.landingPolicy({ ...p1, ...p2 });
       if ("rc" in res) return nr.stopHold(a, pre.gate, res, "policy");
+      pre.gate.repo = res.repo ?? pre.gate.repo ?? null;
       return { assets, repo: res.repo, ledgerPath, lp: res, parsed: policy } satisfies NodePol;
     },
     precheck: (ctx) => {
