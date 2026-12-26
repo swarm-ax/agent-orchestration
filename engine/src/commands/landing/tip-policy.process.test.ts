@@ -73,3 +73,7 @@ void test("invalid and uncertain fields defer rather than accepting invalid poli
 void test("the repository policy shape matches Python at the committed tip", () => {
   compare(readFileSync(join(root, ".agents/orchestration.md"), "utf8"));
 });
+
+void test("retro lane named __proto__ survives parsing", () => {
+  compare('- Retro lanes: {"__proto__":"direct"}');
+});
