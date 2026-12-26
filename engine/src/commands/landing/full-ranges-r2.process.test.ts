@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { test } from "node:test";
+
+import { ref, findings, setup } from "./full-range-fixture.process.test.ts";
+import { cleanRow } from "./node-compositor-fixture.test.ts";
+
+const four = '- Review-options: {"max_rounds":4}\n';
+void test("R2 implementation receipt requires a qualified clean review even at low risk", (t) => {
+  const { base, commit, first, run } = setup(t, four);
+  const head = commit("tip");
+  const wide = cleanRow(ref, base, head, "wide");
+  const author = {
+    event: "implementation",
+    ref,
+    repo: "demo",
+    base,
+    head,
+    role: "implementer",
+    provider: "prov-a",
+    model: "alpha-one",
+    family: "alpha",
+    effort: "high",
+  };
+  const { actual, py } = run([
+    author,
+    wide,
+    { ...first, ...findings },
+    { ...wide, run_id: "late" },
+  ]);
+  assert.equal(py.exitCode, 3, py.stdout);
+  assert.ok(py.stdout.includes("review findings: one"), py.stdout);
+  assert.deepEqual(actual, { status: "defer", reason: "review qualification" });
+});
+void test("R2 shallow history cannot carry a matching tree", (t) => {
+  const { git, first, run, base, repo } = setup(t);
+  git("commit", "--allow-empty", "-qm", "carry");
+  writeFileSync(repo + "/.git/shallow", base + "\n");
+  const { actual, py } = run([first]);
+  assert.equal(py.exitCode, 3, py.stdout);
+  assert.equal(actual.status, "defer");
+});
+void test("R2 prior head order ignores the same head reviewed on another base", (t) => {
+  const { base, head, commit, parity } = setup(t, four);
+  const older = commit("older"),
+    prior = commit("prior");
+  commit("tip");
+  parity(
+    [
+      cleanRow(ref, base, older, "one"),
+      cleanRow(ref, base, prior, "two"),
+      cleanRow(ref, head, older, "three"),
+    ],
+    3,
+    base,
+    "--delta-from " + prior,
+  );
+});
+void test("R2 nonlinear delta with unresolved findings defers even without chaining", (t) => {
+  const { first, git, commit, run } = setup(
+    t,
+    '- Review-options: {"chain_automatic_merges":false}\n',
+  );
+  git("checkout", "-qb", "side");
+  const side = commit("side");
+  git("checkout", "-q", "feat");
+  commit("more");
+  git("merge", "-q", "--no-ff", side, "-m", "merge");
+  const { actual, py } = run([{ ...first, ...findings }]);
+  assert.equal(py.exitCode, 3, py.stdout);
+  assert.equal(actual.status, "defer");
+});
+void test("R2 one different base replaces all inherited delta commands", (t) => {
+  const { base, head, commit, first, parity } = setup(t, four);
+  const mid = commit("mid"),
+    tip = commit("tip");
+  parity(
+    [
+      cleanRow(ref, base, tip, "wide"),
+      { ...first, ...findings },
+      { ...cleanRow(ref, head, mid, "inner"), ...findings },
+    ],
+    3,
+    base,
+    "review findings:",
+  );
+});
