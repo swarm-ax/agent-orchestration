@@ -468,3 +468,35 @@ void test("R2-F1: symlinked assets.yaml (stow/home-manager) derives lineage.db f
     chmodSync(sharedStore, 0o700);
   }
 });
+
+void test("directory inputs accept trailing slashes and the root while filenames remain strict", () => {
+  const { home } = makeHome("directory-inputs");
+  const env = { HOME: home };
+  for (const storeRoot of [home + "/", ".", home + "/."]) {
+    assert.deepEqual(resolveLineageStorePath({ env, cwd: home, storeRoot }), {
+      kind: "path",
+      path: join(home, "lineage.db"),
+      derived: true,
+    });
+  }
+  const root = resolveLineageStorePath({ env, assetsPath: "/assets.yaml" });
+  assert.ok(root.kind === "path" || root.kind === "unsafe-dir");
+  assert.equal(root.path, "/lineage.db");
+  assert.throws(() => resolveLineageStorePath({ env, stateDb: home + "/" }));
+});
+void test("unrelated inaccessible passwd home does not block an isolated ledger", () => {
+  const { home } = makeHome("isolated-ledger");
+  const denied = join(ROOT, "denied-passwd");
+  mkdirSync(denied, { mode: 0 });
+  try {
+    const ledgerPath = join(home, "ledger.jsonl");
+    for (const osHome of [denied, join(denied, "nested")]) {
+      assert.deepEqual(
+        resolveLineageStorePath({ env: { HOME: home }, ledgerPath, osHomedir: () => osHome }),
+        { kind: "path", path: join(home, "lineage.db"), derived: true },
+      );
+    }
+  } finally {
+    chmodSync(denied, 0o700);
+  }
+});
