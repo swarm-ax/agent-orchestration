@@ -79,6 +79,8 @@ export function usableModels(
   available: readonly string[] | undefined,
   now: Now,
   floor = 0,
+  // A caller that stripped provider aliases must retain their lookup for wildcard grants.
+  poolId?: Context["canonical"],
 ): readonly CatalogModel[] | undefined {
   checkView(assets);
   if (available === undefined) return undefined;
@@ -96,7 +98,7 @@ export function usableModels(
     now,
     resolve,
     access: standingEmergencyAccess(assets, catalog, now),
-    canonical,
+    canonical: poolId ?? canonical,
     avoid: avoidMatch(assets, resolve),
   };
   const models = candidateModels(context, available, floor);

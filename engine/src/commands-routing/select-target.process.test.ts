@@ -28,6 +28,7 @@ const git = (b: Box, ...args: string[]) =>
 type Example = {
   name: string;
   policy?: string;
+  emergency?: { target: string; provider: string };
   path?: string;
   final?: "open" | "reserved" | "absent";
   floor?: boolean;
@@ -63,6 +64,24 @@ function checkout(b: Box, spec: Example) {
   git(b, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   return { base: spec.stale === true ? fork : tip, head };
 }
+function checkEmergency(spec: Example, expected: ReturnType<typeof taken>) {
+  const grant = spec.emergency;
+  if (grant && spec.exit === 2)
+    assert.deepEqual(
+      expected.rows.map((r) => (r as Record<string, unknown>)["event"]),
+      ["gate"],
+    );
+  else if (grant) {
+    const row = expected.rows[0] as Record<string, unknown> | undefined;
+    assert.ok(row);
+    assert.ok(String(row["rung"]).startsWith(grant.provider + ":gpt-6-3-astra@"));
+    assert.deepEqual(row["candidates"], [row["rung"]]);
+    if (spec.final) {
+      assert.deepEqual(row["review_families"], ["anthropic", "openai"]);
+      assert.deepEqual(row["usable_review_families"], ["anthropic", "openai"]);
+    }
+  }
+}
 function exercise(b: Box, spec: Example) {
   const { base, head } = checkout(b, spec);
   const { ref_identity } = provenRound(0);
@@ -76,6 +95,13 @@ function exercise(b: Box, spec: Example) {
   };
   const start = spec.final && spec.final !== "absent" ? jsonLine(cap) : "";
   writeFileSync(b.ledger, start);
+  const grant = spec.emergency;
+  if (grant)
+    writeFileSync(
+      b.env.assetsPath,
+      readFileSync(b.env.assetsPath, "utf8") +
+        `    aliases: [route]\npreferences:\n  approved_emergency: ["${grant.target}:*"]\n`,
+    );
   const args = [
     ...(spec.implicit === true ? [] : ["--role", "reviewer"]),
     "--ref",
@@ -88,7 +114,7 @@ function exercise(b: Box, spec: Example) {
     "--risk",
     spec.risk ?? "low",
     "--available",
-    offers,
+    grant ? "claude:claude-opus-5-5," + grant.provider + ":gpt-6-3-astra" : offers,
     "--base",
     base,
     "--head",
@@ -107,6 +133,7 @@ function exercise(b: Box, spec: Example) {
   );
   if (spec.marker !== undefined) assert.ok(p.stdout.includes(spec.marker), p.stdout);
   const expected = taken(b, start, { exit: p.status, stdout: p.stdout, stderr: p.stderr });
+  checkEmergency(spec, expected);
   if (spec.race === true)
     b.env.selectHooks = {
       beforeLock: () => git(b, "update-ref", "refs/remotes/origin/main", head),
@@ -216,3 +243,28 @@ const examples: Example[] = [
 ];
 for (const spec of examples)
   await test("select target " + spec.name, () => fixture((b) => exercise(b, spec)));
+
+for (const target of ["route", "codex"])
+  for (const provider of ["route", "codex"])
+    for (const final of [false, true])
+      for (const exclude of [false, true]) {
+        const name = `emergency ${target}:* via ${provider} final=${final} exclude=${exclude}`;
+        await test(name, () =>
+          fixture((b) =>
+            exercise(b, {
+              name,
+              policy: high,
+              risk: "high",
+              emergency: { target, provider },
+              ...(exclude
+                ? {
+                    extra: ["--exclude-provider", provider],
+                    exit: 2,
+                    reason: "target needs an independent reviewer",
+                  }
+                : {}),
+              ...(final ? { final: "open" } : {}),
+            }),
+          ),
+        );
+      }

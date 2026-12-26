@@ -383,3 +383,62 @@ for (const [role, args] of [
       assert.deepEqual(n, { kind: "handled", exitCode: 0, stdout: p.stdout, stderr: p.stderr });
     }),
   );
+
+for (const edge of ["Unicode pool", "compact offset", "ordinary pool"]) {
+  await test("C6 decision for " + edge, () =>
+    fixture((b, path) => {
+      const cached = readDiscoveryCache(path);
+      assert.ok(cached);
+      if (edge === "compact offset")
+        writeFileSync(
+          b.env.assetsPath,
+          readFileSync(b.env.assetsPath, "utf8").replace(
+            "codex\n    status: ok",
+            'codex\n    status: exhausted\n    exhausted_until: "2020-01-01T00:00:00+0000"',
+          ),
+        );
+      writeDiscoveryCache(
+        path,
+        buildDiscoveryCache({
+          harness: "t3",
+          source: "file",
+          providers: cached.providers.map((p) =>
+            edge === "Unicode pool" && p.id === "codex" ? { ...p, id: "café" } : p,
+          ),
+          assets: tryLoadAssetsMap(b.env.env, b.work, b.env.assetsPath),
+          now: new Date(),
+        }),
+      );
+      const args = [...review, sibling];
+      let locks = 0;
+      b.env.selectHooks = {
+        beforeLock: () => {
+          locks++;
+        },
+      };
+      if (edge === "ordinary pool") compare(b, args, "c6", sibling);
+      else {
+        const before = readFileSync(b.ledger, "utf8");
+        resetWrite();
+        const result = runSelect(args, b.env);
+        assert.deepEqual(result, {
+          kind: "defer",
+          reason:
+            edge === "Unicode pool"
+              ? "reviewer selection: a non-ASCII value needs Python casefold"
+              : "reviewer selection: a timestamp has an unusual form",
+        });
+        silent(b, args, before);
+        const fallback = pythonSelect(b, args);
+        assert.equal(fallback.status, 0, fallback.stdout + fallback.stderr);
+        assert.ok(fallback.stdout.includes("use a fresh review context"), fallback.stdout);
+        assert.equal(
+          taken(b, before, { exit: 0, stdout: fallback.stdout, stderr: fallback.stderr }).rows
+            .length,
+          1,
+        );
+      }
+      assert.equal(locks, 0);
+    }),
+  );
+}

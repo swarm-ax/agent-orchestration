@@ -17,13 +17,15 @@ function independent(
   target: ReturnType<typeof readTarget>["target"],
 ) {
   const { catalog, now } = host;
-  const { assets, shared } = viewed(host.assets, host.rows);
+  const { assets, shared, poolId } = viewed(host.assets, host.rows);
   const discovery = (call.discovery ?? call.available).map(shared);
   const author =
     models.resolveImplementer(catalog, call.implementer) ?? deferNow("unknown implementer");
   const floor = models.authorFloor(catalog, assets, call.implementer, call.risk, call.complexity);
   const exposed = models.families(models.exposedModels(catalog, assets, discovery));
-  const usable = models.families(models.usableModels(catalog, assets, discovery, now, floor));
+  const usable = models.families(
+    models.usableModels(catalog, assets, discovery, now, floor, poolId),
+  );
   const same = sameFamilyAllowed(
     options.cross_family_high_risk,
     options,
