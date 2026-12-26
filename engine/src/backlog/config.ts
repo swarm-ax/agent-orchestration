@@ -1,8 +1,9 @@
+import { repoAliases, repoKey, type Aliases } from "../commands/landing/identity.ts";
 import { preference } from "../core/assets.ts";
 import { isWholeDecimal, markDecimal } from "../core/yaml-decimals.ts";
 import { parseYaml, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { UnsupportedBacklog } from "./identity.ts";
+import { forgeRepo, UnsupportedBacklog } from "./identity.ts";
 
 const defaults = { recurrence: 3, blocking: 4, severity: 2, reach: 1 };
 const bands = { P0: 20, P1: 10, P2: 5 };
@@ -108,7 +109,8 @@ function policyMap(value: unknown, spellings: unknown): YamlMap | null {
   return map;
 }
 
-function projectPriority(text: string): YamlMap | null {
+function projectPriority(text: string, strict = false): YamlMap | null {
+  if (text === "") return new Map();
   let depth = 0;
   const spellings = text.replaceAll(jsonToken, (token) => {
     if (token.startsWith('"')) return token;
@@ -129,6 +131,10 @@ function projectPriority(text: string): YamlMap | null {
     throw error;
   }
   const levels = project?.get("thresholds");
+  if (strict) {
+    requireKeys(project ?? undefined, priorityKeys);
+    requireKeys(levels, Object.keys(bands));
+  }
   if (levels instanceof Map)
     for (const key of levels.keys()) if (!Object.hasOwn(bands, key)) levels.delete(key);
   return project;
@@ -181,14 +187,19 @@ function setPriority(cfg: PriorityConfig, source: YamlMap): boolean {
 
 /** Accept original assets YAML and the Priority field's original JSON to preserve numerals. */
 export function priorityConfig(assetsText = "", priorityJson = ""): PriorityConfig {
+  return readPriority(
+    preference(configuration(assetsText) ?? new Map(), "priority"),
+    configuration(priorityJson, true),
+  );
+}
+
+function readPriority(local: YamlValue | undefined, project: YamlMap | null): PriorityConfig {
   const cfg: PriorityConfig = {
     enabled: true,
     defaultReach: "repo",
     skillReach: 2,
     thresholds: { ...bands },
   };
-  const local = preference(configuration(assetsText) ?? new Map(), "priority");
-  const project = configuration(priorityJson, true);
   const validLocal = !(local instanceof Map) || setPriority(cfg, local);
   const validProject = project !== null && validRawPriority(project) && setPriority(cfg, project);
   const { P0, P1, P2 } = cfg.thresholds;
@@ -232,7 +243,10 @@ function preferredInt(
 
 /** Accept original assets YAML so integer-only preferences retain their scalar type. */
 export function backlogPreferences(assetsText = ""): Preferences {
-  const assets = configuration(assetsText) ?? new Map();
+  return readPreferences(configuration(assetsText) ?? new Map());
+}
+
+function readPreferences(assets: YamlMap): Preferences {
   const backlog = preference(assets, "backlog");
   const board = preference(assets, "board");
   const weights = { ...defaults },
@@ -261,4 +275,66 @@ function preferenceOr(backlog: YamlValue | undefined, key: string, fallback: num
   if (!(backlog instanceof Map)) return fallback;
   const value = backlog.get(key);
   return positive(value) ? value : fallback;
+}
+
+const priorityKeys = ["enabled", "default_reach", "skill_reach", "thresholds"];
+const preferenceKeys = new Map([
+  ["", ["preferences"]],
+  ["preferences", ["backlog", "board", "ledger", "priority", "retro"]],
+  [
+    "backlog",
+    "weights half_life_days blocking_window_days signal_dedup_hours auto_signal_threshold".split(
+      " ",
+    ),
+  ],
+  ["backlog.weights", Object.keys(defaults)],
+  ["board", ["forge_cache_ttl_seconds", "forge_batch_size"]],
+  ["ledger", ["repo_aliases"]],
+  ["priority", priorityKeys],
+  ["priority.thresholds", Object.keys(bands)],
+  ["retro", ["upstream_auto"]],
+]);
+
+function requireKeys(value: YamlValue | undefined, keys: readonly string[]): void {
+  if (value instanceof Map && [...value.keys()].some((key) => !keys.includes(key)))
+    throw new UnsupportedBacklog("unknown backlog configuration key");
+}
+
+/** Parse each source once, retaining the syntax Python uses to distinguish ints from floats. */
+export function admitBacklogConfig(assetsText: string): {
+  aliases: Aliases;
+  routes: Map<string, string>;
+  prefs: Preferences;
+  global: PriorityConfig;
+  project: (source: string) => PriorityConfig;
+} {
+  const assets = configuration(assetsText) ?? new Map<string, YamlValue>();
+  for (const [key, keys] of preferenceKeys) {
+    requireKeys(
+      key === "" ? assets : key === "preferences" ? assets.get(key) : preference(assets, key),
+      keys,
+    );
+  }
+  const local = preference(assets, "priority");
+  const aliases = repoAliases(assets);
+  return {
+    aliases,
+    routes: configuredRoutes(preference(assets, "retro.upstream_auto"), aliases),
+    prefs: readPreferences(assets),
+    global: readPriority(local, new Map()),
+    project: (source: string) => readPriority(local, projectPriority(source, true)),
+  };
+}
+
+function configuredRoutes(value: YamlValue | undefined, aliases: Aliases): Map<string, string> {
+  const canonical = new Map([...aliases].map(([key, name]) => [key.toLowerCase(), name]));
+  const routes = new Map<string, string>();
+  if (Array.isArray(value))
+    for (const entry of value) {
+      const repo = forgeRepo(typeof entry === "string" ? entry : null);
+      if (repo === null) return new Map();
+      const key = repoKey(repo);
+      routes.set("skill:" + key, canonical.get(key) ?? key);
+    }
+  return routes;
 }

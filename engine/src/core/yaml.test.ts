@@ -49,3 +49,11 @@ await test("pythonNumerals reads only unquoted numbers as Python does", () => {
   ]);
   assert.ok(Object.is(read("-0.0"), -0));
 });
+
+void test("bounds nested flow and block YAML before descending", () => {
+  const flow = "[".repeat(1000) + "0" + "]".repeat(1000);
+  const block = Array.from({ length: 150 }, (_, level) => " ".repeat(level) + "x:").join("\n");
+  assert.throws(() => parseYaml("extension: " + flow), new RangeError("YAML nesting is too deep"));
+  assert.throws(() => parseYaml(block), new RangeError("YAML nesting is too deep"));
+  assert.deepEqual(parseYaml("extension: [[0]]"), new Map([["extension", [[0]]]]));
+});
