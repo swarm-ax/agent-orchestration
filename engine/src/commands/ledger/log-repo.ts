@@ -1,6 +1,8 @@
 // `_log_repo` without `--repo`, for the plain cases only: a `Repo-name` in the repository policy,
 // else the last segment of a credential-free `origin` URL. Everything else defers.
-import { basename, join } from "node:path";
+import { accessSync, constants, realpathSync } from "node:fs";
+import { isIPv6 } from "node:net";
+import { basename, dirname, join } from "node:path";
 
 import {
   hasDroppedGitStateEnv,
@@ -11,8 +13,10 @@ import {
   type Policy,
   type PolicyRead,
 } from "../../core/entry.ts";
+import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { readBounded } from "../ops/files.ts";
+import { aliasRepo, repoKey, validRepoName, type Aliases } from "../landing/identity.ts";
+import { fromCwd, readBounded } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
@@ -53,9 +57,7 @@ export function toplevel(where: Where): string | undefined {
   return found.code === 0 && path !== "" ? path : undefined;
 }
 
-/** The repository policy of the checkout (or of `cwd` outside one); any diagnostic defers. */
-export function checkoutPolicy(where: Where): Policy {
-  const root = toplevel(where) ?? where.cwd;
+function policyAt(root: string): Policy {
   const read: PolicyRead = (file) => {
     const path = join(root, file);
     if (isAbsent(path)) return undefined;
@@ -65,6 +67,16 @@ export function checkoutPolicy(where: Where): Policy {
   };
   const policy = loadPolicy(root, read);
   return policy.errors.length === 0 ? policy : deferNow("repository policy needs Python");
+}
+
+/** The repository policy of the checkout (or of `cwd` outside one); any diagnostic defers. */
+export function checkoutPolicy(where: Where, preferDirectory = false): Policy {
+  const root = toplevel(where) ?? where.cwd;
+  if (preferDirectory && root !== where.cwd) {
+    const local = policyAt(where.cwd);
+    if (local.found) return local;
+  }
+  return policyAt(root);
 }
 
 /** The repository key of a row when `--repo` is absent. */
@@ -92,6 +104,77 @@ function originRepo(where: Where, alias: (name: string) => string): string {
   return REPO.test(name) && (alias(name) !== name || !SUSPICIOUS.test(name))
     ? alias(name)
     : deferNow(DERIVE);
+}
+
+const URL_SCHEME = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9+.-]*://([^/?#]*)`);
+const URL_SUFFIX = pythonRegex(String.raw`[?#].*$`);
+const SCP_AUTHORITY = pythonRegex(String.raw`^[^/\\]+?:(?![/\\])`);
+const BRACKETED_HOST = pythonRegex(String.raw`^\[([^\[\]]+)\](?::[^\[\]]*)?\Z`);
+const IP_FUTURE = pythonRegex(String.raw`^v[0-9a-fA-F]+\..+\Z`);
+const NON_ASCII = pythonRegex(String.raw`[^\x00-\x7f]`);
+
+/** `urlsplit(raw).path` for ordinary authorities, or the path of an SCP-style remote. */
+function reviewOriginPath(raw: string): string {
+  if (NON_ASCII.test(raw)) deferNow("non-ASCII remote origin needs Python");
+  if (!raw.includes("://")) return raw.replace(SCP_AUTHORITY, "");
+  const clean = raw.replaceAll("\t", "").replaceAll("\r", "").replaceAll("\n", "");
+  const authority = URL_SCHEME.exec(clean);
+  const netloc = authority?.[1] ?? "";
+  if (netloc.includes("[") !== netloc.includes("]")) return "";
+  if (netloc.includes("[")) {
+    const hostStart = netloc.lastIndexOf("@") + 1;
+    const host = BRACKETED_HOST.exec(netloc.slice(hostStart))?.[1];
+    if (host === undefined || netloc.indexOf("[") !== hostStart || netloc.indexOf("]") < hostStart)
+      deferNow("Python's version decides a malformed bracketed remote host");
+    if (!isIPv6(host) && !IP_FUTURE.test(host)) return "";
+  }
+  return clean.slice(authority?.[0].length ?? 0).replace(URL_SUFFIX, "");
+}
+
+function reviewRepoName(path: string, aliases: Aliases): string | undefined {
+  if (NON_ASCII.test(path)) deferNow("non-ASCII repository path needs Python");
+  const last = repoKey(path);
+  const name = last.endsWith(".git") ? last.slice(0, -4) : last;
+  const alias = aliases.get(name);
+  if (alias !== undefined) return alias;
+  return name === "" || name === "unknown" || name.startsWith(".") || WORKTREE.test(name)
+    ? undefined
+    : name;
+}
+
+function reviewRemoteRepo(where: Where, aliases: Aliases): string | undefined {
+  const remote = git(where, ["config", "--get", "remote.origin.url"]);
+  if (remote.code !== 0) return undefined;
+  const path = reviewOriginPath(strip(remote.stdout));
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    return deferNow("invalid remote origin escape needs Python");
+  }
+  return reviewRepoName(decoded, aliases);
+}
+
+function reviewCommonRepo(where: Where, aliases: Aliases): string | undefined {
+  const common = git(where, ["rev-parse", "--git-common-dir"]);
+  if (common.code !== 0) return undefined;
+  const raw = strip(common.stdout);
+  if (raw === "") return undefined;
+  let path: string;
+  try {
+    path = realpathSync.native(fromCwd(where.cwd, raw));
+    accessSync(path, constants.R_OK | constants.X_OK);
+  } catch {
+    return undefined;
+  }
+  return reviewRepoName(basename(path).startsWith(".") ? dirname(path) : path, aliases);
+}
+
+/** Checkout identity for a review receipt, resolved independently of any explicit name. */
+export function reviewCheckoutRepo(where: Where, aliases: Aliases): string | undefined {
+  const named = checkoutPolicy(where, true).fields.get("Repo-name");
+  if (named !== undefined && validRepoName(named)) return aliasRepo(named, aliases) ?? named;
+  return reviewRemoteRepo(where, aliases) ?? reviewCommonRepo(where, aliases);
 }
 
 /**
