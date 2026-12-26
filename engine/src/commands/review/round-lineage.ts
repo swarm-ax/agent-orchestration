@@ -130,97 +130,69 @@ export const lineageStart =
     }
   };
 
-export interface RoundLineageTarget {
-  readonly ledgerPath?: string;
-  readonly assetsPath?: string;
-  readonly storeRoot?: string;
-  readonly cwd?: string;
-}
-
-type FailNote = { readonly cause: string; readonly action: string };
+type TargetKey = "ledgerPath" | "assetsPath" | "storeRoot" | "cwd";
+export type RoundLineageTarget = Readonly<Partial<Record<TargetKey, string>>>;
 
 /** The real ports over `env` and optional ledger/assets/storeRoot target (defaulting to lineage.db). */
 export const roundLineage =
   (env: Env, nowMs: () => number, warn: (line: string) => void, target?: RoundLineageTarget) =>
   (repoDir: string): RoundLineage => {
-    const git = { cwd: repoDir, env };
-    let [warnedLeak, lastFail] = [false, undefined as FailNote | undefined];
-    const seen = new Set<string>();
-    const once = (cause: string, action: string): boolean => {
-      const k = `${cause}\0${action}`;
-      return seen.has(k) ? false : (seen.add(k), true);
-    };
+    const [git, seen, L] = [{ cwd: repoDir, env }, new Set<string>(), ss.LINEAGE_ACTIONS];
+    let warnedLeak = false;
+    let lastFail: { cause: string; action: string } | undefined;
+    const once = (k: string) => (seen.has(k) ? false : (seen.add(k), true));
     const resolveTarget = () => {
-      const res = ss.resolveLineageStorePath({ env, cwd: target?.cwd ?? repoDir, ...target });
-      if (res.kind === "path" && res.warning !== undefined && !warnedLeak) {
+      const r = ss.resolveLineageStorePath({ env, cwd: target?.cwd ?? repoDir, ...target });
+      if (r.kind === "path" && r.warning !== undefined && !warnedLeak) {
         warnedLeak = true;
-        warn(res.warning);
+        warn(r.warning);
       }
-      return res;
+      return r;
     };
     const failStart = (c: string, a: string): Started =>
-      once(c, a) ? { notice: `${withoutLineage(c)}; action: ${a}` } : {};
+      once(`${c}\0${a}`) ? { notice: `${withoutLineage(c)}; action: ${a}` } : {};
     const start = (row: Row): Started => {
       if (env.AO_NO_DAEMON === "1") return none(lineageOff("daemon-disabled"));
-      const res = resolveTarget();
-      if (res.kind === "off") return res.explicit ? {} : none(lineageOff(res.reason));
-      if (res.kind === "unsafe-dir") return failStart(res.cause, res.action);
-      const op = ss.openSafeLineageReader(res.path);
+      const r = resolveTarget();
+      if (r.kind === "off") return r.explicit ? {} : none(lineageOff(r.reason));
+      if (r.kind === "unsafe-dir") return failStart(r.cause, r.action);
+      const op = ss.openSafeLineageReader(r.path);
       if (op.kind === "missing")
-        return res.derived
-          ? {}
-          : failStart("the state store cannot be opened", ss.LINEAGE_ACTIONS.unreadable);
+        return r.derived ? {} : failStart("the state store cannot be opened", L.unreadable);
       if (op.kind === "error") return failStart(op.cause, op.action);
-      return lineageStart(res.path, env, git, () => ({ ok: true, store: op.store }))(row);
+      return lineageStart(r.path, env, git, () => ({ ok: true, store: op.store }))(row);
     };
+    const off = (r: NoLineageReason) => ({ ok: false as const, reason: r, detail: lineageOff(r) });
     const writer = (): LineageWriter => {
       lastFail = undefined;
-      if (env.AO_NO_DAEMON === "1")
-        return { ok: false, reason: "daemon-disabled", detail: lineageOff("daemon-disabled") };
-      const res = resolveTarget();
-      if (res.kind === "off")
-        return { ok: false, reason: res.reason, detail: lineageOff(res.reason) };
+      if (env.AO_NO_DAEMON === "1") return off("daemon-disabled");
+      const r = resolveTarget();
+      if (r.kind === "off") return off(r.reason);
       const op =
-        res.kind === "unsafe-dir" ? res : ss.openOrCreateLineageStore(res.path, { nowMs: nowMs() });
-      if (op.kind !== "ok") {
-        lastFail = op;
-        return {
-          ok: false,
-          reason: op.kind === "unsafe-dir" ? "unsafe-dir" : op.reason,
-          detail: op.cause,
-        };
-      }
-      return { ok: true, store: op.store };
+        r.kind === "unsafe-dir" ? r : ss.openOrCreateLineageStore(r.path, { nowMs: nowMs() });
+      if (op.kind === "ok") return { ok: true, store: op.store };
+      lastFail = op;
+      const reason = op.kind === "unsafe-dir" ? "unsafe-dir" : op.reason;
+      return { ok: false, reason, detail: op.cause };
     };
     const formatWarn = (line: string): void => {
       const isCert = line.startsWith("certified blobs not recorded (");
-      if (
-        lastFail !== undefined &&
-        (isCert || line.startsWith("lineage: redesign close not recorded ("))
-      ) {
+      if (lastFail && (isCert || line.startsWith("lineage: redesign close not recorded ("))) {
         const { cause, action } = lastFail;
         lastFail = undefined;
-        if (!once(cause, action)) return;
-        const head = isCert
-          ? "certified blobs not recorded"
-          : "lineage: redesign close not recorded";
-        warn(`${head} (${cause}); action: ${action}`);
+        const h = isCert ? "certified blobs not recorded" : "lineage: redesign close not recorded";
+        if (once(`${cause}\0${action}`)) warn(`${h} (${cause}); action: ${action}`);
         return;
       }
-      if (line.includes("(the state store is locked)") && !line.includes("action:")) {
-        if (once("the state store is locked", ss.LINEAGE_ACTIONS.locked))
-          warn(`${line}; action: ${ss.LINEAGE_ACTIONS.locked}`);
-        return;
-      }
+      const lk = "the state store is locked";
+      if (line.includes(`(${lk})`) && !line.includes("action:"))
+        return once(`${lk}\0${L.locked}`) ? warn(`${line}; action: ${L.locked}`) : undefined;
       warn(line);
     };
-    const metrics = (base: string, head: string) => collectMetrics(hermeticRange(base, head, git));
-    return {
-      start,
-      certify: { writer, observe: rangeObserve(git), nowMs },
-      close: { writer, metrics, nowMs },
-      warn: formatWarn,
-    };
+    const metrics = (b: string, h: string) => collectMetrics(hermeticRange(b, h, git));
+    const certify = { writer, observe: rangeObserve(git), nowMs };
+    const close = { writer, metrics, nowMs };
+    return { start, certify, close, warn: formatWarn };
   };
 
 /**

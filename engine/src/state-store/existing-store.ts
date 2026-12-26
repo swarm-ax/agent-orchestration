@@ -7,7 +7,7 @@ import { statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
-import { closeTracked, isStoreOpenInProcess, trackOpenStore } from "./open-registry.ts";
+import * as reg from "./open-registry.ts";
 import { STATE_STORE_SCHEMA_VERSION } from "./schema.ts";
 import {
   assertBusyTimeoutMs,
@@ -37,24 +37,23 @@ function assertStore(db: DatabaseSync, path: string, opened: string): void {
 
 /** Throws unless `path` exists and is in WAL mode at the running schema; nothing is written first. */
 export function openExistingStore(
-  path: string,
+  raw: string,
   options: { readonly busyTimeoutMs?: number } = {},
 ): StateStore {
   const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
-  if (isStoreOpenInProcess(path))
-    throw Object.assign(new Error("State store is already open in this process"), { errcode: 5 });
+  const path = reg.requireClosedStorePath(raw, true);
   const opened = identity(path);
   const url = pathToFileURL(path);
   url.searchParams.set("mode", "rw");
   const db = new DatabaseSync(url);
-  const release = trackOpenStore(path);
+  const release = reg.trackOpenStore(db.location() ?? path);
   try {
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
     assertSqliteVersion(db);
     assertStore(db, path, opened);
     db.exec("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
   } catch (error) {
-    closeTracked(db, release);
+    reg.closeTracked(db, release);
     throw error;
   }
   const active = { value: false };
@@ -68,6 +67,6 @@ export function openExistingStore(
         return fn(connection);
       }),
     read: (fn) => runInTransaction(db, active, "BEGIN", fn),
-    close: () => closeTracked(db, release),
+    close: () => reg.closeTracked(db, release),
   };
 }

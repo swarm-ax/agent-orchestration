@@ -5,7 +5,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "
 import type { BigIntStats } from "node:fs";
 import { basename } from "node:path";
 
-import { isStoreOpenInProcess } from "./open-registry.ts";
+import { requireClosedStorePath } from "./open-registry.ts";
 import { openStateImage, type StateReader } from "./store.ts";
 
 /** The most bytes a snapshot reads from the main file, from the WAL, or builds as the image. */
@@ -121,9 +121,8 @@ function replay(main: Buffer, wal: Buffer): Buffer {
 }
 
 /** Opens the state store at the real path `path` as an in-memory snapshot of its last commit. */
-export function openStateSnapshot(path: string): StateReader {
-  if (isStoreOpenInProcess(path))
-    throw new Error("the state store is already open in this process");
+export function openStateSnapshot(raw: string): StateReader {
+  const path = requireClosedStorePath(raw, false);
   const main = openEntry(path);
   if (main === undefined) throw new Error(`${basename(path)} does not exist`);
   let wal: Opened | undefined;

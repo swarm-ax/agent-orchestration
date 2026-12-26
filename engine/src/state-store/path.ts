@@ -149,14 +149,11 @@ export function resolveLineageStorePath(input: LineagePathInput = {}): LineagePa
   if (!hasStr(ao)) return fb();
   const [aoReal, aoEff] = [canonicalPath(ao, cwd, home), canonicalPath(ao, cwd, home, false)];
   const targets = [aoReal, aoEff];
-  if (
-    pDirs.some((d) => {
-      const sd = join(d, "state.db");
-      const sdReal = canonicalPath(sd, cwd, home);
-      return targets.some((t) => t === sd || t === sdReal);
-    })
-  )
-    return fb();
+  const isSd = (d: string) =>
+    [join(d, "state.db"), canonicalPath(join(d, "state.db"), cwd, home)].some((s) =>
+      targets.includes(s),
+    );
+  if (pDirs.some(isSd)) return fb();
   const leaked = pDirs.some(
     (d) =>
       targets.some((t) => inside(t, d)) && (derived === undefined || !inside(dirname(derived), d)),

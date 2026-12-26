@@ -1,6 +1,6 @@
 import { constants, DatabaseSync } from "node:sqlite";
 
-import { closeTracked, trackOpenStore } from "./open-registry.ts";
+import { closeTracked, prepareStorePath, trackOpenStore } from "./open-registry.ts";
 import {
   STATE_STORE_SCHEMA_DDL,
   STATE_STORE_SCHEMA_VERSION,
@@ -239,11 +239,12 @@ export function runInTransaction<T>(
   }
 }
 
-export function openStateStore(path: string, options: StateStoreOptions = {}): StateStore {
+export function openStateStore(raw: string, options: StateStoreOptions = {}): StateStore {
   const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
   const nowMs = assertNonNegativeInt(options.nowMs ?? 0, "nowMs");
+  const path = prepareStorePath(raw, true);
   const db = new DatabaseSync(path);
-  const release = trackOpenStore(path);
+  const release = trackOpenStore(db.location() ?? path);
   try {
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
     assertSqliteVersion(db);
@@ -265,12 +266,8 @@ export function openStateStore(path: string, options: StateStoreOptions = {}): S
   return {
     db,
     path,
-    tx<T>(fn: (connection: DatabaseSync) => T): T {
-      return runInTransaction(db, active, "BEGIN IMMEDIATE", fn);
-    },
-    read<T>(fn: (connection: DatabaseSync) => T): T {
-      return runInTransaction(db, active, "BEGIN", fn);
-    },
+    tx: (fn) => runInTransaction(db, active, "BEGIN IMMEDIATE", fn),
+    read: (fn) => runInTransaction(db, active, "BEGIN", fn),
     close: () => closeTracked(db, release),
   };
 }
@@ -326,12 +323,13 @@ export function openStateImage(image: Uint8Array): StateReader {
 }
 
 export function openStateReader(
-  path: string,
+  raw: string,
   options: Pick<StateStoreOptions, "busyTimeoutMs"> = {},
 ): StateReader {
   const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
+  const path = prepareStorePath(raw, true, true);
   const db = new DatabaseSync(path, { readOnly: true });
-  const release = trackOpenStore(path);
+  const release = trackOpenStore(db.location() ?? path);
   try {
     assertSqliteVersion(db);
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
@@ -349,9 +347,7 @@ export function openStateReader(
   return {
     db,
     path,
-    read<T>(fn: (connection: DatabaseSync) => T): T {
-      return runInTransaction(db, active, "BEGIN", fn);
-    },
+    read: (fn) => runInTransaction(db, active, "BEGIN", fn),
     close: () => closeTracked(db, release),
   };
 }

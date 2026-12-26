@@ -416,12 +416,18 @@ void test(
           "INSERT INTO rollup_cursors(stream_name, last_seq, updated_at_ms) VALUES ('a1', 1, 1)",
         ).run();
         assert.equal(validateSnapshotFiles(realDb), "busy");
-        // (b) file: URI forms and trailing slash are refused before touching SQLite or dropping locks.
-        for (const bad of [`file:${realDb}`, `FILE://${realDb}`, `${realDb}/`]) {
-          assert.throws(() => openStateStore(bad));
-          assert.throws(() => openStateReader(bad));
-          assert.throws(() => openExistingStore(bad));
-          assert.throws(() => openStateSnapshot(bad));
+        // (b) URI forms, trailing slash, and unresolvable symlink loop fail closed with action:.
+        const loop = join(base, "loop.db");
+        symlinkSync(loop, loop);
+        const hasAct = (e: unknown) => e instanceof Error && e.message.includes("action:");
+        for (const bad of [`file:${realDb}`, `FILE://${realDb}`, `${realDb}/`, loop]) {
+          for (const fn of [
+            () => openStateStore(bad),
+            () => openStateReader(bad),
+            () => openExistingStore(bad),
+            () => openStateSnapshot(bad),
+          ])
+            assert.throws(fn, hasAct, bad);
           assert.equal(openOrCreateLineageStore(bad, { nowMs: 2 }).kind, "error");
           assert.equal(openSafeLineageReader(bad).kind, "error");
           assert.notEqual(validateSnapshotFiles(bad), "ok");
@@ -439,12 +445,16 @@ void test(
     assert.deepEqual(readCursors(realDb), ["a1", "a2", "b_row"]);
     assert.deepEqual(readCursors(decoyDb), []);
 
-    // Relative path opens and registers the exact same canonical file.
+    // Relative path and hard-link/bind-mount alias open/match the exact same (dev, ino).
     const relPath = relative(process.cwd(), realDb);
+    const hardDb = join(base, "hard-alias.sqlite");
+    linkSync(realDb, hardDb);
     const relOpen = openExistingStore(relPath);
     try {
       assert.equal(validateSnapshotFiles(realDb), "busy");
       assert.equal(validateSnapshotFiles(relPath), "busy");
+      assert.equal(validateSnapshotFiles(hardDb), "busy");
+      assert.throws(() => openExistingStore(hardDb));
     } finally {
       relOpen.close();
     }
@@ -469,6 +479,7 @@ void test(
         ).run();
         symlinkSync(`${dbPath}-shm`, shmSym);
         linkSync(`${dbPath}-shm`, shmHard);
+        const hasAct = (e: unknown) => e instanceof Error && e.message.includes("action:");
         for (const sc of [
           `${dbPath}-shm`,
           `${dbPath}-wal`,
@@ -477,10 +488,13 @@ void test(
           shmSym,
           shmHard,
         ]) {
-          assert.throws(() => openStateReader(sc), sc);
-          assert.throws(() => openStateStore(sc), sc);
-          assert.throws(() => openExistingStore(sc), sc);
-          assert.throws(() => openStateSnapshot(sc), sc);
+          for (const fn of [
+            () => openStateReader(sc),
+            () => openStateStore(sc),
+            () => openExistingStore(sc),
+            () => openStateSnapshot(sc),
+          ])
+            assert.throws(fn, hasAct, sc);
           assert.equal(openSafeLineageReader(sc).kind, "error", sc);
           assert.equal(openOrCreateLineageStore(sc, { nowMs: 2 }).kind, "error", sc);
           assert.notEqual(validateSnapshotFiles(sc), "ok", sc);
@@ -509,31 +523,18 @@ void test(
     const { store } = init;
     const sab = new SharedArrayBuffer(16);
     const ctrl = new Int32Array(sab);
-    const workerCode = `
-      import { parentPort, workerData } from "node:worker_threads";
-      const ss = await import(workerData.storeEntry);
-      const sn = await import(workerData.snapEntry);
-      const ctrl = new Int32Array(workerData.sab);
-      Atomics.store(ctrl, 0, 1);
-      Atomics.notify(ctrl, 0);
-      Atomics.wait(ctrl, 1, 0, 5000);
-      const p = workerData.dbPath;
-      const threw = (fn) => { try { fn(); return false; } catch { return true; } };
-      parentPort.postMessage({
-        val: ss.validateSnapshotFiles(p),
-        reader: ss.openSafeLineageReader(p).kind,
-        writer: ss.openOrCreateLineageStore(p, { nowMs: 2 }).kind,
-        snapThrew: threw(() => sn.openStateSnapshot(p)),
-        existingThrew: threw(() => ss.openExistingStore(p)),
-        stateReaderThrew: threw(() => ss.openStateReader(p)),
-      });
-      Atomics.store(ctrl, 2, 1);
-      Atomics.notify(ctrl, 2);
-    `;
-    const worker = new Worker(workerCode, {
-      eval: true,
-      workerData: { dbPath, storeEntry: STORE_ENTRY, snapEntry: SNAPSHOT_ENTRY, sab },
-    });
+    const worker = new Worker(
+      `import { parentPort, workerData } from "node:worker_threads";
+       const [ss, sn, c, p] = [await import(workerData.storeEntry), await import(workerData.snapEntry), new Int32Array(workerData.sab), workerData.dbPath];
+       Atomics.store(c, 0, 1); Atomics.notify(c, 0); Atomics.wait(c, 1, 0, 5000);
+       const th = (fn) => { try { fn(); return false; } catch (e) { return e instanceof Error && e.message.includes("action:"); } };
+       parentPort.postMessage({ val: ss.validateSnapshotFiles(p), reader: ss.openSafeLineageReader(p).kind, writer: ss.openOrCreateLineageStore(p, { nowMs: 2 }).kind, snapThrew: th(() => sn.openStateSnapshot(p)), existingThrew: th(() => ss.openExistingStore(p)), stateReaderThrew: th(() => ss.openStateReader(p)) });
+       Atomics.store(c, 2, 1); Atomics.notify(c, 2);`,
+      {
+        eval: true,
+        workerData: { dbPath, storeEntry: STORE_ENTRY, snapEntry: SNAPSHOT_ENTRY, sab },
+      },
+    );
     let workerOut: Record<string, unknown> | undefined;
     worker.once("message", (msg: Record<string, unknown>) => {
       workerOut = msg;
@@ -568,5 +569,32 @@ void test(
     assert.ok(bShort !== undefined && bShort.kind !== "ok", JSON.stringify(bShort));
     assert.deepEqual(runB(dbPath, "commit"), { phase: "tx", kind: "ok" });
     assert.deepEqual(readCursors(dbPath), ["a1", "a2", "b_row"]);
+    // Reverse F3: Worker holds openStateStore tx(); main thread fails closed on validateSnapshotFiles.
+    const c2 = new Int32Array(new SharedArrayBuffer(12));
+    const w2 = new Worker(
+      `import { workerData } from "node:worker_threads";
+       const { openStateStore } = await import(workerData.storeEntry);
+       const c = new Int32Array(workerData.sab);
+       const s = openStateStore(workerData.dbPath);
+       try {
+         s.tx((db) => {
+           db.prepare("INSERT INTO rollup_cursors(stream_name, last_seq, updated_at_ms) VALUES ('w1', 3, 1)").run();
+           Atomics.store(c, 0, 1); Atomics.notify(c, 0);
+           Atomics.wait(c, 1, 0, 5000);
+         });
+       } finally { s.close(); Atomics.store(c, 2, 1); Atomics.notify(c, 2); }`,
+      { eval: true, workerData: { dbPath, storeEntry: STORE_ENTRY, sab: c2.buffer } },
+    );
+    try {
+      assert.notEqual(Atomics.wait(c2, 0, 0, 8000), "timed-out");
+      assert.equal(validateSnapshotFiles(dbPath), "busy");
+      assert.notEqual(runB(dbPath, "short").kind, "ok");
+      Atomics.store(c2, 1, 1);
+      Atomics.notify(c2, 1);
+      assert.notEqual(Atomics.wait(c2, 2, 0, 8000), "timed-out");
+    } finally {
+      await w2.terminate();
+    }
+    assert.deepEqual(readCursors(dbPath), ["a1", "a2", "b_row", "w1"]);
   },
 );
