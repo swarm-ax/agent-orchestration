@@ -7,7 +7,7 @@
 // file this user can run, the engine side is that native binary and the report says so. With
 // `--chain` the copies are chained. stderr gets progress by phase every 25 calls and at the end.
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -19,7 +19,7 @@ import { replay, type ReplayOptions } from "./replay.ts";
 import { exitCode, report, tally } from "./summary.ts";
 
 const USAGE =
-  "usage: node tooling/parity/twin/twin.ts [--hours N] [--scratch DIR] [--min-distinct N] [--engine-bin PATH] [--chain]";
+  "usage: node tooling/parity/twin/twin.ts [--hours N] [--scratch DIR] [--min-distinct N] [--min-native-rate N] [--engine-bin PATH] [--chain]";
 const TEXT = { type: "string" } as const;
 const CHAIN = { chain: { type: "boolean" } } as const;
 const NO_COMMANDS =
@@ -53,7 +53,14 @@ function parsed(flags: readonly string[], env: NodeJS.ProcessEnv) {
   try {
     ({ values } = parseArgs({
       args: [...flags],
-      options: { hours: TEXT, scratch: TEXT, "min-distinct": TEXT, "engine-bin": TEXT, ...CHAIN },
+      options: {
+        hours: TEXT,
+        scratch: TEXT,
+        "min-distinct": TEXT,
+        "min-native-rate": TEXT,
+        "engine-bin": TEXT,
+        ...CHAIN,
+      },
       strict: true,
       allowPositionals: false,
     }));
@@ -61,11 +68,19 @@ function parsed(flags: readonly string[], env: NodeJS.ProcessEnv) {
     return undefined;
   }
   const [hours, min] = [Number(values.hours ?? 48), Number(values["min-distinct"] ?? 1)];
+  const minNativeRate = Number(values["min-native-rate"] ?? 0.8);
   const [home, native] = [env["HOME"] ?? "", values["engine-bin"]];
   if (native !== undefined && !runnable(native)) return undefined;
-  if (!(hours > 0) || !Number.isSafeInteger(min) || min < 1 || !home) return undefined;
+  if (
+    !(hours > 0) ||
+    !Number.isSafeInteger(min) ||
+    min < 1 ||
+    !(minNativeRate >= 0 && minNativeRate <= 1) ||
+    !home
+  )
+    return undefined;
   const chain = values.chain === true;
-  return { hours, min, home, native, chain, scratch: values.scratch ?? tmpdir() };
+  return { hours, min, minNativeRate, home, native, chain, scratch: values.scratch ?? tmpdir() };
 }
 
 /** Writes a progress line to stderr every 25 calls, after a minute without one, and at `total`. */
@@ -88,7 +103,7 @@ export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORC
     process.stderr.write(`${USAGE}\n`);
     return 2;
   }
-  const { hours, min, home, native, chain, scratch } = given;
+  const { hours, min, minNativeRate, home, native, chain, scratch } = given;
   lowerPriorityLocally();
   const known = commands(orch);
   if (known.size === 0) {
@@ -124,9 +139,13 @@ export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORC
     return row === undefined ? [] : [{ argv, count, row }];
   });
   const forms = tally({ real, generated: [], skipped }, known);
+  const unscannedHarnesses = [join(home, ".gemini", "antigravity")].filter((p) =>
+    existsSync(p),
+  ).length;
   const engine = native === undefined ? "node" : "native";
-  process.stdout.write(`${report(forms, min, engine, found, chain).join("\n")}\n`);
-  return exitCode(forms, min);
+  const meta = { ...found, unscannedHarnesses };
+  process.stdout.write(`${report(forms, min, engine, meta, chain, minNativeRate).join("\n")}\n`);
+  return exitCode(forms, min, { minNativeRate, unreadable: found.unreadable, unscannedHarnesses });
 }
 
 if (import.meta.main) process.exitCode = run(process.argv.slice(2), process.env);

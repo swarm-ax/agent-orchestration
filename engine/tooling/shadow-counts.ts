@@ -98,32 +98,67 @@ function failures({ records }: Records): string {
   return [...commands].map(([command, count]) => `${String(command)}=${count}`).join(" ") || "none";
 }
 
-/** Per-(command, sub, defer) total/p50 ms and remaining_defer_s, ordered by remaining_defer_s. */
+const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
+  "assets",
+  "board",
+  "cap-update",
+  "check",
+  "classify",
+  "dispatch-check",
+  "followups",
+  "history",
+  "item",
+  "land-check",
+  "launch",
+  "log",
+  "merge-review",
+  "operator-turn",
+  "plan",
+  "plan-check",
+  "policy",
+  "probe",
+  "review-pack",
+  "review-round",
+  "scope",
+  "select",
+  "status",
+  "tick",
+  "watch",
+]);
+
+/** Per-(command, sub, defer) total/p50 ms and remaining_defer_s (unknown without py_ms). */
 function deferTimings({ records }: Records): string[] {
-  const groups = new Map<string, { ms: number[]; remainingMs: number }>();
+  const groups = new Map<string, { ms: number[]; remainingMs: number; hasPyMs: boolean }>();
   for (const row of records) {
     if (typeof row.defer !== "string" || BY_DESIGN.has(row.defer) || failed(row)) continue;
-    const sub = typeof row.sub === "string" ? ` ${row.sub}` : "";
-    const key = `${row.command}${sub} [${row.defer}]`;
-    const entry = groups.get(key) ?? { ms: [], remainingMs: 0 };
+    const command =
+      typeof row.command === "string" && KNOWN_COMMANDS.has(row.command) ? row.command : "other";
+    const sub = command !== "other" && typeof row.sub === "string" ? ` ${row.sub}` : "";
+    const key = `${command}${sub} [${row.defer}]`;
+    const entry = groups.get(key) ?? { ms: [], remainingMs: 0, hasPyMs: false };
     const pyMs = (row as { py_ms?: unknown }).py_ms;
     entry.ms.push(row.ms);
-    entry.remainingMs += typeof pyMs === "number" ? pyMs : row.ms;
+    if (typeof pyMs === "number") {
+      entry.remainingMs += pyMs;
+      entry.hasPyMs = true;
+    }
     groups.set(key, entry);
   }
   return [...groups]
-    .map(([key, { ms, remainingMs }]) => {
+    .map(([key, { ms, remainingMs, hasPyMs }]) => {
       const sorted = [...ms].sort((a, b) => a - b);
       const totalMs = ms.reduce((sum, value) => sum + value, 0);
       const p50 = sorted[Math.floor(sorted.length / 2)] ?? 0;
-      return { key, count: ms.length, totalMs, p50, remainingMs };
+      return { key, count: ms.length, totalMs, p50, remainingMs, hasPyMs };
     })
-    .sort(
-      (a, b) => b.remainingMs - a.remainingMs || b.totalMs - a.totalMs || (a.key < b.key ? -1 : 1),
-    )
+    .sort((a, b) => {
+      if (a.hasPyMs !== b.hasPyMs) return a.hasPyMs ? -1 : 1;
+      if (a.hasPyMs && b.remainingMs !== a.remainingMs) return b.remainingMs - a.remainingMs;
+      return b.totalMs - a.totalMs || (a.key < b.key ? -1 : 1);
+    })
     .map(
-      ({ key, count, totalMs, p50, remainingMs }) =>
-        `remaining defer ${key}: count=${count} total_ms=${Math.round(totalMs)} p50_ms=${Math.round(p50)} remaining_defer_s=${(remainingMs / 1000).toFixed(1)}`,
+      ({ key, count, totalMs, p50, remainingMs, hasPyMs }) =>
+        `remaining defer ${key}: count=${count} total_ms=${Math.round(totalMs)} p50_ms=${Math.round(p50)} remaining_defer_s=${hasPyMs ? (remainingMs / 1000).toFixed(1) : "unknown"}`,
     );
 }
 

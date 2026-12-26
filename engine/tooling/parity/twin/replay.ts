@@ -61,6 +61,7 @@ export interface Row {
   readonly differences: readonly Difference[];
   readonly pythonMs?: number;
   readonly engineMs?: number;
+  readonly exit?: number | null;
 }
 
 export interface ReplayOptions {
@@ -265,6 +266,7 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     reran: false,
     pythonMs: 0,
     engineMs: 0,
+    exit: null,
   } as const;
   if (!existsSync(cwd)) return { command, ...gone, differences: [] };
   // What every run of the call printed, Python's too, even one cut or with no answer.
@@ -329,7 +331,16 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     state.skipped.push(...scanTmp(ids, state.tmps, tmp));
   state.python = pythonAfter;
   state.engine = taken(state, work.engine.root, engineAfter);
-  return { command, ...result, pinned, wrote: wrote.length, reran, pythonMs, engineMs };
+  return {
+    command,
+    ...result,
+    pinned,
+    wrote: wrote.length,
+    reran,
+    pythonMs,
+    engineMs,
+    exit: ran.exit,
+  };
 }
 
 /** Replays `calls` in order; it refuses before copying anything when bwrap cannot run. */

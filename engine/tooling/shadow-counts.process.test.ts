@@ -278,6 +278,34 @@ await test("remaining defers are grouped by (command, sub, defer) with total/p50
   );
   assert.match(
     lines[2] ?? "",
-    /^remaining defer classify \[other\]: count=1 total_ms=100 p50_ms=100 remaining_defer_s=0\.1$/u,
+    /^remaining defer classify \[other\]: count=1 total_ms=100 p50_ms=100 remaining_defer_s=unknown$/u,
+  );
+});
+
+await test("missing py_ms prints remaining_defer_s=unknown and unknown commands print as other", () => {
+  const unknownState = join(base, "defer-unknown");
+  const folder = join(unknownState, "agent-orchestration/engine-calls");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, "engine-calls-2026-12-01.jsonl"),
+    line("item", { sub: "ready", defer: "repeated flag", ms: 450 }) +
+      line("dispatch-check", { defer: "pool policy", ms: 54 }) +
+      line("/home/x/SECRET-arg", { defer: "other", ms: 90 }),
+  );
+  const out = counts({ HOME: base, XDG_STATE_HOME: unknownState });
+  assert.equal(out.includes("SECRET-arg"), false, "unknown command never printed raw");
+  const lines = out.split("\n").filter((row) => row.startsWith("remaining defer "));
+  assert.equal(lines.length, 3, out);
+  assert.match(
+    lines.join("\n"),
+    /remaining defer other \[other\]: count=1 total_ms=90 p50_ms=90 remaining_defer_s=unknown/u,
+  );
+  assert.match(
+    lines.join("\n"),
+    /remaining defer dispatch-check \[pool policy\]: count=1 total_ms=54 p50_ms=54 remaining_defer_s=unknown/u,
+  );
+  assert.match(
+    lines.join("\n"),
+    /remaining defer item ready \[repeated flag\]: count=1 total_ms=450 p50_ms=450 remaining_defer_s=unknown/u,
   );
 });

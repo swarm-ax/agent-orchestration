@@ -8,10 +8,21 @@
 // the engine that ran, so no count taken on Node reads as the native binary's, and what the boxes
 // leave out: the daemon, live lock holders, unnamed /tmp paths, runtime folder. It says whether the
 // copies were chained, where a call equal on Python's turn never counts either.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { subcommandOf } from "../../../src/slice-router/record.ts";
 import type { Reason } from "./calls.ts";
 import type { Difference } from "./compare.ts";
 import type { Row, Verdict } from "./replay.ts";
+
+const RECORD_SRC = readFileSync(
+  join(import.meta.dirname, "../../../src/slice-router/record.ts"),
+  "utf8",
+);
+const REGISTERED_FLAGS: ReadonlySet<string> = new Set(
+  (/const FLAGS = `([^`]+)`/u.exec(RECORD_SRC)?.[1] ?? "").split(/\s+/u).filter(Boolean),
+);
 
 const VERDICTS = [
   "answered equal",
@@ -42,6 +53,7 @@ interface Counts {
 interface Metrics {
   answeredNative: number;
   runnableEligible: number;
+  runnableDistinct: number;
   noWorkdir: number;
   savedS: number;
   remainingDeferS: number;
@@ -76,6 +88,7 @@ const counts = (): Counts => ({
 const metrics = (): Metrics => ({
   answeredNative: 0,
   runnableEligible: 0,
+  runnableDistinct: 0,
   noWorkdir: 0,
   savedS: 0,
   remainingDeferS: 0,
@@ -83,11 +96,23 @@ const metrics = (): Metrics => ({
   runnableFlags: new Map(),
 });
 
+const isExcluded = (argv: readonly string[], row: Row): boolean => {
+  if (row.exit === 2) return true;
+  for (const arg of argv.slice(1)) {
+    if (arg === "--") break;
+    if (arg === "--help" || arg === "-h" || arg === "--self-check") return true;
+  }
+  return false;
+};
+
 const addFlags = (map: Map<string, number>, argv: readonly string[], count: number): void => {
   const seen = new Set<string>();
   for (const arg of argv.slice(1)) {
+    if (arg === "--") break;
     if (!arg.startsWith("-") || arg === "-") continue;
-    const flag = arg.split("=")[0] ?? arg;
+    const raw = arg.split("=")[0] ?? arg;
+    const name = raw.replace(/^-+/u, "");
+    const flag = REGISTERED_FLAGS.has(name) ? raw : "--?";
     if (seen.has(flag)) continue;
     seen.add(flag);
     map.set(flag, (map.get(flag) ?? 0) + count);
@@ -125,11 +150,12 @@ export function tally(
       side.verdicts[row.verdict]++;
       if (row.verdict === "not reproducible")
         for (const { where } of row.differences) side.unsteady.add(where);
-      if (source !== "real") continue;
+      if (source !== "real" || isExcluded(argv, row)) continue;
       addFlags(form.metrics.seenFlags, argv, count);
       if (row.verdict === "no working folder") form.metrics.noWorkdir += count;
       else {
         form.metrics.runnableEligible += count;
+        form.metrics.runnableDistinct += 1;
         addFlags(form.metrics.runnableFlags, argv, count);
         if (row.verdict === "answered equal") {
           form.metrics.answeredNative += count;
@@ -149,13 +175,13 @@ export function tally(
   return new Map([...forms].sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
-function reprOf({ real, skipped, metrics: m }: Form) {
-  const unresolvedVar = skipped.variable;
-  const denom = m.runnableEligible + unresolvedVar;
+function reprOf({ skipped, metrics: m }: Form, minNativeRate = 0.8) {
+  const dropped = skipped.variable + skipped.pattern + skipped.unparsed;
+  const denom = m.runnableEligible + dropped;
   const nativeObserved = m.runnableEligible === 0 ? 0 : m.answeredNative / m.runnableEligible;
   const nativeLowerBound = denom === 0 ? 0 : m.answeredNative / denom;
-  const r1Failed = denom > 0 && unresolvedVar / denom > 0.15 && nativeLowerBound < 0.8;
-  const totalSeen = real.total + skipped.variable + skipped.pattern + skipped.unparsed;
+  const r1Failed = denom > 0 && dropped / denom > 0.15 && nativeLowerBound < minNativeRate;
+  const totalSeen = m.runnableEligible + m.noWorkdir + dropped;
   const stratumBias = [...m.seenFlags]
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .flatMap(([flag, seenCount]) => {
@@ -165,13 +191,18 @@ function reprOf({ real, skipped, metrics: m }: Form) {
         m.runnableEligible === 0 ? 0 : (m.runnableFlags.get(flag) ?? 0) / m.runnableEligible;
       return runnableShare < seenShare / 2 ? [flag] : [];
     });
+  const lowTraffic = totalSeen > 0 && (m.runnableEligible < 20 || m.runnableDistinct < 10);
+  const belowFloor = m.runnableEligible > 0 && nativeObserved < minNativeRate;
   return {
     nativeObserved,
     nativeLowerBound,
-    unresolvedVar,
+    unresolvedVar: skipped.variable,
+    pattern: skipped.pattern,
+    unparsed: skipped.unparsed,
     noWorkdir: m.noWorkdir,
     stratumBias,
-    representative: !r1Failed && stratumBias.length === 0,
+    belowFloor,
+    representative: !r1Failed && stratumBias.length === 0 && !lowTraffic,
     savedS: m.savedS,
     remainingDeferS: m.remainingDeferS,
   };
@@ -184,13 +215,34 @@ function judged({ verdicts }: Counts, min: number): "pass" | "fail" | "too few c
   return verdicts["answered equal"] < min ? "too few calls" : "pass";
 }
 
-/** 1 when a form fails on its real calls, is not representative, or none but `other`, whose
- *  commands orch.py does not take, passes on them; generated calls never count. */
-export function exitCode(forms: ReadonlyMap<string, Form>, min: number): 0 | 1 {
+/** 1 when a form fails on its real calls, is not representative, falls below the native floor,
+ *  has unreadable transcripts or unscanned harnesses, or none but `other` passes on them. */
+export function exitCode(
+  forms: ReadonlyMap<string, Form>,
+  min: number,
+  {
+    minNativeRate = 0.8,
+    unreadable = 0,
+    unscannedHarnesses = 0,
+  }: {
+    readonly minNativeRate?: number;
+    readonly unreadable?: number;
+    readonly unscannedHarnesses?: number;
+  } = {},
+): 0 | 1 {
   const real = [...forms].map(([name, form]) => [name, judged(form.real, min)]);
   const passes = real.some(([name, verdict]) => verdict === "pass" && name !== "other");
-  const unrepresentative = [...forms.values()].some((form) => !reprOf(form).representative);
-  return real.some(([, verdict]) => verdict === "fail") || !passes || unrepresentative ? 1 : 0;
+  const badRepr = [...forms.values()].some((form) => {
+    const r = reprOf(form, minNativeRate);
+    return !r.representative || r.belowFloor;
+  });
+  return real.some(([, verdict]) => verdict === "fail") ||
+    !passes ||
+    badRepr ||
+    unreadable > 0 ||
+    unscannedHarnesses > 0
+    ? 1
+    : 0;
 }
 
 /** Where each form's calls that are not reproducible differ, one line per form and source. */
@@ -214,31 +266,37 @@ export function report(
   forms: ReadonlyMap<string, Form>,
   min: number,
   engine: "node" | "native",
-  { unreadable, probes }: { readonly unreadable: number; readonly probes: number },
+  {
+    unreadable,
+    probes,
+    unscannedHarnesses = 0,
+  }: { readonly unreadable: number; readonly probes: number; readonly unscannedHarnesses?: number },
   chain = false,
+  minNativeRate = 0.8,
 ): string[] {
   const totals = { real: new Map<string, number>(), generated: new Map<string, number>() };
   const pct = (value: number) => `${(value * 100).toFixed(1)}%`;
   const lines = [...forms].map(([name, form]) => {
     const { real, generated, skipped } = form;
     const [ours, theirs] = [judged(real, min), judged(generated, min)];
-    const repr = reprOf(form);
+    const repr = reprOf(form, minNativeRate);
     totals.real.set(ours, (totals.real.get(ours) ?? 0) + 1);
     totals.generated.set(theirs, (totals.generated.get(theirs) ?? 0) + 1);
     const verdicts = VERDICTS.map((verdict) => `${real.verdicts[verdict]} ${verdict}`).join(", ");
     const skips = `${skipped.variable} with a variable, ${skipped.pattern} with a pattern, ${skipped.unparsed} unparsed`;
     const bias = repr.stratumBias.length > 0 ? repr.stratumBias.join(",") : "none";
-    const status = repr.representative ? "" : "; sample not representative";
+    const status = `${repr.belowFloor ? "; below native floor" : ""}${repr.representative ? "" : "; sample not representative"}`;
     return (
       `${name}: real ${real.distinct} distinct of ${real.total} calls (${verdicts}); skipped ${skips}; ` +
       `generated ${generated.distinct} distinct; real ${ours}, generated ${theirs}; ` +
       `native_observed=${pct(repr.nativeObserved)} native_lower_bound=${pct(repr.nativeLowerBound)} ` +
-      `unresolved_var=${repr.unresolvedVar} no_workdir=${repr.noWorkdir} stratum_bias=${bias} ` +
+      `unresolved_var=${repr.unresolvedVar} pattern=${repr.pattern} unparsed=${repr.unparsed} ` +
+      `no_workdir=${repr.noWorkdir} stratum_bias=${bias} ` +
       `saved_s=${repr.savedS.toFixed(1)} remaining_defer_s=${repr.remainingDeferS.toFixed(1)}${status}`
     );
   });
   const defers = [...forms]
-    .map(([name, form]) => ({ name, remaining: reprOf(form).remainingDeferS }))
+    .map(([name, form]) => ({ name, remaining: reprOf(form, minNativeRate).remainingDeferS }))
     .filter(({ remaining }) => remaining > 0)
     .sort((a, b) => b.remaining - a.remaining || (a.name < b.name ? -1 : 1));
   const deferLine =
@@ -249,15 +307,20 @@ export function report(
         ];
   const sum = (by: Map<string, number>) =>
     ["pass", "fail", "too few calls"].map((verdict) => `${by.get(verdict) ?? 0} ${verdict}`);
+  const unscannedLine =
+    unscannedHarnesses > 0
+      ? [`unscanned harnesses: ${unscannedHarnesses}; sample not representative`]
+      : [];
   return [
     `twin replay: a form passes with at least ${min} distinct calls answered equal, 0 diverged and 0 deferred but wrote; calls deferred without writing, not reproducible, without a working folder or equal on Python's turn never count toward it; real and generated calls are judged apart`,
     `engine: ${engine}`,
     chain
       ? "copies: chained, so each engine reads what the other wrote: Python runs on the engine's copy on every other call and after each call the engine hands over"
       : "copies: made Python's again after each call",
-    `unreadable transcripts: ${unreadable}`,
+    `unreadable transcripts: ${unreadable}${unreadable > 0 ? "; sample not representative" : ""}`,
     `excluded calls: ${probes} of --self-check, the native binary's probe, not an orch.py call`,
     "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace, with only the paths the call names under /tmp and an empty runtime folder, so what needs the daemon or a live lock holder is not compared",
+    ...unscannedLine,
     ...lines,
     ...deferLine,
     ...unsteady(forms),

@@ -127,20 +127,34 @@ void test("the report holds no value of the calls it replayed, and writes only i
       return;
     }
     assert.match(done.stderr, PROGRESS);
-    assert.equal(done.status, 0);
+    assert.equal(done.status, 1);
     assert.deepEqual(done.stdout.split("\n").slice(1, 5), [
       "engine: node",
       "copies: made Python's again after each call",
       "unreadable transcripts: 0",
       "excluded calls: 1 of --self-check, the native binary's probe, not an orch.py call",
     ]);
-    assert.deepEqual(done.stdout.split("\n").slice(6, -1), [
-      "board: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-      "classify: real 1 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
-      "item: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
-      "other: real 1 distinct of 1 calls (0 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+    const reportBody = done.stdout.split("\n").slice(6, -1);
+    assert.match(
+      reportBody[0] ?? "",
+      /^board: real 1 distinct of 1 calls \(0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn\); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls; .*sample not representative$/u,
+    );
+    assert.match(
+      reportBody[1] ?? "",
+      /^classify: real 1 distinct of 3 calls \(1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn\); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls; .*sample not representative$/u,
+    );
+    assert.match(
+      reportBody[2] ?? "",
+      /^item: real 1 distinct of 1 calls \(1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn\); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls; .*sample not representative$/u,
+    );
+    assert.match(
+      reportBody[3] ?? "",
+      /^other: real 1 distinct of 1 calls \(0 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn\); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls; native_observed=0\.0% native_lower_bound=0\.0% unresolved_var=0 pattern=0 unparsed=0 no_workdir=0 stratum_bias=none saved_s=0\.0 remaining_defer_s=0\.0$/u,
+    );
+    assert.equal(
+      reportBody.at(-1),
       "real: 2 pass, 0 fail, 2 too few calls; generated: 0 pass, 0 fail, 4 too few calls",
-    ]);
+    );
     const binary = join(top, "orch-native");
     writeFileSync(binary, '#!/bin/sh\nexec python3 -I "$AO_PYTHON_CLI" "$@"\n', { mode: 0o755 });
     const beforeNative = snapshot(top);
@@ -166,7 +180,10 @@ void test("the report holds no value of the calls it replayed, and writes only i
       "no form passes on calls the binary all handed to Python",
     );
     assert.deepEqual(
-      lines.slice(6, -2).map((line) => line.includes("(0 answered equal, ")),
+      lines
+        .slice(6, -2)
+        .filter((line) => !line.startsWith("remaining defers: "))
+        .map((line) => line.includes("(0 answered equal, ")),
       [true, true, true, true],
       "the binary handed every call to Python",
     );
@@ -221,7 +238,7 @@ void test("unreadable transcripts are counted, and no real call compared exits 1
     assert.deepEqual(
       [lines[3], lines.at(-2)],
       [
-        "unreadable transcripts: 3",
+        "unreadable transcripts: 3; sample not representative",
         "real: 0 pass, 0 fail, 0 too few calls; generated: 0 pass, 0 fail, 0 too few calls",
       ],
     );
@@ -257,11 +274,19 @@ void test("calls of no command orch.py takes never pass the report alone", () =>
     });
     assert.equal(done.status, 1);
     if (!bwrapWorks()) return;
-    assert.deepEqual(done.stdout.split("\n").slice(6, -1), [
-      "other: real 2 distinct of 2 calls (0 answered equal, 2 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-      "tick: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+    const otherBody = done.stdout.split("\n").slice(6, -1);
+    assert.match(
+      otherBody[0] ?? "",
+      /^other: real 2 distinct of 2 calls \(0 answered equal, 2 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn\); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls; /u,
+    );
+    assert.match(
+      otherBody[1] ?? "",
+      /^tick: real 1 distinct of 1 calls \(0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn\); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls; .*stratum_bias=--\? .*sample not representative$/u,
+    );
+    assert.equal(
+      otherBody.at(-1),
       "real: 0 pass, 0 fail, 2 too few calls; generated: 0 pass, 0 fail, 2 too few calls",
-    ]);
+    );
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
