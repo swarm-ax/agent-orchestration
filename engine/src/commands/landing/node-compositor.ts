@@ -65,11 +65,11 @@ export function nodeCompositorPorts(
     const record = (result: Parameters<typeof rio.recordGate>[2], rec = true) => {
       gate.lastReason = result?.reason ?? null;
       if (!rec || (result && a["_revalidate_only"] === true)) return;
-      const repo = gate.repo ?? nf.logRepo(o, root(), ld.repoAliases(as.map));
+      const repo = result ? (gate.repo ?? nf.logRepo(o, root(), ld.repoAliases(as.map))) : null;
       const data: rio.Gate = {
         gate: id,
         label: typeof ref === "string" ? ref : null,
-        repo: () => repo,
+        repo: () => repo ?? gate.repo ?? nf.logRepo(o, root(), ld.repoAliases(as.map)),
         now: () => rio.parseStamp(rh.nowIso(a["now"])),
         inputs: () => (gate.inputs ? f.toPy(gate.inputs as ld.JsonObject) : null),
         retryAfter: null,
