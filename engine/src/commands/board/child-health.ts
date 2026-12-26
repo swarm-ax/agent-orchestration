@@ -5,8 +5,10 @@
 import { preference } from "../../core/assets.ts";
 import type { Policy } from "../../core/policy.ts";
 import type { YamlValue } from "../../core/yaml.ts";
+import { openPolicy } from "../../host/policy.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { checkoutRoot } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { stateKind, type Plan, type StatePrefixes } from "./board-plans.ts";
 
@@ -123,6 +125,16 @@ function discoverChildren(
       (plan.reportsTo === coordinator || (plan.owner !== null && delegated.has(plan.owner))),
   );
 }
+
+/** The repository policy of the call's checkout. */
+export const checkoutPolicy = (cwd: string, env: NodeJS.ProcessEnv | undefined): Policy =>
+  openPolicy(checkoutRoot(cwd, env));
+
+/** The check `tickHost` binds to its assets and policy. */
+export type ChildCheck = (
+  planRecords: readonly Plan[],
+  coordinator: string | undefined,
+) => ChildHealthResult;
 
 /**
  * Shared child-health entry point for `board --mine` and `tick --mine`.

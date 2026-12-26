@@ -7,8 +7,6 @@ import {
 } from "../../supervision/entry.ts";
 import { action, deferNow } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
-import type { Plan } from "./board-plans.ts";
-import { childHealth } from "./child-health.ts";
 import type { Rows } from "./input.ts";
 import { conversation } from "./listing.ts";
 import { legacySnapshot, planFile, type BoardEnv } from "./sandbox.ts";
@@ -20,8 +18,10 @@ const STALL_MINUTES = 60;
 // `_batch_tick`: a thread in these classes is no longer at work (`self-assigned` is #498).
 const DONE = new Set(["finished-unreported", "self-assigned", "not open", "cancelled"]);
 
+type PlanRecords = Parameters<TickHost["children"]>[0];
+
 /** `_conversation_observations`' plans: the board's reader in tick use, as Python reads both. */
-function toPlanInputs(planRecords: readonly Plan[], labels: Map<string, string>): PlanInput[] {
+function toPlanInputs(planRecords: PlanRecords, labels: Map<string, string>): PlanInput[] {
   return planRecords.map((plan): PlanInput => ({
     slug: plan.slug,
     owner: plan.owner,
@@ -74,11 +74,7 @@ export function report(
         "tick",
       ).plans ?? [])
     : [];
-  const health = childHealth(planRecords, mine, {
-    assets: host.assets,
-    policy: host.policy,
-    folded: host.assets?.board.folded,
-  });
+  const health = host.children(planRecords, mine);
   const plans = toPlanInputs(planRecords, itemLabels);
   const full = parsed.flags.has("--full");
   const ids = new Set(threads.map((row) => (row as { id: string }).id));

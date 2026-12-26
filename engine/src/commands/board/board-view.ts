@@ -3,8 +3,6 @@
 // publishing or an unported reader defer.
 import { join, resolve } from "node:path";
 
-import { openPolicy } from "../../host/policy.ts";
-import type { AssetsView } from "../../host/types.ts";
 import {
   CAP,
   filled,
@@ -14,13 +12,11 @@ import {
   shown,
   width,
 } from "../../supervision/text.ts";
-import { checkoutRoot } from "../selection/io.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import { answersOf, type Asked } from "./board-answers.ts";
 import { itemDecisions } from "./board-decisions.ts";
 import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
-import { childHealth } from "./child-health.ts";
 import {
   hasQualifiedRef,
   prepareDelivery,
@@ -139,7 +135,7 @@ export function planBoard(
   read: () => readonly Plan[],
   advisory?: string,
   owner?: OwnerOpts,
-  assets?: AssetsView,
+  children?: (plans: readonly Plan[], folded: StatePrefixes | undefined) => unknown,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -158,10 +154,7 @@ export function planBoard(
   if (views.some((view) => view.plan.hasRepo)) deferNow("issue flow needs Python");
   if (views.some((view) => view.stale && view.plan.owner !== null))
     deferNow("nudge offers need Python");
-  if (owner !== undefined) {
-    const policy = assets === undefined ? undefined : openPolicy(checkoutRoot(env.cwd, env.env));
-    childHealth(all, owner.mine, { assets, policy, folded });
-  }
+  children?.(all, folded);
   if (owner?.priorityEnabled === true && views.some((v) => hasQualifiedRef(v.rows)))
     deferNow("backlog ranking needs Python");
   return report(ctx, pdir, vars, all, views, advisory, owner);
