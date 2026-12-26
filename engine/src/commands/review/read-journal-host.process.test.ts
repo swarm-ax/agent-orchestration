@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -14,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 import { test } from "node:test";
 
 import { deferralReason } from "../shared/result.ts";
@@ -232,5 +234,35 @@ void test("L21(b,d): post-verify reads/addCheck defer, addCheck failure fails cl
     assert.equal(d2.kind, "dir");
     assert.deepEqual(d2.entries, ["a.md"]);
     assert.equal(jD.verify(), true);
+  });
+});
+
+void test("a leaf of '/', '.' or '..' defers instead of following a symlink", () => {
+  withTemp((dir) => {
+    const link = join(dir, "link");
+    symlinkSync(join(dir, "nowhere"), link);
+    for (const leaf of ["/", "/.", "/.."]) {
+      const j = createReadJournal();
+      assertDefers(() => j.readDir(link + leaf));
+      assert.equal(j.verify(), false);
+      assertDefers(() => createReadJournal().readFile(link + leaf));
+    }
+    assert.equal(createReadJournal().readDir("/").kind, "dir");
+  });
+});
+
+void test("an unreadable file or directory defers", () => {
+  withTemp((dir) => {
+    const [file, sub] = [join(dir, "f.md"), join(dir, "sub")];
+    writeFileSync(file, "x");
+    mkdirSync(sub);
+    chmodSync(file, 0o000);
+    chmodSync(sub, 0o000);
+    try {
+      assertDefers(() => createReadJournal().readFile(file));
+      assertDefers(() => createReadJournal().readDir(sub));
+    } finally {
+      chmodSync(sub, 0o700);
+    }
   });
 });
