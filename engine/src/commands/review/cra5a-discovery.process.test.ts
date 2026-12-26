@@ -70,7 +70,7 @@ function setup(t: TestContext) {
     }
     return py;
   }
-  return { base, head, git, seed, rows, compare };
+  return { base, head, git, seed, rows, compare, cwd, flags, env, tsLedger };
 }
 
 for (const prior of [
@@ -205,5 +205,52 @@ for (const key of ["ref", "local_id", "claim", "item_id"]) {
         : { ref_identity: { ...local(review.ref), [key]: "café" } }),
     });
     for (const mode of modes) compare(review.ref, mode, history);
+  });
+}
+
+for (const pointer of ["parent_row_id", "amendment_of", "amends", "parent_digest", "none"]) {
+  void test("ID25 cross-label parent " + pointer, (t) => {
+    const { cwd, flags, env, tsLedger, rows, compare } = setup(t);
+    const first = runPython(cwd, ["--ref", forge, "--self", "--run-id", "s0", ...flags], env);
+    assert.equal(first.rc, 0, first.stdout);
+    const line = readFileSync(tsLedger, "utf8");
+    const digest = child
+      .execFileSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          "import json, sys, orch_identity_corrections as c; print(c.digest(json.load(sys.stdin)))",
+        ],
+        {
+          cwd: new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url),
+          input: line,
+          encoding: "utf8",
+        },
+      )
+      .trim();
+    rows(JSON.parse(line) as object, {
+      ...review,
+      ref: "unrelated-lbl",
+      run_id: "r1",
+      ref_identity: {
+        version: 1,
+        kind: "unverified",
+        item_kind: "unknown",
+        item_id: "",
+        claim: "",
+      },
+      ...(pointer === "none" ? {} : { [pointer]: digest }),
+    });
+    const py = compare(
+      forge,
+      ["--self", "--run-id", "s1"],
+      pointer === "none" ? undefined : history,
+    );
+    if (pointer === "none") assert.equal(py.rc, 0, py.stdout);
+    else {
+      assert.equal(py.rc, 3, py.stdout);
+      assert.ok(py.stdout.includes("inspect identity"), py.stdout);
+    }
   });
 }
