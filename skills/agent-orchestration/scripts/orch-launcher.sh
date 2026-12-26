@@ -300,8 +300,139 @@ has_python() {
   command -v python3 >/dev/null && [ -f "$scripts/orch.py" ]
 }
 
+capture_enabled() {
+  [ "${AO_CAPTURE_CALLS:-}" != 1 ] || return 0
+  case ${XDG_STATE_HOME:-} in
+    /*) capture_marker=$XDG_STATE_HOME ;;
+    *) capture_marker=${HOME:+$HOME/.local/state} ;;
+  esac
+  case $capture_marker in /*) ;; *) return 1 ;; esac
+  capture_marker=$capture_marker/agent-orchestration/capture-calls.enabled
+  [ -f "$capture_marker" ] && [ ! -h "$capture_marker" ] && [ -O "$capture_marker" ] || return 1
+  case $os in
+    Darwin) [ "$(stat -f %Lp "$capture_marker" 2>/dev/null)" = 600 ] ;;
+    *) [ "$(stat -c %a "$capture_marker" 2>/dev/null)" = 600 ] ;;
+  esac
+}
+
+# A successful sample replaces stdin with the private copy. On timeout, an oversized
+# input or a failed write, a pipe gives Python the bytes already removed and then fd 0.
+capture_then_python() {
+  command -v timeout >/dev/null 2>&1 || python_cli "$@"
+  capture_stdin=false
+  capture_flag=
+  for capture_arg do
+    case $capture_flag:$capture_arg in
+      *:--) break ;;
+      true:-|*:--observed=-|*:--from=-|*:--report=-) capture_stdin=true; break ;;
+    esac
+    case $capture_arg in
+      --observed|--from|--report) capture_flag=true ;;
+      *) capture_flag= ;;
+    esac
+  done
+  if ! "$capture_stdin"; then
+    # Python closes high inherited descriptors as well as the shell's portable range.
+    python3 -I -S -c 'import os, subprocess, sys
+subprocess.run(["timeout", "-k", "1", "2", *sys.argv[1:]], env=dict(os.environ, _AO_CAPTURE="1"))' \
+      "$native" "$@" </dev/null >/dev/null 2>&1 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&- || :
+    python_cli "$@"
+  fi
+  [ ! -t 0 ] || python_cli "$@"
+  capture_tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/ao-capture.XXXXXXXX") || python_cli "$@"
+  trap 'rm -f -- "$capture_tmp"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  python3 -I -S -c '
+import os, signal, subprocess, sys, threading
+
+binary, oracle, path, *args = sys.argv[1:]
+command = ["python3", oracle, *args]
+os.environ.pop("_AO_CAPTURE", None)
+os.environ["_AO_LAUNCHER_PID"] = str(os.getpid())
+prefix = bytearray()
+
+def answer():
+    os.execvp(command[0], command)
+
+# timeout requests a stop between reads. The worker always writes a chunk it has already
+# removed from fd 0. The parent keeps those bytes even if the sample file rejects a write.
+reader = """
+import os, select, signal, sys, time
+stopped = False
+def stop(*_args):
+    global stopped
+    stopped = True
+signal.signal(signal.SIGTERM, stop)
+limit = 256 * 1024 + 1
+deadline = time.monotonic() + 1
+while limit and not stopped:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not select.select([0], [], [], remaining)[0] or stopped:
+        break
+    chunk = os.read(0, min(65536, limit))
+    if not chunk:
+        sys.exit(0)
+    limit -= len(chunk)
+    view = memoryview(chunk)
+    while view:
+        view = view[os.write(1, view):]
+sys.exit(1)
+"""
+
+try:
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    with os.fdopen(fd, "r+b", buffering=0) as sample:
+        entry = os.fstat(fd)
+        if entry.st_uid != os.getuid() or entry.st_mode & 0o177777 != 0o100600 or entry.st_nlink != 1:
+            answer()
+        os.unlink(path)
+        staged = subprocess.run(["timeout", "1", "python3", "-I", "-S", "-c", reader],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        prefix = staged.stdout
+        if staged.returncode == 0 and sample.write(prefix) == len(prefix):
+            sample.seek(0)
+            try:
+                subprocess.run(["timeout", "-k", "1", "2", binary, *args], stdin=sample,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env=dict(os.environ, _AO_CAPTURE="1"))
+            except OSError:
+                pass
+            sample.seek(0)
+            os.dup2(sample.fileno(), 0)
+            answer()
+except OSError:
+    pass
+
+if not prefix:
+    answer()
+
+child = subprocess.Popen(command, stdin=subprocess.PIPE, bufsize=0, close_fds=False)
+for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    signal.signal(sig, lambda received, _: child.send_signal(received))
+
+def pump():
+    with child.stdin:
+        try:
+            chunk = prefix
+            while chunk:
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(child.stdin.fileno(), view):]
+                chunk = os.read(0, 65536)
+        except OSError:
+            pass
+
+threading.Thread(target=pump, daemon=True).start()
+status = child.wait()
+sys.exit(status if status >= 0 else 128 - status)
+' "$native" "$scripts/orch.py" "$capture_tmp" "$@"
+  exit "$?"
+}
+
 python_cli() {
-  unset _AO_RELEASED
+  unset _AO_RELEASED _AO_CAPTURE
   if has_python; then
     exec python3 "$scripts/orch.py" "$@"
   fi
@@ -677,6 +808,7 @@ skill_dispatch() {
   esac
   required=false
   install=false
+  capture_only=false
   if [ "${1:-}" = install ]; then
     install=true
     [ "${2:-}" != --background ] || background=true
@@ -696,10 +828,14 @@ skill_dispatch() {
       ts:0)
         if node_ok; then run_node_exec disabled "$@"; fi
         python_cli "$@" ;;
-      python:*|*:0) python_cli "$@" ;;
+      *:0) python_cli "$@" ;;
+      python:*)
+        [ -z "${AO_ENGINE:-}" ] && capture_enabled || python_cli "$@"
+        case ${1:-} in operator-turn|hook|'') python_cli "$@" ;; esac
+        capture_only=true ;;
     esac
-    if [ "${AO_NATIVE:-}" = require ]; then unset AO_NATIVE; required=true; fi
-    if [ -n "${AO_BIN_PATH:-}" ]; then
+    if ! "$capture_only" && [ "${AO_NATIVE:-}" = require ]; then unset AO_NATIVE; required=true; fi
+    if ! "$capture_only" && [ -n "${AO_BIN_PATH:-}" ]; then
       case $AO_BIN_PATH in -*) ;; */*) usable "$AO_BIN_PATH" && run_native "$AO_BIN_PATH" "$@" ;; esac
     fi
   fi
@@ -716,6 +852,10 @@ skill_dispatch() {
       if [ "$install" = true ]; then
         safe_cache 2>/dev/null || manual "${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
         install_pin
+      fi
+      if "$capture_only"; then
+        if has_python && verified 2>/dev/null; then capture_then_python "$@" 3<&-; fi
+        python_cli "$@"
       fi
       verified 2>/dev/null && run_native "$native" "$@" 3<&-
       if [ -e "$native" ] || [ -h "$native" ]; then

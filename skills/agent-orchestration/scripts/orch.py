@@ -42,6 +42,7 @@ if __name__ == "__main__":
             if not _engine and sys.argv[1:2]:
                 with open(_launcher + "-launcher.sh", encoding="utf-8") as _f:
                     _engine = sys.argv[1] in next((line[10:-1].split() for line in (row.rstrip("\r\n") for row in _f) if line.startswith("RELEASED='") and line.endswith("'")), ())
+            _engine = _engine or os.environ.get("AO_CAPTURE_CALLS") == "1" or (os.path.isfile(_marker := os.path.join(_state if os.path.isabs(_state := os.environ.get("XDG_STATE_HOME", "")) else os.path.join(os.environ.get("HOME", ""), ".local", "state"), "agent-orchestration", "capture-calls.enabled")) and __import__("stat").S_ISREG((_marker_stat := os.lstat(_marker)).st_mode) and _marker_stat.st_mode & 0o7777 == 0o600 and _marker_stat.st_uid == os.getuid())
             if _engine:
                 _cli, _text = os.environ.get("AO_PYTHON_CLI"), "\0".join([__file__, *sys.argv[1:], *os.environ, *os.environ.values()])
                 if not (_cli and (_cli == __file__ or os.path.realpath(_cli) == os.path.realpath(__file__))) \

@@ -7,6 +7,7 @@ import { dispatch, dispatchAndWait } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
 import { reviewStream } from "./reviews.ts";
 import { prepareBridgeArgv } from "./slice-router/bridge-discovery.ts";
+import { captureCall } from "./slice-router/capture.ts";
 
 const hookUsage = "usage: python3 -S orch.py hook probe < event.json";
 const probeLimit = 16_384;
@@ -108,6 +109,8 @@ async function runCommand(
     | undefined,
   native: boolean | undefined,
 ): Promise<number | undefined> {
+  captureCall(argv);
+  if (process.env._AO_CAPTURE === "1") return 0;
   const selectCapture = argv[0] === "select" ? {} : undefined;
   const done = await ported?.(argv, selectCapture);
   if (done !== undefined) return done;
@@ -136,6 +139,7 @@ export async function main(
     console.error("Windows is not supported; supported platforms are Linux and macOS");
     return 2;
   }
+  if (process.env._AO_CAPTURE === "1") return runCommand(process.argv.slice(2), undefined, native);
   if (process.argv.length === 3 && process.argv[2] === "--self-check") return selfCheck();
   if (process.argv.length === 2 && process.env.AO_INTERNAL_STREAM === "contracts") {
     try {
