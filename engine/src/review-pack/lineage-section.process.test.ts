@@ -433,67 +433,109 @@ void test("review-pack lineage refuses non-UTF-8 paths instead of merging their 
   assert.match(section.action ?? "", pythonRegex(String.raw`UTF-8`));
 });
 
-void test("review-pack lineage fails open with a visible reason and an unchanged exit code", (t) => {
-  const { cwd, write, commit, stateDb } = repository(t);
-  const base = commit("base");
-  write("src/example.ts", "debugger;\n");
-  const head = commit("head");
-  openStateStore(stateDb, { nowMs: 1 }).close();
-  const args = [
-    "--base",
-    base,
-    "--head",
-    head,
-    "--repo",
-    "owner/repo",
-    "--pr",
-    "4",
-    "--sieve-only",
-    "--json",
-  ];
-  const cases: [Record<string, string>, string[], RegExp, RegExp][] = [
-    [
-      { AO_NO_DAEMON: "1" },
-      ["--state-db", stateDb],
-      pythonRegex(String.raw`AO_NO_DAEMON=1`),
-      pythonRegex(String.raw`unset AO_NO_DAEMON`),
-    ],
-    [
-      { AO_ENGINE: "python" },
-      ["--state-db", stateDb],
-      pythonRegex(String.raw`AO_ENGINE=python`),
-      pythonRegex(String.raw`unset AO_ENGINE`),
-    ],
-    [
-      {},
-      [],
-      pythonRegex(String.raw`no state store`),
-      pythonRegex(String.raw`pass --state-db PATH`),
-    ],
-    [
-      {},
-      ["--state-db", join(cwd, "missing.sqlite")],
-      pythonRegex(String.raw`state store unreadable`),
-      pythonRegex(String.raw`--state-db PATH`),
-    ],
-    [
-      {},
-      ["--state-db", join(cwd, "src")],
-      pythonRegex(String.raw`state-db is not a regular file`),
-      pythonRegex(String.raw`--state-db`),
-    ],
-  ];
-  for (const [extra, flags, reason, action] of cases) {
-    const result = pack(cwd, extra, ...args, ...flags);
-    const label = `${JSON.stringify(extra)} ${flags.join(" ")}`;
-    assert.equal(result.status, 1, `${label}: ${result.stderr}`);
-    const json = result.json() as { pass: boolean; lineage?: Section };
-    assert.equal(json.pass, false, label);
-    assert.equal(json.lineage?.status, "unavailable", label);
-    assert.match(json.lineage.reason ?? "", reason, label);
-    assert.match(json.lineage.action ?? "", action, label);
-  }
-  const ok = pack(cwd, {}, ...args, "--state-db", stateDb);
-  assert.equal(ok.status, 1, ok.stderr);
-  assert.equal(ok.json().lineage?.status, "inferred");
-});
+void test(
+  "review-pack lineage fails open with a visible reason and an unchanged exit code",
+  { timeout: 90000 },
+  (t) => {
+    const { cwd, write, commit, stateDb } = repository(t);
+    const base = commit("base");
+    write("src/example.ts", "debugger;\n");
+    const head = commit("head");
+    openStateStore(stateDb, { nowMs: 1 }).close();
+    const args = [
+      "--base",
+      base,
+      "--head",
+      head,
+      "--repo",
+      "owner/repo",
+      "--pr",
+      "4",
+      "--sieve-only",
+      "--json",
+    ];
+    // Fail the child on any attempt to read the snapshot, even if the CLI catches the error.
+    const guard = join(cwd, "no-open.mjs");
+    writeFileSync(
+      guard,
+      `import fs from "node:fs";
+    import {syncBuiltinESMExports} from "node:module";
+    const open=fs.openSync;
+    fs.openSync=(path,...args)=>{
+      if (path === ${JSON.stringify(stateDb)}) process.exit(79);
+      return open(path,...args);
+    };
+    syncBuiltinESMExports();`,
+    );
+    const noOpen = { NODE_OPTIONS: "--import=" + JSON.stringify(guard) };
+    const cases: [Record<string, string>, string[], RegExp, RegExp][] = [
+      [
+        { AO_NO_DAEMON: "1" },
+        ["--state-db", stateDb],
+        pythonRegex(String.raw`AO_NO_DAEMON=1`),
+        pythonRegex(String.raw`unset AO_NO_DAEMON`),
+      ],
+      [
+        { ...noOpen, AO_ENGINE: "python" },
+        ["--state-db", stateDb],
+        pythonRegex(String.raw`AO_ENGINE=python`),
+        pythonRegex(String.raw`unset AO_ENGINE`),
+      ],
+      [
+        { HOME: "" },
+        [],
+        pythonRegex(String.raw`no state store`),
+        pythonRegex(String.raw`pass --state-db PATH`),
+      ],
+      [
+        { ...noOpen, AO_LINEAGE: "off" },
+        ["--state-db", stateDb],
+        pythonRegex(String.raw`disabled`),
+        pythonRegex(String.raw`unset AO_LINEAGE`),
+      ],
+      [
+        { AO_LINEAGE: "0" },
+        ["--state-db", stateDb],
+        pythonRegex(String.raw`disabled`),
+        pythonRegex(String.raw`unset AO_LINEAGE`),
+      ],
+      [
+        { AO_DAEMON_STATE_STORE: "off" },
+        ["--state-db", stateDb],
+        pythonRegex(String.raw`disabled`),
+        pythonRegex(String.raw`unset AO_LINEAGE`),
+      ],
+      [
+        { AO_DAEMON_STATE_STORE: "" },
+        ["--state-db", stateDb],
+        pythonRegex(String.raw`disabled`),
+        pythonRegex(String.raw`unset AO_LINEAGE`),
+      ],
+      [
+        {},
+        ["--state-db", join(cwd, "missing.sqlite")],
+        pythonRegex(String.raw`state store unreadable`),
+        pythonRegex(String.raw`--state-db PATH`),
+      ],
+      [
+        {},
+        ["--state-db", join(cwd, "src")],
+        pythonRegex(String.raw`state-db is not a regular file`),
+        pythonRegex(String.raw`--state-db`),
+      ],
+    ];
+    for (const [extra, flags, reason, action] of cases) {
+      const result = pack(cwd, extra, ...args, ...flags);
+      const label = `${JSON.stringify(extra)} ${flags.join(" ")}`;
+      assert.equal(result.status, 1, `${label}: ${result.stderr}`);
+      const json = result.json() as { pass: boolean; lineage?: Section };
+      assert.equal(json.pass, false, label);
+      assert.equal(json.lineage?.status, "unavailable", label);
+      assert.match(json.lineage.reason ?? "", reason, label);
+      assert.match(json.lineage.action ?? "", action, label);
+    }
+    const ok = pack(cwd, {}, ...args, "--state-db", stateDb);
+    assert.equal(ok.status, 1, ok.stderr);
+    assert.equal(ok.json().lineage?.status, "inferred");
+  },
+);

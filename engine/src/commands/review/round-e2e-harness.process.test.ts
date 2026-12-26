@@ -6,7 +6,7 @@
 // `pythonRange` runs Python's reviewed_range in a given environment, to compare `checkoutRange`.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { openStateStore } from "../../state-store/entry.ts";
@@ -329,6 +329,7 @@ export function pythonRange(
 export const v4 = (name: string): string => {
   const path = join(temp, name);
   openStateStore(path, { nowMs: 1 }).close();
+  chmodSync(path, 0o600);
   return path;
 };
 
