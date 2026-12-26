@@ -18,7 +18,13 @@ const STATE_HEADING = pythonRegex(String.raw`(?:^|[\r\n])#{1,6}\s+current state`
 function otherPlans(env: PlansEnv, own: string): string[] {
   const dir = join(dirname(resolve(env.cwd, env.assetsPath)), "plans");
   if (isAbsent(dir)) return [];
-  const names = readdirSync(dir).filter((n) => n.endsWith(".md") && !n.endsWith(".log.md"));
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return deferNow("plans folder cannot be listed");
+  }
+  names = names.filter((n) => n.endsWith(".md") && !n.endsWith(".log.md"));
   return names.flatMap((name) => {
     const link = join(dir, name);
     if (lstatSync(link).isSymbolicLink() && !existsSync(link)) return [];

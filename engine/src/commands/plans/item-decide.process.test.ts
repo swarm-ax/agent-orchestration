@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
+import fs, {
   chmodSync,
   lstatSync,
   mkdirSync,
@@ -13,6 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -518,21 +519,33 @@ await test("item and decide lock without python3 on PATH", { timeout: 10000 }, (
   }
 });
 
-await test("post-write failure returns loud handled(1), never defer", { timeout: 10000 }, () => {
+await test("post-write failure returns loud handled(1), never defer", { timeout: 10000 }, (t) => {
   for (const [cmd, args] of [
     ["item", ["p.md", "a", "--note", "after", ...NOW]],
     ["decide", ["p.md", "b", "after", "--source", "t-9", ...NOW]],
   ] as const) {
     const box = build({ name: cmd, cmd, args: [...args], files: { "p.md": base } });
-    chmodSync(box.work, 0o300);
+    const path = join(box.work, "p.md");
+    const sync = fs.fsyncSync;
+    let failedAfterReplace = false;
+    const fault = t.mock.method(fs, "fsyncSync", (fd: number) => {
+      if (fs.fstatSync(fd).isDirectory() && readFileSync(path, "utf8") !== base) {
+        failedAfterReplace = true;
+        throw new Error("injected plan directory sync failure");
+      }
+      sync(fd);
+    });
+    syncBuiltinESMExports();
     try {
       const res = invoke(cmd, [...args], envOf(box));
       assert.equal(res.status, "handled", JSON.stringify(res));
       assert.equal(res.exitCode, 1);
       assert.ok(res.stdout.startsWith("error: p.md was updated but"));
-      assert.notEqual(readFileSync(join(box.work, "p.md"), "utf8"), base);
+      assert.equal(failedAfterReplace, true);
+      assert.notEqual(readFileSync(path, "utf8"), base);
     } finally {
-      chmodSync(box.work, 0o755);
+      fault.mock.restore();
+      syncBuiltinESMExports();
       release(box.dir);
     }
   }

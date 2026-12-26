@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -302,4 +304,99 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
       }
     });
   }
+}
+
+type CliCase = {
+  mode?: { dir: string; bits: number };
+  pythonExit?: number;
+};
+
+/** Replay one CLI call through Node (or the compiled CLI) and the Python oracle in the same sandbox. */
+export async function checkCli(spec: Case, { mode, pythonExit }: CliCase = {}): Promise<void> {
+  const binary = process.env.AO_TEST_NATIVE_BIN;
+  await test(`native-safe: ${spec.name}`, { skip: mode !== undefined && root0 }, () => {
+    const argv = spec.runs[0];
+    assert.ok(argv !== undefined);
+    const base = mkdtempSync(join(tmpdir(), "native-safe-"));
+    const fixture = join(base, "box");
+    const skill = join(base, "skill");
+    const stub = join(skill, "scripts", "orch.py");
+    const bin = join(base, "bin");
+    const passed = join(base, "python-args");
+    const state = join(base, "state");
+    for (const dir of [state, bin, dirname(stub)]) mkdirSync(dir, { recursive: true });
+    copyFileSync(join(root, "skills/agent-orchestration/SKILL.md"), join(skill, "SKILL.md"));
+    writeFileSync(
+      stub,
+      "import json, os, sys\nwith open(os.environ['PASSED'], 'w') as out:\n    json.dump(sys.argv[1:], out)\nsys.exit(97)\n",
+    );
+    // Node uses bridge.py for CLI handoffs. Capture the arguments at that entry point as well.
+    writeFileSync(
+      join(bin, "python3"),
+      '#!/bin/sh\nif [ "$3" = --cli ]; then shift 3; set -- -I "$AO_PYTHON_CLI" "$@"; fi\nexec "$REAL_PYTHON" "$@"\n',
+      { mode: 0o755 },
+    );
+    const python = execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
+    const run = (file: string, lead: string[], useStub: boolean) => {
+      const box = build(spec, fixture);
+      const before = tree(fixture);
+      const dir = mode === undefined ? undefined : join(box.home, mode.dir);
+      const original = dir === undefined ? undefined : lstatSync(dir).mode & 0o777;
+      if (dir !== undefined && mode !== undefined) chmodSync(dir, mode.bits);
+      try {
+        const result = spawnSync(file, [...lead, ...argv], {
+          cwd: box.work,
+          encoding: "utf8",
+          timeout: 30_000,
+          env: {
+            ...environment(spec, box),
+            PATH: useStub ? `${bin}:${process.env.PATH ?? ""}` : process.env.PATH,
+            REAL_PYTHON: python,
+            AO_ENGINE: useStub ? "ts" : "python",
+            AO_PYTHON_CLI: useStub ? stub : undefined,
+            _AO_HANDED_OFF: useStub ? undefined : "1",
+            XDG_STATE_HOME: state,
+            AO_HOST_ID: HOST.trim(),
+            PASSED: passed,
+          },
+        });
+        assert.ifError(result.error);
+        return {
+          result: { code: result.status, stdout: result.stdout, stderr: result.stderr },
+          before,
+        };
+      } finally {
+        if (dir !== undefined && original !== undefined) chmodSync(dir, original);
+      }
+    };
+    try {
+      const { result, before } = run(
+        binary ?? process.execPath,
+        binary === undefined ? [new URL("../../cli.ts", import.meta.url).pathname] : [],
+        true,
+      );
+      const files = tree(fixture);
+      if (spec.defers === true)
+        assert.deepEqual(files, before, "the CLI must defer before writing");
+      const calls = join(state, "agent-orchestration", "engine-calls");
+      assert.deepEqual(existsSync(calls) ? readdirSync(calls) : [], [], JSON.stringify(result));
+      if (spec.defers === true) {
+        assert.deepEqual(result, { code: 97, stdout: "", stderr: "" });
+        assert.deepEqual(JSON.parse(readFileSync(passed, "utf8")), argv);
+      } else {
+        assert.equal(existsSync(passed), false, JSON.stringify(result));
+      }
+      if (spec.defers !== true || pythonExit !== undefined) {
+        const expected = run(orch.file, orch.lead, false).result;
+        if (pythonExit !== undefined)
+          assert.equal(expected.code, pythonExit, JSON.stringify(expected));
+        if (spec.defers !== true) {
+          assert.deepEqual(result, expected);
+          assert.deepEqual(normalize(files), normalize(tree(fixture)));
+        }
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
 }

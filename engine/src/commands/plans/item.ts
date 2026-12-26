@@ -295,7 +295,14 @@ function itemResult(
   const [json, creates] = [flags.has("--json"), flags.has("--new")];
   if (json && !creates && changes.size === 0)
     return readPlan(env, path, (plan) => readItem(host, plan, env, item));
-  return editPlan(env, path, applyItem(env, host, item, changes, now, creates, json, threads));
+  const state = changes.get("state");
+  const done = state !== undefined && stateKind(state, host.folded) === "done";
+  return editPlan(
+    env,
+    path,
+    applyItem(env, host, item, changes, now, creates, json, threads),
+    done,
+  );
 }
 
 const ADVISORY = "advisory: removed URL credentials or forge query/fragment from --ref\n";

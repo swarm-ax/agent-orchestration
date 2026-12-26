@@ -610,6 +610,14 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: node tooling/parity/must-native.ts "$RUNNER_TEMP/orch"
+      - name: Verify native CLI handling of invalid values and directory permissions
+        working-directory: engine
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          AO_TEST_NATIVE_BIN="$RUNNER_TEMP/orch" node --test --test-concurrency=2 --test-name-pattern='native-safe:' \
+            src/commands/ledger/log-host.process.test.ts src/commands/plans/item-host.process.test.ts \
+            src/commands/plans/item-routes.process.test.ts src/commands/retro/start.process.test.ts
       - name: Verify an installed dispatch receipt without the build checkout
         working-directory: engine
         env:
