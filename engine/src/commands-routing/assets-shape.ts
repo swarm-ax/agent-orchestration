@@ -2,16 +2,23 @@
 import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { readBounded } from "../commands/ops/files.ts";
-import { parseYaml, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
+import { textOf } from "../commands/ops/files.ts";
+import { createReadJournal } from "../commands/review/entry-e1.ts";
+import {
+  parseYaml,
+  splitLines,
+  strip,
+  stripComment,
+  unquoted,
+  type YamlMap,
+  type YamlValue,
+} from "../core/yaml.ts";
 import { openPolicy } from "../host/policy.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-const unsupported = pythonRegex(String.raw`[^\n -~]|[\\&*!|>%?]|^---`, "m");
-const keyToken = pythonRegex(String.raw`(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]+["']?:(?=[ \n{\[]|$)`);
-const comment = pythonRegex(String.raw`(?:^|\s)#`);
-const decimal = pythonRegex(String.raw`\b(version|T[1-4])["']?\s*:[^,}\n]*\.`);
+const unsupported = pythonRegex(String.raw`[\x00-\x1f\x7f]|[^\x00-\x7f\p{L}\p{M}\p{P}\p{S}]`);
+const printable = pythonRegex(String.raw`^[ -~]*\Z`);
 const poolId = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
 const instant = pythonRegex(String.raw`^20\d\d-[01]\d-[0-3]\dT[0-2]\d:[0-5]\d:[0-5]\d\+00:00\Z`);
 
@@ -23,7 +30,10 @@ const oneOf =
   (...choices: YamlValue[]): Check =>
   (value) =>
     choices.includes(value);
-const text: Check = (value) => typeof value === "string" && strip(value) !== "";
+// Only updated is opaque. Names and model spellings are matched or printed by Python.
+const prose: Check = (value) => typeof value === "string" && strip(value) !== "";
+const text: Check = (value) =>
+  typeof value === "string" && printable.test(value) && strip(value) !== "";
 const stamp: Check = (value) => typeof value === "string" && instant.test(value);
 const listOf =
   (item: Check): Check =>
@@ -32,7 +42,7 @@ const listOf =
 const mapOf =
   (item: Check): Check =>
   (value) =>
-    value instanceof Map && [...value.values()].every(item);
+    value instanceof Map && [...value].every(([key, v]) => printable.test(key) && item(v));
 
 function shaped(spec: ReadonlyMap<string, Check>, required: readonly string[] = []): Check {
   return (value) => {
@@ -43,7 +53,7 @@ function shaped(spec: ReadonlyMap<string, Check>, required: readonly string[] = 
 
 const status = oneOf("ok", "low", "exhausted");
 const policy = oneOf("ending", "spend-first", "normal", "preserve", "avoid");
-const floor: Check = (v) => Number.isInteger(v) && Number(v) >= 0 && Number(v) <= 2147483647;
+const floor: Check = (v) => typeof v === "number" && v >= 0 && v <= 2147483647;
 
 const group = shaped(
   new Map([
@@ -59,7 +69,7 @@ const group = shaped(
 const effortList: Check = (v) =>
   listOf(oneOf(...EFFORTS))(v) && (v as YamlValue[]).every((e, i, all) => all.indexOf(e) === i);
 const modelEfforts: Check = (v) =>
-  v instanceof Map && [...v].every(([mid, list]) => strip(mid) !== "" && effortList(list));
+  v instanceof Map && [...v].every(([mid, list]) => text(mid) && effortList(list));
 const provider = shaped(
   new Map([
     ["id", (value: YamlValue) => typeof value === "string" && poolId.test(value)],
@@ -77,7 +87,7 @@ const avoidList: Check = (value) => Array.isArray(value) && value.every(text);
 const ASSETS = shaped(
   new Map([
     ["version", oneOf(1)],
-    ["updated", text],
+    ["updated", prose],
     ["providers", listOf(provider)],
     [
       "preferences",
@@ -94,10 +104,26 @@ const ASSETS = shaped(
   ]),
 );
 
-function entries(value: YamlValue): number {
-  const own = value instanceof Map ? value.size : 0;
-  const items = value instanceof Map ? [...value.values()] : Array.isArray(value) ? value : [];
-  return items.reduce<number>((sum, item) => sum + entries(item), own);
+function parsePlainAssets(source: string): YamlMap {
+  for (const raw of splitLines(source.startsWith("\ufeff") ? source.slice(1) : source)) {
+    const line = stripComment(raw);
+    if (unsupported.test(line) || unquoted(line).some((i) => "\\&*!|>%?".includes(line[i] ?? "")))
+      deferNow("assets text form");
+  }
+  const assets = parseYaml(source, {
+    number: (raw) => {
+      // 640 is the smallest configurable Python integer digit limit.
+      // Python prints integral floats with .0 and uses exponents below 1e-4.
+      if (
+        raw.length > 640 ||
+        (raw.includes(".") && (Number(raw) < 0.0001 || String(Number(raw)) !== raw))
+      )
+        deferNow("assets text form");
+    },
+    discarded: () => deferNow("assets key form"),
+  });
+  if (!(assets instanceof Map) || !ASSETS(assets)) deferNow("assets shape");
+  return assets;
 }
 
 /** Whether assets.yaml exists in any form; only a clean ENOENT proves it does not. */
@@ -123,13 +149,19 @@ export function requireReadablePolicy(root: string): void {
 export const hasLedger = (dir: string): boolean =>
   readdirSync(dir).some((name) => name.startsWith("ledger"));
 
-/** The bytes of a regular file as latin1; a FIFO or device is never opened, so nothing blocks. */
-function regularText(path: string): string {
-  const info = statSync(path);
-  if (!info.isFile()) deferNow("assets is not a regular file");
-  const read = readBounded(path, info.size);
-  if (typeof read === "string" || read.length !== info.size) deferNow("assets cannot be read");
-  return read.toString("latin1");
+function readAssets(path: string): YamlMap {
+  const journal = createReadJournal();
+  let source: string | undefined;
+  try {
+    const entry = journal.readFile(path);
+    if (entry.kind === "file") source = textOf(entry.bytes, entry.bytes.length);
+  } catch {
+    return deferNow("assets cannot be read");
+  }
+  if (source === undefined) return deferNow("assets cannot be read");
+  const assets = parsePlainAssets(source);
+  if (!journal.verify()) deferNow("assets changed during the probe");
+  return assets;
 }
 
 /** assets.yaml in the closed shape; with no ledger beside it unless the caller reads that. */
@@ -140,14 +172,7 @@ export function plainAssets(env: RoutingEnv, readsLedger = false): YamlMap {
     deferNow("ledger history needs Python");
   // A `..` after a symlink makes the textual cwd name another directory than Python's.
   if (env.cwd.split("/").includes("..")) deferNow("working directory form");
-  const source = regularText(resolve(env.cwd, given));
-  if (unsupported.test(source) || decimal.test(source)) deferNow("assets text form");
-  const assets = parseYaml(source);
-  if (!(assets instanceof Map) || !ASSETS(assets)) deferNow("assets shape");
-  // The reader keeps the last of a repeated key and Python may not: every key must have survived.
-  const code = source.split("\n").map((line) => line.split(comment)[0] ?? "");
-  if (code.join("\n").split(keyToken).length - 1 !== entries(assets)) deferNow("assets key form");
-  return assets;
+  return readAssets(resolve(env.cwd, given));
 }
 
 /** `plainAssets` for a ranking, which also reads the checkout's policy. */
