@@ -199,15 +199,18 @@ function resolvePath(input: LineagePathInput): LineagePathResult {
   const toDir = (h: string) => realParent(dirname(rawJoin(DEFAULT_ASSETS, h)));
   const aoReal = canonicalPath(ao, cwd, home);
   const pDirs = validHome(home) ? [toDir(home)] : [];
+  const isState = (d: string) => aoReal === canonicalPath(join(d, "state.db"), cwd, home);
+  if (pDirs.some(isState)) return fb();
   if (validHome(osHome) && osHome !== home) {
     try {
-      pDirs.push(toDir(osHome));
+      const dir = toDir(osHome);
+      pDirs.push(dir);
+      if (isState(dir)) return fb();
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (inside(aoReal, osHome) || (code !== "EACCES" && code !== "ENOTDIR")) throw error;
+      if (inside(aoReal, osHome) || !["EACCES", "ENOTDIR"].includes(String(code))) throw error;
     }
   }
-  if (pDirs.some((d) => aoReal === canonicalPath(join(d, "state.db"), cwd, home))) return fb();
   const leaked = pDirs.some(
     (d) => inside(aoReal, d) && (derived === undefined || !inside(dirname(derived), d)),
   );
