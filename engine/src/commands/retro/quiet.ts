@@ -1,10 +1,10 @@
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import type { RetroEnv } from "../../commands-retro/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
-import { isAbsent, realPathOf } from "../shared/sandbox.ts";
+import { isAbsent, listed, realPathOf } from "../shared/sandbox.ts";
 
 /** Variables that steer git, the ledger caches or the engine; the oracle reads them. */
 const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
@@ -52,7 +52,7 @@ export function quietSpot(env: RetroEnv): Spot {
   const dir = dirname(assets);
   if (!isAbsent(dir)) {
     if (!lstatSync(dir).isDirectory()) deferNow("assets directory is a link or file");
-    const names = readdirSync(dir);
+    const names = listed(dir);
     if (
       names.some((name) => name === "plans" || (name.startsWith("ledger") && !OWN_FILES.has(name)))
     )

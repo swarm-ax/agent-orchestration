@@ -123,6 +123,14 @@ const handled: [string, string[], Setup][] = [
     [],
     ledger(CLEAN, provider("max_concurrent: 2147483648")),
   ],
+  [
+    "a folder named as a thread snapshot",
+    [],
+    {
+      ...ledger(CLEAN),
+      after: (home) => mkdirSync(join(home, "plans", "p.threads.json"), { recursive: true }),
+    },
+  ],
   ["rotation switched off", [], ledger(CLEAN.repeat(20_000), prefs("rotate_bytes: 0"))],
   // Python takes no lock when nothing can rotate, so neither side looks inside it.
   [

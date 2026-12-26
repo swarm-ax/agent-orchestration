@@ -23,6 +23,8 @@ import {
   type Case,
 } from "./report-harness.process.test.ts";
 
+const SETTING = "a retro setting needs Python";
+
 await defers([
   ["friction", APP, ledger(friction()), RANKING],
   [
@@ -61,32 +63,14 @@ await defers([
     withAssets("harnesses: {codex: {version: 1}}\n", LIVE),
     "harness overlays need Python",
   ],
-  ["an unknown retro key", APP, withAssets(retro("gap: 1"), LIVE), "retro.gap needs Python"],
-  [
-    "an invalid gate count",
-    APP,
-    withAssets(retro("gate_min_resolved: 0"), LIVE),
-    "retro.gate_min_resolved needs Python",
-  ],
+  ["an unknown retro key", APP, withAssets(retro("gap: 1"), LIVE), SETTING],
+  ["an invalid gate count", APP, withAssets(retro("gate_min_resolved: 0"), LIVE), SETTING],
+  // The repository policy has this key; assets.yaml does not (`PREFERENCE_KEYS`).
+  ["a key only a policy has", APP, withAssets(retro("hold_dedupe_minutes: 5"), LIVE), SETTING],
   ["a count with a fraction", APP, withAssets(retro("gate_min_resolved: 2.0"), LIVE), ODD_ASSETS],
-  [
-    "an invalid lane",
-    APP,
-    withAssets(retro("default_lane: x"), LIVE),
-    "retro.default_lane needs Python",
-  ],
-  [
-    "an invalid upstream",
-    APP,
-    withAssets(retro("upstream_auto: [x]"), LIVE),
-    "retro.upstream_auto needs Python",
-  ],
-  [
-    "a nested upstream",
-    APP,
-    withAssets(retro("upstream_auto: [[t/a]]"), LIVE),
-    "retro.upstream_auto needs Python",
-  ],
+  ["an invalid lane", APP, withAssets(retro("default_lane: x"), LIVE), SETTING],
+  ["an invalid upstream", APP, withAssets(retro("upstream_auto: [x]"), LIVE), SETTING],
+  ["a nested upstream", APP, withAssets(retro("upstream_auto: [[t/a]]"), LIVE), SETTING],
   [
     "retro settings that are no map",
     APP,

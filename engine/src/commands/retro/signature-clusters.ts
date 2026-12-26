@@ -24,11 +24,10 @@ const shown = (text: string): string => (text.length <= 120 ? text : `${text.sli
 function versionOf(row: Row): string | undefined {
   const text = row["skill_version"];
   if (typeof text !== "string") return undefined;
-  if (!ASCII.test(text)) deferNow("a skill version needs Python");
-  const match = VERSION.exec(text);
   // Longer parts are past an exact number, and `_shown` cuts the text at 20.
-  if (match !== null && text.length > 18) deferNow("a skill version needs Python");
-  return match?.slice(1).map(Number).join(".");
+  if (!ASCII.test(text) || (VERSION.test(text) && text.length > 18))
+    deferNow("a skill version needs Python");
+  return VERSION.exec(text)?.slice(1).map(Number).join(".");
 }
 
 function repoOf(row: Row): string | undefined {
@@ -42,8 +41,7 @@ function repoOf(row: Row): string | undefined {
 function identityOf(row: Row): string {
   const key = row["idempotency_key"];
   if (typeof key === "string" && key !== "") return JSON.stringify([row["event"], key]);
-  const names = ["event", "signature", "repo", "ref", "run_id", "ts"];
-  const values = names.map((name) => row[name] ?? null);
+  const values = "event signature repo ref run_id ts".split(" ").map((name) => row[name] ?? null);
   // Numbers and nested values compare as only Python does.
   if (values.some((value) => value !== null && typeof value !== "string"))
     deferNow("a signature row needs Python equality");
@@ -66,8 +64,8 @@ function trendOf(hits: Hits, totals: ReadonlyMap<string, number>): string {
   const past = cells.findLast((cell) => cell.total >= MIN_SAMPLES);
   if (now === undefined || now.total < MIN_SAMPLES || past === undefined) return "insufficient";
   const change = now.count * past.total - past.count * now.total;
-  const words = ["improved", "unchanged", "regressed"];
-  return `${words[Math.sign(change) + 1]} ${past.version.join(".")} -> ${now.version.join(".")}`;
+  const word = ["improved", "unchanged", "regressed"][Math.sign(change) + 1];
+  return `${word} ${past.version.join(".")} -> ${now.version.join(".")}`;
 }
 
 /** `format_advisories(cluster_signatures(rows))` over the ledger's rows in order. */
@@ -97,10 +95,7 @@ export function signatureAdvisories(rows: Iterable<Row>): string[] {
   }
   const recurring = [...clusters]
     .filter(([, hits]) => hits.count >= MIN_COUNT)
-    .sort(
-      ([a, one], [b, two]) =>
-        two.count - one.count || two.repos.size - one.repos.size || (a < b ? -1 : 1),
-    );
+    .sort(([a, x], [b, y]) => y.count - x.count || y.repos.size - x.repos.size || (a < b ? -1 : 1));
   const lines = recurring
     .slice(0, SHOWN)
     .map(

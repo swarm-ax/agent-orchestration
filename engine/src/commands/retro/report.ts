@@ -31,6 +31,8 @@ function exemptCount(events: readonly PyObject[], now: number): number {
     return at <= now && now - at < DAY;
   };
   for (const row of events) {
+    // `_report_entries` keeps no reservation of a filing.
+    if (row.get("event") === "filing") continue;
     const exempt = row.get("event") === "dispatch-exempt";
     if (exempt && !row.has("reservation_state") && recent(row)) refs.add(row.get("ref"));
     const at = pyTruthy(row.get("reservation_state") ?? null) ? timeOf(row.get("ts")) : undefined;
@@ -61,8 +63,7 @@ function quietReport(
     (timeOf(stamp as PyJson | undefined)?.ms ?? -Infinity) > closed;
   const scope = { repo, lastRow: state.cutoff.pos, after };
   const audited = rows.filter((kept) => kept[1]["event"] !== "gate" && unsigned(kept));
-  const { repoKey } = assets;
-  const audit = auditRows(audited, now, full, { repoKey, plansDir, scope });
+  const audit = auditRows(audited, now, full, { repoKey: assets.repoKey, plansDir, scope });
   const since = state.since ?? "";
   if (typeof since !== "string") deferNow("a retro time needs Python");
   const from = since === "" ? "the first row (no retro logged)" : `the retro of ${since}`;
@@ -92,11 +93,10 @@ function report(request: Request, events?: readonly string[]): string[] | undefi
   const routes = routesOf(assets);
   const state = stateFrom(retroRows(rows), repo, routes);
   const lines: string[] = [];
-  const since = timeOf(state.since);
-  const stats = gateStats(
-    rows.map(([, row]) => row),
-    { since: since === undefined ? null : since.ms * 1000, repo, ref: "", routes },
-  );
+  const last = timeOf(state.since);
+  const filter = { since: last === undefined ? null : last.ms * 1000, repo, ref: "", routes };
+  const plain = rows.map(([, row]) => row);
+  const stats = gateStats(plain, filter);
   const flagged = reportGateFriction(stats, config, (line) => void lines.push(line));
   const dispatched = eventsOf(rows, repo);
   const exempt = exemptCount(dispatched, now.getTime());

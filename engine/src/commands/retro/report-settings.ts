@@ -23,9 +23,14 @@ const FLOAT_COUNT = pythonRegex(
   String.raw`(?:gate_min_resolved|max_groups_per_day|reservation_hours)["']?\s*:\s*[-+]?[0-9]+\.`,
 );
 const MISPLACED = pythonRegex(String.raw`^(?:retros?|cap_exempt_severity|preference)\Z|^retro\.`);
-/** The keys Python registers and does not validate here. */
-const UNCHECKED =
-  "advise_on_land advise_on_item_done closed_dedup_days upstream_new_cap_per_day".split(" ");
+/** The `retro.` keys of `PREFERENCE_KEYS`; a policy may have others. */
+const KEYS = (
+  "advise_on_land advise_on_item_done closed_dedup_days upstream_new_cap_per_day default_lane " +
+  "upstream_auto gate_manual_clear_ratio gate_min_resolved bypass_severity cap_exempt_severity " +
+  "max_groups_per_day min_gap_hours reservation_hours"
+).split(" ");
+/** The first of them, which Python registers and does not validate here. */
+const UNCHECKED = KEYS.slice(0, 4);
 const VALID: typeof CHECKS = {
   ...CHECKS,
   default_lane: (value) => ["direct", "reviewed-pr", "owner-decision"].includes(value as string),
@@ -47,8 +52,8 @@ export function requirePlainRetro({ assets, text }: LogAssets): void {
   const retro = preferences.get("retro") ?? none;
   if (!(retro instanceof Map)) return deferNow("retro settings need Python");
   for (const [key, value] of retro)
-    if (!UNCHECKED.includes(key) && VALID[key]?.(value) !== true)
-      deferNow(`retro.${key} needs Python`);
+    if (!KEYS.includes(key) || (!UNCHECKED.includes(key) && VALID[key]?.(value) !== true))
+      deferNow("a retro setting needs Python");
 }
 
 /** `_retro_options` for the report, once the settings and the policy need no word from Python. */

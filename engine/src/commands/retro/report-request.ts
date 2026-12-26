@@ -8,6 +8,7 @@ import { auditTime } from "../ledger/audit.ts";
 import { ledgerBeside } from "../ledger/common.ts";
 import { logAssets, type LogAssets } from "../ledger/log-assets.ts";
 import { repoOf } from "../ledger/log-repo.ts";
+import { orElse } from "../shared/sandbox.ts";
 import { reportConfig, requirePlainRetro, type ReportConfig } from "./report-settings.ts";
 
 const RETRO_REPORT: Spec = {
@@ -33,7 +34,8 @@ function directory(cwd: string, given: string): string {
   if (given.startsWith("~") || given.split("/").includes(".."))
     deferNow("checkout path needs Python");
   const path = resolve(cwd, given);
-  if (statSync(path, { throwIfNoEntry: false })?.isDirectory() !== true)
+  // `os.path.isdir`: a path that cannot be looked up is no folder.
+  if (!orElse(() => statSync(path).isDirectory(), false))
     refuse("pass an existing checkout with --repo-dir");
   return path;
 }
