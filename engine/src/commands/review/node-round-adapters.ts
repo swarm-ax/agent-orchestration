@@ -1,6 +1,6 @@
 // #617 B7a P4c/P10a: thin adapter facade for review-round ports (keeps module dependency counts small).
 export { cleanRef } from "../../projection/clean-ref.ts";
-export { repoOf, toplevel } from "../ledger/log-repo.ts";
+export { repoOf, reviewCheckoutRepo, toplevel } from "../ledger/log-repo.ts";
 export { capTurn, type DecideHooks } from "./cap-decide.ts";
 export { recordedRef, type CapHistory, type CapHooks } from "./cap-flow.ts";
 export { LedgerAccessError, MalformedRowError, reviewEntries } from "./ledger-read.ts";

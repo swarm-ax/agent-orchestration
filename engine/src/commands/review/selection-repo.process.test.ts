@@ -124,7 +124,10 @@ for (const [label, scenario] of Object.entries(cases)) {
         NOW,
         ...(scenario.explicit === undefined ? [] : ["--repo-name", scenario.explicit]),
       ],
-      { cwd, env: scenario.gitIndex ? { ...env, GIT_INDEX_FILE: join(dir, "index") } : env },
+      {
+        cwd,
+        env: scenario.gitIndex === true ? { ...env, GIT_INDEX_FILE: join(dir, "index") } : env,
+      },
     );
     if (scenario.expected === "defer") {
       assert.equal(result.status, "defer", JSON.stringify(result));

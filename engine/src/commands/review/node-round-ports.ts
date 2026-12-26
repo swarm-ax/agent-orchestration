@@ -23,6 +23,12 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     const aliases = io.repoAliases(assets);
     return (name: string) => io.aliasRepo(name, aliases) ?? name;
   };
+  const selected = h.named(a.selection) !== undefined;
+  const explicit = h.named(a.repo)?.trim();
+  const checkoutRepo = (root: string, canonical: ReturnType<typeof alias>) =>
+    selected
+      ? ad.reviewCheckoutRepo({ cwd: root, env }, canonical)
+      : ad.repoOf("", { cwd: root, env }, canonical);
   const ledgerFor = (ap: string) => join(dirname(resolve(cwd, ap)), "ledger.jsonl");
   const explicitAssets = h.named(a.assets);
   const ap = () => explicitAssets ?? assetsPath(env, env.HOME ?? "");
@@ -41,10 +47,13 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     target: (root, s, out) => io.nodeTarget(a, root, s, env, out ?? print),
     range: ad.checkoutRange(env),
     logRepo: (root, s) =>
-      h.wrapDefer(() =>
-        ad.repoOf(typeof a.repo === "string" ? a.repo : "", { cwd: root, env }, alias(s.map)),
-      ),
-    checkoutRepo: (root, s) => h.wrapDefer(() => ad.repoOf("", { cwd: root, env }, alias(s.map))),
+      h.wrapDefer(() => {
+        const canonical = alias(s.map);
+        if (selected)
+          return explicit === undefined ? checkoutRepo(root, canonical) : canonical(explicit);
+        return ad.repoOf(typeof a.repo === "string" ? a.repo : "", { cwd: root, env }, canonical);
+      }),
+    checkoutRepo: (root, s) => h.wrapDefer(() => checkoutRepo(root, alias(s.map))),
     admissionHold: (repo, path) => {
       const raw = h.isStr(a.ref) ? a.ref : "";
       if (raw.trim() === "") return undefined;
@@ -148,21 +157,16 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       assets: () => (last = h.readAssetsFile(ap())).map,
       now: () => io.parseStamp(h.nowIso(a.now)).micros,
       identity: () => false,
-      matchesRepo: (repo, assets) => {
-        try {
+      matchesRepo: (boundRepo, receiptRepo, assets) =>
+        h.wrapDefer(() => {
           const canonical = alias(assets);
-          const where = { cwd: root, env };
-          const checkout = ad.repoOf("", where, canonical);
-          const explicit = h.named(a.repo);
+          const repo = canonical(boundRepo);
           return (
-            canonical(repo) === checkout &&
-            (explicit === undefined || ad.repoOf(explicit, where, canonical) === checkout)
+            repo === canonical(receiptRepo) &&
+            (explicit === undefined || repo === canonical(explicit)) &&
+            repo === checkoutRepo(root, canonical)
           );
-        } catch (error) {
-          if (error instanceof h.Defer || h.deferralReason(error) !== undefined) return false;
-          throw error;
-        }
-      },
+        }),
     }),
   };
 }

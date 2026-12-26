@@ -36,7 +36,7 @@ export interface SelectionPorts {
   readonly now: () => number;
   /** Whether the identity router admits rows, so `shadow_match` and the lookup observer act. */
   readonly identity: () => boolean;
-  readonly matchesRepo: (repo: string, assets: YamlMap) => boolean;
+  readonly matchesRepo: (boundRepo: string, receiptRepo: string, assets: YamlMap) => boolean;
 }
 
 /** The worker run and reviewer the receipt binds, or a refusal to print with rc 1. */
@@ -129,7 +129,7 @@ function binding(
   a: Args,
   receipt: PyObject,
   bound: PyObject | undefined,
-  matchesRepo: (repo: string) => boolean,
+  matchesRepo: (boundRepo: string, receiptRepo: string) => boolean,
 ): PyObject {
   if (receipt.get("role") !== "reviewer" || (bound && field(bound, "role") !== "reviewer"))
     throw new Defer("fresh_reviewer prints a fresh select");
@@ -137,7 +137,14 @@ function binding(
     throw new Defer("retry_dispatch prints a dispatch-check and a retry");
   const ref = field(bound, "ref");
   const repo = field(bound, "repo");
-  if (typeof repo !== "string" || repo === "" || !matchesRepo(repo))
+  const receiptRepo = receipt.get("repo");
+  if (
+    typeof repo !== "string" ||
+    repo === "" ||
+    typeof receiptRepo !== "string" ||
+    receiptRepo === "" ||
+    !matchesRepo(repo, receiptRepo)
+  )
     throw new PyValueError(
       "--selection repository must match the checkout and any --repo-name; " +
         "use the matching checkout and repository name, or select a reviewer for this checkout",
@@ -159,7 +166,9 @@ export function loadSelection(a: Args, ports: SelectionPorts): Loaded | undefine
   try {
     const assets = assetsAt(ports);
     const { receipt, bound } = lookup(selection, assets, ports.ledger, ports.now());
-    const row = binding(a, receipt, bound, (repo) => ports.matchesRepo(repo, assets));
+    const row = binding(a, receipt, bound, (repo, receiptRepo) =>
+      ports.matchesRepo(repo, receiptRepo, assets),
+    );
     const runId = row.get("worker_run");
     if (typeof runId !== "string") throw new Defer("a worker run that is not text");
     return { runId, reviewer: boundReviewer(a, ports, assets, row) };

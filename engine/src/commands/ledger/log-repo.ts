@@ -1,6 +1,6 @@
 // `_log_repo` without `--repo`, for the plain cases only: a `Repo-name` in the repository policy,
 // else the last segment of a credential-free `origin` URL. Everything else defers.
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import {
   hasDroppedGitStateEnv,
@@ -92,6 +92,47 @@ function originRepo(where: Where, alias: (name: string) => string): string {
   return REPO.test(name) && (alias(name) !== name || !SUSPICIOUS.test(name))
     ? alias(name)
     : deferNow(DERIVE);
+}
+
+const REVIEW_REPO = pythonRegex(String.raw`^[A-Za-z0-9._-]+\Z`);
+const REMOTE_AUTHORITY = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9+.-]*://[^/]*`);
+const SCP_AUTHORITY = pythonRegex(String.raw`^[^/\\:]+:(?![/\\])`);
+const URL_SUFFIX = pythonRegex(String.raw`[?#].*$`);
+
+function reviewRepoName(raw: string, alias: (name: string) => string): string | undefined {
+  const last = basename(raw);
+  const name = last.endsWith(".git") ? last.slice(0, -4) : last;
+  if (!REVIEW_REPO.test(name) || name === "." || name === "..") return undefined;
+  const canonical = alias(name);
+  return canonical !== name || !SUSPICIOUS.test(name) ? canonical : undefined;
+}
+
+/** Repository identity for a review receipt, using the checkout's policy, remote or Git directory. */
+export function reviewCheckoutRepo(
+  where: Where,
+  alias: (name: string) => string,
+): string | undefined {
+  if (toplevel(where) === undefined) return undefined;
+  const policy = checkoutPolicy(where);
+  const named = policy.fields.get("Repo-name");
+  if (policy.invalidFields.has("Repo-name")) deferNow("Repo-name needs Python");
+  if (named !== undefined)
+    return REVIEW_REPO.test(named) && named !== "." && named !== ".."
+      ? alias(named)
+      : deferNow("Repo-name needs Python");
+  const origin = git(where, ["config", "--get", "remote.origin.url"]);
+  if (origin.code === 0) {
+    const raw = trimGitLine(origin.stdout, "remote origin URL needs Python");
+    const path = REMOTE_AUTHORITY.test(raw)
+      ? raw.replace(REMOTE_AUTHORITY, "").replace(URL_SUFFIX, "")
+      : raw.replace(SCP_AUTHORITY, "");
+    return reviewRepoName(path, alias);
+  }
+  if (origin.code !== 1) return undefined;
+  const common = git(where, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (common.code !== 0) return undefined;
+  const path = trimGitLine(common.stdout, "Git directory needs Python");
+  return reviewRepoName(basename(path).startsWith(".") ? dirname(path) : path, alias);
 }
 
 /**
