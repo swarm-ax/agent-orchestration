@@ -142,8 +142,7 @@ function reviewRepoName(path: string, aliases: Aliases): string | undefined {
     : name;
 }
 
-function reviewRemoteRepo(where: Where, aliases: Aliases): string | undefined {
-  const remote = git(where, ["config", "--get", "remote.origin.url"]);
+function reviewRemoteRepo(remote: GitResult, aliases: Aliases): string | undefined {
   if (remote.code !== 0) return undefined;
   const path = reviewOriginPath(strip(remote.stdout));
   let decoded: string;
@@ -155,14 +154,18 @@ function reviewRemoteRepo(where: Where, aliases: Aliases): string | undefined {
   return reviewRepoName(decoded, aliases);
 }
 
-function reviewCommonRepo(where: Where, aliases: Aliases): string | undefined {
-  const common = git(where, ["rev-parse", "--git-common-dir"]);
-  if (common.code !== 0) return undefined;
+function reviewCommonRepo(
+  cwd: string,
+  aliases: Aliases,
+  common: GitResult,
+  fallback: boolean,
+): string | undefined {
+  if (common.code !== 0) return fallback ? reviewRepoName(cwd, aliases) : undefined;
   const raw = strip(common.stdout);
   if (raw === "") return undefined;
   let path: string;
   try {
-    path = realpathSync.native(fromCwd(where.cwd, raw));
+    path = realpathSync.native(fromCwd(cwd, raw));
     accessSync(path, constants.R_OK | constants.X_OK);
   } catch {
     return undefined;
@@ -170,11 +173,24 @@ function reviewCommonRepo(where: Where, aliases: Aliases): string | undefined {
   return reviewRepoName(basename(path).startsWith(".") ? dirname(path) : path, aliases);
 }
 
+/** Ledger identity from Git's origin and common directory, with an optional plain-directory fallback. */
+export function inferCheckoutRepo(
+  cwd: string,
+  aliases: Aliases,
+  read: (args: readonly string[]) => GitResult,
+  fallback = false,
+): string | undefined {
+  return (
+    reviewRemoteRepo(read(["config", "--get", "remote.origin.url"]), aliases) ??
+    reviewCommonRepo(cwd, aliases, read(["rev-parse", "--git-common-dir"]), fallback)
+  );
+}
+
 /** Checkout identity for a review receipt, resolved independently of any explicit name. */
 export function reviewCheckoutRepo(where: Where, aliases: Aliases): string | undefined {
   const named = checkoutPolicy(where, true).fields.get("Repo-name");
   if (named !== undefined && validRepoName(named)) return aliasRepo(named, aliases) ?? named;
-  return reviewRemoteRepo(where, aliases) ?? reviewCommonRepo(where, aliases);
+  return inferCheckoutRepo(where.cwd, aliases, (args) => git(where, args));
 }
 
 /**

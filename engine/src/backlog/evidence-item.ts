@@ -29,6 +29,7 @@ export class Item extends Decay implements ScoreItem {
   staleState: string;
   qualified = "";
   opened: number | null = null;
+  lastSeenSource = "";
   issueReach = "";
   signatures = new Set<string>();
   seenRepos = new Set<string>();

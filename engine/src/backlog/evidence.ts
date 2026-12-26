@@ -317,7 +317,10 @@ class Evidence {
     const thread = label(row.thread);
     if (repo !== null && repo !== "") item.seenRepos.add(repo);
     if (thread !== "") item.seenThreads.add(thread);
-    if (recurring) this.count(item, stamp);
+    if (recurring) {
+      if (item.lastSeen === null || stamp > item.lastSeen) item.lastSeenSource = label(row.ts);
+      this.count(item, stamp);
+    }
     const recent = this.age(stamp) <= this.options.prefs.blockingWindowDays;
     const later = cause !== undefined && earlier(cause, [stamp, line]);
     if (row.event === "review-round" && context !== null) {
