@@ -1,4 +1,3 @@
-// Native K5 `exhaust` assets writer and friction-signal ledger append (#618).
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import {
   deferralReason,
@@ -9,10 +8,12 @@ import {
 } from "../shared/result.ts";
 import {
   admitAssetsMapping,
+  assetsChangedAction,
+  parseExhaustArgs,
   prepareExhaustLines,
   resolvePoolId,
   restoreSamples,
-  shellQuote,
+  type ExhaustArgs,
 } from "./exhaust-assets.ts";
 import { runCapacity } from "./exhaust-capacity.ts";
 import * as L from "./exhaust-ledger.ts";
@@ -24,19 +25,12 @@ import { editAssetsTransaction, nodeAssetsFileOps, type AssetsFileOps } from "./
 
 export type ExhaustEnv = L.LedgerEnvIn;
 export type ExhaustOptions = { ops?: Partial<AssetsFileOps> };
-type Parsed = { p: string; m: string; vals: Map<string, string> };
 type Plan =
   | { ok: false; lines: string[] }
   | { ok: true; fields: P.ProviderFields; clear: string[]; out: string; scope: string };
 
 const ACT =
   "action: run select (or defer) with the exhausted model removed and follow its action: line";
-const VF = new Set("--run-id --ledger --repo --assets --group --model --ref --now".split(" "));
-const DF = new Set(
-  "--idempotency-key --catalog --self --schedule --coordination --complexity --risk --available --role --implementer --ui --below-tier --full --help -h".split(
-    " ",
-  ),
-);
 const LOCK_K = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const { maps, truthy, toFv } = M;
@@ -59,38 +53,6 @@ const isAg = (p: YamlMap) =>
     : !truthy(p.get("pay_per_use")) && R.nk(str(p.get("id"))) === "antigravity");
 const parts = (p: YamlMap | undefined) =>
   p !== undefined && (isAg(p) || maps(p.get("groups")).some(hasWin));
-
-const BAD_EMPTY = new Set(["--group", "--run-id", "--model"]);
-function parseFlag(
-  argv: readonly string[],
-  i: number,
-  t: string,
-  vals: Map<string, string>,
-): number {
-  const eq = t.indexOf("=");
-  const k = eq >= 0 ? t.slice(0, eq) : t;
-  if (DF.has(k)) deferNow(`arg ${k}`);
-  if (!VF.has(k)) return t.startsWith("-") ? deferNow(`flag ${t}`) : -1;
-  const v = eq >= 0 ? t.slice(eq + 1) : argv[i + 1];
-  const bad = v === undefined || (eq < 0 && v.startsWith("-")) || v.includes("\ufffd");
-  if (bad || vals.has(k) || (v === "" && BAD_EMPTY.has(k))) deferNow(`flag ${k}`);
-  vals.set(k, v);
-  return eq >= 0 ? i : i + 1;
-}
-
-function parseArgs(argv: readonly string[]): Parsed {
-  const [vals, pos] = [new Map<string, string>(), [] as string[]];
-  for (let i = 0; i < argv.length; i += 1) {
-    const t = argv[i] ?? "";
-    if (t.includes("\ufffd")) deferNow(`arg ${t}`);
-    const next = parseFlag(argv, i, t, vals);
-    if (next < 0) pos.push(t);
-    else i = next;
-  }
-  const p = pos[0] ?? "";
-  if (pos.length !== 2 || p === "" || p !== p.trim()) deferNow("exhaust args");
-  return { p, m: pos[1] ?? "", vals };
-}
 
 const findGroup = (gs: YamlMap[], ga: string): number => {
   const [gn, low] = [R.nk(ga), ga.trim().toLowerCase()];
@@ -255,7 +217,7 @@ function providerOf(assets: YamlMap, provider: string): YamlMap | undefined {
   return maps(assets.get("providers")).find((entry) => R.nk(str(entry.get("id"))) === key);
 }
 
-function buildPlan(assets: YamlMap, args: Parsed, now: R.Now, cat: M.Catalog): Plan {
+function buildPlan(assets: YamlMap, args: ExhaustArgs, now: R.Now, cat: M.Catalog): Plan {
   if (R.isCap(assets, args.m)) deferNow("capacity classification changed");
   const p = providerOf(assets, args.p);
   const [ga, ma, cg] = [args.vals.get("--group"), args.vals.get("--model"), maps(p?.get("groups"))];
@@ -329,7 +291,7 @@ export function runExhaust(
   opts?: ExhaustOptions,
 ): CommandResult {
   return guarded(() => {
-    const args = parseArgs(argv);
+    const args = parseExhaustArgs(argv);
     const rawNow = args.vals.get("--now");
     if (rawNow === undefined && env.env.TZ !== process.env.TZ) deferNow("TZ mismatch");
     const ts = rawNow === undefined ? R.localStamp(env.now?.() ?? new Date()) : R.flagStamp(rawNow);
@@ -376,14 +338,12 @@ export function runExhaust(
       editAssetsTransaction(ap, tx, txOpts);
     } catch (e) {
       if (e instanceof AssetsContentionError) return handled(1, [e.actionLine]);
-      if (deferralReason(e) !== undefined)
-        return handled(1, [
-          `action: assets changed during write; rerun ${rerunArgv.map(shellQuote).join(" ")}`,
-        ]);
+      if (deferralReason(e) !== undefined) return handled(1, [assetsChangedAction(rerunArgv)]);
       if (e instanceof AssetsTargetError) deferNow(e.message);
       throw e;
     }
     if (!st.plan.ok) return handled(1, st.plan.lines);
+    R.invalidateUnavailableDiscovery(args.m, env.env, env.cwd);
     const out = [st.plan.out];
     L.writeLedgerNote(
       ledger,

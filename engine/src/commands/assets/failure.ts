@@ -1,3 +1,4 @@
+import { invalidateUnavailableDiscovery } from "../../host/discovery-invalidate.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { ledgerAt, ledgerBeside } from "../ledger/common.ts";
 import { logAssets, namedLedger } from "../ledger/log-assets.ts";
@@ -58,6 +59,7 @@ const writeRow = (
     fl.appendRow(target.real, row, env, target.rotateAt, true, () => {
       lock.held = true;
     });
+    invalidateUnavailableDiscovery(argv[1] ?? "", env.env, env.cwd);
   } catch (e) {
     // Before the guard nothing was made, so the defer stands; past it, this run answers for itself.
     if (res.deferralReason(e) !== undefined) {

@@ -9,6 +9,7 @@ import { casefold } from "../../plan-catalog/states.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { deferNow } from "../shared/result.ts";
 
+export { invalidateUnavailableDiscovery } from "../../host/discovery-invalidate.ts";
 export { flagStamp, localStamp, openThread, resolve };
 export type Now = { ts: string; ms: number; off: number };
 export type ResetHit = { ts: string; ms: number; rel: boolean };

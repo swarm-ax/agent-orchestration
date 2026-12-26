@@ -17,7 +17,7 @@ Use only models exposed by the current harness. Resolve `scripts/orch` relative 
 Every `scripts/orch` command ends with one decision line (`action:`, `ok:`, or `error:`): follow it.
 
 ## 1. Discover (once per conversation)
-List available `provider:model` pairs with your harness's discovery (`references/harnesses.md`) and intersect them with the catalog. Run `scripts/orch policy` (on `error:`, use defaults and tell the user once; `references/repo-policy.md`), `scripts/orch probe --available <pairs>` (quota, expired lockouts, `followups`: `references/fallbacks.md`), and `scripts/orch check --available <provider:model,...>` (notes what this harness does not offer). Research any required model missing from the catalog or `rating: unrated` once (`references/research-unrated.md`).
+Use [captured discovery](references/harnesses.md#capture-discovery) for the catalog and selection inputs. Run `scripts/orch policy` (on `error:`, use defaults and tell the user once; `references/repo-policy.md`), then run `probe` (quota, expired lockouts, `followups`: `references/fallbacks.md`) and `check` with those inputs. Research any required model missing from the catalog or `rating: unrated` once (`references/research-unrated.md`).
 
 *Done when*: every available `provider:model` pair is mapped to the catalog, repo policy (if present) is loaded, quota status and follow-ups are checked (or noted unverified), and any needed unrated model is recorded once.
 
