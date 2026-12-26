@@ -16,25 +16,21 @@ export function reviewerItemC6(
   host: SelectHost,
   call: Call,
 ): string[] | undefined {
-  let held: string[] | undefined;
-  try {
-    const { assets: given, rows } = viewed(host.assets, host.rows);
-    const assets = cooled(given, rows, host.resolve, host.now);
-    held = evaluateC6Guard({
-      c6,
-      assets,
-      catalog: host.catalog,
-      resolve: host.resolve,
-      now: host.now,
-      implementer: call.implementer,
-      complexity: call.complexity,
-      risk: call.risk,
-      offeredPairs: call.available,
-      canonicalProvider: canonicalProviderResolver(host.assets, c6.harness),
-    });
-  } catch {
-    return undefined;
-  }
+  // Let guarded defer the whole call. Unexpected errors must also stop dispatch.
+  const { assets: given, rows } = viewed(host.assets, host.rows);
+  const assets = cooled(given, rows, host.resolve, host.now);
+  const held = evaluateC6Guard({
+    c6,
+    assets,
+    catalog: host.catalog,
+    resolve: host.resolve,
+    now: host.now,
+    implementer: call.implementer,
+    complexity: call.complexity,
+    risk: call.risk,
+    offeredPairs: call.available,
+    canonicalProvider: canonicalProviderResolver(host.assets, c6.harness),
+  });
   if (held !== undefined) transitionAdmission("pending", "hold_cross_family_omission");
   return held;
 }
