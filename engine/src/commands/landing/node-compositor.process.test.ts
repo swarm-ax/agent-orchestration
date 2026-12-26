@@ -3,118 +3,24 @@
 // across local preflight, holds, --write-receipt, --receipt --operation merge/queue, --status,
 // one-call, revalidation hold, and pre-write silent Defer invariants (0 dirs/locks/bytes).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import { tryLockDb } from "../shared/lock-db.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { defaultClosing } from "./entry-p9b1.ts";
-
-const ROOT = resolve(import.meta.dirname, "../../../..");
-const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
-const GIT_ENV = {
-  GIT_AUTHOR_NAME: "Test",
-  GIT_AUTHOR_EMAIL: "test@example.com",
-  GIT_COMMITTER_NAME: "Test",
-  GIT_COMMITTER_EMAIL: "test@example.com",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-};
-
-function git(cwd: string, args: readonly string[]): string {
-  const res = spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    env: { ...process.env, ...GIT_ENV },
-  });
-  assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
-  return res.stdout.trim();
-}
-
-interface RepoFixture {
-  readonly dir: string;
-  readonly repo: string;
-  readonly assets: string;
-  readonly base: string;
-  readonly head: string;
-  readonly env: Readonly<Record<string, string>>;
-}
-
-function makeRepoFixture(policyMd?: string): RepoFixture {
-  const dir = mkdtempSync(join(tmpdir(), "p9b-proc-"));
-  const home = join(dir, "home");
-  const repo = join(dir, "checkout");
-  const bare = join(dir, "origin.git");
-  const state = join(dir, "state");
-  for (const d of [home, repo, bare, state]) mkdirSync(d, { recursive: true });
-  git(bare, ["init", "--bare", "-b", "main"]);
-  git(repo, ["init", "-b", "main"]);
-  writeFileSync(join(repo, "README.md"), "hello\n");
-  if (policyMd !== undefined) writeFileSync(join(repo, "AGENTS.md"), policyMd);
-  git(repo, ["add", "."]);
-  git(repo, ["commit", "-m", "base"]);
-  const base = git(repo, ["rev-parse", "HEAD"]);
-  git(repo, ["remote", "add", "origin", "https://github.com/org/demo.git"]);
-  git(repo, ["push", bare, "HEAD:refs/heads/main"]);
-  git(repo, ["update-ref", "refs/remotes/origin/main", base]);
-  git(repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
-  git(repo, ["checkout", "-b", "feat"]);
-  writeFileSync(join(repo, "feat.txt"), "feature change\n");
-  git(repo, ["add", "feat.txt"]);
-  git(repo, ["commit", "-m", "feat"]);
-  const head = git(repo, ["rev-parse", "HEAD"]);
-  const assets = join(state, "assets.yaml");
-  writeFileSync(assets, "preferences:\n  review:\n    cross_family_high_risk: false\n");
-  const env: Record<string, string> = {
-    HOME: home,
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
-    AO_HOST_ID: "host-p9b-diff",
-    GIT_CONFIG_NOSYSTEM: "1",
-  };
-  return { dir, repo, assets, base, head, env };
-}
-
-function runPy(args: readonly string[], cwd: string, env: Readonly<Record<string, string>>) {
-  const res = spawnSync("python3", [ORCH, "land-check", ...args], {
-    cwd,
-    encoding: "utf8",
-    env: { ...env, AO_ENGINE: "python" },
-  });
-  return { exitCode: res.status ?? -1, stdout: res.stdout, stderr: res.stderr };
-}
-
-function appendRow(ledger: string, row: Record<string, unknown>): void {
-  writeFileSync(ledger, JSON.stringify(row) + "\n", { flag: "a" });
-}
-
-function cleanRow(ref: string, base: string, head: string, runId: string) {
-  return {
-    event: "review-round",
-    repo: "demo",
-    ref,
-    base,
-    head,
-    result: "clean",
-    dirty: false,
-    run_id: runId,
-    evidence: ["diff-ok"],
-    ts: "2026-12-25T10:00:00Z",
-  };
-}
+import { appendRow, cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 
 function makeAdapter(path: string, body: string): string {
   writeFileSync(

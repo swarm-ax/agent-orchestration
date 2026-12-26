@@ -23,3 +23,4 @@ export * from "./target-facts.ts";
 export * from "./target-gather.ts";
 export * from "./target-project.ts";
 export * from "./target-reader.ts";
+export { yamlToPlain } from "./review-exceptions.ts";

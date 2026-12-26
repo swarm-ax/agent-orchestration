@@ -35,7 +35,7 @@ const truthy = (value: unknown): boolean => {
 };
 
 /** `_is_land_followup`; `str()` of a value that is not a string never starts with `!`. */
-function isLandFollowup(entry: YamlValue): boolean {
+export function isLandFollowup(entry: YamlValue): boolean {
   if (!(entry instanceof Map)) return false;
   const raw = entry.get("needs");
   const need = typeof raw === "string" ? strip(raw) : truthy(raw) ? "value" : "";

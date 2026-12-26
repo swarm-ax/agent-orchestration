@@ -9,15 +9,15 @@ import { offerModel } from "../../reviewer-selection/offers.ts";
 import { deferNow } from "../shared/result.ts";
 import { field, scalarText } from "./followups-render.ts";
 
-const offerParts = (pair: string): [string, string] => {
+export const offerParts = (pair: string): [string, string] => {
   const colon = pair.indexOf(":");
   return colon < 0 ? [pair, ""] : [pair.slice(0, colon), pair.slice(colon + 1)];
 };
 const poolData = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
-const realGroup = (g: YamlMap) =>
+export const realGroup = (g: YamlMap): boolean =>
   !models.truthy(g.get("exhausted_models")) || poolData.some((key) => g.has(key));
-type PoolOffer = { pair: string; partitioned: boolean };
-function assetOffers(assets: YamlMap, catalog: YamlMap): PoolOffer[] {
+type PoolOffer = { pair: string; partitioned: boolean; group?: YamlMap };
+export function assetOffers(assets: YamlMap, catalog: YamlMap, listing = true): PoolOffer[] {
   const resolve = models.resolver(catalog);
   const catalogModels = catalog.get("models");
   return pools(assets).flatMap<PoolOffer>((pool) => {
@@ -33,13 +33,13 @@ function assetOffers(assets: YamlMap, catalog: YamlMap): PoolOffer[] {
       return real.flatMap((group) => {
         const mids = group.get("models");
         if (!Array.isArray(mids)) return [];
-        if (models.modelPolicy(pool, undefined, undefined, group, () => false) === "avoid")
-          return [];
+        const policy = () => models.modelPolicy(pool, undefined, undefined, group, () => false);
+        if (listing && policy() === "avoid") return [];
         return mids.map((value) => {
           const mid = scalarText(value);
-          if (models.modelGroup(pool, mid, offerModel(resolve, mid, pool)) !== group)
+          if (listing && models.modelGroup(pool, mid, offerModel(resolve, mid, pool)) !== group)
             deferNow("partitioned model shadowed by earlier group");
-          return { pair: `${id}:${mid}`, partitioned: true };
+          return { pair: `${id}:${mid}`, partitioned: true, group };
         });
       });
     }
@@ -110,3 +110,4 @@ export function readiness(
     return { matched, usable: [...labels].join(", ") };
   };
 }
+export { resolvePoolIdForHarness } from "./followups-actions.ts";

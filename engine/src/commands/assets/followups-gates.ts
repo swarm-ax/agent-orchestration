@@ -44,7 +44,7 @@ function yamlToPy(v: YamlValue | undefined): PyJson {
   if (Array.isArray(v)) return v.map(yamlToPy);
   return new Map([...v].map(([k, item]): [string, PyJson] => [k, yamlToPy(item)]));
 }
-const toGatePy = (e: YamlMap): PyObject =>
+export const toGatePy = (e: YamlMap): PyObject =>
   new Map(GATE_KEYS.map((k): [string, PyJson] => [k, yamlToPy(e.get(k))]));
 
 function checkGateStorage(assetsText: string, assets: YamlMap, env: Env): number {

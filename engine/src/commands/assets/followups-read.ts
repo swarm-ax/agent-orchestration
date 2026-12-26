@@ -110,9 +110,9 @@ function listing(assets: YamlMap, entries: YamlMap[], ctx: ListingContext): stri
   ];
 }
 
-function needLabel(
+export function needLabel(
   need: string,
-  available: string[] | undefined,
+  available: readonly string[] | undefined,
   exposed: readonly YamlMap[] | undefined,
 ): string {
   if (available === undefined) return need;
@@ -138,3 +138,7 @@ export function rejectUnknown(unknown: string[]): never {
   const stderr = `usage: orch.py [-h] <command> ...\norch.py: error: unrecognized arguments: ${unknown.join(" ")}\nsee python3 ${skillFile("scripts/orch.py")} followups --help for supported flags\n`;
   return finish(handled(2, [], stderr));
 }
+export { followupOrigin } from "./followups-actions.ts";
+export { cap, scalarText } from "./followups-render.ts";
+export type { PyObject } from "./followups-gate-io.ts";
+export { toGatePy } from "./followups-gates.ts";

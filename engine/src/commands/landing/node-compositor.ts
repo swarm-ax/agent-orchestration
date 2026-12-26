@@ -92,7 +92,8 @@ export function nodeCompositorPorts(
     };
     const hold = (reason: string, action?: string | null, rec = true, emit = out): number => {
       const act = action !== undefined && action !== null && action !== "";
-      record(act ? { reason, action } : { reason }, rec);
+      const followups = gate.followupBlockers;
+      record({ reason, ...(act ? { action } : {}), ...(followups ? { followups } : {}) }, rec);
       if (act) emit(`action: ${action}`);
       return 3;
     };
@@ -204,6 +205,7 @@ export function nodeCompositorPorts(
         landingPreflight: captured.value,
         grants,
         gateInputs: {},
+        followups: {},
       };
       return result;
     },
@@ -238,8 +240,15 @@ export function nodeCompositorPorts(
       nf.p9a.nodeLandingPrecheck(envO)(ctx);
       if (ld.named(a, "clear_followup")) rh.defer("--clear-followup");
       if (pol.lp.signal !== "none") rh.defer("live attestation");
-      const fu = pre.assets.get("followups");
-      if (Array.isArray(fu) && fu.length > 0) rh.defer("landing followups");
+      if (a["risk"] === "high" || (pre.prepared && pol.lp.required)) {
+        const { assets, item, prepared, followups } = pre;
+        const catalog = () => nr.loadCat(pre, existsSync);
+        const linked = ld.oneCall(a) ? (prepared?.state.linked_issues ?? []) : [];
+        const policy = pol.lp,
+          now = nr.nowOf(policy.now);
+        if (followups)
+          followups.plan = nr.planFollowups({ a, assets, catalog, policy, now, linked, item });
+      }
       writer(pol.ledgerPath, pre).check();
       const git = nf.nodeCheckoutGit(envO, pre.repoDir);
       const check = nr.entryCheck(a, pol.lp, git, o.env, true);

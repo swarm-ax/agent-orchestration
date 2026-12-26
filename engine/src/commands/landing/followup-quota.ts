@@ -1,0 +1,138 @@
+import { partitions } from "../../commands-routing/reviewer-pacing.ts";
+import { preference } from "../../core/assets.ts";
+import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { matches, textOf } from "../../outcomes/need-match.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import * as m from "../../reviewer-selection/entry.ts";
+import { pools, providerConfig } from "../../reviewer-selection/exposed.ts";
+import { offerModel } from "../../reviewer-selection/offers.ts";
+import * as readiness from "../assets/followups-readiness.ts";
+type Reset = { ms: number; offset: number };
+type Limit = { ps: string; gs: string; lock: Reset | undefined; low: boolean };
+type Pool = YamlMap | undefined;
+type Readiness = { matched: boolean; usable: boolean; reset: Reset | undefined };
+const maps = (v: unknown): YamlMap[] => (Array.isArray(v) ? v.filter((g) => g instanceof Map) : []);
+const calendar = pythonRegex("^[0-9]{4}-?[0-9]{2}-?[0-9]{2}");
+const offsetAt = pythonRegex(String.raw`([+-])([0-9]{2}):([0-9]{2})\Z`);
+function parsed(value: YamlValue | undefined, now: m.Now): Reset | undefined {
+  if (typeof value !== "string" || !calendar.test(value.trim())) return undefined;
+  const ms = m.parseTime(value, now);
+  if (ms === undefined) return undefined;
+  const zone = offsetAt.exec(value.trim());
+  let offset = value.trim().endsWith("Z") ? 0 : now.offsetMinutes;
+  if (zone) offset = (zone[1] === "-" ? -1 : 1) * (Number(zone[2]) * 60 + Number(zone[3]));
+  return { ms, offset };
+}
+const pickReset = (values: Reset[], latest = false) =>
+  values.reduce<Reset | undefined>(
+    (a, b) => (!a || (latest ? b.ms > a.ms : b.ms < a.ms) ? b : a),
+    undefined,
+  );
+const timestamps = (values: readonly (YamlValue | undefined)[], now: m.Now) =>
+  values.map((v) => parsed(v, now)).filter((d): d is Reset => d !== undefined);
+const future = (values: readonly (YamlValue | undefined)[], now: m.Now) =>
+  timestamps(values, now).filter((d) => d.ms > now.ms);
+function scopeReset(scope: YamlMap, fallback: readonly (YamlValue | undefined)[], now: m.Now) {
+  const windows = maps(scope.get("windows"));
+  const closed = windows.filter((w) => w.get("status") === "exhausted");
+  const values = closed.map((w) => w.get("resets_at"));
+  const resets = timestamps(values, now);
+  if (resets.length !== closed.length) return undefined;
+  const lock = scope.get("exhausted_until");
+  const raw = m.truthy(lock) ? lock : closed.length ? undefined : scope.get("resets_at");
+  const dt = pickReset(resets.concat(future([raw], now)), true);
+  return dt && dt.ms > now.ms ? dt : windows.length ? undefined : pickReset(future(fallback, now));
+}
+function blockedUntil(pool: YamlMap, group: Pool, now: m.Now, limit: Limit) {
+  const { ps, gs, lock, low } = limit;
+  const hints = [pool.get("resets"), pool.get("renews")];
+  const poolTimes = [pool.get("exhausted_until"), pool.get("resets_at"), ...hints];
+  const groupTimes = [group?.get("resets_at"), ...hints];
+  const g = group && gs === "exhausted" ? scopeReset(group, groupTimes, now) : undefined;
+  const p = ps === "exhausted" ? scopeReset(pool, poolTimes, now) : undefined;
+  if (gs === "exhausted" && !g) return undefined;
+  const mirrored = g !== undefined && !maps(pool.get("windows")).length && partitions(pool);
+  if (ps === "exhausted" && !p && !mirrored) return undefined;
+  const reset = pickReset(
+    [lock, g, p].filter((x): x is Reset => x !== undefined),
+    true,
+  );
+  return (
+    reset ?? (low ? pickReset(future([group?.get("resets_at"), ...poolTimes], now)) : undefined)
+  );
+}
+export function scanFollowupQuota(
+  assets: YamlMap,
+  catalog: YamlMap,
+  available: readonly string[] | undefined,
+  now: m.Now,
+): { check: (need: string, low: boolean) => Readiness; exposed: readonly YamlMap[] | undefined } {
+  if (m.truthy(preference(assets, "approved_emergency")))
+    throw new m.Defer("followup emergency approvals");
+  const resolve = m.resolver(catalog);
+  const avoid = m.avoidMatch(assets, resolve);
+  const emergency = m.emergencyEfforts(catalog);
+  const offers: readonly { pair: string; group?: YamlMap }[] =
+    available?.map((pair) => ({ pair })) ?? readiness.assetOffers(assets, catalog, false);
+  const rows = pools(assets);
+  const canonical = (id: string) => readiness.resolvePoolIdForHarness(assets, id);
+  const exposed = available === undefined ? undefined : new Array<YamlMap>();
+  const candidates = offers.flatMap((offer) => {
+    const [provider, mid] = readiness.offerParts(offer.pair);
+    const id = canonical(provider),
+      pool = providerConfig(rows, id) ?? new Map<string, YamlValue>();
+    const model = offer.group ? resolve(mid, false, true)[0] : offerModel(resolve, mid, pool);
+    if (model) exposed?.push(model);
+    if (!model || m.truthy(pool.get("pay_per_use"))) return [];
+    if (model.get("cost") === "emergency" || model.get("rating") === "unrated") return [];
+    const group = offer.group ?? m.modelGroup(pool, mid, model);
+    const name = group && readiness.realGroup(group) ? group.get("name") : undefined;
+    const groupName = m.truthy(name) ? textOf(name, "a group name") : undefined;
+    const blocked = m.instanceBlocked(pool, emergency, mid, model, resolve);
+    const option = { model, blocked, provider: id, group: groupName };
+    const policy = m.modelPolicy(pool, mid, model, group, avoid);
+    const usablePolicy =
+      available === undefined ? policy : m.modelPolicy(pool, mid, model, undefined, avoid);
+    return [{ pool, group, model, mid, option, policy, usablePolicy }];
+  });
+  const floors = m.tierFloors(assets);
+  const check = (need: string, failOnLow: boolean) => {
+    const slash = need.indexOf("/");
+    const scoped =
+      need.toLowerCase().startsWith("provider:") && slash > 0
+        ? `provider:${canonical(need.slice(9, slash))}${need.slice(slash)}`
+        : need;
+    let matched = false;
+    const resets: Reset[] = [];
+    for (const { pool, group, model, mid, option, policy, usablePolicy } of candidates) {
+      if (!matches(scoped, option, floors)) continue;
+      const { status } = m.scopeState(pool, now);
+      const gs = group ? m.scopeState(group, now).status : "ok";
+      const lock = m.modelLock(group, mid, model, now);
+      const low = failOnLow && (status === "low" || gs === "low");
+      const exhausted =
+        status === "exhausted" ||
+        gs === "exhausted" ||
+        (lock?.until !== undefined && !lock.expired);
+      if (usablePolicy !== "avoid" && !low && !exhausted)
+        return { matched: true, usable: true, reset: undefined };
+      if (policy === "avoid") continue;
+      matched = true;
+      const times = group?.get("exhausted_models");
+      const raw = times instanceof Map ? [...times.values()] : [];
+      const lockTime = future(raw, now).find((v) => v.ms === lock?.until);
+      const reset = blockedUntil(pool, group, now, { ps: status, gs, lock: lockTime, low });
+      if (reset) resets.push(reset);
+    }
+    return { matched, usable: false, reset: pickReset(resets) };
+  };
+  return { check, exposed };
+}
+export function resetText(reset: Reset, margin = 0, full = false): string {
+  const clock = new Date(reset.ms + margin + reset.offset * 60_000).toISOString();
+  const abs = Math.abs(reset.offset);
+  const two = (n: number) => String(n).padStart(2, "0");
+  const zone = `${reset.offset < 0 ? "-" : "+"}${two(Math.floor(abs / 60))}:${two(abs % 60)}`;
+  const fraction = full && clock.slice(20, 23) !== "000" ? clock.slice(19, 23) + "000" : "";
+  return clock.slice(0, 19) + fraction + zone;
+}

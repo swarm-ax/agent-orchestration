@@ -209,7 +209,7 @@ function pyOriginStr(v: YamlValue | undefined): string {
     ? String(v)
     : deferNow("non-scalar followup origin field");
 }
-const followupOrigin = (e: YamlMap) =>
+export const followupOrigin = (e: YamlMap): string =>
   `thread ${shown(pyOriginStr(e.get("thread")), 100)}, recorded at ${shown(pyOriginStr(e.get("recorded_at")), 50)}`;
 
 function editCmd(
