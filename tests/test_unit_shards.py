@@ -129,29 +129,29 @@ class ValidateMatrix(unittest.TestCase):
             ("nested engine-changes file", ("skills/agent-orchestration/engine-changes/0123456789abcdef/a",), "--all"),
             ("other skills path", ("skills/agent-orchestration/references/review.md",), "--all"),
         )
+        git_env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                   "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+        def git(root, *args):
+            return subprocess.run(["git", "-C", root, *args], env=git_env, check=True,
+                                  capture_output=True, text=True, timeout=10).stdout.strip()
+
         for label, paths, expected_mode in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                git_env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-                           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-                           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
-
-                def git(*args):
-                    return subprocess.run(["git", "-C", root, *args], env=git_env, check=True,
-                                          capture_output=True, text=True, timeout=10).stdout.strip()
-
-                git("init", "-q")
+                git(root, "init", "-q")
                 (root / "tools").mkdir()
                 (root / "tools/repo.py").write_text(stub, encoding="utf-8")
-                git("add", "-A")
-                git("commit", "-qm", "base")
-                base = git("rev-parse", "HEAD")
+                git(root, "add", "-A")
+                git(root, "commit", "-qm", "base")
+                base = git(root, "rev-parse", "HEAD")
                 for rel in paths:
                     target = root / rel
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text("", encoding="utf-8")
-                git("add", "-A")
-                git("commit", "-qm", "change")
+                git(root, "add", "-A")
+                git(root, "commit", "-qm", "change")
                 output = root / "github-output"
                 result = subprocess.run(
                     ["bash", "-e", "-c", script], cwd=root, capture_output=True, text=True,
