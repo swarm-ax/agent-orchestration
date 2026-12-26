@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { cleanRef } from "../../projection/clean-ref.ts";
+import { Defer } from "../review/report-text.ts";
+import { entryCheck } from "./entry-p9b1.ts";
+import type { LandingPolicy } from "./entry.ts";
+
+export const target = "github.com/org/demo#7";
+const prefix = "github.com/org/demo";
+type Row = Record<string, unknown>;
+function pick(ref: string, item = ref.split("#")[1], path = "org/demo") {
+  const proof = { fetch: "github.com/" + path };
+  const id = { version: 1, kind: "pr", authority: "github.com", repo_path: path, item_id: item };
+  return { repo: "demo", event: "select-receipt", ref, ref_identity: { ...id, proof } };
+}
+const long = "7-" + "a".repeat(60);
+const raw = prefix + "#7-ab1c";
+const short = pick("github.com-org-demo#7-ab1c");
+const cut = (s: string) => pick(String(cleanRef(s + "#" + long)), long);
+const other = pick(prefix + "#99");
+const foreign = pick("github.com/org/other#7", "7", "org/other");
+const routes = ["pull", "pulls", "pull-requests", "merge_requests", "issues", "PULL"];
+const fields = [
+  "pin",
+  "pinned",
+  "disputed_authorship",
+  "author_conflict",
+  "cap_decision",
+  "amendment_of",
+  "amends",
+  "parent_digest",
+  "parent_row_id",
+  "parent_conflict",
+];
+export const accepted: Row[] = [
+  short,
+  ...["select", "complete"].flatMap((event) =>
+    [raw, "org/demo#7-ab1c", prefix + "#" + long].map((ref) => ({
+      ...pick(ref),
+      event,
+      ref_shadow: { source: "history" },
+    })),
+  ),
+  ...[prefix, "org/demo", "demo"].map(cut),
+  pick(raw.padEnd(64, "x")),
+  pick("github.com/org/issues#7-x"),
+  { event: "select", repo: "demo", ref: "task-abc" },
+  { ...foreign, repo: "other" },
+  ...["dispatch-check", "select-floor", "select-receipt", "select", "escalate", "complete"].map(
+    (event) => ({ ...pick("github.com-org-demo#99"), event }),
+  ),
+  ...["implementation", "complete"].map((event) => ({ ...other, event })),
+];
+export const rejected: Row[] = [
+  ...routes.flatMap((route) =>
+    ["7-ab1c", long].map((id) => pick("org/demo/" + route + "/7#" + id)),
+  ),
+  ...[
+    "github.com-org-demo#7-",
+    prefix + "#7-",
+    prefix + "#7---",
+    prefix + "#7" + "-".repeat(55),
+    " " + prefix + "#7-",
+    "github.com/issues/r#7-x",
+    "org-pull-7#7-x",
+    "org%3ddemo#7-x",
+    "https://" + raw,
+    "a@" + raw,
+    "a?" + raw,
+    " " + raw,
+    raw + " ",
+    "/" + raw,
+    "./" + raw,
+    "~/" + raw,
+    "C:\\demo#7-x",
+    "démo#7-x",
+    "other#7-x".padEnd(64, "x"),
+    prefix + "#007",
+  ].map((ref) => pick(ref)),
+  ...fields.flatMap((field) => [short, other].map((r) => ({ ...r, [field]: "yes" }))),
+  ...["review-round", "review-cap", "identity-correction"].flatMap((event) =>
+    [short, other].map((r) => ({ ...r, event, run_id: "rev" })),
+  ),
+  ...["#7", "PR-7", "github.com-org-demo#7", "https://github.com/org/demo/pull/7"].map((ref) => ({
+    ...other,
+    ref,
+    event: "review-round",
+    run_id: "rev",
+    ref_shadow: {},
+  })),
+  pick(raw, "7-x"),
+  pick(raw, "7-ab1c", "org/other"),
+  foreign,
+  { ...short, ref_identity: { ...short.ref_identity, claim: "other" } },
+  { ...other, linked_issues: [target] },
+  { ...other, ref_shadow: {} },
+  { ...other, ref: "https:-github.com-org-demo-pull-99" },
+];
+function check(ref: string = target, extra: Row = {}, a: Row = {}) {
+  const p = {
+    ref,
+    repo: "demo",
+    names: new Set(["demo"]),
+    trustedNames: new Set(["demo"]),
+    aliases: new Map(),
+    approvalAssets: new Map(),
+    signal: "none",
+    ...extra,
+  } as unknown as LandingPolicy;
+  return entryCheck({ target: ref, base: "a".repeat(40), ...a }, p, undefined, {});
+}
+void test("landing accepts only unrelated history with a closed spelling", () => {
+  for (const r of accepted) assert.doesNotThrow(() => check()(r), String(r.ref));
+  for (const r of rejected) assert.throws(() => check()(r), Defer, JSON.stringify(r));
+});
+void test("prefix denial, linked issues and owner labels stay with Python", () => {
+  for (const size of [64, 65]) {
+    const ref = prefix.padEnd(size - 2, "r") + "#7";
+    for (const r of [short, cut(prefix), other]) assert.throws(() => check(ref)(r), Defer);
+  }
+  assert.throws(() => check(target, {}, { _linked_issues: [other.ref] })(other), Defer);
+  assert.throws(
+    () => check(target, { legacyItem: { repo: "demo", ref: short.ref } })(short),
+    Defer,
+  );
+  assert.throws(
+    () => check(target, { aliases: new Map([["old", "demo"]]) })({ ...short, repo: "old" }),
+    Defer,
+  );
+});
