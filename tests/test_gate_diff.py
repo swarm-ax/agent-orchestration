@@ -111,6 +111,7 @@ class GateDiff(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn("scope.json: branch prefix 1: scope exited 8", result.stdout)
 
+    @patch.dict(os.environ, CI="")
     def test_advisory_replay_checks_committed_staged_and_untracked_paths(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -149,8 +150,8 @@ class GateDiff(unittest.TestCase):
                 repo_checks.cmd_check(root, base, out=lambda line: None, skip_gate_diff=True)
                 run.assert_not_called()
                 gates.git(root, "reset", "-q", "HEAD")
-                for name in ("tests/fixtures/gate-stories/new.json", "unknown.txt",
-                             ".agents/orchestration.md", f"{gates.SKILL}/references/policy.md",
+                for name in ("tests/fixtures/gate-stories/new.json",
+                             f"{gates.behaviour.FIXTURES}/inputs/checkout/.agents/orchestration.md",
                              f"{gates.SKILL}/scripts/fixtures/changelog.md"):
                     path = write(name)
                     self.assertTrue(gates.replay_needed(root, base))
@@ -197,7 +198,7 @@ class GateDiff(unittest.TestCase):
             if path in visited:
                 continue
             visited.add(path)
-            self.assertTrue(gates.replay_path(path), path)
+            self.assertTrue(gates.replay_path(path, local=True), path)
             for imported in unit_shards.imports(ROOT, path):
                 while imported:
                     pending.extend(modules.get(imported, ()))

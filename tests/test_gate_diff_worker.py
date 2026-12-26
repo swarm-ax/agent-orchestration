@@ -1,20 +1,54 @@
 """Process state and timeout contracts for in-process gate replay."""
 
+from io import StringIO
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from tests._isolation import isolate_module, run_cli
-from tools import gate_diff_worker as worker
+from tools import gate_diff_worker as worker, suite_weights
 
 setUpModule = isolate_module
 
 
 @unittest.skipUnless(os.name == "posix", "in-process replay uses POSIX file descriptors and timers")
 class ReplayCLI(unittest.TestCase):
+    def test_replay_worker_counts_follow_local_quota_and_preserve_ci_lanes(self):
+        stories = list(range(4))
+        for ci, quota, workers, batches in (("", 8, 2, 2), ("", 1, 1, 2), ("1", 1, 4, 4)):
+            with (self.subTest(ci=ci, quota=quota), patch.dict(os.environ, CI=ci),
+                  patch.object(os, "process_cpu_count", return_value=8, create=True),
+                  patch.object(suite_weights, "cgroup_cpus", return_value=quota) as cpus,
+                  patch.object(worker, "ThreadPoolExecutor") as pool):
+                submit = pool.return_value.__enter__.return_value.map
+                submit.side_effect = lambda fn, jobs: [items for _, items in jobs]
+                self.assertEqual(worker.replay_pairs(None, "base", "branch", stories), list(zip(stories, stories)))
+                pool.assert_called_once_with(max_workers=workers)
+                self.assertEqual(len(submit.call_args.args[1]), batches)
+                self.assertEqual(cpus.call_count, int(not ci))
+
+    def test_only_local_batch_workers_lower_priority(self):
+        tree = Path("base")
+        for ci, flags in (("", ["--nice"]), ("1", [])):
+            with (self.subTest(ci=ci), patch.dict(os.environ, CI=ci),
+                  patch.object(worker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "[]", "")) as run):
+                worker.replay_batch(Path("."), (tree, []))
+                self.assertEqual(run.call_args.args[0], [sys.executable, "-I", worker.__file__, *flags])
+                self.assertNotIn("CI", run.call_args.kwargs["env"])
+            with (patch.object(sys, "argv", [worker.__file__, *flags]),
+                  patch.dict(sys.modules), patch.object(os, "nice") as nice,
+                  patch.object(sys, "stdin", StringIO('[".", "base", []]')),
+                  patch.object(sys, "stdout", StringIO())):
+                worker.main()
+                if ci:
+                    nice.assert_not_called()
+                else:
+                    nice.assert_called_once_with(10)
+
     def test_worker_matches_isolated_cli_across_commands_and_trees(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

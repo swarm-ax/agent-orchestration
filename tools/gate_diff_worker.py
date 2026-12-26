@@ -174,6 +174,8 @@ def replay_batch(root, job):
     # Each worker loads exactly one archive. The isolated interpreter also
     # keeps the maintainer process's imports and environment out of the CLI.
     command = [sys.executable, "-I", __file__]
+    if not os.environ.get("CI"):
+        command.append("--nice")
     request = json.dumps([str(root), str(tree), stories])
     env = {name: os.environ[name] for name in ("PATH", "TMPDIR", "TEMP", "TMP") if name in os.environ}
     events = sum(len(story["events"]) for story, _ in stories)
@@ -197,6 +199,10 @@ def replay_pairs(root, old, new, stories):
         return []
     cpu_count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
     lanes = min(2, max(1, cpu_count // 2), len(stories))
+    if not os.environ.get("CI"):
+        from .suite_weights import cgroup_cpus
+
+        cpu_count, lanes = min(cgroup_cpus(), 2), 1
     jobs = [(tree, stories[index::lanes]) for tree in (old, new) for index in range(lanes)]
     with ThreadPoolExecutor(max_workers=min(cpu_count, len(jobs))) as pool:
         batches = list(pool.map(partial(replay_batch, root), jobs))
@@ -205,6 +211,8 @@ def replay_pairs(root, old, new, stories):
 
 
 def main():
+    if sys.argv[1:] == ["--nice"]:
+        os.nice(10)
     # Bind the package to this checkout without adding it to the CLI's imports.
     package = sys.modules["_gate_diff_tools"] = ModuleType("_gate_diff_tools")
     package.__path__ = [str(Path(__file__).resolve().parent)]
