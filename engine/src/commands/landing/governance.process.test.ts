@@ -155,7 +155,7 @@ function repo(t: TestContext) {
     cache.set(key, result);
     return result;
   };
-  return { path, row, run: () => landCheckCmd(args, { cwd, env, exec }) };
+  return { dir, cwd, git, args, env, path, row, run: () => landCheckCmd(args, { cwd, env, exec }) };
 }
 
 void test("landCheckCmd: concurrent tail equals a cold read, including actions and ledger", (t) => {
@@ -330,3 +330,58 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
     assert.ok(persisted > 0);
   }
 });
+
+for (const reason of ["cap-or-scope", "non-full --base"]) {
+  void test(`preflight deferral writes no archive summary: ${reason}`, (t) => {
+    const { dir, cwd, path, args, env, row } = repo(t);
+    fs.writeFileSync(archive(path), usage);
+    const now = Date.now();
+    t.mock.method(Date, "now", () => now + 60000);
+    if (reason === "cap-or-scope") fs.writeFileSync(path, json({ ...row, event: "review-cap" }));
+    else {
+      fs.writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Land: squash merge\n");
+      args[args.indexOf("--base") + 1] = "HEAD~1";
+    }
+    assert.deepEqual(landCheckCmd(args, { cwd, env }), { status: "defer", reason });
+    assert.equal(
+      fs.existsSync(join(dir, ".cache", "agent-orchestration", "ledger-summary")),
+      false,
+    );
+  });
+}
+
+for (const linked of [false, true]) {
+  for (const mutation of ["none", "config", "branch", "packed-refs", "remote"]) {
+    void test(`landing input change: linked=${linked}, mutation=${mutation}`, (t) => {
+      const { dir, cwd, git, args, path, row, env } = repo(t);
+      const root = linked ? join(dir, "linked") : cwd;
+      if (linked) git("worktree", "add", "-q", "-b", "linked", root);
+      args[args.indexOf("--repo-dir") + 1] = root;
+      fs.writeFileSync(path, json(row));
+      let injected = false;
+      const open = fs.openSync;
+      t.after(() => {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      });
+      t.mock.method(fs, "openSync", (...params: Parameters<typeof open>) => {
+        if (!injected && params[0] === path + ".reviews.lock.sqlite") {
+          injected = true;
+          if (mutation === "config")
+            git("remote", "set-url", "origin", "https://github.com/org/other.git");
+          if (mutation === "branch")
+            git("update-ref", "refs/heads/" + (linked ? "linked" : "feat"), row.base);
+          if (mutation === "packed-refs") git("pack-refs", "--all", "--no-prune");
+          if (mutation === "remote") git("update-ref", "refs/remotes/origin/main", row.head);
+        }
+        return open(...params);
+      });
+      syncBuiltinESMExports();
+      const result = landCheckCmd(args, { cwd: root, env });
+      assert.ok(injected, JSON.stringify(result));
+      if (mutation === "none")
+        assert.ok(result.status === "handled" && result.exitCode === 0, JSON.stringify(result));
+      else assert.deepEqual(result, { status: "defer", reason: "landing inputs changed" });
+    });
+  }
+}
