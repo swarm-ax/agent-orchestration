@@ -91,10 +91,9 @@ void test("promotion applies numeric admission to original local config text", (
     null,
   );
   const priority = '{"thresholds":{"P0":9007199254740993}}';
-  assert.throws(
-    () => evaluatePromotion(ledger, ledger, { ...options, priority }),
-    /unsafe numeric/,
-  );
+  assert.throws(() => evaluatePromotion(ledger, ledger, { ...options, priority }), {
+    message: "unsafe numeric configuration",
+  });
   assert.deepEqual(
     evaluatePromotion(ledger, ledger, { ...options, priority, policyRepo: "other" }),
     oracle.expected,
@@ -105,7 +104,7 @@ void test("promotion applies numeric admission to original local config text", (
         ...options,
         assets: "preferences: {backlog: {weights: {reach: 9007199254740993}}}",
       }),
-    /unsafe numeric/,
+    { message: "unsafe numeric configuration" },
   );
 });
 

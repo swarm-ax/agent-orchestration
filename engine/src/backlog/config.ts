@@ -238,7 +238,10 @@ export function backlogPreferences(assetsText = ""): Preferences {
   return preferencesFrom(configuration(assetsText) ?? new Map());
 }
 
-export function promotionConfig(assetsText = "", priorityJson = "") {
+export function promotionConfig(
+  assetsText = "",
+  priorityJson = "",
+): { config: PriorityConfig; prefs: Preferences; reach: "repo" | "skill" | null } {
   const assets = configuration(assetsText) ?? new Map();
   const project = configuration(priorityJson, true);
   const rawReach = project?.get("default_reach");
