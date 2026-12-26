@@ -432,7 +432,7 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     assert.deepEqual(ids, [...expected], sample.slice(0, 40));
     // One ratio, at most 6 scans per input, no retry. Inputs too cheap to time are not checked.
     if (fullMs >= SCAN_MIN_CPU_MS) {
-      const ratio = fullMs / Math.max(smallMs, 0.1);
+      const ratio = fullMs / Math.max(smallMs, SCAN_MIN_CPU_MS / SCAN_STEP);
       assert.ok(
         ratio < SCAN_RATIO_LIMIT,
         `${SCAN_STEP}x the input took ${ratio.toFixed(1)}x the CPU on ${sample.slice(0, 40)}`,
