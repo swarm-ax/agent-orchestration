@@ -31,7 +31,11 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     defaultLedger: ledgerFor,
     isDir: (p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() === true,
     defaultRepoDir: () => h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd),
-    compatibility: (root) => (h.deferUnsupportedFlags(a), ad.compatibility(root)),
+    compatibility: (root) => (
+      h.deferUnsupportedFlags(a),
+      io.deferUnsupportedRef(a, ad.cleanRef, ad.strip),
+      ad.compatibility(root)
+    ),
     assets: (p) => (last = h.readAssetsFile(p)),
     target: (root, s, out) => io.nodeTarget(a, root, s, env, out ?? print),
     range: ad.checkoutRange(env),

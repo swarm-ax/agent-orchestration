@@ -1,4 +1,5 @@
 // #617 B7a P4c/P10a: thin adapter facade for review-round ports (keeps module dependency counts small).
+export { strip } from "../../core/yaml.ts";
 export { cleanRef } from "../../projection/clean-ref.ts";
 export { repoOf, toplevel } from "../ledger/log-repo.ts";
 export { capTurn, type DecideHooks } from "./cap-decide.ts";

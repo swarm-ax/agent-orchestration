@@ -93,9 +93,12 @@ export const forgeCtxOf = (a: h.Row, cwd: string, env: h.Env): ForgeCtx => ({
   env,
   named: !h.isSet(a.repo_dir) && (h.isSet(a.repo) || h.isSet(a.repo_name)),
 });
-export function portedForgeRef(raw: string): h.ForgeRef | undefined {
+export function portedForgeRef(
+  raw: string,
+  pyStrip: (s: string) => string = (s) => s,
+): h.ForgeRef | undefined {
   if (h.CTRL.test(raw)) return undefined;
-  const trimmed = raw.trim();
+  const trimmed = pyStrip(raw);
   const parsed = h.forgeRef(trimmed);
   if (parsed === undefined || parsed.route !== undefined) return undefined;
   const path = trimmed.slice(0, trimmed.indexOf("#"));
@@ -111,7 +114,25 @@ export function portedLocalRef(rawRef: unknown, clean: string): string | undefin
   if (raw !== "" && !h.CTRL.test(raw) && (portedRef(raw) || plainLabel(raw, clean))) return raw;
   return undefined;
 }
-export function decorateLocal(row: h.Row, rawRef?: unknown, ctx?: ForgeCtx): h.Row {
+export function deferUnsupportedRef(
+  a: h.Row,
+  pyClean: (s: string) => string | null,
+  pyStrip: (s: string) => string,
+): void {
+  if (!h.isStr(a.ref) || pyStrip(a.ref) === "") return;
+  const raw = a.ref;
+  const clean = pyClean(pyStrip(raw));
+  if (clean === null) return h.defer("the ref has no ledger key");
+  if (portedLocalRef(raw, clean) !== undefined || portedForgeRef(raw, pyStrip) !== undefined)
+    return;
+  h.defer("non-local ref_identity needs Python");
+}
+export function decorateLocal(
+  row: h.Row,
+  rawRef?: unknown,
+  ctx?: ForgeCtx,
+  pyStrip: (s: string) => string = (s) => s,
+): h.Row {
   const [label, repo] = [row.ref, row.repo];
   if (
     row.event === "gate" ||
@@ -123,7 +144,7 @@ export function decorateLocal(row: h.Row, rawRef?: unknown, ctx?: ForgeCtx): h.R
   const id = portedLocalRef(rawRef, label);
   if (id !== undefined) return { ...row, ref_identity: refIdentity(repo, id) };
   const raw = h.isStr(rawRef) ? rawRef : label;
-  const parsed = ctx === undefined ? undefined : portedForgeRef(raw);
+  const parsed = ctx === undefined ? undefined : portedForgeRef(raw, pyStrip);
   if (parsed === undefined || ctx === undefined)
     return h.defer("non-local ref_identity needs Python");
   const fetched = h.fetchedRepositories({ cwd: ctx.cwd, env: ctx.env });

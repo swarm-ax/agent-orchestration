@@ -8,6 +8,7 @@ import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import {
   decorateLocal,
+  deferUnsupportedRef,
   forge,
   forgeCtxOf,
   portedForgeRef,
@@ -50,7 +51,7 @@ function deferCapFlags(a: rev.Row): void {
 
 const portedRefId = (rawRef: unknown, clean: string): boolean =>
   portedLocalRef(rawRef, clean) !== undefined ||
-  portedForgeRef(h.isStr(rawRef) ? rawRef : clean) !== undefined;
+  portedForgeRef(h.isStr(rawRef) ? rawRef : clean, rev.strip) !== undefined;
 
 function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo): void {
   if (rev.correctionEnabled(t.options)) once();
@@ -89,7 +90,7 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     }
   };
   const checkLine = (r: rev.Row) =>
-    void reviewLine(decorateLocal(r, t.a.ref, forgeCtxOf(t.a, t.root, o.env)), {
+    void reviewLine(decorateLocal(r, t.a.ref, forgeCtxOf(t.a, t.root, o.env), rev.strip), {
       host: "dry",
       key: "0".repeat(32),
       version: h.installedVersion(),
@@ -224,7 +225,11 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
   const base = nodeRoundPorts(a, o);
   return {
     ...base,
-    compatibility: (root) => (deferCapFlags(a), rev.compatibility(root)),
+    compatibility: (root) => (
+      deferCapFlags(a),
+      deferUnsupportedRef(a, rev.cleanRef, rev.strip),
+      rev.compatibility(root)
+    ),
     cap: (turn) => rev.capTurn(turn, nodeCapDecideHooks(turn, o)),
     record: (inp, ctx) => {
       const repo = h.isStr(inp.record.repo) ? inp.record.repo : "";

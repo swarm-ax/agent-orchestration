@@ -151,7 +151,7 @@ export function capIo(t: rev.CapTurn, cwd: string, env: h.Env): CapIo {
   const w = io.reviewWriter(t.path, t.assets, { env, skillVersion: h.installedVersion() });
   const append = (row: rev.Row, ready: () => void): void => {
     const held = w(
-      io.decorateLocal(row, t.a.ref, io.forgeCtxOf(t.a, t.root, env)),
+      io.decorateLocal(row, t.a.ref, io.forgeCtxOf(t.a, t.root, env), rev.strip),
       () => undefined,
       ready,
     );
