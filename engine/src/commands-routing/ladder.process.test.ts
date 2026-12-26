@@ -45,7 +45,38 @@ const tinyScores = (top: string, other: string) => ({
   ),
 });
 
+const stamp = (minutes: number) =>
+  new Date(Date.now() + minutes * 60_000).toISOString().slice(0, 19) + "+00:00";
+const spare = assets(
+  pool(
+    "first",
+    "aliases: [alt]",
+    `windows: [{window: 7d, used_percent: 20, resets_at: ${stamp(60)}, observed_at: ${stamp(-5)}}]`,
+  ),
+  pool("second"),
+);
+
 const ranked: Case[] = [
+  {
+    name: "spare quota precedes a candidate note",
+    args: ladder("1", "alt:claude-opus-5-5,second:unknown-x"),
+    assets: spare,
+    python: "advisory: quota pacing projects spare quota",
+  },
+  {
+    name: "spare quota follows the provider switch and ignored flags",
+    args: ladder("1", "alt:claude-opus-5-5,second:gpt-6-2-sol,second:unknown-x", "--risk", "low"),
+    assets: spare,
+    python: "advisory: quota pacing projects spare quota",
+  },
+  {
+    name: "ledger",
+    args: ladder("1"),
+    assets: plain,
+    env: { AO_LEDGER_CACHE: "0" },
+    home: { "ledger.jsonl": "" },
+  },
+
   { name: "coordination of 4300 digits", args: ladder("0".repeat(4300)), assets: plain },
   { name: "smallest decimal score in the note", ...tinyScores("60.5", "0.0001") },
   ...["0", "1", "2"].map((coordination) => ({
@@ -173,6 +204,27 @@ const ranked: Case[] = [
 ];
 
 const deferred: Case[] = [
+  ...(
+    [
+      ["matching risk", "risk: [high]", "a:gpt-6-3-astra,b:claude-opus-5-5"],
+      ["unoffered target", "risk: [high]", "b:claude-opus-5-5"],
+      ["conditional complexity", "complexity: [hard]", "b:claude-opus-5-5"],
+    ] as const
+  ).map(([name, when, available]) => ({
+    name: "conditional ladder grant: " + name,
+    args: ladder(
+      "1",
+      available,
+      "--risk",
+      "high",
+      ...(name === "conditional complexity" ? ["--complexity", "hard"] : []),
+    ),
+    assets:
+      assets(pool("a"), pool("b")) +
+      `preferences: {approved_emergency: [{target: gpt-6-3-astra, when: {${when}}}]}\n`,
+    reason: "a pending grant",
+    python: "launch the orchestrator on",
+  })),
   {
     name: "coordination past the integer digit limit",
     args: ladder("0".repeat(4301)),
@@ -258,7 +310,6 @@ const deferred: Case[] = [
     args: ladder("1"),
     assets: plain + "preferences:\n  orchestrator:\n    max_effort: medium\n",
   },
-  { name: "ledger", args: ladder("1"), assets: plain, home: { "ledger.jsonl": "" } },
   {
     name: "assets path with ..",
     args: ladder("1"),

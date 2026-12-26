@@ -4,87 +4,23 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { PyFloat, type PyObject } from "../commands/landing/forge/py-json.ts";
-import { preference, type YamlMap, type YamlValue } from "../core/entry.ts";
+import { preference, type YamlMap } from "../core/entry.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { casefold } from "../reviewer-selection/text.ts";
+import { Defer, viewed as providerView, type View } from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { emergencyGrants } from "./reviewer-grants.ts";
 import { deferNow } from "./types.ts";
 
-const PROVIDER_ID = pythonRegex(String.raw`^[A-Za-z0-9_-]+\Z`);
+export type { View };
 
-/** `HarnessAssets`' global alias map: lowercased alias to the one pool it names. */
-function aliasMap(pools: readonly YamlValue[]): Map<string, string> {
-  const found = new Map<string, string>();
-  const ids = new Set<string>();
-  for (const pool of pools) {
-    const id = pool instanceof Map ? pool.get("id") : undefined;
-    if (typeof id === "string") ids.add(id.toLowerCase());
-  }
-  for (const pool of pools) {
-    if (!(pool instanceof Map) || !pool.has("aliases")) continue;
-    const [id, aliases] = [pool.get("id"), pool.get("aliases")];
-    if (typeof id !== "string" || !Array.isArray(aliases))
-      return deferNow("provider aliases by harness");
-    for (const alias of aliases) {
-      if (typeof alias !== "string" || !PROVIDER_ID.test(alias))
-        deferNow("an invalid provider alias");
-      const key = alias.toLowerCase();
-      if (ids.has(key) || (found.get(key) ?? id) !== id) deferNow("an ambiguous provider alias");
-      found.set(key, id);
-    }
-  }
-  return found;
-}
-
-export type View = {
-  /** The pools without their aliases, as the readers that do not build the view take them. */
-  assets: YamlMap;
-  /** An offer under the pool its provider names; the offered spelling stays the dispatch route. */
-  shared: (pair: string) => string;
-  /** `HarnessAssets.canonical_provider`: alias or case-insensitive pool ID to canonical pool ID. */
-  poolId: (provider: string) => string;
-  /** The ledger with each provider alias read as its pool, as Python's cooldown reader does. */
-  rows: readonly Row[];
-};
-
-/** The harness view where only global provider aliases shape it, else a defer. */
 export function viewed(assets: YamlMap, rows: readonly Row[]): View {
-  if (assets.has("harnesses")) deferNow("per-harness settings");
-  const pools = assets.get("providers");
-  const aliases = Array.isArray(pools) ? aliasMap(pools) : new Map<string, string>();
-  const ids = new Map<string, string>();
-  for (const pool of Array.isArray(pools) ? pools : []) {
-    const id = pool instanceof Map ? pool.get("id") : undefined;
-    if (typeof id === "string" && id !== "") {
-      const key = casefold(id);
-      if (!ids.has(key)) ids.set(key, id);
-    }
+  try {
+    return providerView(assets, rows);
+  } catch (error) {
+    if (error instanceof Defer) return deferNow(error.message);
+    throw error;
   }
-  const poolId = (provider: string): string => {
-    const key = casefold(provider);
-    return aliases.get(key) ?? ids.get(key) ?? provider;
-  };
-  if (!Array.isArray(pools) || aliases.size === 0)
-    return { assets, shared: (pair) => pair, poolId, rows };
-  const pooled = (row: Row): Row => {
-    const { provider } = row;
-    const pool = typeof provider === "string" ? aliases.get(provider.toLowerCase()) : undefined;
-    return pool === undefined ? row : { ...row, provider: pool };
-  };
-  const bare = pools.map((pool) => {
-    if (!(pool instanceof Map)) return pool;
-    const copy: YamlMap = new Map();
-    for (const [key, value] of pool) if (key !== "aliases") copy.set(key, value);
-    return copy;
-  });
-  const shared = (pair: string) => {
-    const at = pair.indexOf(":");
-    const pool = aliases.get(pair.slice(0, at).toLowerCase());
-    return pool === undefined ? pair : `${pool}${pair.slice(at)}`;
-  };
-  return { assets: new Map(assets).set("providers", bare), shared, poolId, rows: rows.map(pooled) };
 }
 
 /**
@@ -99,9 +35,14 @@ function writtenAsDecimal(value: number, plansDir: string): boolean {
 
 /** The configuration Python reads here: defaults only, and the emergency approvals of this call. */
 export function requireDefaults(
-  ...[assets, catalog, call]: Parameters<typeof emergencyGrants>
+  assets: YamlMap,
+  catalog: Parameters<typeof emergencyGrants>[1],
+  call: Parameters<typeof emergencyGrants>[2],
+  untracked = false,
 ): ReturnType<typeof emergencyGrants> {
-  for (const name of ["quota", "select", "selection", "below_tier"])
+  for (const name of untracked
+    ? ["quota", "select"]
+    : ["quota", "select", "selection", "below_tier"])
     if (preference(assets, name) !== undefined) deferNow(`a ${name} preference`);
   const pools = assets.get("providers");
   for (const pool of Array.isArray(pools) ? pools : [])

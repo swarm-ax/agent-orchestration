@@ -308,6 +308,17 @@ void test("B7a P7a differential parity: _landing_receipt and _landing_review_app
     };
     const recCases = [
       baseRec,
+      ...["prov-b", "host.one/route"].map((provider) => ({
+        ...baseRec,
+        assets: {
+          providers: [
+            { id: "prov-a" },
+            { id: "prov-b", aliases: ["host.one/route"], status: "exhausted" },
+          ],
+        },
+        available: ["prov-a:alpha-one", provider + ":beta-one"],
+        rows: [revSame],
+      })),
       { ...baseRec, available: ["prov-a:alpha-one", "prov-b:beta-one"] },
       { ...baseRec, assets: singleAssets, available: ["prov-a:alpha-one"], rows: [revSame] },
       { ...baseRec, ...empty, available: ["prov-a:alpha-one"], approvals: [w1] },

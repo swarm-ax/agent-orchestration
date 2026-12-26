@@ -106,6 +106,15 @@ void test("landing followups match Python decisions and record the same hold rea
         code: 3,
         output: pythonRegex("usable now"),
       },
+      {
+        name: "alias uses the shared reset",
+        rows: [entry],
+        discovery: true,
+        alias: true,
+        reset: "14",
+        code: 3,
+        output: pythonRegex("14:02:00"),
+      },
       { name: "non-high local", rows: [entry], discovery: true, risk: "low", code: 0 },
     ];
     for (const c of cases) {
@@ -119,7 +128,7 @@ void test("landing followups match Python decisions and record the same hold rea
               {
                 id: "pool-a",
                 family: "beta",
-                ...(c.alias === true ? { aliases: ["pool-alias"] } : {}),
+                ...(c.alias === true ? { aliases: ["host.one/route"] } : {}),
                 ...(c.headroom === true ? { used_percent: 40 } : {}),
                 status: c.reset === undefined ? "ok" : "exhausted",
                 ...(c.reset !== undefined && c.reset !== ""
@@ -156,7 +165,7 @@ void test("landing followups match Python decisions and record the same hold rea
         "--ledger",
         ledger,
         ...(c.discovery === true
-          ? ["--available", c.alias === true ? "pool-alias:model-x" : "pool-a:model-x"]
+          ? ["--available", c.alias === true ? "host.one/route:model-x" : "pool-a:model-x"]
           : []),
       ];
       rmSync(ledger + ".gates.json", { force: true });

@@ -264,7 +264,7 @@ function buildCases(): Case[] {
 
 const heldBack = (item: Case): boolean => {
   const text = JSON.stringify(item.assets);
-  return text.includes("aliases") || text.includes(`"T3":"50"`) || text.includes('"models":[5]');
+  return text.includes(`"T3":"50"`) || text.includes('"models":[5]');
 };
 
 void test("usableModels matches Python", () => {

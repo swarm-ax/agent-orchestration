@@ -20,8 +20,6 @@ import {
   type CrossFamilyC6Context,
   type SelectInputs,
 } from "./inputs.ts";
-import { selectLadder } from "./ladder.ts";
-import { selectRanked } from "./rank.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
 import { selectImplementer } from "./select-implementer.ts";
@@ -34,6 +32,7 @@ import {
   type RoutingEnv,
   type RoutingResult,
 } from "./types.ts";
+import { selectLadder, selectRanked } from "./untracked.ts";
 
 const ROLES: readonly string[] = ["implementer", "reviewer", "orchestrator"];
 export const NO_OFFERS = action("discover a model in a pool exposed by this harness and rerun");
@@ -272,7 +271,7 @@ function implementerForm(flags: Flags, pairs: readonly string[], env: RoutingEnv
 
 /**
  * `orch.py select`: argparse and argument-validation outcomes without an assets.yaml, and the
- * implementer, reviewer or orchestrator ranking over one `rankingAssets` accepts, and the reviewer
+ * implementer, reviewer or orchestrator ranking over the shared select host, and the reviewer
  * call of an item with its cap hold and record. Every other stop or question defers to Python.
  */
 export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResult {
