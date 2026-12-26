@@ -16,7 +16,7 @@ const recorded = "    recorded_at: 2026-12-24T00:00:00+00:00\n";
 const heading = "version: 1\n" + provider + "followups:\n";
 const active = "  - kind: resume\n    ref: pending-ref\n    needs: any\n";
 const old = active.replace("pending-ref", "old-ref") + recorded.replace("-24T", "-01T");
-const catalog = "models:\n  - id: gpt-5.4\n    family: codex\n    rating: rated\n";
+const catalog = "models:\n  - id: gpt-5.4\n    family: openai\n    rating: rated\n";
 const archived =
   JSON.stringify({
     archived_at: "2026-12-10T00:00:00+00:00",
@@ -81,6 +81,34 @@ const modes = [
     flags: ["--due", "--full", "--available", "codex:gpt-5.4"],
     assets: heading + active + recorded,
   },
+  {
+    name: "available but exhausted stays pending",
+    flags: ["--available", "codex:gpt-5.4"],
+    assets: (heading + active + recorded).replace("status: ok", "status: exhausted"),
+  },
+  {
+    name: "future resume stays pending until quota recovery",
+    flags: ["--available", "codex:gpt-5.4"],
+    assets: heading + active + recorded + "    after: 2026-12-26T12:00:00+00:00\n",
+  },
+  {
+    name: "on-recovery resume can be due before after",
+    flags: ["--due", "--available", "codex:gpt-5.4"],
+    assets:
+      heading + active + recorded + "    after: 2026-12-26T12:00:00+00:00\n    on_recovery: true\n",
+  },
+  {
+    name: "stale listing caps after ten entries",
+    flags: ["--stale"],
+    assets:
+      heading + Array.from({ length: 12 }, (_, i) => old.replace("old-ref", `old-${i}`)).join(""),
+  },
+  {
+    name: "full expiry archives every stale entry",
+    flags: ["--expire", "--full"],
+    assets:
+      heading + Array.from({ length: 12 }, (_, i) => old.replace("old-ref", `old-${i}`)).join(""),
+  },
   { name: "explicit empty offers", flags: ["--available="], assets: heading + active + recorded },
   {
     name: "ref and kind are add operands",
@@ -121,6 +149,7 @@ await test("followups read defers unsupported bytes before locking or staging", 
     (heading + active).replaceAll("\n", "\r\n"),
     "version: 1\nfollowups: [{kind: resume, ref: pending-ref}]\n",
     heading + active + "    extra: 9007199254740993\n",
+    heading + active + "preferences:\n  large_count: 9007199254740993\n",
   ]) {
     const home = seed(t, assets, archived);
     const names = readdirSync(home);

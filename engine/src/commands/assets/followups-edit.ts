@@ -15,6 +15,8 @@ import {
 } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
+import { deferralReason } from "../shared/result.ts";
+import { finalizeAssetsText, formatYamlField } from "./provider-edit.ts";
 
 export type EditFollowupsResult =
   | { status: "ok"; changed: boolean; lines: string[]; text: string }
@@ -31,12 +33,10 @@ const UNUSUAL_SEP = pythonRegex(String.raw`[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029
 const CONTROL_CHARS = pythonRegex(String.raw`[\x00-\x08\x0e-\x1f\x7f]`);
 const UPDATED_LINE = pythonRegex(String.raw`^updated:\s*`);
 const VERSION_LINE = pythonRegex(String.raw`^version:\s*`);
-const SAFE_SCALAR = pythonRegex(String.raw`^[A-Za-z0-9._:+/-]+\Z`);
 const FOLLOWUPS_HEADING = pythonRegex(
   String.raw`^followups:\s*(?:#.*)?$|^followups:\s*\[\s*\]\s*(?:#.*)?$`,
 );
 const LEADING_SPACES = pythonRegex("^ *");
-const UNSAFE_SCALARS = new Set(["", "true", "false", "null", "~"]);
 
 const stripPrefix = (text: string, prefix: string): string =>
   text.startsWith(prefix) ? text.slice(prefix.length) : text;
@@ -128,7 +128,11 @@ function hasUnexactFollowupNumber(lines: readonly string[]): boolean {
   });
   return rawNumbers.some((raw) => {
     const n = Number(raw);
-    return String(n) !== raw || (raw.includes(".") && n !== 0 && Math.abs(n) < 1e-4);
+    return (
+      (!raw.includes(".") && !Number.isSafeInteger(n)) ||
+      String(n) !== raw ||
+      (raw.includes(".") && n !== 0 && Math.abs(n) < 1e-4)
+    );
   });
 }
 
@@ -152,53 +156,6 @@ function hasHarnessOverride(assets: YamlMap): boolean {
   for (const scope of harnesses.values())
     if (scope instanceof Map && (scope.has("providers") || scope.has("aliases"))) return true;
   return false;
-}
-
-function yamlScalar(value: YamlValue): string {
-  if (typeof value === "boolean") return value ? "true" : "false";
-  if (typeof value === "number") return Object.is(value, -0) ? "-0.0" : String(value);
-  if (value !== null && typeof value === "object")
-    throw new RenderDefer("unsupported nested followup value");
-  const text = value ?? "None";
-  if (UNSAFE_SCALARS.has(text) || !SAFE_SCALAR.test(text)) return `"${text.replaceAll('"', "'")}"`;
-  return text;
-}
-
-function formatEntryValue(ind: number, key: string, value: YamlValue): string[] | string {
-  if (Array.isArray(value)) {
-    if (value.length > 0 && value.every((item) => item instanceof Map))
-      return formatYamlField(ind + 4, key, value).slice(1);
-    return `[${value.map(yamlScalar).join(", ")}]`;
-  }
-  if (value instanceof Map) {
-    const pairs = [...value].map(([dk, dv]) => `"${dk.replaceAll('"', "'")}": ${yamlScalar(dv)}`);
-    return `{${pairs.join(", ")}}`;
-  }
-  return yamlScalar(value);
-}
-
-function formatYamlField(ind: number, key: string, values: readonly YamlValue[]): string[] {
-  const pad = " ".repeat(ind);
-  if (values.length === 0) return [`${pad}${key}: []`];
-  if (!values.every((item) => item instanceof Map))
-    return [`${pad}${key}: [${values.map(yamlScalar).join(", ")}]`];
-  const out = [`${pad}${key}:`];
-  for (const item of values) {
-    let first = true;
-    for (const [ik, iv] of item) {
-      if (iv === null) continue;
-      const prefix = first ? `${pad}  - ` : `${pad}    `;
-      const rendered = formatEntryValue(ind, ik, iv);
-      if (Array.isArray(rendered)) {
-        out.push(`${prefix}${ik}:`);
-        for (const sub of rendered) out.push(sub);
-      } else {
-        out.push(`${prefix}${ik}: ${rendered}`);
-      }
-      first = false;
-    }
-  }
-  return out;
 }
 
 function keyAtom(value: YamlValue | undefined): string {
@@ -325,12 +282,6 @@ function applyFollowupComments(
   return out;
 }
 
-function joinWithTrailingNewline(lines: readonly string[]): string {
-  let joined = lines.join("\n");
-  while (joined.endsWith("\n")) joined = joined.slice(0, -1);
-  return `${joined}\n`;
-}
-
 function followupsOutsideSection(original: readonly string[], raw: YamlValue[]): boolean {
   const definitions = original.filter(
     (line) =>
@@ -351,7 +302,15 @@ function validateDocument(
   const reason = deferredShape(text);
   if (reason !== undefined) return { status: "defer", reason };
   if (hasYamlNodeSyntax(original)) return { status: "defer", reason: "YAML node syntax" };
-  const assets = parseYaml(original.join("\n")) ?? new Map<string, YamlValue>();
+  const numerals: string[] = [];
+  const assets =
+    parseYaml(original.join("\n"), {
+      number: (raw) => {
+        numerals.push(raw);
+      },
+    }) ?? new Map<string, YamlValue>();
+  if (numerals.some((raw) => Math.abs(Number(raw)) > Number.MAX_SAFE_INTEGER))
+    return { status: "defer", reason: "numeric literal formatting" };
   if (!(assets instanceof Map))
     return { status: "error", reason: "not-a-mapping", message: "expected a top-level mapping" };
   if (hasDuplicateProviderId(assets)) return { status: "defer", reason: "duplicate provider ID" };
@@ -383,7 +342,7 @@ function validateDocument(
 function applySectionEdit(
   lines: string[],
   previous: readonly YamlValue[],
-  followups: readonly YamlValue[],
+  followups: YamlValue[],
   nowIso: string,
 ): void {
   updateTopUpdated(lines, nowIso);
@@ -432,15 +391,10 @@ export function editFollowups(
   try {
     if (!pyEqual(followups, previous)) applySectionEdit(lines, previous, followups, nowIso);
   } catch (error) {
-    if (error instanceof RenderDefer) return { status: "defer", reason: error.message };
+    const reason = error instanceof RenderDefer ? error.message : deferralReason(error);
+    if (reason !== undefined) return { status: "defer", reason };
     throw error;
   }
-  const changed =
-    lines.length !== original.length || lines.some((line, index) => line !== original[index]);
-  return {
-    status: "ok",
-    changed,
-    lines,
-    text: changed ? joinWithTrailingNewline(lines) : text,
-  };
+  const edited = finalizeAssetsText(original, lines);
+  return { status: "ok", changed: edited !== undefined, lines, text: edited ?? text };
 }
