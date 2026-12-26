@@ -15,7 +15,7 @@ const web = pythonRegex(
   "i",
 );
 const flatSuffix = `(?:${suffix}|commits(?:-[a-f0-9]+)?)`;
-const flatRoute = pythonRegex(String.raw`(-${routes}-[1-9][0-9]*)(?:-${flatSuffix})?\Z`);
+const flatRoute = pythonRegex(String.raw`(-${routes}-[0-9]+)(?:-${flatSuffix})?\Z`);
 const authority = pythonRegex(String.raw`^(?:localhost|[^/#]*[.:][^/#]*)/[^/#]+/`);
 const numbered = pythonRegex(String.raw`^(?:.*#|pr[-_ #]+)([0-9]+)\Z`);
 const digits = pythonRegex(String.raw`^[0-9]+\Z`);
