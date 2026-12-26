@@ -426,3 +426,23 @@ void test("review fixes 1-6: exclusions, native floor, R-2 minimums, pattern/unp
   assert.match(secretOut, /stratum_bias=--\?,--note/u);
   assert.equal(secretOut.includes("--observed"), false, "flags after -- are ignored");
 });
+
+void test("excluded --help rows never count as pass", () => {
+  const onlyHelp = tally(
+    {
+      real: [
+        {
+          argv: ["policy", "--help"],
+          count: 30,
+          row: { ...row("policy", "answered equal"), exit: 0 },
+        },
+      ],
+      generated: [],
+      skipped: [],
+    },
+    KNOWN,
+  );
+  const out = report(onlyHelp, 1, "node", { unreadable: 0, probes: 0 }).join("\n");
+  assert.match(out, /policy:.*real too few calls/u);
+  assert.equal(exitCode(onlyHelp, 1), 1, "form with only --help rows never passes");
+});

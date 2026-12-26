@@ -52,6 +52,7 @@ interface Counts {
 
 interface Metrics {
   answeredNative: number;
+  eligibleEqual: number;
   runnableEligible: number;
   runnableDistinct: number;
   noWorkdir: number;
@@ -87,6 +88,7 @@ const counts = (): Counts => ({
 
 const metrics = (): Metrics => ({
   answeredNative: 0,
+  eligibleEqual: 0,
   runnableEligible: 0,
   runnableDistinct: 0,
   noWorkdir: 0,
@@ -159,6 +161,7 @@ export function tally(
         addFlags(form.metrics.runnableFlags, argv, count);
         if (row.verdict === "answered equal") {
           form.metrics.answeredNative += count;
+          form.metrics.eligibleEqual += 1;
           form.metrics.savedS +=
             (count * Math.max(0, (row.pythonMs ?? 0) - (row.engineMs ?? 0))) / 1000;
         } else if (row.verdict === "deferred without writing") {
@@ -210,9 +213,13 @@ function reprOf({ skipped, metrics: m }: Form, minNativeRate = 0.8) {
 
 /** One source of a form: it fails on any difference, and passes only with `min` calls answered
  *  equal. */
-function judged({ verdicts }: Counts, min: number): "pass" | "fail" | "too few calls" {
+function judged(
+  { verdicts }: Counts,
+  min: number,
+  equal = verdicts["answered equal"],
+): "pass" | "fail" | "too few calls" {
   if (verdicts.diverged > 0 || verdicts["deferred but wrote"] > 0) return "fail";
-  return verdicts["answered equal"] < min ? "too few calls" : "pass";
+  return equal < min ? "too few calls" : "pass";
 }
 
 /** 1 when a form fails on its real calls, is not representative, falls below the native floor,
@@ -230,7 +237,10 @@ export function exitCode(
     readonly unscannedHarnesses?: number;
   } = {},
 ): 0 | 1 {
-  const real = [...forms].map(([name, form]) => [name, judged(form.real, min)]);
+  const real = [...forms].map(([name, form]) => [
+    name,
+    judged(form.real, min, form.metrics.eligibleEqual),
+  ]);
   const passes = real.some(([name, verdict]) => verdict === "pass" && name !== "other");
   const badRepr = [...forms.values()].some((form) => {
     const r = reprOf(form, minNativeRate);
@@ -278,7 +288,7 @@ export function report(
   const pct = (value: number) => `${(value * 100).toFixed(1)}%`;
   const lines = [...forms].map(([name, form]) => {
     const { real, generated, skipped } = form;
-    const [ours, theirs] = [judged(real, min), judged(generated, min)];
+    const [ours, theirs] = [judged(real, min, form.metrics.eligibleEqual), judged(generated, min)];
     const repr = reprOf(form, minNativeRate);
     totals.real.set(ours, (totals.real.get(ours) ?? 0) + 1);
     totals.generated.set(theirs, (totals.generated.get(theirs) ?? 0) + 1);

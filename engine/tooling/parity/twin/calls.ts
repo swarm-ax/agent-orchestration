@@ -14,7 +14,9 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 
 import {
-  needsObservedStdin,
+  HEREDOC,
+  needsStdin,
+  ORCH_PATH,
   recoverStdin,
   resolvePrefix,
   resolveVarAt,
@@ -36,7 +38,8 @@ export interface Found {
 const STOP = new Set([";", "|", "&", "<", ">", "(", ")", "\n"]);
 const ESCAPED = new Set(["\\", '"', "$", "`", "\n"]);
 const ORCH = /scripts\/orch(?:\.py)?["']?[ \t]+/gu;
-const HEREDOC = /(?<!<)<<(-?)[ \t]*(["']?)(\w+)\2/gu;
+const ALIAS_CALL = /(["']?)\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))\1[ \t]+/gu;
+const ALIAS_PREFIX = /^[ \t]*(?:(?:\S*\/)?python3(?:[ \t]+-[A-Za-z]+)*[ \t]+)?$/u;
 
 type Node = { readonly type: string; readonly start: number; readonly end: number } & Record<
   string,
@@ -81,14 +84,18 @@ function piece(text: string, at: number, env: Env): { value: string; end: number
     return close < 0 ? "unparsed" : { value: text.slice(at + 1, close), end: close };
   }
   if (char === '"') return doubleQuoted(text, at, env);
-  if (char === "$") return resolveVarAt(text, at, env) ?? "variable";
+  if (char === "$") {
+    const hit = resolveVarAt(text, at, env);
+    if (hit === undefined || hit.value === "" || /[\s*?[]/u.test(hit.value)) return "variable";
+    return hit;
+  }
   if (char !== "\\") return { value: char, end: at };
   const next = text[at + 1];
   return next === undefined ? "unparsed" : { value: next, end: at + 1 };
 }
 
 /** The words the shell passes for `text`, up to its first operator or comment. */
-export function words(text: string, home: string, env: Env = {}): Words {
+export function words(text: string, home: string, env: Env = Object.create(null) as Env): Words {
   const found: string[] = [];
   let word: string | undefined;
   let tilde = false;
@@ -122,19 +129,23 @@ export function words(text: string, home: string, env: Env = {}): Words {
   return { words: found };
 }
 
-/** `line` without the bodies of its here-documents, up to each closing line or the end. */
-function withoutBodies(line: string): string {
+/** `line` without the bodies of its here-documents, plus the original row index of each kept row. */
+function withoutBodies(line: string): { shown: string; rawRows: string[]; rawIndexOf: number[] } {
+  const rawRows = line.split("\n");
   const kept: string[] = [];
+  const rawIndexOf: number[] = [];
   const open: { word: string; tabs: boolean }[] = [];
-  for (const row of line.split("\n")) {
+  for (let i = 0; i < rawRows.length; i++) {
+    const row = rawRows[i] ?? "";
     const body = open[0];
     if (body === undefined) {
       kept.push(row);
+      rawIndexOf.push(i);
       for (const [, dash, , word = ""] of row.matchAll(HEREDOC))
         open.push({ word, tabs: dash === "-" });
     } else if ((body.tabs ? row.replace(/^\t+/u, "") : row) === body.word) open.shift();
   }
-  return kept.join("\n");
+  return { shown: kept.join("\n"), rawRows, rawIndexOf };
 }
 
 /** The words after each `scripts/orch` in a command line; a call without words is no call. */
@@ -142,15 +153,49 @@ export function orchCalls(line: string, home: string): Words[] {
   return extractLine(line, "", home).map(([call]) => call);
 }
 
+function callSites(shown: string): { index: number; end: number; alias?: string }[] {
+  const sites: { index: number; end: number; alias?: string }[] = [];
+  for (const m of shown.matchAll(ORCH)) sites.push({ index: m.index, end: m.index + m[0].length });
+  for (const m of shown.matchAll(ALIAS_CALL)) {
+    const before =
+      shown
+        .slice(0, m.index)
+        .split(/[;\n&|({]/u)
+        .at(-1) ?? "";
+    if (!ALIAS_PREFIX.test(before)) continue;
+    if (sites.some((s) => m.index >= s.index && m.index < s.end)) continue;
+    sites.push({ index: m.index, end: m.index + m[0].length, alias: m[2] ?? m[3] ?? "" });
+  }
+  return sites.sort((a, b) => a.index - b.index);
+}
+
 function extractLine(line: string, cwd: string, home: string): [Words, string][] {
-  const shown = withoutBodies(line);
+  const { shown, rawRows, rawIndexOf } = withoutBodies(line);
   const out: [Words, string][] = [];
-  for (const match of shown.matchAll(ORCH)) {
-    const { env, here } = resolvePrefix(shown.slice(0, match.index), cwd, home);
-    let call = words(shown.slice(match.index + match[0].length), home, env);
+  for (const site of callSites(shown)) {
+    const { env, here, badCwd, aliases } = resolvePrefix(shown.slice(0, site.index), cwd, home);
+    if (site.alias !== undefined) {
+      const target = Object.hasOwn(env, site.alias) ? env[site.alias] : undefined;
+      if (target === undefined || !ORCH_PATH.test(target)) {
+        if (aliases.has(site.alias)) out.push([{ words: [], skip: "unparsed" }, here]);
+        continue;
+      }
+    }
+    let call = words(shown.slice(site.end), home, env);
     if (call.words.length === 0 && call.skip === undefined) continue;
-    if (call.skip === undefined && needsObservedStdin(call.words)) {
-      const stdin = recoverStdin(line, shown, match.index, env);
+    if (badCwd && call.skip === undefined) call = { words: call.words, skip: "variable" };
+    if (call.skip === undefined && needsStdin(call.words)) {
+      const lineStart = shown.lastIndexOf("\n", site.index) + 1;
+      const lineEnd = shown.indexOf("\n", site.index);
+      const header = shown.slice(lineStart, lineEnd < 0 ? shown.length : lineEnd);
+      const shownRow = shown.slice(0, lineStart).split("\n").length - 1;
+      const stdin = recoverStdin(
+        rawRows,
+        rawIndexOf[shownRow] ?? 0,
+        header,
+        site.index - lineStart,
+        env,
+      );
       call = stdin === undefined ? { words: call.words, skip: "variable" } : { ...call, stdin };
     }
     out.push([call, here]);
@@ -274,7 +319,8 @@ function callsIn(path: string, since: number, home: string): [Words, string][] {
   const found: [Words, string][] = [];
   let cwd = "";
   for (const line of readFileSync(path, "utf8").split("\n")) {
-    if (!line.includes("scripts/orch") && !line.includes('"cwd"')) continue;
+    const hasOrch = line.includes("scripts/orch") || line.includes("orch.py");
+    if (!hasOrch && !line.includes('"cwd"')) continue;
     let row: Record<string, unknown>;
     try {
       row = record(JSON.parse(line));
@@ -284,7 +330,7 @@ function callsIn(path: string, since: number, home: string): [Words, string][] {
     const payload = record(row["payload"]);
     cwd = text(payload["cwd"]) ?? cwd;
     const when = text(row["timestamp"]) ?? text(row["created_at"]) ?? "";
-    if (!line.includes("scripts/orch") || !(Date.parse(when) >= since)) continue;
+    if (!hasOrch || !(Date.parse(when) >= since)) continue;
     if (row["type"] === "assistant") {
       const content = record(row["message"])["content"];
       for (const block of Array.isArray(content) ? content : []) {
