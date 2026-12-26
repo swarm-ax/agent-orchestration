@@ -3,7 +3,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { norm } from "../reviewer-selection/entry.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent } from "./assets-shape.ts";
-import { runDeferVerdict } from "./defer-gate.ts";
+import { blankPathOption, runDeferVerdict } from "./defer-gate.ts";
 import { badPairs, badPairsNote, offeredPairs } from "./inputs.ts";
 import { requireQuietState } from "./quiet-state.ts";
 import { requireRefusalHost } from "./real-host.ts";
@@ -42,13 +42,6 @@ const DEFER: Spec = {
 
 const refuse = (problem: string, next: string): RoutingResult =>
   handled(1, ["error: " + problem, action(next)]);
-const badAvail = (bad: readonly string[]): RoutingResult =>
-  handled(1, [
-    `note: --available entries are not provider:model: ${badPairsNote(bad)}`,
-    action(
-      "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
-    ),
-  ]);
 
 type Given = {
   role: string;
@@ -162,49 +155,13 @@ function poolRefusal(
   return deferNow("pool caps need Python");
 }
 
-// Exact 29 Unicode code points where Python 3 `str.isspace()` is true (excludes U+FEFF).
-const PY_SPACE =
-  "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
-function isPyBlank(value: string): boolean {
-  for (const ch of value) if (!PY_SPACE.includes(ch)) return false;
-  return true;
-}
-
 function pathFlag(flags: Flags, name: string, checkAssets: boolean): string | undefined {
   const value = flags.get(name);
   if (typeof value !== "string") return undefined;
-  const bad =
-    isPyBlank(value) ||
-    value.startsWith("~") ||
-    (checkAssets && (value.endsWith("/") || value.split("/").includes("..")));
-  return bad ? deferNow(`${name.slice(2)} path form`) : value;
-}
-
-function callFrom(
-  flags: Flags,
-  given: Given,
-  effective: string,
-  pairs: readonly string[],
-  present: boolean,
-  ledger: string | undefined,
-): Parameters<typeof runDeferVerdict>[0] {
-  const rawCap = flags.get("--pool-cap");
-  if (typeof rawCap === "string" && !Number.isSafeInteger(Number(rawCap)))
-    deferNow("pool cap past 2**53");
-  return {
-    ref: text(flags, "--ref"),
-    role: given.role,
-    effective,
-    complexity: given.complexity,
-    risk: given.risk,
-    coordination: given.coordination,
-    implementer: given.implementer,
-    ledger,
-    nowFlag: flags.has("--now") ? text(flags, "--now") : undefined,
-    poolCap: typeof rawCap === "string" ? Number(rawCap) : 2,
-    pairs,
-    present,
-  };
+  return value.startsWith("~") ||
+    (checkAssets && (value.endsWith("/") || value.split("/").includes("..")))
+    ? deferNow(`${name.slice(2)} path form`)
+    : value;
 }
 
 /**
@@ -213,6 +170,7 @@ function callFrom(
  */
 export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
+    if (blankPathOption(argv, ["--assets", "--ledger"])) deferNow("blank path");
     const flags = parseFlags(DEFER, argv);
     const assetsFlag = pathFlag(flags, "--assets", true);
     const ledgerFlag = pathFlag(flags, "--ledger", false);
@@ -251,7 +209,26 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     const pooled = poolRefusal(flags, pairs, host);
     if (pooled !== null) return pooled;
     const bad = badPairs(pairs);
-    if (bad.length > 0) return badAvail(bad);
-    return runDeferVerdict(callFrom(flags, given, effective, pairs, present, ledgerFlag), runEnv);
+    if (bad.length > 0)
+      return handled(1, [
+        `note: --available entries are not provider:model: ${badPairsNote(bad)}`,
+        action(
+          "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
+        ),
+      ]);
+    const rawCap = flags.get("--pool-cap");
+    if (typeof rawCap === "string" && !Number.isSafeInteger(Number(rawCap)))
+      deferNow("pool cap past 2**53");
+    const call = {
+      ...given,
+      ref: text(flags, "--ref"),
+      effective,
+      ledger: ledgerFlag,
+      nowFlag: flags.has("--now") ? text(flags, "--now") : undefined,
+      poolCap: typeof rawCap === "string" ? Number(rawCap) : 2,
+      pairs,
+      present,
+    };
+    return runDeferVerdict(call, runEnv);
   });
 }

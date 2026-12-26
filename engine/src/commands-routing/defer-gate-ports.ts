@@ -20,16 +20,14 @@ export function parseGateStamp(iso: string): { stamp: string; micros: number } {
   return parsed ? { stamp: iso, micros: parsed.micros } : deferNow("cannot parse gate timestamp");
 }
 
-export const deferRealpath = (ledger: string, env: RoutingEnv): string =>
-  nodeStateFiles(env.cwd).realpath(ledger);
+const writer = (ledger: string, assets: { map: YamlMap; text: string }, env: RoutingEnv) =>
+  reviewWriter(ledger, assets, { env: env.env, skillVersion: installedVersion() });
 
-export function checkDeferWriter(
+export const checkDeferWriter = (
   ledger: string,
   assets: { map: YamlMap; text: string },
   env: RoutingEnv,
-): void {
-  reviewWriter(ledger, assets, { env: env.env, skillVersion: installedVersion() }).check();
-}
+): void => writer(ledger, assets, env).check();
 
 export function deferGatePorts(
   ledger: string,
@@ -45,11 +43,12 @@ export function deferGatePorts(
     clock: { monotonic: () => performance.now() / 1000, sleep },
     append: (row, comp) => {
       try {
-        const write = reviewWriter(ledger, assets, {
-          env: env.env,
-          skillVersion: installedVersion(),
-        });
-        const held = write(toMap(row), () => undefined, undefined, comp && toMap(comp));
+        const held = writer(ledger, assets, env)(
+          toMap(row),
+          () => undefined,
+          undefined,
+          comp && toMap(comp),
+        );
         if (held !== undefined) throw new AppendFailed(`gate append held: ${held}`);
       } catch (error) {
         if (error instanceof AppendFailed) throw error;

@@ -7,7 +7,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { candRef, dispatchRef, noteLines, pickable, rank, ranking, type Row } from "./rank.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
-const TIERS = ["T1", "T2", "T3"];
+export const TIERS = ["T1", "T2", "T3"];
 const MAX_EFFORT = "high";
 const MAX_ESCALATIONS = 2;
 const decimalText = pythonRegex(String.raw`^\d+\.\d+\Z`);
@@ -68,36 +68,50 @@ export function requireNoPlans(env: RoutingEnv): void {
   deferNow("a plan may name the coordinator for the switch");
 }
 
+export function buildLadder(
+  coordination: string,
+  floor: number,
+  scan: ReturnType<typeof rank>,
+  env: RoutingEnv,
+  ignored: readonly string[] = [],
+  deferRef?: string,
+): { lines: string[]; act: string } {
+  const tier = TIERS[Number(coordination)] ?? deferNow("coordination");
+  const start = pickable(scan);
+  const same = sameProvider(scan.rows, start);
+  const top = Math.max(...same.map((rung) => rung.score));
+  const others = scan.rows.filter((row) => row.provider !== start.provider);
+  const other = providerSwitch(others, top);
+  if (other.rung) requireNoPlans(env);
+  const ref = (rung: Rung) => candRef(rung.row, rung.effort);
+  const lines = [
+    `orchestrator tier ${tier} (>= ${floor}; coordination ${coordination})`,
+    "ladder: " + same.map(ref).join(" -> "),
+  ];
+  if (other.rung)
+    lines.push(`provider switch (phase boundary, ask the user first): ${ref(other.rung)}`);
+  if (ignored.length > 0)
+    lines.push(`note: ignored for --role orchestrator: ${ignored.join(", ")}`);
+  const notes = [...noteLines(scan.notes), ...(other.note === undefined ? [] : [other.note])];
+  if (notes.length > 10) deferNow("capped notes");
+  const body =
+    deferRef === undefined
+      ? "climb the ladder only on an escalation trigger (references/escalation.md)" +
+        (other.rung ? "; ask the user before the provider switch" : "")
+      : `do not defer ${deferRef}` +
+        (other.rung
+          ? `; ask the user before the phase-boundary provider switch to ${ref(other.rung)}`
+          : "");
+  const act = `launch the orchestrator on ${dispatchRef(start)}; ${body}; log it with --role orchestrator --rubric <rubric>`;
+  return { lines: [...lines, ...notes], act };
+}
+
 export function selectLadder(given: Ladder, env: RoutingEnv): RoutingResult {
   return ranking(env, ({ context, floors }) => {
     const tier = TIERS[Number(given.coordination)] ?? deferNow("coordination");
     const floor = Number(floors.get(tier));
     const scan = rank(context(floor, { ladderCap: MAX_EFFORT }), given.pairs);
-    const start = pickable(scan);
-    const same = sameProvider(scan.rows, start);
-    const top = Math.max(...same.map((rung) => rung.score));
-    const others = scan.rows.filter((row) => row.provider !== start.provider);
-    const other = providerSwitch(others, top);
-    if (other.rung) requireNoPlans(env);
-    const ref = (rung: Rung) => candRef(rung.row, rung.effort);
-    const lines = [
-      `orchestrator tier ${tier} (>= ${floor}; coordination ${given.coordination})`,
-      "ladder: " + same.map(ref).join(" -> "),
-    ];
-    if (other.rung)
-      lines.push(`provider switch (phase boundary, ask the user first): ${ref(other.rung)}`);
-    if (given.ignored.length > 0)
-      lines.push(`note: ignored for --role orchestrator: ${given.ignored.join(", ")}`);
-    const notes = [...noteLines(scan.notes), ...(other.note === undefined ? [] : [other.note])];
-    if (notes.length > 10) deferNow("capped notes");
-    lines.push(
-      ...notes,
-      action(
-        `launch the orchestrator on ${dispatchRef(start)}; climb the ladder only on an escalation trigger (references/escalation.md)` +
-          (other.rung ? "; ask the user before the provider switch" : "") +
-          "; log it with --role orchestrator --rubric <rubric>",
-      ),
-    );
-    return handled(0, lines);
+    const { lines, act } = buildLadder(given.coordination, floor, scan, env, given.ignored);
+    return handled(0, [...lines, action(act)]);
   });
 }

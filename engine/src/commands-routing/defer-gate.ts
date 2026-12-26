@@ -1,6 +1,6 @@
 // Plain `orch.py defer` gate verdict: evaluates selection without follow-up writes, pre-checks
 // every write condition, and records the `usable-selection` verdict via `defer-gate-io.ts`.
-import type { YamlMap } from "../core/yaml.ts";
+import { blankPathOption } from "../commands/shared/blank-path.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import {
   deferStamp,
@@ -9,13 +9,15 @@ import {
   requirePlainAssets,
   stampNow,
 } from "./defer-gate-digest.ts";
-import { loadDeferHost, saveArchiveCache } from "./defer-gate-host.ts";
+import { loadDeferHost, saveArchiveCache, type YamlMap } from "./defer-gate-host.ts";
 import { gateRepo, isSharedDefer, precheckGate, recordDeferRefusal } from "./defer-gate-io.ts";
 import { calibrated, cooled } from "./history.ts";
-import { providerSwitch, requireNoPlans, sameProvider, type Rung } from "./ladder.ts";
-import { candRef, dispatchRef, noteLines, pickable, rank, type Context } from "./rank.ts";
+import { buildLadder, TIERS } from "./ladder.ts";
+import { dispatchRef, noteLines, pickable, rank, type Context } from "./rank.ts";
 import { rankReviewer } from "./reviewer-rank.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+
+export { blankPathOption };
 
 export type DeferCall = {
   ref: string;
@@ -33,7 +35,6 @@ export type DeferCall = {
 };
 
 const COMPLEXITY = ["trivial", "standard", "hard", "frontier"];
-const ORCH_TIERS = ["T1", "T2", "T3"];
 
 function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
   const stamp = deferStamp(call.nowFlag, env);
@@ -89,31 +90,10 @@ function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
     lines = p.notes;
     act = `${p.action.slice(0, at + 4)}; do not defer ${call.ref}${p.action.slice(at + 4)}`;
   } else if (call.effective === "orchestrator") {
-    const tier = ORCH_TIERS[Number(call.coordination)] ?? deferNow("coordination");
+    const tier = TIERS[Number(call.coordination)] ?? deferNow("coordination");
     const floor = Number(floors.get(tier));
     const scan = rank(ctx(floor, "high"), call.pairs);
-    const start = pickable(scan);
-    const same = sameProvider(scan.rows, start);
-    const other = providerSwitch(
-      scan.rows.filter((r) => r.provider !== start.provider),
-      Math.max(...same.map((r: Rung) => r.score)),
-    );
-    if (other.rung) requireNoPlans(env);
-    const ref = (r: Rung) => candRef(r.row, r.effort);
-    const notes = [...noteLines(scan.notes), ...(other.note === undefined ? [] : [other.note])];
-    if (notes.length > 10) deferNow("capped notes");
-    const sw = other.rung
-      ? `; ask the user before the phase-boundary provider switch to ${ref(other.rung)}`
-      : "";
-    lines = [
-      `orchestrator tier ${tier} (>= ${floor}; coordination ${call.coordination})`,
-      `ladder: ${same.map(ref).join(" -> ")}`,
-      ...(other.rung
-        ? [`provider switch (phase boundary, ask the user first): ${ref(other.rung)}`]
-        : []),
-      ...notes,
-    ];
-    act = `launch the orchestrator on ${dispatchRef(start)}; do not defer ${call.ref}${sw}; log it with --role orchestrator --rubric <rubric>`;
+    ({ lines, act } = buildLadder(call.coordination, floor, scan, env, [], call.ref));
   } else {
     const base = Math.min(
       4,
@@ -144,11 +124,17 @@ function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
         ? call.ledger
         : `${env.cwd}/${call.ledger}`;
   const repo = gateRepo(assetsMap, env);
-  const roundAssets: { map: YamlMap; text: string } = { map: baseAssets, text: assetsText };
-  precheckGate(ledger, roundAssets, env, call.ref, repo);
+  const target = {
+    ledger,
+    assets: { map: baseAssets, text: assetsText },
+    env,
+    ref: call.ref,
+    repo,
+  };
+  precheckGate(target);
   const gateNotes: string[] = [];
   saveArchiveCache(loaded.pending, env.env);
-  recordDeferRefusal(ledger, roundAssets, env, call.ref, repo, stamp, digest, gateNotes);
+  recordDeferRefusal(target, stamp, digest, gateNotes);
   return handled(5, [...gateNotes, ...lines, action(act)]);
 }
 

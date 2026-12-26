@@ -6,21 +6,24 @@ import { checkedAssets } from "../commands/ops/check.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
-import { loadSelectLedger, saveArchiveCache, type LoadedLedger } from "./select-ledger.ts";
+import { loadSelectLedger, saveArchiveCache } from "./select-ledger.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export { saveArchiveCache };
 
-export type DeferHostData = {
+export type { YamlMap };
+
+export function loadDeferHost(
+  present: boolean,
+  env: RoutingEnv,
+): {
   folder: string;
   assetsMap: YamlMap | null;
   assetsText: string;
   catalog: models.Catalog;
-  loaded: Pick<LoadedLedger, "rows" | "pending">;
+  loaded: Pick<ReturnType<typeof loadSelectLedger>, "rows" | "pending">;
   plansDir: string;
-};
-
-export function loadDeferHost(present: boolean, env: RoutingEnv): DeferHostData {
+} {
   const assetsFull = resolve(env.cwd, env.assetsPath);
   const folder = dirname(assetsFull);
   if (lstatSync(join(folder, "catalog.local.yaml"), { throwIfNoEntry: false }) !== undefined)
