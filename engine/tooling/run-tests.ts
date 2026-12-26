@@ -48,6 +48,7 @@ function testConcurrency(override: string | undefined): number {
 
 const NATIVE_TESTS = new Set([
   "src/commands/board/tick-runs-native.process.test.ts",
+  "src/commands/review/git-watch-native.process.test.ts",
   "src/commands/review/read-journal-host-native.process.test.ts",
   "src/commands/review/read-journal-ledger-native.process.test.ts",
   "src/core/policy-native.process.test.ts",

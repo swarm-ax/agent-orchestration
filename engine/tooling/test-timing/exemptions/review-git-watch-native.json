@@ -1,0 +1,6 @@
+{
+  "path": "src/commands/review/git-watch-native.process.test.ts",
+  "rule": "no-skipped-node-tests",
+  "line": 19,
+  "request": "#618"
+}
