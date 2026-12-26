@@ -7,11 +7,12 @@ import { skillFile } from "../../skill-dir.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import type { SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
-import { isMap, own } from "./listing.ts";
+import { isMap, own, type Json } from "./listing.ts";
 import * as lock from "./owner-lock.ts";
 import { parseJson, readState } from "./read.ts";
 
 const QUIET = "No orchestrator-facing changes.";
+const ACCESS_ERR = "restore access to the skill and version acknowledgements";
 const VERSION_LINE = pythonRegex(String.raw`^  version:\s*"([0-9]+\.[0-9]+\.[0-9]+)"$`, "m");
 const VERSION = pythonRegex(String.raw`^([0-9]+)\.([0-9]+)\.([0-9]+)\Z`);
 const HEADING = pythonRegex(String.raw`^## ([0-9]+\.[0-9]+\.[0-9]+)\s*\Z`);
@@ -24,6 +25,9 @@ export type OwnerOpts = {
   reminderHours: number;
   priorityEnabled: boolean;
 };
+type VerOut =
+  | { kind: "ok"; notes: string[]; ack: string | undefined }
+  | { kind: "exit"; result: SelectionResult };
 
 const ver = (v: unknown): Semver | undefined => {
   const m = typeof v === "string" ? VERSION.exec(v) : null;
@@ -34,12 +38,10 @@ const cmp = (a: Semver, b: Semver): number => a[0] - b[0] || a[1] - b[1] || a[2]
 function readSkill(vars: NodeJS.ProcessEnv): { version: string; entries: Map<string, string[]> } {
   const cli = vars.AO_PYTHON_CLI ?? "";
   let dir = cli.startsWith("/") ? dirname(dirname(cli)) : dirname(skillFile("SKILL.md"));
-  if (cli.startsWith("/")) {
-    try {
-      dir = dirname(dirname(realpathSync(cli)));
-    } catch {
-      /* keep */
-    }
+  try {
+    if (cli.startsWith("/")) dir = dirname(dirname(realpathSync(cli)));
+  } catch {
+    /* keep */
   }
   const match = VERSION_LINE.exec(readFileSync(join(dir, "SKILL.md"), "utf8"));
   if (match?.[1] === undefined) throw new Error("missing-version");
@@ -57,85 +59,75 @@ function readSkill(vars: NodeJS.ProcessEnv): { version: string; entries: Map<str
   return { version: match[1], entries };
 }
 
-function baselineFor(entries: Map<string, string[]>, current: Semver, version: string): string {
-  let [baseline, best] = [version, undefined as Semver | undefined];
-  for (const k of entries.keys()) {
-    const t = ver(k);
-    if (t !== undefined && cmp(t, current) < 0 && (!best || cmp(t, best) > 0))
-      [best, baseline] = [t, k];
-  }
-  return baseline;
-}
-
 export function skillVersionNotes(
   vars: NodeJS.ProcessEnv,
   parsed: Parsed,
   pdir: string,
   opts: OwnerOpts,
   tracked: boolean,
-):
-  | { kind: "ok"; notes: string[]; ack: string | undefined; commit: () => string | undefined }
-  | { kind: "exit"; result: SelectionResult } {
+): { kind: "ok"; commit: () => VerOut } | { kind: "exit"; result: SelectionResult } {
   const flock = lock.findFlock();
-  let version = "";
-  let entries = new Map<string, string[]>();
+  let skill: { version: string; entries: Map<string, string[]> };
   try {
-    ({ version, entries } = readSkill(vars));
+    skill = readSkill(vars);
   } catch (error) {
-    return lock.failResult(
-      (error as Error).message === "missing-version"
-        ? "restore the installed version in SKILL.md"
-        : "restore access to the skill and version acknowledgements",
-    );
+    const miss = (error as Error).message === "missing-version";
+    return lock.failResult(miss ? "restore the installed version in SKILL.md" : ACCESS_ERR);
   }
+  const { version, entries } = skill;
   const current = ver(version) as Semver;
   const state = join(pdir, ".skill-versions.json");
-  const lockPath = state + ".lock";
-  lock.checkLockFile(lockPath);
+  lock.checkLockFile(state + ".lock");
   const raw = readState(state, "{}");
   const loaded = parseJson(raw.text);
-  const refuse = (msg: string) => (lock.touchLock(flock, lockPath), lock.failResult(msg));
-  if (!isMap(loaded)) return refuse("invalid skill versions");
-  const stored = own(loaded, opts.mine);
-  if (stored !== undefined && stored !== null && ver(stored) === undefined)
-    return refuse(
-      `repair invalid version acknowledgement ${lock.pyRepr(stored)} for ${lock.pyRepr(opts.mine)}`,
-    );
-  if (opts.ackVersion !== undefined && opts.ackVersion !== version)
-    return refuse(
-      `cannot acknowledge ${lock.pyRepr(opts.ackVersion)}; acknowledge installed version ${version}`,
-    );
-  const baseline = tracked ? baselineFor(entries, current, version) : version;
-  let previous = opts.ackVersion ?? (typeof stored === "string" ? stored : baseline);
-  const prev = ver(previous) as Semver;
-  const matched = [...entries.keys()].flatMap((k) => {
-    const t = ver(k);
-    return t && cmp(prev, t) < 0 && cmp(t, current) <= 0 ? [[k, t] as const] : [];
-  });
-  const updates = matched.sort((a, b) => cmp(b[1], a[1])).map(([k]) => entries.get(k) ?? []);
-  if (
-    entries.has(version) &&
-    updates.length > 0 &&
-    updates.every((u) => u.length === 1 && u[0] === QUIET)
-  )
-    previous = version;
-  const err = "restore access to the skill and version acknowledgements";
-  const save = (cur: Record<string, unknown>) =>
-    lock.pyJson({ ...cur, [opts.mine]: previous }, true) + "\n";
-  const commit = () => {
-    lock.touchLock(flock, lockPath);
-    return stored === previous
-      ? undefined
-      : lock.casCommit(flock, state, "{}", raw, loaded, save, err);
-  };
-  if (opts.ackVersion !== undefined || cmp(ver(previous) as Semver, current) >= 0)
-    return { kind: "ok", notes: [], ack: undefined, commit };
+  let [baseline, best] = [version, undefined as Semver | undefined];
+  if (tracked)
+    for (const k of entries.keys()) {
+      const t = ver(k);
+      if (t !== undefined && cmp(t, current) < 0 && (!best || cmp(t, best) > 0))
+        [best, baseline] = [t, k];
+    }
   const words = ["orch.py", "board", "--ack-version", version];
   for (const f of ["--mine", "--plans-dir"]) {
     const v = parsed.flags.get(f);
     if (typeof v === "string") words.push(f, v);
   }
-  const head = `skill updated v${previous}→v${version}; re-read SKILL.md and the listed references`;
-  const notes = [head, ...updates.flatMap((l) => l.filter((x) => x !== QUIET))];
-  return { kind: "ok", notes, ack: words.map(shellQuote).join(" "), commit };
+  const ackCmd = words.map(shellQuote).join(" ");
+  const [r, fail] = [lock.pyRepr, lock.failResult];
+  let body: string | undefined;
+  const compute = (cur: unknown): VerOut => {
+    body = undefined;
+    if (!isMap(cur)) return fail("invalid skill versions");
+    const stored = own(cur, opts.mine);
+    if (stored !== undefined && stored !== null && ver(stored) === undefined)
+      return fail(`repair invalid version acknowledgement ${r(stored)} for ${r(opts.mine)}`);
+    if (opts.ackVersion !== undefined && opts.ackVersion !== version)
+      return fail(
+        `cannot acknowledge ${r(opts.ackVersion)}; acknowledge installed version ${version}`,
+      );
+    let previous = opts.ackVersion ?? (typeof stored === "string" ? stored : baseline);
+    const prev = ver(previous) as Semver;
+    const matched = [...entries.keys()].flatMap((k) => {
+      const t = ver(k);
+      return t && cmp(prev, t) < 0 && cmp(t, current) <= 0 ? [[k, t] as const] : [];
+    });
+    const updates = matched.sort((a, b) => cmp(b[1], a[1])).map(([k]) => entries.get(k) ?? []);
+    const quiet = updates.length > 0 && updates.every((u) => u.length === 1 && u[0] === QUIET);
+    if (entries.has(version) && quiet) previous = version;
+    body =
+      stored === previous ? undefined : lock.pyJson({ ...cur, [opts.mine]: previous }, true) + "\n";
+    const show = opts.ackVersion === undefined && cmp(ver(previous) as Semver, current) < 0;
+    const head = `skill updated v${previous}→v${version}; re-read SKILL.md and the listed references`;
+    const notes = show ? [head, ...updates.flatMap((l) => l.filter((x) => x !== QUIET))] : [];
+    return { kind: "ok", notes, ack: show ? ackCmd : undefined };
+  };
+  const first = compute(loaded);
+  if (first.kind === "exit") return (lock.touchLock(flock, state + ".lock"), first);
+  const commit = (): VerOut => {
+    let fresh: VerOut = first;
+    const next = (cur: Json) => ((fresh = compute(cur)), fresh.kind === "ok" ? body : undefined);
+    const e = lock.casCommit(flock, state, "{}", raw, loaded, next, ACCESS_ERR);
+    return e !== undefined ? lock.failResult(e) : fresh;
+  };
+  return { kind: "ok", commit };
 }

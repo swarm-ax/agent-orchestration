@@ -215,13 +215,15 @@ function ownerSection(
     .map((l) => ({ slug: l.view.plan.slug, row: l.row, held: l.held }));
   const cap = ctx.full ? undefined : CAP;
   const del = prepareDelivery(pdir, pending, ctx.now, ctx.nowIso, owner, cap);
-  const ve = del.kind === "exit" ? ver.commit() : undefined;
-  if (del.kind === "exit")
-    return { exit: ve === undefined ? del.result : handled(1, ["action: " + ve]) };
+  const vc = ver.commit();
+  if (vc.kind === "exit") return { exit: vc.result };
+  if (del.kind === "exit") return { exit: del.result };
+  const dc = del.commit();
+  if (dc.kind === "exit") return { exit: dc.result };
   const hint = "acknowledge: rerun board with --full to show the acknowledgement command";
-  const ack = ver.ack === undefined ? undefined : "acknowledge: " + ver.ack;
+  const ack = vc.ack === undefined ? undefined : "acknowledge: " + vc.ack;
   const ackLine = ack === undefined ? [] : [!ctx.full && width(ack) > PLAN_LINE_MAX ? hint : ack];
-  return { ver, del, ackLine };
+  return { ver: vc, del: dc, ackLine };
 }
 
 function report(
@@ -253,6 +255,8 @@ function report(
         ` | 0 lagging | owner: ${cell(view.plan.owner)}`,
     );
   const nOwner = pending.length - commands.size;
+  const closing = views.filter((view) => closeDue(ctx, view)).map((view) => view.plan.slug);
+  for (const { row } of rows) if (row.group !== "needs-owner") itemDecisions(row);
   const ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands);
   if (ov !== undefined && "exit" in ov) return ov.exit;
   const rank = (l: Line) =>
@@ -271,7 +275,6 @@ function report(
   const earlier = [...days].map(
     ([day, count]) => `note: earlier decision ${day} may apply (${count} item(s))`,
   );
-  const closing = views.filter((view) => closeDue(ctx, view)).map((view) => view.plan.slug);
   const out = handled(0, [
     `board: ${views.length} plan(s), ${rows.length} item(s), ${nOwner} need the owner`,
     ...capped(ctx, ov?.ver.notes ?? []).map((note) => "note: " + note),
@@ -290,15 +293,12 @@ function report(
       acked: ov?.ver.ack !== undefined,
     }),
   ]);
-  const verErr = ov?.ver.commit();
-  if (verErr !== undefined) return handled(1, ["action: " + verErr]);
-  const delErr = ov?.del.commit();
-  if (delErr !== undefined)
-    return {
-      kind: "handled",
-      exitCode: 1,
-      stdout: out.kind === "handled" ? out.stdout : "",
-      stderr: `error: could not record owner question delivery: ${delErr}\n`,
-    };
-  return out;
+  return ov?.del.error === undefined
+    ? out
+    : {
+        kind: "handled",
+        exitCode: 1,
+        stdout: out.kind === "handled" ? out.stdout : "",
+        stderr: `error: could not record owner question delivery: ${ov.del.error}\n`,
+      };
 }

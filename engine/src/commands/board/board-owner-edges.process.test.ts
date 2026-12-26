@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { runBoard } from "./entry.ts";
 import {
   CURRENT_VERSION,
   fp,
@@ -22,6 +29,9 @@ import {
   writeFile,
   type Spec,
 } from "./owner-harness.process.test.ts";
+
+const ENTRY_URL = new URL("./entry.ts", import.meta.url).href;
+const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 const edges: Spec[] = [
   {
@@ -300,6 +310,8 @@ void test("board owner real-shape parity cases", async (t) => {
 
 void test("board owner waits for a concurrent Python flock and merges both owners", async () => {
   const box = mkdtempSync(join(tmpdir(), "board-owner-lock-"));
+  let holder: ChildProcess | undefined;
+  let child: ChildProcess | undefined;
   try {
     const [home, work] = [join(box, "home"), join(box, "work")];
     const pdir = join(home, "plans");
@@ -311,29 +323,41 @@ void test("board owner waits for a concurrent Python flock and merges both owner
     writeFile(join(home, "assets.yaml"), "providers: []\n");
     writeFile(join(pdir, "alpha.md"), OWNED["alpha.md"]);
     const state = join(pdir, ".skill-versions.json");
-    writeFileSync(state, versions({ "owner-0": CURRENT_VERSION }));
-    const holder = spawn(
-      "python3",
-      [
-        "-c",
-        "import fcntl,json,sys,time\ns,l,v=sys.argv[1:4]\nwith open(l,'a+b') as fh:\n fcntl.flock(fh.fileno(),fcntl.LOCK_EX)\n print('locked',flush=True)\n time.sleep(0.25)\n d=json.load(open(s)); d['owner-py']=v\n json.dump(d,open(s,'w'),sort_keys=True); open(s,'a').write('\\n')",
-        state,
-        state + ".lock",
-        CURRENT_VERSION,
-      ],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
+    const initial = versions({ "owner-0": CURRENT_VERSION });
+    writeFileSync(state, initial);
+    const pyScript = [
+      "import fcntl,json,sys",
+      "s,l,v=sys.argv[1:4]",
+      "with open(l,'a+b') as fh:",
+      " fcntl.flock(fh.fileno(),fcntl.LOCK_EX)",
+      " before=open(s,'rb').read()",
+      " print('locked',flush=True)",
+      " sys.stdin.read()",
+      " after=open(s,'rb').read()",
+      " assert after==before, f'state changed under lock: {after!r}'",
+      " d=json.loads(after.decode()); d['owner-py']=v",
+      " open(s,'w').write(json.dumps(d,sort_keys=True)+'\\n')",
+    ].join("\n");
+    holder = spawn("python3", ["-c", pyScript, state, state + ".lock", CURRENT_VERSION], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const h = holder;
+    let holderErr = "";
+    h.stderr?.on("data", (c: Buffer) => {
+      holderErr += c.toString("utf8");
+    });
+    const holderExit = new Promise<number | null>((r) => h.once("exit", r));
     await new Promise<void>((resolveReady, rejectReady) => {
       let buf = "";
-      holder.stdout.on("data", (c: Buffer) => {
+      h.stdout?.on("data", (c: Buffer) => {
         if ((buf += c.toString("utf8")).includes("locked")) resolveReady();
       });
-      holder.once("error", rejectReady);
-      holder.once("exit", (code) => {
+      h.once("error", rejectReady);
+      h.once("exit", (code) => {
         if (!buf.includes("locked")) rejectReady(new Error(`holder exited early: ${code}`));
       });
     });
-    const res = runBoard(["--mine", "owner-1", "--ack-version", CURRENT_VERSION, "--now", NOW], {
+    const env = {
       cwd: work,
       assetsPath: join(home, "assets.yaml"),
       home,
@@ -343,8 +367,60 @@ void test("board owner waits for a concurrent Python flock and merges both owner
         LANG: "C.UTF-8",
         AO_PYTHON_CLI: join(skillCopy, "scripts/orch.py"),
       },
+    };
+    const runner = `import { runBoard } from ${JSON.stringify(ENTRY_URL)};
+process.stdout.write("ready\\n");
+const res = runBoard(${JSON.stringify(["--mine", "owner-1", "--ack-version", CURRENT_VERSION, "--now", NOW])}, ${JSON.stringify(env)});
+process.stdout.write("RESULT:" + JSON.stringify(res) + "\\n");`;
+    child = spawn(process.execPath, ["--input-type=module", "-e", runner], {
+      stdio: ["ignore", "pipe", "pipe"],
     });
-    assert.equal(await new Promise<number | null>((r) => holder.once("exit", r)), 0);
+    const c = child;
+    let [out, err, exited] = ["", "", false];
+    c.stderr?.on("data", (d: Buffer) => {
+      err += d.toString("utf8");
+    });
+    const childExit = new Promise<number | null>((r) =>
+      c.once("exit", (code) => {
+        exited = true;
+        r(code);
+      }),
+    );
+    await new Promise<void>((resolveReady, rejectReady) => {
+      c.stdout?.on("data", (d: Buffer) => {
+        out += d.toString("utf8");
+        if (out.includes("ready\n")) resolveReady();
+      });
+      c.once("error", rejectReady);
+      c.once("exit", (code) => {
+        if (!out.includes("ready\n")) rejectReady(new Error(`child exited early: ${code}: ${err}`));
+      });
+    });
+    // Hold the lock until the engine has reached casWrite and is proven not to have written.
+    let sawWait = false;
+    for (let i = 0; i < 150; i++) {
+      assert.equal(exited, false, `engine exited while Python held flock: ${out} ${err}`);
+      assert.equal(readFileSync(state, "utf8"), initial, "engine wrote while Python held flock");
+      if (readdirSync(pdir).some((f) => f.startsWith(".orch-"))) {
+        sawWait = true;
+        break;
+      }
+      await pause(20);
+    }
+    assert.ok(sawWait, "engine never entered casWrite wait while Python held flock");
+    await pause(120);
+    assert.equal(exited, false, `engine finished before flock release: ${out}`);
+    assert.equal(readFileSync(state, "utf8"), initial, "engine wrote before flock release");
+    h.stdin?.end();
+    assert.equal(await holderExit, 0, holderErr);
+    assert.equal(await childExit, 0, err);
+    const line = out.split("\n").find((l) => l.startsWith("RESULT:"));
+    assert.ok(line !== undefined, `missing RESULT: ${out}`);
+    const res = JSON.parse(line.slice("RESULT:".length)) as {
+      status: string;
+      exitCode?: number;
+      stderr?: string;
+    };
     assert.equal(res.status, "handled", JSON.stringify(res));
     assert.equal(res.exitCode, 0, res.stderr);
     assert.deepEqual(JSON.parse(readFileSync(state, "utf8")), {
@@ -353,6 +429,8 @@ void test("board owner waits for a concurrent Python flock and merges both owner
       "owner-py": CURRENT_VERSION,
     });
   } finally {
+    if (holder && holder.exitCode === null) holder.kill("SIGKILL");
+    if (child && child.exitCode === null) child.kill("SIGKILL");
     rmSync(box, { recursive: true, force: true });
   }
 });

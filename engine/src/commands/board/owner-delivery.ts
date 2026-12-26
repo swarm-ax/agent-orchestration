@@ -16,6 +16,15 @@ export { skillVersionNotes, type OwnerOpts } from "./skill-version.ts";
 const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const SHA256 = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
 type OwnerLine = { slug: string; row: Row; held: boolean };
+type DelOk = {
+  kind: "ok";
+  due: number;
+  unchanged: number;
+  dueRows: Set<Row>;
+  reportedRows: Set<Row>;
+  error: string | undefined;
+};
+type DelOut = DelOk | { kind: "exit"; result: SelectionResult };
 
 const stamped = (v: unknown): number | undefined => {
   if (typeof v !== "string" || v.slice(0, -1).includes("Z")) return undefined;
@@ -29,22 +38,19 @@ export const hasQualifiedRef = (rows: readonly Row[]): boolean =>
       r.group !== "done" &&
       forgeMatches(r.ref).hits.some(
         ({ m }) =>
-          (m[1] !== undefined && !m[0].toLowerCase().includes("/pull/")) || m[2] !== undefined,
+          m[2] !== undefined || (m[1] !== undefined && !m[0].toLowerCase().includes("/pull/")),
       ),
   );
 
 function checkState(loaded: unknown, mine: string, path: string) {
-  const err = (msg: string) => ({ exit: lock.failResult(`${msg} in ${path}`).result });
+  const [r, err] = [lock.pyRepr, (msg: string) => lock.failResult(`${msg} in ${path}`)];
   const days = isMap(loaded) ? own(loaded, "days") : undefined;
   if (!isMap(days) || Object.values(days).some((d) => typeof d !== "string" || !DAY.test(d)))
-    return err(`repair invalid days value ${lock.pyRepr(days ?? null)}`);
+    return err(`repair invalid days value ${r(days ?? null)}`);
   const dels = own(loaded as Json, "owner_questions") ?? {};
-  if (!isMap(dels)) return err(`repair invalid owner_questions value ${lock.pyRepr(dels)}`);
+  if (!isMap(dels)) return err(`repair invalid owner_questions value ${r(dels)}`);
   const prev = own(dels, mine) ?? {};
-  if (!isMap(prev))
-    return err(
-      `repair invalid owner_questions entry ${lock.pyRepr(prev)} for ${lock.pyRepr(mine)}`,
-    );
+  if (!isMap(prev)) return err(`repair invalid owner_questions entry ${r(prev)} for ${r(mine)}`);
   return { prev };
 }
 
@@ -61,74 +67,66 @@ export function prepareDelivery(
   nowIso: string,
   opts: { mine: string; reminderHours: number },
   limit: number | undefined,
-):
-  | {
-      kind: "ok";
-      due: number;
-      unchanged: number;
-      dueRows: ReadonlySet<Row>;
-      reportedRows: ReadonlySet<Row>;
-      commit: () => string | undefined;
-    }
-  | { kind: "exit"; result: SelectionResult } {
+): { kind: "ok"; commit: () => DelOut } | { kind: "exit"; result: SelectionResult } {
   const flock = lock.findFlock();
   const path = join(pdir, ".board-nudges.json");
   lock.checkLockFile(path + ".lock");
   const raw = readState(path, '{"days": {}}');
   const loaded = parseJson(raw.text);
-  const checked = checkState(loaded, opts.mine, path);
-  const refuse = (result: SelectionResult) => (
-    lock.touchLock(flock, path + ".lock"),
-    { kind: "exit" as const, result }
-  );
-  if ("exit" in checked) return refuse(checked.exit);
-  const previous = checked.prev;
-  const current: Json = {};
-  const dueList: [string, string][] = [];
-  const dueRows = new Set<Row>();
-  const reportedRows = new Set<Row>();
-  let unchanged = 0;
-  for (const { slug, row, held } of pending) {
-    const key = pyDumps([slug, row.id]);
-    if (held) {
-      if (Object.hasOwn(previous, key)) current[key] = previous[key];
-      continue;
-    }
-    const fp = questionFp(row);
-    const hasPrev = Object.hasOwn(previous, key);
-    const entry = hasPrev ? previous[key] : undefined;
-    const ts = isMap(entry) ? stamped(own(entry, "ts")) : undefined;
-    const pfp = isMap(entry) ? own(entry, "fingerprint") : undefined;
-    if (hasPrev && (ts === undefined || !SHA256.test(String(pfp)))) {
-      const msg = `repair invalid delivery value ${lock.pyRepr(entry)} for ${key} in ${path}`;
-      return refuse(lock.failResult(msg).result);
-    }
-    const age = ts === undefined ? -1 : (nowSec - ts) / 3600;
-    if (ts !== undefined && pfp === fp && age >= 0 && age < opts.reminderHours) {
-      reportedRows.add(row);
-      unchanged++;
-      current[key] = entry;
-    } else {
-      dueRows.add(row);
-      dueList.push([key, fp]);
+  let body: string | undefined;
+  const compute = (cur: unknown): DelOut => {
+    body = undefined;
+    const checked = checkState(cur, opts.mine, path);
+    if ("kind" in checked) return checked;
+    const [previous, current] = [checked.prev, {} as Json];
+    const dueList: [string, string][] = [];
+    const [dueRows, reportedRows] = [new Set<Row>(), new Set<Row>()];
+    let unchanged = 0;
+    for (const { slug, row, held } of pending) {
+      const key = pyDumps([slug, row.id]);
+      if (held) {
+        if (Object.hasOwn(previous, key)) current[key] = previous[key];
+        continue;
+      }
+      const fp = questionFp(row);
+      const [hasPrev, entry] = [Object.hasOwn(previous, key), own(previous, key)];
+      const [ts, pfp] = isMap(entry) ? [stamped(own(entry, "ts")), own(entry, "fingerprint")] : [];
+      if (hasPrev && (ts === undefined || !SHA256.test(String(pfp))))
+        return lock.failResult(
+          `repair invalid delivery value ${lock.pyRepr(entry)} for ${key} in ${path}`,
+        );
       if (hasPrev) current[key] = entry;
+      const age = ts === undefined ? -1 : (nowSec - ts) / 3600;
+      if (ts !== undefined && pfp === fp && age >= 0 && age < opts.reminderHours) {
+        reportedRows.add(row);
+        unchanged++;
+      } else {
+        dueRows.add(row);
+        dueList.push([key, fp]);
+      }
     }
-  }
-  for (const [k, fp] of limit === undefined ? dueList : dueList.slice(0, limit))
-    current[k] = { fingerprint: fp, ts: nowIso };
-  const changed = lock.pyJson(current, true) !== lock.pyJson(previous, true);
-  const build = (cur: Json) => {
-    const held = own(cur, "owner_questions");
-    const nextDel: Json = isMap(held) ? { ...held } : {};
-    if (Object.keys(current).length > 0) nextDel[opts.mine] = current;
-    else delete nextDel[opts.mine];
-    return lock.pyJson({ ...cur, owner_questions: nextDel }) + "\n";
+    for (const [k, fp] of limit === undefined ? dueList : dueList.slice(0, limit))
+      current[k] = { fingerprint: fp, ts: nowIso };
+    if (lock.pyJson(current, true) !== lock.pyJson(previous, true)) {
+      const held = own(cur as Json, "owner_questions");
+      const nextDel: Json = isMap(held) ? { ...held } : {};
+      if (Object.keys(current).length > 0) nextDel[opts.mine] = current;
+      else delete nextDel[opts.mine];
+      body = lock.pyJson({ ...(cur as Json), owner_questions: nextDel }) + "\n";
+    }
+    return { kind: "ok", due: dueList.length, unchanged, dueRows, reportedRows, error: undefined };
   };
-  if (changed) build(loaded as Json);
+  const first = compute(loaded);
+  if (first.kind === "exit") return (lock.touchLock(flock, path + ".lock"), first);
   const err = "Permission denied or write failed";
-  const commit = () => (
-    lock.touchLock(flock, path + ".lock"),
-    changed ? lock.casCommit(flock, path, '{"days": {}}', raw, loaded, build, err) : undefined
-  );
-  return { kind: "ok", due: dueList.length, unchanged, dueRows, reportedRows, commit };
+  const commit = (): DelOut => {
+    let [fresh, last]: [DelOut, DelOk] = [first, first];
+    const next = (cur: Json) => (
+      (fresh = compute(cur)),
+      fresh.kind === "ok" ? ((last = fresh), body) : undefined
+    );
+    const e = lock.casCommit(flock, path, '{"days": {}}', raw, loaded, next, err);
+    return e === undefined ? fresh : ((last.error = e), last);
+  };
+  return { kind: "ok", commit };
 }
