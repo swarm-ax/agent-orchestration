@@ -57,7 +57,7 @@ interface RepoFixture {
 function makeRepoFixture(policyMd?: string): RepoFixture {
   const dir = mkdtempSync(join(tmpdir(), "p9b-proc-"));
   const home = join(dir, "home");
-  const repo = join(dir, "demo");
+  const repo = join(dir, "checkout");
   const bare = join(dir, "origin.git");
   const state = join(dir, "state");
   for (const d of [home, repo, bare, state]) mkdirSync(d, { recursive: true });
@@ -130,13 +130,15 @@ void test("differential: local preflight hold (no review) and pass (clean review
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   try {
     const [pyL, tsL] = [join(fx.dir, "state/py.jsonl"), join(fx.dir, "state/ts.jsonl")];
+    const nested = join(fx.repo, "nested");
+    mkdirSync(nested);
     const args = [
       "--ref",
       "item-1",
       "--risk",
       "low",
       "--repo-dir",
-      fx.repo,
+      nested,
       "--base",
       fx.base,
       "--head",
@@ -161,6 +163,15 @@ void test("differential: local preflight hold (no review) and pass (clean review
     assert.equal(tsPass.exitCode, 0);
     assert.equal(tsPass.exitCode, pyPass.exitCode);
     assert.equal(tsPass.stdout, pyPass.stdout);
+    const gates = (path: string) =>
+      readFileSync(path, "utf8")
+        .trim()
+        .split("\n")
+        .map((s) => JSON.parse(s) as Record<string, unknown>)
+        .filter((r) => r.event === "gate")
+        .map((r) => [r.ref, r.reason]);
+    assert.equal(gates(pyL).at(-1)?.[1], "resolved-changed");
+    assert.deepEqual(gates(tsL), gates(pyL));
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }
@@ -522,6 +533,15 @@ void test("derived lineage.db respects disable switches, prunes expired blobs an
     for (const env of [{ AO_LINEAGE: "off" }, { AO_ENGINE: "python" }]) {
       assert.ok((close(env) ?? "").startsWith("note:"));
       assert.equal(existsSync(path), false);
+    }
+    const locked = new DatabaseSync(path);
+    try {
+      chmodSync(path, 0o600);
+      locked.exec("CREATE TABLE probe(id INTEGER); BEGIN EXCLUSIVE");
+      assert.ok((close() ?? "").includes("the state store is locked"));
+    } finally {
+      locked.close();
+      rmSync(path);
     }
     assert.equal(close(), undefined);
     verifyStore(path, fx.head);

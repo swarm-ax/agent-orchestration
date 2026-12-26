@@ -531,3 +531,52 @@ void test("tipFields retains typed landing policy and defers malformed fields", 
       assert.throws(() => read("- " + line), Defer);
   });
 });
+
+void test("invalid policy values defer before landing, including malformed glob ranges", () => {
+  withTmp((dir) => {
+    const { env } = makeEnv(dir);
+    const facts = nodePreflightFacts(env, {
+      repoDir: dir,
+      assets: EMPTY_ASSETS,
+      ledgerPath: join(dir, "ledger.jsonl"),
+      emit: env.out,
+    });
+    const read = (line: string) => {
+      writeFileSync(join(dir, "AGENTS.md"), "## Orchestration\n- " + line + "\n");
+      return facts.identityPolicy(null);
+    };
+    const invalid = [
+      "src/[z-a]",
+      "~root",
+      "src/a,b",
+      "src/a b",
+      "source:a b",
+      "src/[a](b)",
+      "src/[",
+      "src/]",
+      "src/[]",
+      "src/(a;b)",
+      "src/[a;b]",
+      "src/`a;b`",
+      "source:~x",
+    ].map((v) => "High risk: " + v);
+    invalid.push(
+      "Owner-language: en-K",
+      'Worktrees: {"advise_over":2147483648}',
+      'Ledger: {"usage_max_rows":2147483648}',
+    );
+    const accepted = invalid.filter((line) => {
+      try {
+        read(line);
+        return true;
+      } catch (error) {
+        return !(error instanceof Defer);
+      }
+    });
+    assert.deepEqual(accepted, []);
+    assert.deepEqual(read("Owner-language: es-419"), { "Owner-language": "es-419" });
+    assert.deepEqual(read('Worktrees: {"advise_over":2147483647}'), {
+      Worktrees: { advise_over: 2147483647 },
+    });
+  });
+});
