@@ -100,12 +100,12 @@ jobs:
           # Keep warnings visible to Actions while capturing the JSON separately.
           exec 3>&1
           if ! plan=$(python3 -I tools/repo.py unit-shards "${args[@]}" --with-ruff 2>&3); then
-            printf '::warning::Unit shard selector exited unsuccessfully. Using all 24 shards. Check the traceback and rerun python3 -I tools/repo.py unit-shards'
+            printf '::warning::Unit shard selector exited unsuccessfully. Using all 10 shards. Check the traceback and rerun python3 -I tools/repo.py unit-shards'
             printf ' %q' "${args[@]}" --with-ruff
             printf '\n'
             plan=$(python3 -I -c '
           import json
-          count = 24
+          count = 10
           print(json.dumps({"count": count, "shards": [f"{i}/{count}" for i in range(1, count + 1)]}))
           ')
           fi
@@ -153,7 +153,7 @@ jobs:
       - name: Install Ruff
         if: ${{ !contains(fromJSON(needs.unit_selection.outputs.ruff_free || '[]'), matrix.shard) }}
         run: python -m pip install --no-deps --no-index --find-links "$RUNNER_TEMP/ruff-wheel" --require-hashes -r tools/ruff-ci.txt
-      - run: python3 -I tools/repo.py perf --suite --full --suite-seconds 90 --shard "$AO_SUITE_SHARD"
+      - run: python3 -I tools/repo.py perf --suite --full --suite-seconds 270 --shard "$AO_SUITE_SHARD"
         env:
           AO_SUITE_SHARD: ${{ matrix.shard }}
           AO_SUITE_CI_TIMINGS: "1"
