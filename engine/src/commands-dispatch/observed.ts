@@ -1,11 +1,11 @@
-// File observations whose normalized settings can use the existing verified receipt path.
-// Read and reject unsupported adapters and payloads before scanning receipt rows.
+// Observations whose normalized settings can use the existing verified receipt path.
+// A file's unsupported adapter or payload is rejected before the receipt rows are scanned.
 import { pyJsonLoads, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
-import { fromCwd, readBounded, textOf } from "../commands/ops/files.ts";
 import type { YamlMap } from "../core/entry.ts";
 import { providerQuirk, UNPROVEN } from "../host/quirks.ts";
 import { openThread } from "../host/thread.ts";
 import type { Catalog } from "../reviewer-selection/catalog.ts";
+import { observedText } from "./observed-input.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import { isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
@@ -13,7 +13,6 @@ import { canonicalPool, type FileObservation, readDispatchCatalog } from "./verd
 
 type Args = ReturnType<typeof readArgs>;
 
-const LIMIT = 256 * 1024;
 const settingsFlags = ["--provider", "--model", "--effort", "--service-tier", "--executed-model"];
 const effortOptions = ["effort", "reasoningEffort", "thought_level"];
 const tierOptions = ["serviceTier", "fastMode"];
@@ -44,10 +43,8 @@ function required(value: PyJson | undefined): string {
   return clean;
 }
 
-function fileObject(path: string, cwd: string): PyObject {
-  if (path === "-" || path.startsWith("~") || path.includes("\0")) deferNow("observed or resumed");
-  const data = textOf(readBounded(fromCwd(cwd, path), LIMIT), LIMIT);
-  if (data === undefined) deferNow("observed or resumed");
+function payload(path: string, cwd: string): PyObject {
+  const data = observedText(path, cwd);
   let parsed: PyJson;
   try {
     parsed = pyJsonLoads(data, true);
@@ -197,7 +194,7 @@ function observationBinding(
   return { run, worker: worker === "" ? undefined : worker };
 }
 
-/** Rewrite a supported file observation into equivalent settings for the existing verdict. */
+/** Rewrite a supported observation into equivalent settings for the existing verdict. */
 export function normalizeObserved(
   args: Args,
   env: DispatchEnv,
@@ -211,7 +208,7 @@ export function normalizeObserved(
   if (named !== undefined && (pyStrip(named) !== named || !isRunId(named)))
     deferNow("observed settings need Python: harness name");
   const harness = named ?? openThread({ env: vars, cwd: env.cwd, assetsPath: path }).harness;
-  const raw = fileObject(file, env.cwd);
+  const raw = payload(file, env.cwd);
   if (
     (harness === "codex" && raw.get("type") === "turn_context") ||
     (harness === "claude" && raw.get("type") === "assistant")

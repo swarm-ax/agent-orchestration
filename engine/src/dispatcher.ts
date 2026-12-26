@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { daemonReply, isRpcResponse } from "./contracts.ts";
 import { exitStatus } from "./exit-status.ts";
 import { skillFile } from "./skill-dir.ts";
+import { stdinForPython } from "./stdin-handover.ts";
 
 export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
 
@@ -125,7 +126,7 @@ export function captureDispatch(
 
 function launch(
   argv: string[],
-  input: Buffer | undefined,
+  given: Buffer | undefined,
   native: boolean | undefined,
   settled: Settled,
 ): number | undefined {
@@ -137,6 +138,8 @@ function launch(
   }
   const rpc = argv.length === 1 && argv[0] === "--rpc";
   const args = pythonArgs(argv, native);
+  // Before the signal handlers: a wait for the rest of the input must stay interruptible.
+  const input = given ?? stdinForPython();
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
   let child: ChildProcess | undefined;
   let cancelled: number | undefined;
