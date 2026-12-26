@@ -22,6 +22,7 @@ export function planHolds(dir: string, entries: YamlMap[]): Map<YamlMap, string>
   const holds = new Map<YamlMap, string>();
   if (entries.length === 0 || !existsSync(dir)) return holds;
   const names = readdirSync(dir).sort();
+  const paused = [];
   for (const name of names) {
     if (!name.endsWith(".md") || name.endsWith(".log.md")) continue;
     const path = join(dir, name);
@@ -32,9 +33,13 @@ export function planHolds(dir: string, entries: YamlMap[]): Map<YamlMap, string>
     if (records.size === 0) continue;
     if (names.includes(name.slice(0, -3) + ".threads.json"))
       deferNow("pause snapshot needs Python");
-    for (const entry of entries) {
-      if (holds.has(entry)) continue;
-      const ref = field(entry, "ref", "");
+    paused.push({ name, path, layout, records });
+  }
+  for (const entry of entries) {
+    const ref = field(entry, "ref", "");
+    if (paused.length && (ref.includes("/") || ref.includes("#")))
+      deferNow("paused forge ref needs Python");
+    paused.some(({ name, path, layout, records }) => {
       if (field(entry, "thread", "") !== "" && entry.get("thread") !== null)
         deferNow("paused thread matching needs Python");
       const row = layout?.rows.find(
@@ -44,7 +49,8 @@ export function planHolds(dir: string, entries: YamlMap[]): Map<YamlMap, string>
         holds.set(entry, holdOf(path, "plan"));
       else if (row !== undefined && records.has(`item ${row.id}`))
         holds.set(entry, holdOf(path, `item ${row.id}`));
-    }
+      return holds.has(entry);
+    });
   }
   return holds;
 }

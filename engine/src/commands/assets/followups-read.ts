@@ -36,6 +36,7 @@ export function stampUnseen(entries: YamlValue[], nowIso: string): boolean {
 
 export type ListingContext = {
   args: { vals: ReadonlyMap<string, string>; flags: ReadonlySet<string> };
+  harness: string | undefined;
   assetsPath: string;
   catalog: string;
   plans: string;
@@ -43,6 +44,22 @@ export type ListingContext = {
   nowIso: string;
 };
 export function listFollowups(assets: YamlMap, entries: YamlMap[], ctx: ListingContext): string[] {
+  const harnesses = assets.get("harnesses");
+  const scope = harnesses instanceof Map ? harnesses.get(ctx.harness ?? "") : undefined;
+  const prefs = scope instanceof Map ? scope.get("preferences") : undefined;
+  if (
+    prefs instanceof Map &&
+    [...prefs.keys()].some((key) => key !== "followups.expire_after_days")
+  )
+    deferNow("harness preferences need Python for followup listing");
+  try {
+    return listing(assets, entries, ctx);
+  } catch (error) {
+    if (error instanceof models.Defer) deferNow(error.message);
+    throw error;
+  }
+}
+function listing(assets: YamlMap, entries: YamlMap[], ctx: ListingContext): string[] {
   const { vals, flags } = ctx.args;
   const now: models.Now = { ms: ctx.nowMs, offsetMinutes: offsetMinutes(ctx.nowIso) };
   const available = vals.get("--available")?.split(",").map(strip).filter(Boolean);
@@ -122,12 +139,9 @@ function needLabel(
 }
 
 export function rejectFlowListing(text: string): void {
-  if (
-    text
-      .split("\n")
-      .some((line) => line.startsWith("followups: [") && !line.startsWith("followups: []"))
-  )
-    deferNow("flow-style followups");
+  const nonemptyFlow = (line: string) =>
+    line.startsWith("followups: [") && !line.startsWith("followups: []");
+  if (text.split("\n").some(nonemptyFlow)) deferNow("flow-style followups");
 }
 
 export function rejectUnknown(unknown: string[]): never {

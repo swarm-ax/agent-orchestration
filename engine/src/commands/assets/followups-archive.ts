@@ -28,6 +28,8 @@ const AWARE_ISO_RE = pythonRegex(
 );
 const pad2 = (n: number): string => String(n).padStart(2, "0");
 
+export const observationNote =
+  "note: follow-up dates could not be saved; check assets access and format";
 export function readAssetsText(path: string): string | undefined {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(path));

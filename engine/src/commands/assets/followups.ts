@@ -16,7 +16,7 @@ import {
   hasFloatExpireDays,
   resolveDoneOrRekey,
   resolvePoolIdForHarness,
-  isValidPolicyRef,
+  validateArgs,
 } from "./followups-actions.ts";
 import * as fa from "./followups-archive.ts";
 import { editFollowups } from "./followups-edit.ts";
@@ -64,7 +64,6 @@ type Ctx = ListingContext & {
   args: Args;
   argv: readonly string[];
   env: Readonly<Record<string, string | undefined>>;
-  harness: string | undefined;
   realPath: string;
   archivePath: string;
   ledgerPath: string;
@@ -103,6 +102,13 @@ function stripTimes(m: YamlMap): YamlMap {
   for (const [k, v] of m) if (k !== "recorded_at" && k !== "seen_at") o.set(k, v);
   return o;
 }
+function validateFlagValue(flag: string, val: string): void {
+  if (flag === "--available" && val.trimStart().startsWith("@"))
+    deferNow("--available @file needs Python");
+  if (["--assets", "--catalog", "--ledger"].includes(flag) && val.trim() === "")
+    deferNow("empty path option needs Python");
+  if (flag === "--kind" && !VALID_KINDS.has(val)) deferNow("invalid --kind needs Python");
+}
 function readFlag(
   argv: readonly string[],
   i: number,
@@ -123,7 +129,7 @@ function readFlag(
   const val = eq === -1 ? argv[i + 1] : tok.slice(eq + 1);
   if (val === undefined || (eq === -1 && val.startsWith("-")))
     deferNow(`option value needs Python: ${flag}`);
-  if (flag === "--kind" && !VALID_KINDS.has(val)) deferNow("invalid --kind needs Python");
+  validateFlagValue(flag, val);
   if (flag === "--needs" && val === "") vals.delete(flag);
   else vals.set(flag, val);
   if (OPS.has(flag)) ops.push(flag.slice(2));
@@ -258,12 +264,10 @@ function formatErr(error: unknown): CommandResult {
 function readCtxPaths(args: Args, options?: FollowupsOptions) {
   const env = options?.env ?? process.env;
   const home = options?.home ?? env.HOME ?? ".";
-  const assetsArg = args.vals.get("--assets") ?? "";
   const assetsPath = expandHome(
-    assetsArg === ""
-      ? (env.AGENT_ORCHESTRATION_ASSETS ??
-          joinPath(home, ".config/agent-orchestration/assets.yaml"))
-      : assetsArg,
+    args.vals.get("--assets") ??
+      env.AGENT_ORCHESTRATION_ASSETS ??
+      joinPath(home, ".config/agent-orchestration/assets.yaml"),
     home,
   );
   const plansArg = args.vals.get("--plans-dir") ?? "";
@@ -287,11 +291,12 @@ function commitFollowups(
   ctx: Ctx,
   exists: boolean,
   create: boolean,
-  durability: boolean,
+  dry: RunState,
   options?: FollowupsOptions,
 ): CommandResult {
   const { args, argv, env, ledgerPath, nowIso, realPath, archivePath } = ctx;
   const ops: AssetsFileOps = { ...nodeAssetsFileOps(), ...options?.ops };
+  const { durability } = dry;
   let st = newState();
   try {
     // The archive is written once the assets snapshot is verified, so a retried attempt wrote nothing.
@@ -320,6 +325,13 @@ function commitFollowups(
       return handled(1, [
         `action: assets changed during write; rerun ${argv.map(shQuote).join(" ")}`,
       ]);
+    if (
+      args.op === "list" &&
+      dry.output &&
+      (err instanceof AssetsTargetError ||
+        typeof (err as NodeJS.ErrnoException | null)?.code === "string")
+    )
+      return handled(0, [fa.observationNote, ...dry.output.lines]);
     return formatErr(err);
   }
   const gateLines: string[] = [];
@@ -329,26 +341,6 @@ function commitFollowups(
   }
   const out = st.output ?? formatOutcome(args.op, args.vals, st, args.flags, shQuote);
   return handled(out.exitCode, [...gateLines, ...out.lines]);
-}
-function validateArgs(args: Args): CommandResult | undefined {
-  const rekeyVal = args.vals.get("--rekey");
-  const hasEntryOp = (args.vals.get("--done") ?? "") !== "" || (rekeyVal ?? "") !== "";
-  if (args.vals.has("--entry") && !hasEntryOp)
-    return handled(1, ["action: use --entry with --done or --rekey"]);
-  const target = args.vals.get("--ref") ?? "";
-  if (
-    rekeyVal !== undefined &&
-    (rekeyVal.trim() === "" || target === "" || !isValidPolicyRef(target) || rekeyVal === target)
-  )
-    return handled(1, [
-      "action: pass --rekey OLD_REF --ref NEW_REF with a distinct valid policy or forge ref",
-    ]);
-  if (args.op === "add" && target === "")
-    return handled(1, [
-      "error: followups --add requires --ref",
-      "action: rerun followups --add with --ref <item>",
-    ]);
-  return undefined;
 }
 function execFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {
   const args = parseArgs(argv);
@@ -377,7 +369,7 @@ function prepareFollowups(
 ): CommandResult {
   const { op } = ctx.args;
   if (text === undefined && !create && op !== "list")
-    return commitFollowups(ctx, false, false, false, options);
+    return commitFollowups(ctx, false, false, newState(), options);
   try {
     const dry = runTransform(ctx, text ?? "");
     if (dry.res.status === "defer") deferNow(dry.res.reason);
@@ -387,7 +379,7 @@ function prepareFollowups(
     }
     if (op === "list" && !dry.st.observed && dry.st.output)
       return handled(dry.st.output.exitCode, dry.st.output.lines);
-    return commitFollowups(ctx, text !== undefined, create, dry.st.durability, options);
+    return commitFollowups(ctx, text !== undefined, create, dry.st, options);
   } catch (err) {
     if (op === "list" || deferralReason(err) !== undefined) throw err;
     return formatErr(err);

@@ -28,13 +28,15 @@ function assetOffers(assets: YamlMap, catalog: YamlMap): { pair: string; partiti
     const maps = Array.isArray(groups) ? groups.filter((g): g is YamlMap => g instanceof Map) : [];
     const real = maps.filter((g) => !models.truthy(g.get("unprobed")) && realGroup(g));
     if (real.length && partitions(pool)) {
-      return real.flatMap((group) => {
+      const pairs = real.flatMap((group) => {
+        if (models.modelPolicy(pool, undefined, undefined, group, () => false) === "avoid")
+          return [];
         const mids = group.get("models");
-        return Array.isArray(mids) &&
-          models.modelPolicy(pool, undefined, undefined, group, () => false) !== "avoid"
-          ? mids.map((mid) => ({ pair: `${id}:${scalarText(mid)}`, partitioned: true }))
-          : [];
+        return Array.isArray(mids) ? mids.map((mid) => `${id}:${scalarText(mid)}`) : [];
       });
+      if (new Set(pairs.map(models.norm)).size !== pairs.length)
+        deferNow("partitioned model appears in multiple groups");
+      return pairs.map((pair) => ({ pair, partitioned: true }));
     }
     const hints = [
       ["anthropic", "claude"],
@@ -71,9 +73,8 @@ export function readiness(
   const avoid = models.avoidMatch(assets, scan.resolve);
   const floors = models.tierFloors(assets);
   const emergency = models.emergencyEfforts(catalog);
-  const rows = pools(assets);
   function matchesOffer(provider: string, mid: string, need: string): boolean {
-    const pool = providerConfig(rows, provider) ?? new Map<string, YamlValue>();
+    const pool = providerConfig(pools(assets), provider) ?? new Map<string, YamlValue>();
     const model = offerModel(scan.resolve, mid, pool);
     if (
       model === undefined ||
@@ -108,8 +109,7 @@ export function readiness(
         const label = usableThrough(scan, pair, need, entry.get("fail_on_low") === true);
         if (label !== undefined) labels.add(partitioned ? label : provider);
       }
-      if (available === undefined || matched) continue;
-      matched = matchesOffer(provider, mid, need);
+      if (available !== undefined && !matched) matched = matchesOffer(provider, mid, need);
     }
     return { matched, usable: [...labels].join(", ") };
   };

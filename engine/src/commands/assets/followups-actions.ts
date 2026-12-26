@@ -7,7 +7,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { shown } from "../../supervision/text.ts";
 import { validPolicyRef } from "../landing/review-exceptions.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { cloneMap, fkey } from "./followups-archive.ts";
 import { cap, displayText } from "./followups-render.ts";
 
@@ -154,7 +154,7 @@ export function resolvePoolIdForHarness(assets: YamlMap, pid: string, harness?: 
   }
   return own ?? pid;
 }
-export function isValidPolicyRef(ref: string): boolean {
+function isValidPolicyRef(ref: string): boolean {
   try {
     return validPolicyRef(ref);
   } catch (err) {
@@ -277,12 +277,9 @@ export function formatOutcome(
 function archiveOutcome(op: string, st: OutcomeState, full: boolean): string[] {
   const n = st.affected.length;
   const label = op === "stale" ? "stale" : op === "restore" ? "restored" : "archived";
-  const lines = cap(
-    st.affected.map(
-      (e) =>
-        `${label}: [${displayText(e.get("kind"), 30, full)}] ${displayText(e.get("ref"), 120, full)}`,
-    ),
-    full,
+  const lines = st.affected.map(
+    (e) =>
+      `${label}: [${displayText(e.get("kind"), 30, full)}] ${displayText(e.get("ref"), 120, full)}`,
   );
   let act = n
     ? `archived ${n} follow-up(s); use orch.py followups --restore <ref> to recover an entry`
@@ -297,7 +294,7 @@ function archiveOutcome(op: string, st: OutcomeState, full: boolean): string[] {
       : st.restored
         ? "matching follow-ups are already active"
         : "no archived follow-up matches this ref";
-  return [...lines, `action: ${act}`];
+  return [...cap(lines, full), `action: ${act}`];
 }
 export function resolveDoneOrRekey(
   op: "done" | "rekey",
@@ -343,4 +340,28 @@ export function resolveDoneOrRekey(
   for (let i = 0; i < fus.length; i++) if (fus[i] === entry) fus[i] = moved;
   const dest = fus.filter((f): f is YamlMap => f instanceof Map && f.get("ref") === target);
   return { ok: true, affected, rekeyed: followupSelectors(dest).filter(([, e]) => e === moved) };
+}
+
+export function validateArgs(args: {
+  vals: ReadonlyMap<string, string>;
+  op: string;
+}): CommandResult | undefined {
+  const rekeyVal = args.vals.get("--rekey");
+  const hasEntryOp = (args.vals.get("--done") ?? "") !== "" || (rekeyVal ?? "") !== "";
+  if (args.vals.has("--entry") && !hasEntryOp)
+    return handled(1, ["action: use --entry with --done or --rekey"]);
+  const target = args.vals.get("--ref") ?? "";
+  if (
+    rekeyVal !== undefined &&
+    (rekeyVal.trim() === "" || target === "" || !isValidPolicyRef(target) || rekeyVal === target)
+  )
+    return handled(1, [
+      "action: pass --rekey OLD_REF --ref NEW_REF with a distinct valid policy or forge ref",
+    ]);
+  if (args.op === "add" && target === "")
+    return handled(1, [
+      "error: followups --add requires --ref",
+      "action: rerun followups --add with --ref <item>",
+    ]);
+  return undefined;
 }
