@@ -468,3 +468,23 @@ void test("R2-F1: symlinked assets.yaml (stow/home-manager) derives lineage.db f
     chmodSync(sharedStore, 0o700);
   }
 });
+
+void test("R3-F3: literal ~/ in --assets or AGENT_ORCHESTRATION_ASSETS resolves against cwd (matches ledgerFor)", () => {
+  const { home } = makeHome("r3-f3-home");
+  const work = join(ROOT, "r3-f3-work");
+  const litDir = join(work, "~", "rel-profile");
+  mkdirSync(litDir, { recursive: true });
+  const expected = join(litDir, "lineage.db");
+
+  const byFlag = resolveLineageStorePath({
+    env: { HOME: home },
+    cwd: work,
+    assetsPath: "~/rel-profile/assets.yaml",
+  });
+  const byEnv = resolveLineageStorePath({
+    env: { HOME: home, AGENT_ORCHESTRATION_ASSETS: "~/rel-profile/assets.yaml" },
+    cwd: work,
+  });
+  assert.deepEqual(byFlag, { kind: "path", path: expected, derived: true });
+  assert.deepEqual(byEnv, { kind: "path", path: expected, derived: true });
+});

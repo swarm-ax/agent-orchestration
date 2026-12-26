@@ -19,6 +19,7 @@ import {
   LINEAGE_ACTIONS,
   openOrCreateLineageStore,
   openSafeLineageReader,
+  openStateStore,
   STATE_STORE_SCHEMA_DDL,
   STATE_STORE_SCHEMA_VERSION,
   validateSnapshotFiles,
@@ -352,4 +353,103 @@ void test("R2-F4: DELETE-mode v5 store reports state-store-unsupported in both r
   assert.deepEqual(openSafeLineageReader(v5Del), expected);
   assert.deepEqual(openOrCreateLineageStore(v5Del, { nowMs: 2 }), expected);
   assert.deepEqual(readFileSync(v5Del), before);
+});
+
+void test("R3-F2: busy_timeout is restored to full requested value after creation and v3 migration", () => {
+  const dir = join(ROOT, "r3-f2-busy-restore");
+  mkdirSync(dir, { recursive: true });
+  const fresh = join(dir, "fresh.db");
+  const created = openOrCreateLineageStore(fresh, { nowMs: 1, busyTimeoutMs: 600 });
+  assert.equal(created.kind, "ok");
+  try {
+    assert.equal(created.store.db.prepare("PRAGMA busy_timeout").get()?.timeout, 600);
+  } finally {
+    created.store.close();
+  }
+  const v3Path = join(dir, "v3-mig.db");
+  const seed = new DatabaseSync(v3Path);
+  seed.exec("PRAGMA journal_mode=WAL");
+  const cut3 = STATE_STORE_SCHEMA_DDL.indexOf("CREATE TABLE IF NOT EXISTS pr_lineage");
+  seed.exec(STATE_STORE_SCHEMA_DDL.slice(0, cut3));
+  seed.prepare("INSERT INTO meta VALUES (1, 3, 1, 1)").run();
+  seed.close();
+  chmodSync(v3Path, 0o600);
+  const migrated = openOrCreateLineageStore(v3Path, { nowMs: 2, busyTimeoutMs: 600 });
+  assert.equal(migrated.kind, "ok");
+  try {
+    assert.equal(migrated.store.db.prepare("PRAGMA busy_timeout").get()?.timeout, 600);
+  } finally {
+    migrated.store.close();
+  }
+});
+
+void test("R3-F1: openStateStore beforeWrite hook aborts before WAL switch or DDL on swap", () => {
+  const dir = join(ROOT, "r3-f1-before-write");
+  mkdirSync(dir, { recursive: true });
+  const v3Del = join(dir, "victim-v3.db");
+  const seed = new DatabaseSync(v3Del);
+  const cut3 = STATE_STORE_SCHEMA_DDL.indexOf("CREATE TABLE IF NOT EXISTS pr_lineage");
+  seed.exec(STATE_STORE_SCHEMA_DDL.slice(0, cut3));
+  seed.prepare("INSERT INTO meta VALUES (1, 3, 10, 20)").run();
+  seed.close();
+  chmodSync(v3Del, 0o600);
+  const before = readFileSync(v3Del);
+
+  assert.throws(
+    () =>
+      openStateStore(v3Del, {
+        nowMs: 50,
+        beforeWrite: () => {
+          throw new Error("State store replaced");
+        },
+      }),
+    (err: unknown) => err instanceof Error && err.message === "State store replaced",
+  );
+  assert.deepEqual(readFileSync(v3Del), before);
+});
+
+void test("Follow-up #861: concurrent DELETE-mode v3 migration and auxiliary churn never report unavailable", async () => {
+  const dir = join(ROOT, "f861-churn");
+  mkdirSync(dir, { recursive: true });
+  const delV3 = join(dir, "del-v3.db");
+  const seed = new DatabaseSync(delV3);
+  const cut3 = STATE_STORE_SCHEMA_DDL.indexOf("CREATE TABLE IF NOT EXISTS pr_lineage");
+  seed.exec(STATE_STORE_SCHEMA_DDL.slice(0, cut3));
+  seed.prepare("INSERT INTO meta VALUES (1, 3, 10, 20)").run();
+  seed.close();
+  chmodSync(delV3, 0o600);
+
+  const entry = new URL("./entry.ts", import.meta.url).href;
+  const worker = `
+    import { openOrCreateLineageStore, openSafeLineageReader } from ${JSON.stringify(entry)};
+    const [dbPath, rounds] = process.argv.slice(1);
+    for (let i = 0; i < Number(rounds); i++) {
+      const w = openOrCreateLineageStore(dbPath, { nowMs: 100 + i });
+      if (w.kind !== "ok") { console.error("W", i, JSON.stringify(w)); process.exit(1); }
+      w.store.tx((db) => db.prepare("UPDATE meta SET updated_at_ms = ? WHERE singleton = 1").run(100 + i));
+      w.store.close();
+      const r = openSafeLineageReader(dbPath);
+      if (r.kind !== "ok") { console.error("R", i, JSON.stringify(r)); process.exit(1); }
+      r.store.read((db) => db.prepare("SELECT schema_version FROM meta").get());
+      r.store.close();
+    }
+  `;
+  const runs = await Promise.all(
+    [0, 1, 2, 3].map(
+      () =>
+        new Promise<{ code: number | null; stderr: string }>((resolve) => {
+          const child = spawn(
+            process.execPath,
+            ["--input-type=module", "-e", worker, delV3, "12"],
+            { stdio: ["ignore", "pipe", "pipe"] },
+          );
+          let stderr = "";
+          child.stderr.on("data", (d: Buffer) => {
+            stderr += d.toString("utf8");
+          });
+          child.on("close", (code) => resolve({ code, stderr }));
+        }),
+    ),
+  );
+  for (const r of runs) assert.equal(r.code, 0, r.stderr);
 });
