@@ -75,6 +75,7 @@ type Ranking = {
   highRisk: boolean;
   grants: ReturnType<typeof requireDefaults>;
   shared: View["shared"];
+  poolId: View["poolId"];
 };
 
 /** The reason a skip note stands for, when Python counts the pool as excluded for it. */
@@ -171,12 +172,7 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   if (offer === undefined) return;
   const read = found?.get("id") as string | undefined;
   for (const one of read === undefined ? [] : grants.skipped(read)) scan.granted.add(one);
-  const pooled = (spelled: string): string => {
-    const routedPool = ranking.shared(`${spelled}:`).slice(0, -1);
-    const id = models.providerState(context.assets, routedPool, context.now).pool.get("id");
-    return typeof id === "string" ? id : routedPool;
-  };
-  const granting = found === undefined ? undefined : grants.access(found, account, pooled);
+  const granting = found === undefined ? undefined : grants.access(found, account, ranking.poolId);
   const skipped = catalogSkip(found, false, granting?.allowed);
   if (found === undefined || granting === undefined || skipped !== undefined)
     return note(skipped ?? "");
@@ -250,7 +246,7 @@ function sameFamily(stage: 1 | 2 | 3, native: boolean, rt: string): string[] {
 
 function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean) {
   const { catalog, resolve, now } = host;
-  const { assets: given, shared, rows } = viewed(host.assets, host.rows);
+  const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
   const grants = requireDefaults(given, catalog, { complexity: call.complexity, risk: call.risk });
   const assets = cooled(given, rows, resolve, now);
@@ -280,13 +276,14 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     highRisk: call.risk === "high" || rt === "T4",
     grants,
     shared,
+    poolId,
   };
   for (const pair of call.available) consider(ranking, scan, pair);
   if (scan.granted.size > 10) deferNow("a capped note list");
   const meet = [...scan.rows];
   if (new Set(meet.map((row) => `${row.provider}\n${row.id}`)).size !== meet.length)
     deferNow("two routes to one model");
-  return { author, shared, grants, assets, rt, hasCooldown, scan, meet };
+  return { author, shared, poolId, grants, assets, rt, hasCooldown, scan, meet };
 }
 
 export function implementerOffers(
