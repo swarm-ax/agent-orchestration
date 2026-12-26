@@ -39,13 +39,12 @@ export function runInputs(
   }
 }
 
-/** Python's `gate.passed()` after a pick writes only when the index holds this gate. */
+/** Python's `gate.passed()` after a pick removes an empty index or resolves this gate. */
 export function requireNoPendingGate(
   journal: ReadJournal,
   ledger: string,
   ref: string,
   repo: () => string,
-  keepIndex = false,
 ): void {
   const entry = journal.readFile(realpathSync.native(ledger) + ".gates.json");
   if (entry.kind === "dangling") deferNow("dangling gate index");
@@ -55,8 +54,7 @@ export function requireNoPendingGate(
   const entries = [...(loaded as PyObject)];
   if (!entries.every(([key, value]) => validEntry(key, value)))
     deferNow("the gate index holds an invalid entry");
-  if (entries.length === 0 && keepIndex) deferNow("empty gate index would be removed");
-  if (entries.length === 0) return;
+  if (entries.length === 0) deferNow("empty gate index would be removed");
   const key = `select:${gateRepoLabel(repo())}/${gateLabel(ref)}`;
   if (entries.some(([held]) => held === key)) deferNow("a pending select gate would resolve");
 }

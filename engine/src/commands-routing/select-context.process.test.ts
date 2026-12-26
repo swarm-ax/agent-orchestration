@@ -8,6 +8,7 @@ import {
   fixture,
   jsonLine,
   provenRound,
+  pythonSelect,
   taken,
 } from "../../tooling/parity/select-journal-fixture.ts";
 import { tryLoadAssetsMap } from "../host/discovery-guard.ts";
@@ -170,3 +171,19 @@ for (const harness of Object.keys(signals))
           assert.deepEqual(actual.rows, expected.rows);
         }),
       );
+
+for (const flags of [item, bound])
+  await test("empty gate index " + (flags === bound ? "bound" : "unbound"), () =>
+    fixture((b) => {
+      const index = b.ledger + ".gates.json";
+      const argv = [...flags, "--available", offers];
+      writeFileSync(index, "{}");
+      const native = runSelect(argv, b.env);
+      assert.deepEqual(native, { kind: "defer", reason: "empty gate index would be removed" });
+      assert.equal(writeGuard(["select", ...argv]), undefined);
+      assert.equal(readFileSync(index, "utf8"), "{}");
+      assert.equal(readFileSync(b.ledger, "utf8"), "");
+      assert.equal(pythonSelect(b, argv).status, 0);
+      assert.equal(existsSync(index), false);
+    }),
+  );
