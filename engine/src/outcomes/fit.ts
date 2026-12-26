@@ -35,6 +35,7 @@ class Counts {
   roundWeight = 0;
   rounds = 0;
   n = 0;
+  escalated = 0;
 
   add(sample: Sample, base: number): void {
     const weight = base * sample.weightFactor;
@@ -52,6 +53,7 @@ class Counts {
       this.rounds += weight * sample.rounds;
     }
     this.n += 1;
+    this.escalated += Number(sample.escalated);
   }
 
   /** Ages every decaying sum; the number of samples stays. */
@@ -90,19 +92,19 @@ type Residual = { sum: [number, number, number]; weight: [number, number, number
 
 const residual = (): Residual => ({ sum: [0, 0, 0], weight: [0, 0, 0] });
 
-function addResidual(into: Residual, counts: Counts, anchor: Rates): void {
+function addResidual(into: Residual, counts: Counts, anchor: Rates, scale: number): void {
   const [clean, severe, rounds] = anchor;
   const [sumClean, sumSevere, sumRounds] = into.sum;
   const [weightClean, weightSevere, weightRounds] = into.weight;
   into.sum = [
-    sumClean + (counts.clean - counts.weight * clean),
-    sumSevere + (counts.severe - counts.weight * severe),
-    sumRounds + (counts.rounds - counts.roundWeight * rounds),
+    sumClean + (counts.clean - counts.weight * clean) * scale,
+    sumSevere + (counts.severe - counts.weight * severe) * scale,
+    sumRounds + (counts.rounds - counts.roundWeight * rounds) * scale,
   ];
   into.weight = [
-    weightClean + counts.weight,
-    weightSevere + counts.weight,
-    weightRounds + counts.roundWeight,
+    weightClean + counts.weight * scale,
+    weightSevere + counts.weight * scale,
+    weightRounds + counts.roundWeight * scale,
   ];
 }
 
@@ -143,15 +145,17 @@ export type Fit = {
 export const discountKey = (provider: string | null, model: string | null): string =>
   JSON.stringify([provider, model]);
 
-class Evidence {
+export class Evidence {
   readonly discounts = new Map<string, number>();
   private readonly total = new Counts();
   private readonly strata: Cells = new Map();
-  private readonly rungs = new Map<string, Cells>();
+  readonly rungs = new Map<string, Cells>();
   private readonly models: Map<string, CatalogModel>;
   private readonly settings: Settings;
-  private totalItems = 0;
-  private knownItems = 0;
+  readonly coverage = { complexity: 0, risk: 0, effort: 0, quality: 0 };
+  scale = 1;
+  totalItems = 0;
+  knownItems = 0;
 
   constructor(catalog: Catalog, settings: Settings) {
     this.models = modelsById(catalog);
@@ -167,13 +171,17 @@ class Evidence {
     for (const counts of [this.total, ...cells.map((cell) => cell.counts)]) counts.decay(factor);
   }
 
-  add(sample: Sample, now: number, boundary: number | undefined): void {
+  add(sample: Sample, now: number, boundary: number | undefined, ref = now): void {
     const { provider, model, effort, complexity, risk } = sample;
     this.totalItems += 1;
+    this.coverage.complexity += Number(Boolean(complexity));
+    this.coverage.risk += Number(Boolean(risk));
+    this.coverage.effort += Number(Boolean(effort));
+    this.coverage.quality += Number(sample.state !== null);
     const known = Boolean(effort) && Boolean(complexity) && Boolean(risk);
     this.knownItems += Number(known);
     if (!known || model === null || model === "" || sample.state === null) return;
-    const age = (now - sample.observed) / 1_000_000 / 86_400;
+    const age = (ref - sample.observed) / 1_000_000 / 86_400;
     let weight = 2 ** (-age / this.settings.halfLife);
     const versionAt = sample.versionAt ?? sample.started;
     const epoch = epochOf(this.models.get(model)?.get("prior_epoch"));
@@ -193,7 +201,7 @@ class Evidence {
 
   private baseline(stratum: Stratum): Rates {
     const counts = this.strata.get(JSON.stringify(stratum))?.counts ?? new Counts();
-    return counts.rates(this.total.rates([0, 0, 0]), BASELINE_WEIGHT);
+    return counts.rates(this.total.rates([0, 0, 0]), BASELINE_WEIGHT / this.scale);
   }
 
   private priorWeight(model: CatalogModel | undefined): number {
@@ -211,7 +219,7 @@ class Evidence {
     for (const { stratum: cell, counts } of this.rungs
       .get(JSON.stringify([before, effort]))
       ?.values() ?? [])
-      if (cell[0] === stratum[0]) addResidual(old, counts, this.baseline(cell));
+      if (cell[0] === stratum[0]) addResidual(old, counts, this.baseline(cell), this.scale);
     if (!old.weight.some((weight) => weight !== 0)) return none;
     const k = this.priorWeight(this.models.get(before));
     const shrunk = (at: 0 | 1 | 2): number => VERSION_WEIGHT * (old.sum[at] / (k + old.weight[at]));
@@ -228,13 +236,14 @@ class Evidence {
     const local = new Counts();
     for (const { stratum: cell, counts } of cells?.values() ?? []) {
       const level = cell[0] === stratum[0];
-      addResidual(level ? same : other, counts, this.baseline(cell));
+      addResidual(level ? same : other, counts, this.baseline(cell), this.scale);
       if (!level) continue;
       local.n += counts.n;
       local.weight += counts.weight;
       local.clean += counts.clean;
       local.severe += counts.severe;
     }
+    local.decay(this.scale);
     const shifted = (at: 0 | 1 | 2): number =>
       baseline[at] +
       (same.sum[at] + k * ((other.sum[at] + k * prior[at]) / (k + other.weight[at]))) /
@@ -267,7 +276,7 @@ export function calibrationFit(
   settings: Settings,
   now: number,
   factor = 1,
-): Fit {
+): Evidence {
   const boundaries = new Map<string, number>();
   for (const [stamp, provider, model] of dataset.snapshots)
     if (stamp <= now) boundaries.set(discountKey(provider, model), stamp);
@@ -279,9 +288,5 @@ export function calibrationFit(
     evidence.add(seen, now, boundaries.get(discountKey(sample.provider, sample.model)));
   }
   evidence.decay(factor);
-  return {
-    discounts: evidence.discounts,
-    covered: evidence.covered,
-    estimate: (model, effort, stratum) => evidence.estimate(model, effort, stratum),
-  };
+  return evidence;
 }

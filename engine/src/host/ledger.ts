@@ -44,15 +44,15 @@ function skipped(line: string, keeps: (event: unknown) => boolean): boolean {
 /** Parses one ledger line; defers on bad JSON, or on a non-object when `strict`. */
 export function parseEntryLine(
   line: string,
-  strict: boolean,
+  strict: boolean | "skipMalformed",
   keeps?: (event: unknown) => boolean,
 ): Row | undefined {
   if (keeps !== undefined && skipped(line, keeps)) return undefined;
   if (pyStrip(line) === "") return undefined;
   const value = parseJson(line);
-  if (value === undefined) deferNow("ledger row needs Python");
+  if (value === undefined && strict !== "skipMalformed") deferNow("ledger row needs Python");
   if (value !== null && typeof value === "object" && !Array.isArray(value)) return value as Row;
-  if (strict) deferNow("ledger row needs Python");
+  if (strict === true) deferNow("ledger row needs Python");
   return undefined;
 }
 

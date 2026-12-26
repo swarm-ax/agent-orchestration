@@ -125,7 +125,7 @@ const cases: Case[] = [
     home: { "plans/plain.md": "# brief\n" },
     homeLinks: { "plans/gone.md": "../notes/none.md" },
     defers: true,
-    reason: "handler failed: plan is a dangling link or unreadable",
+    reason: "plan is a dangling link or unreadable",
   }),
   board("owner-question columns", ["--full"], { home: { "plans/asked.md": OWNED } }),
   board("plans folder present", [], { home: { "plans/x.md": "# x\n" } }),

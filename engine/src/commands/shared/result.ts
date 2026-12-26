@@ -1,9 +1,11 @@
+import { Defer } from "../review/report-text.ts";
+
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
 export type CommandResult =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | { status: "defer"; reason: string };
 
-class Deferral extends Error {}
+export class Deferral extends Error {}
 
 class Finished extends Error {
   result: CommandResult;
@@ -26,15 +28,16 @@ export function finish(result: CommandResult): never {
   throw new Finished(result);
 }
 
-export function guarded(run: () => CommandResult): CommandResult {
+export function guarded(run: () => CommandResult, failureReason?: string): CommandResult {
   try {
     return run();
   } catch (error) {
-    if (error instanceof Deferral) return { status: "defer", reason: error.message };
+    if (error instanceof Deferral || error instanceof Defer)
+      return { status: "defer", reason: error.message };
     if (error instanceof Finished) return error.result;
     const cause = error instanceof Error ? error.message : String(error);
     // The shadow record buckets on the colon.
-    return { status: "defer", reason: `handler failed: ${cause}` };
+    return { status: "defer", reason: failureReason ?? `handler failed: ${cause}` };
   }
 }
 

@@ -1,5 +1,6 @@
 // The calibration step of the implementer ranking: `_apply_calibration`, `_finish_ranking` without
 // measured cost, and `_calibration_note` of orch_ranking.py.
+import { deferNow } from "../commands/shared/result.ts";
 import { shown } from "../supervision/text.ts";
 import { discountKey, quality, roundHalfEven, VERSION_WEIGHT } from "./fit.ts";
 import type { Estimate, Fit } from "./fit.ts";
@@ -132,7 +133,15 @@ function orderGroup<T extends Candidate>(
   group: readonly Trial<T>[],
   margin: number,
   emergency: number,
+  replay: boolean,
 ): Trial<T>[] {
+  if (replay)
+    for (let index = 0; index < group.length; index++)
+      for (const right of group.slice(index + 1)) {
+        const gap = Math.abs((group[index]?.total ?? 0) - right.total);
+        if ([margin, emergency].some((edge) => Math.abs(gap - edge) < 1e-8))
+          deferNow("calibration replay band boundary needs Python");
+      }
   return banded(group, margin, emergency).flatMap((band) =>
     band.toSorted((a, b) => compare(a.secondary, b.secondary) || compare(tail(a), tail(b))),
   );
@@ -142,7 +151,11 @@ function orderGroup<T extends Candidate>(
  * `_calibrated_rows`. Python moves only the leading group unless calibration is on; its note reads
  * the first row alone, which is the same either way since the rows arrive sorted by their keys.
  */
-function reorder<T extends Candidate>(trials: Trial<T>[], context: Calibration): Trial<T>[] {
+function reorder<T extends Candidate>(
+  trials: Trial<T>[],
+  context: Calibration,
+  replay: boolean,
+): Trial<T>[] {
   const { settings } = context;
   const margin = trials.some((trial) => trial.pacing !== 0)
     ? context.pacingMargin
@@ -157,7 +170,7 @@ function reorder<T extends Candidate>(trials: Trial<T>[], context: Calibration):
     const key = JSON.stringify(prefix(trial));
     groups.set(key, [...(groups.get(key) ?? []), trial]);
   }
-  return [...groups.values()].flatMap((group) => orderGroup(group, margin, emergency));
+  return [...groups.values()].flatMap((group) => orderGroup(group, margin, emergency, replay));
 }
 
 /** Python's `format(value, f".{digits}f")`: an exact half goes to the even digit. */
@@ -227,6 +240,7 @@ export function calibrateRanking<T extends Candidate>(
   rows: readonly T[],
   fit: Fit | undefined,
   context: Calibration,
+  replay = false,
 ): Calibrated<T> {
   const unchanged = { rows, lines: [], applied: false };
   if (rows.length === 0 || fit === undefined) return unchanged;
@@ -235,8 +249,8 @@ export function calibrateRanking<T extends Candidate>(
   const changed =
     trials.some((trial) => trial.calibration !== 0) ||
     new Set(trials.map((trial) => trial.secondary.join())).size > 1;
-  if (changed) trials = reorder(trials, context);
-  const applied = changed && context.settings.mode === "on";
+  if (changed) trials = reorder(trials, context, replay);
+  const applied = changed && (replay || context.settings.mode === "on");
   const ordered = applied ? trials.map((trial) => trial.row) : rows;
   const [actual] = ordered;
   if (actual === undefined) return unchanged;

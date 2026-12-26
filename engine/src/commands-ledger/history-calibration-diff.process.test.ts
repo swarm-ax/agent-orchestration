@@ -1,0 +1,424 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { of, write } from "../outcomes/synthetic.test.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { runNodePorted } from "../slice-router/wire-node.ts";
+import { runLedgerCommand } from "./entry.ts";
+
+type Row = ReturnType<typeof of>;
+
+const ORCH = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
+const NOW = "2026-12-10T00:00:00Z";
+const LOCAL = `models:
+  - id: model-a
+    cost: flat
+  - id: model-b
+    cost: flat
+`;
+
+function turn(index: number, model = "model-a", outcome = "ok", day = "01"): Row[] {
+  const fields = {
+    ref: `item-${index}`,
+    role: "implementer",
+    provider: "pool-a",
+    model,
+    effort: "high",
+    complexity: "standard",
+    risk: "low",
+  };
+  return [
+    of("select", `${day}T10:00:00`, fields),
+    of("complete", `${day}T11:00:00`, { ...fields, outcome }),
+  ];
+}
+
+function receipt(inverted = false, day = "01", reverse = false): Row {
+  const candidates = ["pool-a:model-a@high", "pool-a:model-b@high"];
+  if (reverse) candidates.reverse();
+  return of("select-receipt", `${day}T09:00:00`, {
+    role: "implementer",
+    complexity: "standard",
+    risk: "low",
+    candidates,
+    rung: candidates[0],
+    score_breakdown: Object.fromEntries(
+      candidates.map((rung, i) => [
+        rung,
+        {
+          calibration_replay: {
+            hard: [0, inverted ? 1 - i : 0, 0, 0, 0, 0],
+            tail: i,
+            pacing: 0,
+            emergency: false,
+          },
+        },
+      ]),
+    ),
+  });
+}
+
+const mixed = [
+  ...turn(1),
+  ...turn(2, "model-b", "failed"),
+  ...turn(3, "model-a", "ok", "02"),
+  ...turn(4, "módelo-模型", "failed", "03"),
+];
+const threshold = Array.from({ length: 5 }, (_, i) => turn(i, "model-a", "failed")).flat();
+const report = ["--calibration"];
+const check = [...report, "--check"];
+type Case = {
+  name: string;
+  rows?: Row[];
+  flags?: string[];
+  extra?: Record<string, string>;
+  code?: number;
+  defer?: string;
+  match?: RegExp;
+};
+
+const cases: Case[] = [
+  {
+    name: "invalid model preferences",
+    extra: { "assets.yaml": "preferences:\n  models: bad\n" },
+    defer: "model preferences need Python",
+    code: 1,
+  },
+  ...[
+    ["high", "high!"],
+    ['a"b', "a[b"],
+    ["a", "a "],
+  ].map((efforts): Case => ({
+    name: `tuple order for ${JSON.stringify(efforts)}`,
+    rows: efforts.flatMap((effort, index) =>
+      turn(index, "model-a", "failed").map((row) => ({ ...row, effort })),
+    ),
+  })),
+  ...[false, true].map((full): Case => ({
+    name: full ? "full reports all rungs" : "default report caps rungs",
+    rows: Array.from({ length: 11 }, (_, index) => turn(index, `model-${index}`, "failed")).flat(),
+    flags: full ? [...report, "--full"] : report,
+    match: full ? pythonRegex("model-9@high") : pythonRegex("1 more"),
+  })),
+  {
+    name: "replacement lineage",
+    rows: [...turn(1, "model-a", "failed"), ...turn(2, "model-b")],
+    extra: { "catalog.local.yaml": LOCAL + "    replaces: model-a\n" },
+  },
+  {
+    name: "walk-forward evidence gates pass",
+    rows: [
+      ...Array.from({ length: 8 }, (_batch, batch) =>
+        Array.from({ length: 6 }, (_, i) =>
+          turn(
+            batch * 6 + i,
+            i < 3 ? "model-a" : "model-b",
+            i < 3 ? "failed" : "ok",
+            String(batch + 1).padStart(2, "0"),
+          ),
+        ).flat(),
+      ).flat(),
+      receipt(false, "09"),
+      receipt(false, "09", true),
+      receipt(false, "09", true),
+    ],
+    extra: { "catalog.local.yaml": LOCAL },
+    match: pythonRegex("evidence gates passed"),
+  },
+  { name: "empty check", match: pythonRegex(String.raw`0 predictions; Brier n/a`) },
+  { name: "one sample", rows: turn(1), match: pythonRegex(String.raw`1 predictions; Brier`) },
+  {
+    name: "exactly five same-time samples",
+    rows: threshold,
+    match: pythonRegex(String.raw`effort-evidence coverage: model-a@high standard \(0 escalated\)`),
+    extra: {},
+    flags: [...check, "--now", "2026-12-01T11:00:00Z"],
+  },
+  {
+    name: "multiple models, ties, Unicode, first and last folds",
+    rows: mixed,
+    match: pythonRegex(String.raw`4 predictions; Brier`),
+  },
+  {
+    name: "valid receipt",
+    rows: [receipt(), ...mixed],
+    extra: { "catalog.local.yaml": LOCAL },
+    match: pythonRegex(
+      String.raw`flip rate: 0\.0% \(0/1\); 0 receipt\(s\) without replay inputs; invariant violations: 0`,
+    ),
+  },
+  {
+    name: "covered replay changes the winner",
+    rows: [
+      ...[1, 2, 3, 4].flatMap((index) => turn(index, "model-a", "failed")),
+      ...[5, 6, 7, 8].flatMap((index) => turn(index, "model-b")),
+      receipt(false, "02"),
+    ],
+    extra: { "catalog.local.yaml": LOCAL },
+    match: pythonRegex(String.raw`flip rate: 100\.0% \(1/1\)`),
+  },
+  {
+    name: "split storage stays with Python",
+    defer: "ledger.layout needs Python",
+    extra: { "assets.yaml": "preferences:\n  ledger:\n    layout: split\n" },
+  },
+  {
+    name: "revised samples stay with Python",
+    defer: "calibration revisions or snapshots need Python",
+    rows: [...turn(1), of("revert", "02T10:00:00", { ref: "item-1" })],
+  },
+  {
+    name: "inverted hard precedence",
+    rows: [receipt(true)],
+    extra: { "catalog.local.yaml": LOCAL },
+    code: 1,
+    match: pythonRegex(String.raw`invariant violations: 1`),
+  },
+  {
+    name: "missing replay inputs",
+    rows: [
+      of("select-receipt", "01T09:00:00", {
+        role: "implementer",
+        complexity: "standard",
+        risk: "low",
+      }),
+    ],
+    match: pythonRegex(String.raw`1 receipt\(s\) without replay inputs`),
+  },
+  {
+    name: "check alone",
+    flags: ["--check"],
+    code: 1,
+    match: pythonRegex(String.raw`pass --calibration with --check`),
+  },
+  {
+    name: "accepted unused filters",
+    rows: mixed,
+    flags: [...check, "--since", "invalid", "--complexity", "trivial", "--risk", "high"],
+    match: pythonRegex(String.raw`4 predictions; Brier`),
+  },
+  {
+    name: "argparse option error",
+    flags: [...check, "--risk", "invalid"],
+    code: 2,
+    defer: "invalid choice",
+  },
+  {
+    name: "argparse exclusivity",
+    flags: [...check, "--models"],
+    code: 2,
+    defer: "flag needs argparse",
+  },
+  {
+    name: "invalid clock",
+    flags: [...check, "--now", "2026-12-01"],
+    code: 1,
+    match: pythonRegex(String.raw`pass an ISO timestamp`),
+  },
+  {
+    name: "another role",
+    flags: [...check, "--role", "reviewer"],
+    match: pythonRegex(String.raw`unavailable for reviewer`),
+  },
+  {
+    name: "archive, malformed JSON and an unknown event",
+    extra: {
+      "ledger.jsonl.archive-0000000000000001":
+        turn(1)
+          .map((r) => JSON.stringify(r))
+          .join("\n") + "\n",
+      "ledger.jsonl": 'invalid JSON\n{"event":"future-event","ts":"2026-12-01T00:00:00Z"}\n',
+    },
+    match: pythonRegex(String.raw`1 predictions; Brier`),
+  },
+  ...["off", "advisory", "on", "auto"].map((mode): Case => ({
+    name: `report for ${mode}`,
+    rows: mixed,
+    flags: report,
+    extra: { "assets.yaml": `preferences:\n  selection:\n    calibration: ${mode}\n` },
+    match: pythonRegex(`ok: calibration ${mode}; 4 finished attempts`),
+  })),
+];
+
+function snapshot(folder: string): string[] {
+  return readdirSync(folder)
+    .sort()
+    .map((file) => `${file}:${readFileSync(join(folder, file), "base64")}`);
+}
+
+for (const item of cases) {
+  await test(`history calibration matches Python: ${item.name}`, () => {
+    const base = mkdtempSync(join(tmpdir(), "history-calibration-"));
+    try {
+      const folder = write(base, 0, item.rows ?? []);
+      for (const [file, data] of Object.entries(item.extra ?? {}))
+        writeFileSync(join(folder, file), data);
+      const assetsPath = join(folder, "assets.yaml");
+      const env = {
+        HOME: folder,
+        LANG: "C.UTF-8",
+        PATH: process.env.PATH ?? "",
+        AO_LEDGER_CACHE: "0",
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      };
+      const args = [...(item.flags ?? check)];
+      if (!args.includes("--now")) args.push("--now", NOW);
+      const before = snapshot(folder);
+      const expected = spawnSync("python3", ["-I", ORCH.pathname, "history", ...args], {
+        cwd: folder,
+        env,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.equal(expected.status, item.code ?? 0, expected.stdout + expected.stderr);
+      if (item.match !== undefined) assert.match(expected.stdout, item.match);
+      assert.deepEqual(snapshot(folder), before);
+      const actual = runLedgerCommand("history", Object.freeze(args), {
+        cwd: folder,
+        assetsPath,
+        env,
+      });
+      if (item.defer !== undefined)
+        assert.deepEqual(actual, { status: "defer", reason: item.defer });
+      else
+        assert.deepEqual(actual, {
+          status: "handled",
+          exitCode: expected.status,
+          stdout: expected.stdout,
+          stderr: expected.stderr,
+        });
+      assert.deepEqual(snapshot(folder), before);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+}
+
+await test("history calibration defers before opening files for unsupported options", () => {
+  const cwd = join(tmpdir(), "history-calibration-missing");
+  const assetsPath = join(cwd, "assets.yaml");
+  const env = { AO_LEDGER_CACHE: "0" };
+  assert.deepEqual(
+    runLedgerCommand("history", [...check, "--risk", "invalid", "--now", NOW], {
+      cwd,
+      assetsPath,
+      env,
+    }),
+    { status: "defer", reason: "invalid choice" },
+  );
+  assert.deepEqual(
+    runLedgerCommand("history", [...check, "--now", NOW], { cwd, assetsPath, env: {} }),
+    { status: "defer", reason: "calibration cache needs Python" },
+  );
+  assert.deepEqual(runLedgerCommand("history", check, { cwd, assetsPath, env }), {
+    status: "defer",
+    reason: "calibration wall clock needs Python",
+  });
+});
+
+type WireCase = { name: string; rows?: Row[]; setup?: (cwd: string, assets: string) => void };
+const unusualRung = "pool-a:módelo@high";
+const huge = "9".repeat(310);
+const wireCases: WireCase[] = [
+  { name: "effective rung", rows: turn(0).map((row) => ({ ...row, effective: unusualRung })) },
+  {
+    name: "receipt rung",
+    rows: [{ ...receipt(), candidates: [unusualRung, "pool-a:model-b@high"] }],
+  },
+  {
+    name: "escalation rung",
+    rows: [...turn(0), of("escalate", "01T10:30:00", { ref: "item-0", to: unusualRung })],
+  },
+  { name: "model text", rows: turn(0, "model-\u088f") },
+  { name: "effort text", rows: turn(0).map((row) => ({ ...row, effort: "high-\u088f" })) },
+  {
+    name: "exclusion text",
+    setup: (_cwd, assets) =>
+      writeFileSync(assets, "preferences:\n  selection:\n    calibration_exclude: ['\u088f']\n"),
+  },
+  ...[String.raw`"\u0000"`, "NaN", "Infinity", "1e400", huge].map((token): WireCase => ({
+    name: `unsupported JSON token ${token.slice(0, 16)}`,
+    setup: (cwd) =>
+      writeFileSync(join(cwd, "ledger.jsonl"), `{"event":"usage","value":${token}}\n`),
+  })),
+  {
+    name: "cyclic catalog symlinks",
+    setup: (cwd) => {
+      rmSync(join(cwd, "catalog.local.yaml"));
+      symlinkSync("catalog.link", join(cwd, "catalog.local.yaml"));
+      symlinkSync("catalog.local.yaml", join(cwd, "catalog.link"));
+    },
+  },
+  {
+    name: "catalog parser stack exhaustion",
+    setup: (cwd) =>
+      writeFileSync(
+        join(cwd, "catalog.local.yaml"),
+        `models: ${"[".repeat(7000)}0${"]".repeat(7000)}\n`,
+      ),
+  },
+  { name: "unreadable catalog", setup: (cwd) => chmodSync(join(cwd, "catalog.local.yaml"), 0) },
+  ...["prior_weight", "half_life_days", "scale_per_pct"].map((key): WireCase => ({
+    name: `overflowing calibration ${key}`,
+    rows: [...turn(1, "model-a", "failed"), ...turn(2, "model-b"), receipt(false, "02")],
+    setup: (_cwd, assets) =>
+      writeFileSync(assets, `preferences:\n  selection:\n    calibration_${key}: ${huge}\n`),
+  })),
+];
+
+function wireSnapshot(folder: string): string[] {
+  return readdirSync(folder)
+    .sort()
+    .map((file) => {
+      const path = join(folder, file);
+      const info = lstatSync(path);
+      if (info.isSymbolicLink()) return `${file}:${readlinkSync(path)}`;
+      return `${file}:${info.mode}:${(info.mode & 0o444) === 0 ? "" : readFileSync(path, "base64")}`;
+    });
+}
+
+for (const { name, rows = [], setup } of wireCases) {
+  await test(`history calibration defers silently through the wire: ${name}`, async () => {
+    const base = mkdtempSync(join(tmpdir(), "calibration-wire-"));
+    try {
+      const cwd = write(base, 0, rows);
+      const assetsPath = join(cwd, "assets.yaml");
+      writeFileSync(assetsPath, "");
+      writeFileSync(join(cwd, "catalog.local.yaml"), LOCAL);
+      setup?.(cwd, assetsPath);
+      const env = {
+        HOME: cwd,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        AO_ENGINE: "ts",
+        AO_LEDGER_CACHE: "0",
+      };
+      const args = Object.freeze(["history", ...check, "--now", NOW]);
+      const before = wireSnapshot(cwd);
+      const streams: string[] = [];
+      const collect = (value: string | Buffer): void => {
+        streams.push(String(value));
+      };
+      const code = await runNodePorted(args, { env, cwd, stdout: collect, stderr: collect });
+      assert.equal(code, undefined);
+      assert.deepEqual(streams, []);
+      assert.deepEqual(wireSnapshot(cwd), before);
+      assert.deepEqual(args, ["history", ...check, "--now", NOW]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+}

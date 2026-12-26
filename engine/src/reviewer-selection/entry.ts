@@ -16,7 +16,7 @@ export type { Now, ScopeState } from "./quota.ts";
 export { implementerSpellings, resolveImplementer, resolveModel } from "./resolve.ts";
 export type { Resolved } from "./resolve.ts";
 export { Defer } from "./text.ts";
-export { modelNames } from "./catalog.ts";
+export { catalogModels, modelNames } from "./catalog.ts";
 export type { Resolve } from "./resolve.ts";
 export { hasEffort, instanceBlocked } from "./efforts.ts";
 export { emergencyEfforts, tierFloors } from "./floors.ts";
