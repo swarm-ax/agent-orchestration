@@ -187,7 +187,7 @@ const cases: Case[] = [
     files: { "empty.json": emptyThreads },
   }),
 
-  tick("codex listing", ["--from", "codex", "missing.json"], { defers: true }),
+  tick("codex listing", ["--from", "codex", "missing.json"]),
   tick("snapshot that is not JSON", ["--snapshot", "bad.json"], {
     files: { "bad.json": "{" },
     defers: true,
