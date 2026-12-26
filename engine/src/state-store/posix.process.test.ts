@@ -204,7 +204,7 @@ void test("C6 isolation checks and returns the kernel path", limit, async (t) =>
   symlinkSync(join(alt, "state.db"), join(cfg, "state.db"));
   assert.deepEqual(resolve(), { kind: "path", path: join(cfg, "lineage.db"), derived: true });
 });
-async function unchanged(d: string, reason = "state-store-unavailable") {
+async function unchanged(d: string, action?: string) {
   const a = await api();
   const files = readdirSync(d);
   const bytes = files.map((file) => readFileSync(join(d, file)));
@@ -212,7 +212,8 @@ async function unchanged(d: string, reason = "state-store-unavailable") {
     const res = open(join(d, "db"));
     if (res.kind === "ok") res.store.close();
     assert.equal(res.kind, "error");
-    assert.equal(res.reason, reason);
+    assert.equal(res.reason, "state-store-unavailable");
+    if (action !== undefined) assert.equal(res.action, action);
     assert.deepEqual(readdirSync(d), files);
     files.forEach((file, i) =>
       assert.ok(bytes[i]?.equals(readFileSync(join(d, file))) === true, file),
@@ -317,7 +318,7 @@ void test("C7 hot DELETE journal survives rejection", limit, async (t) => {
   assert.equal(readFileSync(path + "-journal")[0], 0xd9);
   await unchanged(d);
 });
-void test("C7 over 128 MiB with v5 only in WAL after SIGKILL stays locked", limit, async (t) => {
+async function largeStore(t: TestContext) {
   const d = fixture(t),
     path = join(d, "db"),
     a = await api();
@@ -325,9 +326,40 @@ void test("C7 over 128 MiB with v5 only in WAL after SIGKILL stays locked", limi
   store.db.exec("CREATE TABLE bulk(x); INSERT INTO bulk VALUES(zeroblob(134217728))");
   store.close();
   chmodSync(path, 0o600);
-  crash(path, "PRAGMA wal_autocheckpoint=0; UPDATE meta SET schema_version=5");
-  assert.ok(readFileSync(path + "-wal").length > 32);
-  await unchanged(d, "state-store-locked");
+  return { d, path, a };
+}
+void test(
+  "C7(k) over 128 MiB with v5 only in WAL after SIGKILL preserves all files",
+  limit,
+  async (t) => {
+    const { d, path } = await largeStore(t);
+    crash(path, "PRAGMA wal_autocheckpoint=0; UPDATE meta SET schema_version=5");
+    assert.ok(readFileSync(path + "-wal").length > 32);
+    await unchanged(
+      d,
+      "checkpoint lineage.db with the matching engine/SQLite version (PRAGMA wal_checkpoint(TRUNCATE)), or move lineage.db, lineage.db-wal and lineage.db-shm aside so the next write recreates a clean v4 store",
+    );
+  },
+);
+void test("C7(k) over 128 MiB recovers committed lineage after SIGKILL", limit, async (t) => {
+  const { d, path, a } = await largeStore(t);
+  crash(
+    path,
+    "PRAGMA wal_autocheckpoint=0; INSERT INTO pr_lineage VALUES('owner/repo','1','chain',0,0,'head','[]',0,'[]',1,1)",
+  );
+  for (const open of [a.openSafeLineageReader, a.openOrCreateLineageStore]) {
+    const result = open(path);
+    assert.equal(result.kind, "ok");
+    try {
+      assert.equal(
+        result.store.db.prepare("SELECT lineage_id FROM pr_lineage").get()?.lineage_id,
+        "chain",
+      );
+    } finally {
+      result.store.close();
+    }
+  }
+  assert.deepEqual(readdirSync(d), ["db"]);
 });
 void test(
   "C8 failed opens, rollback and repeated close release only their own handle",
