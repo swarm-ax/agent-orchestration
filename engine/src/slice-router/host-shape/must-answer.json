@@ -1142,7 +1142,17 @@
   },
   {
     "args": ["status", "claude", "low"],
-    "expect": "deferred: command not ported",
+    "expect": "deferred: invalid or scoped provider aliases",
+    "stage": 4
+  },
+  {
+    "args": ["status", "claude", "low", "--assets", "{box}/home/status-assets.yaml"],
+    "expect": "handled",
+    "stage": 4
+  },
+  {
+    "args": ["status", "claude", "ok", "--assets", "{box}/home/status-assets.yaml"],
+    "expect": "handled",
     "stage": 4
   },
   {

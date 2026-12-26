@@ -495,6 +495,9 @@ const specs: Spec[] = [
     ["operator-turn", "acquire", ...TURN, ...LEASE],
     ["operator-turn", "break", ...TURN, "--reason", "gone"],
   ]),
+  dfr("status with an invalid state", "invalid status state choice", [
+    ["status", "alpha", "unknown"],
+  ]),
   ro("usage with telemetry off", [["usage", "--from", "manual"]]),
   ro("check of an unreadable --available file", [["check", "--available", "@missing.json"]]),
   ro("usage with an assets file that disables telemetry", [["usage", "--from", "manual"]], {
