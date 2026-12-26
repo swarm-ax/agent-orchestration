@@ -7,11 +7,12 @@
  */
 import { runDigest } from "./digest.ts";
 import { runHandback } from "./handback.ts";
+import { compareView } from "./history-compare.ts";
 import { runHistory } from "./history.ts";
 import { runLedgerCheck } from "./ledger-check.ts";
 import { runLog } from "./log.ts";
 import { runReport } from "./report.ts";
-import type { LedgerCommandResult, LedgerEnv } from "./types.ts";
+import { guarded, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 export const LEDGER_COMMANDS = [
   "log",
@@ -40,6 +41,8 @@ export function runLedgerCommand(
   argv: readonly string[],
   env: LedgerEnv,
 ): LedgerCommandResult {
+  if (command === "history" && argv.some((arg) => arg.split("=", 1)[0] === "--compare"))
+    return guarded(() => compareView(argv, env));
   if (!Object.hasOwn(HANDLERS, command)) return { status: "defer", reason: "not a ledger command" };
   return HANDLERS[command as LedgerCommand](argv, env);
 }
