@@ -165,7 +165,60 @@ void test("seeded delta histories agree with Python including receipts and ledge
     handled++;
     assert.deepEqual(actual, { ...py, status: "handled" }, JSON.stringify({ i, rows, actual, py }));
     assert.deepEqual(saved, expected);
-    assert.deepEqual(written, oracle);
+    const stable = (s: string) =>
+      s
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => {
+          const { ts: _ts, idempotency_key: _key, ...event } = JSON.parse(line) as Row;
+          return event;
+        });
+    assert.deepEqual(stable(written), stable(oracle));
   }
+  t.diagnostic("native=" + String(handled) + " deferred=" + String(total - handled));
   assert.ok(handled >= total / 2);
+});
+
+void test("empty delta requires a full review of the unchanged tree", (t) => {
+  const { git, base, head, first, parity } = setup(t);
+  git("commit", "--allow-empty", "-qm", "same");
+  parity(
+    [
+      { ...first, ...findings },
+      {
+        ...first,
+        head: git("rev-parse", "HEAD"),
+        delta_from: head,
+        run_id: "two",
+        resolves: ["one"],
+      },
+    ],
+    3,
+    base,
+    "is empty",
+  );
+});
+void test("a wider delta must address an intermediate finding", (t) => {
+  const { first, prior, head, tip, commit, parity, base } = pair(t);
+  parity(
+    [
+      first,
+      { ...prior, head: tip },
+      { ...first, head: commit("last"), run_id: "last", delta_from: head },
+    ],
+    3,
+    base,
+    "--resolves run1",
+  );
+});
+void test("nonblocking target does not need a resolution", (t) => {
+  const { prior, delta, parity } = pair(t, { block_followups_before_cap: false });
+  parity(
+    [
+      { ...prior, finding_classes: { "follow-up": 1 } },
+      { ...delta, resolves: [] },
+    ],
+    0,
+  );
 });

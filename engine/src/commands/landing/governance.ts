@@ -3,10 +3,10 @@ import { preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
 import { streamLedgerLines } from "../ledger/reader.ts";
 import * as guard from "../review/entry-e1.ts";
+import { historical, roundEvidence, runKey } from "../review/entry.ts";
 import { defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { ordinaryBudget, type ReviewOptions } from "../review/outcome.ts";
 import { reviewRow } from "../review/row-types.ts";
-import { runKey } from "../shared/run-id.ts";
 import { aliasRepo, type LandingPolicy } from "./entry.ts";
 import * as f from "./forge/entry.ts";
 
@@ -99,10 +99,11 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   add(a["run_id"]);
   add(p.attestation["run_id"]);
   const rounds = new Map<string | number, guard.TailRow>();
+  const matched: (readonly [number, guard.TailRow])[] = [];
   for (const [position, r] of entries) {
     const row = reviewRow(r, { allowFloat: true });
     check(row);
-    if (ownRound(p, row)) rounds.set(runKey(row.run_id) ?? position, row);
+    if (ownRound(p, row)) matched.push([position, row]);
     if (
       !inScope({
         event: "review-round",
@@ -114,6 +115,8 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
       continue;
     for (const k of ["run_id", "worker_run", "selection", "review_run"]) add(r.get(k));
   }
+  for (const [pos, row] of historical(matched, { evidence: roundEvidence }))
+    rounds.set(runKey(row.run_id) ?? pos, row);
   checkBudget(p, [...rounds.values()]);
   scope.checkRanges?.([...rounds.values()], entries);
   const invalidates = guard.createInvalidates({ ...target, targetRunIds: [...runs] });

@@ -1,9 +1,9 @@
 import { pyRepr } from "../../core/policy-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import type { Catalog } from "../../reviewer-selection/entry.ts";
-import { hasFullCoverage } from "../review/coverage.ts";
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
+import * as deltas from "./delta-ranges.ts";
 import type { RC } from "./node-reviews.ts";
 import { authorRuns } from "./review-authors.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
@@ -13,23 +13,11 @@ type Range = { base: string; head: string };
 type Row = rev.Row;
 type Rows = readonly Row[];
 type Git = rev.Git;
+const { hasFullCoverage } = rev;
 const range = (r: Row): Range => ({ base: String(r.base), head: String(r.head) });
 const label = (r: Range) => r.base + ".." + r.head;
 const ancestor = (git: Git, a: string, b: string) =>
   git(["merge-base", "--is-ancestor", a, b]).code === 0;
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-function strict(git: Git): Git {
-  return (args, input) => {
-    const res = git(args, input);
-    try {
-      utf8.decode(res.stdoutBytes);
-    } catch {
-      return defer("non-utf8 git output");
-    }
-    if (res.stderr.includes("\uFFFD")) return defer("non-utf8 git output");
-    return res;
-  };
-}
 const NON_CLEAN = new Set<unknown>(["findings", "regression", "design-gap"]);
 const SPLIT_LINES = pythonRegex(
   String.raw`[^\n\v\f\x1c-\x1e\x85\u2028\u2029]*[\n\v\f\x1c-\x1e\x85\u2028\u2029]|[^\n\v\f\x1c-\x1e\x85\u2028\u2029]+`,
@@ -203,7 +191,7 @@ function inherited(git: Git, rows: Rows, target: Range, start: number, open: Row
 }
 type Match = ReturnType<import("./review-evidence.ts").LandingReviewEvidencePorts["landingReview"]>;
 export function fullRanges(rawRc: RC, rows: Rows, base: string, head: string): Match {
-  const rc: RC = { ...rawRc, git: strict(rawRc.git) };
+  const rc: RC = { ...rawRc, git: deltas.strict(rawRc.git) };
   const target = { base, head };
   type Options = rev.ReviewOptions & { text_only_paths?: string[] };
   const options = rc.pol.lp.options as unknown as Options;
@@ -235,6 +223,10 @@ export function fullRanges(rawRc: RC, rows: Rows, base: string, head: string): M
       else equiv.set(label(old), kind || "equivalent patch");
       return true;
     });
+  if (rows.some(deltas.hasEvidence)) {
+    const lines = reports(text, equiv, target, rc);
+    return deltas.landing(rc, rows, reviews, target, lines);
+  }
   const first = reviews[0];
   if (!first) return stale(rc, rows, target, paths, open);
   const hasFindings = rows.some((r) => NON_CLEAN.has(r.result));
@@ -259,6 +251,9 @@ export function fullRanges(rawRc: RC, rows: Rows, base: string, head: string): M
   );
   const start = last?.[0] ?? first[0];
   const inheritedFindings = inherited(rc.git, rows, target, start, pending);
+  return { reviews, head, inheritedFindings, lines: reports(text, equiv, target, rc) };
+}
+function reports(text: Set<string>, equiv: Map<string, string>, target: Range, rc: RC) {
   const capped = (items: string[]) =>
     rc.a.full === true || items.length <= 10
       ? items
@@ -271,7 +266,7 @@ export function fullRanges(rawRc: RC, rows: Rows, base: string, head: string): M
       [...equiv.keys()].sort().map((k) => "review evidence: " + String(equiv.get(k)) + " " + k),
     ),
   ];
-  return { reviews, head, inheritedFindings, lines };
+  return lines;
 }
 
 export function rebased(rc: RC, [base, head]: readonly [string, string], rows: Rows): string {
@@ -287,13 +282,7 @@ function classify(rc: RC & { catalog: Catalog }, rows: Rows) {
   const runs = authors(p.ref, true, cap);
   if (p.legacyItem) for (const id of authors(p.legacyItem.ref, true, cap)) runs.add(id);
   for (const id of rev.disqualifiedRuns(rows, () => rc.catalog)) runs.add(id);
-  const counts = rev.numberedRounds(rows, options);
-  const excluded = (r: Row) => typeof r.run_id === "string" && runs.has(rev.runKey(r.run_id) ?? "");
-  return rows.map((r, i) => ({
-    ...r,
-    _cap_round: counts[i] ?? 0,
-    _implementer_run: excluded(r),
-  }));
+  return deltas.classifyRows(rc.git, rows, options, runs);
 }
 function checkRecovery(rc: RC, reviews: Match["reviews"], inheritedRows: Rows, target: Range) {
   const options = rc.pol.lp.options as unknown as rev.ReviewOptions;
@@ -326,18 +315,18 @@ function checkRangeObjects(rc: RC, rows: Rows, base: string, head: string): void
   if (rc.pol.lp.options["chain_automatic_merges"] !== false) {
     const shallow = rc.git(["rev-parse", "--is-shallow-repository"]);
     if (shallow.code !== 0 || shallow.text.trim() !== "false") defer("shallow history");
-    for (const r of rows) if (r.head !== head) requireLinear(rc.git, String(r.head), head);
+    for (const r of rows)
+      if (r.head !== head && !deltas.directMerge(rows, r, head))
+        requireLinear(rc.git, String(r.head), head);
   }
 }
 
 // A stale rebase without a matching review still needs Python. Decide before reviews.lock.
-export function checkRanges(context: () => RC & { catalog: Catalog }, input: Row[], a: Row): void {
-  const latest = new Map<string | number, Row>();
-  input.forEach((r, i) => latest.set(rev.runKey(r.run_id) ?? i, r));
-  const rows = [...latest.values()];
-  if (rows.every((r) => r.base === a.base && r.head === a.head)) return;
+export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[], a: Row): void {
+  if (!rows.some(deltas.hasEvidence) && rows.every((r) => r.base === a.base && r.head === a.head))
+    return;
   const rawRc = context();
-  const rc = { ...rawRc, git: strict(rawRc.git) };
+  const rc = { ...rawRc, git: deltas.strict(rawRc.git) };
   if (rows.some((r) => rev.truthy(r.cap_decision))) defer("cap decision");
   if (rows.some((r) => r.ref !== rc.pol.lp.ref || r.base === r.head || !rev.reviewRowShape(r)))
     defer("invalid cross-range");

@@ -28,10 +28,17 @@ function inputRef(a: LandArgs, ref: string): string {
 }
 
 /** `_review_fix_command(a, repo_dir, repo, ref, base, head, delta=, rebase=, resolves=)`. */
-export function reviewFixCommand(a: LandArgs, spec: FixSpec): string {
+export function reviewFixCommand(a: LandArgs, spec: FixSpec, amend?: string): string {
   const { repoDir, repo, ref, base, head, delta, rebase } = spec;
   const args = ["--repo-dir", repoDir, ...(repo === "" ? [] : ["--repo", repo])];
   args.push("--ref", inputRef(a, ref));
+  if (amend !== undefined) {
+    args.push("--run-id", amend);
+    return (
+      orchCommand(a, "review-round", args, ["assets", "catalog", "ledger"]) +
+      spec.resolves.map((run) => " --resolves " + shellQuote(run)).join("")
+    );
+  }
   if (truthy(base)) args.push("--base", text(base));
   if (truthy(head)) args.push("--head", text(head));
   if (truthy(delta)) args.push("--delta-from", text(delta));

@@ -77,6 +77,9 @@ function fixture(t: TestContext, options: string) {
     const read = () =>
       existsSync(receipt) ? (JSON.parse(readFileSync(receipt, "utf8")) as Row) : null;
     const saved = read();
+    for (const name of readdirSync(dir))
+      if (name.startsWith("ledger.jsonl.") && !files.includes(name))
+        rmSync(dir + "/" + name, { force: true, recursive: true });
     const written = readFileSync(ledger, "utf8").slice(before.length);
     rmSync(receipt, { force: true });
     writeFileSync(ledger, before);
