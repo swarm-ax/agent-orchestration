@@ -30,7 +30,32 @@ const implementation = {
 
 export function otherAnswers(proven: (at: number) => Row): HistoryCase[] {
   const rounds = [0, 1, 2].map(proven);
+  const cap = {
+    event: "review-cap",
+    repo,
+    ref: pull,
+    ref_identity: proven(0).ref_identity,
+    decision: "final-review",
+    cap_v1: true,
+    cycle: "cycle-one",
+  };
   return [
+    {
+      name: "other rows: final review already landed",
+      args: [...args, "--run-id", "auto"],
+      rows: [
+        ...rounds,
+        cap,
+        { ...cap, selection: "pick" },
+        { ...cap, selection: "pick", worker_run: "final" },
+        { ...proven(3), run_id: "final", cap_decision: "land" },
+      ],
+    },
+    {
+      name: "other rows: pending final review before the current limit",
+      args,
+      rows: [proven(0), cap],
+    },
     { name: "other rows: shorthand receipt", args, rows: [short] },
     {
       name: "other rows: legacy selection and a routed implementation",
@@ -72,6 +97,18 @@ export function otherDefers(proven: (at: number) => Row): (HistoryCase & { reaso
   const reason = "other rows name the pull request";
   return [
     ...ambiguousPaths(proven, reason),
+    ...["ask", undefined].map((decision) => ({
+      name: "other rows: unsupported cap " + String(decision),
+      args,
+      reason,
+      rows: [{ ...proven(0), event: "review-cap", decision }],
+    })),
+    {
+      name: "other rows: final decision with an uncertain receipt",
+      args,
+      reason,
+      rows: [short, { ...proven(0), event: "review-cap", decision: "final-review" }],
+    },
     {
       name: "other rows: uncertain receipt at cap",
       args,
