@@ -94,3 +94,15 @@ export function supersede(catalog: models.Catalog, rows: Row[]): void {
   const lost = rows.filter((row) => beaten.get(row.id)?.has(bucket(row)) === true);
   for (const row of lost) row.key.splice(-2, 1, 1);
 }
+
+export function sameFamily(stage: 1 | 2 | 3, native: boolean, rt: string): string[] {
+  if (stage === 2 && !native)
+    return [
+      `[note] same-family review: no different-family candidate meets ${rt}; using a different model with fresh context.`,
+    ];
+  if (stage !== 3) return [];
+  const because = native ? "" : `no other model meets ${rt}; `;
+  return [
+    `[note] same-family review (same-model, fresh context): ${because}using the implementer's model in a fresh context.`,
+  ];
+}

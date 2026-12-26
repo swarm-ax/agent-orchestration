@@ -20,7 +20,7 @@ import {
   type Row,
   type Scan,
 } from "./rank.ts";
-import { stageOf, supersede } from "./reviewer-identity.ts";
+import { sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
 import { nextReset, pacing, partitions } from "./reviewer-pacing.ts";
 import { requireDefaults, scores, spendsSpare, viewed, type View } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -244,18 +244,6 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
 
 export const rungOf = (row: Row): string =>
   `${row.provider}:${strip(row.pair.slice(row.pair.indexOf(":") + 1))}@${row.effort}`;
-
-function sameFamily(stage: 1 | 2 | 3, native: boolean, rt: string): string[] {
-  if (stage === 2 && !native)
-    return [
-      `[note] same-family review: no different-family candidate meets ${rt}; using a different model with fresh context.`,
-    ];
-  if (stage !== 3) return [];
-  const because = native ? "" : `no other model meets ${rt}; `;
-  return [
-    `[note] same-family review (same-model, fresh context): ${because}using the implementer's model in a fresh context.`,
-  ];
-}
 
 function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean) {
   const { catalog, resolve, now } = host;
