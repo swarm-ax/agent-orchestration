@@ -264,7 +264,7 @@ class TestRelease(unittest.TestCase):
         return root, remote
 
     def run_release(self, root, publish, fail_pr=False, fail_release=False, overrides=None,
-                    check_fn=repo.run_checks, before_branch_push=None, queue=None, stub=None):
+                    check_fn=repo.run_checks, before_branch_push=None, queue=None, stub=None, wait_seconds=0, **release_options):
         calls, lines = [], []
         def run(argv, cwd):
             calls.append(tuple(argv))
@@ -291,7 +291,7 @@ class TestRelease(unittest.TestCase):
             return repo.sh(argv, cwd)
 
         with patch.object(repo.repo_release, "release_notice_lines", return_value=[]):
-            rc = repo.cmd_release(root, publish, run, check_fn, out=lines.append, wait_seconds=0)
+            rc = repo.cmd_release(root, publish, run, check_fn, out=lines.append, wait_seconds=wait_seconds, **release_options)
         return rc, lines, calls
 
     def test_missing_or_invalid_fragments_block_publish(self):
