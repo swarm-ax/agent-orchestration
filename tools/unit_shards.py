@@ -288,7 +288,7 @@ ENGINE_ENTRY_READERS = {
 
 ENGINE_STANDALONE = {
     ".oxfmtrc.json", ".oxlintrc.json", "README.md", "knip.json",
-    "tooling/guard/", "tooling/parity/",
+    "tooling/discovery-post-tool-use.ts", "tooling/guard/", "tooling/parity/",
     *{f"src/{name}/" for name in (
         "circuit", "commands", "commands-dispatch", "commands-ledger", "commands-plans", "commands-retro",
         "commands-routing", "core", "decision-projection", "escrow", "fleet", "forge-auth", "host",
