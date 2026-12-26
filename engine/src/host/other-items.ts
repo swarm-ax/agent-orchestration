@@ -13,6 +13,40 @@ import { foreignPr, plainForeign } from "./select-history.ts";
 const SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const NAMED = pythonRegex(String.raw`^([a-z0-9_.-]+)#([0-9]+)\Z`, "i");
 const SUFFIXED = pythonRegex(String.raw`^(?:pr-|#)?[0-9]+-[a-z0-9-]+\Z`, "i");
+// Python compares legacy rows through the cap reader only for rounds and decisions.
+const NON_CAP_LEGACY_EVENTS = new Set<unknown>([
+  "select",
+  "select-receipt",
+  "select-floor",
+  "dispatch-check",
+  "dispatch",
+  "dispatch-hold",
+  "dispatch-exempt",
+  "friction",
+  "escalate",
+  "failure",
+  "complete",
+  "implementation",
+  "self-review",
+  "merge-review-chain",
+  "revert",
+  "scope",
+  "plan",
+  "board-nudge",
+  "stalled-tick",
+  "filing",
+  "report",
+  "retro",
+  "retro-upstream",
+  "handback-receipt",
+]);
+
+function selectionNotice(row: Record<string, unknown>): boolean | undefined {
+  if (!plainForeign(row)) return;
+  if (row.event === "review-round" || row.event === "review-cap") return true;
+  return NON_CAP_LEGACY_EVENTS.has(row.event) ? false : undefined;
+}
+
 const SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 // The fields by which Python ties a row to a checkout that holds its commits.
 const RANGE = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
@@ -133,26 +167,19 @@ export function otherItems({
     if (declaredNames().has(own) || tied(row, hasObject)) return undefined;
     return (short?.[1] ?? named?.[2]) === number;
   };
+  const verified = path !== undefined && ref !== undefined && ref.length < 64;
   return (row: Record<string, unknown>, selecting = false): boolean | undefined => {
     const { ref: label, ref_identity: held, event } = row;
     if (typeof label !== "string") return;
     if (selecting && selectRemotes !== undefined && held !== undefined && row.repo !== repo) {
       return isForeign(row) ? foreignPr(row, number, selectRemotes) : undefined;
     }
-    if (event === "review-cap") {
-      if (
-        !selecting ||
-        path === undefined ||
-        ref === undefined ||
-        ref.length >= 64 ||
-        held !== undefined ||
-        !plainForeign(row)
-      )
-        return;
-      return legacyShort(row, label) === true ? true : undefined;
-    }
+    const verifiedSelect = selecting && verified;
+    if (event === "review-cap" && (!verifiedSelect || held !== undefined)) return;
     if (held === undefined) {
       const legacy = legacyShort(row, label);
+      if (legacy === true && verifiedSelect) return selectionNotice(row);
+      if (event === "review-cap") return;
       if (legacy !== undefined) return legacy;
     }
     if (path === undefined || ref === undefined) return;

@@ -263,6 +263,11 @@ const answered: readonly Answered[] = [
     holds: true,
   },
   {
+    name: "another repository's legacy floor has no cap advisory",
+    call: { ref: PULL },
+    rows: [{ ...foreignRound, event: "select-floor" }],
+  },
+  {
     name: "another repository's round under the same number",
     call: { ref: PULL },
     rows: [foreignRound],
@@ -424,12 +429,6 @@ const deferred: readonly Defer[] = [
     name: "a round without an identity",
     rows: rounds(1, "cut-a", LOCAL("cut-a")).map((row) => ({ ...row, ref_identity: undefined })),
     reason: "other rows name the pull request",
-  },
-  {
-    name: "another repository's row with an advisory of its own",
-    call: { ref: PULL },
-    rows: [{ ...foreignRound, event: "select-floor" }],
-    reason: "another repository's row has an advisory of its own",
   },
   {
     name: "a local plan that could move here",

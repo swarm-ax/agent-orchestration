@@ -22,6 +22,7 @@ let writeSeq = 0;
 type Env = Readonly<Record<string, string | undefined>>;
 export type LedgerSummarySpec = {
   readonly strict: true;
+  readonly legacyRefs?: true;
   readonly keptEvents: readonly string[];
   readonly unrankedEvents: readonly string[];
 };
@@ -112,7 +113,12 @@ export function summaryVersion(spec: LedgerSummarySpec): string {
   requireStrict(spec);
   const s = (e: readonly string[]) => [...new Set(e)].sort();
   return sha256(
-    JSON.stringify([LEDGER_SUMMARY_FORMAT, s(spec.keptEvents), s(spec.unrankedEvents)]),
+    JSON.stringify([
+      LEDGER_SUMMARY_FORMAT,
+      s(spec.keptEvents),
+      s(spec.unrankedEvents),
+      spec.legacyRefs === true,
+    ]),
   );
 }
 
@@ -155,8 +161,29 @@ function reducedCachePath(
   return join(dir, `${sha256(canonicalArchivePath(archivePath))}.${version.slice(0, 16)}.json`);
 }
 
-const validRows = (value: unknown, allowed: ReadonlySet<unknown>): value is Row[] =>
-  Array.isArray(value) && value.every((item) => isObj(item) && allowed.has(item.event));
+// Keep unknown legacy events visible to the identity scan, never to ranking.
+export function legacyRef(row: Row): boolean {
+  return (
+    row.event !== "usage" &&
+    row.event !== "gate" &&
+    typeof row.ref === "string" &&
+    row.ref_identity === undefined &&
+    typeof row.repo === "string"
+  );
+}
+
+const validRows = (
+  value: unknown,
+  allowed: ReadonlySet<unknown>,
+  ranked?: ReadonlySet<unknown>,
+): value is Row[] =>
+  Array.isArray(value) &&
+  value.every(
+    (item) =>
+      isObj(item) &&
+      (allowed.has(item.event) ||
+        (ranked !== undefined && !ranked.has(item.event) && legacyRef(item))),
+  );
 
 function computeAnchor(fd: number, size: number): string {
   const length = Math.min(ANCHOR_BYTES, size);
@@ -213,6 +240,7 @@ function parseCachedEntry(
   version: string,
   kept: ReadonlySet<unknown>,
   unranked: ReadonlySet<unknown>,
+  legacy: boolean,
 ): ArchiveSummary | undefined {
   const raw = readCacheJson(cacheFile);
   if (
@@ -223,7 +251,7 @@ function parseCachedEntry(
     !isInt(raw.retained_chars) ||
     typeof raw.strict_invalid !== "boolean" ||
     !validRows(raw.rows, kept) ||
-    !validRows(raw.unranked, unranked)
+    !validRows(raw.unranked, unranked, legacy ? kept : undefined)
   )
     return undefined;
   const { rows, unranked: aside, line_count, strict_invalid, retained_chars } = raw;
@@ -262,6 +290,7 @@ function lineNeedsSlowParse(line: string): boolean {
 }
 
 type FilterSets = {
+  legacy: boolean;
   kept: ReadonlySet<unknown>;
   unranked: ReadonlySet<unknown>;
   all: ReadonlySet<string>;
@@ -284,7 +313,10 @@ function processLine(block: Buffer, from: number, to: number, f: FilterSets, acc
     return;
   }
   if (!isObj(value)) acc.strict_invalid = true;
-  else if (slow && (f.kept.has(value.event) || f.unranked.has(value.event))) {
+  else if (
+    (slow && (f.kept.has(value.event) || f.unranked.has(value.event))) ||
+    (f.legacy && legacyRef(value))
+  ) {
     acc.retained_chars += text.length;
     (f.kept.has(value.event) ? acc.rows : acc.unranked).push(value);
   }
@@ -351,10 +383,17 @@ export function loadArchiveSummary(
         ? cachePathForArchive(archivePath, env)
         : undefined;
     if (cacheFile !== undefined) {
-      const cached = parseCachedEntry(cacheFile, key, version, kept, unranked);
+      const cached = parseCachedEntry(
+        cacheFile,
+        key,
+        version,
+        kept,
+        unranked,
+        spec.legacyRefs === true,
+      );
       if (cached !== undefined) return { archivePath, summary: cached, hit: true };
     }
-    const f: FilterSets = { kept, unranked, all: allNames };
+    const f: FilterSets = { legacy: spec.legacyRefs === true, kept, unranked, all: allNames };
     const summary: ArchiveSummary = { key, version, ...summarizeFd(fd, f) };
     options.afterRead?.();
     const after = fs.fstatSync(fd, { bigint: true });

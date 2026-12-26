@@ -12,6 +12,7 @@ import {
 } from "../commands/ledger/reader.ts";
 import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import {
+  legacyRef,
   loadArchiveSummaries,
   persistArchiveSummaries,
   type LedgerSummarySpec,
@@ -69,6 +70,7 @@ const ASIDE = new Set<unknown>(UNRANKED);
 const SUMMARY_SPEC: LedgerSummarySpec = {
   strict: true,
   keptEvents: EVENTS,
+  legacyRefs: true,
   unrankedEvents: UNRANKED,
 };
 const failDefer = (_kind: ReadFailure, reason: string): never => deferNow(reason);
@@ -111,13 +113,13 @@ function readRows(
   const hold = retention();
   hold(batch.retained_chars);
   const { rows, unranked } = batch;
-  const keeps = (event: unknown): boolean => KEPT.has(event) || ASIDE.has(event);
+  const keeps = (event: unknown): boolean => event !== "usage" && event !== "gate";
   const consume = (lines: Iterable<string>) => {
     for (const text of lines) {
       const row = parseEntryLine(text, true, direct ? undefined : keeps);
       if (row === undefined) continue;
       const event = row["event"];
-      if (!keeps(event)) continue;
+      if (!KEPT.has(event) && !ASIDE.has(event) && !legacyRef(row)) continue;
       hold(text.length);
       (KEPT.has(event) ? rows : unranked).push(row);
     }
