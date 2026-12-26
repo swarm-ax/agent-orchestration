@@ -4,11 +4,10 @@ import { resolve } from "node:path";
 import { requireNoPlanTransfer } from "../commands-routing/select-subject.ts";
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { repoOf, toplevel } from "../commands/ledger/log-repo.ts";
-import { ledgerLines } from "../commands/ledger/reader.ts";
-import { parseJson } from "../commands/selection/io.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
+import type { DispatchLedgerView } from "./dispatch-ledger.ts";
 
 const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const PLAIN_REF = pythonRegex(String.raw`^#?[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9._])?\Z`);
@@ -25,7 +24,7 @@ const SCOPE_REFUSAL = "pass the same --ref and repository used for select";
 type ScopeReceipt = {
   row: Readonly<Record<string, unknown>>;
   assets: YamlMap;
-  ledger: string;
+  view: DispatchLedgerView;
 };
 
 type ScopeEnv = {
@@ -114,16 +113,14 @@ function implementationRow(entry: Record<string, unknown>): Record<string, unkno
 }
 
 function scanScopeLedger(
-  ledger: string,
+  view: DispatchLedgerView,
   receiptRunId: unknown,
   ref: string,
 ): Record<string, unknown>[] {
+  if (view.malformed !== 0) defer("ledger line needs Python");
   const matches = refMatcher(ref);
   const implementations: Record<string, unknown>[] = [];
-  for (const { text } of ledgerLines(ledger, {})) {
-    const entry = parseJson(text) as Record<string, unknown> | null;
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry))
-      defer("ledger line needs Python");
+  for (const { row: entry } of view.entries) {
     if (entry.event === "identity-correction") defer("identity corrections need Python");
     if (ignoredEvent(entry) || isPlainReceiptRow(entry, receiptRunId)) continue;
     if (entry.event === "select-receipt" && entry.run_id === receiptRunId)
@@ -144,7 +141,7 @@ function checkShorthandScope(
   accepted: ScopeReceipt,
   env: ScopeEnv,
 ): ShorthandScopeDecision {
-  const { row, assets, ledger } = accepted;
+  const { row, assets, view } = accepted;
   if (row.exact_shorthand !== true) return { status: "allow" };
   if (!PLAIN_REF.test(ref) || FLATTENED_ROUTE.test(ref)) defer("ref spelling needs Python");
   if ((row.base ?? null) !== null || (row.head ?? null) !== null) defer("a final range receipt");
@@ -162,7 +159,7 @@ function checkShorthandScope(
     realpathSync.native(resolve(env.cwd, env.repoRoot))
   )
     defer("checkout root needs Python");
-  const implementations = scanScopeLedger(ledger, row.run_id, ref);
+  const implementations = scanScopeLedger(view, row.run_id, ref);
   if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
   if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
   const aliases = repoAliases(assets);

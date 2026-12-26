@@ -15,7 +15,7 @@ import test from "node:test";
 
 import { cachePathForArchive } from "../host/ledger-cache.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import { runDispatchCheck, type DispatchEnv, type DispatchResult } from "./entry.ts";
+import { runDispatchCheck, type DispatchEnv } from "./entry.ts";
 import {
   flags,
   identity,
@@ -31,18 +31,7 @@ import {
   type Sandbox,
 } from "./verdict-harness.process.test.ts";
 
-type Hooks = {
-  beforeLock?: (attempt: number) => void;
-  insideLock?: (attempt: number) => void;
-  onReload?: (attempt: number, serialized: boolean) => void;
-  onLedgerRead?: (insideLock: boolean) => void;
-};
-
-const runHooked = runDispatchCheck as (
-  argv: readonly string[],
-  env: DispatchEnv,
-  hooks?: Hooks,
-) => DispatchResult;
+const runHooked = runDispatchCheck;
 
 function withBox<T>(spec: Case, body: (box: Sandbox, dispatchEnv: DispatchEnv) => T): T {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "e3-journal-lock-")));
@@ -110,8 +99,23 @@ void test("E3 pre-lock read: disjoint ledger and git writes incur 0 reloads and 
     { event: "stalled-tick", ts: NOW, repo: "r" },
     { event: "board-nudge", ts: NOW, repo: "r" },
     { event: "runtime-evidence", ts: NOW, repo: "r" },
-    round({ repo: "other", ref: "github.com/other/x#99", run_id: "other-99" }),
-    round({ repo: "r", ref: "github.com/o/r#99", run_id: "same-99" }),
+    round({
+      repo: "other",
+      ref: "github.com/other/x#99",
+      run_id: "other-99",
+      ref_identity: {
+        ...identity,
+        repo_path: "other/x",
+        item_id: "99",
+        proof: { fetch: "github.com/other/x" },
+      },
+    }),
+    round({
+      repo: "r",
+      ref: "github.com/o/r#99",
+      run_id: "same-99",
+      ref_identity: { ...identity, item_id: "99" },
+    }),
   );
   const argv = flags();
   const res = withBox({ name: "disjoint", ledger: lines(receipt()) }, (box, env) => {

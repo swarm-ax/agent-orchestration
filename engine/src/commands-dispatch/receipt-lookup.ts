@@ -5,10 +5,17 @@ import { parseJson, readAssets, readPolicy } from "../commands/selection/io.ts";
 import { parseField } from "../commands/selection/policy-fields.ts";
 import { preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import {
+  createReadJournal,
+  loadDispatchLedger,
+  watchDispatchInputs,
+  type DispatchLedgerView,
+  type LedgerEntry,
+  type ReadJournal,
+} from "./dispatch-ledger.ts";
 import { requireNoPause } from "./pause-check.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
-import { type Entry, receiptEntries } from "./receipt-rows.ts";
-import { deferNow, type DispatchEnv } from "./result.ts";
+import { deferNow, type DispatchEnv, type DispatchHooks } from "./result.ts";
 
 const roles = ["implementer", "reviewer", "orchestrator"];
 const complexities = ["trivial", "standard", "hard", "frontier"];
@@ -174,15 +181,17 @@ function ttlHours(assets: YamlMap, path: string): number {
 }
 
 /** A bound `select` row matching the receipt's `run_id`. */
-export type BoundSelect = { row: Fields; line: string };
+export type BoundSelect = { row: Fields; line: string | undefined };
 
-/** A receipt Python accepts, with its ledger line. */
+/** A receipt Python accepts, with its ledger line (when active) and pre-lock journal view. */
 export type Accepted = {
   row: Fields;
-  line: string;
+  line: string | undefined;
   assets: YamlMap;
   assetsPath: string;
   ledger: string;
+  view: DispatchLedgerView;
+  journal: ReadJournal;
   /** The existing `select` row carrying `worker_run`, when unique. */
   bound?: BoundSelect;
   /** Total `select` rows sharing `run_id` with this receipt. */
@@ -190,7 +199,7 @@ export type Accepted = {
 };
 
 function lookup(
-  ledger: Entry[],
+  ledger: readonly LedgerEntry[],
   selection: string,
   ttl: () => number,
   now: number,
@@ -200,7 +209,7 @@ function lookup(
   const receipts = entries.filter((entry) => get(entry.row, "event") === "select-receipt");
   const [only] = receipts;
   if (receipts.length !== 1 || only === undefined) return notUnique;
-  const receipt = parseJson(only.line);
+  const receipt = only.text !== undefined ? parseJson(only.text) : only.row;
   if (!isObject(receipt)) return deferNow("receipt row needs Python");
   const stamp = stampTime(get(receipt, "ts"), false);
   if (!validReceipt(receipt)) return badReceipt;
@@ -210,10 +219,12 @@ function lookup(
     const hours = ttl();
     if (now < stamp || now - stamp >= hours * 3_600_000) return staleReceipt;
   }
-  const bound = boundRows.length === 1 ? boundRows[0] : undefined;
+  const boundEntry = boundRows.length === 1 ? boundRows[0] : undefined;
+  const bound =
+    boundEntry === undefined ? undefined : { row: boundEntry.row, line: boundEntry.text };
   return {
     row: receipt,
-    line: only.line,
+    line: only.text,
     selectCount: selects.length,
     ...(bound === undefined ? {} : { bound }),
   };
@@ -240,6 +251,22 @@ export function prepareReceiptInput(
   return { assetsPath, home, ledger, now };
 }
 
+export function openDispatchJournal(
+  prepared: ReturnType<typeof prepareReceiptInput>,
+  env: DispatchEnv,
+  observed?: string,
+): ReadJournal {
+  const journal = createReadJournal();
+  watchDispatchInputs(journal, {
+    assetsPath: prepared.assetsPath,
+    cwd: env.cwd,
+    repoRoot: env.repoRoot,
+    plansDir: `${prepared.home}/plans`,
+    ...(observed === undefined ? {} : { observed }),
+  });
+  return journal;
+}
+
 export function receiptAssets(env: DispatchEnv, assetsPath: string): YamlMap {
   requireQuietPolicy(env.repoRoot);
   const assets = readAssets(assetsPath);
@@ -254,11 +281,20 @@ export function readReceipt(
   input: Selection,
   prepared: ReturnType<typeof prepareReceiptInput>,
   assets: YamlMap,
+  journal: ReadJournal,
+  env: DispatchEnv,
+  insideLock = false,
+  hooks?: DispatchHooks,
 ): string | Accepted {
   const { assetsPath, home, ledger, now } = prepared;
   requireNoPause(`${home}/plans`, input.ref);
-  const entries = receiptEntries(ledger, input.selection);
+  hooks?.onLedgerRead?.(insideLock);
+  const view = loadDispatchLedger(journal, ledger, env.env);
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
-  const found = lookup(entries, input.selection, () => ttlHours(assets, assetsPath), now);
-  return typeof found === "string" ? found : { ...found, assets, assetsPath, ledger };
+  if (!isRunId(input.selection)) return badSelection;
+  if (view.malformed === 2) deferNow("ledger line needs Python");
+  const found = lookup(view.entries, input.selection, () => ttlHours(assets, assetsPath), now);
+  return typeof found === "string"
+    ? found
+    : { ...found, assets, assetsPath, ledger, view, journal };
 }

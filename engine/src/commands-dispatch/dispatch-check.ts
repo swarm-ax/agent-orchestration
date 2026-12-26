@@ -3,11 +3,17 @@ import { helpText } from "../commands/shared/help.ts";
 import { expectedRefusal, pristine } from "./expected-refusal.ts";
 import { exclusiveObservation, normalizeObserved } from "./observed.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
-import { prepareReceiptInput, readReceipt, receiptAssets } from "./receipt-lookup.ts";
+import {
+  openDispatchJournal,
+  prepareReceiptInput,
+  readReceipt,
+  receiptAssets,
+} from "./receipt-lookup.ts";
 import {
   action,
   deferNow,
   type DispatchEnv,
+  type DispatchHooks,
   type DispatchResult,
   flagValue,
   guarded,
@@ -17,7 +23,7 @@ import {
 } from "./result.ts";
 import { shorthandScope } from "./shorthand-scope.ts";
 import { finalCheckout, finalFlags } from "./verdict-range.ts";
-import { runVerdict } from "./verdict.ts";
+import { runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [
   "--worker-run",
@@ -47,7 +53,11 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
     deferNow("a service tier other than default");
 }
 
-function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): DispatchResult {
+function selectionRefusal(
+  args: ReturnType<typeof readArgs>,
+  env: DispatchEnv,
+  hooks?: DispatchHooks,
+): DispatchResult {
   const ref = flagValue(args, "--ref");
   const selection = flagValue(args, "--selection");
   if (args.positionals.length > 0 || ref === undefined || selection === undefined)
@@ -66,27 +76,39 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   };
   const prepared = prepareReceiptInput(input, env);
   const checkout = finalCheckout(args, env);
-  let found: ReturnType<typeof readReceipt>;
-  let file: ReturnType<typeof normalizeObserved>;
-  try {
-    const assets = receiptAssets(checkout, prepared.assetsPath);
-    file = normalizeObserved(args, checkout, assets, prepared.assetsPath);
-    found = readReceipt(input, prepared, assets);
-  } catch (error) {
-    if (isDeferral(error)) throw error;
-    return deferNow("receipt state needs Python");
-  }
-  if (typeof found === "string") return handled(1, [action(found)]);
-  if (found.row.role === "orchestrator") deferNow("orchestrator receipt");
-  if (!args.flags.has("--final-review")) {
-    const scoped = shorthandScope(ref, found, checkout);
-    if (scoped.status === "defer") deferNow(scoped.reason);
-    if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
-  }
-  return runVerdict(args, found, checkout, file);
+  const rawObs = flagValue(args, "--observed");
+  const loadAttempt = (insideLock: boolean): LoadedAttempt | DispatchResult => {
+    const attemptArgs = { flags: new Map(args.flags), positionals: args.positionals };
+    let found: ReturnType<typeof readReceipt>;
+    let file: ReturnType<typeof normalizeObserved>;
+    try {
+      const journal = openDispatchJournal(prepared, checkout, rawObs);
+      const assets = receiptAssets(checkout, prepared.assetsPath);
+      file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
+      found = readReceipt(input, prepared, assets, journal, checkout, insideLock, hooks);
+    } catch (error) {
+      if (isDeferral(error)) throw error;
+      return deferNow("receipt state needs Python");
+    }
+    if (typeof found === "string") return handled(1, [action(found)]);
+    if (found.row.role === "orchestrator") deferNow("orchestrator receipt");
+    if (!attemptArgs.flags.has("--final-review")) {
+      const scoped = shorthandScope(ref, found, checkout);
+      if (scoped.status === "defer") deferNow(scoped.reason);
+      if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
+    }
+    return { args: attemptArgs, accepted: found, file };
+  };
+  const first = loadAttempt(false);
+  if ("status" in first) return first;
+  return runVerdict(first, checkout, loadAttempt, hooks);
 }
 
-export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {
+export function runDispatchCheck(
+  argv: readonly string[],
+  env: DispatchEnv,
+  hooks?: DispatchHooks,
+): DispatchResult {
   if (blankPathOption(argv, ["--assets", "--catalog", "--ledger", "--repo-dir"]))
     return { status: "defer", reason: "blank path needs Python" };
   const help = helpText("dispatch-check", argv);
@@ -94,7 +116,7 @@ export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): Dis
   return guarded(() => {
     const valued = ["--ref", "--expected", "--selection", "--ledger", "--now", ...observation];
     const args = readArgs(argv, [...valued, ...finalFlags], ["--resumed", "--final-review"]);
-    if (args.flags.has("--selection")) return selectionRefusal(args, env);
+    if (args.flags.has("--selection")) return selectionRefusal(args, env, hooks);
     if ([...args.flags.keys()].some((name) => name !== "--ref" && name !== "--expected"))
       deferNow("an observation records a gate");
     const ref = flagValue(args, "--ref");

@@ -1,14 +1,13 @@
 // What keeps the verdict a first, unheld bind of a reviewer receipt: Python answers for any doubt
 // about the pull request's rows, a held dispatch or a bound receipt.
 import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts";
-import { ledgerLines } from "../commands/ledger/reader.ts";
-import { parseJson } from "../commands/selection/io.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
+import { rowToPyObject } from "./dispatch-ledger.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
-import { checkRetro, underRetroLock } from "./verdict-retro.ts";
+import { buildDispatchInvalidates, checkRetroEntries, underRetroLock } from "./verdict-retro.ts";
 import {
   localSubjectOf,
   PULL,
@@ -19,7 +18,7 @@ import {
   type Subject,
 } from "./verdict-subject.ts";
 
-export { checkRetro, underRetroLock };
+export { buildDispatchInvalidates, checkRetroEntries, underRetroLock };
 export type WorkerRole = "reviewer" | "implementer";
 export type BoundGuard = { workerRun: string };
 
@@ -91,8 +90,8 @@ export function requireWorker(
   receipt: PyObject;
   run: string;
   bound?: BoundGuard;
-  ancestry?: ReturnType<typeof selectAncestors>;
-  ancestryTip?: { value?: string };
+  ancestry: ReturnType<typeof selectAncestors>;
+  ancestryTip: { value?: string };
 } {
   const { row } = accepted;
   const role = row.role;
@@ -113,21 +112,21 @@ export function requireWorker(
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
   const ancestryTip: { value?: string } = {};
-  const ancestry =
-    range === undefined
-      ? undefined
-      : selectAncestors(
-          { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") },
-          accepted.assets,
-          () => ancestryTip.value,
-        );
+  const ancestry = selectAncestors(
+    { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") },
+    accepted.assets,
+    () => ancestryTip.value,
+  );
   const subject =
     PULL.exec(ref) !== null
-      ? subjectOf(ref, repo, accepted.assets, where, ancestry?.evidence)
+      ? subjectOf(ref, repo, accepted.assets, where, ancestry.evidence)
       : localSubjectOf(ref, repo, accepted.assets, where);
   if (prior !== undefined && !sameIdentity(prior.row.ref_identity, subject.identity))
     deferNow("receipt already bound");
-  const receipt = pyJsonLoads(accepted.line) as PyObject;
+  const receipt =
+    accepted.line !== undefined
+      ? (pyJsonLoads(accepted.line) as PyObject)
+      : rowToPyObject(accepted.row);
   const bound = prior === undefined ? undefined : { workerRun: prior.row.worker_run as string };
   return {
     role,
@@ -135,7 +134,8 @@ export function requireWorker(
     receipt,
     run,
     ...(bound === undefined ? {} : { bound }),
-    ...(ancestry === undefined ? {} : { ancestry, ancestryTip }),
+    ancestry,
+    ancestryTip,
   };
 }
 
@@ -198,20 +198,11 @@ export type Scan = {
   other: boolean;
 };
 
-/** A ledger row as parsed, and its line when the caller read the file. */
-export type Source = { row: unknown; text?: string };
-
-/** The rows of the ledger file, read as they are needed. */
-export function* fileRows(ledger: string, only: { events?: readonly string[] }): Generator<Source> {
-  for (const { text } of ledgerLines(ledger, only)) yield { row: parseJson(text), text };
-}
+/** A ledger row as parsed, and its line when the caller read the file live. */
+export type Source = { row: unknown; text?: string | undefined };
 
 function parsedRow({ row, text }: Source): PyObject {
-  const written = text ?? JSON.stringify(row);
-  // `parseJson` keeps a float apart, which a parsed row cannot be written back from.
-  if (text === undefined && written.includes(String.raw`\u0000float`))
-    deferNow("a float in a review round needs Python");
-  return pyJsonLoads(written) as PyObject;
+  return text !== undefined ? (pyJsonLoads(text) as PyObject) : rowToPyObject(row);
 }
 
 function validBoundRow(
@@ -316,25 +307,17 @@ export function scanItem(
   return { rounds, round, other: passed.size > (round ? 1 : 0) };
 }
 
-/** Runs before the first byte, like `requireFreshPull`: the ancestors read must still hold. */
-export function requireSameAncestry(
-  ancestry: ReturnType<typeof selectAncestors> | undefined,
-): void {
-  if (ancestry?.unchanged() === false) deferNow("Git ancestry changed during dispatch");
-}
-
-/** `scanItem` for a dispatch that must also be under its cap. Returns `round`. */
+/** `scanItem` over preloaded entries for a dispatch that must also be under its cap. */
 export function requireFreshPull(
-  ledger: string,
+  entries: Iterable<Source>,
   run: unknown,
   subject: Subject,
   budget?: BudgetOptions,
-  only: { events?: readonly string[] } = {},
   bound?: BoundGuard,
-): boolean {
-  const { rounds, round } = scanItem(fileRows(ledger, only), run, subject, undefined, true, bound);
+): { rounds: PyObject[]; round: boolean } {
+  const { rounds, round } = scanItem(entries, run, subject, undefined, true, bound);
   // A copy: natively an outcome item shares the two-key shape, and a narrowed subject would be one.
   if (budget !== undefined)
     requireUnderCap(rounds, { repo: subject.repo, ref: subject.ref }, budget);
-  return round;
+  return { rounds, round };
 }

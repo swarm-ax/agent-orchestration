@@ -1,3 +1,11 @@
+/** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
+export type DispatchHooks = {
+  beforeLock?: (attempt: number) => void;
+  insideLock?: (attempt: number) => void;
+  onReload?: (attempt: number, serialized: boolean) => void;
+  onLedgerRead?: (insideLock: boolean) => void;
+};
+
 /** Inputs the caller resolves once; nothing here reads the process environment. */
 export { Defer } from "../commands/review/report-text.ts";
 export type DispatchEnv = {

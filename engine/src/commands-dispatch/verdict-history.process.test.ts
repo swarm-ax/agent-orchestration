@@ -123,7 +123,6 @@ await runCases([
       writeFileSync(join(work, "..", "attributes"), "AGENTS.md -diff\n");
     },
     ledger: row("work"),
-    defers: true,
   },
   {
     name: "an old policy with a NUL byte",
@@ -132,7 +131,6 @@ await runCases([
       commit("AGENTS.md", `${policy("old")}\0\n`);
       commit("AGENTS.md", policy("r"));
     },
-    defers: true,
   },
   {
     name: "a history without the row's name, from a subdirectory",

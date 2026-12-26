@@ -11,6 +11,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   unlinkSync,
   writeFileSync,
   writeSync,
@@ -20,7 +21,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { cleanRef } from "../projection/clean-ref.ts";
-import { runDispatchCheck, type DispatchEnv, type DispatchResult } from "./entry.ts";
+import { runDispatchCheck, type DispatchEnv } from "./entry.ts";
 import {
   assets,
   flags,
@@ -37,18 +38,7 @@ import {
   type Sandbox,
 } from "./verdict-harness.process.test.ts";
 
-type Hooks = {
-  beforeLock?: (attempt: number) => void;
-  insideLock?: (attempt: number) => void;
-  onReload?: (attempt: number, serialized: boolean) => void;
-  onLedgerRead?: (insideLock: boolean) => void;
-};
-
-const runHooked = runDispatchCheck as (
-  argv: readonly string[],
-  env: DispatchEnv,
-  hooks?: Hooks,
-) => DispatchResult;
+const runHooked = runDispatchCheck;
 
 function withBox<T>(spec: Case, body: (box: Sandbox, dispatchEnv: DispatchEnv) => T): T {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "e3-journal-mut-")));
@@ -76,7 +66,7 @@ void test("L1/L3/L6: truncate-to-0, truncate+regrow+usage, and prefix rewrite+us
     const out = runHooked(flags(), env, {
       onReload: (a) => reloads.push(a),
       insideLock: (a) => {
-        if (a === 0) ftruncateSync(ledger, 0);
+        if (a === 0) truncateSync(ledger, 0);
       },
     });
     assert.ok(reloads.length >= 1, "L1 must invalidate journal");
@@ -117,8 +107,9 @@ void test("L1/L3/L6: truncate-to-0, truncate+regrow+usage, and prefix rewrite+us
     assert.equal(r3.stdout, py.stdout);
   });
 
-  // L6: in-place prefix rewrite (same inode) + usage append -> reloads & defers (corrupted prefix).
-  withBox({ name: "L6", ledger: lines(receipt()) }, (box, env) => {
+  // L6: in-place prefix rewrite (same inode) + usage append -> reloads & matches Python.
+  const corrupted = "X" + lines(receipt()).slice(1) + usageRow;
+  const r6 = withBox({ name: "L6", ledger: lines(receipt()) }, (box, env) => {
     const ledger = join(box.home, "ledger.jsonl");
     const reloads: number[] = [];
     const out = runHooked(flags(), env, {
@@ -135,12 +126,22 @@ void test("L1/L3/L6: truncate-to-0, truncate+regrow+usage, and prefix rewrite+us
       },
     });
     assert.ok(reloads.length >= 1, "L6 must invalidate journal");
-    assert.equal(out.status, "defer");
+    return out;
+  });
+  withBox({ name: "L6-py", ledger: corrupted }, (pyBox) => {
+    const py = pyBox.python(flags());
+    assert.equal(r6.status, "handled");
+    assert.equal(r6.exitCode, py.status);
+    assert.equal(r6.stdout, py.stdout);
   });
 });
 
 void test("L15/L8/relevant writes: malformed tail, rotation, cap hit, and retro hold invalidate", () => {
-  const cases: { name: string; role?: "implementer"; mutate: (box: Sandbox, ledger: string) => void }[] = [
+  const cases: {
+    name: string;
+    role?: "implementer";
+    mutate: (box: Sandbox, ledger: string) => void;
+  }[] = [
     {
       name: "malformed 4301-digit integer in tail",
       mutate: (_b, ledger) => appendFileSync(ledger, `{"event":"usage","n":${"9".repeat(4301)}}\n`),
@@ -295,7 +296,10 @@ void test("final-review git ref and remote mutations under lock invalidate journ
         ledger,
         lines(receipt({ base, head, review_families: ["claude"] }), ...rounds(3), capRow),
       );
-      const argv = [...flags({ "--base": base, "--head": head, "--repo-dir": "." }), "--final-review"];
+      const argv = [
+        ...flags({ "--base": base, "--head": head, "--repo-dir": "." }),
+        "--final-review",
+      ];
       const reloads: number[] = [];
       const before = readFileSync(ledger, "utf8");
       const res = runHooked(argv, env, {
