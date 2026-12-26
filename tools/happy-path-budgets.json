@@ -42,7 +42,8 @@
     "retro-confirm-fix": 3,
     "land-retire-advice": 3,
     "dirty-tree-manifest-bind": 2,
-    "land-check-interleaved-usage": 2
+    "land-check-interleaved-usage": 2,
+    "review-round-unaffected-tail": 1
   },
   "notes": {
     "child-approval-routing": "Compares coordinator routing with the unchanged owner route.",
@@ -81,6 +82,7 @@
     "land-retire-advice": "Records review, prepares landing, and advises safe retirement after merge.",
     "dirty-tree-manifest-bind": "Records a clean dirty-tree review and lands after committing the exact same working tree without another reviewer turn.",
     "land-check-interleaved-usage": "Checks landing on a ledger with interleaved usage rows and confirms malformed usage rows still report the exact line number.",
-    "land-check-unaffected-tail": "Checks landing on a ledger containing unrelated-PR rows via the pre-lock snapshot path (mid-flight concurrent delta verification is covered by unit tests)."
+    "land-check-unaffected-tail": "Checks landing on a ledger containing unrelated-PR rows via the pre-lock snapshot path (mid-flight concurrent delta verification is covered by unit tests).",
+    "review-round-unaffected-tail": "Records a review round on a ledger containing unrelated-PR rows via pre-lock snapshot preloading (mid-flight concurrent deltas are covered by unit tests)."
   }
 }

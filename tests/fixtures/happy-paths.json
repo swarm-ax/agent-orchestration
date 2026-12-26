@@ -712,6 +712,9 @@
       "steps": {
         "land-check-unaffected-tail": [
           {"orch": ["land-check", "--repo", "checkout", "--risk", "low", "--available", "pool-a:engine-a,pool-b:engine-b", "--ref", "EX-2019", "--ledger", "unaffected-tail.jsonl", "--catalog", "catalog.yaml"], "response": "action: land now"}
+        ],
+        "review-round-unaffected-tail": [
+          {"orch": ["review-round", "--repo-dir", "checkout", "--base", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "--head", "8b2baffcf985433d537d542586eebc51d4c7d637", "--run-id", "h1b-hp-r1", "--result", "clean", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a", "--evidence", "checks:green", "--ref", "EX-2020", "--ledger", "unaffected-tail.jsonl", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--now", "2026-11-20T21:00:00Z"], "response": "action: review complete"}
         ]
       }
     }

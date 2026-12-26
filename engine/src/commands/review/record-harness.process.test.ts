@@ -98,7 +98,7 @@ core._repo_identity.checkout_identity = lambda core, root, **kwargs: note(
     "checkoutIdentity", set(state["names"]), kwargs["revision"])
 core._repo_identity.ref_rows = ref_rows_stub
 core._ledger._refs.decorate = decorate_stub
-cap.refresh_locked_scope = lambda core: note("refresh", False)
+cap.refresh_locked_scope = lambda core, _inv=None: note("refresh", False)
 cap.redesign_rounds = lambda core, path, assets, repo, ref: note("redesignRounds", copy.deepcopy(state["redesign"]))
 adjudicate = mod("orch_review_adjudicate")
 adjudicate.prepare_adjudications = lambda core, a, path, root, row, previous, options, snapshot, runs, retry: failed(
@@ -124,16 +124,18 @@ def record_op(path, record, rebase, merge, options, adjudicate, self_limit, st):
     # The CLI always sets both coordinates; an absent one reads as None.
     given = st["coordinates"]
     args._coordinates = types.SimpleNamespace(base=given.get("base"), head=given.get("head"))
+    def norm(c):
+        return c[1:3] + c[:1] + c[3:] if len(c) >= 3 and c[0][0] == "checkoutIdentity" and c[1][0] == "lock" and c[2] == ["refresh"] else list(c)
     try:
         n, effective, ci, report, written, fix_round = rounds._record_review(
             core, path, record, datetime.datetime(2026, 1, 1, 12, 30, 45), self_limit, st["aliases"], "/repo",
             rebase_from=rebase, merge_from=merge, catalog=None, assets=None, options=options, command_args=args,
             retry=retry)
     except ValueError as exc:
-        return ["invalid", str(exc), list(calls), text(path)]
+        return ["invalid", str(exc), norm(calls), text(path)]
     snapshot, total, rung = report
     return ["recorded", n, effective, list(ci), [snapshot and list(snapshot), total, rung], written, fix_round,
-            list(calls), text(path), record]
+            norm(calls), text(path), record]
 
 OPS = {"record": record_op}
 `;
