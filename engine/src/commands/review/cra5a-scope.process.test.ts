@@ -34,7 +34,7 @@ function setup() {
       assert.deepEqual(readFileSync(tsLedger), before);
       if (!allowGit) assert.equal(gitCalls().length, calls);
     } else {
-      assert.equal(py.rc, 0, py.stdout);
+      assert.equal(py.rc, args.includes("--cap") ? 3 : 0, py.stdout);
       assert.equal(result.status, "handled", JSON.stringify(result));
       assert.equal(result.exitCode, py.rc);
       assert.equal(result.stdout, py.stdout);
@@ -133,34 +133,54 @@ for (const mode of ["self", "cap", "range", "unrelated"]) {
     }
   });
 }
-for (const kind of ["unverified", "namespace", "valid"]) {
+for (const ref of ["PR 1", "PR-1", "#1", "1"]) {
+  void test("ID16 numbered local history " + ref, () => {
+    const { seed, compare } = setup();
+    seed(ref);
+    const py = compare(ref === "PR 1" ? "PR-1" : ref, self, "local ref collision");
+    if (ref === "PR 1") assert.ok(py.stdout.includes("shadow=unresolved"), py.stdout);
+  });
+}
+void test("ID16 numbered local history without identity", () => {
+  const { tsLedger, compare } = setup();
+  writeFileSync(
+    tsLedger,
+    json({ event: "self-review", repo: "widget", ref: "PR-1", run_id: "p1" }),
+  );
+  compare("PR-1", self, "local ref collision");
+});
+for (const kind of [
+  "namespace",
+  "external",
+  "extra",
+  "version",
+  "kind",
+  "local_id",
+  "null",
+  "valid",
+  "legacy",
+]) {
   void test("ID16 local identity " + kind, (t) => {
     pinUuid(t);
     const { tsLedger, seed, compare } = setup();
-    if (kind === "valid") seed("PR-1");
-    else if (kind === "unverified") seed("PR 1");
-    else
-      writeFileSync(
-        tsLedger,
-        json({
-          event: "self-review",
-          repo: "widget",
-          ref: "PR-1",
-          run_id: "p1",
-          ref_identity: {
-            version: 1,
-            kind: "local",
-            namespace: "other",
-            local_id: "PR-1",
-            external: "unverified",
-          },
-        }),
-      );
-    const py = compare("PR-1", self, kind === "valid" ? undefined : "local ref collision");
-    assert.ok(
-      py.stdout.includes(kind === "valid" ? "self-review: 2/2" : "shadow=unresolved"),
-      py.stdout,
-    );
+    const ref = "feat-x";
+    seed(ref);
+    const id = { version: 1, kind: "local", namespace: "widget", local_id: ref };
+    const row = JSON.parse(readFileSync(tsLedger, "utf8")) as Record<string, unknown>;
+    assert.deepEqual(row.ref_identity, id);
+    if (kind === "legacy") delete row.ref_identity;
+    else if (kind !== "valid")
+      row.ref_identity =
+        kind === "null" ? null : { ...id, [kind]: kind === "external" ? "unverified" : "other" };
+    writeFileSync(tsLedger, json(row));
+    if (kind === "valid" || kind === "legacy") {
+      const py = compare(ref, self);
+      assert.ok(py.stdout.includes("self-review: 2/2"), py.stdout);
+      compare(ref, ["--cap"]);
+    } else {
+      const py = compare(ref, self, "local ref collision");
+      if (kind === "namespace") assert.ok(py.stdout.includes("shadow=distinct"), py.stdout);
+    }
   });
 }
 for (const label of ["pr_1", "PR 001", "pr#1", "item"]) {
