@@ -1,0 +1,597 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join, posix, resolve } from "node:path";
+import test from "node:test";
+
+import fc from "fast-check";
+
+import { extractRelativeImports } from "./engine-source-hash.ts";
+import {
+  MUST_ANSWER_TEST,
+  TARGET_SHARD_WEIGHT,
+  computeShardPlan,
+  selectProcessTests,
+} from "./select-process-tests.ts";
+
+const REPO_ROOT = resolve(import.meta.dirname, "../..");
+const ENGINE_ROOT = join(REPO_ROOT, "engine");
+
+function forwardReachable(
+  start: string,
+  allFiles: ReadonlySet<string>,
+  readSource: (path: string) => string,
+): Set<string> {
+  const seen = new Set<string>([start]);
+  const queue = [start];
+  while (queue.length > 0) {
+    const current = queue.pop();
+    if (current === undefined || !/\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/u.test(current)) continue;
+    for (const spec of extractRelativeImports(readSource(current), current)) {
+      const target = posix.normalize(posix.join(posix.dirname(current), spec));
+      if (allFiles.has(target) && !seen.has(target)) {
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  return seen;
+}
+
+void test("real-repo table: leaf command, shared helper, test-only, docs-only, global, unknown, deleted/renamed", () => {
+  const fullRef = selectProcessTests({ event: "merge_group", repoRoot: REPO_ROOT });
+  assert.equal(fullRef.full, true);
+  assert.deepEqual(fullRef.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.ok(fullRef.files.length > 400);
+
+  const leaf = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/commands/review/read-journal.ts"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(leaf.full, false);
+  assert.ok(leaf.files.length > 0 && leaf.files.length < fullRef.files.length);
+  assert.ok(leaf.files.includes("src/commands/review/read-journal-host.process.test.ts"));
+  assert.ok(leaf.files.includes("src/commands/review/cap-flow.process.test.ts"));
+  assert.ok(leaf.files.includes(MUST_ANSWER_TEST));
+  assert.ok(leaf.shardCount >= 1 && leaf.shardCount <= 4);
+
+  const shared = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/commands/shared/result.ts"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(shared.full, false);
+  assert.ok(shared.files.length > leaf.files.length);
+  assert.ok(shared.files.some((file) => file.startsWith("src/commands/board/")));
+  assert.ok(shared.files.some((file) => file.startsWith("src/commands/review/")));
+  assert.ok(shared.files.includes(MUST_ANSWER_TEST));
+  assert.ok(shared.shardCount >= 2 && shared.shardCount <= 4);
+
+  const unitOnly = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/slice-router/stages.test.ts"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(unitOnly.full, false);
+  assert.deepEqual(unitOnly.files, []);
+  assert.deepEqual(unitOnly.shards, []);
+  assert.equal(unitOnly.shardCount, 0);
+
+  const processOnly = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/commands/review/cap-flow.process.test.ts"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(processOnly.full, false);
+  assert.deepEqual(processOnly.files, ["src/commands/review/cap-flow.process.test.ts"]);
+  assert.deepEqual(processOnly.shards, ["1/1"]);
+
+  const exclusiveOnly = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/daemon.process.test.ts"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(exclusiveOnly.full, false);
+  assert.deepEqual(exclusiveOnly.files, []);
+  assert.deepEqual(exclusiveOnly.shards, []);
+
+  const ignoredTable = (
+    "README.md AGENTS.md CODING_STANDARDS.md LICENSE .gitignore ruff.toml skills-lock.json " +
+    "engine/README.md engine/.oxfmtrc.json engine/knip.json .github/pull_request_template.md " +
+    ".github/CODEOWNERS docs/note.md changes/sample.md .agents/skills/writing-for-agents/SKILL.md " +
+    ".claude-plugin/plugin.json .github/ISSUE_TEMPLATE/bug.md " +
+    "tools/added-comments/engine/src/sample.ts.json " +
+    "skills/agent-orchestration/engine-changes/0123456789abcdef"
+  ).split(" ");
+  for (const path of ignoredTable) {
+    const ignored = selectProcessTests({
+      event: "pull_request",
+      changedPaths: [path],
+      repoRoot: REPO_ROOT,
+    });
+    assert.equal(ignored.full, false, path);
+    assert.deepEqual(ignored.files, [], path);
+    assert.deepEqual(ignored.shards, [], path);
+    assert.equal(ignored.shardCount, 0, path);
+  }
+
+  const leafPlusPolicy = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/commands/review/read-journal.ts", ".agents/orchestration.md"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(leafPlusPolicy.full, true);
+  assert.deepEqual(leafPlusPolicy.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.ok(leafPlusPolicy.files.includes("src/mcp/entry.process.test.ts"));
+  assert.ok(leafPlusPolicy.files.includes("src/core/policy.process.test.ts"));
+
+  const toolingHook = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/discovery-post-tool-use.ts"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(toolingHook.full, false);
+  assert.ok(toolingHook.files.includes("src/host/discovery-capture.process.test.ts"));
+
+  const writeGuardProbe = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/write-guard-native-probe.ts"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(writeGuardProbe.full, false);
+  assert.ok(writeGuardProbe.files.includes("src/slice-router/write-guard-native.process.test.ts"));
+
+  const releaseFixture = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/release/fixtures/0.144.3/changelog.txt"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(releaseFixture.full, false);
+  assert.ok(releaseFixture.files.includes("tooling/release/changelog.process.test.ts"));
+
+  const deletedCmd = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/commands/review/deleted-helper.ts"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(deletedCmd.full, false);
+  assert.ok(deletedCmd.files.includes("src/commands/review/cap-flow.process.test.ts"));
+  assert.ok(deletedCmd.files.includes(MUST_ANSWER_TEST));
+
+  const renamedAcrossAreas = selectProcessTests({
+    event: "pull_request",
+    changedPaths: [
+      "engine/src/commands/review/moved-helper.ts",
+      "engine/src/commands/board/moved-helper.ts",
+    ],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(renamedAcrossAreas.full, false);
+  assert.ok(renamedAcrossAreas.files.includes("src/commands/review/cap-flow.process.test.ts"));
+  assert.ok(renamedAcrossAreas.files.includes("src/commands/board/board-host.process.test.ts"));
+  assert.ok(renamedAcrossAreas.files.includes(MUST_ANSWER_TEST));
+
+  const deletedProcessTest = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/commands/review/deleted.process.test.ts"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(deletedProcessTest.full, false);
+  assert.deepEqual(deletedProcessTest.files, []);
+});
+
+void test("fail-closed branches: non-PR events, missing/bad base, parse error, global inputs, unknown paths", () => {
+  const fullCount = selectProcessTests({ event: "merge_group", repoRoot: REPO_ROOT }).files.length;
+
+  for (const event of ["merge_group", "push", "workflow_dispatch", ""]) {
+    const result = selectProcessTests({
+      event,
+      changedPaths: ["docs/note.md"],
+      repoRoot: REPO_ROOT,
+    });
+    assert.equal(result.full, true, event);
+    assert.equal(result.files.length, fullCount, event);
+    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], event);
+  }
+
+  for (const base of [
+    undefined,
+    "",
+    "   ",
+    "-invalid",
+    "0000000000000000000000000000000000000000",
+  ]) {
+    const result = selectProcessTests({
+      event: "pull_request",
+      base,
+      repoRoot: REPO_ROOT,
+    });
+    assert.equal(result.full, true, String(base));
+    assert.equal(result.files.length, fullCount, String(base));
+    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], String(base));
+  }
+
+  const globalInputs = (
+    "engine/package.json engine/pnpm-lock.yaml pnpm-lock.yaml engine/pnpm-workspace.yaml " +
+    "pnpm-workspace.yaml engine/tsconfig.json tsconfig.json engine/.oxlintrc.json .nvmrc " +
+    ".agents/orchestration.md .github/workflows/typescript.yml engine/src/cli.ts engine/src/native.ts " +
+    "engine/src/core/git-checkout.ts engine/src/core/deleted-core-file.ts " +
+    "engine/src/slice-router/router.ts engine/src/slice-router/wire.ts " +
+    "engine/src/slice-router/wire-native.ts engine/src/slice-router/resolve.ts " +
+    "engine/src/slice-router/stages.ts engine/tooling/run-tests.ts " +
+    "engine/tooling/select-process-tests.ts engine/tooling/bridge_checks.py " +
+    "engine/tooling/guard/run.sh engine/tooling/function-limits.json " +
+    "skills/agent-orchestration/scripts/orch.py " +
+    "skills/agent-orchestration/assets/assets.example.yaml " +
+    "skills/agent-orchestration/catalog.yaml tests/fixtures/example.json"
+  ).split(" ");
+  for (const path of globalInputs) {
+    const result = selectProcessTests({
+      event: "pull_request",
+      changedPaths: [path],
+      repoRoot: REPO_ROOT,
+    });
+    assert.equal(result.full, true, path);
+    assert.equal(result.files.length, fullCount, path);
+    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], path);
+  }
+
+  const unknownPaths = [
+    ".swarmready/config-ratchet/engine/sample.json",
+    ".swarmready/oxlint-nested/sample.json",
+    "scripts/worktree-setup.sh",
+    "tools/validation_key.py",
+    "engine/unknown.json",
+    "engine/bridge.py",
+    "some-unknown-dir/file.txt",
+    "skills/agent-orchestration/SKILL.md",
+    "engine/src/../package.json",
+  ];
+  for (const path of unknownPaths) {
+    const result = selectProcessTests({
+      event: "pull_request",
+      changedPaths: [path],
+      repoRoot: REPO_ROOT,
+    });
+    assert.equal(result.full, true, path);
+    assert.equal(result.files.length, fullCount, path);
+    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], path);
+  }
+
+  const parseBroken = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/alpha/a.ts"],
+    allFiles: [
+      "src/alpha/a.ts",
+      "src/alpha/a.process.test.ts",
+      "src/beta/b.process.test.ts",
+      "src/gamma/c.process.test.ts",
+      "src/delta/d.process.test.ts",
+    ],
+    readSource: () => "export const broken = (",
+    weights: new Map(),
+  });
+  assert.equal(parseBroken.full, true);
+  assert.equal(parseBroken.files.length, 4);
+  assert.deepEqual(parseBroken.shards, ["1/4", "2/4", "3/4", "4/4"]);
+});
+
+void test("reverse import closure, subtree union, and must-answer union work independently", () => {
+  const sources = new Map<string, string>([
+    ["src/alpha/leaf.ts", "export const leaf = 1;"],
+    ["src/beta/mid.ts", 'export { leaf } from "../alpha/leaf.ts";'],
+    [
+      "src/gamma/far.process.test.ts",
+      'export async function run() { return import("../beta/mid.ts"); }',
+    ],
+    ["src/alpha/subprocess.process.test.ts", "export const ok = true;"],
+    ["src/commands/demo/sub.ts", "export const sub = 1;"],
+    ["src/commands/demo/sub.process.test.ts", "export const ok = true;"],
+    ["src/commands/other/other.process.test.ts", "export const ok = true;"],
+    ["src/commands-routing/pick.ts", "export const pick = 1;"],
+    ["src/commands-routing/pick.process.test.ts", "export const ok = true;"],
+    ["src/slice-router/slice-a.ts", "export const a = 1;"],
+    ["src/slice-router/must-answer.process.test.ts", "export const ok = true;"],
+    ["src/top.ts", "export const top = 1;"],
+    ["src/top.process.test.ts", "export const ok = true;"],
+    ["tooling/area/helper.ts", "export const h = 1;"],
+    ["tooling/area/helper.process.test.ts", "export const ok = true;"],
+    ["tooling/top.ts", "export const t = 1;"],
+    ["tooling/top.process.test.ts", "export const ok = true;"],
+    ["tooling/spawned-url.ts", "export const s = 1;"],
+    ["tooling/spawned-join.ts", "export const j = 1;"],
+    ["tooling/spawned-root-url.ts", "export const ru = 1;"],
+    ["tooling/spawned-root-pathname.ts", "export const rp = 1;"],
+    ["tooling/spawned-root-dirname.ts", "export const rd = 1;"],
+    [
+      "src/other/url-consumer.process.test.ts",
+      'export const u = fileURLToPath(new URL("../../tooling/spawned-url.ts", import.meta.url));',
+    ],
+    [
+      "src/other/join-consumer.process.test.ts",
+      'export const p = path.resolve(import.meta.dirname, "..", "..", "tooling/spawned-join.ts");',
+    ],
+    [
+      "src/other/root-url-consumer.process.test.ts",
+      'const eng = fileURLToPath(new URL("../..", import.meta.url));\nexport const p = join(eng, "tooling", "spawned-root-url.ts");',
+    ],
+    [
+      "src/other/root-pathname-consumer.process.test.ts",
+      'const eng = new URL("../..", import.meta.url).pathname;\nexport const p = resolve(eng, "tooling/spawned-root-pathname.ts");',
+    ],
+    [
+      "src/other/root-dirname-consumer.process.test.ts",
+      'const eng = path.resolve(import.meta.dirname, "..", "..");\nexport const p = join(eng, "tooling", "spawned-root-dirname.ts");',
+    ],
+  ]);
+  const allFiles = [...sources.keys()].sort();
+  const readSource = (file: string) => sources.get(file) ?? "";
+  const weights = new Map<string, number>();
+
+  const fromLeaf = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/alpha/leaf.ts"],
+    allFiles,
+    readSource,
+    weights,
+  });
+  assert.deepEqual(fromLeaf.files, [
+    "src/alpha/subprocess.process.test.ts",
+    "src/gamma/far.process.test.ts",
+  ]);
+  assert.equal(fromLeaf.files.includes(MUST_ANSWER_TEST), false);
+
+  const fromCmd = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/commands/demo/sub.ts"],
+    allFiles,
+    readSource,
+    weights,
+  });
+  assert.deepEqual(fromCmd.files, ["src/commands/demo/sub.process.test.ts", MUST_ANSWER_TEST]);
+
+  const fromCmdsArea = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/commands-routing/pick.ts"],
+    allFiles,
+    readSource,
+    weights,
+  });
+  assert.deepEqual(fromCmdsArea.files, [
+    "src/commands-routing/pick.process.test.ts",
+    MUST_ANSWER_TEST,
+  ]);
+
+  const fromSliceRouter = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/slice-router/slice-a.ts"],
+    allFiles,
+    readSource,
+    weights,
+  });
+  assert.deepEqual(fromSliceRouter.files, [MUST_ANSWER_TEST]);
+
+  const fromTopSrc = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/top.ts"],
+    allFiles,
+    readSource,
+    weights,
+  });
+  assert.deepEqual(fromTopSrc.files, ["src/top.process.test.ts"]);
+
+  const fromToolingArea = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/area/helper.ts"],
+    allFiles,
+    readSource,
+    weights,
+  });
+  assert.deepEqual(fromToolingArea.files, ["tooling/area/helper.process.test.ts"]);
+
+  const fromTopTooling = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/top.ts"],
+    allFiles,
+    readSource,
+    weights,
+  });
+  assert.deepEqual(fromTopTooling.files, ["tooling/top.process.test.ts"]);
+
+  const fromUrlSpawn = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/spawned-url.ts"],
+    allFiles,
+    readSource,
+    weights,
+  });
+  assert.deepEqual(fromUrlSpawn.files, [
+    "src/other/url-consumer.process.test.ts",
+    "tooling/top.process.test.ts",
+  ]);
+
+  const fromJoinSpawn = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/spawned-join.ts"],
+    allFiles,
+    readSource,
+    weights,
+  });
+  assert.deepEqual(fromJoinSpawn.files, [
+    "src/other/join-consumer.process.test.ts",
+    "tooling/top.process.test.ts",
+  ]);
+
+  for (const [probe, consumer] of [
+    ["engine/tooling/spawned-root-url.ts", "src/other/root-url-consumer.process.test.ts"],
+    ["engine/tooling/spawned-root-pathname.ts", "src/other/root-pathname-consumer.process.test.ts"],
+    ["engine/tooling/spawned-root-dirname.ts", "src/other/root-dirname-consumer.process.test.ts"],
+  ] as const) {
+    const res = selectProcessTests({
+      event: "pull_request",
+      changedPaths: [probe],
+      allFiles,
+      readSource,
+      weights,
+    });
+    assert.deepEqual(res.files, [consumer, "tooling/top.process.test.ts"], probe);
+  }
+});
+
+void test("computeShardPlan respects 0..4 shards and 1400s shard weight boundaries", () => {
+  assert.equal(TARGET_SHARD_WEIGHT, 1400);
+  const weights = new Map<string, number>([
+    ["a.process.test.ts", 1400],
+    ["b.process.test.ts", 0.1],
+    ["c.process.test.ts", 1399.9],
+    ["d.process.test.ts", 0.1],
+    ["e.process.test.ts", 1400],
+    ["f.process.test.ts", 2800],
+  ]);
+
+  assert.deepEqual(computeShardPlan([], false, weights).shards, []);
+  assert.deepEqual(computeShardPlan(["a.process.test.ts"], false, weights).shards, ["1/1"]);
+  assert.deepEqual(
+    computeShardPlan(["a.process.test.ts", "b.process.test.ts"], false, weights).shards,
+    ["1/2", "2/2"],
+  );
+  assert.deepEqual(
+    computeShardPlan(
+      ["a.process.test.ts", "b.process.test.ts", "c.process.test.ts"],
+      false,
+      weights,
+    ).shards,
+    ["1/2", "2/2"],
+  );
+  assert.deepEqual(
+    computeShardPlan(
+      ["a.process.test.ts", "b.process.test.ts", "c.process.test.ts", "d.process.test.ts"],
+      false,
+      weights,
+    ).shards,
+    ["1/3", "2/3", "3/3"],
+  );
+  assert.deepEqual(
+    computeShardPlan(
+      [
+        "a.process.test.ts",
+        "b.process.test.ts",
+        "c.process.test.ts",
+        "d.process.test.ts",
+        "e.process.test.ts",
+        "f.process.test.ts",
+      ],
+      false,
+      weights,
+    ).shards,
+    ["1/4", "2/4", "3/4", "4/4"],
+  );
+  assert.deepEqual(computeShardPlan(["f.process.test.ts"], false, weights).shards, ["1/1"]);
+  assert.deepEqual(
+    computeShardPlan(
+      ["p1.process.test.ts", "p2.process.test.ts", "p3.process.test.ts", "p4.process.test.ts"],
+      true,
+      new Map(),
+    ).shards,
+    ["1/4", "2/4", "3/4", "4/4"],
+  );
+});
+
+void test("property: selected set is always a superset of process tests whose imports reach any changed file", () => {
+  fc.assert(
+    fc.property(
+      fc.integer({ min: 3, max: 8 }),
+      fc.integer({ min: 2, max: 6 }),
+      fc.array(fc.tuple(fc.nat(20), fc.nat(20)), { maxLength: 24 }),
+      fc.array(fc.nat(20), { minLength: 1, maxLength: 3 }),
+      (moduleCount, testCount, rawEdges, rawChanged) => {
+        const modules = Array.from({ length: moduleCount }, (_, i) => `src/area${i % 3}/m${i}.ts`);
+        const tests = Array.from(
+          { length: testCount },
+          (_, i) => `src/area${(i + 1) % 3}/t${i}.process.test.ts`,
+        );
+        const allFiles = [...modules, ...tests].sort();
+        const importsByFile = new Map<string, Set<string>>(allFiles.map((f) => [f, new Set()]));
+        for (const [rawFrom, rawTo] of rawEdges) {
+          const fromIdx = rawFrom % allFiles.length;
+          const toIdx = rawTo % modules.length;
+          const from = allFiles[fromIdx];
+          const to = modules[toIdx];
+          if (from === undefined || to === undefined || from === to) continue;
+          if (!from.endsWith(".process.test.ts") && modules.indexOf(from) <= toIdx) continue;
+          importsByFile.get(from)?.add(to);
+        }
+        const sources = new Map<string, string>();
+        for (const [file, targets] of importsByFile) {
+          const lines = [...targets].map((target, idx) => {
+            const rel = posix.relative(posix.dirname(file), target);
+            const spec = rel.startsWith(".") ? rel : `./${rel}`;
+            return `import * as dep${idx} from "${spec}"; void dep${idx};`;
+          });
+          sources.set(file, lines.join("\n"));
+        }
+        const readSource = (file: string) => sources.get(file) ?? "";
+        const changedRel = [
+          ...new Set(
+            rawChanged
+              .map((i) => allFiles[i % allFiles.length])
+              .filter((v): v is string => v !== undefined),
+          ),
+        ];
+        const result = selectProcessTests({
+          event: "pull_request",
+          changedPaths: changedRel.map((file) => `engine/${file}`),
+          allFiles,
+          readSource,
+          weights: new Map(),
+        });
+        const selectedSet = new Set(result.files);
+        const fileSet = new Set(allFiles);
+        for (const procTest of tests) {
+          const reached = forwardReachable(procTest, fileSet, readSource);
+          if (changedRel.some((changed) => reached.has(changed))) {
+            assert.ok(
+              selectedSet.has(procTest),
+              `${procTest} imports one of ${changedRel.join(",")}`,
+            );
+          }
+        }
+      },
+    ),
+    { numRuns: 100 },
+  );
+});
+
+void test("real-repo property: selected set contains every real process test whose forward imports reach the changed file", () => {
+  const fullRef = selectProcessTests({ event: "merge_group", repoRoot: REPO_ROOT });
+  const cache = new Map<string, string>();
+  const readSource = (file: string) => {
+    let text = cache.get(file);
+    if (text === undefined) {
+      text = readFileSync(join(ENGINE_ROOT, file), "utf8");
+      cache.set(file, text);
+    }
+    return text;
+  };
+  const probes = [
+    "src/commands/review/read-journal.ts",
+    "src/outcomes/fit.ts",
+    "tooling/parity/twin/replay.ts",
+  ];
+  for (const probe of probes) {
+    const result = selectProcessTests({
+      event: "pull_request",
+      changedPaths: [`engine/${probe}`],
+      repoRoot: REPO_ROOT,
+    });
+    const selected = new Set(result.files);
+    for (const procTest of fullRef.files) {
+      const directImports = extractRelativeImports(readSource(procTest), procTest).map((spec) =>
+        posix.normalize(posix.join(posix.dirname(procTest), spec)),
+      );
+      if (directImports.includes(probe)) {
+        assert.ok(selected.has(procTest), `${procTest} directly imports ${probe}`);
+      }
+    }
+  }
+});
