@@ -44,9 +44,9 @@ for (const archived of [true, false]) {
     fs.writeFileSync(archived ? archive(path) : path, "[]\n");
     const ports = nodeCompositorPorts({ cwd: dir, env, out: () => undefined });
     ports.withSnapshot(path, (s) => {
-      assert.throws(() => s.ensureLoaded(), /malformed/);
+      assert.throws(() => s.ensureLoaded(), { message: "malformed ledger row" });
       fs.appendFileSync(path, usage);
-      assert.throws(() => s.ensureLoaded(), /malformed/);
+      assert.throws(() => s.ensureLoaded(), { message: "malformed ledger row" });
     });
   });
 }
@@ -199,6 +199,16 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
     true,
     json({ ...row, result: "findings", run_id: "bad", findings: { correctness: 1 } }),
   );
+  append(
+    "same repository complex ref",
+    true,
+    json({ ...other, event: "select", repo: "demo", ref: "github.com/org/demo#99" }),
+  );
+  append("bad role", true, json({ ...other, event: "select", role: 42 }));
+  append("missing repo", true, json({ event: "runtime-evidence", ref: "#7" }));
+  append("identity", true, json({ ...other, event: "review-round", ref_identity: { item_id: 7 } }));
+  append("parent", true, json({ ...other, event: "review-round", parent_row_id: "parent" }));
+  append("worker", true, json({ ...other, event: "complete", worker_run: "rev" }));
   append("shadow", true, json({ ...other, event: "review-round", ref: "#7" }));
   append("moved", true, json({ ...other, event: "complete", run_id: "rev" }));
   append("linked", true, json({ ...other, event: "review-round", linked_issues: ["#7"] }));
@@ -212,6 +222,15 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
   ])
     append("physical " + raw.length, true, raw);
   changes.push(
+    ["encoding", true, () => fs.appendFileSync(path, Buffer.from([255, 10]))],
+    [
+      "replace",
+      true,
+      () => {
+        fs.renameSync(path, path + ".old");
+        fs.writeFileSync(path, usage);
+      },
+    ],
     ["truncate", true, () => fs.truncateSync(path)],
     [
       "rotate",
@@ -233,7 +252,10 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
   const unlocked = () => {
     if (!fs.existsSync(lock)) return;
     const handle = tryLockDb(lock);
-    if (!handle) return void violations++;
+    if (!handle) {
+      violations++;
+      return;
+    }
     handle.release();
   };
   const rename = fs.renameSync;
@@ -268,7 +290,7 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
       active = -1;
       scans++;
     }
-    return Reflect.apply(read, fs, [fd, ...args]);
+    return Reflect.apply(read, fs, [fd, ...args]) as number;
   });
   syncBuiltinESMExports();
   for (const [name, reload, change] of changes) {
@@ -283,7 +305,17 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
       const result = run();
       const count = scans;
       assert.equal(inject, undefined, JSON.stringify(result));
-      const ledger = fs.readFileSync(path, "utf8");
+      // Gate records carry a fresh nonce and wall-clock stamp on each invocation.
+      const ledger = fs
+        .readFileSync(path, "utf8")
+        .split("\n")
+        .map((line) => {
+          if (!line.includes('"idempotency_key":')) return line;
+          const record = JSON.parse(line) as Record<string, unknown>;
+          delete record.idempotency_key;
+          delete record.ts;
+          return JSON.stringify(record);
+        });
       return { out: { result, ledger }, count };
     };
     const fast = attempt(true);
@@ -291,7 +323,9 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
     assert.deepEqual(fast.out, fresh.out, name);
     if (name === "usage")
       assert.equal(fast.out.result.status === "handled" && fast.out.result.exitCode, 0);
-    assert.equal(fast.count > fresh.count, reload, name + " " + fast.count + "/" + fresh.count);
+    if (reload) assert.ok(fast.count > fresh.count, name);
+    else assert.equal(fast.count, fresh.count, name);
+    if (name === "usage") assert.equal(fast.count, 1);
     assert.equal(violations, 0, "full ledger IO inside reviews lock");
     assert.ok(persisted > 0);
   }

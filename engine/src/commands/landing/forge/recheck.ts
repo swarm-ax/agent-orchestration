@@ -6,6 +6,8 @@ export type RevalidateFn = () => LandingStop | null;
 export type RecheckPorts = {
   readonly lock: <T>(dl: number | undefined, work: () => T) => T;
   readonly revision: () => unknown;
+  readonly advanceIfUnaffected?: (current: unknown) => boolean;
+  readonly reloadUnlocked?: () => unknown;
   readonly refreshLocked: () => void;
 };
 const none = (a: Readonly<Record<string, unknown>>, k: string): boolean =>
@@ -35,12 +37,22 @@ export function recheckLedger(
   for (let i = 0; i < 8; i++) {
     const stable = ports.lock(dl, () => {
       const cur = ports.revision();
-      if (sameRevision(cur, a["_landing_evidence_revision"])) return (onStable?.(), true);
-      ports.refreshLocked();
-      a["_landing_evidence_revision"] = cur;
+      if (
+        sameRevision(cur, a["_landing_evidence_revision"]) ||
+        ports.advanceIfUnaffected?.(cur) === true
+      ) {
+        a["_landing_evidence_revision"] = cur;
+        onStable?.();
+        return true;
+      }
+      if (!ports.reloadUnlocked) {
+        ports.refreshLocked();
+        a["_landing_evidence_revision"] = cur;
+      }
       return false;
     });
     if (stable) return null;
+    if (ports.reloadUnlocked) a["_landing_evidence_revision"] = ports.reloadUnlocked();
     const held = (revalidate as RevalidateFn)();
     if (held !== null) return held;
   }

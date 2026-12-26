@@ -155,17 +155,33 @@ function lockSnap<E, A>(
   const holdErr = (r: string, m: string) => noteHold(a, r, pre.gate.hold(r, ld.HOLD + m));
   try {
     p.prepareReviewsLockDir?.(pol.ledgerPath);
-    return p.recheck.lock(dl, () => {
-      if (p.refreshLockedScope() || snap.refreshIfChanged()) {
-        snap.invalidate();
-        const msg = p.admissionHold(pol.repo, pol.ledgerPath);
-        if (msg !== null && msg !== "")
-          return (p.out(`action: ${msg}`), noteHold(a, "review-identity", 3));
+    snap.ensureLoaded();
+    const { advanceIfUnaffected, reloadUnlocked } = p.recheck;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const stable = p.recheck.lock(dl, () => {
+        if (p.refreshLockedScope()) return false;
+        const current = p.recheck.revision();
+        if (advanceIfUnaffected ? !advanceIfUnaffected(current) : snap.refreshIfChanged())
+          return false;
+        a["_landing_evidence_revision"] = current;
+        return true;
+      });
+      if (stable) return null;
+      if (reloadUnlocked) reloadUnlocked();
+      else snap.invalidate();
+      const msg = p.admissionHold(pol.repo, pol.ledgerPath);
+      if (msg !== null && msg !== "")
+        return (p.out(`action: ${msg}`), noteHold(a, "review-identity", 3));
+      if (!reloadUnlocked) {
+        snap.ensureLoaded();
+        a["_landing_evidence_revision"] = p.recheck.revision();
+        return null;
       }
-      snap.ensureLoaded();
-      a["_landing_evidence_revision"] = p.recheck.revision();
-      return null;
-    });
+    }
+    return holdErr(
+      "review-ledger",
+      "review ledger changed continuously during verification; rerun land-check",
+    );
   } catch (err) {
     if (err instanceof PyTimeoutError || err instanceof ld.LandingTimeout)
       return holdErr("checks-pending", "wait-checks budget expired");
