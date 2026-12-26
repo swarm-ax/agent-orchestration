@@ -22,6 +22,7 @@ import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-author
 export { governanceSnapshot, watchInputs } from "./governance.ts";
 export { planFollowups } from "./entry-p8b.ts";
 export { checkRanges } from "./entry-p6b.ts";
+export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
 type Row = rev.Row;
 type Emit = (l: string) => void;
 type Ns = Record<string, unknown>;
@@ -138,7 +139,6 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
     (!rev.reviewRowShape(r) || rev.runKey(r.run_id) === undefined)
   )
     defer("cross-range");
-  if (r.result === "regression" || r.result === "design-gap") defer("redesign advisory");
 }
 function skipEntry(r: Row, p: LP): boolean {
   if (r.event === "identity-correction") defer("identity-correction");

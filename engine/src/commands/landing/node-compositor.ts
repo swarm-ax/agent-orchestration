@@ -166,7 +166,7 @@ export function nodeCompositorPorts(
     refreshLockedScope: () => false,
     admissionHold: (r) => nf.p9a.minimalIdentityRouter(new Map(), r).admissionHold(r),
     readReviewEntries: (p) => snap.entries() ?? nr.readLedger(p),
-    protocolReminder: () => () => null,
+    protocolReminder: (a, pol, entries) => nr.protocolReminder(a, pol as NodePol, entries),
     capLandingRecovery: () => ({ stopped: null, recovery: null, final: null }),
     landingInputs(a) {
       const emit = this.out;
@@ -275,12 +275,16 @@ export function nodeCompositorPorts(
       writer(pol.ledgerPath, pre).check();
       const git = nf.nodeCheckoutGit(envO, pre.repoDir);
       const check = nr.entryCheck(a, pol.lp, git, o.env, true, pre.prepared?.state.linked_issues);
+      const checkSelection = nr.protocolSelectionCheck(pol.lp);
       verifyInputs();
       snap.configure({
         a,
         p: pol.lp,
         issues: pre.prepared?.state.linked_issues ?? [],
-        check,
+        check: (row) => {
+          checkSelection(row);
+          check(row);
+        },
         checkNames,
         checkRanges: (rows, entries) =>
           nr.checkRanges(() => ({ ...ctxOf(ctx), entries, catalog }), rows, a),
