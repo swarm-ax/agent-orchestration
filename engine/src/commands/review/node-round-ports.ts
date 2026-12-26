@@ -99,6 +99,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     record: (input, ctx) => {
       const repo = typeof input.record.repo === "string" ? input.record.repo : "";
       const rp = nodeRecordPorts(input, {
+        ...opts,
         a,
         repoDir: ctx.repoDir,
         repo,

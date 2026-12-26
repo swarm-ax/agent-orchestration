@@ -26,7 +26,7 @@ export function guarded(run: () => SelectionResult): SelectionResult {
   try {
     return run();
   } catch (error) {
-    if (error instanceof Deferral) return { kind: "defer", reason: error.message };
+    if (error instanceof CommandDeferral) return { kind: "defer", reason: error.message };
     throw error;
   }
 }

@@ -1,7 +1,8 @@
+import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { watchPlainGit } from "./git-watch.ts";
-import { cleanRef } from "./node-round-adapters.ts";
+import { cleanRef, toplevel } from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import { portedLocalRef } from "./node-round-io.ts";
 import { createReadJournal, type ReadJournal } from "./read-journal.ts";
@@ -9,6 +10,7 @@ import type { Git } from "./refs.ts";
 import { expandUser, isAscii } from "./report-text.ts";
 import {
   rejectMalformed,
+  reviewOptionsField,
   loadPolicy,
   assetsPath,
   parseAssets,
@@ -47,7 +49,9 @@ function classify(a: h.Row) {
       h.defer("noncanonical review ref");
   } else if (
     raw !== "" &&
-    (portedLocalRef(raw, local) === undefined || (a.full === true && number.test(raw)))
+    (raw !== a.ref ||
+      portedLocalRef(raw, local) === undefined ||
+      (a.full === true && number.test(raw)))
   )
     h.defer("unsupported review ref");
   return {
@@ -68,12 +72,9 @@ function load(journal: ReadJournal, path: string) {
   const parsed = parseAssets(text, path);
   if (!parsed.ok) return h.defer("invalid assets");
   const map = parsed.assets;
+  if (map.has("harnesses")) h.defer("harness overlays");
   const transfers = preference(map, "review.repo_transfers");
-  if (
-    transfers !== null &&
-    transfers !== undefined &&
-    (!(transfers instanceof Map) || transfers.size !== 0)
-  )
+  if (transfers !== undefined && (!(transfers instanceof Map) || transfers.size !== 0))
     h.defer("repo_transfers needs Python");
   if (preference(map, "review.post_cap_fix_review") === "once")
     h.defer("post_cap_fix_review=once is not ported");
@@ -136,6 +137,20 @@ function validateIdentity(ref: ReturnType<typeof classify>, row: PyObject) {
     h.defer("local ref collision");
 }
 
+function sameForge(
+  ref: ReturnType<typeof classify>,
+  id: ReturnType<PyObject["get"]>,
+  label: string,
+) {
+  if (!ref.forge) return false;
+  return (
+    label === ref.forge.name + "#" + ref.item ||
+    (isDict(id) &&
+      id.get("authority") === "github.com" &&
+      id.get("repo_path") === ref.forge.name.slice("github.com/".length))
+  );
+}
+
 function history(
   journal: ReadJournal,
   path: string,
@@ -144,6 +159,11 @@ function history(
   assets: h.RoundAssets,
 ) {
   const aliases = repoAliases(assets.map);
+  const mixed = new Set<string | null>();
+  function deferMixed(): never {
+    if (ref.forge?.route !== undefined) h.defer("--ref URL needs argparse");
+    return h.defer("mixed review ref spellings");
+  }
   const projects = new Set<string | null>();
   scan(journal, path, (row) => {
     const label = row.get("ref");
@@ -154,12 +174,10 @@ function history(
       if (
         ref.item !== undefined &&
         [item, number.exec(label)?.[1], suffix.exec(label)?.[1]].includes(ref.item)
-      )
-        h.defer(
-          ref.forge?.route !== undefined
-            ? "--ref URL needs argparse"
-            : "mixed review ref spellings",
-        );
+      ) {
+        if (row.get("event") !== "self-review" || sameForge(ref, id, label)) deferMixed();
+        mixed.add(aliasRepo(row.get("repo"), aliases));
+      }
       return;
     }
     projects.add(aliasRepo(row.get("repo"), aliases));
@@ -175,12 +193,29 @@ function history(
     validateIdentity(ref, row);
   });
   return (repo: string) => {
+    if (mixed.has(repo) || mixed.has(null)) deferMixed();
     if (projects.size > 1 || (projects.size === 1 && !projects.has(repo)))
-      h.defer("cross-project review ref");
+      h.defer("cross-project ref requires Python admission");
     return undefined;
   };
 }
 
+function verifyForge(
+  forge: NonNullable<ReturnType<typeof forgeRef>>,
+  journal: ReadJournal,
+  root: string,
+  env: h.Env,
+  read: Git,
+) {
+  watchPlainGit(journal, root, env, { mode: "refs", requireFullHistory: true });
+
+  const listing = read(["remote"]);
+  const git: Git = (args) => (args.length === 1 && args[0] === "remote" ? listing : read(args));
+  const names = remoteNames(git);
+  const fetched = new Set(fetchRepositories(git, names).map(([, repo]) => repo));
+  if (!fetched.has(forge.name)) h.defer("unmatched review ref");
+  return { git, identity: forgeIdentity(forge, fetched, false) };
+}
 export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
   const ref = classify(a);
   if (h.isSet(a.now)) h.nowIso(a.now);
@@ -188,22 +223,25 @@ export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
   const ap = resolve(cwd, h.named(a.assets) ?? assetsPath(env, env.HOME ?? ""));
   const path = resolve(cwd, h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl"));
   const assets = load(journal, ap);
+  if (statSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() !== true)
+    h.defer("missing review ledger directory");
   const admissionHold = history(journal, path, a, ref, assets);
-  const root = resolve(cwd, expandUser(h.named(a.repo_dir) ?? cwd, env.HOME));
+  const root = h.isStr(a.repo_dir)
+    ? resolve(cwd, expandUser(a.repo_dir, env.HOME))
+    : (toplevel({ cwd, env }) ?? cwd);
   const policy = loadPolicy(root, (file) => {
     const read = journal.readFile(join(root, file));
     return read.kind === "file" ? read.bytes : undefined;
   });
+  const options = policy.fields.get("Review-options");
+  if (options !== undefined && reviewOptionsField(options)?.post_cap_fix_review === "once")
+    h.defer("post_cap_fix_review=once is not ported");
   const project = h.named(a.repo) ?? policy.fields.get("Repo-name");
   if (project !== undefined) admissionHold(aliasRepo(project, repoAliases(assets.map)) ?? project);
-  watchPlainGit(journal, root, env, { mode: "refs", requireFullHistory: true });
   const read = checkoutGit({ cwd: root, env });
-  const listing = read(["remote"]);
-  const git: Git = (args) => (args.length === 1 && args[0] === "remote" ? listing : read(args));
-  const names = remoteNames(git);
-  const fetched = new Set(fetchRepositories(git, names).map(([, repo]) => repo));
-  if (ref.forge && !fetched.has(ref.forge.name)) h.defer("unmatched review ref");
-  const identity = ref.forge ? forgeIdentity(ref.forge, fetched, false) : undefined;
+  const { git, identity } = ref.forge
+    ? verifyForge(ref.forge, journal, root, env, read)
+    : { git: read, identity: undefined };
   const verify = () => {
     if (!journal.verify({ invalidates: () => true })) throw new h.Changed("review inputs changed");
     return undefined;

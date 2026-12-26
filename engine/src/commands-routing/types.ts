@@ -58,7 +58,7 @@ export function guarded(run: () => RoutingResult): RoutingResult {
   try {
     return run();
   } catch (error) {
-    if (error instanceof Deferral) return { kind: "defer", reason: error.message };
+    if (error instanceof CommandDeferral) return { kind: "defer", reason: error.message };
     if (error instanceof Finished) return error.result;
     throw error;
   }

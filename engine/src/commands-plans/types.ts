@@ -33,7 +33,7 @@ export function guarded(run: () => PlanCommandResult): PlanCommandResult {
     const reason = error instanceof Error ? error.message : String(error);
     return {
       status: "defer",
-      reason: error instanceof Deferral ? reason : `handler failed: ${reason}`,
+      reason: error instanceof CommandDeferral ? reason : `handler failed: ${reason}`,
     };
   }
 }

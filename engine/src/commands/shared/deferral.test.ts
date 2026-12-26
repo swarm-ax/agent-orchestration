@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { guarded as dispatch, isDeferral } from "../../commands-dispatch/result.ts";
+import { guarded as dispatch, deferKeepingReason } from "../../commands-dispatch/result.ts";
 import { guarded as plans } from "../../commands-plans/types.ts";
 import { guarded as routing } from "../../commands-routing/types.ts";
 import { Defer } from "../review/report-text.ts";
@@ -23,4 +23,7 @@ for (const [name, guard] of [
     assert.deepEqual(guard(stop), { kind: "defer", reason: "shared" }),
   );
 void test("dispatch recognises a review deferral", () =>
-  assert.ok(isDeferral(new Defer("review"))));
+  assert.deepEqual(
+    dispatch(() => deferKeepingReason(new Defer("review"), "fallback")),
+    { status: "defer", reason: "review" },
+  ));

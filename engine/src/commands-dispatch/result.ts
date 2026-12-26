@@ -27,7 +27,7 @@ export type DispatchResult =
 
 class Deferral extends CommandDeferral {}
 
-export const isDeferral = (error: unknown): boolean => error instanceof Deferral;
+const isDeferral = (error: unknown): error is CommandDeferral => error instanceof CommandDeferral;
 
 export function deferNow(reason: string): never {
   throw new Deferral(reason);
@@ -43,7 +43,7 @@ export function guarded(run: () => DispatchResult): DispatchResult {
   try {
     return run();
   } catch (error) {
-    if (error instanceof Deferral) return { status: "defer", reason: error.message };
+    if (isDeferral(error)) return { status: "defer", reason: error.message };
     throw error;
   }
 }

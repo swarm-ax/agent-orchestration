@@ -9,3 +9,4 @@ export { aliasRepo, repoAliases } from "../landing/identity.ts";
 export { remoteNames } from "../landing/target-facts.ts";
 export { forgeIdentity, forgeRef } from "../ledger/forge-ref.ts";
 export { rejectMalformed } from "./ledger-read.ts";
+export { reviewOptionsField } from "./round-policy.ts";
