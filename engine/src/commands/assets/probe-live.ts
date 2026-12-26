@@ -1,5 +1,4 @@
 // Top-level live `probe` runner + `probe --init` under lock K (AC-16d3a, #618).
-import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
@@ -8,6 +7,7 @@ import { splitLines, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import * as res from "../shared/result.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import * as h from "./probe-live-args.ts";
+import * as defaults from "./probe-live-defaults.ts";
 import * as pe from "./provider-edit.ts";
 import * as tx from "./transaction.ts";
 
@@ -15,15 +15,15 @@ type Rows = readonly h.QuotaSampleRow[];
 export type QuotaSampleSink = (l: string, s: Rows, iso: string, min: number) => void;
 export type LiveProbeOptions = h.StatusCommandOptions &
   Partial<h.EnvProbes> & {
+    readonly cwd?: string;
     readonly samplers?: h.ProbeSamplers;
     readonly onQuotaSamples?: QuotaSampleSink;
   };
 type Pre = ReturnType<typeof loadPreflight>;
-type Ctx = Pre & { acts: readonly h.SampleAct[] };
+type Ctx = Pre & { samples: Rows; acts: readonly h.SampleAct[] };
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const TALLY = ["ok", "low", "exhausted", "unverified"] as const;
-const statOf = (p: string) => statSync(p, { throwIfNoEntry: false });
 const listP = (a: YamlMap) =>
   Array.isArray(a.get("providers")) ? (a.get("providers") as YamlValue[]).filter(h.isMap) : [];
 const dec = (b: Buffer): string => {
@@ -113,9 +113,20 @@ function mergeActs(nextIn: string[], st: Ctx, a: YamlMap, emits: h.ProbeEmit[]) 
   return { next, tally, worst };
 }
 
+function checkSamplePreferences(a: YamlMap, base: string | undefined, st: Ctx) {
+  if (st.samples.length && (st.existed || st.p.init)) {
+    const layout = preference(a, "ledger.layout");
+    if (layout !== undefined && layout !== "single") res.deferNow("quota ledger layout");
+    if (!defaults.supportsRotation(preference(a, "ledger.rotate_bytes"), base ?? ""))
+      res.deferNow("quota ledger rotation");
+    if (sampleMinutes(a) !== sampleMinutes(st.a)) res.deferNow("quota sampling interval changed");
+  }
+}
+
 function applyPlan(base: string | undefined, exists: boolean, st: Ctx) {
   if (exists !== st.existed) res.deferNow("existence changed");
   const a = exists ? h.admitAssetsMapping(base ?? "") : new Map<string, YamlValue>();
+  checkSamplePreferences(a, base, st);
   const ps = listP(a);
   if (exists) checkDefer(a, ps, st, true);
   let next = pe.prepareAssetsLines(exists ? base : undefined, st.nowIso);
@@ -147,23 +158,33 @@ function decision(tally: Record<string, number>, unsaved: boolean): string {
   return `action: ${head}${unsaved ? "results not saved (no assets file): offer probe --init to the user, then run select" : "run select to apply them"}`;
 }
 
-function flushSamples(st: Ctx, samples: Rows, emits: h.ProbeEmit[], sink?: QuotaSampleSink) {
-  if (samples.length === 0) return;
-  const m = preference(st.a, "ledger.quota_sample_min_minutes");
-  const min = typeof m === "number" && Number.isInteger(m) && m >= 0 ? m : 15;
+const ledgerPath = (st: Pre) => st.p.ledger ?? join(dirname(resolve(st.raw)), "ledger.jsonl");
+
+function sampleMinutes(a: YamlMap): number {
+  const m = preference(a, "ledger.quota_sample_min_minutes");
+  return typeof m === "number" && Number.isInteger(m) && m >= 0 ? m : 15;
+}
+
+function flushSamples(st: Ctx, emits: h.ProbeEmit[], sink?: QuotaSampleSink): boolean {
+  const { samples } = st;
+  if (samples.length === 0) return true;
+  const min = sampleMinutes(st.a);
   try {
-    sink?.(st.p.ledger ?? join(dirname(resolve(st.raw)), "ledger.jsonl"), samples, st.nowIso, min);
-  } catch {
+    const ledger = ledgerPath(st);
+    if (sink) sink(ledger, samples, st.nowIso, min);
+    else defaults.appendQuotaSamples(ledger, samples, st.nowIso, min, st.env);
+  } catch (error) {
+    if (res.deferralReason(error) !== undefined) return false;
     emits.push({
       text: "advisory: quota history could not be saved; restore ledger access and rerun probe",
       compact: true,
     });
   }
+  return true;
 }
 
 function commitLive(
   st: Ctx,
-  samples: Rows,
   dry: ReturnType<typeof applyPlan>,
   argv: readonly string[],
   o?: LiveProbeOptions,
@@ -202,7 +223,10 @@ function commitLive(
     throw err;
   }
   const emits = [...out.emits];
-  flushSamples(st, samples, emits, o?.onQuotaSamples);
+  if (!flushSamples(st, emits, o?.onQuotaSamples))
+    return res.handled(1, [
+      `action: assets saved but quota history changed; rerun ${rerun.map(shellQuote).join(" ")}`,
+    ]);
   return res.handled(out.worst, [
     ...h.formatProbeOutput(emits, st.p.full),
     decision(out.tally, false),
@@ -210,9 +234,10 @@ function commitLive(
 }
 
 function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
-  const env = o?.env ?? process.env;
-  const home = o?.home ?? env.HOME;
+  const source = o?.env ?? process.env;
+  const home = o?.home ?? source.HOME;
   if (!h.has(home)) res.deferNow("missing HOME");
+  const env: h.Env = o?.home === undefined ? source : { ...source, HOME: o.home };
   const exH = h.has(env.AGENT_ORCHESTRATION_HARNESS)
     ? h.strip(env.AGENT_ORCHESTRATION_HARNESS)
     : "";
@@ -238,12 +263,11 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
 
 function resolveTargets(pre: Pre, o?: LiveProbeOptions) {
   const { a, env, home, existed, p } = pre;
-  const agy = () =>
-    (env.PATH ?? "").split(":").some((d) => d !== "" && statOf(join(d, "agy"))?.isFile() === true);
+  const fallback = defaults.environmentProbes(env);
   const probes: h.EnvProbes = {
-    dirExists: o?.dirExists ?? ((d) => statOf(d)?.isDirectory() === true),
-    fileExists: o?.fileExists ?? ((f) => statOf(f)?.isFile() === true),
-    hasAgy: o?.hasAgy ?? agy,
+    dirExists: o?.dirExists ?? fallback.dirExists,
+    fileExists: o?.fileExists ?? fallback.fileExists,
+    hasAgy: o?.hasAgy ?? fallback.hasAgy,
   };
   const ps = existed ? listP(a) : h.seedDefaultProviders(env, home, probes);
   checkDefer(a, ps, pre, existed);
@@ -259,6 +283,7 @@ export function runLiveProbeCommand(
   options?: LiveProbeOptions,
 ): res.CommandResult {
   return res.guarded(() => {
+    if (options?.cwd !== undefined && options.cwd !== process.cwd()) res.deferNow("live probe cwd");
     const pre = loadPreflight(argv, options);
     const { env, p, now, raw, preText, existed, a } = pre;
     const targets = resolveTargets(pre, options);
@@ -269,20 +294,20 @@ export function runLiveProbeCommand(
       targets,
       { cacheDir, fresh: p.fresh, cacheTtl },
       now,
-      options?.samplers,
+      options?.samplers ?? defaults.defaultSamplers(env, raw, existed || p.init),
     );
     const skipL =
       p.now !== undefined &&
       p.ledger === undefined &&
       p.assets === undefined &&
       !h.has(env.AGENT_ORCHESTRATION_ASSETS);
-    if (
-      samples.length > 0 &&
-      (existed || p.init) &&
-      (skipL || options?.onQuotaSamples === undefined)
-    )
-      res.deferNow("quota ledger");
-    const st: Ctx = { ...pre, acts };
-    return commitLive(st, samples, applyPlan(preText, existed, st), argv, options);
+    const st: Ctx = { ...pre, acts, samples };
+    const dry = applyPlan(preText, existed, st);
+    if (samples.length > 0 && (existed || p.init)) {
+      if (skipL) res.deferNow("quota ledger");
+      if (!options?.onQuotaSamples)
+        defaults.preflightQuotaSamples(ledgerPath(pre), samples, pre.nowIso, sampleMinutes(a), env);
+    }
+    return commitLive(st, dry, argv, options);
   });
 }
