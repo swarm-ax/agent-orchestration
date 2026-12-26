@@ -198,3 +198,13 @@ void test("G23: packed slash-named branch and remote symref without loose dir ar
   symlinkSync(join(dot, "refs/heads"), join(dot, "refs/heads/feat"));
   assert.equal(jLink.verify(), false);
 });
+
+void test("disabled global Git config requires explicit ref watching", (t) => {
+  const { env, repo, watch } = fixture(t);
+  const disabled = { ...env, GIT_CONFIG_GLOBAL: "/dev/null" };
+  for (const options of [undefined, { mode: "identity" } as const])
+    assert.throws(() => watch(options, repo, disabled), {
+      message: "unsupported or changed Git checkout",
+    });
+  assert.equal(watch({ mode: "refs" }, repo, disabled).verify(), true);
+});
