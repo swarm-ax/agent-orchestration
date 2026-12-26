@@ -315,3 +315,120 @@ void test("Claude matches Python's Retry-After fallback and one-day cap", async 
     assert.equal(JSON.stringify(got), oracle(env, "claude", [{}, 429, null, retryAfter]));
   }
 });
+
+void test("Claude formats spend amounts like Python at positive and negative decimal ties", async (t) => {
+  const env = sandbox(t);
+  const { probeClaude } = await import("./probe-sampler-claude.ts");
+  credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
+  for (const [used, limit, decimals] of [
+    [12.5, -37.5, 2],
+    [2.5, -7.5, 1],
+    [2.5, -3.5, 0],
+  ]) {
+    const body = {
+      extra_usage: {
+        is_enabled: true,
+        utilization: 20,
+        used_credits: used,
+        monthly_limit: limit,
+        decimal_places: decimals,
+      },
+    };
+    assert.equal(
+      JSON.stringify(
+        probeClaude(
+          {},
+          NOW,
+          { cacheDir: "", fresh: true, cacheTtl: 0 },
+          {
+            env,
+            request: () => ({ status: 200, body }),
+          },
+        ),
+      ),
+      oracle(env, "claude", [{}, 200, body, null]),
+    );
+  }
+});
+
+void test("the quota sink defers before writing in unsupported archive layouts", async (t) => {
+  const env = sandbox(t);
+  const { appendQuotaSamples } = await import("./probe-sample-sink.ts");
+  const { deferralReason } = await import("../shared/result.ts");
+  const path = join(env.HOME, "ledger.jsonl");
+  for (const suffix of [".rollup", ".archive-custom"]) {
+    writeFileSync(path + suffix, "fixture\n");
+    const before = readdirSync(env.HOME);
+    assert.throws(
+      () =>
+        appendQuotaSamples(
+          path,
+          [{ provider: "demo", window: "5h", used_percent: 25, resets_at: FUTURE }],
+          ISO,
+          15,
+          env,
+        ),
+      (err) => deferralReason(err) !== undefined,
+    );
+    assert.deepEqual(readdirSync(env.HOME), before);
+    rmSync(path + suffix);
+  }
+});
+
+void test("the quota sink preserves the deferral raised under the writer lock", async (t) => {
+  const env = sandbox(t);
+  const { appendQuotaSamples } = await import("./probe-sample-sink.ts");
+  const { deferralReason } = await import("../shared/result.ts");
+  const path = join(env.HOME, "ledger.jsonl");
+  const reading = { provider: "demo", window: "5h", used_percent: 25, resets_at: FUTURE };
+  const before =
+    JSON.stringify({
+      event: "quota-sample",
+      ts: ISO,
+      ...reading,
+      resets_at: "9999-12-31T23:30:00-01:00",
+    }) + "\n";
+  writeFileSync(path, before);
+  assert.throws(
+    () => appendQuotaSamples(path, [reading], ISO, 15, env),
+    (err) => deferralReason(err) === "quota history reset outside UTC range",
+  );
+  assert.equal(readFileSync(path, "utf8"), before);
+});
+
+void test("the quota sink accepts Z and rejects clocks without a supported UTC suffix", async (t) => {
+  const env = sandbox(t);
+  const { appendQuotaSamples } = await import("./probe-sample-sink.ts");
+  const { deferralReason } = await import("../shared/result.ts");
+  const path = join(env.HOME, "ledger.jsonl");
+  const reading = { provider: "demo", window: "5h", used_percent: 25, resets_at: FUTURE };
+  for (const iso of ["2026-12-25T00:15:00+0200", "2026-12-25T00:15:00"]) {
+    assert.throws(
+      () => appendQuotaSamples(path, [reading], iso, 15, env),
+      (err) => deferralReason(err) !== undefined,
+    );
+    assert.deepEqual(readdirSync(env.HOME), []);
+  }
+  appendQuotaSamples(path, [reading], "2026-12-25T00:15:00Z", 15, env);
+  assert.equal(JSON.parse(readFileSync(path, "utf8")).ts, "2026-12-25T00:15:00+00:00");
+});
+
+void test("Claude defers without caching a 429 when curl cannot emit response headers", async (t) => {
+  const env = sandbox(t);
+  const { probeClaude } = await import("./probe-sampler-claude.ts");
+  const { deferralReason } = await import("../shared/result.ts");
+  credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
+  writeFileSync(join(env.HOME, "curl"), "#!/bin/sh\nprintf '\\n429 '\n", { mode: 0o700 });
+  const cacheDir = join(env.HOME, "cache");
+  assert.throws(
+    () =>
+      probeClaude(
+        {},
+        NOW,
+        { cacheDir, fresh: true, cacheTtl: 0 },
+        { env: { ...env, PATH: env.HOME } },
+      ),
+    (err) => deferralReason(err) !== undefined,
+  );
+  assert.equal(existsSync(cacheDir), false);
+});
