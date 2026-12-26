@@ -324,7 +324,7 @@ export function runExhaust(
     const { args, now, ap, original, preAssets, cat, selecting, run } = prepareExhaust(argv, env);
     const [runId, gen] = run;
     const writer = { ...env, assetsPath: ap };
-    const selection = { vals: args.vals, catalog: cat, now, cwd: env.cwd };
+    const selection = { vals: args.vals, catalog: cat, now, cwd: env.cwd, path: ap };
     if (R.isCap(preAssets, args.m))
       return runCapacity(
         preAssets,

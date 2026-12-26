@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 
 import { requireReadablePolicy } from "../../commands-routing/assets-shape.ts";
+import { requireQuietAssets } from "../../commands-routing/quiet-assets.ts";
 import { guarded } from "../../commands-routing/types.ts";
 import type { YamlMap, YamlValue } from "../../core/entry.ts";
 import {
@@ -49,6 +50,16 @@ export const maps = (v: YamlValue | undefined): YamlMap[] => {
   if (Array.isArray(v)) for (const x of v) if (x instanceof Map) out.push(x);
   return out;
 };
+// Exhaust handles a boolean manual reset after selection. Keep it on the original assets.
+export function requireExhaustSelectionAssets(assets: YamlMap, path: string): void {
+  const providers = maps(assets.get("providers")).map((pool) => {
+    if (typeof pool.get("manual_reset") !== "boolean") return pool;
+    const copy = new Map(pool);
+    copy.delete("manual_reset");
+    return copy;
+  });
+  requireQuietAssets(new Map(assets).set("providers", providers), path);
+}
 export const truthy = (v: unknown): boolean =>
   v !== undefined && v !== null && v !== false && v !== 0 && v !== "";
 export const toFv = (v: YamlValue): P.YamlFieldValue => {

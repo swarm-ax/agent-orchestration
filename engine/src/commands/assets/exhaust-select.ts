@@ -13,7 +13,7 @@ import * as models from "../../reviewer-selection/entry.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { deferNow } from "../shared/result.ts";
 import { manualResetAction } from "./exhaust-ledger.ts";
-import { maps, withSelection } from "./exhaust-model.ts";
+import { maps, requireExhaustSelectionAssets, withSelection } from "./exhaust-model.ts";
 import { fmtOff, parseWinTime, type Now } from "./exhaust-reset.ts";
 import { editFollowups } from "./followups-edit.ts";
 
@@ -27,7 +27,14 @@ export const pairsOf = (vals: Flags): string[] =>
     .filter(Boolean);
 
 type Redirect = { rc: number; lines: string[]; text: string };
-type Selection = { vals: Flags; catalog: models.Catalog; now: Now; ledger: string; cwd: string };
+type Selection = {
+  vals: Flags;
+  catalog: models.Catalog;
+  now: Now;
+  ledger: string;
+  cwd: string;
+  path: string;
+};
 type Run = { provider: string; scoped: boolean; manual: boolean };
 
 function selectionHistory(path: string, capacity?: Row): Row[] {
@@ -171,8 +178,8 @@ function select(input: Selection, run: Run, assets: YamlMap, text: string, capac
   if (vals.has("--full") || vals.has("--ui")) deferNow("selection output needs Python");
   const unsupported = (p: YamlMap) =>
     (p.has("service_tier") && p.get("service_tier") !== "default") ||
-    ["resets_at", "resets", "renews"].some((key) => p.has(key)) ||
-    maps(p.get("groups")).some((g) => g.has("resets_at"));
+    ["resets_at", "resets", "renews", "windows"].some((key) => p.has(key)) ||
+    maps(p.get("groups")).some((g) => g.has("resets_at") || g.has("windows"));
   if (maps(assets.get("providers")).some(unsupported))
     deferNow("selection provider options need Python");
   const prefs = assets.get("preferences");
@@ -180,6 +187,7 @@ function select(input: Selection, run: Run, assets: YamlMap, text: string, capac
     "tier_floors models capacity quota_reset_timezone relative_reset_lag_minutes below_tier";
   if (prefs instanceof Map && [...prefs.keys()].some((key) => !supported.split(" ").includes(key)))
     deferNow("selection preferences need Python");
+  requireExhaustSelectionAssets(assets, input.path);
   const { context, tier } = selectionContext(input, assets, capacity);
   const pairs = pairsOf(vals);
   const scan = rank(context, pairs);
