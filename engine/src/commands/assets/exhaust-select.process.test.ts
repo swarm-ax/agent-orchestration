@@ -105,6 +105,27 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
       rc: 1,
       untouched: true,
     },
+    {
+      name: "comma-only available",
+      flags: [...WORKER, "--available", ",,"],
+      rc: 1,
+      untouched: true,
+    },
+    {
+      name: "whitespace-only available",
+      flags: [...WORKER, "--available", "   "],
+      rc: 1,
+      untouched: true,
+    },
+    {
+      name: "resume retains the reset timestamp offset",
+      flags: [...WORKER, "--available", "codex:gpt-6-2-sol"],
+      yaml: YAML.replace(
+        "id: codex\n    status: ok",
+        "id: codex\n    status: exhausted\n    exhausted_until: 2026-12-25T06:00:00-05:00",
+      ),
+      rc: 4,
+    },
     { name: "incomplete worker flags", flags: ["--complexity", "trivial"], rc: 1, untouched: true },
     { name: "schedule without self", flags: ["--schedule", "weekly"], rc: 1, untouched: true },
     {
@@ -172,5 +193,106 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
         for (const dir of [py.cwd, ts.cwd]) rmSync(dir, { recursive: true, force: true });
       }
     });
+  }
+});
+
+await test("unsupported selection inputs defer before acquiring a write lock", async (t) => {
+  const cases = [
+    ...[
+      "https://example.invalid/p?tab=files#diff",
+      "https://sample:secret@example.invalid/p",
+      "http://[::1",
+    ].map((ref) => ({
+      name: `URL ref ${ref}`,
+      flags: [...SELECT, "--ref", ref],
+      reason: "--ref URL needs Python",
+    })),
+    {
+      name: "URL ref without selection",
+      flags: ["--ref=https://example.invalid/p"],
+      reason: "--ref URL needs Python",
+    },
+    {
+      name: "available file",
+      flags: [...WORKER, "--available", "  @offers.txt"],
+      reason: "--available @file needs Python",
+    },
+    ...[
+      "service_tier: fast",
+      "service_tier: fast-when-approved",
+      "resets_at: 2026-12-25T11:00:00+00:00",
+      "resets: weekly",
+      "renews: weekly",
+    ].map((field) => ({ name: field, flags: SELECT, yaml: YAML + "    " + field + "\n" })),
+    {
+      name: "invalid ledger JSON",
+      flags: SELECT,
+      ledger: "{\n",
+      reason: "selection history needs Python",
+    },
+    {
+      name: "routing deferral",
+      flags: [...WORKER, "--available", "codex:display name"],
+      reason: "model display name needs the catalog",
+    },
+  ];
+  for (const entry of cases) {
+    await t.test(entry.name, () => {
+      const yaml = entry.yaml ?? YAML;
+      const root = fixture(yaml);
+      try {
+        if (entry.ledger !== undefined) writeFileSync(root.ledger, entry.ledger);
+        resetWrite();
+        const result = runExhaust(
+          [
+            "claude",
+            "resets in 1h",
+            ...entry.flags,
+            "--now",
+            NOW,
+            "--run-id",
+            "test",
+            "--repo",
+            "demo",
+          ],
+          {
+            ...root,
+            skillVersion: VERSION,
+            durable: false,
+          },
+        );
+        assert.equal(result.status, "defer", JSON.stringify(result));
+        if (entry.reason !== undefined) assert.equal(result.reason, entry.reason);
+        assert.equal(writeGuard(["exhaust"]), undefined);
+        assert.equal(existsSync(assetsLockPath(root.assetsPath)), false);
+        assert.equal(readFileSync(root.assetsPath, "utf8"), yaml);
+        assert.equal(
+          existsSync(root.ledger) ? readFileSync(root.ledger, "utf8") : undefined,
+          entry.ledger,
+        );
+      } finally {
+        rmSync(root.cwd, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+await test("blank ledger lines do not prevent a selection", () => {
+  const root = fixture(YAML);
+  try {
+    writeFileSync(root.ledger, "  \n");
+    resetWrite();
+    const result = runExhaust(
+      ["claude", "resets in 1h", ...SELECT, "--now", NOW, "--run-id", "test", "--repo", "demo"],
+      {
+        ...root,
+        skillVersion: VERSION,
+        durable: false,
+      },
+    );
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 0);
+  } finally {
+    rmSync(root.cwd, { recursive: true, force: true });
   }
 });
