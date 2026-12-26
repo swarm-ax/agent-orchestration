@@ -261,3 +261,11 @@ export const offerReader = (
         inputs.check();
         return bytes;
       };
+/** Keep unbound plan implementers on the existing read-only path. */
+export function specialImplementer(flags: ReadonlyMap<string, string | true>): boolean {
+  if (flags.has("--surface-rule") || flags.has("--prefer-family")) return true;
+  return (
+    flags.has("--plan") &&
+    !(flags.has("--ref") && (flags.has("--run-id") || flags.has("--implementer")))
+  );
+}

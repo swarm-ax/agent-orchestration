@@ -152,9 +152,14 @@ export function openRequests(plan: string): Request[] {
   if (isAbsent(path)) return [];
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
+  return parseRequests(readFileSync(path));
+}
+
+export function parseRequests(bytes: Buffer): Request[] {
+  if (bytes.length > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(utf8.decode(readFileSync(path)));
+    parsed = JSON.parse(utf8.decode(bytes));
   } catch {
     return deferNow("dispatch receipts need Python");
   }
