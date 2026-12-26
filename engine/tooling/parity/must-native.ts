@@ -168,6 +168,58 @@ function repeat(binary: string, row: Row): number {
   }
 }
 
+// The ordinary host may defer calibration to the Python cache before reaching the native formatter.
+function uncachedCalibration(binary: string): string[] {
+  const { root, env } = setUp();
+  try {
+    const dir = join(root, "box/home/.config/agent-orchestration");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "assets.yaml"), "version: 1\n");
+    // Keep the evidence age stable for both clocks and away from rounding boundaries.
+    const now = Date.now();
+    const rows = Array.from({ length: 6 }, (_, i) =>
+      ["select", "complete"].map((event, index) =>
+        JSON.stringify({
+          event,
+          ts: new Date(now - (25 - index) * 3_600_000).toISOString(),
+          repo: "orchard",
+          ref: `item-${i}`,
+          role: "implementer",
+          provider: "pool-a",
+          model: "model-a",
+          effort: "high",
+          complexity: "standard",
+          risk: "low",
+          ...(index === 1 ? { outcome: "failed" } : {}),
+        }),
+      ),
+    );
+    writeFileSync(join(dir, "ledger.jsonl"), rows.flat().join("\n") + "\n");
+    const problems: string[] = [];
+    for (const clock of [[], ["--now", new Date(now).toISOString()]]) {
+      for (const withCheck of [false, true]) {
+        const args = ["history", "--calibration", ...(withCheck ? ["--check"] : []), ...clock];
+        const done = spawnSync(binary, args, {
+          cwd: root,
+          env: { ...env, AO_LEDGER_CACHE: "0" },
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        if (
+          done.status !== 0 ||
+          !done.stdout.includes(withCheck ? "6 predictions" : "6 finished attempts")
+        )
+          problems.push(
+            `AO_LEDGER_CACHE=0 ${args.join(" ")}: ${done.signal ?? done.error?.message ?? "unexpected output or exit " + done.status}`,
+          );
+      }
+    }
+    return problems;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function main([path = "", flag, only]: string[]): number {
   if (path === "" || (flag !== undefined && (flag !== "--row" || only === undefined))) {
     process.stderr.write("usage: must-native.ts <binary> [--row '<args as JSON>']\n");
@@ -183,7 +235,7 @@ function main([path = "", flag, only]: string[]): number {
     return repeat(binary, row);
   }
   const start = Date.now();
-  const problems = check(binary, rows, readGaps());
+  const problems = [...check(binary, rows, readGaps()), ...uncachedCalibration(binary)];
   const handled = rows.filter((row) => row.expect.startsWith("handled")).length;
   const took = `${((Date.now() - start) / 1000).toFixed(1)} s`;
   process.stdout.write(problems.map((line) => `${line}\n`).join(""));

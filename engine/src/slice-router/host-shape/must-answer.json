@@ -856,7 +856,7 @@
   },
   {
     "args": ["history", "--calibration", "--check"],
-    "expect": "deferred: calibration wall clock needs Python",
+    "expect": "deferred: calibration cache needs Python",
     "stage": 2
   },
   {

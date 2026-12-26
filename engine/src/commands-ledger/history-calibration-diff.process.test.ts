@@ -83,6 +83,7 @@ const report = ["--calibration"];
 const check = [...report, "--check"];
 type Case = {
   name: string;
+  implicit?: boolean;
   rows?: Row[];
   flags?: string[];
   extra?: Record<string, string>;
@@ -91,7 +92,162 @@ type Case = {
   match?: RegExp;
 };
 
+function decaying(count: number, age: number): Row[] {
+  const us = Date.parse(NOW) * 1000 - age;
+  const ts = new Date(Math.floor(us / 1000))
+    .toISOString()
+    .replace("Z", String(us % 1000).padStart(3, "0") + "Z");
+  return Array.from({ length: count }, (_, i) =>
+    turn(i, "model-a", "failed").map((row) => ({
+      ...row,
+      ts: row.event === "select" ? new Date(Math.floor(us / 1000) - 1000).toISOString() : ts,
+    })),
+  ).flat();
+}
+
+const precisionRows = ["high", "high", "low", "low", "low", "medium"].flatMap((risk, i) =>
+  turn(i, "model-a", risk === "medium" ? "ok" : "failed").map((row) => ({
+    ...row,
+    risk,
+    ts: row.event === "select" ? "2026-12-09T23:59:57.000000Z" : "2026-12-09T23:59:59.999961Z",
+  })),
+);
+
+const cliff = decaying(7005, 0).map((row, i) => {
+  if (row.event === "select") return row;
+  return i < 10 ? { ...row, ts: "2026-12-09T23:59:59.999980Z" } : { ...row, outcome: "ok" };
+});
+
+function clockCases(): Case[] {
+  const result: Case[] = [];
+  const matrix: [string, number, Row[], boolean, string?][] = [
+    ["C1", 30, decaying(7, 0), false],
+    ["C2", 30, decaying(5, 0), true],
+    ["C3", 50_000_000, precisionRows, true, "0.0000000000000005"],
+    ["C4", 150_000_000, decaying(5, 0), true],
+    ["C5", 8022, cliff, true, "0.0000000000000004440892098500848"],
+    ["C6", 8022, decaying(7, 0), false],
+    ["C7", 150_000_000, decaying(3, 0), false],
+    ...[30, 50_000_000].map((days): [string, number, Row[], boolean, string] => [
+      "C8",
+      days,
+      decaying(1, 0).map((row) => (row.event === "complete" ? { ...row, outcome: "ok" } : row)),
+      true,
+      "0.25",
+    ]),
+    ["C9", 150_000_000, decaying(5, 0), false],
+  ];
+  for (const [id, days, rows, defer, ok = "0.5"] of matrix) {
+    for (const key of [
+      "    calibration_half_life_days",
+      "  select:\n    measured_cost:\n      window_days",
+    ]) {
+      const assets = `preferences:\n  selection:\n    calibration_unreviewed_ok_weight: ${ok}\n${key}: ${days}\n`;
+      for (const flags of [report, check]) {
+        for (const us of ["000", "001", "500", "999"]) {
+          result.push({
+            name: `clock ${id} ${days} ${key.trim().split(":")[0]} ${flags.join(" ")} +${us}us`,
+            implicit: id !== "C9",
+            rows,
+            flags: [...flags, "--now", `2026-12-10T00:00:00.000${us}Z`],
+            extra: { "assets.yaml": assets },
+            ...(defer ? { defer: "calibration rounding boundary needs Python" } : {}),
+            ...((id === "C3" || id === "C5") && us === "999"
+              ? { match: pythonRegex("effort-evidence coverage: none") }
+              : {}),
+          });
+        }
+      }
+    }
+  }
+  return result;
+}
+
 const cases: Case[] = [
+  ...clockCases(),
+  {
+    name: "implicit clock loses decay at a very long half-life",
+    implicit: true,
+    flags: [...report, "--now", "2026-12-10T00:00:00.000999Z"],
+    rows: decaying(5, 537).map((row) =>
+      row.event === "select" ? { ...row, ts: "2026-12-09T23:59:57.999463Z" } : row,
+    ),
+    extra: {
+      "assets.yaml":
+        "preferences:\n  selection:\n    calibration_half_life_days: 150000000\n  select:\n    measured_cost:\n      window_days: 150000000\n",
+    },
+    match: pythonRegex("effort-evidence coverage: none"),
+    defer: "calibration rounding boundary needs Python",
+  },
+  {
+    name: "implicit clock cannot order a binding within the millisecond",
+    implicit: true,
+    flags: [...report, "--now", "2026-12-10T00:00:00.000500Z"],
+    rows: turn(1).map((row) =>
+      row.event === "select"
+        ? { ...row, event: "select-receipt", ts: NOW, binding_ts: "2026-12-10T00:00:00.000500Z" }
+        : { ...row, ts: NOW },
+    ),
+    match: pythonRegex("1 finished attempts"),
+    defer: "ledger evidence is within the wall clock's current millisecond",
+  },
+  ...[
+    { name: "coverage at the current stamp", rows: decaying(5, 0) },
+    {
+      name: "coverage for older evidence",
+      rows: decaying(6, Math.floor(Math.log2(6 / 5) * 86_400_000_000) - 200),
+    },
+    {
+      name: "rounding for large weights",
+      rows: decaying(2000, Math.floor(Math.log2(2000 / 1999.950011) * 86_400_000_000)),
+    },
+  ].map(({ name, rows }): Case => ({
+    name: "implicit clock guards " + name,
+    rows,
+    implicit: true,
+    flags: [
+      ...report,
+      "--now",
+      rows.length > 100 ? "2026-12-10T00:00:00.000999Z" : "2026-12-10T00:00:00.000500Z",
+    ],
+    match: pythonRegex(rows.length > 100 ? "weight 1999[.]9" : "effort-evidence coverage: none"),
+    extra: { "assets.yaml": "preferences:\n  selection:\n    calibration_half_life_days: 1\n" },
+    defer: "calibration rounding boundary needs Python",
+  })),
+  {
+    name: "implicit clock cannot resolve evidence inside the current millisecond",
+    implicit: true,
+    rows: [of("complete", "10T00:00:00.000500", { role: "implementer", outcome: "ok" })],
+    defer: "ledger evidence is within the wall clock's current millisecond",
+  },
+  {
+    name: "implicit clock admits past evidence and skips future turns",
+    implicit: true,
+    rows: [...turn(1), ...turn(2, "model-b", "failed", "11")],
+    match: pythonRegex("1 predictions; Brier"),
+  },
+  ...["[]", "[model-a, model-b]", "\n      - model-a"].map((list): Case => ({
+    name: `model avoidance does not hide past outcomes: ${list}`,
+    rows: mixed,
+    extra: { "assets.yaml": `preferences:\n  models:\n    avoid: ${list}\n` },
+    match: pythonRegex("4 predictions; Brier"),
+  })),
+  ...["bad", "[false]", "['  ']", "null"].map((list): Case => ({
+    name: `invalid avoid list: ${list}`,
+    extra: { "assets.yaml": `preferences:\n  models:\n    avoid: ${list}\n` },
+    defer: "model preferences need Python",
+    code: 1,
+  })),
+  ...["--help", "--pacing"].map((flag): Case => ({
+    name: flag,
+    flags: [flag],
+    defer: "flag needs argparse",
+  })),
+  {
+    name: "filtered listing",
+    rows: turn(1),
+    flags: ["--ref", "item-1", "--last", "1"],
+  },
   {
     name: "invalid model preferences",
     extra: { "assets.yaml": "preferences:\n  models: bad\n" },
@@ -261,7 +417,7 @@ function snapshot(folder: string): string[] {
 }
 
 for (const item of cases) {
-  await test(`history calibration matches Python: ${item.name}`, () => {
+  await test(`history calibration matches Python: ${item.name}`, (t) => {
     const base = mkdtempSync(join(tmpdir(), "history-calibration-"));
     try {
       const folder = write(base, 0, item.rows ?? []);
@@ -276,7 +432,7 @@ for (const item of cases) {
         AGENT_ORCHESTRATION_ASSETS: assetsPath,
       };
       const args = [...(item.flags ?? check)];
-      if (!args.includes("--now")) args.push("--now", NOW);
+      if (args.includes("--calibration") && !args.includes("--now")) args.push("--now", NOW);
       const before = snapshot(folder);
       const expected = spawnSync("python3", ["-I", ORCH.pathname, "history", ...args], {
         cwd: folder,
@@ -287,6 +443,10 @@ for (const item of cases) {
       assert.equal(expected.status, item.code ?? 0, expected.stdout + expected.stderr);
       if (item.match !== undefined) assert.match(expected.stdout, item.match);
       assert.deepEqual(snapshot(folder), before);
+      if (item.implicit === true) {
+        args.splice(-2);
+        t.mock.method(Date, "now", () => Date.parse(NOW));
+      }
       const actual = runLedgerCommand("history", Object.freeze(args), {
         cwd: folder,
         assetsPath,
@@ -324,16 +484,31 @@ await test("history calibration defers before opening files for unsupported opti
     runLedgerCommand("history", [...check, "--now", NOW], { cwd, assetsPath, env: {} }),
     { status: "defer", reason: "calibration cache needs Python" },
   );
-  assert.deepEqual(runLedgerCommand("history", check, { cwd, assetsPath, env }), {
+  assert.deepEqual(runLedgerCommand("history", check, { cwd, assetsPath, env: {} }), {
     status: "defer",
-    reason: "calibration wall clock needs Python",
+    reason: "calibration cache needs Python",
   });
 });
 
-type WireCase = { name: string; rows?: Row[]; setup?: (cwd: string, assets: string) => void };
+type WireCase = {
+  implicit?: boolean;
+  name: string;
+  rows?: Row[];
+  setup?: (cwd: string, assets: string) => void;
+};
 const unusualRung = "pool-a:módelo@high";
 const huge = "9".repeat(310);
 const wireCases: WireCase[] = [
+  {
+    name: "implicit clock with insufficient decay precision",
+    implicit: true,
+    rows: precisionRows,
+    setup: (_cwd, assets) =>
+      writeFileSync(
+        assets,
+        "preferences:\n  selection:\n    calibration_half_life_days: 50000000\n    calibration_unreviewed_ok_weight: 0.0000000000000005\n",
+      ),
+  },
   { name: "effective rung", rows: turn(0).map((row) => ({ ...row, effective: unusualRung })) },
   {
     name: "receipt rung",
@@ -391,8 +566,8 @@ function wireSnapshot(folder: string): string[] {
     });
 }
 
-for (const { name, rows = [], setup } of wireCases) {
-  await test(`history calibration defers silently through the wire: ${name}`, async () => {
+for (const { name, rows = [], setup, implicit } of wireCases) {
+  await test(`history calibration defers silently through the wire: ${name}`, async (t) => {
     const base = mkdtempSync(join(tmpdir(), "calibration-wire-"));
     try {
       const cwd = write(base, 0, rows);
@@ -406,7 +581,9 @@ for (const { name, rows = [], setup } of wireCases) {
         AO_ENGINE: "ts",
         AO_LEDGER_CACHE: "0",
       };
-      const args = Object.freeze(["history", ...check, "--now", NOW]);
+      const clock = implicit === true ? [] : ["--now", NOW];
+      if (implicit === true) t.mock.method(Date, "now", () => Date.parse(NOW));
+      const args = Object.freeze(["history", ...check, ...clock]);
       const before = wireSnapshot(cwd);
       const streams: string[] = [];
       const collect = (value: string | Buffer): void => {
@@ -416,7 +593,7 @@ for (const { name, rows = [], setup } of wireCases) {
       assert.equal(code, undefined);
       assert.deepEqual(streams, []);
       assert.deepEqual(wireSnapshot(cwd), before);
-      assert.deepEqual(args, ["history", ...check, "--now", NOW]);
+      assert.deepEqual(args, ["history", ...check, ...clock]);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
