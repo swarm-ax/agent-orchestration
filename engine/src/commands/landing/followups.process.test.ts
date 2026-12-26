@@ -313,7 +313,7 @@ else: sys.exit(2)
           adapter,
           "--target",
           target,
-          ...(c.oneCall ? ["--operation", "merge"] : ["--write-receipt", receipt]),
+          ...(c.oneCall === true ? ["--operation", "merge"] : ["--write-receipt", receipt]),
           "--assets",
           fx.assets,
           "--ledger",
