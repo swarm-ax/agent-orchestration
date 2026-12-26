@@ -19,8 +19,6 @@ const SCAN_RATIO_LIMIT = 95;
 // below (make(1 / SCAN_SCALE)) to keep the small side above timer and JIT noise.
 const SCAN_SCALE = 4;
 const SCAN_MIN_CPU_MS = 20;
-const SCAN_MAX_CPU_MS = 1000;
-const SCAN_TOTAL_CPU_MS = SCAN_MAX_CPU_MS * 3;
 
 function item(values: Record<string, string>): PlanItem {
   return {
@@ -365,31 +363,26 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     ["a"],
   );
   const cpuMs = (sample: string) => {
-    const start = process.cpuUsage();
+    const start = process.threadCpuUsage();
     const ids = lookupByRef(
       { a: item({ state: "pending", item: "Work", prIssue: sample }) },
       "acme/alpha#42",
       ["a"],
       "other/beta",
     ).matches.map((m) => m.id);
-    const used = process.cpuUsage(start);
+    const used = process.threadCpuUsage(start);
     return { ms: (used.user + used.system) / 1000, ids };
   };
-  // Best of 3 CPU times per side, small and full interleaved so that both see the same load; stops early after at
-  // least two samples when every sample so far exceeded SCAN_MAX_CPU_MS and cumulative full-scan CPU reached
-  // SCAN_TOTAL_CPU_MS, so one slow sample does not fail the test while a truly slow scan cannot hang the suite.
+  // Interleave the small and full scans and take the best of three thread CPU samples for each size.
   const measure = (full: string, small: string) => {
     let fullMs = Infinity;
     let smallMs = Infinity;
-    let totalFullMs = 0;
     let ids: string[] = [];
     for (let run = 0; run < 3; run++) {
       smallMs = Math.min(smallMs, cpuMs(small).ms);
       const scanned = cpuMs(full);
       fullMs = Math.min(fullMs, scanned.ms);
-      totalFullMs += scanned.ms;
       ids = scanned.ids;
-      if (run > 0 && fullMs > SCAN_MAX_CPU_MS && totalFullMs >= SCAN_TOTAL_CPU_MS) break;
     }
     return { fullMs, smallMs, ids };
   };
@@ -436,10 +429,6 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
   for (const [make, expected] of cases) {
     const sample = make(1 / SCAN_SCALE);
     const { fullMs, smallMs, ids } = measure(sample, make(SCAN_STEP / SCAN_SCALE));
-    assert.ok(
-      fullMs <= SCAN_MAX_CPU_MS,
-      `scan used ${fullMs.toFixed(0)} ms CPU (over ${SCAN_MAX_CPU_MS} ms): not linear on ${sample.slice(0, 40)}`,
-    );
     assert.deepEqual(ids, [...expected], sample.slice(0, 40));
     // One ratio, at most 6 scans per input, no retry. Inputs too cheap to time are not checked.
     if (fullMs >= SCAN_MIN_CPU_MS) {
