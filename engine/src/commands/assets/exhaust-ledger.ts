@@ -6,14 +6,17 @@ import { ledgerAt, ledgerBeside, sealParts, type LedgerMutationEnv } from "../le
 import { logAssets, namedLedger } from "../ledger/log-assets.ts";
 import { repoOf } from "../ledger/log-repo.ts";
 import { rowLine } from "../ledger/note.ts";
-import { appendLine, hostLine } from "../ledger/store.ts";
+import { appendLine, appendPreflight, hostLine } from "../ledger/store.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { ledgerRefKey } from "./failure-ledger.ts";
 
+export { appendLine, appendPreflight, hostLine, rowLine };
+
 export type LedgerEnvIn = LedgerMutationEnv;
 export type LP = {
   real: string;
+  ledger: string;
   at: number;
   dur: boolean;
   env: Readonly<Record<string, string | undefined>>;
@@ -50,6 +53,7 @@ export function prepareLedger(
   };
   return {
     real: t.real,
+    ledger: t.ledger,
     at: t.rotateAt,
     dur: e.durable !== false,
     env: e.env,
@@ -74,4 +78,9 @@ export function writeLedgerNote(p: LP, sig: string, out: string[]): void {
   } catch {
     out.push(`note: could not record friction signal; restore write access to '${p.real}'`);
   }
+}
+
+export function manualResetAction(provider: string, scoped: boolean): string {
+  const clear = scoped ? " and clear the reset group's or model's exhaustion in assets.yaml" : "";
+  return `action: ask the user once to apply the manual reset for ${provider}; after confirmation run orch.py status ${provider} ok${clear} and rerun select; if the user declines or does not respond, run select with the exhausted model removed to find a fallback`;
 }
