@@ -8,7 +8,7 @@ import { gatherTarget } from "../commands/landing/target-gather.ts";
 import { git } from "../commands/ledger/log-repo.ts";
 import { policyAtCommit } from "../commands/review/policy-at-commit.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
-import { checkoutGit } from "../review-pack/hermetic-git.ts";
+import { checkoutGit } from "../core/git-checkout.ts";
 import { isAscii, pyStrip } from "./pycompat.ts";
 import { Defer, deferNow, flagValue, type DispatchEnv, type readArgs } from "./result.ts";
 
@@ -43,6 +43,7 @@ export function requireNoCorrection(
   const noNetwork = (): never => {
     throw new Defer("target needs Python");
   };
+  const redirects: string[] = [];
   const target = gatherTarget({
     root: env.repoRoot,
     git: readGit,
@@ -60,8 +61,11 @@ export function requireNoCorrection(
       forgeRemotes: (repo, names) => checkoutForgeRemotes(readGit, repo, names),
       tipPolicy: (tip) => {
         const policy = policyAtCommit(env.repoRoot, tip, readGit);
+        const prod = policy.fields.get("Prod-remote");
+        if (prod !== undefined) redirects.push(prod);
+        // Python holds on a field it cannot read, so no error is modelled here.
         if (
-          policy.errors.some((error) => error.startsWith("cannot read ")) ||
+          policy.errors.length > 0 ||
           [...policy.fields].some(([key, value]) =>
             UNMODELLED.some((word) => `${key} ${value}`.toLowerCase().includes(word)),
           )
@@ -72,7 +76,7 @@ export function requireNoCorrection(
           invalidFields: [],
           sourceRel: policy.source ?? null,
           fields: {},
-          parsed: {},
+          parsed: prod === undefined ? {} : { "Prod-remote": prod },
           warnings: [],
           skillHold: null,
         };
@@ -90,5 +94,6 @@ export function requireNoCorrection(
     if (UNMODELLED.some((word) => folded.includes(word)))
       deferNow("the checkout policy may turn the correction cycle on");
   }
+  if (redirects.length > 0 && target.tip === null) deferNow("the Prod-remote target is unknown");
   return target.tip ?? undefined;
 }

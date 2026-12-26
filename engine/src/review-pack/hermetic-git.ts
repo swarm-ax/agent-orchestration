@@ -77,6 +77,8 @@ const version = pythonRegex(String.raw`(\d+)\.(\d+)\S*`);
 const LISTING_CAP_BYTES = 64 * 1024 * 1024;
 // cat-file answers "NAME missing" (split on spaces) and stops a name at NUL.
 const unreadable = pythonRegex(String.raw`[\s\x00]`);
+export { checkoutGit } from "../core/git-checkout.ts";
+
 const objectId = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
 
 /** The argv and environment of every decision-feeding git call. */
@@ -176,30 +178,4 @@ export function hermeticRange(
       return new Set(columns.filter((column) => column[1] === "blob").map(([oid = ""]) => oid));
     },
   };
-}
-
-/** Pinned for checkout reads: no lazy fetches, transports or optional locks (index refreshes). */
-const CHECKOUT_ENV = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0" };
-/** No replace objects, fsmonitor program or hooks; `-c` outranks every config file and GIT_CONFIG_*. */
-const CHECKOUT_PREFIX = [
-  "--no-replace-objects",
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "core.hooksPath=/dev/null",
-];
-
-/**
- * A git for checkout facts (land-check, gate target). The caller's whole environment and config
- * apply as in Python's `core._git` (`url.*.insteadOf`, `safe.directory`, includes, GIT_DIR);
- * `remaining` is the deadline in milliseconds (0 or less is code 124). Never throws.
- */
-export function checkoutGit(
-  context: GitContext = { cwd: process.cwd(), env: process.env },
-  remaining: () => number = () => Number.POSITIVE_INFINITY,
-): (args: readonly string[]) => GitResult {
-  const env = { ...context.env, ...CHECKOUT_ENV };
-  const options = { cwd: context.cwd, env, keepEnv: Object.keys(env) };
-  return (args) =>
-    runGit(spawnExec, [...CHECKOUT_PREFIX, ...args], { ...options, timeoutMs: remaining() });
 }

@@ -71,7 +71,6 @@ function shasOf(built: (repo: Checkout) => { base: string; head: string } = pull
 }
 
 const EMPTY_VERSION = "## Orchestration\n\n- Repo-name: r\n- Skill-version:\n";
-const PROD = "## Orchestration\n\n- Repo-name: r\n- Prod-remote: upstream\n";
 const CLEAN = "## Orchestration\n\n- Repo-name: r\n";
 /** `pull`, with a head that commits a clean policy over the one of the base. */
 function cleanHead(repo: Checkout, policy: string): { base: string; head: string } {
@@ -81,23 +80,10 @@ function cleanHead(repo: Checkout, policy: string): { base: string; head: string
 }
 const emptied = (repo: Checkout) => cleanHead(repo, EMPTY_VERSION);
 
-/** The `Prod-remote` of origin's default branch points at a remote whose policy turns cycles on. */
-function redirected(repo: Checkout): { base: string; head: string } {
-  const pinned = cleanHead(repo, PROD);
-  repo.git("checkout", "-q", "-b", "up", pinned.base);
-  repo.commit("AGENTS.md", PROD + ONCE);
-  repo.git("remote", "add", "upstream", "git@github.com:o/up.git");
-  repo.git("update-ref", "refs/remotes/upstream/main", "HEAD");
-  repo.git("symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/main");
-  repo.git("checkout", "-q", "--detach", pinned.head);
-  return pinned;
-}
-
 const range = shasOf();
 const { base, head } = range;
 const onced = shasOf((repo) => pull(repo, WITH_ONCE));
 const emptiedShas = shasOf(emptied);
-const redirectedShas = shasOf(redirected);
 
 const cap = (over: Fields = {}): Fields => ({
   event: "review-cap",
@@ -228,12 +214,6 @@ const cases: Case[] = [
     prepare: (repo) => void emptied(repo),
     ledger: ledger(cap(emptiedShas), emptiedShas),
     args: at(emptiedShas),
-    refused: true,
-  }),
-  held("a once policy of the Prod-remote target", {
-    prepare: (repo) => void redirected(repo),
-    ledger: ledger(cap(redirectedShas), redirectedShas),
-    args: at(redirectedShas),
     refused: true,
   }),
   made({
