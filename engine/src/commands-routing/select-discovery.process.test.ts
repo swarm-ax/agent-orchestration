@@ -191,7 +191,7 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
       }),
     );
 
-    // Partial inline select advises on stderr without holding via cli.ts and native.ts
+    // Partial inline select reaches Python silently via cli.ts and native.ts
     for (const [label, entry] of [
       ["cli.ts", CLI],
       ["native.ts", NATIVE],
@@ -212,7 +212,7 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
         { cwd: dir, encoding: "utf8", env: t3TsEnv },
       );
       assert.equal(rAdv.status, 0, `${label}: stdout=${rAdv.stdout} stderr=${rAdv.stderr}`);
-      assert.ok(rAdv.stderr.startsWith("note:"), `${label}: ${rAdv.stderr}`);
+      assert.equal(rAdv.stderr, "", label);
       assert.equal(existsSync(logFile), true, `${label}: explicit --available reaches Python`);
     }
 
@@ -282,7 +282,7 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
         { cwd: dir, encoding: "utf8", env: isoEnv(dir, assets, binDir, extra) },
       );
       assert.equal(rPart.status, 0, `#1965 ${label} partial: stdout=${rPart.stdout}`);
-      assert.ok(rPart.stderr.startsWith("note:"), `#1965 ${label} partial: ${rPart.stderr}`);
+      assert.equal(rPart.stderr, "", `#1965 ${label} partial`);
       assert.equal(existsSync(logFile), true, `#1965 ${label} partial must reach Python`);
     }
 

@@ -214,7 +214,12 @@ void test("R2-1: URL in --ref keeps hold and cache injection active on all four 
         const py = runPy(args, fx.dir, env);
         assert.equal(r.status, py.status, `${engine} ${label}: out=${r.stdout} err=${r.stderr}`);
         assert.equal(r.stdout, py.stdout, `${engine} ${label}: stdout mismatch`);
-        assert.ok(r.stderr.includes("active sibling account(s) omitted"), `${label}: ${r.stderr}`);
+        if (args[0] === "select") assert.equal(r.stderr, py.stderr, label);
+        else
+          assert.ok(
+            r.stderr.includes("active sibling account(s) omitted"),
+            `${label}: ${r.stderr}`,
+          );
       }
       const noCache = runEntry(NATIVE, sel, fx.dir, env);
       assert.equal(noCache.status, 1, `${engine} native select URL missing cache`);
@@ -328,7 +333,8 @@ void test("R2-2: unique prefixes, repeated single-value flags, and dash values s
         stderr: (s) => (err += s),
       });
       assert.equal(res.status, "run", `${label}: expected advisory run, got ${res.status}`);
-      assert.ok(err.includes("active sibling account(s) omitted"), `${label}: ${err}`);
+      if (args.includes("select")) assert.equal(err, "", label);
+      else assert.ok(err.includes("active sibling account(s) omitted"), `${label}: ${err}`);
     }
     const stateDir = join(fx.dir, "state-r22");
     const cache = writeFreshCache(stateDir, SIBLING_ASSETS);
@@ -413,7 +419,7 @@ void test("assets tilde expansion (~/) and missing/unexpandable explicit --asset
           `${engine} ${eLabel} ~/alt-sib: ${adv.stdout} ${adv.stderr}`,
         );
         assert.equal(adv.stdout, pyAdv.stdout);
-        assert.ok(adv.stderr.includes("active sibling account(s) omitted"), adv.stderr);
+        assert.equal(adv.stderr, pyAdv.stderr);
       }
       const sibEnv = isoEnv(fx.dir, fx.sib, { AO_ENGINE: engine });
       assertMatchesPy(

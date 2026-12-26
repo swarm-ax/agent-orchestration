@@ -132,7 +132,7 @@ void test("select with omitted --available reads fresh cache, handles offline fa
   });
 });
 
-void test("inline and plain @file advise without holding on subset/sibling omission and respect --exclude-provider", () => {
+void test("select admits explicit offers silently and launch advises when a file omits a pool", () => {
   withTempDir((dir) => {
     const env = { XDG_STATE_HOME: dir, T3CODE_THREAD_ID: "t-1" };
     const assets = yaml(`version: 1
@@ -158,8 +158,7 @@ providers:
     });
     assert.equal(siblingAdv.kind, "admitted");
     assert.equal(siblingAdv.event, "admit_inline");
-    assert.ok((siblingAdv.offlineNote ?? "").startsWith("note:"));
-    assert.ok((siblingAdv.offlineNote ?? "").includes("pool_alpha_2"));
+    assert.equal(siblingAdv.offlineNote, undefined);
 
     const excluded = admitDiscovery({
       command: "select",
@@ -172,6 +171,7 @@ providers:
     assert.equal(excluded.kind, "admitted");
     assert.equal(excluded.event, "admit_inline");
     assert.equal(excluded.offlineNote, undefined);
+    assert.deepEqual(excluded.excludeProviders, ["pool_alpha_2"]);
 
     const cachePath = discoveryCachePath({ harness: "t3", env });
     writeDiscoveryCache(
