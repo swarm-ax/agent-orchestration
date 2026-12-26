@@ -61,9 +61,17 @@ if (
   priorityConfig("", '{"thresholds":{"P0":9007199254740993.0}}').thresholds.P0 !== 9007199254740992
 )
   throw new Error("decimal threshold did not round as a float");
+const projected = priorityConfig("", '{"thresholds":{"P0":11,"P4":1}}');
+if (!projected.enabled || projected.thresholds.P0 !== 11)
+  throw new Error("unknown project threshold changed the admitted bands");
+if (
+  backlogPreferences("preferences: {board: {forge_cache_ttl_seconds: 2147483648}}")
+    .forgeCacheTtlSeconds !== 1800
+)
+  throw new Error("board TTL exceeded the policy limit");
 try {
-  priorityConfig("", '{"thresholds":{"P0":9007199254740993}}');
-  throw new Error("rounded integer threshold was accepted");
+  priorityConfig("", `{"extension":${"9".repeat(4301)}}`);
+  throw new Error("unmodelled numeric spelling was accepted in an ignored option");
 } catch (error) {
   if (!(error instanceof UnsupportedBacklog)) throw error;
 }

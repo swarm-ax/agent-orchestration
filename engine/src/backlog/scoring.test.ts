@@ -86,6 +86,17 @@ function item(number: number, changes: Partial<ScoreItem> = {}): ScoreItem {
   };
 }
 
+void test("unknown project thresholds are projected out before issue ordering", () => {
+  const config = priorityConfig("", '{"thresholds":{"P0":11,"P4":1}}');
+  const items = [item(2, { recurrence: 10 }), item(3, { filedPriority: "P1" })];
+  const result = ranked(items, backlogPreferences(), config, "widget");
+  assert.equal(result.status, "ranked");
+  assert.deepEqual(
+    result.items.map(({ ref }) => ref[1]),
+    [3, 2],
+  );
+});
+
 void test("ranked retains Python tie order, applies structural evidence once and uses review baselines", () => {
   const config = priorityConfig();
   const prefs = backlogPreferences();

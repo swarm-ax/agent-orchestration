@@ -5,6 +5,8 @@ import { pythonRegex } from "../parity/regex.ts";
 import { UnsupportedBacklog } from "./identity.ts";
 
 const defaults = { recurrence: 3, blocking: 4, severity: 2, reach: 1 };
+const bands = { P0: 20, P1: 10, P2: 5 };
+const policyIntMax = 2 ** 31 - 1;
 export type Weights = typeof defaults;
 export type PriorityConfig = {
   enabled: boolean;
@@ -41,35 +43,50 @@ export function issueFields(body: unknown): Map<string, string> {
 }
 
 const positive = (n: unknown): n is number => typeof n === "number" && n > 0 && Number.isFinite(n);
-const integer = (map: YamlMap, key: string, n: unknown): n is number =>
-  typeof n === "number" && Number.isInteger(n) && !isWholeDecimal(map, key);
+const integer = (
+  map: YamlMap,
+  key: string,
+  n: YamlValue | undefined,
+  min: number,
+  max: number,
+): n is number =>
+  typeof n === "number" && Number.isInteger(n) && !isWholeDecimal(map, key) && n >= min && n <= max;
 
-function checked(map: YamlMap, key: string, n: YamlValue | undefined): YamlValue | undefined {
-  if (
-    typeof n === "number" &&
-    (Number.isInteger(n) || !Number.isFinite(n)) &&
-    !Number.isSafeInteger(n) &&
-    !isWholeDecimal(map, key)
-  )
+const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
+const floating = (token: string) => token.includes(".") || token.toLowerCase().includes("e");
+
+function admitNumber(token: string): void {
+  // Keep numeric spellings within Python's minimum configurable integer digit limit.
+  if (token.length > 640 || nonAscii.test(token))
+    throw new UnsupportedBacklog("configuration numeral is outside the supported syntax");
+  const n = Number(token);
+  if (!Number.isFinite(n) || (!floating(token) && !Number.isSafeInteger(n)))
     throw new UnsupportedBacklog("unsafe numeric configuration");
-  return n;
 }
 
-function rawText(source: unknown): string {
+function configuration(source: unknown, project = false): YamlMap | null {
   if (typeof source !== "string")
     throw new UnsupportedBacklog("configuration requires original text");
-  return source;
-}
-
-function localAssets(source: string): YamlMap {
-  const parsed = parseYaml(rawText(source), { pythonNumerals: true, wholeDecimal: markDecimal });
-  if (parsed === null) return new Map();
-  if (!(parsed instanceof Map)) throw new UnsupportedBacklog("assets must be a mapping");
-  return parsed;
+  if (source === "") return new Map();
+  if (project) return projectPriority(source);
+  const assets = parseYaml(source, {
+    pythonNumerals: true,
+    number: admitNumber,
+    wholeDecimal: markDecimal,
+    plain: (token) => {
+      if (nonAscii.test(token)) throw new UnsupportedBacklog("unmodeled plain YAML text");
+    },
+    discarded: () => {
+      throw new UnsupportedBacklog("ambiguous assets YAML");
+    },
+  });
+  if (assets instanceof Map) return assets;
+  if (assets === null) return new Map();
+  throw new UnsupportedBacklog("assets must be a mapping");
 }
 
 const jsonToken = pythonRegex(
-  String.raw`"(?:[^"\\]|\\.)*"|-?(?:Infinity|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)|NaN`,
+  String.raw`"(?:[^"\\]|\\.)*"|[{}\[\]]|-?(?:Infinity|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)|NaN`,
   "g",
 );
 const record = (n: unknown): n is Record<string, unknown> =>
@@ -82,70 +99,62 @@ function policyMap(value: unknown, spellings: unknown): YamlMap | null {
     if (typeof entry === "number") {
       const token = spellings[key];
       if (typeof token !== "string") throw new UnsupportedBacklog("missing policy number spelling");
-      markDecimal(map, key, token.includes(".") || token.toLowerCase().includes("e"));
+      markDecimal(map, key, floating(token));
       map.set(key, entry);
     } else if (entry === null || typeof entry === "string" || typeof entry === "boolean") {
       map.set(key, entry);
-    } else map.set(key, policyMap(entry, spellings[key]) ?? []);
+    } else map.set(key, policyMap(entry, spellings[key]));
   }
   return map;
 }
 
-function projectPriority(source: string): YamlMap | null {
-  const text = rawText(source);
-  if (text === "") return new Map();
-  let spellings: unknown;
+function projectPriority(text: string): YamlMap | null {
+  let depth = 0;
+  const spellings = text.replaceAll(jsonToken, (token) => {
+    if (token.startsWith('"')) return token;
+    if (token === "{" || token === "[") {
+      if (++depth > 256) throw new UnsupportedBacklog("priority JSON nesting is too deep");
+    } else if (token === "}" || token === "]") depth--;
+    else {
+      admitNumber(token);
+      return JSON.stringify(token);
+    }
+    return token;
+  });
+  let project: YamlMap | null;
   try {
-    spellings = JSON.parse(
-      text.replaceAll(jsonToken, (token) =>
-        token.startsWith('"') ? token : JSON.stringify(token),
-      ),
-    );
-  } catch {
-    return null;
+    project = policyMap(JSON.parse(text), JSON.parse(spellings));
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
   }
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw new UnsupportedBacklog("unsupported JSON priority policy");
-  }
-  return policyMap(value, spellings);
+  const levels = project?.get("thresholds");
+  if (levels instanceof Map)
+    for (const key of levels.keys()) if (!Object.hasOwn(bands, key)) levels.delete(key);
+  return project;
 }
 
-function validThresholds(
-  levels: YamlMap,
-  thresholds: PriorityConfig["thresholds"],
-  project = false,
-): boolean {
-  for (const [key, value] of levels) {
-    const n = checked(levels, key, value);
-    if (!Object.hasOwn(thresholds, key) || !positive(n) || n > 1e100 || (project && n === 1e100))
+function validThresholds(levels: YamlMap, project = false): boolean {
+  for (const [key, n] of levels) {
+    if (!Object.hasOwn(bands, key) || !positive(n) || n > 1e100 || (project && n === 1e100))
       return false;
   }
   return true;
 }
 
-function validRawPriority(source: YamlMap, thresholds: PriorityConfig["thresholds"]): boolean {
+function validRawPriority(source: YamlMap): boolean {
   for (const [key, value] of source) {
     if (key === "enabled" && typeof value !== "boolean") return false;
     if (key === "default_reach" && value !== "repo" && value !== "skill") return false;
-    if (key === "skill_reach") {
-      const skill = checked(source, key, value);
-      if (!integer(source, key, skill) || skill <= 1) return false;
-    }
-    if (
-      key === "thresholds" &&
-      (!(value instanceof Map) || !validThresholds(value, thresholds, true))
-    )
+    if (key === "skill_reach" && !integer(source, key, value, 2, policyIntMax)) return false;
+    if (key === "thresholds" && (!(value instanceof Map) || !validThresholds(value, true)))
       return false;
   }
   return true;
 }
 
 function validWeights(raw: YamlMap): boolean {
-  for (const [key, value] of raw) {
-    const n = checked(raw, key, value);
+  for (const [key, n] of raw) {
     if (!Object.hasOwn(defaults, key) || (n !== 0 && !positive(n))) return false;
   }
   return true;
@@ -161,9 +170,9 @@ function setPriority(cfg: PriorityConfig, source: YamlMap): boolean {
   else if (enabled !== undefined && enabled !== null) valid = false;
   if (reach === "repo" || reach === "skill") cfg.defaultReach = reach;
   else if (reach !== undefined && reach !== null) valid = false;
-  if (integer(source, "skill_reach", skill) && skill > 1 && skill <= 1000) cfg.skillReach = skill;
+  if (integer(source, "skill_reach", skill, 2, 1000)) cfg.skillReach = skill;
   else if (skill !== undefined && skill !== null) valid = false;
-  if (levels instanceof Map && validThresholds(levels, cfg.thresholds)) {
+  if (levels instanceof Map && validThresholds(levels)) {
     for (const [key, n] of levels)
       cfg.thresholds[key as keyof PriorityConfig["thresholds"]] = Number(n);
   } else if (levels !== undefined && levels !== null) valid = false;
@@ -176,13 +185,12 @@ export function priorityConfig(assetsText = "", priorityJson = ""): PriorityConf
     enabled: true,
     defaultReach: "repo",
     skillReach: 2,
-    thresholds: { P0: 20, P1: 10, P2: 5 },
+    thresholds: { ...bands },
   };
-  const local = preference(localAssets(assetsText), "priority");
-  const project = projectPriority(priorityJson);
+  const local = preference(configuration(assetsText) ?? new Map(), "priority");
+  const project = configuration(priorityJson, true);
   const validLocal = !(local instanceof Map) || setPriority(cfg, local);
-  const validProject =
-    project !== null && validRawPriority(project, cfg.thresholds) && setPriority(cfg, project);
+  const validProject = project !== null && validRawPriority(project) && setPriority(cfg, project);
   const { P0, P1, P2 } = cfg.thresholds;
   cfg.enabled = cfg.enabled && validLocal && validProject && P0 >= P1 && P1 >= P2;
   return cfg;
@@ -196,12 +204,8 @@ export function itemConfig(
   local: PriorityConfig,
   global: PriorityConfig,
 ): PriorityConfig {
-  return policyRepo !== null &&
-    policyRepo !== "" &&
-    repo === policyRepo &&
-    (qualified === "" || qualified === policyForge)
-    ? local
-    : global;
+  const own = policyRepo !== null && policyRepo !== "" && repo === policyRepo;
+  return own && (qualified === "" || qualified === policyForge) ? local : global;
 }
 
 type Preferences = {
@@ -219,17 +223,18 @@ function preferredInt(
   key: string,
   min: number,
   fallback: number,
+  max = policyIntMax,
 ): number {
   if (!(map instanceof Map)) return fallback;
-  const n = checked(map, key, map.get(key));
-  if (!integer(map, key, n) || n < min) return fallback;
-  return n;
+  const n = map.get(key);
+  return integer(map, key, n, min, max) ? n : fallback;
 }
 
 /** Accept original assets YAML so integer-only preferences retain their scalar type. */
 export function backlogPreferences(assetsText = ""): Preferences {
-  const assets = localAssets(assetsText);
+  const assets = configuration(assetsText) ?? new Map();
   const backlog = preference(assets, "backlog");
+  const board = preference(assets, "board");
   const weights = { ...defaults },
     raw = preference(assets, "backlog.weights");
   if (raw instanceof Map && validWeights(raw)) {
@@ -246,19 +251,14 @@ export function backlogPreferences(assetsText = ""): Preferences {
     halfLifeDays: preferenceOr(backlog, "half_life_days", 7),
     blockingWindowDays: preferenceOr(backlog, "blocking_window_days", 7),
     signalDedupHours: preferenceOr(backlog, "signal_dedup_hours", 24),
-    threshold: preferredInt(backlog, "auto_signal_threshold", 1, 2),
-    forgeCacheTtlSeconds: preferredInt(
-      preference(assets, "board"),
-      "forge_cache_ttl_seconds",
-      0,
-      1800,
-    ),
-    forgeBatchSize: preferredInt(preference(assets, "board"), "forge_batch_size", 1, 100),
+    threshold: preferredInt(backlog, "auto_signal_threshold", 1, 2, Number.MAX_SAFE_INTEGER),
+    forgeCacheTtlSeconds: preferredInt(board, "forge_cache_ttl_seconds", 0, 1800),
+    forgeBatchSize: preferredInt(board, "forge_batch_size", 1, 100),
   };
 }
 
 function preferenceOr(backlog: YamlValue | undefined, key: string, fallback: number): number {
   if (!(backlog instanceof Map)) return fallback;
-  const value = checked(backlog, key, backlog.get(key));
+  const value = backlog.get(key);
   return positive(value) ? value : fallback;
 }
