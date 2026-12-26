@@ -195,12 +195,42 @@ await test("reuses green full run on body/title edit, ready_for_review, and when
   assert.equal(decideEditReuse(h.env, h.deps).verified, true);
 });
 
+const skippedDraftJobs = () => makeGreenJobs().map((j) => job(j.name, "skipped"));
+
 await test("ready_for_review cannot reuse an all-skipped draft run on the same head", () => {
   for (const conclusion of ["skipped", "success"]) {
     const h = makeHarness({
       event: { action: "ready_for_review", pull_request: prMeta() },
       runs: [makeRun({ conclusion })],
-      jobsByRun: { 42: makeGreenJobs().map((j) => ({ ...j, conclusion: "skipped" })) },
+      jobsByRun: { 42: skippedDraftJobs() },
+    });
+    assert.equal(decideEditReuse(h.env, h.deps).verified, false);
+  }
+});
+
+await test("body and title edits reuse green validation despite an older all-skipped draft run", () => {
+  for (const field of ["body", "title"]) {
+    for (const conclusion of ["skipped", "success"]) {
+      const h = makeHarness({
+        event: { action: "edited", changes: { [field]: { from: "old" } }, pull_request: prMeta() },
+        runs: [makeRun(), makeRun({ id: 41, conclusion })],
+        jobsByRun: { 42: makeGreenJobs(), 41: skippedDraftJobs() },
+      });
+      assert.deepEqual(decideEditReuse(h.env, h.deps), {
+        verified: true,
+        rulesVerified: true,
+        matchedRunId: 42,
+        reason: "reused completed green run",
+      });
+    }
+  }
+});
+
+await test("a skipped run with executed, unfinished, or missing jobs blocks reuse", () => {
+  for (const jobs of [[], [job("validate")], [job("validate", "skipped", { status: "queued" })]]) {
+    const h = makeHarness({
+      runs: [makeRun(), makeRun({ id: 41, conclusion: "skipped" })],
+      jobsByRun: { 42: makeGreenJobs(), 41: jobs },
     });
     assert.equal(decideEditReuse(h.env, h.deps).verified, false);
   }

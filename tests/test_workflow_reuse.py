@@ -209,7 +209,8 @@ class CancelClosedRuns(unittest.TestCase):
         result = subprocess.run(
             ["bash", "-e", "-c", script], cwd=self.root, text=True, capture_output=True,
             env=dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", GITHUB_REPOSITORY=REPO,
-                     HEAD_SHA=SHA, HEAD_REF="feature/x", PR_NUMBER="7", LIST_STATUS=str(list_status),
+                     HEAD_SHA=SHA, HEAD_REF="feature/x", PR_NUMBER="7", CLOSED_AT="2026-01-01T00:00:02Z",
+                     LIST_STATUS=str(list_status),
                      CANCEL_STATUS=str(cancel_status), LIVE_STATUS=live_status),
         )
         calls = (self.root / "calls").read_text().splitlines()
@@ -218,7 +219,8 @@ class CancelClosedRuns(unittest.TestCase):
 
     def run_data(self, run_id, **overrides):
         return dict(dict(id=run_id, status="in_progress", head_sha=SHA, head_branch="feature/x", event="pull_request",
-                         head_repository=dict(full_name=REPO), pull_requests=[dict(number=7)]), **overrides)
+                         head_repository=dict(full_name=REPO), pull_requests=[dict(number=7)],
+                         created_at="2026-01-01T00:00:01Z"), **overrides)
 
     def cancel_urls(self, *ids):
         return [f"repos/{REPO}/actions/runs/{run_id}/cancel" for run_id in ids]
@@ -230,14 +232,24 @@ class CancelClosedRuns(unittest.TestCase):
             [self.run_data(6, status="waiting"), self.run_data(7, pull_requests=[dict(number=8)]),
              self.run_data(8, head_repository=dict(full_name="fork/repo")), self.run_data(9, pull_requests=[]),
              self.run_data(10, head_sha=None), self.run_data("bad-id"), self.run_data(11, status=None),
-             self.run_data(12, head_branch="feature/other", pull_requests=[])],
+             self.run_data(12, head_branch="feature/other", pull_requests=[]),
+             self.run_data(13, status="pending"), self.run_data(14, status="requested")],
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call for call in calls if " -X GET " in call], [
             f"api --paginate -X GET repos/{REPO}/actions/workflows/{name}.yml/runs "
             f"-f event=pull_request -f head_sha={SHA} -f branch=feature/x -f per_page=100" for name in WORKFLOWS
         ])
-        self.assertEqual(cancelled, self.cancel_urls(1, 2, 6, 9))
+        self.assertEqual(cancelled, self.cancel_urls(1, 2, 6, 9, 13, 14))
+
+    def test_delayed_cancellation_leaves_new_runs_on_a_reopened_head_alone(self):
+        result, _, cancelled = self.run_script([
+            self.run_data(1, created_at="2026-01-01T00:00:02Z"),
+            self.run_data(2, created_at="2026-01-01T00:00:03Z"),
+            self.run_data(3, created_at=None),
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(cancelled, self.cancel_urls(1))
 
     def test_surfaces_api_errors_but_tolerates_runs_finishing_before_cancellation(self):
         result, calls, cancelled = self.run_script([self.run_data(1)], list_status=1)
