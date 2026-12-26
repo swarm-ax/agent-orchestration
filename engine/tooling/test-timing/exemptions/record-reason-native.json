@@ -1,0 +1,6 @@
+{
+  "path": "src/slice-router/record-native.process.test.ts",
+  "rule": "no-skipped-node-tests",
+  "line": 18,
+  "request": "#618"
+}
