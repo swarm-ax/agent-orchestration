@@ -16,6 +16,12 @@ const MAX_PAGES = 20;
 const MAX_QUEUE_RETRIES = 2;
 const QUEUE_RETRY_DELAY_MS = 1_500;
 const TOTAL_COUNT_CHANGED_REASON = "queue totalCount changed during pagination";
+const NON_QUEUED_ENTRY_STATES: ReadonlySet<unknown> = new Set([
+  "AWAITING_CHECKS",
+  "LOCKED",
+  "MERGEABLE",
+  "UNMERGEABLE",
+]);
 const SHA_RE = /^[0-9a-f]{40}$/u;
 const POS_INT_RE = /^[1-9]\d*$/u;
 const NON_NEG_INT_RE = /^(?:0|[1-9]\d*)$/u;
@@ -23,6 +29,12 @@ const WORKFLOW_FILE_RE = /^[A-Za-z0-9._-]+\.ya?ml$/u;
 const SEGMENT_RE = /^[\w.-]+$/u;
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
 const SUPPORTED_EVENTS = new Set(["merge_group", "push", "workflow_run"]);
+
+type QueueReadError = {
+  readonly status: "error";
+  readonly reason: string;
+  readonly transient?: boolean;
+};
 
 export type QueueSnapshot =
   | {
@@ -33,7 +45,7 @@ export type QueueSnapshot =
       readonly totalCount: number;
       readonly headShas: readonly string[];
     }
-  | { readonly status: "error"; readonly reason: string };
+  | QueueReadError;
 
 type QueuePage =
   | {
@@ -44,7 +56,7 @@ type QueuePage =
       readonly nodeCount: number;
       readonly headShas: readonly string[];
     }
-  | { readonly status: "error"; readonly reason: string };
+  | QueueReadError;
 
 export type MergeGroupRun = {
   readonly id: number;
@@ -243,8 +255,13 @@ function parseQueuePage(raw: unknown): QueuePage {
     const node = rec(rawNode);
     if (node === undefined) return { status: "error", reason: "malformed queue entry node" };
     if (node.headCommit === null || node.headCommit === undefined) {
-      if (node.state !== "QUEUED")
-        return { status: "error", reason: "missing headCommit outside QUEUED state" };
+      if (node.state !== "QUEUED") {
+        return {
+          status: "error",
+          reason: "missing headCommit outside QUEUED state",
+          transient: NON_QUEUED_ENTRY_STATES.has(node.state),
+        };
+      }
       continue;
     }
     const oid = sha40(rec(node.headCommit)?.oid);
@@ -531,7 +548,12 @@ export function runCancelObsoleteMergeGroups(
   } catch {
     return failedPlan("queue read failed: gh graphql call failed");
   }
-  if (queue.status !== "ok") return failedPlan(`queue read failed: ${queue.reason}`);
+  if (queue.status === "error") {
+    const reason = `queue read failed: ${queue.reason}`;
+    if (queue.transient !== true) return failedPlan(reason);
+    deps.log(`::warning::${reason}; skipped cancellation`);
+    return emptyPlan(reason);
+  }
   if (!queue.complete) return failedPlan("queue snapshot incomplete");
   const runs: MergeGroupRun[] = [];
   for (const status of QUERIED_STATUSES) {
