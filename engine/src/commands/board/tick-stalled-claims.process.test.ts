@@ -485,10 +485,13 @@ await test("pre-write defers leave no state byte or lock file behind", () => {
   }
 });
 
-await test("batched --mine with plans present defers cleanly without writing", () => {
+await test("batched --mine with child plans present defers cleanly without writing", () => {
   const box = makeBox({
-    plans: { "p.md": planMd("owner-1", [{ id: "a-1", threads: "t-1" }]) },
-    threads: [stalled("t-1")],
+    plans: {
+      "p.md": planMd("owner-1", [{ id: "a-1", threads: "child-1" }]),
+      "c.md": planMd("child-1", [{ id: "c-1", threads: "t-1" }]),
+    },
+    threads: [stalled("child-1"), stalled("t-1")],
   });
   try {
     const beforePlans = readdirSync(box.plans).sort();
@@ -504,7 +507,7 @@ await test("batched --mine with plans present defers cleanly without writing", (
     assert.equal(guard, undefined);
     assert.deepEqual(res, {
       status: "defer",
-      reason: "child health and legacy owners need Python",
+      reason: "child health needs Python",
     });
     assert.deepEqual(readdirSync(box.plans).sort(), beforePlans);
     assert.deepEqual(readdirSync(box.ao).sort(), beforeAo);
