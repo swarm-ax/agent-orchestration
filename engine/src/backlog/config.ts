@@ -1,13 +1,16 @@
 import { repoAliases, repoKey, type Aliases } from "../commands/landing/identity.ts";
 import { preference } from "../core/assets.ts";
 import { isWholeDecimal, markDecimal } from "../core/yaml-decimals.ts";
-import { parseYaml, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
+import { parseYaml, splitLines, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { forgeRepo, UnsupportedBacklog } from "./identity.ts";
 
 const defaults = { recurrence: 3, blocking: 4, severity: 2, reach: 1 };
 const bands = { P0: 20, P1: 10, P2: 5 };
 const policyIntMax = 2 ** 31 - 1;
+const maxDepth = 128;
+const deepIndent = pythonRegex("^[ -]{129}");
+const flowOpen = pythonRegex("[[{]");
 export type Weights = typeof defaults;
 export type PriorityConfig = {
   enabled: boolean;
@@ -65,11 +68,18 @@ function admitNumber(token: string): void {
     throw new UnsupportedBacklog("unsafe numeric configuration");
 }
 
+/** Bounds what the shared parser would recurse into; Python's own limit differs. */
+function tooDeep(source: string): boolean {
+  const flows = source.split(flowOpen).length - 1;
+  return flows > maxDepth || splitLines(source).some((line) => deepIndent.test(line));
+}
+
 function configuration(source: unknown, project = false): YamlMap | null {
   if (typeof source !== "string")
     throw new UnsupportedBacklog("configuration requires original text");
   if (source === "") return new Map();
   if (project) return projectPriority(source);
+  if (tooDeep(source)) throw new UnsupportedBacklog("configuration nesting is too deep");
   const assets = parseYaml(source, {
     pythonNumerals: true,
     number: admitNumber,
@@ -317,6 +327,8 @@ export function admitBacklogConfig(assetsText: string): {
   }
   const local = preference(assets, "priority");
   const aliases = repoAliases(assets);
+  if ([...aliases.keys()].some((key) => nonAscii.test(key)))
+    throw new UnsupportedBacklog("unmodeled repository alias");
   return {
     aliases,
     routes: configuredRoutes(preference(assets, "retro.upstream_auto"), aliases),

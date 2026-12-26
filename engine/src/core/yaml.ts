@@ -21,6 +21,7 @@ type YamlOptions = {
   discarded?: () => void;
 };
 type Line = [indent: number, content: string];
+
 // Python str.isspace() code points, the set str.strip() removes; all are single UTF-16 units.
 const WHITESPACE =
   "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005" +
@@ -36,8 +37,8 @@ const anyDigit = pythonRegex(String.raw`\d`);
 const unicodeInteger = pythonRegex(String.raw`^-?\d+\Z`);
 const unicodeDecimal = pythonRegex(String.raw`^-?\d+\.\d+\Z`);
 const indentSpaces = pythonRegex("^ +");
-const maxDepth = 128;
 const closing: Record<string, string> = { "]": "[", "}": "{" };
+
 const isSpace = (char: string | undefined): boolean =>
   char !== undefined && char !== "" && WHITESPACE.includes(char);
 
@@ -139,9 +140,8 @@ export function splitFlow(text: string): string[] {
   let start = 0;
   for (const i of unquoted(text)) {
     const char = text[i] ?? "";
-    if ("[{".includes(char)) {
-      if (++depth > maxDepth) throw new RangeError("YAML nesting is too deep");
-    } else if ("]}".includes(char)) depth--;
+    if ("[{".includes(char)) depth++;
+    else if ("]}".includes(char)) depth--;
     else if (char === "," && depth === 0) {
       parts.push(text.slice(start, i));
       start = i + 1;
@@ -264,7 +264,6 @@ interface FlowLine {
 function scanBracket(scan: FlowScan, char: string, pos: number, line: FlowLine): void {
   if ("[{".includes(char)) {
     if (scan.frames.length === 0) scan.rootIndent = line.indent;
-    if (scan.frames.length === maxDepth) throw new RangeError("YAML nesting is too deep");
     scan.frames.push([char, pos === line.start ? line.index : undefined]);
   } else if ("]}".includes(char)) {
     if (scan.frames.at(-1)?.[0] !== closing[char]) {
@@ -323,7 +322,6 @@ function blockList(
   start: number,
   indent: number,
   options: YamlOptions,
-  depth: number,
 ): [YamlValue, number] {
   const items: YamlValue[] = [];
   let i = start;
@@ -331,7 +329,7 @@ function blockList(
     const body = line[1].slice(2);
     lines[i] = [indent + 2, body];
     if (nestedItem.test(body)) {
-      const [item, next] = block(lines, i, indent + 2, options, depth + 1);
+      const [item, next] = block(lines, i, indent + 2, options);
       items.push(item);
       i = next;
     } else {
@@ -347,13 +345,11 @@ function block(
   start: number,
   indent: number,
   options: YamlOptions,
-  depth = 0,
 ): [YamlValue, number] {
-  if (depth > maxDepth) throw new RangeError("YAML nesting is too deep");
   const content = lines[start]?.[1] ?? "";
   if (ownLineFlow(content, "[") || ownLineFlow(content, "{"))
     return [value(content, options), start + 1];
-  if (content.startsWith("- ")) return blockList(lines, start, indent, options, depth);
+  if (content.startsWith("- ")) return blockList(lines, start, indent, options);
   const map: YamlMap = new Map();
   let i = start;
   for (let line = lines[i]; line?.[0] === indent && !line[1].startsWith("- "); line = lines[i]) {
@@ -365,7 +361,7 @@ function block(
     if (text !== "") {
       map.set(key, slotted(text, options, map, key));
     } else if (next && (next[0] > indent || (next[0] === indent && next[1].startsWith("- ")))) {
-      const [child, after] = block(lines, i, next[0], options, depth + 1);
+      const [child, after] = block(lines, i, next[0], options);
       options.wholeDecimal?.(map, key, false);
       map.set(key, child);
       i = after;
