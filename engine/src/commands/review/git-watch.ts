@@ -154,7 +154,11 @@ function envSignature(env: EnvMap, mode: PlainGitOptions["mode"]): string {
   return pairs.sort().join("\0");
 }
 
-function validateConfig(output: string, cwd: string, origins: Set<string>): void {
+const PARTIAL = pythonRegex(
+  String.raw`^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))\Z`,
+);
+function validateConfig(output: string, { rootReal: cwd, origins }: Sealed, full?: boolean): void {
+  const partial = (key: string) => full === true && PARTIAL.test(key);
   const fields = output.split("\0");
   if (fields.pop() !== "" || fields.length % 2 !== 0) unsupported();
   for (let i = 0; i < fields.length; i += 2) {
@@ -167,6 +171,7 @@ function validateConfig(output: string, cwd: string, origins: Set<string>): void
     const value = newline === -1 ? undefined : entry.slice(newline + 1);
     if (
       key === "" ||
+      partial(key) ||
       key.startsWith("include.") ||
       key.startsWith("includeif.") ||
       key === "core.worktree" ||
@@ -229,7 +234,8 @@ function watchRemotes(journal: ReadJournal, commonDir: string, limit: number): v
 type Sealed = ReturnType<typeof topology>;
 
 // Real git must agree with the sealed layout and read only sealed config files.
-function askGit(exec: Exec, env: EnvMap, sealed: Sealed): void {
+function askGit(opts: PlainGitOptions | undefined, env: EnvMap, sealed: Sealed): void {
+  const exec = opts?.exec ?? spawnTextExec;
   const { rootReal, gitDir, commonDir } = sealed;
   const options = { cwd: rootReal, env, keepEnv: GIT_KEEP };
   const rev = runGit(
@@ -258,7 +264,7 @@ function askGit(exec: Exec, env: EnvMap, sealed: Sealed): void {
   if (top === undefined || !isAbsolute(top) || realpath(top) !== rootReal) unsupported();
   const config = runGit(exec, ["config", "--list", "--show-origin", "--null"], options);
   if (config.code !== 0) unsupported();
-  validateConfig(utf8.decode(config.stdoutBytes), rootReal, sealed.origins);
+  validateConfig(utf8.decode(config.stdoutBytes), sealed, opts?.requireFullHistory);
 }
 
 export function watchPlainGit(
@@ -279,7 +285,7 @@ export function watchPlainGit(
     const { gitDir, commonDir } = sealed;
     if (opts?.requireFullHistory === true)
       for (const name of ["shallow", "info/grafts"]) watchAbsent(journal, join(commonDir, name));
-    askGit(opts?.exec ?? spawnTextExec, snapshot, sealed);
+    askGit(opts, snapshot, sealed);
 
     const watched = topology(journal, root, snapshot, platform);
     journal.addCheck(sameEnv);
