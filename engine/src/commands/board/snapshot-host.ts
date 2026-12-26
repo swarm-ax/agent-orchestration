@@ -14,6 +14,8 @@ export type { BoardEnv } from "./sandbox.ts";
 
 export const nonAscii = (text: string): boolean => Buffer.byteLength(text) !== text.length;
 
+const provenPythonStartup = new Set(["PYTHONIOENCODING", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE"]);
+
 /** With no assets, an explicit T3 snapshot reads only repository policy before its listing. */
 function requireSnapshotPolicy(env: BoardEnv, parsed: Parsed): void {
   checkBoardCaller(env.env ?? process.env, parsed);
@@ -29,10 +31,15 @@ function requireSnapshotPolicy(env: BoardEnv, parsed: Parsed): void {
 
 function requireSnapshotEnvironment(vars: NodeJS.ProcessEnv): void {
   utf8Io(vars);
+  // Encodings are checked above. The other admitted switch only suppresses bytecode writes.
   if (
-    (vars.PYTHONWARNDEFAULTENCODING ?? "") !== "" ||
-    (vars.PYTHONWARNINGS ?? "") !== "" ||
-    vars.PYTHONCOERCECLOCALE === "warn"
+    !["", "1"].includes(vars.PYTHONDONTWRITEBYTECODE ?? "") ||
+    Object.entries(vars).some(
+      ([name, value]) =>
+        value !== undefined &&
+        !provenPythonStartup.has(name) &&
+        (name.startsWith("PYTHON") || name.startsWith("_PYTHON") || name === "__PYVENV_LAUNCHER__"),
+    )
   )
     deferNow("Python startup diagnostics need Python");
 }

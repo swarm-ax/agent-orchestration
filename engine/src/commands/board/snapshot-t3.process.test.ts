@@ -69,6 +69,7 @@ async function byteParity(
   args: string[],
   data: string,
   existingAssets: boolean,
+  vars: NodeJS.ProcessEnv = {},
 ): Promise<void> {
   await test(title, () => {
     const box = mkdtempSync(join(tmpdir(), "snapshot-t3-"));
@@ -97,6 +98,7 @@ async function byteParity(
         AGENT_ORCHESTRATION_ASSETS: assetsPath,
         PYTHONDONTWRITEBYTECODE: "1",
         _AO_LAUNCHER_PID: String(process.pid),
+        ...vars,
       };
       const result = dispatch(cwd, env, args);
       assert.equal(result.status, "handled", JSON.stringify(result));
@@ -124,7 +126,7 @@ await byteParity(
   false,
 );
 
-await test("T3 dispatcher defers before creating or replacing an output without a bridge", () => {
+await test("T3 dispatcher defers before creating or replacing an output without a bridge", async (context) => {
   const cwd = mkdtempSync(join(tmpdir(), "snapshot-dispatch-"));
   try {
     mkdirSync(join(cwd, "plans"));
@@ -163,6 +165,9 @@ await test("T3 dispatcher defers before creating or replacing an output without 
       { PYTHONWARNINGS: "error::EncodingWarning" },
       { PYTHONWARNDEFAULTENCODING: "1", PYTHONWARNINGS: "error::EncodingWarning" },
       { PYTHONCOERCECLOCALE: "warn", LC_ALL: "C", PYTHONUTF8: "0" },
+      { PYTHONPATH: cwd },
+      { _PYTHON_SYSCONFIGDATA_NAME: "example" },
+      { __PYVENV_LAUNCHER__: join(cwd, "example") },
     ]) {
       assert.deepEqual(dispatch(cwd, { ...env, ...vars }, outArgs), {
         status: "defer",
@@ -170,6 +175,38 @@ await test("T3 dispatcher defers before creating or replacing an output without 
       });
       assert.deepEqual(readFileSync(join(cwd, "out.json")), Buffer.from("keep\n"));
       assert.deepEqual(readdirSync(cwd), before);
+    }
+    for (const sample of [
+      {
+        name: "invalid PYTHONHOME",
+        vars: { PYTHONHOME: join(cwd, "missing-python") },
+        oracleArgs: outArgs,
+        code: 1,
+        diagnostic: "encodings",
+      },
+      {
+        name: "import profiling",
+        vars: { PYTHONPROFILEIMPORTTIME: "1" },
+        oracleArgs: listingArgs,
+        code: 0,
+        diagnostic: "import time:",
+      },
+    ]) {
+      await context.test(sample.name, () => {
+        const output = join(cwd, "out.json");
+        writeFileSync(output, "keep\n");
+        const caller = { ...env, ...sample.vars };
+        const oracle = oracleSnapshot(cwd, caller, sample.oracleArgs);
+        assert.equal(oracle.status, sample.code);
+        assert.ok(oracle.stderr.includes(sample.diagnostic));
+        assert.deepEqual(readFileSync(output), Buffer.from("keep\n"));
+        assert.deepEqual(dispatch(cwd, caller, outArgs), {
+          status: "defer",
+          reason: "Python startup diagnostics need Python",
+        });
+        assert.deepEqual(readFileSync(output), Buffer.from("keep\n"));
+        assert.deepEqual(readdirSync(cwd), before);
+      });
     }
   } finally {
     rmSync(cwd, { force: true, recursive: true });
@@ -180,6 +217,27 @@ await byteParity(
   outArgs,
   unicode,
   false,
+);
+await byteParity(
+  "T3 stdout byte parity in explicit Python UTF-8 mode",
+  listingArgs,
+  unicode,
+  false,
+  {
+    LC_ALL: "C",
+    PYTHONUTF8: "1",
+    PYTHONIOENCODING: "UTF-8:strict",
+  },
+);
+await byteParity(
+  "T3 UTF-8 file byte parity with Python UTF-8 mode disabled",
+  outArgs,
+  unicode,
+  false,
+  {
+    LC_ALL: "C",
+    PYTHONUTF8: "0",
+  },
 );
 
 await test("T3 defers invalid UTF-8 without touching an existing output", () => {
