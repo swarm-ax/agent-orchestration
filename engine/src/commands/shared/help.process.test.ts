@@ -8,6 +8,7 @@ import { runDispatchCheck } from "../../commands-dispatch/entry.ts";
 import { runLedgerCommand } from "../../commands-ledger/entry.ts";
 import { runRetroCommand } from "../../commands-retro/entry.ts";
 import { runSelect } from "../../commands-routing/entry.ts";
+import { landCheckCmd } from "../landing/node-compositor.ts";
 import { runPlansItem } from "../plans/entry.ts";
 
 // Differential parity for the static help texts: the real orch.py says what `--help` prints, so an
@@ -26,7 +27,7 @@ const assets = `${box}/assets.yaml`;
 writeFileSync(assets, "\0not: [yaml");
 mkdirSync(`${box}/ledger.jsonl`);
 
-const commands = ["select", "log", "dispatch-check", "retro-check", "item"] as const;
+const commands = ["select", "log", "dispatch-check", "retro-check", "item", "land-check"] as const;
 type Command = (typeof commands)[number];
 type Vars = Readonly<Record<string, string>>;
 
@@ -50,6 +51,7 @@ function engine(command: Command, argv: string[], vars: Vars = {}, tty = false) 
   try {
     const scope = { cwd: box, assetsPath: assets };
     const env = { ...baseEnv, ...vars };
+    if (command === "land-check") return landCheckCmd(argv, { cwd: box, env });
     if (command === "select") {
       const found = runSelect(argv, { cwd: box, assetsPath: assets, repoRoot: box, env });
       if (found.kind === "defer") return { status: "defer" };
@@ -136,6 +138,7 @@ for (const command of commands) {
     assert.equal(engine(command, ["--help"], {}, true).status, "defer", "terminal");
     for (const argv of [
       ["--full", "--help"],
+      ...(command === "land-check" ? [["--ref", "PR-1", "--help"]] : []),
       ["--help", "--full"],
       ...(command === "item" ? [] : [["--help", "extra"]]),
       ["--help", "--help"],
