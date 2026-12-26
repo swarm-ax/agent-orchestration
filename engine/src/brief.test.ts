@@ -549,3 +549,15 @@ void test("omitting nowMs decays stale antibodies against compile time", () => {
   assert.ok(compiled.includes("recent-2"));
   assert.ok(compiled.includes("recent-3"));
 });
+
+void test("reviewer verdict choices distinguish the first reviewed range from later rounds", () => {
+  const clarification = "(use findings + regression-vs-base on round 1 or vs base; regression only after a prior fix)";
+  for (const [rounds, choices] of [
+    [[], "clean|findings|design-gap"],
+    [review.rounds, "clean|findings|regression|design-gap"],
+  ] as const) {
+    const { brief } = compileBrief({ ...fixture, role: "reviewer", review: { ...review, rounds } });
+    const line = brief.split("\n").find((value) => value.startsWith("VERDICT:"));
+    assert.ok(line?.includes(`VERDICT: ${choices} ${clarification}`), line);
+  }
+});
