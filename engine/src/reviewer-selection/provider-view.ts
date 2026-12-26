@@ -2,6 +2,7 @@
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { casefold as discoveryKey } from "../plan-catalog/states.ts";
 import type { Catalog } from "./catalog.ts";
 import { checkView, exposedModels as exposed } from "./exposed.ts";
 import { casefold, Defer } from "./text.ts";
@@ -57,7 +58,9 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
     }
   }
   const poolId = (provider: string): string => {
-    const key = casefold(provider);
+    // Discovery can supply Unicode IDs even when all configured IDs are ASCII.
+    // A lookup must never throw and cause C6 to skip its cross-family hold.
+    const key = discoveryKey(provider);
     return aliases.get(key) ?? ids.get(key) ?? provider;
   };
   if (!Array.isArray(pools) || !pools.some((pool) => pool instanceof Map && pool.has("aliases")))

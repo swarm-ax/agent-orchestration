@@ -171,6 +171,25 @@ await test("cache preserves discovery for reviewer advice after exclusion", () =
   ));
 await test("unrelated exclusions preserve the C6 hold", () =>
   fixture((b) => compare(b, [...review, sibling, "--exclude-provider=other"], "c6", sibling)));
+await test("C6 holds for an unrelated Unicode exclusion", () =>
+  fixture((b) => compare(b, [...review, sibling, "--exclude-provider", "café"], "c6", sibling)));
+await test("C6 holds for a Unicode cache provider without configured pools", () =>
+  fixture((b, path) => {
+    const cached = readDiscoveryCache(path);
+    assert.ok(cached);
+    writeFileSync(b.env.assetsPath, "version: 1\nproviders: []\n");
+    writeDiscoveryCache(
+      path,
+      buildDiscoveryCache({
+        harness: "t3",
+        source: "file",
+        providers: cached.providers.map((p) => (p.id === "codex" ? { ...p, id: "café" } : p)),
+        assets: tryLoadAssetsMap(b.env.env, b.work, b.env.assetsPath),
+        now: new Date(),
+      }),
+    );
+    compare(b, [...review, sibling], "c6", sibling, "café");
+  }));
 await test("cap before partial exclusion and C6", () =>
   fixture(
     (b) => compare(b, [...review, sibling + "," + cross, "--exclude-provider=codex"], "cap"),
