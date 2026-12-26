@@ -159,7 +159,12 @@ const cases: Case[] = [
   }),
   made({
     name: "a foreign name declared only on an unrelated branch",
-    ledger: lines(receipt(range), ...rounds(3), round({ repo: "s", ref: "PR-12", ref_identity: undefined }), cap()),
+    ledger: lines(
+      receipt(range),
+      ...rounds(3),
+      round({ repo: "s", ref: "PR-12", ref_identity: undefined }),
+      cap(),
+    ),
     prepare(repo) {
       fetched(repo);
       const current = repo.git("branch", "--show-current");
@@ -180,7 +185,17 @@ const cases: Case[] = [
     args: final(onced),
     refused: true,
   }),
-  held("a once policy of an old commit", {
+  held("a once target with a clean checkout", {
+    prepare(repo) {
+      pull(repo, WITH_ONCE);
+      writeFileSync(join(repo.work, "AGENTS.md"), "## Orchestration\n\n- Repo-name: r\n");
+    },
+    ledger: ledger(cap(onced), onced),
+    args: final(onced),
+    refused: true,
+  }),
+  made({
+    name: "a once policy of an old commit",
     prepare: (repo) => {
       repo.commit("AGENTS.md", WITH_ONCE);
       repo.commit("AGENTS.md", "## Orchestration\n\n- Repo-name: r\n");

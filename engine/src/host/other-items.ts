@@ -46,7 +46,7 @@ function tied(row: Record<string, unknown>, hasObject: (oid: string) => boolean)
 }
 
 /** Every version of either policy file on any ref, and whether one was ever a symbolic link. */
-export function policyVersions(where: Where): { blobs: string[]; linked: boolean } {
+function policyVersions(where: Where): { blobs: string[]; linked: boolean } {
   const listed = local(where, [...VERSIONS, ...BLOBS]);
   if (listed.code !== 0) deferNow("the policy history is not readable");
   const blobs = new Set<string>();
@@ -61,11 +61,7 @@ export function policyVersions(where: Where): { blobs: string[]; linked: boolean
 }
 
 /** The lines of these versions that hold one of the words, in any case. */
-export function policyLines(
-  where: Where,
-  blobs: readonly string[],
-  words: readonly string[],
-): string[] {
+function policyLines(where: Where, blobs: readonly string[], words: readonly string[]): string[] {
   if (blobs.length === 0) return [];
   const wanted = words.flatMap((word) => ["-e", word]);
   const found = local(where, ["grep", "--text", "-i", "-h", "-F", ...wanted, ...blobs]);

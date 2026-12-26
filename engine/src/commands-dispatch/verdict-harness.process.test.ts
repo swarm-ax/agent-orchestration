@@ -291,7 +291,11 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
           return;
         }
         const expected = oracle.python(args);
-        assert.equal(actual.status, "handled", JSON.stringify({ actual, python: expected.stdout, exit: expected.status }));
+        assert.equal(
+          actual.status,
+          "handled",
+          JSON.stringify({ actual, python: expected.stdout, exit: expected.status }),
+        );
         assert.equal(actual.stdout, expected.stdout, expected.stderr);
         assert.equal(actual.exitCode, expected.status);
         assert.equal(expected.stderr, "");

@@ -75,7 +75,7 @@ export function finalSlot(
 ): Slot | undefined {
   const range = finalRange(args);
   if (range === undefined) return undefined;
-  requireNoCorrection(assets, env);
+  requireNoCorrection(assets, env, args);
   return { ...range, run, selection: flagValue(args, "--selection") ?? "" };
 }
 

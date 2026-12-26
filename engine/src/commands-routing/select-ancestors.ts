@@ -9,6 +9,7 @@ import { runGit, spawnTextExec } from "../core/entry.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import type { OtherItemEvidence } from "../host/other-items.ts";
 import { deferNow } from "./types.ts";
+export { transferTip } from "./select-subject.ts";
 
 function absent(paths: readonly string[]): boolean {
   try {

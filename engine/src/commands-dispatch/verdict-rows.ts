@@ -1,3 +1,4 @@
+import type { selectAncestors } from "../commands-routing/select-ancestors.ts";
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
@@ -8,6 +9,7 @@ import type { BoundGuard, WorkerRole } from "./verdict-state.ts";
 import type { Subject } from "./verdict-subject.ts";
 
 export type Plan = {
+  ancestry?: ReturnType<typeof selectAncestors>;
   role: WorkerRole;
   now: string;
   subject: Subject;

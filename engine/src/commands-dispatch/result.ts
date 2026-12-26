@@ -1,4 +1,5 @@
 /** Inputs the caller resolves once; nothing here reads the process environment. */
+export { Defer } from "../commands/review/report-text.ts";
 export type DispatchEnv = {
   cwd: string;
   /** assets.yaml (`$AGENT_ORCHESTRATION_ASSETS` or the per-user default). */

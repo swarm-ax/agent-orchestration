@@ -1,3 +1,4 @@
+import { selectAncestors, transferTip } from "../commands-routing/select-ancestors.ts";
 // What keeps the verdict a first, unheld bind of a reviewer receipt: Python answers for any doubt
 // about the pull request's rows, a held dispatch or a bound receipt.
 import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts";
@@ -84,7 +85,14 @@ export function requireWorker(
   args: ReturnType<typeof readArgs>,
   accepted: Accepted,
   env: DispatchEnv,
-): { role: WorkerRole; subject: Subject; receipt: PyObject; run: string; bound?: BoundGuard } {
+): {
+  role: WorkerRole;
+  subject: Subject;
+  receipt: PyObject;
+  run: string;
+  bound?: BoundGuard;
+  ancestry?: ReturnType<typeof selectAncestors>;
+} {
   const { row } = accepted;
   const role = row.role;
   if (
@@ -103,15 +111,30 @@ export function requireWorker(
   const run = checkedRun(prior, flagValue(args, "--worker-run"), range);
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
+  const ancestry =
+    range === undefined
+      ? undefined
+      : selectAncestors(
+          { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") },
+          accepted.assets,
+          () => transferTip({ cwd: env.repoRoot, env: env.env ?? deferNow("no environment") }),
+        );
   const subject =
     PULL.exec(ref) !== null
-      ? subjectOf(ref, repo, accepted.assets, where)
+      ? subjectOf(ref, repo, accepted.assets, where, ancestry?.evidence)
       : localSubjectOf(ref, repo, accepted.assets, where);
   if (prior !== undefined && !sameIdentity(prior.row.ref_identity, subject.identity))
     deferNow("receipt already bound");
   const receipt = pyJsonLoads(accepted.line) as PyObject;
   const bound = prior === undefined ? undefined : { workerRun: prior.row.worker_run as string };
-  return { role, subject, receipt, run, ...(bound === undefined ? {} : { bound }) };
+  return {
+    role,
+    subject,
+    receipt,
+    run,
+    ...(bound === undefined ? {} : { bound }),
+    ...(ancestry === undefined ? {} : { ancestry }),
+  };
 }
 
 // A gate's record and the skill's own friction signal: no reader of this verdict admits by them.
