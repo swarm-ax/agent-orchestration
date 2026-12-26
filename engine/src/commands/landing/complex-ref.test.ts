@@ -35,6 +35,27 @@ const fields = [
 ];
 export const accepted: Row[] = [
   short,
+  { ...other, ref_shadow: {} },
+  pick("github.com/Org/Demo#99"),
+  pick("github.com-Org-Demo#99"),
+  ...[
+    "select",
+    "select-floor",
+    "dispatch-check",
+    "implementation",
+    "select-receipt",
+    "complete",
+    "review-round",
+  ].map((event) => ({
+    ...other,
+    event,
+    ref: "https:-github.com-org-demo-pull-99",
+    ref_identity: { ...other.ref_identity, proof: { ...other.ref_identity.proof, route: "pull" } },
+  })),
+  { ...other, event: "review-cap", ref_shadow: {}, cap_decision: "land" },
+  { ...other, event: "review-round", ref_shadow: {}, run_id: "rev" },
+  ...fields.slice(0, 5).map((key) => ({ ...other, [key]: "yes" })),
+  ...["review-round", "review-cap"].map((event) => ({ ...other, event, run_id: "rev" })),
   ...["select", "complete"].flatMap((event) =>
     [raw, "org/demo#7-ab1c", prefix + "#" + long].map((ref) => ({
       ...pick(ref),
@@ -78,9 +99,15 @@ export const rejected: Row[] = [
     "other#7-x".padEnd(64, "x"),
     prefix + "#007",
   ].map((ref) => pick(ref)),
-  ...fields.flatMap((field) => [short, other].map((r) => ({ ...r, [field]: "yes" }))),
+  ...fields.flatMap((field) =>
+    (fields.indexOf(field) < 5 ? [short] : [short, other]).map((r) => ({ ...r, [field]: "yes" })),
+  ),
   ...["review-round", "review-cap", "identity-correction"].flatMap((event) =>
-    [short, other].map((r) => ({ ...r, event, run_id: "rev" })),
+    (event === "identity-correction" ? [short, other] : [short]).map((r) => ({
+      ...r,
+      event,
+      run_id: "rev",
+    })),
   ),
   ...["#7", "PR-7", "github.com-org-demo#7", "https://github.com/org/demo/pull/7"].map((ref) => ({
     ...other,
@@ -95,25 +122,6 @@ export const rejected: Row[] = [
   { ...foreign, repo: "other" },
   { ...short, ref_identity: { ...short.ref_identity, claim: "other" } },
   { ...other, linked_issues: [target] },
-  { ...other, ref_shadow: {} },
-  pick("github.com/Org/Demo#99"),
-  pick("github.com-Org-Demo#99"),
-  ...[
-    "select",
-    "select-floor",
-    "dispatch-check",
-    "implementation",
-    "select-receipt",
-    "complete",
-    "review-round",
-  ].map((event) => ({
-    ...other,
-    event,
-    ref: "https:-github.com-org-demo-pull-99",
-    ref_identity: { ...other.ref_identity, proof: { ...other.ref_identity.proof, route: "pull" } },
-  })),
-  { ...other, event: "review-cap", ref_shadow: {}, cap_decision: "land" },
-  { ...other, event: "review-round", ref_shadow: {}, run_id: "rev" },
   { ...short, ref_identity: { ...short.ref_identity, proof: { fetch: "github.com/org/other" } } },
   { ...short, ref_identity: { ...short.ref_identity, local_id: "7" } },
   { ...short, ref_identity: undefined },
@@ -150,4 +158,21 @@ void test("prefix denial, linked issues and owner labels stay with Python", () =
     () => check(target, { aliases: new Map([["old", "demo"]]) })({ ...short, repo: "old" }),
     Defer,
   );
+});
+void test("mixed-case GitHub paths retain cut suffixes and reject malformed links", () => {
+  const subject = "github.com/Org/Demo#7";
+  for (const ref of [
+    "github.com/Org/Demo#99",
+    "github.com-Org-Demo#99",
+    "GITHUB.COM/ORG/DEMO#99",
+    "https:-github.com-Org-Demo-pull-99",
+  ]) {
+    const proof = { fetch: prefix, route: "pull" };
+    const ref_identity = { ...other.ref_identity, proof };
+    assert.doesNotThrow(() =>
+      check(subject)({ ...other, ref, ref_identity, event: "review-round" }),
+    );
+  }
+  assert.doesNotThrow(() => check(subject)(cut("github.com/Org/Demo")));
+  assert.throws(() => check(subject, {}, { _linked_issues: ["#9999"] })(other), Defer);
 });
