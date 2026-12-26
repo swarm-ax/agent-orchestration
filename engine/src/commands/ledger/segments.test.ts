@@ -77,9 +77,14 @@ void test("a row longer than the buffer is read whole, terminated or not", () =>
   assert.deepEqual(read(`x\n${long}\ny\n${long}`), ["x", long, "y", long]);
 });
 
-void test("a carriage return or bad UTF-8 in a later chunk fails the read", () => {
+void test("CRLF is one line break even across read chunks", () => {
+  const wide = "x".repeat(256 * 1024 - 2);
+  assert.deepEqual(read(`\n${wide}\r\n\r\ny\nz\r\nlast`), ["", wide, "", "y", "z", "last"]);
+});
+
+void test("a bare carriage return or bad UTF-8 in a later chunk fails the read", () => {
   const head = "x\n".repeat(MIB);
-  assert.throws(() => read(`${head}y\r\n`), { message: "ledger has carriage returns" });
+  assert.throws(() => read(`${head}y\rz\n`), { message: "ledger has carriage returns" });
   assert.throws(() => read(Buffer.concat([Buffer.from(head), Buffer.from([0xc3, 0x0a])])), {
     message: "the ledger is not UTF-8",
   });

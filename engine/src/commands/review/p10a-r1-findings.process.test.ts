@@ -134,6 +134,9 @@ await test("R1 F1: corrupt ledger rows hold with rc 3 matching Python across ord
     ["truncated", Buffer.from('{"event":"review-round"')],
     ["garbage", Buffer.from("not json\n")],
     ["array", Buffer.from("[1]\n")],
+    ["bom-only", Buffer.from("\ufeff\n")],
+    ["bom-lf", Buffer.from('\ufeff{"event":"usage"}\n')],
+    ["bom-crlf", Buffer.from('\ufeff{"event":"usage"}\r\n')],
     ["nul-line", Buffer.from("\x00\n")],
     ["nul-in-str", Buffer.from('{"event":"review-round","ref":"\x00"}\n')],
   ];
