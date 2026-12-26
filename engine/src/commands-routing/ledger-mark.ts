@@ -6,14 +6,17 @@ import * as fs from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { git } from "../commands/ledger/log-repo.ts";
+import { suffixesOf } from "../commands/ledger/reader.ts";
 import {
   ALWAYS_IRRELEVANT_EVENTS,
   captureLedgerRevision,
+  DEFAULT_TAIL_MAX_BYTES,
   unaffectedTail,
   type LedgerRevision,
   type TailInvalidates,
 } from "../commands/review/tail-guard.ts";
 import { detectDiscoveryHarness, discoveryCachePath } from "../host/discovery.ts";
+import { parseEntryLine } from "../host/ledger.ts";
 
 const POLICIES = ["AGENTS.md", ".agents/orchestration.md"];
 const GIT_STATE: ReadonlyArray<readonly string[]> = [
@@ -82,19 +85,14 @@ function captureTree(dir: string, nodes: RefNode[]): boolean {
   try {
     const ds = lstatOpt(dir);
     if (ds?.isSymbolicLink() === true && statOpt(dir)?.isDirectory() === true) return false;
-    if (ds?.isDirectory() !== true) {
-      nodes.push([dir, nodeVal(dir)]);
-      return true;
-    }
+    if (ds?.isDirectory() !== true) return (nodes.push([dir, nodeVal(dir)]), true);
     nodes.push([dir, statTuple(ds)]);
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, e.name);
-      if (e.isSymbolicLink()) {
-        if (statOpt(full)?.isDirectory() === true) return false;
-        nodes.push([full, nodeVal(full)]);
-      } else if (e.isDirectory()) {
+      if (e.isDirectory()) {
         if (!captureTree(full, nodes)) return false;
-      } else nodes.push([full, nodeVal(full)]);
+      } else if (e.isSymbolicLink() && statOpt(full)?.isDirectory() === true) return false;
+      else nodes.push([full, nodeVal(full)]);
     }
     return true;
   } catch {
@@ -104,12 +102,9 @@ function captureTree(dir: string, nodes: RefNode[]): boolean {
 
 function sameNodes(nodes: readonly RefNode[]): boolean {
   try {
-    for (const [p, exp] of nodes) {
-      if (typeof exp === "string") {
-        if (nodeVal(p) !== exp) return false;
-      } else if (!sameTuple(lstatOpt(p), exp)) return false;
-    }
-    return true;
+    return nodes.every(([p, exp]) =>
+      typeof exp === "string" ? nodeVal(p) === exp : sameTuple(lstatOpt(p), exp),
+    );
   } catch {
     return false;
   }
@@ -278,25 +273,64 @@ export const markOf = (ledger: string): Mark => {
   return { activePath, revision: captureLedgerRevision(activePath) };
 };
 
-function hasTrailingNewline(activePath: string, rev: LedgerRevision): boolean {
-  const stamp = rev.find(([name]) => name === activePath)?.[1];
-  if (stamp === null || stamp === undefined) return true;
-  const size = BigInt(stamp[2]);
-  if (size === 0n) return true;
-  if (size > BigInt(Number.MAX_SAFE_INTEGER)) return false;
+const stampOf = (rev: LedgerRevision, path: string) =>
+  rev.find(([name]) => name === path)?.[1] ?? null;
+
+function readExact(fd: number, buf: Buffer, pos: number): boolean {
+  for (let done = 0; done < buf.length;) {
+    const n = fs.readSync(fd, buf, done, buf.length - done, pos + done);
+    if (n <= 0) return false;
+    done += n;
+  }
+  return true;
+}
+
+function plainLayout(activePath: string): boolean {
+  try {
+    return !suffixesOf(activePath).some(
+      (s) => s.startsWith(".rollup") || s === ".order" || s === ".usage.jsonl",
+    );
+  } catch {
+    return false;
+  }
+}
+
+function verifyTailLines(chunk: Buffer): boolean {
+  if (chunk[chunk.length - 1] !== 0x0a) return false;
+  for (const line of chunk.toString("utf8").slice(0, -1).split("\n")) parseEntryLine(line, true);
+  return true;
+}
+
+function tailReadable(
+  activePath: string,
+  beforeRev: LedgerRevision,
+  afterRev: LedgerRevision,
+): boolean {
+  const after = stampOf(afterRev, activePath);
+  const afterSize = after === null ? 0n : BigInt(after[2]);
+  if (after === null || afterSize === 0n) return true;
+  const before = stampOf(beforeRev, activePath);
+  const delta = afterSize - (before === null ? 0n : BigInt(before[2]));
+  if (
+    afterSize > BigInt(Number.MAX_SAFE_INTEGER) ||
+    delta < 0n ||
+    delta > BigInt(DEFAULT_TAIL_MAX_BYTES)
+  )
+    return false;
   let fd: number | undefined;
   try {
     fd = fs.openSync(activePath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     const st = fs.fstatSync(fd, { bigint: true });
     if (
       !st.isFile() ||
-      st.dev !== BigInt(stamp[0]) ||
-      st.ino !== BigInt(stamp[1]) ||
-      st.size < size
+      st.dev !== BigInt(after[0]) ||
+      st.ino !== BigInt(after[1]) ||
+      st.size !== afterSize
     )
       return false;
-    const last = Buffer.allocUnsafe(1);
-    return fs.readSync(fd, last, 0, 1, Number(size) - 1) === 1 && last[0] === 0x0a;
+    const buf = Buffer.allocUnsafe(delta === 0n ? 1 : Number(delta));
+    if (!readExact(fd, buf, Number(afterSize - BigInt(buf.length)))) return false;
+    return delta === 0n ? buf[0] === 0x0a : verifyTailLines(buf);
   } catch {
     return false;
   } finally {
@@ -313,10 +347,10 @@ export function tailUnaffected(
   invalidates: TailInvalidates = defaultInvalidates,
 ): boolean {
   const activePath = activeLedgerPath(ledger);
-  if (activePath !== mark.activePath) return false;
+  if (activePath !== mark.activePath || !plainLayout(activePath)) return false;
   const afterRev = captureLedgerRevision(activePath);
   return (
     unaffectedTail(mark.revision, afterRev, activePath, invalidates) &&
-    hasTrailingNewline(activePath, afterRev)
+    tailReadable(activePath, mark.revision, afterRev)
   );
 }

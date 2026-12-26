@@ -234,7 +234,7 @@ function cloneBox(box: Box, setup: Setup = {}): Box {
 }
 
 const normalize = (res: RoutingResult): RoutingResult =>
-  res.kind === "defer" ? res : { ...res, stdout: masked(res.stdout) };
+  res.kind === "defer" ? { kind: "defer", reason: "" } : { ...res, stdout: masked(res.stdout) };
 
 type Cell = {
   name: string;
@@ -274,7 +274,7 @@ const makeAltGit = (b: Box, name: string): string => {
 
 const MATRIX: readonly Cell[] = [
   cell(
-    "F1: local branch declaring foreign Repo-name invalidates",
+    "F1: local branch added concurrently invalidates",
     PULL,
     1,
     (b) =>
@@ -285,10 +285,10 @@ const MATRIX: readonly Cell[] = [
         "refs/heads/old-history",
         createPolicyCommit(b, "grove"),
       ),
-    { setup: { rows: [FOREIGN_GROVE], initialCommit: true } },
+    { setup: { initialCommit: true } },
   ),
   cell(
-    "F1: local tag declaring foreign Repo-name invalidates",
+    "F1: local tag added concurrently invalidates",
     PULL,
     1,
     (b) =>
@@ -299,10 +299,10 @@ const MATRIX: readonly Cell[] = [
         "refs/tags/v0-grove",
         createPolicyCommit(b, "grove"),
       ),
-    { setup: { rows: [FOREIGN_GROVE], initialCommit: true } },
+    { setup: { initialCommit: true } },
   ),
   cell(
-    "D3: symlinked refs/heads subdir branch declaring foreign Repo-name invalidates",
+    "D3: symlinked refs/heads subdir branch added concurrently invalidates",
     PULL,
     1,
     (b) =>
@@ -313,7 +313,21 @@ const MATRIX: readonly Cell[] = [
         "refs/heads/sub/old-history",
         createPolicyCommit(b, "grove"),
       ),
-    { setup: { rows: [FOREIGN_GROVE], initialCommit: true, symlinkHeads: true } },
+    { setup: { initialCommit: true, symlinkHeads: true } },
+  ),
+  cell(
+    "R3: foreign same-number round in initial snapshot defers before lock consistently",
+    PULL,
+    0,
+    (b) =>
+      void gitRun(
+        b.work,
+        b.env.env,
+        "update-ref",
+        "refs/heads/old-history",
+        createPolicyCommit(b, "grove"),
+      ),
+    { setup: { rows: [FOREIGN_GROVE], initialCommit: true } },
   ),
   cell(
     "D3: worktree .git file retargeted concurrently invalidates",

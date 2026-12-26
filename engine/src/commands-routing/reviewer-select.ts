@@ -10,7 +10,14 @@ import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./revie
 import { loadHeldHost } from "./select-early.ts";
 import { selectHold } from "./select-holds.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
-import { action, handled, isConflict, type RoutingEnv, type RoutingResult } from "./types.ts";
+import {
+  action,
+  deferNow,
+  handled,
+  isConflict,
+  type RoutingEnv,
+  type RoutingResult,
+} from "./types.ts";
 
 export type ReviewerCall = {
   /** `--role reviewer` was named; Python then prints the report contract. */
@@ -31,6 +38,9 @@ export type ReviewerCall = {
 function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
   const { host, at } = loadHeldHost(call, env);
   const held = selectHold(call, host, env, at);
+  // A foreign same-number verdict relied on git history/objects read before the lock: fail closed.
+  if (held.usedElsewhere === true && call.runId !== undefined)
+    deferNow("cross-repo shadow depends on git state read before the lock");
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
     saveArchiveCache(host.pending, env.env);
