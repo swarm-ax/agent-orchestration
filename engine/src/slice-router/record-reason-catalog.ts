@@ -190,7 +190,7 @@ export const STATIC_REASON_JSON = String.raw`[
   "harnesses overlay", "head", "head is not a string", "help needs Python", "holding records a ledger row", "home directory",
   "home directory needs Python", "home directory unknown", "home folder not in the environment", "home path", "host id lock needs Python",
   "host id needs Python", "host report", "host reset zone needs Python", "hygiene_paths is not ported", "identity corrections need Python",
-  "implementer", "incomplete final round verdict", "inexact score", "initializing probe assets needs Python",
+  "identity-correction", "implementer", "incomplete final round verdict", "inexact score", "initializing probe assets needs Python",
   "inline comment on non-mapping followup entry", "input adapter needs Python", "input cannot be opened", "input is nested too deeply",
   "input is not a regular file", "input is not plain JSON", "input is not readable UTF-8", "input is too large", "inside a git checkout",
   "instance caps", "instant past 2**53", "int needs argparse", "integer beyond 2**53", "integer float in assets", "integer text",
