@@ -34,9 +34,9 @@ import {
 } from "./round-adapters.ts";
 
 const number = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?0*([0-9]+)\Z`, "i");
-const routes = "(?:pulls?|pull-requests|issues|merge_requests)";
-const candidate = pythonRegex(String.raw`^item\Z|[@?]|/${routes}(?:/|\Z)`, "i");
-const suffix = pythonRegex(String.raw`(?:#|[-/]${routes}[-/])[./]*0*([0-9]+)(?![0-9])`, "ig");
+const routes = "(?:pull-requests|pulls?|issues|merge_requests)";
+const excluded = pythonRegex(String.raw`[@?]|-${routes}-|/${routes}(?:/|\Z)`, "i");
+const suffix = pythonRegex(String.raw`(?=((?:#|[-/]${routes}[-/])[./]*))`, "ig");
 const github = pythonRegex(String.raw`^github\.com/[a-z0-9._-]+/[a-z0-9._-]+\Z`);
 type RoundRef = ReturnType<typeof classify>;
 function classify(a: h.Row) {
@@ -54,17 +54,14 @@ function classify(a: h.Row) {
           : "https://" + forge.name + "/pull/" + forge.item)
     )
       h.defer("noncanonical review ref");
-  } else if (
-    raw !== "" &&
-    (portedLocalRef(raw, local) === undefined || (a.full === true && number.test(raw)))
-  )
-    h.defer("unsupported review ref");
-  return {
-    raw,
-    forge,
-    label: forge && forge.route === undefined ? raw : local,
-    item: forge?.item ?? number.exec(raw)?.[1],
-  };
+  } else if (raw !== "") {
+    const unsafe = (s: string) => s === "item" || s.length >= 64 || excluded.test(s);
+    const full = a.full === true && number.test(raw);
+    if (full || [raw, local].some(unsafe) || portedLocalRef(raw, local) === undefined)
+      h.defer("unsupported review ref");
+  }
+  const label = forge && forge.route === undefined ? raw : local;
+  return { raw, forge, label, item: forge?.item ?? number.exec(raw)?.[1] };
 }
 
 function load(journal: ReadJournal, path: string) {
@@ -171,6 +168,8 @@ function outsideScope(row: PyObject) {
   return skill || event === "gate" || event === "usage" || event === "quota-sample";
 }
 
+const token = pythonRegex("^([^/?#]+)");
+const leading = pythonRegex("^0*([0-9]+)");
 const digits = pythonRegex(String.raw`^0*([0-9]+)\Z`);
 function planIndex(aliases: Aliases) {
   const implementations = new Set<string>();
@@ -210,9 +209,20 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
     if (ref.forge?.route !== undefined) h.defer("--ref URL needs argparse");
     return h.defer("mixed review ref spellings");
   }
+  function checkMixed(row: PyObject, label: string) {
+    const id = row.get("ref_identity");
+    const item = isDict(id) ? h.named(id.get("item_id")) : undefined;
+    if (ref.item === undefined) {
+      if (isDict(id) && [item, id.get("local_id")].includes(ref.raw)) deferMixed();
+    } else if ([digits.exec(item ?? "")?.[1], number.exec(label)?.[1]].includes(ref.item))
+      deferMixed();
+    for (const m of label.matchAll(suffix)) {
+      const tail = label.slice(m.index + (m[1]?.length ?? 0));
+      const pattern = ref.item === undefined ? token : leading;
+      if (pattern.exec(tail)?.[1] === (ref.item ?? ref.raw)) deferMixed();
+    }
+  }
   const projects = new Set<string | null>();
-  const ambiguous =
-    !ref.forge && candidate.test(ref.raw) && (!h.isStr(a.repo) || validRepoName(strip(a.repo)));
   const visit = (row: PyObject) => {
     if (outsideScope(row)) return;
     const label = row.get("ref");
@@ -220,22 +230,8 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
       if (row.has("ref_identity")) h.defer("unported review history");
       return;
     }
-    if (ref.forge) plans.visit(row, label);
-    if (label !== ref.label) {
-      const id = row.get("ref_identity");
-      const item = isDict(id) ? h.named(id.get("item_id")) : undefined;
-      if (
-        ref.item !== undefined &&
-        [
-          digits.exec(item ?? "")?.[1],
-          number.exec(label)?.[1],
-          ...Array.from(label.matchAll(suffix), (m) => m[1]),
-        ].includes(ref.item)
-      )
-        deferMixed();
-      return;
-    }
-    if (ambiguous) h.defer("local ref collision");
+    if (ref.item !== undefined) plans.visit(row, label);
+    if (label !== ref.label) return checkMixed(row, label);
     projects.add(aliasRepo(row.get("repo"), aliases));
     if (pyTruthy(row.get("cap_cycle")) || pyTruthy(row.get("adjudication_ids")))
       h.defer("unported review history");
@@ -257,8 +253,8 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
     hold = "hold review; " + error.message;
   }
   const base = h.named(a.base)?.toLowerCase();
-  if (plans.bases.size > 0 && base !== undefined && (!isCommitSha(base) || plans.bases.has(base)))
-    h.defer("unported review history");
+  const overlaps = base !== undefined && (!isCommitSha(base) || plans.bases.has(base));
+  if (plans.bases.size > 0 && (!ref.forge || overlaps)) h.defer("unported review history");
   const admissionHold = (repo: string) => {
     if (projects.size > 1 || (projects.size === 1 && !projects.has(repo)))
       h.defer("cross-project ref requires Python admission");
@@ -312,7 +308,9 @@ export function admitRound(a: h.Row, cwd: string, env: h.Env): Admission {
     aliasRepo(a.repo, aliases) === aliasRepo(checkout, aliases);
   const once = () => opts !== undefined && reviewOptionsField(opts)?.post_cap_fix_review === "once";
   if (once() && applies()) h.defer("post_cap_fix_review=once is not ported");
-  const project = h.named(a.repo) ?? checkout;
+  const invalid = () => h.isStr(hold) && h.isStr(checkout) && !validRepoName(strip(checkout));
+  const fallback = () => (invalid() ? h.defer("Repo-name needs Python") : checkout);
+  const project = h.named(a.repo) ?? fallback();
   if (!h.isSet(a.selection) && project !== undefined && validRepoName(strip(project)))
     admissionHold(aliasRepo(project, aliases) ?? project);
   const read = checkoutGit({ cwd: root, env });

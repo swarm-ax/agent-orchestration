@@ -283,7 +283,13 @@ for (const ref of [
     }
   });
 }
-for (const ref of ["a-PULL-42", "a/pull/./42", "a/PULL/42", "a/pull/17/issues/42"]) {
+for (const ref of [
+  "a-pull-pull-42",
+  "a-PULL-42",
+  "a/pull/./42",
+  "a/PULL/42",
+  "a/pull/17/issues/42",
+]) {
   void test("route marker in prior label: " + ref, () => {
     const { probe } = fixture(json({ event: "self-review", repo: "widget", ref, run_id: "old" }));
     probe(forge, self).defer("mixed review ref spellings");
