@@ -28,7 +28,6 @@ const SPEC: Spec = {
 const cmp = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
 const cap = (lines: string[], full: boolean): string[] =>
   full || lines.length <= CAP ? lines : [...lines.slice(0, CAP), more(lines.length - CAP)];
-const percent = (value: number): string => digits(value * 100, 0) + "%";
 function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: boolean): string[] {
   const { totalItems, knownItems, coverage } = fit;
   const title = `coverage: complexity ${coverage.complexity}/${totalItems}; risk ${coverage.risk}/${totalItems}; effort ${coverage.effort}/${totalItems}; quality ${coverage.quality}/${totalItems}; joint context ${knownItems}/${totalItems}`;
@@ -49,7 +48,7 @@ function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: 
       tiers.set(level, { weight: tier.weight + weight, n: tier.n + escalated });
       const [clean, severe] = estimate.rates;
       details.push(
-        `${label} ${level}/${stratum[1]}: n=${n}, weight ${digits(weight, 1)}; shrunk clean ${percent(clean)}/severe ${percent(severe)}; score ${percent(estimate.score)} vs stratum ${percent(quality(estimate.baseline))}`,
+        `${label} ${level}/${stratum[1]}: n=${n}, weight ${digits(weight, 1)}; shrunk clean ${digits(clean * 100, 0)}%/severe ${digits(severe * 100, 0)}%; score ${digits(estimate.score * 100, 0)}% vs stratum ${digits(quality(estimate.baseline) * 100, 0)}%`,
       );
     }
     for (const [level, { weight, n }] of tiers)

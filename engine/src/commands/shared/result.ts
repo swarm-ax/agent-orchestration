@@ -28,7 +28,7 @@ export function finish(result: CommandResult): never {
   throw new Finished(result);
 }
 
-export function guarded(run: () => CommandResult): CommandResult {
+export function guarded(run: () => CommandResult, failureReason?: string): CommandResult {
   try {
     return run();
   } catch (error) {
@@ -37,7 +37,7 @@ export function guarded(run: () => CommandResult): CommandResult {
     if (error instanceof Finished) return error.result;
     const cause = error instanceof Error ? error.message : String(error);
     // The shadow record buckets on the colon.
-    return { status: "defer", reason: `handler failed: ${cause}` };
+    return { status: "defer", reason: failureReason ?? `handler failed: ${cause}` };
   }
 }
 

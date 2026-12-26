@@ -45,8 +45,7 @@ const named = (value: YamlValue | undefined): string[] =>
 export function calibrationSettings(assets: YamlMap): Settings {
   const read = <T>(key: string, fallback: T, valid: Valid, instead?: YamlValue): T => {
     const own = preference(assets, key) ?? instead;
-    if (typeof own === "number" && !Number.isFinite(own))
-      deferNow("non-finite calibration setting");
+    if (typeof own === "number" && !Number.isFinite(own)) deferNow("non-finite setting");
     return valid(own) ? (own as T) : fallback;
   };
   const measuredOff = preference(assets, "select.measured_cost.enabled") === false;

@@ -45,7 +45,7 @@ export function runLedgerCommand(
   if (command === "history" && argv.some((arg) => arg.split("=", 1)[0] === "--compare"))
     return guarded(() => compareView(argv, env));
   if (command === "history" && argv.some((arg) => arg.split("=", 1)[0] === "--calibration"))
-    return guarded(() => calibrationView(argv, env));
+    return guarded(() => calibrationView(argv, env), "calibration input needs Python");
   if (!Object.hasOwn(HANDLERS, command)) return { status: "defer", reason: "not a ledger command" };
   return HANDLERS[command as LedgerCommand](argv, env);
 }
