@@ -1810,7 +1810,7 @@
   },
   {
     "args": ["snapshot", "--from", "codex", "rollout.jsonl", "--out", "out.json"],
-    "expect": "deferred: Codex rollouts need the harness adapter",
+    "expect": "handled",
     "stage": 3
   },
   {

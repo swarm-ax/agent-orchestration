@@ -3,12 +3,13 @@ import { lstatSync, readdirSync } from "node:fs";
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
+import { codexError, codexStamp } from "./codex-reset.ts";
 import type { Input } from "./input.ts";
 import { isMap, own } from "./listing.ts";
 import { readText } from "./read.ts";
 
-const MISSING = "pass readable Codex rollout JSONL files or a sessions directory";
-const INVALID =
+export const CODEX_MISSING = "pass readable Codex rollout JSONL files or a sessions directory";
+export const CODEX_INVALID =
   "provide readable Codex rollouts with session metadata, or use App Server status in tick --snapshot";
 const UUID = pythonRegex(
   String.raw`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z`,
@@ -24,6 +25,7 @@ type State = {
   outcome: string;
   turn: string | undefined;
   done: boolean;
+  reset: string | undefined;
 };
 
 function differentTurn(turn: string | undefined, eventTurn: unknown): boolean {
@@ -43,7 +45,34 @@ function abortReason(payload: Record<string, unknown>): unknown {
   return reason;
 }
 
-function event(payload: Record<string, unknown>, state: State): void {
+function eventResult(
+  payload: Record<string, unknown>,
+  state: State,
+  stamp: State["activity"],
+  snapshot: boolean,
+): [string | null, string?] {
+  const kind = own(payload, "type");
+  const error = own(payload, "error");
+  if (!snapshot && (kind === "error" || error !== undefined)) deferNow("Codex errors need Python");
+  if (kind === "error") return state.status === "running" ? codexError(payload, stamp) : [null];
+  if (kind !== "task_complete" && kind !== "turn_complete" && kind !== "turn_aborted")
+    return [null];
+  if (isMap(error) && Object.keys(error).length !== 0) return codexError(error, stamp);
+  if (state.done) return [null];
+  const reason = abortReason(payload);
+  return [
+    kind === "turn_aborted" && reason !== "replaced" && reason !== "review_ended"
+      ? "interrupted"
+      : "completed",
+  ];
+}
+
+function event(
+  payload: Record<string, unknown>,
+  state: State,
+  stamp: State["activity"],
+  snapshot: boolean,
+): void {
   const kind = own(payload, "type");
   const eventTurn = own(payload, "turn_id");
   if (kind !== undefined && kind !== null && typeof kind !== "string")
@@ -57,41 +86,56 @@ function event(payload: Record<string, unknown>, state: State): void {
     return;
   }
   if (differentTurn(state.turn, eventTurn)) return;
-  if (kind === "error" || own(payload, "error") !== undefined) deferNow("Codex errors need Python");
-  if (!["task_complete", "turn_complete", "turn_aborted"].includes(String(kind)) || state.done)
-    return;
-  const reason = abortReason(payload);
+  const [outcome, reset] = eventResult(payload, state, stamp, snapshot);
+  if (outcome === null) return;
   state.status = "idle";
-  state.outcome =
-    kind === "turn_aborted" && reason !== "replaced" && reason !== "review_ended"
-      ? "interrupted"
-      : "completed";
+  state.outcome = outcome;
   state.done = true;
+  state.reset = reset;
 }
 
-function record(value: unknown, state: State): void {
+function tickStamp(value: unknown): State["activity"] {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || !STAMP.test(value)) deferNow("Codex timestamp needs Python");
+  return parseInstant(value);
+}
+
+function record(value: unknown, state: State, snapshot: boolean): void {
   if (!isMap(value)) return;
   const raw = own(value, "payload");
   const payload = isMap(raw) ? raw : {};
   const stamp = own(value, "timestamp");
-  if (stamp !== undefined && stamp !== null) {
-    if (typeof stamp !== "string" || !STAMP.test(stamp)) deferNow("Codex timestamp needs Python");
-    const parsed = parseInstant(stamp);
-    if (
-      parsed !== undefined &&
-      (state.activity === undefined || parsed.micros > state.activity.micros)
-    )
-      state.activity = parsed;
-  }
+  const parsed = snapshot ? codexStamp(stamp) : tickStamp(stamp);
+  if (
+    parsed !== undefined &&
+    (state.activity === undefined || parsed.micros > state.activity.micros)
+  )
+    state.activity = parsed;
   const kind = own(value, "type");
   if (kind === "session_meta" && (state.id === undefined || state.id === null))
     state.id = own(payload, "id");
-  if (kind === "event_msg") event(payload, state);
+  if (kind === "event_msg") event(payload, state, parsed, snapshot);
 }
 
-function rollout(path: string): Record<string, unknown> | undefined {
+const nonAscii = pythonRegex(String.raw`[^\x09\x0a\x0d\x20-\x7e]`);
+const escapedNonAscii = pythonRegex(
+  String.raw`\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[89a-f][0-9a-f])`,
+  "i",
+);
+const quoted = pythonRegex(String.raw`"(?:[^"\\]|\\.)*"`, "g");
+
+function checkDepth(line: string): void {
+  let depth = 0;
+  for (const char of line.replaceAll(quoted, '""')) {
+    if (char === "{" || char === "[") depth++;
+    if (char === "}" || char === "]") depth--;
+    if (depth > 100) deferNow("input is nested too deeply");
+  }
+}
+
+export function rollout(path: string, snapshot = false): Record<string, unknown> | undefined {
   const text = readText(path);
-  if (pythonRegex(String.raw`[^\x09\x0a\x0d\x20-\x7e]`).test(text))
+  if (nonAscii.test(text) || (snapshot && escapedNonAscii.test(text)))
     deferNow("Codex rollout encoding needs Python");
   const state: State = {
     id: undefined,
@@ -100,6 +144,7 @@ function rollout(path: string): Record<string, unknown> | undefined {
     outcome: "unknown",
     turn: undefined,
     done: false,
+    reset: undefined,
   };
   const lines = text.split("\n");
   for (const [index, line] of lines.entries()) {
@@ -113,16 +158,19 @@ function rollout(path: string): Record<string, unknown> | undefined {
       if (index === lines.length - 1) break;
       return undefined;
     }
-    record(value, state);
+    if (snapshot) checkDepth(line);
+    record(value, state, snapshot);
   }
   if (typeof state.id !== "string" || !UUID.test(state.id)) return undefined;
-  return {
+  const row: Record<string, unknown> = {
     id: state.id,
     harness: "codex",
     status: state.status,
     last_run_outcome: state.outcome,
     last_activity_at: state.activity?.iso ?? null,
   };
+  if (state.reset !== undefined) row.reset_at = state.reset;
+  return row;
 }
 
 export function codexInput(paths: readonly string[]): Input {
@@ -135,7 +183,7 @@ export function codexInput(paths: readonly string[]): Input {
     try {
       stat = lstatSync(path);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { fault: MISSING };
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { fault: CODEX_MISSING };
       return deferNow("Codex input access needs Python");
     }
     if (stat.isSymbolicLink()) deferNow("Codex input link needs Python");
@@ -154,9 +202,9 @@ export function codexInput(paths: readonly string[]): Input {
       const row = rollout(path);
       if (row === undefined) invalid++;
       else rows.push(row);
-    } else return { fault: MISSING };
+    } else return { fault: CODEX_MISSING };
   }
-  if (rows.length === 0 && (seen.size > 0 || !directory)) return { fault: INVALID };
+  if (rows.length === 0 && (seen.size > 0 || !directory)) return { fault: CODEX_INVALID };
   if (invalid > 0) deferNow("Codex skipped rollout notes need Python");
   return {
     rows: () => rows,

@@ -272,7 +272,7 @@ const cases: Case[] = [
     files: { "page.json": '{ "total" : 0,\n "threads" : [] , "nextCursor" : null }\n' },
   }),
 
-  snap("codex rollout", ["--from", "codex", "missing.json"], { defers: true }),
+  snap("codex missing rollout", ["--from", "codex", "missing.json"]),
   snap("unknown harness", ["--from", "slack", "x.json"], { defers: true }),
   snap("listing that is not JSON", ["--from", "t3", "page.json"], {
     files: { "page.json": "nope" },
