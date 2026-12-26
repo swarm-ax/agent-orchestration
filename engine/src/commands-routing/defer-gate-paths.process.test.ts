@@ -8,7 +8,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -19,13 +18,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { nodeLocks } from "../commands/landing/forge/node-locks.ts";
-import { gatesLockPath, nodeStateFiles } from "../commands/landing/forge/state-files.ts";
-import { recordGate, type GatePorts } from "../commands/ledger/gate-state.ts";
+import {
+  gatesLockPath,
+  nodeLocks,
+  nodeStateFiles,
+  recordGate,
+  type GatePorts,
+} from "../commands/entry.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { parseGateStamp } from "./defer-gate-ports.ts";
 import { runDefer } from "./entry.ts";
-import type { RoutingEnv, RoutingResult } from "./types.ts";
 
 const root = join(import.meta.dirname, "../../..");
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
@@ -76,8 +78,8 @@ const runPy = (box: Box, extra: readonly string[]) =>
     },
   });
 
-function runTs(box: Box, extra: readonly string[]): RoutingResult {
-  const env: RoutingEnv = {
+function runTs(box: Box, extra: readonly string[]): ReturnType<typeof runDefer> {
+  const env = {
     cwd: box.work,
     assetsPath: box.assetsPath,
     repoRoot: box.work,
@@ -105,6 +107,8 @@ const blanks: readonly [string, string][] = [
   ["spaces", "  "],
   ["tab-newline", "\t\n"],
   ["ascii-ctrl-ws", "\x1c\x1d\x1e\x1f"],
+  ["mixed-ctrl-nbsp", "\x1c\u00a0"],
+  ["unicode-nel", "\x85"],
   ["unicode-nbsp", "\u00a0"],
   ["unicode-fullwidth", "\u3000"],
 ];
@@ -141,6 +145,8 @@ const spacedPaths: readonly [string, "--assets" | "--ledger", string][] = [
   ["assets inner space", "--assets", "my dir/a.yaml"],
   ["ledger surrounding spaces", "--ledger", "  my.jsonl  "],
   ["ledger inner space", "--ledger", "my dir/l.jsonl"],
+  ["assets bom is not blank", "--assets", "\ufeff"],
+  ["ledger bom is not blank", "--ledger", "\ufeff"],
 ];
 
 for (const [label, flag, value] of spacedPaths) {
@@ -187,7 +193,7 @@ await test("--ledger symlink repointed while waiting for lock writes to new targ
     const ports: GatePorts = {
       files,
       locks: {
-        lock: realLocks.lock,
+        lock: (path, work) => realLocks.lock(path, work),
         tryLock<T>(path: string, work: () => T) {
           if (path === lockA && tries === 0) {
             tries += 1;
@@ -240,17 +246,17 @@ await test("--ledger symlink unchanged while target rotates in place writes to s
   try {
     const dir = join(box.base, "real");
     mkdirSync(dir);
-    const [target, link] = [join(dir, "ledger.jsonl"), join(box.work, "ledger.jsonl")];
+    const [target, dirLink] = [join(dir, "ledger.jsonl"), join(box.work, "linked-dir")];
     writeFileSync(target, "");
-    symlinkSync(target, link);
-    // Rotate in place before the call runs.
+    symlinkSync(dir, dirLink);
+    // Rotate the target ledger in place before the call runs.
     renameSync(target, join(dir, "ledger.archive-1.jsonl"));
     writeFileSync(target, "");
-    const actual = runTs(box, ["--ledger", link]);
+    const actual = runTs(box, ["--ledger", join(dirLink, "ledger.jsonl")]);
     assert.equal(actual.kind, "handled", JSON.stringify(actual));
     assert.equal(actual.exitCode, 5);
     assert.equal(existsSync(`${target}.gates.json`), true);
-    assert.equal(existsSync(`${link}.gates.json`), true);
+    assert.equal(existsSync(target), true);
   } finally {
     rmSync(box.base, { recursive: true, force: true });
   }

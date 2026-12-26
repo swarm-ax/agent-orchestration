@@ -20,6 +20,9 @@ export function parseGateStamp(iso: string): { stamp: string; micros: number } {
   return parsed ? { stamp: iso, micros: parsed.micros } : deferNow("cannot parse gate timestamp");
 }
 
+export const deferRealpath = (ledger: string, env: RoutingEnv): string =>
+  nodeStateFiles(env.cwd).realpath(ledger);
+
 export function checkDeferWriter(
   ledger: string,
   assets: { map: YamlMap; text: string },

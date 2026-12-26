@@ -1,6 +1,5 @@
 // Pre-write checks, repo resolution, and gate recording for plain `orch.py defer`.
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
 
 import { isDict, pyJsonLoads } from "../commands/landing/forge/py-json.ts";
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
@@ -11,6 +10,7 @@ import type { YamlMap } from "../core/yaml.ts";
 import {
   checkDeferWriter,
   deferGatePorts,
+  deferRealpath,
   parseGateStamp,
   recordGate,
   type Gate,
@@ -35,10 +35,7 @@ export function precheckGate(
   checkDeferWriter(ledger, assets, env);
   gateLabel(ref);
   gateRepoLabel(repo);
-  const full = resolve(env.cwd, ledger);
-  const parent = dirname(full);
-  if (statSync(parent, { throwIfNoEntry: false })?.isDirectory() !== true) return;
-  const index = `${join(realpathSync.native(parent), basename(full))}.gates.json`;
+  const index = `${deferRealpath(ledger, env)}.gates.json`;
   const info = lstatSync(index, { throwIfNoEntry: false });
   if (info === undefined) return;
   if (!info.isFile()) deferNow("gate index is not a plain file");

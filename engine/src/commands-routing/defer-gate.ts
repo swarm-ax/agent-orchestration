@@ -54,9 +54,10 @@ function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
     rows: loaded.rows,
     unranked: [],
     pending: loaded.pending,
-    mark: { archives: "", ino: 0, dev: 0, size: 0 },
+    mark: { activePath: "", revision: [] },
     roots: env.repoRoot === "" ? [] : [env.repoRoot],
     inputs: "",
+    inputsUnchanged: () => true,
   };
   const assets = cooled(host.assets, host.rows, match, host.now);
   models.checkView(assets);
@@ -136,7 +137,12 @@ function verdict(call: DeferCall, env: RoutingEnv): RoutingResult {
     act = `dispatch ${dispatchRef(pick)} now; do not defer ${call.ref}`;
   }
   const digest = inputDigest(call, assetsMap, catalog);
-  const ledger = call.ledger ?? `${folder}/ledger.jsonl`;
+  const ledger =
+    call.ledger === undefined
+      ? `${folder}/ledger.jsonl`
+      : call.ledger.startsWith("/")
+        ? call.ledger
+        : `${env.cwd}/${call.ledger}`;
   const repo = gateRepo(assetsMap, env);
   const roundAssets: { map: YamlMap; text: string } = { map: baseAssets, text: assetsText };
   precheckGate(ledger, roundAssets, env, call.ref, repo);
