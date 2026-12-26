@@ -13,6 +13,8 @@ import type { Row } from "./projection.ts";
 
 const oracle = `
 import json, sys
+from types import SimpleNamespace
+from orch_gate_identity_scope import _direct_spelling_witness, _scope_valid_text, _scope_clean_spelling
 import orch_gate_contract as contract
 import orch_gate_identity_sources as sources
 import orch_gate_identity_scope as scope
@@ -26,10 +28,19 @@ def keys(row):
 
 for raw, row in json.load(sys.stdin):
     req, cand = derive({}, raw), derive(row)
-    direct = scope._direct_spelling_witness(req, cand)[0]
-    exact = scope._scope_valid_text(raw) and row.get("event") == "escalate" and row.get("ref") == raw
+    request = SimpleNamespace(row=req, raw_ref=raw)
+    stream = [SimpleNamespace(row=cand, raw_ref=row.get("ref"), event=row.get("event"))]
+    direct_info = {idx: _direct_spelling_witness(request.row, e.row) for idx, e in enumerate(stream)}
+    if _scope_valid_text(request.raw_ref):
+        projected_url = (_scope_clean_spelling(request.raw_ref) if "://" in request.raw_ref
+                         and ("?" in request.raw_ref or "#" in request.raw_ref) else None)
+        for idx, entry in enumerate(stream):
+            if projected_url and entry.raw_ref == projected_url and not direct_info[idx][0]:
+                direct_info[idx] = (True, True, ("__prefix__",))
+            if entry.event == "escalate" and entry.raw_ref == request.raw_ref and not direct_info[idx][0]:
+                direct_info[idx] = (True, False, ())
     label = row.get("ref", "")
-    print(json.dumps([keys(req), keys(cand), direct or exact, sources.spelling(label), sources.token(label)]))
+    print(json.dumps([keys(req), keys(cand), direct_info[0][0], sources.spelling(label), sources.token(label)]))
 `;
 
 type Pair = [string, Row];
@@ -66,6 +77,30 @@ function* fixed(): Generator<Pair> {
   yield [forge, { ref_identity: { item_id: "1" } }];
   yield ["PR-1", { ref: "PR-1", ref_identity: { claim: "PR 1" } }];
   yield ["feat-x", { ref: "feat-x", ref_identity: { local_id: "feat-x" } }];
+  for (const ref of [
+    "foo/PULL",
+    "foo/Pull/",
+    "foo/ISSUES",
+    "foo/PULLS",
+    "foo/PULL-REQUESTS",
+    "foo/MERGE_REQUESTS",
+    "foo/PULL\n",
+  ])
+    yield ["foo-PULL", { ref }];
+  yield [
+    url + "1#discussion_r123",
+    { ref: "https:-github.com-acme-widget-pull-1#discussion_r123" },
+  ];
+  yield [url + "1?x=1", { ref: "https:-github.com-acme-widget-pull-1-x-1" }];
+  yield [
+    "https://github.com/acme/widget?foo=bar",
+    { ref: "https:-github.com-acme-widget-foo-bar" },
+  ];
+  yield [
+    "https://github.com/acme/widget?foo=bar\n",
+    { ref: "https:-github.com-acme-widget-foo-bar" },
+  ];
+  yield ["https://a?" + prefix, { ref: "https:-a-" + "a".repeat(55) }];
   // ID18–20
   for (const ref of [
     "item",
@@ -194,8 +229,9 @@ function keys(value: ReturnType<typeof discoverRowKeys>) {
   return [value.items, value.spellings, value.prefixes].map((set) => [...set].sort());
 }
 
-void test("ID26: discovery and direct witnesses match Python", () => {
+void test("ID26: discovery and direct witnesses match Python", (t) => {
   const pairs = [...fixed(), ...generated()];
+  t.diagnostic(`${pairs.length} pairs`);
   assert.ok(pairs.length >= 2000);
   const result = spawnSync("python3", ["-B", "-c", oracle], {
     cwd: new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url),
@@ -231,4 +267,21 @@ void test("non-ASCII input needs Python even when a claim would be ignored", () 
   assert.equal(supportsWitnesses({ ref: "é" }), false);
   for (const key of ["local_id", "claim", "item_id"])
     assert.equal(supportsWitnesses({ ref_identity: { [key]: "é" } }), false);
+});
+
+void test("long internal separators and dashes finish within one second", () => {
+  const start = performance.now();
+  assert.deepEqual(classifySpelling("/".repeat(50_000) + "x///").parts, ["x"]);
+  const raw = "x" + "-".repeat(50_000) + "y";
+  assert.equal(
+    sharesDirectWitness(
+      discoverRowKeys({}, raw),
+      discoverRowKeys({ ref: prefix }),
+      "review-round",
+      prefix,
+      raw,
+    ),
+    false,
+  );
+  assert.ok(performance.now() - start < 1000);
 });
