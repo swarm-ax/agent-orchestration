@@ -163,7 +163,8 @@ function header(path: string, main: fs.BigIntStats): boolean | undefined {
       stamp(fs.fstatSync(fd, { bigint: true })) !== stamp(main) ||
       fs.readSync(fd, b, 0, 100, 0) !== 100 ||
       String.fromCharCode(...b.subarray(0, 16)) !== "SQLite format 3\0" ||
-      Number(b[19]) > 2
+      b[18] !== b[19] ||
+      (b[19] !== 1 && b[19] !== 2)
     )
       return undefined;
     const size = new DataView(b.buffer).getUint16(16);
@@ -208,7 +209,8 @@ function probeOnce(
     db.deserialize(image);
     return inspect(db, wal);
   }
-  if (journal > 0n) {
+  // BEGIN EXCLUSIVE can lock a DELETE database before the first journal write.
+  if (!wal || journal > 0n) {
     if (wal) return "foreign";
     using db = new DatabaseSync(path, { readOnly: true });
     db.exec(`PRAGMA busy_timeout=${Math.max(0, deadline - Date.now())}`);

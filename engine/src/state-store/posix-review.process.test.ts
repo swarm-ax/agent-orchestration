@@ -154,3 +154,25 @@ void test("a WAL header reset with unchanged timestamps retries the snapshot", l
     opened.store.close();
   }
 });
+
+void test(
+  "DELETE exclusive lock takes precedence over foreign schema without a journal",
+  limit,
+  (t) => {
+    const path = fixture(t);
+    using holder = new DatabaseSync(path);
+    chmodSync(path, 0o600);
+    holder.exec("PRAGMA journal_mode=DELETE; CREATE TABLE probe(id INTEGER); BEGIN EXCLUSIVE");
+    assert.ok(statSync(path).size > 0);
+    assert.equal(statSync(path + "-journal", { throwIfNoEntry: false }), undefined);
+    for (const open of [openOrCreateLineageStore, openSafeLineageReader]) {
+      const result = open(path, { busyTimeoutMs: 50 });
+      assert.equal(result.kind, "error");
+      assert.equal(result.reason, "state-store-locked");
+    }
+    holder.exec("ROLLBACK");
+    const result = openOrCreateLineageStore(path);
+    assert.equal(result.kind, "error");
+    assert.equal(result.reason, "state-store-unavailable");
+  },
+);
