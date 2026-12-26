@@ -36,6 +36,17 @@ const fields = [
 ];
 export const accepted: Row[] = [
   short,
+  ...["https://", "a@", "a?", "/", "./", "~/"].map((start) => pick(start + raw)),
+  ...["github.com/issues/r#7-x", "org-pull-7#7-x", "C:\\demo#7-x", "other#7-x".padEnd(64, "x")].map(
+    (ref) => pick(ref),
+  ),
+  pick(raw, "7-x"),
+  pick(raw, "7-ab1c", "org/other"),
+  { ...short, ref_identity: { ...short.ref_identity, claim: "other" } },
+  { ...short, ref_identity: { ...short.ref_identity, proof: { fetch: "github.com/org/other" } } },
+  { ...short, ref_identity: undefined },
+  ...fields.slice(0, 5).map((key) => ({ ...short, [key]: "yes" })),
+  ...["review-round", "review-cap"].map((event) => ({ ...short, event, run_id: "rev" })),
   { ...other, ref_shadow: {} },
   pick("github.com/Org/Demo#99"),
   pick("github.com-Org-Demo#99"),
@@ -84,32 +95,14 @@ export const rejected: Row[] = [
     prefix + "#7---",
     prefix + "#7" + "-".repeat(55),
     " " + prefix + "#7-",
-    "github.com/issues/r#7-x",
-    "org-pull-7#7-x",
     "org%3ddemo#7-x",
-    "https://" + raw,
-    "a@" + raw,
-    "a?" + raw,
     " " + raw,
     raw + " ",
-    "/" + raw,
-    "./" + raw,
-    "~/" + raw,
-    "C:\\demo#7-x",
     "démo#7-x",
-    "other#7-x".padEnd(64, "x"),
     prefix + "#007",
   ].map((ref) => pick(ref)),
-  ...fields.flatMap((field) =>
-    (fields.indexOf(field) < 5 ? [short] : [short, other]).map((r) => ({ ...r, [field]: "yes" })),
-  ),
-  ...["review-round", "review-cap", "identity-correction"].flatMap((event) =>
-    (event === "identity-correction" ? [short, other] : [short]).map((r) => ({
-      ...r,
-      event,
-      run_id: "rev",
-    })),
-  ),
+  ...fields.slice(5).flatMap((field) => [short, other].map((r) => ({ ...r, [field]: "yes" }))),
+  ...[short, other].map((r) => ({ ...r, event: "identity-correction" })),
   ...["#7", "PR-7", "github.com-org-demo#7", "https://github.com/org/demo/pull/7"].map((ref) => ({
     ...other,
     ref,
@@ -117,15 +110,10 @@ export const rejected: Row[] = [
     run_id: "rev",
     ref_shadow: {},
   })),
-  pick(raw, "7-x"),
-  pick(raw, "7-ab1c", "org/other"),
   foreign,
   { ...foreign, repo: "other" },
-  { ...short, ref_identity: { ...short.ref_identity, claim: "other" } },
   { ...other, linked_issues: [target] },
-  { ...short, ref_identity: { ...short.ref_identity, proof: { fetch: "github.com/org/other" } } },
   { ...short, ref_identity: { ...short.ref_identity, local_id: "7" } },
-  { ...short, ref_identity: undefined },
 ];
 function check(ref: string = target, extra: Row = {}, a: Row = {}, advice = false) {
   const p = {
@@ -155,9 +143,8 @@ void test("prefix denial, linked issues and owner labels stay with Python", () =
     () => check(target, { legacyItem: { repo: "demo", ref: short.ref } })(short),
     Defer,
   );
-  assert.throws(
-    () => check(target, { aliases: new Map([["old", "demo"]]) })({ ...short, repo: "old" }),
-    Defer,
+  assert.doesNotThrow(() =>
+    check(target, { aliases: new Map([["old", "demo"]]) })({ ...short, repo: "old" }),
   );
 });
 void test("mixed-case GitHub paths retain cut suffixes and reject malformed links", () => {
@@ -192,8 +179,9 @@ void test("legacy advice retains both identity and label witnesses for the targe
     assert.throws(() => inspect({ ...row, ref }), Defer, String(ref));
   }
 });
-void test("numeric history requires integer version even in read-only preflight", () => {
-  const ref_identity = { ...other.ref_identity, version: new PyFloat(1) };
+void test("own cleaned history requires integer version even in read-only preflight", () => {
+  const own = pick("github.com-org-demo#7");
+  const ref_identity = { ...own.ref_identity, version: new PyFloat(1) };
   for (const event of ["review-cap", "select", "select-floor", "select-receipt"])
-    assert.throws(() => check()({ ...other, event, ref_identity }), Defer);
+    assert.throws(() => check()({ ...own, event, ref_identity }), Defer);
 });

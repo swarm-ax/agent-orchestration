@@ -1,17 +1,17 @@
 // A negative identity result only relaxes preflight. The full ledger still feeds every reader.
 import { isAscii, isPrintable } from "../../commands-dispatch/pycompat.ts";
-import { classifyOtherItem } from "../../host/other-identity.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
+import * as rev from "../review/entry.ts";
 import { ledgerRefKey } from "../review/ledger-fields.ts";
 import type { Row } from "../review/projection.ts";
 import * as ld from "./entry.ts";
+import { discover } from "./ledger-witnesses.ts";
 export { defer } from "../review/node-round-helpers.ts";
 
 const TARGET = pythonRegex(
   String.raw`^github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)\Z`,
 );
-const DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
 const ROUTE = pythonRegex(
   String.raw`(?:/(?:pull-requests|pulls?|merge_requests|issues)/|-(?:pull-requests|pulls?|merge_requests|issues)-)`,
   "i",
@@ -21,13 +21,6 @@ const PICKS = new Set<unknown>(
     " ",
   ),
 );
-const CONTROLS = ["pin", "pinned", "disputed_authorship", "author_conflict", "cap_decision"];
-
-function prIdentity(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && "kind" in value && value.kind === "pr";
-}
-
-const NUMERIC = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const GH_REPO_PATH = pythonRegex(String.raw`^[a-z0-9-]+/[a-z0-9_.-]+\Z`);
 const PARENTS = ["amendment_of", "amends", "parent_digest", "parent_row_id", "parent_conflict"];
 const PR_ROUTES = ["pull", "pulls", "pull-requests", "merge_requests"];
@@ -78,112 +71,136 @@ function shortRef(ref: unknown): ref is string {
   );
 }
 
-function distinctIssues(linked: unknown, item: string): boolean {
-  if (linked === undefined) return true;
-  if (!Array.isArray(linked)) return false;
-  for (const issue of linked) {
-    const number = typeof issue === "string" ? TARGET.exec(issue)?.[2] : undefined;
-    if (number === undefined || number === item) return false;
-  }
-  return true;
-}
-
-function provedLabel(ref: string, proof: unknown, path: string, item: string): boolean {
-  if (typeof proof !== "object" || proof === null || Array.isArray(proof)) return false;
-  const { fetch, route, adapter, target } = proof as Ns;
-  const size = Object.keys(proof).length;
-  const endpoint = "github.com/" + path;
-  const canon = endpoint + "#" + item;
-  const routed =
-    size === 2 && fetch === endpoint && typeof route === "string" && PR_ROUTES.includes(route);
-  const label = ref.toLowerCase();
-  if (label === canon || label === cleanRef(canon)) {
-    const fetched = size === 1 && fetch === endpoint;
-    const adapted = size === 2 && adapter === "github" && target === canon;
-    return !ROUTE.test(ref) && (fetched || adapted || routed);
-  }
-  const flatPath = cleanRef(path);
-  if (!routed || ROUTE.test("-" + flatPath + "-")) return false;
-  return webLabel(label, flatPath, route, item);
-}
-
-// A different PR number is conclusive only when neither side is a cut prefix,
-// the proof agrees with the entire label and no issue or parent can link them.
-export function unrelatedNumericPr(r: Row, p: ld.LandingPolicy, linked: unknown): boolean {
-  if (p.repo === null || p.legacyItem || r.repo !== p.repo || !shortRef(p.ref)) return false;
-  if (!PICKS.has(r.event) && r.event !== "review-round" && r.event !== "review-cap") return false;
-  if (PARENTS.some((key) => Boolean(r[key])) || !shortRef(r.ref)) return false;
-  const issues = r.linked_issues;
-  if (issues !== undefined && (!Array.isArray(issues) || issues.length !== 0)) return false;
+function subject(p: ld.LandingPolicy) {
+  if (p.repo === null || p.legacyItem || !shortRef(p.ref) || ROUTE.test(p.ref)) return undefined;
   const match = TARGET.exec(p.ref);
-  const path = match?.[1]?.toLowerCase();
-  const number = match?.[2];
-  if (path === undefined || number === undefined || !GH_REPO_PATH.test(path)) return false;
-  return distinctIdentity(r.ref_identity, r.ref, path, number, linked);
+  const path = match?.[1]?.toLowerCase(),
+    number = match?.[2];
+  if (path === undefined || number === undefined || !GH_REPO_PATH.test(path)) return undefined;
+  return { path, number };
 }
-
-function distinctIdentity(
-  id: unknown,
-  ref: string,
-  path: string,
-  number: string,
-  linked: unknown,
-): boolean {
+function unlinked(r: Row) {
+  const issues = r.linked_issues;
+  return (
+    !PARENTS.some((k) => rev.truthy(r[k])) &&
+    (issues === undefined || (Array.isArray(issues) && issues.length === 0))
+  );
+}
+function record(v: unknown): v is Ns {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    !Array.isArray(v) &&
+    (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null)
+  );
+}
+function proved(proof: unknown, endpoint: string, canon: string) {
+  if (!record(proof)) return false;
+  const size = Object.keys(proof).length;
+  const { fetch, route, adapter, target } = proof;
+  if (size === 1) return fetch === endpoint;
+  return (
+    size === 2 &&
+    ((adapter === "github" && target === canon) ||
+      (fetch === endpoint && typeof route === "string" && PR_ROUTES.includes(route)))
+  );
+}
+export function ownVerifiedNonReviewRow(r: Row, p: ld.LandingPolicy): boolean {
+  if (!PICKS.has(r.event) || ld.aliasRepo(r.repo, p.aliases) !== p.repo || !unlinked(r))
+    return false;
+  const id = r.ref_identity;
   if (
-    !prIdentity(id) ||
+    !record(id) ||
     Object.keys(id).length !== 6 ||
-    typeof id.version !== "number" ||
-    id.version !== 1 ||
-    id.authority !== "github.com" ||
-    id.repo_path !== path
+    id["version"] !== 1 ||
+    id["kind"] !== "pr" ||
+    id["authority"] !== "github.com"
   )
     return false;
-  const item = id.item_id;
+  const target = subject(p);
+  if (!target || !shortRef(r.ref) || ROUTE.test(r.ref)) return false;
+  const { path, number } = target;
+  const endpoint = "github.com/" + path,
+    canon = endpoint + "#" + number,
+    label = r.ref.toLowerCase();
   return (
-    typeof item === "string" &&
-    NUMERIC.test(item) &&
-    item !== number &&
-    distinctIssues(linked, item) &&
-    provedLabel(ref, id.proof, path, item)
+    (label === canon || label === cleanRef(canon)) &&
+    id["repo_path"] === path &&
+    id["item_id"] === number &&
+    proved(id["proof"], endpoint, canon)
   );
 }
-
-// Fold only the GitHub path of a cut label. Keep the suffix and stored proof exact.
-function cutLabel(ref: unknown, path: string): unknown {
-  if (typeof ref !== "string" || ref.length !== 64 || !isAscii(ref)) return ref;
-  for (const prefix of ["github.com/" + path, cleanRef("github.com/" + path), cleanRef(path)]) {
-    if (prefix !== null && ref.toLowerCase().startsWith(prefix + "#"))
-      return prefix + ref.slice(prefix.length);
+function forbidden(ref: string, number: string, linked: unknown) {
+  const nums = new Set([number]),
+    spells = new Set([ref.toLowerCase(), cleanRef(ref.toLowerCase())]);
+  if (linked === undefined) return { nums, spells };
+  if (!Array.isArray(linked)) return undefined;
+  for (const issue of linked) {
+    if (!shortRef(issue)) return undefined;
+    const match = TARGET.exec(issue);
+    const path = match?.[1]?.toLowerCase(),
+      n = match?.[2];
+    if (path === undefined || n === undefined) return undefined;
+    nums.add(n);
+    spells.add(issue.toLowerCase());
+    spells.add(cleanRef(issue.toLowerCase()));
+    const suffix = ":-github.com-" + cleanRef(path) + "-issues-" + n;
+    spells.add("https" + suffix);
+    spells.add("http" + suffix);
   }
-  return ref;
+  return { nums, spells };
 }
-
-export function unrelatedPick(r: Row, p: ld.LandingPolicy, linked: unknown): boolean {
-  if (p.repo === null || r.repo !== p.repo || p.legacyItem || !PICKS.has(r.event)) return false;
-  if (linked !== undefined && (!Array.isArray(linked) || linked.length !== 0)) return false;
-  if (r.linked_issues !== undefined || CONTROLS.some((field) => Boolean(r[field]))) return false;
-  const match = TARGET.exec(p.ref);
-  const path = match?.[1]?.toLowerCase();
-  const number = match?.[2];
-  const held = r.ref_identity;
-  if (path === undefined || number === undefined || !prIdentity(held) || held.repo_path !== path)
+const hygienic = (v: unknown): v is string =>
+  typeof v === "string" && isAscii(v) && isPrintable(v) && !v.includes("%");
+export function possiblePlan(r: Row, p: ld.LandingPolicy, base: string): boolean {
+  if (r.event !== "implementation" && r.event !== "review-round") return false;
+  if (typeof r.base !== "string" || r.base.toLowerCase() !== base || !rev.truthy(r.head))
     return false;
-  if (typeof held.item_id !== "string" || DIGITS.test(held.item_id)) return false;
-  return (
-    classifyOtherItem(
-      { ...r, ref: cutLabel(r.ref, path) },
-      {
-        repo: p.repo,
-        ref: p.ref,
-        path,
-        number,
-        remotes: undefined,
-        fold: (name) => name,
-        isForeign: () => false,
-        isDeclared: () => true,
-      },
-    ) === false
-  );
+  if (r.ref === p.ref || r.ref === p.legacyItem?.ref || typeof r.ref !== "string") return false;
+  const id = r.ref_identity;
+  return id === undefined
+    ? discover(r.ref, {}).shape === "local"
+    : record(id) && id["kind"] === "local";
+}
+function validLabel(ref: unknown): ref is string {
+  return hygienic(ref) && ref.length > 0 && ref.trim() === ref;
+}
+function validIdentity(id: unknown): id is Ns {
+  if (!record(id)) return false;
+  for (const value of [id["claim"], id["local_id"], id["item_id"]])
+    if (value !== undefined && value !== null && !hygienic(value)) return false;
+  return true;
+}
+export function disjointLedgerRow(
+  r: Row,
+  p: ld.LandingPolicy,
+  linked: unknown,
+  base: string,
+): boolean {
+  if (
+    r.event === "identity-correction" ||
+    !unlinked(r) ||
+    base.length !== 40 ||
+    !rev.isCommitSha(base)
+  )
+    return false;
+  const target = subject(p);
+  const ref = r.ref,
+    id = r.ref_identity ?? {};
+  if (!target || !validLabel(ref) || !validIdentity(id)) return false;
+  const block = forbidden(p.ref, target.number, linked);
+  const n = prNum(ref);
+  if (
+    !block ||
+    rev.capRefKey(ref) === "PR-" + target.number ||
+    ledgerRefKey(ref)?.toLowerCase() === cleanRef(p.ref.toLowerCase()) ||
+    (n !== null && block.nums.has(n))
+  )
+    return false;
+  const { items, spells } = discover(ref, id);
+  for (const key of items) if (block.nums.has(key)) return false;
+  for (const key of spells) if (block.spells.has(key)) return false;
+  return true;
 }
 
 type Ns = Record<string, unknown>;
