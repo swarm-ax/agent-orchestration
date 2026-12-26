@@ -1,6 +1,5 @@
 import * as fs from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 import { preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -93,12 +92,13 @@ export function setupNote(
   assets: YamlMap | undefined,
   h = detectDiscoveryHarness(env),
 ): string {
-  if (h !== "t3" || env._AO_RELEASED === "1") return "";
+  if (h !== "t3") return "";
   const profile = profileFor(assets, h);
   if (exportPath(env) !== undefined || profile?.has("discovery_command") === true) return "";
   try {
     const path = discoveryCachePath({ env, cwd, harness: h, environmentId: env.T3_ENVIRONMENT_ID });
-    if (readDiscoveryCache(path) || hasDiscoveryHook(env)) return "";
+    if (readDiscoveryCache(path) || hasDiscoveryHook(env) || !hourlyNote(env, ".setup-note.t3"))
+      return "";
     return (
       'note: set AO_HARNESS_DISCOVERY_FILE to the harness export or register this PostToolUse command once for t3 discovery: "' +
       skillFile("scripts/orch") +
@@ -135,13 +135,16 @@ export function staleAdvice(env: DiscoveryEnv, text: string): string {
   const match = pythonRegex(
     String.raw`^note: using stale ([a-zA-Z0-9_.-]+) discovery cache\n`,
   ).exec(text);
-  if (!match) return text;
-  const dir = join(
-    trimOpt(env.XDG_STATE_HOME) ?? join(trimOpt(env.HOME) ?? homedir(), ".local", "state"),
-    "agent-orchestration",
-    "discovery",
-  );
-  const marker = join(dir, ".stale-note." + match[1]);
+  if (!match || hourlyNote(env, ".stale-note." + match[1])) return text;
+  return text.slice(match[0].length);
+}
+function hourlyNote(env: DiscoveryEnv, name: string): boolean {
+  const xdg = trimOpt(env.XDG_STATE_HOME) ?? "";
+  const home = trimOpt(env.HOME) ?? "";
+  const state = isAbsolute(xdg) ? xdg : isAbsolute(home) ? join(home, ".local", "state") : "";
+  if (state === "") return false;
+  const dir = join(state, "agent-orchestration", "discovery");
+  const marker = join(dir, name);
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(marker + ".lock");
@@ -150,7 +153,7 @@ export function staleAdvice(env: DiscoveryEnv, text: string): string {
       if (!prior || Date.now() - prior.mtimeMs >= 3600000) {
         if (prior) fs.unlinkSync(marker);
         fs.writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
-        return text;
+        return true;
       }
     } finally {
       fs.rmdirSync(marker + ".lock");
@@ -158,5 +161,5 @@ export function staleAdvice(env: DiscoveryEnv, text: string): string {
   } catch {
     /* Concurrent readers or a read-only state directory suppress the advisory. */
   }
-  return text.slice(match[0].length);
+  return false;
 }

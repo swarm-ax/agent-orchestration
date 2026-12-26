@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -113,6 +121,13 @@ void test("check suggests registration only before PostToolUse is configured", (
   check();
   assert.ok(notes.join("").includes('scripts/orch" discover --hook'));
   assert.ok(notes.join("").includes("AO_HARNESS_DISCOVERY_FILE"));
+  check();
+  assert.equal(notes.length, 1);
+  const marker = join(box.cwd, "agent-orchestration", "discovery", ".setup-note.t3");
+  utimesSync(marker, 0, 0);
+  check();
+  assert.equal(notes.length, 2);
+  utimesSync(marker, 0, 0);
   mkdirSync(join(box.cwd, ".claude"));
   writeFileSync(
     join(box.cwd, ".claude/settings.json"),
@@ -123,7 +138,7 @@ void test("check suggests registration only before PostToolUse is configured", (
     }),
   );
   check();
-  assert.equal(notes.length, 1);
+  assert.equal(notes.length, 2);
   const result = admitDiscovery({ ...box, assets: undefined, command: "select", argv: [] });
   assert.equal(result.kind, "held");
   assert.ok(result.stdout.includes("call orchestrator_capabilities"));
