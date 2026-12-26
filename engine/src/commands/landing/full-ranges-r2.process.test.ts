@@ -85,3 +85,34 @@ void test("R2 one different base replaces all inherited delta commands", (t) => 
     "review findings:",
   );
 });
+
+for (const author of [true, false]) {
+  const select = { event: "select", ref, repo: "demo", role: "implementer" };
+  const disqualified = author ? {} : { model: "unknown", implementer: "alpha-one" };
+  void test("R3 stale review defers before locking, author=" + String(author), (t) => {
+    const { first, commit, run } = setup(t);
+    commit("tip");
+    const { actual } = run([
+      ...(author ? [{ ...select, run_id: "one" }] : []),
+      { ...first, ...disqualified },
+    ]);
+    assert.deepEqual(actual, { status: "defer", reason: "prior reviewed base" });
+  });
+  void test(
+    "R3 ineligible late review cannot hide intermediate coverage, author=" + String(author),
+    (t) => {
+      const { base, first, commit, run } = setup(t, '- Review-options: {"max_rounds":5}\n');
+      const mid = commit("mid"),
+        tip = commit("tip");
+      const wide = cleanRow(ref, base, tip, "wide");
+      const { actual } = run([
+        ...(author ? [{ ...select, run_id: "late" }] : []),
+        wide,
+        { ...first, ...findings },
+        cleanRow(ref, base, mid, "middle"),
+        { ...wide, run_id: "late", ...disqualified },
+      ]);
+      assert.deepEqual(actual, { status: "defer", reason: "intermediate review" });
+    },
+  );
+}
