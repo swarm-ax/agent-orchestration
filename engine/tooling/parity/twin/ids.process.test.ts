@@ -11,7 +11,8 @@
 // a link's target, a name on a walked path and what a run prints are compared or walked as they are.
 // A path is walked as each side's box sees it, in the copy a folder is bound from. A walk that fails
 // other than for no link there, or an entry unread, leaves every verdict unknown, a deferred one
-// too; a name over 255 bytes, or any name below one that is not there, is no link and no failure.
+// too; a name over 255 bytes, or any name below one that is not there, is no link and no failure,
+// and `..` past such a name leads back to where names are read.
 // A link whose whole path the kernel refuses, though the shorter path a process is given reaches
 // it, a file read short wherever its ids are scanned, an entry Python's second run leaves unread
 // and a run cut at the cap on all it prints leave every verdict unknown too.
@@ -71,9 +72,10 @@ const [LINKED, FAILED] = [
   "ddb826e6-1216-4cfe-a641-97d3585e8099",
   "5127c577-b3d0-4a4b-bb4e-1c73d2fb5978",
 ];
-const [LONG, SEED] = [
+const [LONG, SEED, BACK] = [
   "8ff1f447-e6c7-4544-8ecf-9402f41c9c8f",
   "d52dd62b-cef6-41ea-9a66-264049a9c157",
+  "ca78c697-a64e-464a-a354-2392bfbd6701",
 ];
 const [FAR, BIGID, BADID, ODD] = [
   "257fcb81-2a5d-4961-965e-d7df2bceace3",
@@ -100,8 +102,9 @@ const BIG = 600 * 2 ** 20;
 // for `raw` and é for `uni`. It makes a config link `link` to the folder after `=` for `mkl` and
 // `mkp`, and shows the id after `target_` where the path after `=` leads, or else a new one, for
 // `ate`. For `rnda` it prints its time, at 6 decimals on the third copy and at 5 elsewhere, and
-// there also writes `ODD` in a config file named 0xFF; for `flood` it prints one byte over 256 MiB,
-// on stderr for `flood err`, and split between stdout and stderr for `flood both`.
+// there also writes `ODD` in a config file named 0xFF, or in its TMPDIR for `rnda tmp`; for
+// `flood` it prints one byte over 256 MiB, on stderr for `flood err`, and split between stdout and
+// stderr for `flood both`.
 // For `keep` it keeps `PSTASH` in the config file `kept-id`.
 // It shows a new id for any other command but `noop`, `same`, `stash`, `tover`, `thuge`, `tlock`,
 // `tname`, `trm` and `mke`.
@@ -171,7 +174,8 @@ elif command in ("mkl", "mkp"):
 elif command == "rnda":
     again = os.environ["TMPDIR"].endswith("again.tmp")
     if again:
-        open(home.encode() + b"\\xff", "w").write("${ODD}")
+        where = (os.environ["TMPDIR"] + "/").encode() if rest == ["tmp"] else home.encode()
+        open(where + b"\\xff", "w").write("${ODD}")
     print("%.*f" % (6 if again else 5, time.time()))
 elif command == "keep":
     open(home + "kept-id", "w").write("${PSTASH}")
@@ -276,10 +280,10 @@ process.stdout.write(JSON.stringify(out));
 `;
 // A native binary that keeps a new id and shows it, then exits 97 for `loud` or hangs for `slow`,
 // shows the id it kept for `kept`, shows the id at the start of `big.bin` in its copy of the skill
-// folder and removes it for `skill`, and hands the rest over.
+// folder and removes it, and a name 0xFF beside it, for `skill`, and hands the rest over.
 const NATIVE = `#!${process.execPath}
 const { randomUUID } = require("node:crypto");
-const { openSync, readFileSync, readSync, unlinkSync, writeFileSync } = require("node:fs");
+const { openSync, readFileSync, readSync, rmSync, unlinkSync, writeFileSync } = require("node:fs");
 const [command] = process.argv.slice(2);
 const home = process.env.HOME + "/.config/agent-orchestration/";
 if (command === "loud" || command === "slow") {
@@ -295,6 +299,7 @@ if (command === "loud" || command === "slow") {
   const bytes = Buffer.alloc(36);
   readSync(openSync(file, "r"), bytes, 0, 36, 0);
   unlinkSync(file);
+  rmSync(Buffer.from(file.replace(/big\\.bin$/, "\\xff"), "latin1"), { force: true });
   process.stdout.write(bytes.toString() + "\\n");
   process.exit(0);
 }
@@ -705,17 +710,26 @@ void test("what the native engine's TMPDIR holds from the start counts, over the
     const native = join(top, "native.cjs");
     writeFileSync(native, NATIVE);
     chmodSync(native, 0o755);
-    // In the skill folder the engine's TMPDIR gets a copy of: an id, or an id one byte over the cap.
+    // In the skill folder the engine's TMPDIR gets a copy of: an id, an id one byte over the cap,
+    // or an id beside a name not in UTF-8, which leaves that copy of the folder unread until the
+    // first call removes both.
     const big = join(top, "skill", "big.bin");
-    for (const size of [36, CAP + 1])
+    const odd = Buffer.from(join(top, "skill", "\xff"), "latin1");
+    for (const [size, beside] of [
+      [36, false],
+      [CAP + 1, false],
+      [36, true],
+    ] as const)
       for (const chain of [false, true]) {
         writeFileSync(big, SKILL);
         truncateSync(big, size);
+        if (beside) writeFileSync(odd, "");
         assert.deepEqual(verdicts({ ...options, native }, work, ["skill"], chain), [
           "skill diverged",
         ]);
       }
     rmSync(big);
+    rmSync(odd);
   }));
 
 void test("a name not in UTF-8 beside U+FFFD, which a lossy reading gives it, is never read", () =>
@@ -825,6 +839,16 @@ void test("a name over 255 bytes, or a long path below a name not there, is no l
         "same answered equal",
         chain ? "same equal on Python's turn" : "same answered equal",
         "same answered equal",
+      ]);
+  }));
+
+void test("past a name not there, `..` leads back to where a link is read", () =>
+  inFakeHome((options, _top, work) => {
+    // Python's realpath keeps a name not there and walks on, so `..` leads back to the cwd.
+    symlinkSync(`target_${BACK}`, join(work, "back"));
+    for (const chain of [false, true])
+      assert.deepEqual(verdicts(options, work, ["at --to=missing/../back"], chain), [
+        "at diverged",
       ]);
   }));
 
@@ -948,13 +972,16 @@ for (const [where, file, lines, chains, first] of SHORT)
 
 void test("an entry Python's second run leaves unread leaves that call and every later one unknown", () =>
   inFakeHome((options, _top, work) => {
-    // Only the second run, on the third copy, writes the config file named 0xFF, which leaves the
-    // config folder unread there; only a time differs otherwise, which that run would excuse.
-    for (const chain of [false, true])
-      assert.deepEqual(verdicts(options, work, ["rnda", "noop"], chain), [
-        "rnda diverged",
-        "noop diverged",
-      ]);
+    // Only the second run, on the third copy, writes a file named 0xFF: in the config folder, which
+    // leaves that folder unread there, so the run is unlike the first; or in its TMPDIR, which no
+    // comparison reads, so only a time differs, which that run excuses. Either leaves every later
+    // call unknown.
+    for (const line of ["rnda", "rnda tmp"])
+      for (const chain of [false, true])
+        assert.deepEqual(verdicts(options, work, [line, "noop"], chain), [
+          line === "rnda" ? "rnda diverged" : "rnda not reproducible",
+          "noop diverged",
+        ]);
   }));
 
 void test("a run cut at the cap on all it prints leaves every later call unknown", () =>
