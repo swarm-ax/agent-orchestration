@@ -246,8 +246,14 @@ function requireCatalog(assetsPath: string): void {
   }
 }
 
-const isDirectory = (path: string): boolean =>
-  statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+/** As for Python, a path the host will not follow (mode, loop, length) is no directory. */
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
 const oddRepo = pythonRegex(String.raw`^(?:~|//)`);
 
 /** Inputs that can steer Python to another repository than the engine's. */

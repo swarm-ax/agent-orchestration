@@ -295,6 +295,59 @@ for (const spec of cases)
     });
   });
 
+// A `--repo` the host will not follow is an input error, never an engine failure: the CLI prints
+// what Python prints, with no fallback note and no failure marker.
+const DENIED: [string, ...string[]][] = [
+  ["denied/.."],
+  ["denied/sub"],
+  ["denied/..", "--full"],
+  ["denied/..", "--review-required", "yes"],
+];
+const unfollowed: [string, ...string[]][] = [
+  // Root enters a directory of any mode, so only another user can see the refusal.
+  ...(process.getuid?.() === 0 ? [] : DENIED),
+  ["loop/.."],
+  ["loop"],
+  ["l".repeat(300) + "/.."],
+  ["file/.."],
+];
+for (const [repo, ...rest] of unfollowed)
+  void test(`policy defers --repo ${repo.slice(0, 12)} ${rest.join(" ")}`, () => {
+    boxed({ files: { ...LINKED, file: "" } }, (box) => {
+      const closed = join(box.work, "denied");
+      fs.symlinkSync("loop", join(box.work, "loop"));
+      fs.mkdirSync(closed, { mode: 0 });
+      try {
+        const argv = ["--repo", repo, ...(rest.length > 0 ? rest : ["--check"])];
+        sameAsOracle(argv, box);
+        const given = [...argv];
+        const actual = guardDefer(["policy", ...argv], () => engine(argv, box));
+        assert.deepEqual(actual, { kind: "defer", reason: "--repo is not a directory" });
+        assert.deepEqual(argv, given);
+      } finally {
+        fs.chmodSync(closed, 0o700);
+      }
+    });
+  });
+
+/** The whole CLI, fallback included, against `orch.py`; it must leave no failure marker. */
+function sameAsOracle(argv: string[], { sandbox, work, env }: Box): void {
+  const state = join(sandbox, "state");
+  fs.mkdirSync(state);
+  const vars = { ...env, XDG_STATE_HOME: state, AO_ENGINE: "ts", AO_PYTHON_CLI: orch };
+  const options = { cwd: work, encoding: "utf8", env: vars } as const;
+  const main = new URL("../../native.ts", import.meta.url).pathname;
+  const binary = process.env.AO_TEST_RELEASE ?? "";
+  const [command, first] = binary === "" ? [process.execPath, [main]] : [binary, []];
+  const run = spawnSync(command, [...first, "policy", ...argv], options);
+  const oracle = spawnSync("python3", [orch, "policy", ...argv], options);
+  assert.equal(oracle.status, 2, oracle.stderr);
+  assert.ok(oracle.stderr.includes("is not a directory"), oracle.stderr);
+  const texts = [oracle.status, oracle.stdout, oracle.stderr];
+  assert.deepEqual([run.status, run.stdout, run.stderr], texts);
+  assert.deepEqual(fs.readdirSync(state, { recursive: true }), []);
+}
+
 type Call = (...args: unknown[]) => unknown;
 /** Runs `body` while `seen` observes each call of one `node:fs` function, after its real answer. */
 function observing(
