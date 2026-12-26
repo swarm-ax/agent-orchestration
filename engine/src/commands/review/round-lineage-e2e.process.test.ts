@@ -135,6 +135,14 @@ void test("lineage off or a broken store keeps the row and says why once; findin
   ]);
   assert.deepEqual([bad.ledger, bad.out], [without.ledger, without.out]);
   assert.deepEqual(readFileSync(file), bytes);
+  for (const path of [file + "-wal", "file:/invalid", temp + "/missing/../store.db"]) {
+    const [args] = namespaces(cwd, [clean("12", ...ranges)]);
+    assert.ok(args);
+    const refused = run(args, state, range, { AO_DAEMON_STATE_STORE: path }, null);
+    assert.deepEqual([refused.rc, refused.ledger, refused.out], [0, without.ledger, without.out]);
+    assert.equal(refused.warned.length, 1);
+    assert.equal(refused.warned[0]?.includes("action:"), true);
+  }
   const blocked = run(found, state, range, { AO_DAEMON_STATE_STORE: stateDb });
   assert.deepEqual([blocked.rc, blocked.warned], [0, []]);
   assert.deepEqual(certified(stateDb), []);
