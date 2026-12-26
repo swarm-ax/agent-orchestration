@@ -173,13 +173,33 @@ function selectionContext(input: Selection, assets: YamlMap, capacity?: Row) {
   return { context, tier };
 }
 
+function unsupportedGroup(group: YamlMap): boolean {
+  const name = group.get("name");
+  const offered = group.get("models");
+  const locks = group.get("exhausted_models");
+  // Ranking prints individual lock times in UTC.
+  return (
+    typeof name !== "string" ||
+    name.trim() === "" ||
+    (offered !== undefined &&
+      (!Array.isArray(offered) || offered.some((mid) => typeof mid !== "string"))) ||
+    (locks instanceof Map &&
+      [...locks.values()].some(
+        (stamp) => typeof stamp !== "string" || !(stamp.endsWith("+00:00") || stamp.endsWith("Z")),
+      )) ||
+    group.has("resets_at") ||
+    group.has("windows")
+  );
+}
+
 function select(input: Selection, run: Run, assets: YamlMap, text: string, capacity?: Row) {
   const { vals } = input;
   if (vals.has("--full") || vals.has("--ui")) deferNow("selection output needs Python");
   const unsupported = (p: YamlMap) =>
     (p.has("service_tier") && p.get("service_tier") !== "default") ||
     ["resets_at", "resets", "renews", "windows"].some((key) => p.has(key)) ||
-    maps(p.get("groups")).some((g) => g.has("resets_at") || g.has("windows"));
+    (p.has("pay_per_use") && typeof p.get("pay_per_use") !== "boolean") ||
+    maps(p.get("groups")).some(unsupportedGroup);
   if (maps(assets.get("providers")).some(unsupported))
     deferNow("selection provider options need Python");
   const prefs = assets.get("preferences");

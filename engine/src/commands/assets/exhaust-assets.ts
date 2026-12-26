@@ -39,7 +39,7 @@ export function prepareExhaustLines(content: string | undefined, now: string): s
 export const restoreSamples = (lines: readonly string[]): string[] =>
   lines.map((line) => line.replace(QUOTED, "$1$2"));
 
-const COORDINATION = pythonRegex("^[012]$");
+const COORDINATION = pythonRegex("^[012]\\Z");
 const NON_ASCII = pythonRegex("[^ -~]");
 const value = (flags: Flags, key: string): string => flags.get(key) ?? "";
 type Flags = ReadonlyMap<string, string>;
