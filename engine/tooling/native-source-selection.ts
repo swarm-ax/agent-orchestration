@@ -26,7 +26,7 @@ export const CROSS_WORKFLOW_PATHS = new Set([
   "engine/tooling/native-source-selection.ts",
 ]);
 
-const HOST_TEST_EXACT = new Set([
+export const HOST_TEST_EXACT = new Set([
   "tests/test_review_shadow.py",
   "tests/test_command_api.py",
   "tests/__init__.py",
@@ -44,17 +44,20 @@ const HOST_TEST_EXACT = new Set([
   "tools/test_scratch.py",
   "engine/tooling/bridge_checks.py",
   "engine/bridge.py",
+  "engine/src/cli.ts",
+  "engine/src/cli-routes.ts",
   RUN_TESTS_PATH,
   "skills/agent-orchestration/SKILL.md",
   "skills/agent-orchestration/catalog.yaml",
 ]);
 
-const HOST_TEST_PREFIXES = [
+export const HOST_TEST_PREFIXES = [
   "tests/test_engine_",
   "tests/test_projection_",
   "tests/test_index_",
   "tests/_",
   "tests/fixtures/",
+  "engine/contracts/",
   "engine/tooling/parity/",
   "engine/src/slice-router/host-shape/",
   "engine/src/index-store/",
@@ -66,8 +69,18 @@ export const HOST_CLOSURE_ENTRIES = [
   "engine/tooling/projection-parity.ts",
   "engine/src/index-store/entry.ts",
   "engine/tooling/daemon-client-benchmark.ts",
+  "engine/tooling/daemon-client-probe.ts",
+  "engine/tooling/daemon-client-native.process.test.ts",
+  "engine/tooling/native-rpc.process.test.ts",
+  "engine/tooling/policy-native-probe.ts",
   "engine/tooling/parity/must-native.ts",
   "engine/tooling/parity/installed-dispatch.ts",
+  "engine/tooling/parity/tick-runs-native-probe.ts",
+  "engine/tooling/parity/git-watch-native-probe.ts",
+  "engine/tooling/parity/read-journal-native-probe.ts",
+  "engine/tooling/parity/ledger-scan-native-probe.ts",
+  "engine/tooling/parity/record-reason-native-probe.ts",
+  "engine/src/daemon.ts",
 ] as const;
 
 export type NativeSelectionInput = {
@@ -191,7 +204,9 @@ function collectHostInputs(
     if (reader === undefined) throw new Error(`${RUN_TESTS_PATH} missing from snapshot`);
     const parsed = extractNativeTests(reader());
     for (const entry of parsed) nativeTests.add(entry);
-    for (const entry of [...HOST_CLOSURE_ENTRIES, ...parsed]) walkClosure(entry, snap, hostClosure);
+    const perSnap = new Set<string>();
+    for (const entry of [...HOST_CLOSURE_ENTRIES, ...parsed]) walkClosure(entry, snap, perSnap);
+    for (const file of perSnap) hostClosure.add(file);
   }
 }
 

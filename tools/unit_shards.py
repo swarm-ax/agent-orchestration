@@ -343,7 +343,7 @@ ENGINE_STANDALONE = {
         "engine-marker.process", "engine-source-hash", "engine-source-hash-selection.process",
         "forge-call-guard", "guardrails.process", "max-lines",
         "merge-group-unit-replay", "merge-group-unit-workflow.process", "native-build.process",
-        "native-rpc.process", "native-source-selection", "no-python-bundle-smoke.process", "oracle-pin-guard", "oxlint-config-guard.process", "reference-readers",
+        "native-host-input-guard", "native-rpc.process", "native-source-selection", "no-python-bundle-smoke.process", "oracle-pin-guard", "oxlint-config-guard.process", "reference-readers",
         "release-manifest", "release-manifest.process", "scratch-root", "select-process-tests",
         "select-process-tests.process", "shadow-counts.process", "socket-temp",
     )},

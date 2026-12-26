@@ -6,6 +6,10 @@ import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import {
+  CROSS_WORKFLOW_PATHS,
+  HOST_CLOSURE_ENTRIES,
+  HOST_TEST_EXACT,
+  HOST_TEST_PREFIXES,
   decideNativeSelection,
   extractNativeTests,
   selectNativeJobs,
@@ -136,22 +140,84 @@ void test("decideNativeSelection table covers equal, different, host inputs, wor
   }
 });
 
-void test("decideNativeSelection keeps run_host=true for every host/skill test input when S is unchanged", () => {
-  const hostInputs = [
-    "tests/test_engine_oracle.py",
+void test("decideNativeSelection covers every CROSS_WORKFLOW_PATHS entry", () => {
+  const expectedWorkflowPaths = [
+    ".github/workflows/native-engine.yml",
+    ".github/workflows/engine-release.yml",
+    "scripts/worktree-setup.sh",
+    "tools/validation_key.py",
+    "tools/ci_diff_base.py",
+    "engine/tooling/engine-source-hash.ts",
+    "engine/tooling/native-source-selection.ts",
+  ];
+  assert.deepEqual([...CROSS_WORKFLOW_PATHS].sort(), [...expectedWorkflowPaths].sort());
+  for (const path of expectedWorkflowPaths) {
+    const actual = decideNativeSelection({
+      baseHash: "same",
+      headHash: "same",
+      changedPaths: [path],
+      priorHost: false,
+      nativeTests: NATIVE_TESTS_FIXTURE,
+      hostClosure: HOST_CLOSURE_FIXTURE,
+    });
+    assert.deepEqual(
+      { run_suite: actual.run_suite, run_host: actual.run_host, run_cross: actual.run_cross },
+      { run_suite: "true", run_host: "true", run_cross: "true" },
+      path,
+    );
+  }
+});
+
+void test("decideNativeSelection covers every HOST_TEST_EXACT entry and HOST_TEST_PREFIXES prefix", () => {
+  const expectedExact = [
     "tests/test_review_shadow.py",
-    "tests/test_projection_vectors.py",
-    "tests/test_index_settings.py",
     "tests/test_command_api.py",
+    "tests/__init__.py",
+    "tests/harness_fixture_evidence.py",
+    "tests/hold_actions.py",
+    "tests/test_behaviour.py",
+    "tests/test_land_receipts.py",
+    "tests/test_merge_update_226.py",
+    "tests/test_output_contract.py",
+    "tests/test_retro_stack.py",
+    "tools/behaviour.py",
+    "tools/performance.py",
+    "tools/performance_workers.py",
+    "tools/suite_weights.py",
+    "tools/test_scratch.py",
     "engine/tooling/bridge_checks.py",
-    "engine/tooling/parity/must-native.ts",
+    "engine/bridge.py",
+    "engine/src/cli.ts",
+    "engine/src/cli-routes.ts",
+    "engine/tooling/run-tests.ts",
+    "skills/agent-orchestration/SKILL.md",
+    "skills/agent-orchestration/catalog.yaml",
+  ];
+  assert.deepEqual([...HOST_TEST_EXACT].sort(), [...expectedExact].sort());
+  const expectedPrefixSamples: readonly [string, string][] = [
+    ["tests/test_engine_", "tests/test_engine_oracle.py"],
+    ["tests/test_projection_", "tests/test_projection_vectors.py"],
+    ["tests/test_index_", "tests/test_index_settings.py"],
+    ["tests/_", "tests/_engine_sandbox.py"],
+    ["tests/fixtures/", "tests/fixtures/sample.json"],
+    ["engine/contracts/", "engine/contracts/events-v1.json"],
+    ["engine/tooling/parity/", "engine/tooling/parity/must-native.ts"],
+    ["engine/src/slice-router/host-shape/", "engine/src/slice-router/host-shape/must-answer.json"],
+    ["engine/src/index-store/", "engine/src/index-store/entry.ts"],
+    ["skills/agent-orchestration/assets/", "skills/agent-orchestration/assets/assets.example.yaml"],
+    ["skills/agent-orchestration/scripts/", "skills/agent-orchestration/scripts/orch_core.py"],
+  ];
+  assert.deepEqual(
+    [...HOST_TEST_PREFIXES].sort(),
+    expectedPrefixSamples.map(([prefix]) => prefix).sort(),
+  );
+  const hostInputs = [
+    ...expectedExact,
+    ...expectedPrefixSamples.map(([, sample]) => sample),
+    "engine/contracts/wire-v1.json",
     "engine/src/core/policy-native.process.test.ts",
     "engine/tooling/projection-queries.ts",
     "engine/tooling/daemon-fixture.ts",
-    "skills/agent-orchestration/SKILL.md",
-    "skills/agent-orchestration/catalog.yaml",
-    "skills/agent-orchestration/assets/assets.example.yaml",
-    "skills/agent-orchestration/scripts/orch_core.py",
   ];
   for (const path of hostInputs) {
     const actual = decideNativeSelection({
@@ -181,6 +247,24 @@ void test("decideNativeSelection keeps run_host=true for every host/skill test i
       `${path} with priorHost`,
     );
   }
+  const requiredClosures = [
+    "engine/tooling/projection-parity.ts",
+    "engine/src/index-store/entry.ts",
+    "engine/tooling/daemon-client-benchmark.ts",
+    "engine/tooling/daemon-client-probe.ts",
+    "engine/tooling/daemon-client-native.process.test.ts",
+    "engine/tooling/native-rpc.process.test.ts",
+    "engine/tooling/policy-native-probe.ts",
+    "engine/tooling/parity/must-native.ts",
+    "engine/tooling/parity/installed-dispatch.ts",
+    "engine/tooling/parity/tick-runs-native-probe.ts",
+    "engine/tooling/parity/git-watch-native-probe.ts",
+    "engine/tooling/parity/read-journal-native-probe.ts",
+    "engine/tooling/parity/ledger-scan-native-probe.ts",
+    "engine/tooling/parity/record-reason-native-probe.ts",
+    "engine/src/daemon.ts",
+  ];
+  assert.deepEqual([...HOST_CLOSURE_ENTRIES].sort(), [...requiredClosures].sort());
 });
 
 void test("extractNativeTests parses the real run-tests.ts and fails closed on invalid definitions", () => {
@@ -205,7 +289,7 @@ void test("extractNativeTests parses the real run-tests.ts and fails closed on i
 function createSyntheticRepo(t: TestContext): {
   root: string;
   baseSha: string;
-  commit: (files: Record<string, string>) => string;
+  commit: (files: Record<string, string | null>) => string;
 } {
   const root = mkdtempSync(join(tmpdir(), "native-source-select-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -247,19 +331,33 @@ function createSyntheticRepo(t: TestContext): {
     "engine/tooling/cross/package.json": "{}\n",
     "engine/tooling/projection-parity.ts":
       'import { q } from "./projection-queries.ts";\nexport const p = q;\n',
-    "engine/tooling/projection-queries.ts": "export const q = 1;\n",
+    "engine/tooling/projection-queries.ts":
+      'import "./optional-head.ts";\nimport "./removable-base.ts";\nexport const q = 1;\n',
+    "engine/tooling/removable-base.ts": "export const r = 1;\n",
+    "engine/tooling/daemon-client-benchmark.ts": "export const d = 1;\n",
+    "engine/tooling/daemon-client-probe.ts": "export const p = 1;\n",
+    "engine/tooling/daemon-client-native.process.test.ts": "export const t = 1;\n",
+    "engine/tooling/native-rpc.process.test.ts": "export const t = 1;\n",
+    "engine/tooling/policy-native-probe.ts": "export const p = 1;\n",
+    "engine/contracts/events-v1.json": "[]\n",
+    "engine/contracts/wire-v1.json": "{}\n",
     "engine/tooling/run-tests.ts":
       'const NATIVE_TESTS = new Set(["src/core/policy-native.process.test.ts"]);\nvoid NATIVE_TESTS;\n',
-    "engine/src/core/policy-native.process.test.ts": "export const t = 1;\n",
+    "engine/src/core/policy-native.process.test.ts":
+      'import { h } from "./policy-test-helper.ts";\nexport const t = h;\n',
+    "engine/src/core/policy-test-helper.ts": "export const h = 1;\n",
     "engine/README.md": "readme\n",
     "skills/agent-orchestration/SKILL.md": "skill\n",
   });
   git("add", "-A");
   git("commit", "-qm", "base");
   const baseSha = git("rev-parse", "HEAD");
-  const commit = (files: Record<string, string>) => {
+  const commit = (files: Record<string, string | null>) => {
     git("checkout", "-q", baseSha);
-    writeFiles(files);
+    for (const [rel, content] of Object.entries(files)) {
+      if (content === null) git("rm", "-q", rel);
+      else writeFiles({ [rel]: content });
+    }
     git("add", "-A");
     git("commit", "-qm", "candidate");
     return git("rev-parse", "HEAD");
@@ -299,6 +397,49 @@ void test("selectNativeJobs and CLI handle equal, host-only, different, parse-er
       run_cross: runNativeTest.run_cross,
     },
     { run_suite: "false", run_host: "true", run_cross: "false" },
+  );
+
+  for (const counterexample of [
+    "engine/tooling/native-rpc.process.test.ts",
+    "engine/tooling/daemon-client-native.process.test.ts",
+    "engine/tooling/daemon-client-probe.ts",
+    "engine/tooling/policy-native-probe.ts",
+    "engine/tooling/daemon-client-benchmark.ts",
+    "engine/contracts/events-v1.json",
+    "engine/contracts/wire-v1.json",
+    "engine/src/core/policy-test-helper.ts",
+  ]) {
+    const edited = commit({ [counterexample]: "changed\n" });
+    const res = selectNativeJobs(root, { baseRef: baseSha, headRef: edited });
+    assert.deepEqual(
+      { run_suite: res.run_suite, run_host: res.run_host, run_cross: res.run_cross },
+      { run_suite: "false", run_host: "true", run_cross: "false" },
+      counterexample,
+    );
+  }
+
+  const headOnlyAdded = commit({ "engine/tooling/optional-head.ts": "export const o = 1;\n" });
+  const headOnlyRes = selectNativeJobs(root, { baseRef: baseSha, headRef: headOnlyAdded });
+  assert.deepEqual(
+    {
+      run_suite: headOnlyRes.run_suite,
+      run_host: headOnlyRes.run_host,
+      run_cross: headOnlyRes.run_cross,
+    },
+    { run_suite: "false", run_host: "true", run_cross: "false" },
+    "head snapshot closure detects newly added imported file",
+  );
+
+  const baseOnlyRemoved = commit({ "engine/tooling/removable-base.ts": null });
+  const baseOnlyRes = selectNativeJobs(root, { baseRef: baseSha, headRef: baseOnlyRemoved });
+  assert.deepEqual(
+    {
+      run_suite: baseOnlyRes.run_suite,
+      run_host: baseOnlyRes.run_host,
+      run_cross: baseOnlyRes.run_cross,
+    },
+    { run_suite: "false", run_host: "true", run_cross: "false" },
+    "base snapshot closure detects removed imported file",
   );
 
   const sourceChanged = commit({ "engine/src/leaf.ts": "export const leaf = 2;\n" });

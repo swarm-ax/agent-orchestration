@@ -637,7 +637,7 @@ jobs:
     needs: native-selection
     if: ${{ needs.native-selection.outputs.run_cross == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       NATIVE_TARGET: cross
     steps:

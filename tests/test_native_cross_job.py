@@ -24,8 +24,11 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
     def test_cross_builds_are_consolidated_into_one_job_with_shared_coverage(self):
         cross = self.jobs["native-linux-cross"]
         self.assertIn("name: Native cross-build\n", cross)
+        self.assertIn("timeout-minutes: 20\n", cross)
         self.assertNotIn("strategy:", cross)
         self.assertNotIn("matrix:", cross)
+        self.assertNotIn("continue-on-error", cross)
+        self.assertNotIn("|| true", cross)
         self.assertIn("NATIVE_TARGET: cross", cross)
         self.assertEqual(cross.count("pnpm -C engine setup:cross"), 1)
         self.assertEqual(cross.count("*install-zig"), 1)
@@ -61,9 +64,12 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
                 selection,
             )
         refinement = selection.split("id: hash-node\n", 1)[1]
-        self.assertIn("steps.changes.outputs.run_suite == 'true'", refinement)
-        self.assertIn("github.event_name == 'merge_group' || github.event_name == 'push'", refinement)
-        self.assertIn("steps.diff-base.outputs.sha != ''", refinement)
+        hash_node = refinement.split("\n      - ", 1)[0]
+        hash_node_if = hash_node.split("if:", 1)[1].split("continue-on-error:", 1)[0]
+        self.assertNotIn("pull_request", hash_node_if)
+        self.assertIn("steps.changes.outputs.run_suite == 'true'", hash_node_if)
+        self.assertIn("github.event_name == 'merge_group' || github.event_name == 'push'", hash_node_if)
+        self.assertIn("steps.diff-base.outputs.sha != ''", hash_node_if)
         for step_id in ("hash-node", "hash-pnpm", "hash-cache-paths", "hash-toolchain-cache", "hash-deps", "source-hash"):
             block = selection.split(f"id: {step_id}\n", 1)[1].split("\n      - ", 1)[0]
             self.assertIn("continue-on-error: true", block, step_id)
