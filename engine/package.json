@@ -35,7 +35,7 @@
     "esbuild": "0.28.2",
     "fast-check": "4.11.0",
     "knip": "6.56.0",
-    "oxfmt": "0.82.0",
+    "oxfmt": "0.83.0",
     "oxlint": "1.97.0",
     "scriptc": "0.5.2",
     "tsrs": "7.1.0-rc.3"
