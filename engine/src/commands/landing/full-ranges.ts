@@ -218,6 +218,7 @@ export function rebased(
 export function checkRanges(context: () => RC, rows: Row[], a: Row): void {
   if (!rows.length || rows.every((r) => r.base === a.base && r.head === a.head)) return;
   const rc = context();
+  if (rows.some((r) => r.ref !== rc.pol.lp.ref || r.base === r.head)) return;
   const base = rev.reviewCommit(rc.git, a.base),
     head = rev.reviewCommit(rc.git, a.head ?? "HEAD");
   if (base === undefined || head === undefined) return defer("unresolvable range");
