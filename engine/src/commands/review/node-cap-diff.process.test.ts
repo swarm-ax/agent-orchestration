@@ -13,6 +13,7 @@ import {
 import { after, test } from "node:test";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
+import { localWorkerCap } from "../../../tooling/local-priority.ts";
 import { refIdentity } from "../ledger/attempt.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { nodeRoundCapPorts, runReviewRound, type Row } from "./entry.ts";
@@ -418,21 +419,33 @@ export function registerPartition(partition: number): void {
     const repo = { cwd, base, head, head2: git("rev-parse", "HEAD") };
     const shardIds = partitionShardIds(partition);
     const perShard = 400;
-    const results = await Promise.all(
-      shardIds.map(
-        (shard) =>
-          new Promise<ShardResult>((resolve, reject) => {
-            const w = new Worker(new URL(import.meta.url), {
-              workerData: { shard, count: perShard, temp: TEMP, catalog, repo } satisfies ShardData,
-            });
-            w.once("message", (msg: ShardResult) => resolve(msg));
-            w.once("error", reject);
-            w.once("exit", (code) => {
-              if (code !== 0) reject(new Error(`worker ${shard} exited ${code}`));
-            });
-          }),
-      ),
-    );
+    const limit = localWorkerCap(shardIds.length);
+    const results: ShardResult[] = [];
+    for (let start = 0; start < shardIds.length; start += limit) {
+      results.push(
+        ...(await Promise.all(
+          shardIds.slice(start, start + limit).map(
+            (shard) =>
+              new Promise<ShardResult>((resolve, reject) => {
+                const w = new Worker(new URL(import.meta.url), {
+                  workerData: {
+                    shard,
+                    count: perShard,
+                    temp: TEMP,
+                    catalog,
+                    repo,
+                  } satisfies ShardData,
+                });
+                w.once("message", (msg: ShardResult) => resolve(msg));
+                w.once("error", reject);
+                w.once("exit", (code) => {
+                  if (code !== 0) reject(new Error(`worker ${shard} exited ${code}`));
+                });
+              }),
+          ),
+        )),
+      );
+    }
     const validTotal = results.reduce((s, r) => s + r.validTotal, 0);
     const validDeferred = results.reduce((s, r) => s + r.validDeferred, 0);
     const deferredFlags = results.reduce((s, r) => s + r.deferredFlags, 0);

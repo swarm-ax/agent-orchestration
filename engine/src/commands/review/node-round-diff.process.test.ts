@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
+import { localWorkerCap } from "../../../tooling/local-priority.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { nodeRoundPorts, runReviewRound, type Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
@@ -398,22 +399,34 @@ if (!isMainThread) {
     );
     writeFileSync(reports.bad, "VERDICT: bogus\n");
     const [shards, perShard] = [4, 800];
-    const results = await Promise.all(
-      Array.from(
-        { length: shards },
-        (_, shard) =>
-          new Promise<ShardResult>((resolve, reject) => {
-            const worker = new Worker(new URL(import.meta.url), {
-              workerData: { shard, count: perShard, temp: TEMP, repo, reports } satisfies ShardData,
-            });
-            worker.once("message", (msg: ShardResult) => resolve(msg));
-            worker.once("error", reject);
-            worker.once("exit", (code) => {
-              if (code !== 0) reject(new Error(`worker ${shard} exited ${code}`));
-            });
-          }),
-      ),
-    );
+    const limit = localWorkerCap(shards);
+    const results: ShardResult[] = [];
+    for (let start = 0; start < shards; start += limit) {
+      const batch = Array.from({ length: Math.min(limit, shards - start) }, (_, i) => start + i);
+      results.push(
+        ...(await Promise.all(
+          batch.map(
+            (shard) =>
+              new Promise<ShardResult>((resolve, reject) => {
+                const worker = new Worker(new URL(import.meta.url), {
+                  workerData: {
+                    shard,
+                    count: perShard,
+                    temp: TEMP,
+                    repo,
+                    reports,
+                  } satisfies ShardData,
+                });
+                worker.once("message", (msg: ShardResult) => resolve(msg));
+                worker.once("error", reject);
+                worker.once("exit", (code) => {
+                  if (code !== 0) reject(new Error(`worker ${shard} exited ${code}`));
+                });
+              }),
+          ),
+        )),
+      );
+    }
     const validTotal = results.reduce((s, r) => s + r.validTotal, 0);
     const validDeferred = results.reduce((s, r) => s + r.validDeferred, 0);
     const deferredFlags = results.reduce((s, r) => s + r.deferredFlags, 0);

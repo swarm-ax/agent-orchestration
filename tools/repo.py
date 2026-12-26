@@ -488,6 +488,28 @@ def run_local_checks(args, root, parser):
     return failed
 
 
+HEAVY_COMMANDS = frozenset({"check", "behaviour", "gate-diff", "gate-fuzz", "conformance"})
+
+
+def lower_priority_locally():
+    """Lower process priority to at least nice 10 outside CI; best effort and idempotent."""
+    if os.environ.get("CI"):
+        return
+    try:
+        current = os.nice(0)
+        if current < 10:
+            os.nice(10 - current)
+    except (AttributeError, OSError):
+        pass
+
+
+def needs_slot(a):
+    """Tell whether the subcommand runs heavy local verification that takes a P5 slot."""
+    if a.cmd in HEAVY_COMMANDS:
+        return True
+    return (a.cmd == "perf" and a.suite) or (a.cmd == "unit-shards" and a.run)
+
+
 def needs_scratch(a):
     """Tell whether the command writes temporary files. A full disk must not stop one that only reads."""
     if a.cmd in {"check", "lint"}:
@@ -496,11 +518,15 @@ def needs_scratch(a):
 
 
 def main(argv=None):
+    from .local_slot import verify_slot
     from .test_scratch import test_scratch
 
     parser = build_parser()
     a = parser.parse_args(argv)
-    with test_scratch() if needs_scratch(a) else nullcontext():
+    lower_priority_locally()
+    with (verify_slot() if needs_slot(a) else nullcontext()), (
+        test_scratch() if needs_scratch(a) else nullcontext()
+    ):
         return _main(a, parser)
 
 

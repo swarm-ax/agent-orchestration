@@ -31,11 +31,19 @@ function checkout(t: TestContext, version: string) {
   writeFileSync(join(engine, "tooling", "cross", "pnpm-lock.yaml"), "");
   for (const file of [
     "native-build.ts",
+    "cgroup.ts",
+    "local-priority.ts",
+    "scratch-dir.ts",
+    "scratch-place.ts",
     "scratch-root.ts",
     "build-identity.ts",
     "build-node-bundle.ts",
   ])
     copyFileSync(new URL(`./${file}`, import.meta.url), join(engine, "tooling", file));
+  copyFileSync(
+    new URL("../src/lifecycle-supervisor.ts", import.meta.url),
+    join(engine, "src", "lifecycle-supervisor.ts"),
+  );
   writeFileSync(join(skill, "SKILL.md"), `---\nname: x\nmetadata:\n${version}\n---\n`);
   const bin = join(root, "bin");
   mkdirSync(bin);
@@ -49,7 +57,13 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
   );
   const compiler = join(bin, "scriptc");
   chmodSync(compiler, 0o755);
-  const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: root, TMPDIR: root };
+  const env = {
+    PATH: `${bin}:/usr/bin:/bin`,
+    HOME: root,
+    TMPDIR: root,
+    AO_VERIFY_SLOT_DIR: join(root, "slots"),
+    AO_VERIFY_SLOT: "0",
+  };
   const args = ["tooling/native-build.ts", "native", join(root, "out")];
   const run = (argv: string[], override?: NodeJS.ProcessEnv) =>
     spawnSync(process.execPath, argv, {
@@ -97,7 +111,7 @@ exit ${status}
     assert.equal(result.status, status, result.stderr);
     if (status === 1) assert.match(result.stderr, /scriptc coverage failed/u);
     const [scratch = "", tmp, temp, ...paths] = readFileSync(resultFile, "utf8").trim().split("\n");
-    assert.equal(dirname(scratch), selected);
+    assert.equal(dirname(scratch), join(selected, `ao-scratch-${String(process.getuid?.())}`));
     assert.equal(tmp, scratch);
     assert.equal(temp, scratch);
     assert.deepEqual(
@@ -223,6 +237,7 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","
       PATH: `${dirname(box.compiler)}:/usr/bin:/bin`,
       HOME: box.root,
       TMPDIR: box.root,
+      AO_VERIFY_SLOT: "0",
       GITHUB_ACTIONS: "true",
     },
   });
@@ -288,7 +303,12 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     spawnSync(process.execPath, ["tooling/native-build.ts", ...argv], {
       cwd: join(box.root, "engine"),
       encoding: "utf8",
-      env: { PATH: `${dirname(box.compiler)}:/usr/bin:/bin`, HOME: box.root, TMPDIR: box.root },
+      env: {
+        PATH: `${dirname(box.compiler)}:/usr/bin:/bin`,
+        HOME: box.root,
+        TMPDIR: box.root,
+        AO_VERIFY_SLOT: "0",
+      },
     });
   const receipt = join(box.root, "coverage.digest");
   const first = run(["linux-x64-musl", join(box.root, "orch-musl"), "--coverage-out", receipt]);
