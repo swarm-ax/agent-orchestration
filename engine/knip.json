@@ -15,6 +15,8 @@
     "src/commands/landing/review-waiver.ts!",
     "src/native.ts!",
     "src/backlog/distinct.ts!",
+    "src/backlog/config.ts!",
+    "src/backlog/score.ts!",
     "src/index-store/fixture.ts",
     "src/supervision/fixtures/bench.ts",
     "src/lifecycle-hook-cli.ts!",
