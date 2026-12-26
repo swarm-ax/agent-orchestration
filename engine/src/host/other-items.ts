@@ -36,12 +36,12 @@ function local(where: Where, argv: readonly string[]): { code: number; stdout: s
 }
 
 /** Whether the row names an object this checkout holds, or anything that is not a full object ID. */
-function tied(row: Record<string, unknown>, where: Where): boolean {
+function tied(row: Record<string, unknown>, hasObject: (oid: string) => boolean): boolean {
   return RANGE.some((field) => {
     const value = row[field];
     if (value === undefined || value === null) return false;
     if (typeof value !== "string" || !SHA.test(value)) return true;
-    return local(where, ["cat-file", "-e", value]).code === 0;
+    return hasObject(value);
   });
 }
 
@@ -82,6 +82,11 @@ function declared(where: Where): string[] {
   });
 }
 
+export interface OtherItemEvidence {
+  declaredNames: () => string[];
+  hasObject: (oid: string) => boolean;
+}
+
 interface Checkout {
   repo: string;
   number: string;
@@ -90,19 +95,23 @@ interface Checkout {
   ref?: string;
   path?: string;
   remotes?: ReadonlySet<string> | undefined;
+  evidence?: OtherItemEvidence | undefined;
 }
 
 /** For a row of another repository: whether Python's advisory is about it. `undefined` when the row
  * could stand for this pull request. */
-export function otherItems({ repo, number, alias, where, ref, path, remotes }: Checkout) {
+export function otherItems({ repo, number, alias, where, ref, path, remotes, evidence }: Checkout) {
   const fold = (name: string): string => alias(name).toLowerCase();
   let names: Set<string> | undefined;
-  const declaredNames = (): Set<string> => (names ??= new Set(declared(where).map(fold)));
+  const declaredNames = (): Set<string> =>
+    (names ??= new Set((evidence?.declaredNames() ?? declared(where)).map(fold)));
+  const hasObject =
+    evidence?.hasObject ?? ((oid) => local(where, ["cat-file", "-e", oid]).code === 0);
   const isForeign = (row: Record<string, unknown>): boolean => {
     const other = row.repo;
     if (typeof other !== "string" || !PLAIN.test(other)) return false;
     const own = fold(other);
-    return own !== fold(repo) && !declaredNames().has(own) && !tied(row, where);
+    return own !== fold(repo) && !declaredNames().has(own) && !tied(row, hasObject);
   };
   const legacyShort = (row: Record<string, unknown>, label: string): boolean | undefined => {
     const other = row.repo;
@@ -113,7 +122,7 @@ export function otherItems({ repo, number, alias, where, ref, path, remotes }: C
     const named = short === null ? NAMED.exec(label) : null;
     if (short === null && named === null && !SUFFIXED.test(label)) return undefined;
     if (named !== null && fold(named[1] ?? "") !== own) return undefined;
-    if (declaredNames().has(own) || tied(row, where)) return undefined;
+    if (declaredNames().has(own) || tied(row, hasObject)) return undefined;
     return (short?.[1] ?? named?.[2]) === number;
   };
   return (row: Record<string, unknown>): boolean | undefined => {

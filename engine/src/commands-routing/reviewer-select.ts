@@ -38,8 +38,8 @@ export type ReviewerCall = {
 function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
   const { host, at } = loadHeldHost(call, env);
   const held = selectHold(call, host, env, at);
-  // A foreign same-number verdict relied on git history/objects read before the lock: fail closed.
-  if (held.usedElsewhere === true && call.runId !== undefined)
+  // Object presence may change without a ref moving, so a receipt cannot rely on it.
+  if (at?.ancestors.readObjects() === true && call.runId !== undefined)
     deferNow("cross-repo shadow depends on git state read before the lock");
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
@@ -70,7 +70,11 @@ function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): Ro
     followup: pick.followup,
     shadowed: held.shadowed === true,
   };
-  const recorded = recordSelection(call, host, chosen, env, {
+  const guardedHost = {
+    ...host,
+    inputsUnchanged: () => host.inputsUnchanged() && (at?.ancestors.unchanged() ?? true),
+  };
+  const recorded = recordSelection(call, guardedHost, chosen, env, {
     item: at?.item,
     tip: at?.tip,
     observedRuns: held.roundRuns,
