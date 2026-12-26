@@ -701,31 +701,21 @@ def select(core, a):
     receipts = core._sibling_module("orch_selection_receipts")
     gate = core._Gate(a=a, gate="select", root=core._opt_str(a, "repo_dir"))
     ref = core._opt_str(a, "ref")
-    if ref and (run_id := core._opt_str(a, "run_id")):
+    if ref and core._opt_str(a, "run_id"):
         try:
-            path, store, assets, cap, now = os.path.realpath(gate.path), core._ledger.backend(gate.path), core._assets_at(gate.ap), core._sibling_module("orch_review_cap"), core.get_now(core._opt_str(a, "now"))
+            path = os.path.realpath(gate.path)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            base_inv = core._sibling_module("orch_identity_admission").tail_invalidates(core, repos=(repo,) if (repo := cap.context(core, a, assets)[1]) else (), refs=(ref,), nums=core.re.findall(r"\d+", ref), aliases=core._repo_aliases(assets), assets=assets, runs=() if core._runs.same(run_id, "auto") else (run_id,))
-            with core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path) as snap:
-                snap.ensure_loaded(store)
-                rows = (history := core._ranking_history(a, gate.ap, strict=True))[1]()
-                active_cap = any(r.get("event") == "capacity" and (ts := core.parse_time(r.get("ts"), now)) and ts <= now and (u := core.parse_time(r.get("until"), now)) and u > now for _, r in rows)
-                inv = lambda row: base_inv(row) or (active_cap and row.get("event") == "complete" and row.get("outcome") in ("ok", "rework")) or (row.get("event") in ("failure", "friction") and any(k in row for k in ("field", "capability_field", "mismatches", "missing"))) or (row.get("event") == "dispatch-check" and bool(row.get("mismatches") or row.get("missing")))
-                (router := core._sibling_module("orch_identity_shadow_router")).ensure_bundle(core, reader="cap", path=path, repo=repo)
-                with core._reviews_lock(path):
-                    if cap.refresh_locked_scope(core, inv) or not snap.advance_if_unaffected(store, inv):
-                        snap.invalidate()
-                        router.configure_context(core, force_refresh=True)
-                        history = None
-                    return _select_with_history(core, a, plan, receipts, gate, ref, history=history)
+            with core._reviews_lock(path):
+                core._sibling_module("orch_review_cap").refresh_locked_scope(core)
+                return _select_with_history(core, a, plan, receipts, gate, ref)
         except OSError:
             return reporting.stop(core, "restore ledger access and rerun select", 1)
     return _select_with_history(core, a, plan, receipts, gate, ref)
 
 
-def _select_with_history(core, a, plan, receipts, gate, ref, *, history=None):
+def _select_with_history(core, a, plan, receipts, gate, ref):
     reporting = core._sibling_module("orch_projection_reporting")
-    history = history or core._ranking_history(a, gate.ap, strict=bool(ref))
+    history = core._ranking_history(a, gate.ap, strict=bool(ref))
     try:
         if hold := _selection_hold(core, a, gate, ref, history):
             return reporting.stop(core, hold)
