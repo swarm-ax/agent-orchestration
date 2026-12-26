@@ -359,3 +359,17 @@ for (const flag of ["--assets", "--ledger"]) {
     });
   }
 }
+
+void test("defers fast-tier lookup when Python normalizes parent components", (t) => {
+  const setup = (): Fixture => {
+    const input = fixture(t, EMPTY_ASSETS);
+    input.env.CODEX_HOME = "nonexistent/..";
+    writeFileSync(join(input.cwd, "config.toml"), 'service_tier = "fast"\n');
+    return input;
+  };
+  const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
+  const expected = python(args, setup());
+  assert.equal(expected.exitCode, 0, expected.stderr);
+  assert.ok(expected.stdout.includes("config.toml service_tier to default"));
+  assert.equal(native(args, setup()).status, "defer");
+});
