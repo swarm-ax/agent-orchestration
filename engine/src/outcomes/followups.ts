@@ -10,7 +10,7 @@ import { resolver } from "../reviewer-selection/resolve.ts";
 import { Defer } from "../reviewer-selection/text.ts";
 import { parseInstant } from "../supervision/text.ts";
 import { textOf } from "./need-match.ts";
-import { usableThrough } from "./need-offer.ts";
+import { usableThrough, type GrantAccess } from "./need-offer.ts";
 
 const CAP = 10;
 /** `_nonnegative_int` bounds a day count for `timedelta`. */
@@ -83,11 +83,12 @@ export function dueFollowups(
   assets: YamlMap,
   available: readonly string[],
   now: Now,
+  access?: GrantAccess,
 ): Due {
   checkView(assets);
   const approvals = preference(assets, "approved_emergency");
-  if (Array.isArray(approvals) && approvals.length > 0) defer("emergency approvals");
-  const scan = { catalog, assets, now, resolve: resolver(catalog) };
+  if (!access && Array.isArray(approvals) && approvals.length > 0) defer("emergency approvals");
+  const scan = { catalog, assets, now, access, resolve: resolver(catalog) };
   const due: { entry: YamlMap; usable: string }[] = [];
   for (const entry of available.length === 0 ? [] : entries(assets)) {
     if (expired(entry, assets, now) || notYet(entry, now)) continue;

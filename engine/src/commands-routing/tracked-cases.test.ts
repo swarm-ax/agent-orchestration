@@ -1,0 +1,114 @@
+const args = [
+  "--role",
+  "implementer",
+  "--ref",
+  "github.com/acme/orchard#7",
+  "--repo-dir",
+  ".",
+  "--run-id",
+  "auto",
+];
+const ts = new Date(Date.now() - 60000).toISOString();
+const history = Array.from({ length: 5 }, (_, i) => {
+  const common = {
+    repo: "orchard",
+    ref: "seed-" + String(i),
+    ts,
+    role: "implementer",
+    complexity: "standard",
+    risk: "low",
+    run_id: "old-" + String(i),
+  };
+  return [
+    { ...common, event: "select", provider: "codex", model: "gpt-6-2-sol", effort: "low" },
+    { ...common, event: "review-round", run_id: "review-" + String(i) },
+    { ...common, event: "complete", outcome: "ok" },
+  ];
+}).flat();
+
+export function trackedCases(assets: string): {
+  name: string;
+  args: string[];
+  without: string;
+  assets?: string;
+  rows?: Record<string, unknown>[];
+}[] {
+  const root = "github.com/acme/orchard";
+  const identity = {
+    version: 1,
+    kind: "pr",
+    authority: "github.com",
+    repo_path: "acme/orchard",
+    item_id: "7",
+    proof: { fetch: root },
+  };
+  const receipt = { repo: "orchard", event: "select-receipt" };
+  const base = { without: "--implementer", args };
+  return [
+    { ...base, name: "tracked implementer receipt" },
+    {
+      ...base,
+      name: "tracked implementer with separate tasks and issue",
+      rows: [
+        {
+          ...receipt,
+          ref: "#7-task",
+          ref_identity: {
+            version: 1,
+            kind: "unverified",
+            item_kind: "unknown",
+            item_id: "",
+            claim: "",
+          },
+        },
+        { ...receipt, ref: root + "#7-task", ref_identity: { ...identity, item_id: "7-task" } },
+        {
+          ...receipt,
+          ref: "https:-github.com-acme-orchard-issues-7",
+          ref_identity: { ...identity, kind: "issue", proof: { fetch: root, route: "issues" } },
+        },
+      ],
+    },
+    { ...base, name: "tracked implementer with measured history", rows: history },
+    {
+      ...base,
+      name: "tracked implementer with rework and escalation",
+      rows: history.flatMap((row) =>
+        row.event === "complete"
+          ? [
+              { ...row, event: "escalate", from: "codex:gpt-6-2-sol@low" },
+              { ...row, outcome: "rework", effective: "codex:gpt-6-2-sol@low" },
+            ]
+          : [row],
+      ),
+    },
+    {
+      ...base,
+      name: "tracked implementer with conditional grant",
+      args: [...args, "--available", "claude:claude-fable-5-2,codex:gpt-6-2-sol"],
+      assets:
+        assets +
+        "preferences:\n  approved_emergency:\n    - {target: claude-fable-5-2, when: {risk: [high]}}\n",
+    },
+    {
+      ...base,
+      name: "tracked implementer with missing provider",
+      args: [...args, "--available", "unknown:no-model,codex:gpt-6-2-sol"],
+    },
+    {
+      ...base,
+      name: "tracked implementer with a closed pool",
+      assets: assets.replace("status: ok", "status: exhausted"),
+    },
+    {
+      ...base,
+      name: "tracked implementer with a follow-up",
+      assets:
+        assets +
+        "preferences:\n  approved_emergency: [claude-fable-5-2]\nfollowups:\n  - kind: resume\n    ref: garden\n    needs: T2\n    recorded_at: '" +
+        ts +
+        "'\n",
+    },
+    { ...base, name: "tracked implementer at high risk", args: [...args, "--risk", "high"] },
+  ];
+}

@@ -12,7 +12,12 @@ import { matches, textOf } from "./need-match.ts";
 
 const POOL_DATA = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
 
+export type GrantAccess = (
+  model: YamlMap,
+  provider: string,
+) => { allowed: boolean; blocked: ReadonlySet<string | null> };
 type Scan = {
+  access?: GrantAccess | undefined;
   catalog: Catalog;
   assets: YamlMap;
   now: Now;
@@ -24,11 +29,13 @@ function open(scan: Scan, provider: string, mid: string, closed: readonly string
   const { assets, now, resolve } = scan;
   const { pool, status } = providerState(assets, provider, now);
   const model = offerModel(resolve, mid, pool);
-  if (model === undefined || model.get("cost") === "emergency") return undefined;
+  if (model === undefined) return undefined;
+  const grant = scan.access?.(model, provider);
+  if (!(grant?.allowed ?? model.get("cost") !== "emergency")) return undefined;
   if (model.get("rating") === "unrated") return undefined;
   if (truthy(pool.get("pay_per_use")) || closed.includes(status)) return undefined;
   const policy = modelPolicy(pool, mid, model, undefined, avoidMatch(assets, resolve));
-  return policy === "avoid" ? undefined : { pool, model };
+  return policy === "avoid" ? undefined : { pool, model, grant };
 }
 
 /** A group with nothing but individual locks, which is never a pool. */
@@ -54,7 +61,13 @@ export function usableThrough(
   const real = group !== undefined && !carriesLocks(group) ? group : undefined;
   const name = real?.get("name");
   const groupName = truthy(name) ? textOf(name, "a group name") : undefined;
-  const blocked = instanceBlocked(pool, emergencyEfforts(catalog), mid, model, resolve);
+  const blocked = instanceBlocked(
+    pool,
+    found.grant?.blocked ?? emergencyEfforts(catalog),
+    mid,
+    model,
+    resolve,
+  );
   const offer = { model, blocked, provider, group: groupName };
   if (!matches(need, offer, tierFloors(assets))) return undefined;
   if (group === undefined) return provider;
