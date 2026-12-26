@@ -159,7 +159,9 @@ const badPath = pythonRegex(String.raw`^~|^\.\Z|/\Z|/\.\Z|(?:^|/)\.\.(?:/|\Z)`);
 function pathFlag(flags: Flags, name: string): string | undefined {
   const v = flags.get(name);
   if (typeof v !== "string") return undefined;
-  return badPath.test(v) ? deferNow(`${name.slice(2)} path form`) : v;
+  return badPath.test(v)
+    ? deferNow(name === "--assets" ? "assets path form" : "ledger path form")
+    : v;
 }
 
 /**
