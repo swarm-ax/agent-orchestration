@@ -7,7 +7,8 @@ import { repoOf, toplevel } from "../commands/ledger/log-repo.ts";
 import { hasDroppedGitStateEnv, preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import type { DispatchLedgerView } from "./dispatch-ledger.ts";
+import { type DispatchLedgerView, type ReadJournal, watchDispatchGit } from "./dispatch-ledger.ts";
+import { sameIdentity, unverified } from "./verdict-subject.ts";
 
 const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const PLAIN_REF = pythonRegex(String.raw`^#?[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9._])?\Z`);
@@ -16,6 +17,8 @@ const FLATTENED_ROUTE = pythonRegex(
   "i",
 );
 const SHORT_NUMBER = pythonRegex(String.raw`^(?:pr[-_]+|#)?0*([1-9][0-9]*|0)\Z`, "i");
+const EXACT_SHORTHAND = pythonRegex(String.raw`^#[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}\Z`);
+const NUMERIC_SHORTHAND = pythonRegex(String.raw`^#([0-9]+)\Z`);
 const DOUBTFUL_EDGE = pythonRegex(
   String.raw`^[\s\x00-\x1f\x7f\u180e\ufeff]|[\s\x00-\x1f\x7f\u180e\ufeff]\Z`,
 );
@@ -25,6 +28,7 @@ type ScopeReceipt = {
   row: Readonly<Record<string, unknown>>;
   assets: YamlMap;
   view: DispatchLedgerView;
+  journal?: ReadJournal;
 };
 
 type ScopeEnv = {
@@ -53,7 +57,7 @@ const ignoredEvent = (entry: Record<string, unknown>): boolean =>
   entry.event === "gate" ||
   entry.event === "usage" ||
   entry.event === "quota-sample" ||
-  entry.component === "skill:agent-orchestration";
+  (entry.event === "friction" && entry.component === "skill:agent-orchestration");
 
 const hasReceiptControl = (entry: Record<string, unknown>): boolean =>
   Boolean(entry.cap_decision) ||
@@ -63,6 +67,7 @@ const hasReceiptControl = (entry: Record<string, unknown>): boolean =>
   Boolean(entry.disputed_authorship) ||
   Boolean(entry.author_conflict) ||
   Boolean(entry.parent_conflict) ||
+  entry.ref_shadow !== undefined ||
   entry.result !== undefined ||
   entry.findings !== undefined;
 
@@ -136,6 +141,17 @@ function scanScopeLedger(
   return implementations;
 }
 
+export const shorthandIdentity = (ref: string): ReturnType<typeof unverified> =>
+  unverified(NUMERIC_SHORTHAND.exec(ref)?.[1] ?? "");
+
+function requirePlainOrchestrator(row: ScopeReceipt["row"]): void {
+  const ref = row.ref;
+  if (typeof ref !== "string" || !EXACT_SHORTHAND.test(ref) || cleanRef(ref) !== ref)
+    defer("unrecognized exact shorthand receipt");
+  if (row.ref_identity !== undefined && !sameIdentity(row.ref_identity, shorthandIdentity(ref)))
+    defer("shorthand receipt identity needs Python");
+}
+
 function requirePlainGitEnv(vars: Readonly<Record<string, string | undefined>>): void {
   if (hasDroppedGitStateEnv(vars)) defer("git environment needs Python");
   for (const name of ["GIT_DIR", "GIT_WORK_TREE"])
@@ -150,12 +166,15 @@ function checkShorthandScope(
 ): ShorthandScopeDecision {
   const { row, assets, view } = accepted;
   if (row.exact_shorthand !== true) return { status: "allow" };
+  const orchestrator = row.role === "orchestrator";
+  if (orchestrator) requirePlainOrchestrator(row);
   if (!PLAIN_REF.test(ref) || FLATTENED_ROUTE.test(ref)) defer("ref spelling needs Python");
   if ((row.base ?? null) !== null || (row.head ?? null) !== null) defer("a final range receipt");
-  if (row.role === "orchestrator") defer("orchestrator receipt");
   if (preference(assets, "review.repo_transfers") !== undefined) defer("repository transfers");
   const vars = env.env ?? defer("no environment");
   requirePlainGitEnv(vars);
+  if (orchestrator)
+    watchDispatchGit(accepted.journal ?? defer("no read journal"), env.cwd, env.repoRoot, vars);
   if (hasDoubtfulTrimPath(env.cwd) || hasDoubtfulTrimPath(env.repoRoot))
     defer("checkout path needs Python");
   const where = { cwd: env.cwd, env: vars };

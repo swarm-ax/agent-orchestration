@@ -1,48 +1,58 @@
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
+import { unverified } from "../commands/ledger/attempt.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import type { BudgetOptions } from "./verdict-holds.ts";
+import { rowToPyObject } from "./dispatch-ledger.ts";
 import type { Slot } from "./verdict-range.ts";
 import type { verified } from "./verdict-settings.ts";
-import type { BoundGuard, WorkerRole } from "./verdict-state.ts";
+import type { BoundGuard, DispatchRole } from "./verdict-state.ts";
 import type { Subject } from "./verdict-subject.ts";
 
 export type Plan = {
-  role: WorkerRole;
+  role: DispatchRole;
   now: string;
-  subject: Subject;
+  subject: Pick<Subject, "repo" | "ref" | "identity">;
   receipt: PyObject;
   settings: ReturnType<typeof verified>;
   run: string;
   worker?: string;
   harness: string;
-  budget: BudgetOptions;
   /** The final review this dispatch claims. */
   slot: Slot | undefined;
   /** The bound `review-cap` claim row for a final review, when claiming an unbound slot. */
   claim?: Row | undefined;
-  /** Another repository's round shares the number: Python says so and marks both rows. */
-  shadowed: boolean;
+  /** The reader whose identity comparison produces an advisory and marks both rows. */
+  shadow: "cap" | "dispatch" | undefined;
   /** Set when replaying a receipt already bound to this turn. */
   bound?: BoundGuard;
   /** The `t3` observation advisory for an `unverified` verdict. */
   advisory?: string;
 };
 
-const SHADOW = { reader: "cap", current: "distinct", shadow: "unresolved" };
+export const shadowMark = (
+  reader: NonNullable<Plan["shadow"]>,
+): { reader: string; current: string; shadow: string } => ({
+  reader,
+  current: reader === "cap" ? "distinct" : "same",
+  shadow: "unresolved",
+});
 
 /** The `ref_shadow` mark of a parsed row. */
-export function markShadow(row: Map<string, PyJson>): void {
+export function markShadow(
+  row: Map<string, PyJson>,
+  reader: NonNullable<Plan["shadow"]> = "cap",
+): void {
+  const mark = shadowMark(reader);
   const shadow = new Map<string, PyJson>([
-    ["reader", SHADOW.reader],
-    ["current", SHADOW.current],
-    ["shadow", SHADOW.shadow],
+    ["reader", mark.reader],
+    ["current", mark.current],
+    ["shadow", mark.shadow],
   ]);
   row.set("ref_shadow", [shadow]);
 }
 
 /** Built on the parsed receipt, so that its floats stay floats. */
-export function boundRow({ receipt, now, settings, run, worker, shadowed }: Plan): Row {
+export function boundRow({ receipt, now, settings, run, worker, shadow }: Plan): Row {
   const { provider, model, effort, executed, requested, missing } = settings;
   const isOk = missing.length === 0;
   const writtenProvider = isOk ? provider : requested.provider;
@@ -69,7 +79,10 @@ export function boundRow({ receipt, now, settings, run, worker, shadowed }: Plan
       : receipt.has("provider_instance")
         ? receipt.get("provider_instance")
         : writtenProvider,
-    ref_identity: receipt.get("ref_identity"),
+    ref_identity:
+      shadow === "dispatch" && !receipt.has("ref_identity")
+        ? rowToPyObject(unverified(""))
+        : receipt.get("ref_identity"),
     ...(isOk
       ? { effective: `${provider}:${model}@${effort}`, effective_service_tier: "default" }
       : {}),
@@ -78,12 +91,12 @@ export function boundRow({ receipt, now, settings, run, worker, shadowed }: Plan
   };
   for (const [key, item] of Object.entries(bound)) row.set(key, item as PyJson);
   // The receipt's rows hold `Map`s: the native binary cannot put a typed object in one.
-  if (shadowed) markShadow(row);
+  if (shadow !== undefined) markShadow(row, shadow);
   return row as unknown as Row;
 }
 
 export function checkRow(plan: Plan): Row {
-  const { subject, settings, now, run, harness, shadowed } = plan;
+  const { subject, settings, now, run, harness, shadow } = plan;
   const { provider, model, effort, executed, missing } = settings;
   const isOk = missing.length === 0;
   return {
@@ -106,6 +119,6 @@ export function checkRow(plan: Plan): Row {
     provider,
     provider_instance: provider,
     ref_identity: subject.identity,
-    ...(shadowed ? { ref_shadow: [SHADOW] } : {}),
+    ...(shadow === undefined ? {} : { ref_shadow: [shadowMark(shadow)] }),
   };
 }
