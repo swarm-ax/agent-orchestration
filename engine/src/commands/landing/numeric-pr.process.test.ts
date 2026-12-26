@@ -131,6 +131,7 @@ void test("numeric PR preflight agrees with Python land-check", async (t) => {
     native: boolean,
     subject = target,
     linked_issues: string[] = [],
+    review = cleanRow(subject.toLowerCase(), base, head, "rev"),
   ) {
     return t.test(name, () => {
       const endpoint = subject.split("#")[0];
@@ -182,12 +183,14 @@ void test("numeric PR preflight agrees with Python land-check", async (t) => {
           : r,
       );
       // One-call landing canonicalizes the GitHub target before selecting its review.
-      const before = [...entries, cleanRow(subject.toLowerCase(), base, head, "rev")]
-        .map((r) => JSON.stringify(r) + "\n")
-        .join("");
+      const before = [...entries, review].map((r) => JSON.stringify(r) + "\n").join("");
       writeFileSync(ledger, before);
       const expected = runPy(args, repo, env);
       if (native) assert.equal(expected.exitCode, 0, expected.stdout);
+      if (review.ref !== subject.toLowerCase()) {
+        assert.equal(expected.exitCode, review.result === "clean" ? 0 : 3, expected.stdout);
+        if (review.result === "findings") assert.match(expected.stdout, /finding/i);
+      }
       assert.ok([0, 3].includes(expected.exitCode), expected.stderr + expected.stdout);
       const decision = () => (JSON.parse(readFileSync(receipt, "utf8")) as Row).decision;
       const wanted = expected.exitCode === 0 ? decision() : null;
@@ -203,6 +206,20 @@ void test("numeric PR preflight agrees with Python land-check", async (t) => {
         assert.equal(decision(), wanted);
       }
     });
+  }
+  for (const ref of [
+    "https:-github.com-o-r-pull-7",
+    "github.com/O/R#7",
+    "github.com-o-r#7",
+    "GitHub.com/o/r#7",
+  ]) {
+    for (const result of ["clean", "findings"]) {
+      const proof = ref.startsWith("https:") ? route : { fetch };
+      const { ref_identity } = other("review-round", ref, proof, "7");
+      const findings = result === "clean" ? {} : { correctness: 2 };
+      const review = { ...cleanRow(ref, base, head, "rev"), ref_identity, result, findings };
+      await compare(result + " " + ref, [other("review-cap")], false, target, [], review);
+    }
   }
   await compare("canonical, shadow and web history", history(), true);
   const mixed = ["github.com/O/R#2080", "github.com-O-R#2080", "GITHUB.COM/O/R#2080"].map(

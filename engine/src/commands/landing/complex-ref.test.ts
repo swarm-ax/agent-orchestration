@@ -5,6 +5,7 @@ import { cleanRef } from "../../projection/clean-ref.ts";
 import { Defer } from "../review/report-text.ts";
 import { entryCheck } from "./entry-p9b1.ts";
 import type { LandingPolicy } from "./entry.ts";
+import { PyFloat } from "./forge/entry.ts";
 
 export const target = "github.com/org/demo#7";
 const prefix = "github.com/org/demo";
@@ -126,7 +127,7 @@ export const rejected: Row[] = [
   { ...short, ref_identity: { ...short.ref_identity, local_id: "7" } },
   { ...short, ref_identity: undefined },
 ];
-function check(ref: string = target, extra: Row = {}, a: Row = {}) {
+function check(ref: string = target, extra: Row = {}, a: Row = {}, advice = false) {
   const p = {
     ref,
     repo: "demo",
@@ -138,7 +139,7 @@ function check(ref: string = target, extra: Row = {}, a: Row = {}) {
     signal: "none",
     ...extra,
   } as unknown as LandingPolicy;
-  return entryCheck({ target: ref, base: "a".repeat(40), ...a }, p, undefined, {});
+  return entryCheck({ target: ref, base: "a".repeat(40), ...a }, p, undefined, {}, advice);
 }
 void test("landing accepts only unrelated history with a closed spelling", () => {
   for (const r of accepted) assert.doesNotThrow(() => check()(r), String(r.ref));
@@ -175,4 +176,24 @@ void test("mixed-case GitHub paths retain cut suffixes and reject malformed link
   }
   assert.doesNotThrow(() => check(subject)(cut("github.com/Org/Demo")));
   assert.throws(() => check(subject, {}, { _linked_issues: ["#9999"] })(other), Defer);
+});
+void test("legacy advice retains both identity and label witnesses for the target", () => {
+  const inspect = check(target, {}, {}, true);
+  const row = { event: "review-round", repo: "demo" };
+  const { ref_identity } = pick(target);
+  assert.throws(() => inspect({ ...row, ref: "other-label", ref_identity }), Defer);
+  for (const ref of [
+    target.toUpperCase(),
+    cleanRef(target),
+    "http:-github.com-org-demo-pulls-7",
+    "https:-github.com-org-demo-merge_requests-7",
+    "#7",
+  ]) {
+    assert.throws(() => inspect({ ...row, ref }), Defer, String(ref));
+  }
+});
+void test("numeric history requires integer version even in read-only preflight", () => {
+  const ref_identity = { ...other.ref_identity, version: new PyFloat(1) };
+  for (const event of ["review-cap", "select", "select-floor", "select-receipt"])
+    assert.throws(() => check()({ ...other, event, ref_identity }), Defer);
 });
