@@ -23,6 +23,21 @@ const marked = (marker: string) => head.replace("## Current state", "## Current 
 const old = marked(closed) + row("cut", history, "no");
 
 const labels: Case[] = [
+  { name: "unsupported letters only in prose", plan: "\u{33479}\n" + peer },
+  {
+    name: "unsupported state in another row",
+    plan: peer + row("other", history, "no", "needs owner\u{33479}").replace("| A |", "| B |"),
+  },
+  {
+    name: "an unrelated legacy question",
+    plan: record.replace("| ID |", "| Item |").replace("| cut |", "| other |"),
+  },
+  {
+    name: "an unrelated configured range",
+    assets: custom.replace("state_prefixes:\n      needs-owner: [decide]", "forge_batch_size: 2"),
+    plan: peer + row("#6-8").replace("| A |", "| B |"),
+  },
+
   {
     name: "the default state replaced by a configured prefix",
     assets: custom,
@@ -67,6 +82,11 @@ const labels: Case[] = [
 ];
 
 export const ownerAnswers: Case[] = [
+  {
+    name: "a canonical pull label absent from unsupported plans",
+    args: [...args.slice(0, -1), "github.com/acme/orchard#7"],
+    plan: "\u{33479}\n" + head + row("#7"),
+  },
   ...labels.map((spec): Case => ({ ...spec, args })),
   {
     name: "a bare number without a default repository",
@@ -93,6 +113,12 @@ const hold = "owner answer:";
 const note = "note: earlier decision";
 const silent = "silent";
 const local: Case[] = [
+  {
+    name: "an answer in a plan with unrelated Unicode prose",
+    plan: "\u{33479}\n" + record,
+    expected: hold,
+  },
+
   {
     name: "a configured state with history",
     assets: custom,
@@ -194,6 +220,20 @@ export const ownerDefers: Deferred[] = [
     reason: "an owner decision may be open for this ref",
   })),
   ...misses,
+  {
+    name: "the exact canonical pull label despite unrelated prose",
+    args: [...args.slice(0, -1), "github.com/acme/orchard#7"],
+    plan: "\u{33479}\n" + head + row("github.com/acme/orchard#7"),
+    expected: hold,
+    reason: "an owner decision may be open for this ref",
+  },
+  {
+    name: "an uncertain column boundary in a matching table",
+    args,
+    plan: record.replace(" State |", " State\u{33479} |"),
+    expected: hold,
+    reason: "a plan that names this ref needs Python",
+  },
   {
     name: "a nondecimal number after the needs-owner prefix",
     args,
