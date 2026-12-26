@@ -45,7 +45,7 @@ export const CHECKS: Readonly<Record<string, (value: unknown) => boolean>> = {
   bypass_severity: bypass,
   reservation_hours: (value) => whole(value, 1),
   hold_dedupe_minutes: (value) => whole(value, 0),
-  cap_exempt_severity: (value) => ["off", "critical", "high"].includes(value as string),
+  cap_exempt_severity: (value) => ["off", "critical", "high"].some((own) => own === value),
 };
 
 export type Config = { gap: number; urgent: readonly string[] };

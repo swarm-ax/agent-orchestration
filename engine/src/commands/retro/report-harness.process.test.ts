@@ -1,15 +1,16 @@
 // The sandbox of the `retro-check` report's differential tests: a synthetic host with assets, a plans
 // folder, a ledger with archives and a checkout. Python and the port run on the same files, and
-// neither may change one.
+// neither may change one. With `ORCH_BIN` naming a compiled engine, that program answers in place of
+// the port in this process: Node forgives casts that crash there.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
-import { git, orch, tree } from "../ledger/harness.process.test.ts";
+import { git, root, tree } from "../ledger/harness.process.test.ts";
 import { runRetroUpstream, type RetroCommandResult } from "./entry.ts";
 
 export const NOW = "2026-01-10T12:00:00+00:00";
@@ -47,6 +48,35 @@ const PATH = (process.env.PATH ?? "")
   .filter((dir) => !existsSync(join(dir, "swarmready")))
   .join(":");
 
+const SCRIPTS = "agent-orchestration/scripts/orch.py";
+const ORACLE = join(root, "skills", SCRIPTS);
+export const binary = process.env.ORCH_BIN ?? "";
+const HANDED_OVER = 97;
+let stubs = "";
+
+/** A copy of the skill whose Python only tells that the program handed over. */
+function stub(): string {
+  if (stubs === "") {
+    stubs = mkdtempSync(join(tmpdir(), "retro-stub-"));
+    process.on("exit", () => rmSync(stubs, { recursive: true, force: true }));
+    const from = join(root, "skills/agent-orchestration");
+    cpSync(from, join(stubs, "agent-orchestration"), { recursive: true });
+    writeFileSync(join(stubs, SCRIPTS), `import sys\nsys.exit(${HANDED_OVER})\n`);
+  }
+  return join(stubs, SCRIPTS);
+}
+
+type Env = Record<string, string>;
+/** The compiled program's answer; it does not tell the reason of a clean hand-over. */
+function compiled(argv: readonly string[], cwd: string, env: Env): RetroCommandResult {
+  const own = { ...env, AO_ENGINE: "ts", AO_PYTHON_CLI: stub() };
+  const done = spawnSync(binary, argv, { cwd, env: own, encoding: "utf8" });
+  const { status, stdout, stderr } = done;
+  if (status !== HANDED_OVER) return { status: "handled", exitCode: status ?? -1, stdout, stderr };
+  assert.deepEqual([stdout, stderr], ["", ""], "a hand-over prints nothing");
+  return { status: "defer", reason: "" };
+}
+
 export type Seen = { port: RetroCommandResult; python: () => ReturnType<typeof spawnSync> };
 
 /** Builds `host`, runs `check` on it and proves that nothing in it changed. */
@@ -82,16 +112,18 @@ export function onHost(args: readonly string[], host: Host, check: (seen: Seen) 
     const run = [...args, ...(host.now === false ? [] : ["--now", host.now ?? NOW])];
     const before = tree(base);
     const call = (): RetroCommandResult =>
-      guardDefer(["retro-check", ...run], () =>
-        runRetroUpstream("retro-check", run, { cwd: work, assetsPath, env }),
-      );
+      binary === ""
+        ? guardDefer(["retro-check", ...run], () =>
+            runRetroUpstream("retro-check", run, { cwd: work, assetsPath, env }),
+          )
+        : compiled(["retro-check", ...run], work, env);
     const port = host.meanwhile?.(home, call) ?? call();
     const left = host.meanwhile === undefined ? before : tree(base);
     assert.deepEqual(tree(base), left, "the port must not write");
     check({
       port,
       python: () => {
-        const done = spawnSync(orch.file, [...orch.lead, "retro-check", ...run], {
+        const done = spawnSync("python3", [ORACLE, "retro-check", ...run], {
           cwd: work,
           env: { ...env, _AO_HANDED_OFF: "1" },
           encoding: "utf8",
@@ -121,11 +153,16 @@ export async function answers(cases: readonly Case[]): Promise<void> {
       }));
 }
 
-/** The port hands over for exactly `reason`. */
+/** The port hands over for exactly `reason`; a compiled one may answer, as in its own zone. */
 export async function defers(cases: readonly Case[]): Promise<void> {
   for (const [name, args, host, reason] of cases)
     await test(`retro-check report defers: ${name}`, () =>
-      onHost(args, host, ({ port }) => assert.deepEqual(port, { status: "defer", reason })));
+      onHost(args, host, ({ port, python }) => {
+        if (binary === "") return assert.deepEqual(port, { status: "defer", reason });
+        if (port.status === "defer") return;
+        const { status, stdout, stderr } = python();
+        assert.deepEqual(port, { status: "handled", exitCode: status, stdout, stderr });
+      }));
 }
 
 // Rows, settings and hosts the cases are built from.

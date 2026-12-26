@@ -121,6 +121,18 @@ await answers([
     "unchanged 1.2.0",
   ],
   [
+    "hits are no samples of a version",
+    APP,
+    ledger(both, selects(2, "2.0.0"), hit({ skill_version: "2.0.0" }), hit(at1)),
+    "; insufficient\n",
+  ],
+  [
+    "a signed row of another event",
+    APP,
+    ledger(...["gate", "retro"].map((event) => row(event, { signature: "a:b:c" }))),
+    "logged)\nok: no",
+  ],
+  [
     "a version of another form",
     APP,
     ledger(

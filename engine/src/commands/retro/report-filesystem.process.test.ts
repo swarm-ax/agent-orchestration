@@ -8,6 +8,7 @@ import test from "node:test";
 
 import { snapshotAttempts } from "../ledger/audit-snapshots.ts";
 import { root0 } from "../ledger/harness.process.test.ts";
+import { holdLockDb } from "../shared/lock-db.ts";
 import { Deferral } from "../shared/result.ts";
 import {
   answers,
@@ -23,6 +24,7 @@ import {
 
 const SUFFIX = Buffer.from(".threads.json");
 const PLANS = "unreadable plans folder";
+const UNLISTED = "the ledger folder cannot be listed";
 const REFUSED = "action: pass an existing checkout with --repo-dir\n";
 const at = (path: string): string[] => [...APP, "--repo-dir", path];
 const UPSTREAM = "--claim one --upstream https://github.com/t/s/issues/1 --target-repo t/s".split(
@@ -95,6 +97,18 @@ await defers([
   ["a plans folder that links to itself", APP, plans(loop), PLANS],
   ...notRoot([
     ["a closed plans folder", APP, plans(closedFolder), PLANS],
+    ...[0o300, 0o100].map((mode): Case => [
+      `an unlisted ledger folder, mode ${mode.toString(8)}`,
+      APP,
+      {
+        ...ledger(DONE),
+        setup: ({ home }) => {
+          holdLockDb(join(home, "ledger.jsonl.write.lock.sqlite")).release();
+          chmodSync(home, mode);
+        },
+      },
+      UNLISTED,
+    ]),
     [
       "an unlisted ledger folder on the way upstream",
       [...APP, ...UPSTREAM],

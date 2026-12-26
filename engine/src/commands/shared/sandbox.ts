@@ -22,9 +22,9 @@ export function orElse<T>(run: () => T, other: T): T {
   }
 }
 
-/** The names in the assets folder, which must be listed. */
-export const listed = (home: string): string[] =>
-  orElse(() => readdirSync(home), undefined) ?? deferNow("assets directory unreadable");
+/** The names in the assets folder, or in another whose reason the caller gives. */
+export const listed = (home: string, reason = "assets directory unreadable"): string[] =>
+  orElse(() => readdirSync(home), undefined) ?? deferNow(reason);
 
 /** Assets file, plans directory and ledger (and its segments) must all be absent; else defer. */
 export function requireNoAssetsOrLedger(assets: string): void {

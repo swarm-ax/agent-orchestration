@@ -371,7 +371,7 @@ export const STATIC_REASON_JSON = String.raw`[
   "the core's range holds ints as JS numbers", "the correction cycle needs Python", "the corrective command needs shell quoting",
   "the decision pins another range", "the default tip is read from the forge remotes", "the engine sources need Python's note",
   "the evidence is not a pointer; Python explains why", "the final review is bound", "the gate index holds an invalid entry",
-  "the evidence store may act",
+  "the evidence store may act", "the ledger folder cannot be listed",
   "the gate index needs Python", "the glob review options", "the harness name needs Python",
   "the hold names a ref, run or range outside plain ledger values", "the hold needs the resolving command", "the holds need Python",
   "the host changed meanwhile", "the identity router observes the receipt lookup", "the imported report store runs after the write",

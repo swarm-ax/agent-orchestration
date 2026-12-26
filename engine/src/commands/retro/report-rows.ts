@@ -15,7 +15,7 @@ export type Kept = readonly [pos: number, row: Row];
 /** Rows the report reads: everything but the telemetry it skips. */
 function keeps(event: unknown): boolean {
   if (typeof event === "object" && event !== null) deferNow("ledger row needs Python");
-  return event === "gate" || !REPO_OPTIONAL.includes(event as string);
+  return typeof event !== "string" || event === "gate" || !REPO_OPTIONAL.includes(event);
 }
 
 /** A row as the retro rules read it; `parseJson` marks a float with an object. */
@@ -43,7 +43,7 @@ export function readRows(real: string, events?: readonly string[]): Kept[] {
 
 export const retroRows = (rows: readonly Kept[]): Entry[] =>
   rows
-    .filter(([, row]) => ["retro", "friction", "filing"].includes(row["event"] as string))
+    .filter(([, { event }]) => event === "retro" || event === "friction" || event === "filing")
     .map(([pos, row]) => [pos, pyValue(row) as PyObject]);
 
 /** `_retro_events`: the repository's dispatches and filings. */
@@ -51,7 +51,7 @@ export const eventsOf = (rows: readonly Kept[], repo: string): PyObject[] =>
   rows
     .filter(
       ([, { repo: name, event, ref }]) =>
-        name === repo && EVENTS.includes(event as string) && typeof ref === "string",
+        name === repo && EVENTS.some((own) => own === event) && typeof ref === "string",
     )
     .map(([, row]) => pyValue(row) as PyObject);
 

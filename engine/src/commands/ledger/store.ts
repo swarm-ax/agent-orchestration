@@ -18,7 +18,7 @@ import { markWrite } from "../../slice-router/wrote.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
+import { isAbsent, listed } from "../shared/sandbox.ts";
 import {
   checkHostIdCreatable,
   ensureDirs,
@@ -159,7 +159,10 @@ function allow(path: string, mode: number): void {
 
 /** Rollup files beside `real`: only Python reads or extends a ledger that retention has compacted. */
 export const rolledUp = (real: string): boolean =>
-  isAbsent(dirname(real)) ? false : suffixesOf(real).some((suffix) => suffix.startsWith(".rollup"));
+  !isAbsent(dirname(real)) &&
+  listed(dirname(real), "the ledger folder cannot be listed").some((name) =>
+    name.startsWith(`${basename(real)}.rollup`),
+  );
 
 function requireSingle(real: string): void {
   if (!isAbsent(real + ".order") || !isAbsent(real + ".usage.jsonl"))

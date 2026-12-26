@@ -30,8 +30,7 @@ function versionOf(row: Row): string | undefined {
   return VERSION.exec(text)?.slice(1).map(Number).join(".");
 }
 
-function repoOf(row: Row): string | undefined {
-  const repo = row["repo"];
+function repoOf({ repo }: Row): string | undefined {
   if (typeof repo !== "string" || repo === "" || repo === "unknown") return undefined;
   if (!ASCII.test(repo)) deferNow("a signature repository needs Python");
   return PRINTABLE.test(repo) ? repo : undefined;
@@ -75,19 +74,17 @@ export function signatureAdvisories(rows: Iterable<Row>): string[] {
   const clusters = new Map<string, Hits>();
   for (const row of rows) {
     const { event, signature } = row;
-    const signed = typeof signature === "string" && SIGNATURE.test(signature);
-    if (event !== "select" && !(event === "friction" && signed)) continue;
+    const signed = typeof signature === "string" && SIGNATURE.test(signature) ? signature : "";
+    if (event !== "select" && (event !== "friction" || signed === "")) continue;
     const identity = identityOf(row);
     if (seen.has(identity)) continue;
     seen.add(identity);
     const version = versionOf(row);
-    if (event === "select") {
-      if (version !== undefined) totals.set(version, (totals.get(version) ?? 0) + 1);
-      continue;
-    }
-    const name = signature as string;
-    const hits = clusters.get(name) ?? { count: 0, repos: new Set(), versions: new Map() };
-    clusters.set(name, hits);
+    if (event === "select" && version !== undefined)
+      totals.set(version, (totals.get(version) ?? 0) + 1);
+    if (event === "select") continue;
+    const hits = clusters.get(signed) ?? { count: 0, repos: new Set(), versions: new Map() };
+    clusters.set(signed, hits);
     hits.count++;
     const repo = repoOf(row);
     if (repo !== undefined) hits.repos.add(repo);
