@@ -93,7 +93,8 @@ await test(
     status.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
     status.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
     const waiting = Symbol("waiting");
-    assert.equal(await Promise.race([done, setTimeout(350, waiting)]), waiting, stderr);
+    const holdMs = native === undefined ? 2_000 : 350;
+    assert.equal(await Promise.race([done, setTimeout(holdMs, waiting)]), waiting, stderr);
     assert.equal(readFileSync(file, "utf8"), initial);
     holder.stdin.end("write\n");
     assert.deepEqual(await closed, [0, null]);
