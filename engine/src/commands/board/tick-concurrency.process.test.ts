@@ -5,7 +5,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -23,6 +26,7 @@ const wroteUrl = new URL("../../slice-router/wrote.ts", import.meta.url).href;
 const supEntry = join(root, "engine/src/supervision/entry.ts");
 const NOW = "2026-03-04T05:06:07Z";
 const USAGE_ON = "preferences:\n  ledger:\n    usage_enabled: true\n";
+const SUP_ASSETS = "preferences:\n  tick:\n    sources: local\n  fleet:\n    supervisor: true\n";
 const HOST_ID = "00000000000000000000000000000001";
 const RESTORE_LINE =
   "error: 1 problem(s); action: restore access to valid plan and conversation tick state\n";
@@ -31,7 +35,6 @@ type Box = {
   root: string;
   home: string;
   cwd: string;
-  ao: string;
   plans: string;
   assets: string;
   ledger: string;
@@ -39,7 +42,6 @@ type Box = {
   env: NodeJS.ProcessEnv;
   cleanup: () => void;
 };
-
 type ProcResult = { code: number | null; stdout: string; stderr: string };
 type NativeProcResult = {
   status: "handled" | "defer";
@@ -49,21 +51,18 @@ type NativeProcResult = {
   reason?: string;
   guard?: string;
 };
+type Handle<T> = {
+  pid: number;
+  exited: () => boolean;
+  reached?: () => boolean;
+  done: Promise<T>;
+};
 
 const planMd = (owner: string, id: string, thread: string): string =>
-  [
-    "# plan",
-    "",
-    "## Current state",
-    "",
-    `- Owner thread: ${owner}`,
-    "",
-    "### Items",
-    "| ID | Item | State | PR / issue | Needs owner | Threads | Thread harnesses |",
-    "| --- | --- | --- | --- | --- | --- | --- |",
-    `| ${id} | ${id} title | in progress | | no | ${thread} | |`,
-    "",
-  ].join("\n");
+  `# plan\n\n## Current state\n\n- Owner thread: ${owner}\n\n### Items\n` +
+  "| ID | Item | State | PR / issue | Needs owner | Threads | Thread harnesses |\n" +
+  "| --- | --- | --- | --- | --- | --- | --- |\n" +
+  `| ${id} | ${id} title | in progress | | no | ${thread} | |\n`;
 
 const stalled = (id: string) => ({
   id,
@@ -71,7 +70,6 @@ const stalled = (id: string) => ({
   last_run_outcome: "unknown",
   last_activity_at: "2026-03-04T01:00:00Z",
 });
-
 const healthy = (id: string) => ({
   id,
   status: "running",
@@ -82,7 +80,7 @@ const healthy = (id: string) => ({
 function makeBox(opts: {
   plans: Record<string, string>;
   threads: unknown[];
-  stateText?: string;
+  ledgerText?: string;
 }): Box {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "tick-conc-"));
   const home = join(dir, "home");
@@ -90,120 +88,163 @@ function makeBox(opts: {
   const ao = join(home, ".config/agent-orchestration");
   const plans = join(ao, "plans");
   const stateDir = join(home, ".local/state/agent-orchestration");
-  mkdirSync(plans, { recursive: true });
-  mkdirSync(stateDir, { recursive: true });
-  mkdirSync(cwd, { recursive: true });
+  for (const p of [plans, stateDir, cwd]) mkdirSync(p, { recursive: true });
   const assets = join(ao, "assets.yaml");
   const ledger = join(ao, "ledger.jsonl");
   const stateFile = join(plans, ".conversations.tick.json");
   writeFileSync(assets, USAGE_ON);
+  // Seed an empty ledger so concurrent ticks never see a brand-new inode mid-scan.
+  writeFileSync(ledger, opts.ledgerText ?? "");
   writeFileSync(join(stateDir, "host-id"), `${HOST_ID}\n`);
   for (const [name, text] of Object.entries(opts.plans)) writeFileSync(join(plans, name), text);
   const snap = JSON.stringify({ threads: opts.threads });
   writeFileSync(join(cwd, "s.json"), snap);
   writeFileSync(join(plans, ".conversations.snapshot.json"), snap);
-  if (opts.stateText !== undefined) writeFileSync(stateFile, opts.stateText);
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: home,
     LANG: "C.UTF-8",
     TZ: "UTC",
   };
-  return {
-    root: dir,
-    home,
-    cwd,
-    ao,
-    plans,
-    assets,
-    ledger,
-    stateFile,
-    env,
-    cleanup: () => rmSync(dir, { recursive: true, force: true }),
-  };
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  return { root: dir, home, cwd, plans, assets, ledger, stateFile, env, cleanup };
 }
 
-function pyEnv(box: Box): NodeJS.ProcessEnv {
-  return { ...box.env, _AO_HANDED_OFF: "1" };
-}
-
+const pyEnv = (box: Box): NodeJS.ProcessEnv => ({ ...box.env, _AO_HANDED_OFF: "1" });
 const nativeDriver = [
   `import { runTick } from ${JSON.stringify(entryUrl)};`,
   `import { resetWrite, writeGuard } from ${JSON.stringify(wroteUrl)};`,
   "const [assetsPath, home, ...argv] = process.argv.slice(1);",
-  "process.stderr.write('READY\\n');",
   "resetWrite();",
   "const res = runTick(argv, { cwd: process.cwd(), assetsPath, home, env: process.env });",
-  "const guard = writeGuard(['tick', ...argv]);",
-  "process.stdout.write(JSON.stringify({ ...res, guard }));",
+  "process.stdout.write(JSON.stringify({ ...res, guard: writeGuard(['tick', ...argv]) }));",
 ].join("\n");
 
-function spawnNative(
-  box: Box,
-  argv: readonly string[],
-  onReady?: () => void,
-): Promise<NativeProcResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      process.execPath,
-      ["--input-type=module", "-e", nativeDriver, box.assets, box.home, ...argv],
-      { cwd: box.cwd, env: box.env, stdio: ["ignore", "pipe", "pipe"] },
-    );
-    let stdout = "";
-    let stderr = "";
-    let signaled = false;
-    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-      if (!signaled && stderr.includes("READY\n")) {
-        signaled = true;
-        onReady?.();
-      }
-    });
-    child.on("close", (code) => {
-      if (code !== 0) {
-        reject(new Error(`native child exited ${code}: stderr=${stderr} stdout=${stdout}`));
-        return;
-      }
-      try {
-        resolve(JSON.parse(stdout) as NativeProcResult);
-      } catch (error) {
-        reject(new Error(`bad native json: ${String(error)} stdout=${stdout} stderr=${stderr}`));
-      }
-    });
-  });
-}
+const nativeArgs = (box: Box, argv: readonly string[]): string[] => [
+  "--input-type=module",
+  "-e",
+  nativeDriver,
+  box.assets,
+  box.home,
+  ...argv,
+];
 
-function runChild(
+const pyDriver =
+  "import runpy,sqlite3,sys;o=sqlite3.connect\n" +
+  "def h(p,*a,**k):\n" +
+  " if str(p).endswith('.conversations.tick.json.lock.sqlite'):sys.stderr.write('LOCKING\\n');sys.stderr.flush()\n" +
+  " return o(p,*a,**k)\n" +
+  "sqlite3.connect=h;sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0],run_name='__main__')";
+
+function startChild(
   cmd: string,
   args: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
-): Promise<ProcResult> {
-  return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
-    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  marker?: string,
+): Handle<ProcResult> {
+  const child = spawn(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  let closed = false;
+  let marked = false;
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+  child.stderr.on("data", (chunk: Buffer) => {
+    const text = chunk.toString();
+    if (marker !== undefined && text.includes(marker)) marked = true;
+    stderr += marker === undefined ? text : text.replace(marker, "");
   });
+  const done = new Promise<ProcResult>((resolve) => {
+    child.on("close", (code) => {
+      closed = true;
+      resolve({ code, stdout, stderr });
+    });
+  });
+  return {
+    pid: child.pid ?? 0,
+    exited: () => closed,
+    ...(marker === undefined ? {} : { reached: () => marked }),
+    done,
+  };
 }
 
-function readLedgerRows(path: string): Record<string, unknown>[] {
-  if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
+const startPyTick = (box: Box, argv: readonly string[]) =>
+  startChild("python3", ["-c", pyDriver, orch, "tick", ...argv], box.cwd, pyEnv(box), "LOCKING\n");
+
+function startNative(box: Box, argv: readonly string[]): Handle<NativeProcResult> {
+  const h = startChild(process.execPath, nativeArgs(box, argv), box.cwd, box.env);
+  const done = h.done.then(({ code, stdout, stderr }) => {
+    if (code !== 0) throw new Error(`native exited ${code}: stderr=${stderr} stdout=${stdout}`);
+    return JSON.parse(stdout) as NativeProcResult;
+  });
+  return { pid: h.pid, exited: h.exited, done };
 }
 
-function readDays(path: string): Record<string, string> {
-  const parsed = JSON.parse(readFileSync(path, "utf8")) as { days: Record<string, string> };
-  return parsed.days;
+function hasOpenPath(pid: number, targetReal: string): boolean {
+  if (pid <= 0) return false;
+  try {
+    return readdirSync(`/proc/${pid}/fd`).some((fd) => {
+      try {
+        return readlinkSync(`/proc/${pid}/fd/${fd}`) === targetReal;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Hold the claim lock until every contender has opened it (proving checkAhead completed). */
+async function withBarrier<T extends readonly Handle<unknown>[]>(
+  box: Box,
+  spawnAll: () => T,
+  beforeRelease?: () => void,
+): Promise<{ [K in keyof T]: Awaited<T[K]["done"]> }> {
+  const lockPath = box.stateFile + ".lock.sqlite";
+  const lock = holdLockDb(lockPath);
+  let released = false;
+  try {
+    const handles = spawnAll();
+    const lockReal = realpathSync(lockPath);
+    const seen = new Set<number>();
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      for (const h of handles) {
+        assert.equal(h.exited(), false, `contender pid ${h.pid} exited while claim lock was held`);
+        if (h.reached !== undefined ? h.reached() : hasOpenPath(h.pid, lockReal)) seen.add(h.pid);
+      }
+      if (seen.size === handles.length) break;
+      await delay(15);
+    }
+    assert.equal(
+      seen.size,
+      handles.length,
+      `timed out waiting for contenders to reach ${lockReal}`,
+    );
+    beforeRelease?.();
+    lock.release();
+    released = true;
+    return (await Promise.all(handles.map((h) => h.done))) as {
+      [K in keyof T]: Awaited<T[K]["done"]>;
+    };
+  } finally {
+    if (!released) lock.release();
+  }
+}
+
+const readLedgerRows = (path: string): Record<string, unknown>[] =>
+  existsSync(path)
+    ? readFileSync(path, "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+    : [];
+
+const readDays = (path: string): Record<string, string> =>
+  (JSON.parse(readFileSync(path, "utf8")) as { days: Record<string, string> }).days;
 
 async function waitForFile(path: string, needle: string, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
@@ -214,65 +255,61 @@ async function waitForFile(path: string, needle: string, timeoutMs: number): Pro
   return false;
 }
 
-await test("1. TS and Python interop with --mine A vs --mine B and --mine A vs --mine A", async () => {
+function assertHandled0(res: NativeProcResult, label = ""): void {
+  assert.equal(res.status, "handled", `${label}${JSON.stringify(res)}`);
+  assert.equal(res.exitCode, 0, `${label}${res.stderr ?? res.stdout ?? ""}`);
+}
+
+const singlePlan = () => ({ "pa.md": planMd("owner-a", "a-1", "t-a") });
+const twoPlans = () => ({ ...singlePlan(), "pb.md": planMd("owner-b", "b-1", "t-b") });
+
+await test("1. TS and Python interop with barrier (--mine A vs B and --mine A vs A)", async () => {
   for (let trial = 0; trial < 3; trial++) {
-    const box = makeBox({
-      plans: {
-        "pa.md": planMd("owner-a", "a-1", "t-a"),
-        "pb.md": planMd("owner-b", "b-1", "t-b"),
-      },
-      threads: [stalled("t-a"), stalled("t-b")],
-    });
+    const box = makeBox({ plans: twoPlans(), threads: [stalled("t-a"), stalled("t-b")] });
     try {
-      const [tsRes, pyRes] = await Promise.all([
-        spawnNative(box, ["--snapshot", "s.json", "--mine", "owner-a", "--now", NOW]),
-        runChild(
-          "python3",
-          [orch, "tick", "--snapshot", "s.json", "--mine", "owner-b", "--now", NOW],
-          box.cwd,
-          pyEnv(box),
-        ),
-      ]);
-      assert.equal(tsRes.status, "handled", JSON.stringify(tsRes));
-      assert.equal(tsRes.exitCode, 0, tsRes.stderr);
+      const [tsRes, pyRes] = await withBarrier(
+        box,
+        () =>
+          [
+            startNative(box, ["--snapshot", "s.json", "--mine", "owner-a", "--now", NOW]),
+            startPyTick(box, ["--snapshot", "s.json", "--mine", "owner-b", "--now", NOW]),
+          ] as const,
+      );
+      assertHandled0(tsRes);
       assert.equal(pyRes.code, 0, pyRes.stderr);
       assert.equal((tsRes.stdout ?? "").includes("orchestrator: owner-a"), true);
       assert.equal(pyRes.stdout.includes("orchestrator: owner-b"), true);
       const days = readDays(box.stateFile);
       assert.equal(days['["owner-a", "t-a"]'], "2026-03-04", `trial ${trial}: lost owner-a`);
       assert.equal(days['["owner-b", "t-b"]'], "2026-03-04", `trial ${trial}: lost owner-b`);
-      assert.equal(readLedgerRows(box.ledger).length, 2, `trial ${trial}: expected 2 ledger rows`);
+      assert.equal(readLedgerRows(box.ledger).length, 2, `trial ${trial}: expected 2 rows`);
     } finally {
       box.cleanup();
     }
   }
 
   for (let trial = 0; trial < 3; trial++) {
-    const box = makeBox({
-      plans: { "pa.md": planMd("owner-a", "a-1", "t-a") },
-      threads: [stalled("t-a")],
-    });
+    const box = makeBox({ plans: singlePlan(), threads: [stalled("t-a")] });
     try {
       const argv = ["--snapshot", "s.json", "--mine", "owner-a", "--now", NOW];
-      const [tsRes, pyRes] = await Promise.all([
-        spawnNative(box, argv),
-        runChild("python3", [orch, "tick", ...argv], box.cwd, pyEnv(box)),
-      ]);
-      assert.equal(tsRes.status, "handled", JSON.stringify(tsRes));
-      assert.equal(tsRes.exitCode, 0, tsRes.stderr);
+      const [tsRes, pyRes] = await withBarrier(
+        box,
+        () => [startNative(box, argv), startPyTick(box, argv)] as const,
+      );
+      assertHandled0(tsRes);
       assert.equal(pyRes.code, 0, pyRes.stderr);
       const claimants = [tsRes.stdout ?? "", pyRes.stdout].filter((s) =>
         s.includes("orchestrator: owner-a"),
       );
       assert.equal(claimants.length, 1, `trial ${trial}: expected 1 claimant`);
-      assert.equal(readLedgerRows(box.ledger).length, 1, `trial ${trial}: expected 1 ledger row`);
+      assert.equal(readLedgerRows(box.ledger).length, 1, `trial ${trial}: expected 1 row`);
     } finally {
       box.cleanup();
     }
   }
 });
 
-await test("2. parallel native tick contenders (>=4 mixed forms) lose or duplicate no claims", async () => {
+await test("2. parallel native tick contenders (>=4 mixed forms) with barrier lose or duplicate no claims", async () => {
   for (let trial = 0; trial < 3; trial++) {
     const box = makeBox({
       plans: {
@@ -291,19 +328,20 @@ await test("2. parallel native tick contenders (>=4 mixed forms) lose or duplica
         ["--snapshot", "s.json", "--now", NOW],
         ["--snapshot", "s.json", "--full", "--now", NOW],
       ];
-      const results = await Promise.all(forms.map((argv) => spawnNative(box, argv)));
+      const results = await withBarrier(box, () => forms.map((argv) => startNative(box, argv)));
       for (const [idx, res] of results.entries()) {
-        assert.equal(res.status, "handled", `trial ${trial} proc ${idx}: ${JSON.stringify(res)}`);
-        assert.equal(res.exitCode, 0, `trial ${trial} proc ${idx}: ${res.stderr}`);
+        assertHandled0(res, `trial ${trial} proc ${idx}: `);
         assert.equal(res.stderr, "", `trial ${trial} proc ${idx}: unexpected stderr`);
       }
       const days = readDays(box.stateFile);
       for (const id of ["a", "b", "c", "d"]) {
         assert.equal(days[`["owner-${id}", "t-${id}"]`], "2026-03-04", `lost owner-${id}`);
-        const claimed = results.filter((r) => (r.stdout ?? "").includes(`orchestrator: owner-${id}`));
+        const claimed = results.filter((r) =>
+          (r.stdout ?? "").includes(`orchestrator: owner-${id}`),
+        );
         assert.equal(claimed.length, 1, `trial ${trial}: duplicate claim for owner-${id}`);
       }
-      assert.equal(readLedgerRows(box.ledger).length, 4, `trial ${trial}: expected 4 ledger rows`);
+      assert.equal(readLedgerRows(box.ledger).length, 4, `trial ${trial}: expected 4 rows`);
     } finally {
       box.cleanup();
     }
@@ -314,73 +352,49 @@ async function runMidCallMutation(
   mutatedContent: string,
   check: (res: NativeProcResult, box: Box) => void,
 ): Promise<void> {
-  const box = makeBox({
-    plans: { "pa.md": planMd("owner-a", "a-1", "t-a") },
-    threads: [stalled("t-a")],
-  });
+  const box = makeBox({ plans: singlePlan(), threads: [stalled("t-a")] });
   try {
-    const lock = holdLockDb(box.stateFile + ".lock.sqlite");
-    let released = false;
-    try {
-      let readyResolve: (() => void) | undefined;
-      const ready = new Promise<void>((r) => (readyResolve = r));
-      const childPromise = spawnNative(box, ["--snapshot", "s.json", "--now", NOW], () =>
-        readyResolve?.(),
-      );
-      await ready;
-      // Give the child past checkAhead so it is blocked inside holdLockDb.
-      await delay(250);
-      writeFileSync(box.stateFile, mutatedContent);
-      lock.release();
-      released = true;
-      const res = await childPromise;
-      check(res, box);
-    } finally {
-      if (!released) lock.release();
-    }
+    const [res] = await withBarrier(
+      box,
+      () => [startNative(box, ["--snapshot", "s.json", "--now", NOW])] as const,
+      () => writeFileSync(box.stateFile, mutatedContent),
+    );
+    check(res, box);
   } finally {
     box.cleanup();
   }
 }
 
 await test("3. mid-call state mutation: UTF-8 merges natively, unmodelled defers, corrupt exits 1", async () => {
-  // 3a: valid UTF-8 written between checkAhead and holdLockDb -> merged natively (never exit 1).
   const utf8Key = '["owner-é", "t-日本"]';
   await runMidCallMutation(
     JSON.stringify({ days: { [utf8Key]: "2026-03-04" }, observed_at: NOW, alerts: [] }) + "\n",
     (res, box) => {
-      assert.equal(res.status, "handled", `UTF-8 mid-call: ${JSON.stringify(res)}`);
-      assert.equal(res.exitCode, 0, res.stdout);
+      assertHandled0(res, "UTF-8 mid-call: ");
       const days = readDays(box.stateFile);
       assert.equal(days[utf8Key], "2026-03-04");
       assert.equal(days['["owner-a", "t-a"]'], "2026-03-04");
     },
   );
 
-  // 3b: valid JSON with integer-index key -> releases lock and defers cleanly (never exit 1 or writeGuard).
-  await runMidCallMutation(
-    JSON.stringify({ days: { "0": "2026-03-04" }, observed_at: NOW, alerts: [] }) + "\n",
-    (res, box) => {
-      assert.equal(res.status, "defer", `unmodelled mid-call: ${JSON.stringify(res)}`);
-      assert.equal(res.guard, undefined, "must not write before deferring");
-      // Lock was released cleanly so another caller can acquire it immediately.
-      const reacquired = holdLockDb(box.stateFile + ".lock.sqlite");
-      reacquired.release();
-    },
-  );
+  const deferPayloads: readonly [string, string][] = [
+    ["index key", JSON.stringify({ days: { "0": "2026-03-04" }, observed_at: NOW, alerts: [] })],
+    [
+      "lone surrogate",
+      `{"days": {"\\ud800": "2026-03-04"}, "observed_at": "${NOW}", "alerts": []}`,
+    ],
+    ["NaN", `{"days": {}, "n": NaN, "observed_at": "${NOW}", "alerts": []}`],
+    ["Infinity", `{"days": {}, "n": Infinity, "observed_at": "${NOW}", "alerts": []}`],
+    ["-Infinity", `{"days": {}, "n": -Infinity, "observed_at": "${NOW}", "alerts": []}`],
+  ];
+  for (const [label, payload] of deferPayloads) {
+    await runMidCallMutation(payload + "\n", (res, box) => {
+      assert.equal(res.status, "defer", `${label} mid-call: ${JSON.stringify(res)}`);
+      assert.equal(res.guard, undefined, `${label}: must not write before deferring`);
+      holdLockDb(box.stateFile + ".lock.sqlite").release();
+    });
+  }
 
-  // 3b2: lone surrogate in days key -> releases lock and defers cleanly (never exit 1 or writeGuard).
-  await runMidCallMutation(
-    '{"days": {"\\ud800": "2026-03-04"}, "observed_at": "' + NOW + '", "alerts": []}\n',
-    (res, box) => {
-      assert.equal(res.status, "defer", `lone surrogate mid-call: ${JSON.stringify(res)}`);
-      assert.equal(res.guard, undefined, "must not write before deferring");
-      const reacquired = holdLockDb(box.stateFile + ".lock.sqlite");
-      reacquired.release();
-    },
-  );
-
-  // 3c: corrupt JSON written between checkAhead and holdLockDb -> exits 1 without clobbering file.
   await runMidCallMutation("{", (res, box) => {
     assert.equal(res.status, "handled", `corrupt mid-call: ${JSON.stringify(res)}`);
     assert.equal(res.exitCode, 1, res.stdout);
@@ -389,34 +403,55 @@ await test("3. mid-call state mutation: UTF-8 merges natively, unmodelled defers
   });
 });
 
-await test("4. concurrent orch tick and entry.ts supervise stay valid and subsequent supervise dedups", async () => {
-  for (let trial = 0; trial < 3; trial++) {
-    const box = makeBox({
-      plans: {
-        "pa.md": planMd("owner-a", "a-1", "t-a"),
-        "pb.md": planMd("owner-b", "b-1", "t-b"),
-      },
-      threads: [stalled("t-a"), stalled("t-b")],
+const supArgs = (box: Box): string[] => {
+  const supAssets = join(box.root, "sup-assets.yaml");
+  writeFileSync(supAssets, SUP_ASSETS);
+  return [
+    supEntry,
+    "supervise",
+    "--plans-dir",
+    box.plans,
+    "--snapshot",
+    join(box.cwd, "s.json"),
+    "--assets",
+    supAssets,
+    "--now",
+    NOW,
+  ];
+};
+
+await test("4. supervise honors tick claims without local state, and concurrent tick + supervise stay valid", async () => {
+  // 4a: tick claims first; supervise without .conversations.local.json must emit 0 envelopes.
+  const seqBox = makeBox({ plans: twoPlans(), threads: [stalled("t-a"), stalled("t-b")] });
+  try {
+    assertHandled0(await startNative(seqBox, ["--snapshot", "s.json", "--now", NOW]).done);
+    assert.equal(existsSync(join(seqBox.plans, ".conversations.local.json")), false);
+    const sup = spawnSync(process.execPath, supArgs(seqBox), {
+      cwd: seqBox.cwd,
+      env: { ...seqBox.env, AO_FLEET_SUPERVISOR: "on" },
+      encoding: "utf8",
+      timeout: 15_000,
     });
+    assert.equal(sup.status, 0, sup.stderr);
+    assert.equal(sup.stderr.includes("error:"), false, sup.stderr);
+    assert.equal(existsSync(join(seqBox.plans, ".supervision.index.json")), true);
+    assert.equal(sup.stdout, "", `supervise ignored .conversations.tick.json: ${sup.stdout}`);
+  } finally {
+    seqBox.cleanup();
+  }
+
+  // 4b: concurrent orch tick and entry.ts supervise stay valid without torn reads or crashes.
+  for (let trial = 0; trial < 3; trial++) {
+    const box = makeBox({ plans: twoPlans(), threads: [stalled("t-a"), stalled("t-b")] });
     try {
-      const supArgs = [
-        supEntry,
-        "supervise",
-        "--plans-dir",
-        box.plans,
-        "--snapshot",
-        join(box.cwd, "s.json"),
-        "--assets",
-        box.assets,
-        "--now",
-        NOW,
-      ];
       const [tickRes, supRes] = await Promise.all([
-        spawnNative(box, ["--snapshot", "s.json", "--now", NOW]),
-        runChild(process.execPath, supArgs, box.cwd, box.env),
+        startNative(box, ["--snapshot", "s.json", "--now", NOW]).done,
+        startChild(process.execPath, supArgs(box), box.cwd, {
+          ...box.env,
+          AO_FLEET_SUPERVISOR: "on",
+        }).done,
       ]);
-      assert.equal(tickRes.status, "handled", JSON.stringify(tickRes));
-      assert.equal(tickRes.exitCode, 0, tickRes.stderr);
+      assertHandled0(tickRes);
       assert.equal(supRes.code, 0, supRes.stderr);
       assert.equal(supRes.stderr.includes("error:"), false, supRes.stderr);
       const days = readDays(box.stateFile);
@@ -424,70 +459,31 @@ await test("4. concurrent orch tick and entry.ts supervise stay valid and subseq
       assert.equal(days['["owner-b", "t-b"]'], "2026-03-04");
       const localState = join(box.plans, ".conversations.local.json");
       if (existsSync(localState)) JSON.parse(readFileSync(localState, "utf8"));
-
-      // Subsequent supervise run must honor days claimed by orch tick (0 duplicate envelopes).
-      const follow = spawnSync(process.execPath, supArgs, {
-        cwd: box.cwd,
-        env: box.env,
-        encoding: "utf8",
-        timeout: 15_000,
-      });
-      assert.equal(follow.status, 0, follow.stderr);
-      assert.equal(follow.stdout, "", `trial ${trial}: expected 0 envelopes on follow-up`);
     } finally {
       box.cleanup();
     }
   }
 });
 
-await test("5. claim lock releases before ledger append and ledger errors never corrupt or defer", async () => {
+await test("5. claim lock releases before ledger append, and RLIMIT_FSIZE / unwritable ledger never defer", async () => {
   // 5a: sibling tick completes immediately while ledger write lock is held by another writer.
-  const box = makeBox({
-    plans: {
-      "pa.md": planMd("owner-a", "a-1", "t-a"),
-      "pb.md": planMd("owner-b", "b-1", "t-b"),
-    },
-    threads: [stalled("t-a"), healthy("t-b")],
-  });
+  const box = makeBox({ plans: twoPlans(), threads: [stalled("t-a"), healthy("t-b")] });
   try {
     const ledgerLock = holdLockDb(box.ledger + LEDGER_LOCK);
     let released = false;
     try {
-      const tickA = spawnNative(box, ["--snapshot", "s.json", "--mine", "owner-a", "--now", NOW]);
-      const written = await waitForFile(box.stateFile, "owner-a", 10_000);
-      assert.equal(written, true, "tickA did not write claim state while ledger lock held");
-
+      const tickA = startNative(box, ["--snapshot", "s.json", "--mine", "owner-a", "--now", NOW]);
+      assert.equal(await waitForFile(box.stateFile, "owner-a", 10_000), true);
       const tickB = spawnSync(
         process.execPath,
-        [
-          "--input-type=module",
-          "-e",
-          nativeDriver,
-          box.assets,
-          box.home,
-          "--snapshot",
-          "s.json",
-          "--mine",
-          "owner-b",
-          "--now",
-          NOW,
-        ],
+        nativeArgs(box, ["--snapshot", "s.json", "--mine", "owner-b", "--now", NOW]),
         { cwd: box.cwd, env: box.env, encoding: "utf8", timeout: 5_000 },
       );
-      assert.equal(
-        tickB.status,
-        0,
-        `sibling tick blocked while ledger lock held: status=${tickB.status} err=${tickB.error?.message}`,
-      );
-      const resB = JSON.parse(tickB.stdout) as NativeProcResult;
-      assert.equal(resB.status, "handled", JSON.stringify(resB));
-      assert.equal(resB.exitCode, 0);
-
+      assert.equal(tickB.status, 0, `sibling blocked: ${tickB.error?.message}`);
+      assertHandled0(JSON.parse(tickB.stdout) as NativeProcResult);
       ledgerLock.release();
       released = true;
-      const resA = await tickA;
-      assert.equal(resA.status, "handled", JSON.stringify(resA));
-      assert.equal(resA.exitCode, 0);
+      assertHandled0(await tickA.done);
       assert.equal(readLedgerRows(box.ledger).length, 1);
     } finally {
       if (!released) ledgerLock.release();
@@ -496,29 +492,48 @@ await test("5. claim lock releases before ledger append and ledger errors never 
     box.cleanup();
   }
 
-  // 5b: unwritable ledger warns and exits 0 without corrupting state or deferring post-write.
+  // 5b: RLIMIT_FSIZE fails appendBestEffort after claim state is written -> warns, exits 0, no defer.
+  const pad = `{"event":"note","ts":"2026-03-04T00:00:00+00:00","note":"${"x".repeat(1900)}"}\n`;
+  const fsizeBox = makeBox({ plans: singlePlan(), threads: [stalled("t-a")], ledgerText: pad });
+  try {
+    const limit = Buffer.byteLength(pad) + 16;
+    const raw = spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        `import os,resource,sys;resource.setrlimit(resource.RLIMIT_FSIZE,(${limit},${limit}));os.execvpe(sys.argv[1],sys.argv[1:],os.environ)`,
+        process.execPath,
+        ...nativeArgs(fsizeBox, ["--snapshot", "s.json", "--now", NOW]),
+      ],
+      { cwd: fsizeBox.cwd, env: fsizeBox.env, encoding: "utf8", timeout: 15_000 },
+    );
+    assert.equal(raw.status, 0, raw.stderr);
+    const res = JSON.parse(raw.stdout) as NativeProcResult;
+    assertHandled0(res);
+    assert.equal(
+      (res.stdout ?? "").includes("note: quality claim telemetry could not be written"),
+      true,
+    );
+    assert.equal(readDays(fsizeBox.stateFile)['["owner-a", "t-a"]'], "2026-03-04");
+  } finally {
+    fsizeBox.cleanup();
+  }
+
+  // 5c: unwritable ledger warns and exits 0 without corrupting state or deferring post-write.
   if ((process.getuid?.() ?? 0) !== 0) {
-    const roBox = makeBox({
-      plans: { "pa.md": planMd("owner-a", "a-1", "t-a") },
-      threads: [stalled("t-a")],
-    });
+    const roBox = makeBox({ plans: singlePlan(), threads: [stalled("t-a")] });
     try {
-      writeFileSync(roBox.ledger, "");
       chmodSync(roBox.ledger, 0o444);
-      const res = await spawnNative(roBox, ["--snapshot", "s.json", "--now", NOW]);
-      assert.equal(res.status, "handled", JSON.stringify(res));
-      assert.equal(res.exitCode, 0);
+      const res = await startNative(roBox, ["--snapshot", "s.json", "--now", NOW]).done;
+      assertHandled0(res);
       assert.equal(
         (res.stdout ?? "").includes("note: quality claim telemetry could not be written"),
         true,
       );
       assert.equal(readDays(roBox.stateFile)['["owner-a", "t-a"]'], "2026-03-04");
     } finally {
-      try {
-        chmodSync(roBox.ledger, 0o644);
-      } catch {
-        // cleanup removes dir
-      }
+      chmodSync(roBox.ledger, 0o644);
       roBox.cleanup();
     }
   }

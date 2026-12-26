@@ -273,6 +273,12 @@ const cases: Case[] = [
   tick("state with a float", ["--snapshot", "s.json", ...NOW], {
     ...withState('{"days": {}, "n": 1.5}', { mutates: true }),
   }),
+  tick("state with an oversized integer", ["--snapshot", "s.json", ...NOW], {
+    ...withState(`{"days": {}, "n": ${"9".repeat(4500)}}`, { defers: true }),
+  }),
+  tick("state nested deeper than 100", ["--snapshot", "s.json", ...NOW], {
+    ...withState(`{"days": {}, "n": ${"[".repeat(120)}${"]".repeat(120)}}`, { defers: true }),
+  }),
   tick("state that is a link", ["--snapshot", "s.json", ...NOW], {
     ...defers({
       homeLinks: { ["plans/" + STATE]: "elsewhere" },

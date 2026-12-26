@@ -12,6 +12,9 @@ import { dump, isMap, own } from "./listing.ts";
 
 export const STATE = ".conversations.tick.json";
 const READ_MAX = 1024 * 1024;
+const MAX_DEPTH = 100;
+const MAX_INT_DIGITS = 4300;
+const NUMBER_CHARS = "0123456789+-.eE";
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
 const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
@@ -97,6 +100,75 @@ export function clock(parsed: Parsed, vars: NodeJS.ProcessEnv): Time {
   };
 }
 
+function scanNumberEnd(text: string, start: number): number {
+  let end = start + 1;
+  while (end < text.length && NUMBER_CHARS.includes(text.charAt(end))) end++;
+  const token = text.slice(start, end);
+  const digits = token.length - (token.startsWith("-") ? 1 : 0);
+  if (
+    !token.includes(".") &&
+    !token.includes("e") &&
+    !token.includes("E") &&
+    digits > MAX_INT_DIGITS
+  )
+    deferNow("conversation state needs Python");
+  return end - 1;
+}
+
+/** Defer on JSON Python may reject (int > 4300 digits, depth > 100); floats stay native. */
+function checkClaimJson(text: string): void {
+  let depth = 0;
+  for (let at = 0, quoted = false; at < text.length; at++) {
+    const ch = text.charAt(at);
+    if (quoted) {
+      if (ch === "\\") at++;
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') quoted = true;
+    else if (ch === "[" || ch === "{") {
+      if (++depth > MAX_DEPTH) deferNow("conversation state needs Python");
+    } else if (ch === "]" || ch === "}") depth--;
+    else if (ch === "-" || (ch >= "0" && ch <= "9")) at = scanNumberEnd(text, at);
+  }
+}
+
+/** True when `text` is valid Python JSON whose only JS syntax failure is NaN / ±Infinity. */
+function hasPythonConstant(text: string): boolean {
+  let out = "";
+  let replaced = false;
+  for (let at = 0, quoted = false; at < text.length; at++) {
+    const ch = text.charAt(at);
+    if (quoted) {
+      out += ch;
+      if (ch === "\\" && at + 1 < text.length) out += text.charAt(++at);
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') {
+      quoted = true;
+      out += ch;
+    } else if (text.startsWith("-Infinity", at)) {
+      out += "0";
+      at += 8;
+      replaced = true;
+    } else if (text.startsWith("Infinity", at)) {
+      out += "0";
+      at += 7;
+      replaced = true;
+    } else if (text.startsWith("NaN", at)) {
+      out += "0";
+      at += 2;
+      replaced = true;
+    } else {
+      out += ch;
+    }
+  }
+  if (!replaced) return false;
+  try {
+    JSON.parse(out);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function readClaimState(path: string): unknown {
   let fd: number;
   try {
@@ -126,10 +198,23 @@ function readClaimState(path: string): unknown {
   } finally {
     closeSync(fd);
   }
+  let text: string;
   try {
-    return JSON.parse(utf8.decode(bytes)) as unknown;
+    text = utf8.decode(bytes);
   } catch {
-    throw new StateError("invalid state JSON");
+    throw new StateError("invalid state UTF-8");
+  }
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    checkClaimJson(text);
+    return parsed;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      if (hasPythonConstant(text)) deferNow("conversation state needs Python");
+      throw new StateError("invalid state JSON");
+    }
+    if (error instanceof RangeError) deferNow("conversation state needs Python");
+    throw error;
   }
 }
 
