@@ -18,7 +18,7 @@ export function planGate(host: SelectHost, ref: string, repo: string): () => voi
   };
   if (journal.readFile(index).kind === "absent") return verify;
   if (realpathSync.native(ledger) !== ledger) deferNow("redirected plan ledger");
-  requireNoPendingGate(journal, ledger, ref, () => repo, true);
+  requireNoPendingGate(journal, ledger, ref, () => repo);
   return () => {
     boundedLock(30).lock(gatesLockPath(index), () => {
       verify();

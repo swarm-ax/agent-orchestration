@@ -10,9 +10,10 @@ import { repoNamer, requireRoot } from "./record-identity.ts";
 import { selectAncestors } from "./select-ancestors.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferPlanChain, type Item, itemOf, transferTip } from "./select-subject.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { deferNow, type RoutingEnv, type SelectContext } from "./types.ts";
 
 export type HeldCall = {
+  context?: SelectContext;
   range?: { final: boolean } | undefined;
   checkedPlan?: string;
   ref: string;
@@ -70,7 +71,9 @@ function capHold(
     own,
     checkout,
     range,
+    current_harness,
   }: {
+    current_harness: string;
     ref: string;
     repo: string;
     own: boolean;
@@ -102,11 +105,12 @@ function capHold(
   });
   const reached = capped(budgetRows(rounds, ref), { repo, ref }, options);
   if (range?.final === true && unclaimed(caps)) return undefined;
-  if (caps.length > 0) return capAction({ ref }, ref, repo, { on_cap: "final-review" }, checkout);
+  if (caps.length > 0)
+    return capAction({ ref, current_harness }, ref, repo, { on_cap: "final-review" }, checkout);
   if (!reached && range?.final !== true) return undefined;
   if (!ON_CAP.has(options.on_cap)) deferNow("on_cap needs Python");
   const canonical = rounds.at(-1)?.get("ref") ?? ref;
-  return capAction({ ref }, canonical, repo, { on_cap: options.on_cap }, checkout);
+  return capAction({ ref, current_harness }, canonical, repo, { on_cap: options.on_cap }, checkout);
 }
 
 function requireSayableRounds(own: boolean, kind: unknown, other: boolean): void {
@@ -186,7 +190,14 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
   requireSayableRounds(rounds.length > 0, kind, other);
   const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
   const shadowed = round ? true : undefined;
-  const scope = { ref, repo, own, range: call.range, checkout: inside ? root : undefined };
+  const scope = {
+    ref,
+    repo,
+    own,
+    range: call.range,
+    current_harness: call.context?.actionHarness ?? "",
+    checkout: inside ? root : undefined,
+  };
   const hold = capHold(rounds, caps, host, { ...env, repoRoot: root }, scope);
   // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
   if (hold === undefined && external === "unverified") requireUnmarked(rounds.length);

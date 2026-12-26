@@ -14,8 +14,11 @@ import {
   checkedDiscoveryPairs,
   commitSelectDiscovery,
   offeredPairs,
+  offerReader,
+  eligiblePairs,
   requireEmptySandbox,
   selectJournal,
+  selectContext,
   stageSelectDiscovery,
   type CrossFamilyC6Context,
   type SelectInputs,
@@ -31,6 +34,7 @@ import {
   guarded,
   handled,
   isFinished,
+  type SelectContext,
   type RoutingEnv,
   type RoutingResult,
 } from "./types.ts";
@@ -77,7 +81,7 @@ const SELECT: Spec = {
   required: [],
 };
 
-/** Flags that only the reviewer call of an item answers: it reads history, plans and receipts. */
+/** Flags that require item history, checkout validation or receipts. */
 const ITEM = ["--ref", "--repo", "--repo-dir", "--run-id"];
 
 /** The role's own refusals, in `_eval_selection`'s order: the error line and the next step. */
@@ -118,7 +122,7 @@ function roleRefusal(flags: Flags, effective: string): [string, string] | undefi
 /** The flags of a tracked item call, when nothing in them is for Python to refuse or rank another way. */
 function itemCall(
   flags: Flags,
-  { pairs, discovery, inputs, range }: Offers,
+  { pairs, discovery, inputs, range, context }: Offers,
 ): ReviewerCall | undefined {
   const role = text(flags, "--role");
   const ref = text(flags, "--ref");
@@ -126,6 +130,7 @@ function itemCall(
     range,
     explicit: role !== "",
     available: pairs,
+    context,
     discovery,
     inputs: inputs ?? deferNow("missing select inputs"),
     implementer: text(flags, "--implementer"),
@@ -142,7 +147,7 @@ function itemCall(
   const otherRanking = ["--phase", "--current", "--coordination"].some((name) => flags.has(name));
   const offered = pairs.length > 0 && badPairs([...pairs]).length === 0;
   if (!levelled || !offered || otherRanking || ref.trim() === "") return;
-  if (trackedForm(flags, call)) return { ...call, trackedImplementer: true };
+  if (trackedForm(flags)) return { ...call, trackedImplementer: true };
   return reviews ? call : undefined;
 }
 
@@ -159,15 +164,15 @@ function selectItem(
   const call = itemCall(flags, resolved);
   if (call === undefined || !assetsPresent(env) || env.repoRoot === "")
     return deferNow(`${name} needs Python`);
-  let note = resolved.offlineNote;
   const refresh = (): { call: ReviewerCall } | { done: RoutingResult } => {
     const next = resolveSelectOffers(flags, request, env);
     if ("held" in next) {
+      resolved.context.note = "";
       if (next.missingCache && !flags.has("--available") && env.env.AO_OFFLINE !== "1")
         return { done: deferNow("item selection needs discovery refresh") };
       return { done: next.held };
     }
-    note = next.offlineNote;
+    resolved.context = next.context;
     const nextCall = itemCall(flags, next);
     if (nextCall === undefined || !assetsPresent(env) || env.repoRoot === "")
       return { done: deferNow(`${name} needs Python`) };
@@ -175,7 +180,7 @@ function selectItem(
   };
   try {
     const initial = resolved.c6 !== undefined ? { ...call, c6: resolved.c6 } : call;
-    return withOfflineNote(selectReviewer(initial, env, refresh), note);
+    return selectReviewer(initial, env, refresh);
   } catch (error) {
     if (isFinished(error)) throw error;
     // The plan and ledger readers end a call with another deferral than `guarded` catches.
@@ -183,30 +188,14 @@ function selectItem(
   }
 }
 
-const offerReader = (inputs: SelectInputs | undefined) =>
-  inputs === undefined
-    ? undefined
-    : (file: string): Buffer | undefined => {
-        const bytes = inputs.bytes(file);
-        inputs.check();
-        return bytes;
-      };
-
 type SelectRequest = { argv: readonly string[]; excluded: readonly string[] };
-
-/** Python validates the whole discovery list and filters by exact dispatch spelling. */
-function eligiblePairs(discovery: string[], excluded: readonly string[]): string[] {
-  if (!excluded.length || badPairs(discovery).length) return discovery;
-  const skipped = new Set(excluded);
-  return discovery.filter((pair) => !skipped.has(pair.slice(0, pair.indexOf(":"))));
-}
 
 type Offers = {
   range: ReviewerCall["range"];
   pairs: string[];
   discovery: string[];
   inputs: SelectInputs | undefined;
-  offlineNote: string;
+  context: SelectContext;
   c6?: CrossFamilyC6Context | undefined;
 };
 
@@ -241,8 +230,9 @@ function resolveSelectOffers(
       "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
     );
   const range = reviewRangeFlags(flags);
+  const source = { capabilities: false };
   const discovery = explicit
-    ? offeredPairs(text(flags, "--available"), env, "select", offerReader(inputs))
+    ? offeredPairs(text(flags, "--available"), env, "select", offerReader(inputs), source)
     : admitted.kind === "admitted" && admitted.pairs !== undefined
       ? checkedDiscoveryPairs(admitted.pairs)
       : [];
@@ -260,13 +250,21 @@ function resolveSelectOffers(
     range,
     discovery,
     inputs,
-    offlineNote: admitted.kind === "admitted" ? (admitted.offlineNote ?? "") : "",
+    context: selectContext(admitted, source.capabilities, env.env),
     c6,
   };
 }
 
-function withOfflineNote(res: RoutingResult, note: string): RoutingResult {
-  return note !== "" && res.kind === "handled" && res.exitCode === 0
+function selectWithOffers(
+  flags: Flags,
+  request: SelectRequest,
+  resolved: Offers,
+  env: RoutingEnv,
+): RoutingResult {
+  const res = guarded(() => evaluateSelection(flags, request, resolved, env));
+  // A bounded retry may have replaced the context. Never print a note on defer.
+  const { note } = resolved.context;
+  return note !== "" && res.kind === "handled"
     ? { kind: "handled", exitCode: res.exitCode, stdout: res.stdout, stderr: note + res.stderr }
     : res;
 }
@@ -312,18 +310,26 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
   });
 }
 
-function selectWithOffers(
+// Without a ref or run ID there is no cap, gate or receipt to scope to a repository.
+function itemFlag(flags: Flags, env: RoutingEnv): string | undefined {
+  const item = ITEM.find((name) => flags.has(name));
+  if (item === undefined || flags.has("--ref") || flags.has("--run-id")) return item;
+  if (env.repoRoot === "" || text(flags, "--role") === "orchestrator")
+    deferNow(`${item} needs Python`);
+  return undefined;
+}
+
+function evaluateSelection(
   flags: Flags,
   request: SelectRequest,
   resolved: Offers,
   env: RoutingEnv,
 ): RoutingResult {
-  const { pairs, offlineNote } = resolved;
+  const { pairs } = resolved;
   const phased = ["--phase", "--current"].some((key) => flags.has(key));
-  if (IMPLEMENTER.some((key) => flags.has(key)))
-    return withOfflineNote(implementerForm(flags, pairs, env), offlineNote);
+  if (IMPLEMENTER.some((key) => flags.has(key))) return implementerForm(flags, pairs, env);
   if (flags.has("--ui")) deferNow("--ui needs Python");
-  const item = ITEM.find((name) => flags.has(name));
+  const item = itemFlag(flags, env);
   if (item !== undefined) return selectItem(item, flags, request, resolved, env);
   // Python reads the rubric before any of these, and refuses a bad one first.
   if (flags.has("--rubric")) deferNow("a rubric needs Python");
@@ -364,32 +370,26 @@ function selectWithOffers(
   if (refused !== undefined) return stop(1, ...refused);
   if (role === "orchestrator") {
     if (!present || phased) return deferNow("ranking needs assets alone");
-    return withOfflineNote(
-      selectLadder(
-        {
-          coordination: text(flags, "--coordination"),
-          ignored: ["--complexity", "--risk"].filter((name) => text(flags, name) !== ""),
-          pairs,
-        },
-        env,
-      ),
-      offlineNote,
+    return selectLadder(
+      {
+        coordination: text(flags, "--coordination"),
+        ignored: ["--complexity", "--risk"].filter((name) => text(flags, name) !== ""),
+        pairs,
+      },
+      env,
     );
   }
   if (!present || phased || flags.has("--coordination"))
     return deferNow("ranking needs assets alone");
-  return withOfflineNote(
-    selectRanked(
-      {
-        role: effective,
-        explicit: role !== "",
-        implementer,
-        complexity: text(flags, "--complexity"),
-        risk: text(flags, "--risk"),
-        pairs,
-      },
-      env,
-    ),
-    offlineNote,
+  return selectRanked(
+    {
+      role: effective,
+      explicit: role !== "",
+      implementer,
+      complexity: text(flags, "--complexity"),
+      risk: text(flags, "--risk"),
+      pairs,
+    },
+    env,
   );
 }

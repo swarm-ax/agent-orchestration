@@ -8,10 +8,11 @@ import type { Row } from "../commands/review/projection.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { ReviewRange } from "./argv.ts";
-import { deferNow } from "./types.ts";
+import { deferNow, type SelectContext } from "./types.ts";
 
 /** What the record reads of the call. */
 export type RecordedCall = {
+  context?: SelectContext;
   range?: ReviewRange | undefined;
   trackedImplementer?: true;
   complexity: string;
@@ -155,7 +156,7 @@ export function boundAction(action: string, run: string, call?: RecordedCall): s
     const dir =
       call.repoDir !== undefined && call.repoDir !== "" ? ["--repo-dir", call.repoDir] : [];
     const bind = orchCommand(
-      { ref: call.ref },
+      { ref: call.ref, current_harness: call.context?.actionHarness ?? "" },
       "dispatch-check",
       [
         "--final-review",

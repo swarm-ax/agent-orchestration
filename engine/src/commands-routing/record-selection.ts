@@ -4,12 +4,12 @@ import { resolve } from "node:path";
 import process from "node:process";
 
 import { localStamp } from "../commands/ledger/clock.ts";
+import { planGate } from "./plan-gate.ts";
 import { identityOf, repoNamer, requireRoot } from "./record-identity.ts";
 import { boundAction, floorRow, receiptRow } from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
-import { ledgerOf, requireNoPendingGate, runInputs } from "./record-state.ts";
+import { ledgerOf, requireNoPendingGate, runInputs, type SelectHost } from "./record-state.ts";
 import { append } from "./record-write.ts";
-import type { SelectHost } from "./select-host.ts";
 import { selectInvalidates, type SelectTailContext } from "./select-tail.ts";
 import { deferNow, isConflict, type RoutingEnv } from "./types.ts";
 
@@ -30,8 +30,15 @@ function write(
   const where = { cwd: resolve(env.cwd, call.repoDir ?? ""), env: env.env };
   if ((call.repoDir ?? "") !== "") requireRoot(where);
   const named = repoNamer(host.assets, where);
-  const repo = named(call.repo ?? "");
   if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
+  // record_floor only applies to reviewers. An unbound implementer still passes its gate.
+  if (call.trackedImplementer && runId === undefined) {
+    const pass = planGate(host, call.ref, named(""));
+    if (!host.journal.verify()) deferNow("implementer selection inputs changed");
+    pass();
+    return { action: pick.action };
+  }
+  const repo = named(call.repo ?? "");
   const identity = identityOf(call.ref, repo, host.assets, { ...env, cwd: where.cwd });
   const now = localStamp(new Date(host.now.ms));
   const stamp = { now, repo, identity, shadowed: pick.shadowed === true };
@@ -68,7 +75,7 @@ function write(
   return { action };
 }
 
-/** `receipts.record` with a run ID, else `record_floor`. */
+/** `receipts.record` with a run ID, else `record_floor` for reviewers only. */
 export function recordSelection(
   call: RecordedCall,
   host: SelectHost,

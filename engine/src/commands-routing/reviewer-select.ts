@@ -21,6 +21,7 @@ import {
   deferNow,
   handled,
   isConflict,
+  type SelectContext,
   type RoutingEnv,
   type RoutingResult,
 } from "./types.ts";
@@ -30,6 +31,7 @@ export type ReviewerCall = {
   /** An explicit reviewer role adds the report contract. */
   explicit: boolean;
   trackedImplementer?: true;
+  context: SelectContext;
   available: readonly string[];
   discovery?: readonly string[];
   inputs: SelectInputs;
@@ -62,7 +64,9 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   }
   const call = prepared.filter();
   runInputs(call, host);
-  const pick = call.trackedImplementer ? rankTracked(call, host, env) : rankReviewer(call, host);
+  const pick = call.trackedImplementer
+    ? rankTracked(call, host, call.context.harness)
+    : rankReviewer(call, host);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call);
     if (c6Hold !== undefined) {

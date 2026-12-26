@@ -41,6 +41,7 @@ type Example = {
   race?: boolean;
   implicit?: boolean;
   named?: boolean;
+  cached?: boolean;
   exit?: number;
 };
 function checkout(b: Box, spec: Example) {
@@ -82,6 +83,13 @@ function checkEmergency(spec: Example, expected: ReturnType<typeof taken>) {
     }
   }
 }
+function availableArgs({ cached, emergency }: Example): string[] {
+  if (cached === true) return [];
+  return [
+    "--available",
+    emergency ? "claude:claude-opus-5-5," + emergency.provider + ":gpt-6-3-astra" : offers,
+  ];
+}
 function exercise(b: Box, spec: Example) {
   const { base, head } = checkout(b, spec);
   const { ref_identity } = provenRound(0);
@@ -113,8 +121,7 @@ function exercise(b: Box, spec: Example) {
     "trivial",
     "--risk",
     spec.risk ?? "low",
-    "--available",
-    grant ? "claude:claude-opus-5-5," + grant.provider + ":gpt-6-3-astra" : offers,
+    ...availableArgs(spec),
     "--base",
     base,
     "--head",
@@ -125,7 +132,9 @@ function exercise(b: Box, spec: Example) {
       : ["--run-id", spec.named === true ? "review-" + head + "-1" : "turn-1"]),
     ...(spec.extra ?? []),
   ];
-  const p = pythonSelect(b, args);
+  if (spec.cached === true)
+    b.env.env = { ...b.env.env, AO_ENGINE: "ts", T3CODE_THREAD_ID: undefined, CLAUDECODE: "1" };
+  const p = pythonSelect(b, args, spec.cached);
   assert.equal(
     p.status,
     spec.exit ?? (spec.final === "reserved" || spec.final === "absent" ? 3 : 0),
@@ -152,6 +161,12 @@ function exercise(b: Box, spec: Example) {
   );
 }
 const examples: Example[] = [
+  {
+    name: "cached final review",
+    final: "open",
+    cached: true,
+    marker: "orch.py --harness claude dispatch-check --final-review",
+  },
   { name: "ordinary range" },
   {
     name: "semicolon in parenthesized glob requires independent review",

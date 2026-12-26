@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { RoutingEnv } from "../../src/commands-routing/entry.ts";
 import { tryLoadAssetsMap } from "../../src/host/discovery-guard.ts";
 import { buildDiscoveryCache, writeDiscoveryCache } from "../../src/host/discovery.ts";
+import { prepareBridgeArgv } from "../../src/slice-router/bridge-discovery.ts";
 import { resetWrite } from "../../src/slice-router/wrote.ts";
 export const jsonLine = (row: Record<string, unknown>): string => `${JSON.stringify(row)}\n`;
 export const provenRound = (
@@ -56,6 +57,7 @@ export function createBox(setup: { rawLedger: string }): Box {
     AGENT_ORCHESTRATION_ASSETS: assetsPath,
     LANG: "C.UTF-8",
     PYTHONDONTWRITEBYTECODE: "1",
+    AO_NO_DAEMON: "1",
     AO_HOST_ID: "test-host",
     GIT_CONFIG_NOSYSTEM: "1",
   };
@@ -96,13 +98,16 @@ export function fixture(run: (box: Box, cache: string) => void, capped = false):
     resetWrite();
     run(b, cache);
   } finally {
-    rmSync(b.root, { recursive: true, force: true });
+    rmSync(b.root, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
-export function pythonSelect(b: Box, args: string[]): SpawnSyncReturns<string> {
-  const r = spawnSync("python3", ["-I", "-B", orch, "select", ...args], {
+export function pythonSelect(b: Box, args: string[], bridge = false): SpawnSyncReturns<string> {
+  const command = ["select", ...args];
+  const prepared = bridge ? prepareBridgeArgv(command, { env: b.env.env, cwd: b.work }) : undefined;
+  if (prepared) assert.equal(prepared.status, "run");
+  const r = spawnSync("python3", ["-I", "-B", orch, ...(prepared?.argv ?? command)], {
     cwd: b.work,
     env: b.env.env,
     encoding: "utf8",
