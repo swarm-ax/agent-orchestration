@@ -1,5 +1,24 @@
 # Orchestrator changelog
 
+## 0.146.3
+
+- Keep earlier reviews and findings in scope when Git refs change while a review waits for the lock and the ledger starts with another project's row. Receipt checks also use the command's project (#2128).
+- Compose Node landing checks with typed target policy and record reviewed direct merges in the ledger's private lineage database. A storage failure leaves the successful merge intact (Part of #617).
+- Evaluate native exhaust selection redirects against the prospective quota or capacity state and record supported resume follow-ups atomically with quota updates.
+- Preserve and validate the original selection arguments in native failure handling so provider switches print the same retry command and record the same refusal as Python.
+- Port follow-up listing, readiness, stale inspection and archive restoration to the engine, with Python parity checked before router activation.
+- Run `status <provider> ok|low` in the TypeScript engine and native binary when the runtime is set to `ts` (#618).
+- Set `AO_ASSETS_LOCK_WAIT_SECONDS` to a positive duration with millisecond precision to override the 15-second `status` lock wait.
+- Add engine quota samplers for Codex rollout logs and Antigravity usage output.
+- Add the engine's Claude OAuth quota sampler and throttled quota history writer.
+- Connect the engine's built-in quota samplers, history writer, and capability report behind the probe command entry point. CLI routing remains unchanged.
+- Record fixed native defer reasons and the `--executed-model` flag name in engine call telemetry (Part of #618).
+- Verify supported file observations for dispatch receipts in the native engine, including T3 worker and turn IDs (Part of #618).
+- Compare implementer outcomes by model, provider, effort, complexity and risk in the TypeScript engine for parity-checked read-only ledgers with a pinned clock and disabled ledger cache (Part of #618).
+- Native `select` ranks standard, low-risk implementers for plan items, stacked conversations and UI work with a preferred family when all offers qualify.
+- Pin the verified engine 0.146.2 binaries and Node 26 bundle.
+- Run validated Python test selectors directly in local unit shard runs and reduce the CPU contention of local test, lint, and gate fuzz workers. CI keeps its existing shard commands and concurrency.
+
 ## 0.146.2
 
 - Capture harness model discovery from Codex, configured local commands, MCP tool hooks, or a declared single-provider profile without transcribing the model list.
