@@ -240,7 +240,7 @@ void test("F1 (path): ENOTDIR, EACCES, and ENAMETOOLONG return typed results wit
     env: { HOME: home, AO_DAEMON_STATE_STORE: join(regularFile, "x.db") },
     cwd: base,
   });
-  assert.equal(enotdirAo.kind, "path");
+  assert.equal(enotdirAo.kind, "unsafe-dir");
 
   // ENAMETOOLONG on --ledger component -> unsafe-dir (never throws).
   const tooLong = resolveLineageStorePath({
@@ -264,7 +264,7 @@ void test("F1 (path): ENOTDIR, EACCES, and ENAMETOOLONG return typed results wit
       env: { HOME: home, AO_DAEMON_STATE_STORE: join(denied, "sub", "x.db") },
       cwd: base,
     });
-    assert.equal(accAo.kind, "path");
+    assert.equal(accAo.kind, "unsafe-dir");
   } finally {
     chmodSync(denied, 0o700);
   }
@@ -466,5 +466,68 @@ void test("R2-F1: symlinked assets.yaml (stow/home-manager) derives lineage.db f
     assert.deepEqual(hmRes, { kind: "path", path: join(hmCfg, "lineage.db"), derived: true });
   } finally {
     chmodSync(sharedStore, 0o700);
+  }
+});
+
+void test("directory inputs accept trailing slashes and the root while filenames remain strict", () => {
+  const { home } = makeHome("directory-inputs");
+  const env = { HOME: home };
+  for (const storeRoot of [home + "/", ".", home + "/."]) {
+    assert.deepEqual(resolveLineageStorePath({ env, cwd: home, storeRoot }), {
+      kind: "path",
+      path: join(home, "lineage.db"),
+      derived: true,
+    });
+  }
+  const root = resolveLineageStorePath({ env, assetsPath: "/assets.yaml" });
+  assert.ok(root.kind === "path" || root.kind === "unsafe-dir");
+  assert.equal(root.path, "/lineage.db");
+  assert.throws(() => resolveLineageStorePath({ env, stateDb: home + "/" }));
+});
+void test("unrelated inaccessible passwd home does not block an isolated ledger", () => {
+  const { home } = makeHome("isolated-ledger");
+  const denied = join(ROOT, "denied-passwd");
+  mkdirSync(denied, { mode: 0 });
+  try {
+    const ledgerPath = join(home, "ledger.jsonl");
+    writeFileSync(ledgerPath, "");
+    for (const osHome of [denied, join(denied, "nested"), ledgerPath]) {
+      assert.deepEqual(
+        resolveLineageStorePath({ env: { HOME: home }, ledgerPath, osHomedir: () => osHome }),
+        { kind: "path", path: join(home, "lineage.db"), derived: true },
+      );
+      const explicit = join(home, "explicit.db");
+      assert.deepEqual(
+        resolveLineageStorePath({
+          env: { HOME: home, AO_DAEMON_STATE_STORE: explicit },
+          ledgerPath,
+          osHomedir: () => osHome,
+        }),
+        { kind: "path", path: explicit, derived: false },
+      );
+    }
+  } finally {
+    chmodSync(denied, 0o700);
+  }
+});
+
+void test("an inaccessible passwd config only blocks stores that use it", () => {
+  const { home } = makeHome("isolated-config");
+  const { home: osHome, cfg } = makeHome("passwd-config");
+  const explicit = join(home, "explicit.db");
+  const resolve = (store: string) =>
+    resolveLineageStorePath({
+      env: { HOME: home, AO_DAEMON_STATE_STORE: store },
+      ledgerPath: join(home, "ledger.jsonl"),
+      osHomedir: () => osHome,
+    });
+  chmodSync(osHome, 0o755);
+  chmodSync(join(osHome, ".config"), 0o755);
+  chmodSync(cfg, 0);
+  try {
+    assert.deepEqual(resolve(explicit), { kind: "path", path: explicit, derived: false });
+    assert.equal(resolve(join(cfg, "explicit.db")).kind, "unsafe-dir");
+  } finally {
+    chmodSync(cfg, 0o700);
   }
 });

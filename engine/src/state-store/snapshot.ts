@@ -5,6 +5,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "
 import type { BigIntStats } from "node:fs";
 import { basename } from "node:path";
 
+import { guardedPath } from "./handle-guard.ts";
 import { openStateImage, type StateReader } from "./store.ts";
 
 /** The most bytes a snapshot reads from the main file, from the WAL, or builds as the image. */
@@ -15,10 +16,12 @@ const regular = (stat: BigIntStats) =>
   stat.isFile() && stat.nlink === 1n && stat.size <= BigInt(maxBytes);
 const sameEntry = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
   a?.dev === b?.dev && a?.ino === b?.ino;
-const stamp = (stat: BigIntStats) =>
+export const stamp = (stat: BigIntStats): string =>
   `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 const entry = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
-const changed = () => new Error("the state store changed during the read; rerun review-pack");
+export class SnapshotChanged extends Error {}
+const changed = () =>
+  new SnapshotChanged("the state store changed during the read; rerun review-pack");
 
 // The entry and the descriptor that is read are one regular file with a single link: no symlink,
 // hard link, FIFO, socket, device or directory, and the open neither follows nor blocks.
@@ -120,7 +123,11 @@ function replay(main: Buffer, wal: Buffer): Buffer {
 }
 
 /** Opens the state store at the real path `path` as an in-memory snapshot of its last commit. */
-export function openStateSnapshot(path: string): StateReader {
+export function openStateSnapshot(raw: string): StateReader {
+  return openStateImage(readSnapshotImage(raw));
+}
+export function readSnapshotImage(raw: string): Buffer {
+  const path = guardedPath(raw);
   const main = openEntry(path);
   if (main === undefined) throw new Error(`${basename(path)} does not exist`);
   let wal: Opened | undefined;
@@ -151,9 +158,66 @@ export function openStateSnapshot(path: string): StateReader {
     if (Number(database[19]) > 2) throw new Error("the state store has an unknown file format");
     database[18] = 1;
     database[19] = 1;
-    return openStateImage(database);
+    return database;
   } finally {
     closeSync(main.fd);
     if (wal !== undefined) closeSync(wal.fd);
+  }
+}
+// A committed change to a protected page makes the immutable schema insufficient.
+function touchesSchema(
+  fd: number,
+  bytes: number,
+  header: Buffer,
+  protectedPages: Set<number>,
+): boolean {
+  const magic = header.readUInt32BE(0);
+  const big = magic === 0x377f0683;
+  const size = header.readUInt32BE(8);
+  let sum = checksum(header, 0, 24, [0, 0], big);
+  if (
+    (!big && magic !== 0x377f0682) ||
+    header.readUInt32BE(4) !== 3007000 ||
+    size < 512 ||
+    size > 65536 ||
+    !Number.isInteger(Math.log2(size)) ||
+    !header.subarray(24).equals(words(sum))
+  )
+    return true;
+  const frame = Buffer.alloc(size + 24);
+  let touched = false;
+  for (let at = 32; at + frame.length <= bytes; at += frame.length) {
+    if (readSync(fd, frame, 0, frame.length, at) !== frame.length) throw changed();
+    const page = frame.readUInt32BE(0);
+    sum = checksum(frame, 24, size, checksum(frame, 0, 8, sum, big), big);
+    if (
+      !page ||
+      !frame.subarray(8, 16).equals(header.subarray(16, 24)) ||
+      !frame.subarray(16, 24).equals(words(sum))
+    )
+      break;
+    if (protectedPages.has(page)) touched = true;
+    if (touched && frame.readUInt32BE(4) !== 0) return true;
+  }
+  return false;
+}
+export function scanCommittedWalPages(
+  raw: string,
+  protectedPages: () => Set<number> | "future" | "foreign",
+): "future" | "foreign" | "large-wal-schema-change" | "v4-wal" | "retry" {
+  const path = guardedPath(raw) + "-wal";
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n) return "foreign";
+    const wal = { stat, fd };
+    const header = readAll(wal, 32);
+    const pages = protectedPages();
+    if (typeof pages === "string") return pages;
+    const unsafe = touchesSchema(fd, Number(stat.size), header, pages);
+    if (!header.equals(readAll(wal, 32))) return "retry";
+    return unsafe ? "large-wal-schema-change" : "v4-wal";
+  } finally {
+    closeSync(fd);
   }
 }

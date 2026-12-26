@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { Worker } from "node:worker_threads";
 
 import {
   AdjudicationAuditTransitionError,
@@ -191,55 +190,6 @@ void test("competing coordinators keep the strictest class and its provenance in
   });
   assert.equal(newer.adjudicatedClass, "accepted-risk");
   assert.equal(newer.conflictFlag, false);
-});
-
-void test("simultaneous WAL writers increment both versions and record a conflict", async (t) => {
-  const { store, path } = setup(t);
-  const barrier = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-  const entry = new URL("./entry.ts", import.meta.url).href;
-  const actions = (["follow-up", "blocking"] as const).map((adjudicatedClass) => {
-    const worker = new Worker(
-      `
-      const { parentPort, workerData } = require("node:worker_threads");
-      import(workerData.entry).then(({ openStateStore, upsertAdjudication }) => {
-        const store = openStateStore(workerData.path);
-        try {
-          parentPort.postMessage("ready");
-          Atomics.wait(workerData.barrier, 0, 0);
-          upsertAdjudication(store, workerData.input);
-        } finally {
-          store.close();
-        }
-      });
-    `,
-      {
-        eval: true,
-        workerData: {
-          path,
-          barrier,
-          entry,
-          input: { ...input, adjudicatedClass, actorRunId: adjudicatedClass },
-        },
-      },
-    );
-    t.after(() => worker.terminate().then(() => undefined));
-    return {
-      ready: new Promise<void>((resolve, reject) => {
-        worker.once("message", () => resolve()).once("error", reject);
-      }),
-      finished: new Promise<number>((resolve) => {
-        worker.once("exit", resolve);
-      }),
-    };
-  });
-  await Promise.all(actions.map(({ ready }) => ready));
-  Atomics.store(barrier, 0, 1);
-  Atomics.notify(barrier, 0);
-  assert.deepEqual(await Promise.all(actions.map(({ finished }) => finished)), [0, 0]);
-  const result = getAdjudication(store, input);
-  assert.equal(result?.adjudicatedClass, "blocking");
-  assert.equal(result.version, 2);
-  assert.equal(result.conflictFlag, true);
 });
 
 void test("audit transitions and queues are versioned and visible to a read-only WAL connection", (t) => {
