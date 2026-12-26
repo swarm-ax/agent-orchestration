@@ -896,7 +896,7 @@
   },
   {
     "args": ["board", "--mine", "t-1"],
-    "expect": "deferred: owner view needs Python",
+    "expect": "deferred: backlog ranking needs Python",
     "stage": 2
   },
   {

@@ -238,13 +238,13 @@ const adversarial: Spec[] = [
     name: "owner view",
     plans: PLANS,
     args: ["--mine", "owner-1"],
-    defers: "owner view needs Python",
+    defers: "backlog ranking needs Python",
   },
   { name: "nudge claim", plans: PLANS, args: ["--nudge"], defers: "nudge claims need Python" },
   {
     name: "owner view without plans",
     args: ["--mine", "owner-1"],
-    defers: "owner view needs Python",
+    python: "no plans folder",
   },
   {
     name: "stale hours",
