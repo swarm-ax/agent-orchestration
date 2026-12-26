@@ -356,6 +356,7 @@ function selectWithOffers(
       selectLadder(
         {
           coordination: text(flags, "--coordination"),
+          risk: text(flags, "--risk"),
           ignored: ["--complexity", "--risk"].filter((name) => text(flags, name) !== ""),
           pairs,
         },

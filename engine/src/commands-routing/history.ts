@@ -2,6 +2,7 @@
 // implementer, the calibration of the precedence order. Whatever else Python takes from it defers.
 
 import { repoAliases } from "../commands/landing/identity.ts";
+import { preferenceNumber } from "../core/entry.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import {
   calibrateRanking,
@@ -76,7 +77,12 @@ export function calibrated<T extends Candidate>(
     continuationHours: 24,
   });
   const { complexity, risk } = evidence;
-  const context = { complexity, risk, settings, pacingMargin: settings.margin };
+  const context = {
+    complexity,
+    risk,
+    settings,
+    pacingMargin: preferenceNumber(assets, "select.tie_margin", 0.5),
+  };
   const result = calibrateRanking(ranked, fit, context, false, measured);
   // Python orders by measured cost wherever calibration does not set the order.
   if (!measured && !result.applied && implemented.length >= MEASURED_ITEMS)

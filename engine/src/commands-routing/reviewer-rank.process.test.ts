@@ -54,6 +54,34 @@ const granted = (...grants: [string, string][]): string[] => [
 const HARD = "{complexity: [hard, frontier], risk: [high]}";
 
 const picked: Case[] = [
+  ...["legacy", "advisory", "on"].map((mode) => ({
+    name: "tracked " + mode,
+    offers: [SOL, "second:gpt-6-2-sol"],
+    pools: [...pool("codex"), ...pool("second", ...spare)],
+    preferences: [`quota: {pacing: ${mode}}`, "select: {tie_margin: 0.25, pace_margin_pct: 12}"],
+  })),
+
+  {
+    name: "over pace counts once in the receipt",
+    offers: [SOL, "second:gpt-6-2-sol"],
+    pools: [
+      ...pool(
+        "codex",
+        `windows: [{window: 5h, used_percent: 50, resets_at: "${stamp(4)}", observed_at: "${stamp(-0.1)}"}]`,
+      ),
+      ...pool("second", ...spare),
+    ],
+  },
+  {
+    name: "flat pace note at high risk",
+    offers: [OPUS],
+    risk: "high",
+    pools: pool(
+      "claude",
+      `windows: [{window: 5h, used_percent: 70, resets_at: "${stamp(4)}", observed_at: "${stamp(-0.1)}"}]`,
+    ),
+  },
+
   { name: "another family", offers: [OPUS, SOL] },
   { name: "another model of the family", offers: [OPUS, SONNET] },
   { name: "the author's model alone", offers: [OPUS] },
@@ -265,7 +293,9 @@ for (const spec of picked)
       const fresh = "; use a fresh review context";
       assert.equal(got.action.endsWith(fresh), action.includes(fresh), action);
       const shown = want.lines.filter((line) =>
-        ["[note]", "advisory: quota", "note: grant"].some((at) => line.startsWith(at)),
+        ["[note]", "advisory: quota", "note: grant", "note: over pace"].some((at) =>
+          line.startsWith(at),
+        ),
       );
       assert.deepEqual(got.notes, shown);
       const receipt = want.receipt ?? {};

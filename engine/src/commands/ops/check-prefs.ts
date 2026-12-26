@@ -66,6 +66,13 @@ const aliases: Rule = (value) => {
  * `preferenceWarnings` adds. Every other preference still has to equal the shipped example.
  */
 const RULES = new Map<string, Rule>([
+  ["quota.pacing", oneOf("legacy advisory on")],
+  ["quota.high_risk_reserve_percent", (v) => typeof v === "number" && v >= 0 && v <= 100],
+  ["select.pace_margin_pct", (v) => typeof v === "number" && v >= 0 && v <= 100],
+  ...group(
+    (v) => typeof v === "number" && v >= 0 && v <= INT_MAX,
+    "quota.reading_max_age_minutes select.tie_margin",
+  ),
   ["runtime.engine", oneOf("python hybrid ts")],
   ["runtime.engine_install", oneOf("auto ask off")],
   ["runtime.native", flag],

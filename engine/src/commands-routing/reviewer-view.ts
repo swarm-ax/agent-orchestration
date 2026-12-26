@@ -40,10 +40,25 @@ export function requireDefaults(
   call: Parameters<typeof emergencyGrants>[2],
   untracked = false,
 ): ReturnType<typeof emergencyGrants> {
-  for (const name of untracked
-    ? ["quota", "select"]
-    : ["quota", "select", "selection", "below_tier"])
+  for (const name of ["quota", "select"]) {
+    const value = preference(assets, name);
+    const allowed =
+      name === "quota"
+        ? ["pacing", "reading_max_age_minutes", "high_risk_reserve_percent"]
+        : ["pace_aware", "pace_margin_pct", "tie_margin"];
+    if (
+      value !== undefined &&
+      (!(value instanceof Map) || [...value.keys()].some((key) => !allowed.includes(key)))
+    )
+      deferNow(`a ${name} preference`);
+  }
+  for (const name of untracked ? [] : ["selection", "below_tier"])
     if (preference(assets, name) !== undefined) deferNow(`a ${name} preference`);
+  if (
+    preference(assets, "quota.pacing") === "on" &&
+    preference(assets, "selection.total_max_points") !== undefined
+  )
+    deferNow("a selection preference");
   const pools = assets.get("providers");
   for (const pool of Array.isArray(pools) ? pools : [])
     if (pool instanceof Map && pool.has("max_concurrent")) deferNow("instance caps");
