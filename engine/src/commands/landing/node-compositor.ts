@@ -251,7 +251,7 @@ export function nodeCompositorPorts(
       }
       writer(pol.ledgerPath, pre).check();
       const git = nf.nodeCheckoutGit(envO, pre.repoDir);
-      const check = nr.entryCheck(a, pol.lp, git, o.env, true);
+      const check = nr.entryCheck(a, pol.lp, git, o.env, true, pre.prepared?.state.linked_issues);
       verifyInputs();
       snap.configure({
         a,
