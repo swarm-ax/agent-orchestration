@@ -127,7 +127,7 @@ function* fixed(): Generator<Pair> {
     yield ["feat-x", { ref: "other-lbl", ref_identity: { local_id } }];
   yield ["feat-x", { ref: "feat/x" }];
   yield [long, { ref: long.slice(0, 64) }];
-  yield [long, { ref: long.replaceAll(/[/]+/g, "-").slice(0, 64) }];
+  yield [long, { ref: "https:-github.com-acme-" + "w".repeat(41) }];
   yield [prefix + "-raw", { ref: prefix }];
   yield [prefix + "-raw", { ref: prefix + "-other" }];
   yield [prefix + "-raw", { ref: "other", ref_identity: { local_id: prefix } }];
@@ -194,7 +194,7 @@ function keys(value: ReturnType<typeof discoverRowKeys>) {
   return [value.items, value.spellings, value.prefixes].map((set) => [...set].sort());
 }
 
-test("ID26: discovery and direct witnesses match Python", () => {
+void test("ID26: discovery and direct witnesses match Python", () => {
   const pairs = [...fixed(), ...generated()];
   assert.ok(pairs.length >= 2000);
   const result = spawnSync("python3", ["-B", "-c", oracle], {
@@ -210,7 +210,7 @@ test("ID26: discovery and direct witnesses match Python", () => {
     assert.ok(supportsWitnesses(row, raw));
     const req = discoverRowKeys({}, raw),
       cand = discoverRowKeys(row);
-    const label = String(row.ref ?? "");
+    const label = typeof row.ref === "string" ? row.ref : "";
     const { shape, route, parts } = classifySpelling(label);
     assert.deepEqual(
       [
@@ -226,7 +226,7 @@ test("ID26: discovery and direct witnesses match Python", () => {
   }
 });
 
-test("non-ASCII input needs Python even when a claim would be ignored", () => {
+void test("non-ASCII input needs Python even when a claim would be ignored", () => {
   assert.equal(supportsWitnesses({}, "\uFEFF" + forge), false);
   assert.equal(supportsWitnesses({ ref: "é" }), false);
   for (const key of ["local_id", "claim", "item_id"])
