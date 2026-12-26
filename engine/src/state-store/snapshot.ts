@@ -162,3 +162,60 @@ export function readSnapshotImage(raw: string): Buffer {
     if (wal !== undefined) closeSync(wal.fd);
   }
 }
+// A committed change to a protected page makes the immutable schema insufficient.
+function touchesSchema(
+  fd: number,
+  bytes: number,
+  header: Buffer,
+  protectedPages: Set<number>,
+): boolean {
+  const magic = header.readUInt32BE(0);
+  const big = magic === 0x377f0683;
+  const size = header.readUInt32BE(8);
+  let sum = checksum(header, 0, 24, [0, 0], big);
+  if (
+    (!big && magic !== 0x377f0682) ||
+    header.readUInt32BE(4) !== 3007000 ||
+    size < 512 ||
+    size > 65536 ||
+    !Number.isInteger(Math.log2(size)) ||
+    !header.subarray(24).equals(words(sum))
+  )
+    return true;
+  const frame = Buffer.alloc(size + 24);
+  let touched = false;
+  for (let at = 32; at + frame.length <= bytes; at += frame.length) {
+    if (readSync(fd, frame, 0, frame.length, at) !== frame.length) throw changed();
+    const page = frame.readUInt32BE(0);
+    sum = checksum(frame, 24, size, checksum(frame, 0, 8, sum, big), big);
+    if (
+      !page ||
+      !frame.subarray(8, 16).equals(header.subarray(16, 24)) ||
+      !frame.subarray(16, 24).equals(words(sum))
+    )
+      break;
+    if (protectedPages.has(page)) touched = true;
+    if (touched && frame.readUInt32BE(4) !== 0) return true;
+  }
+  return false;
+}
+export function scanCommittedWalPages(
+  raw: string,
+  protectedPages: () => Set<number> | "future" | "foreign",
+): "future" | "foreign" | "large-wal-schema-change" | "v4-wal" | "retry" {
+  const path = guardedPath(raw) + "-wal";
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n) return "foreign";
+    const wal = { stat, fd };
+    const header = readAll(wal, 32);
+    const pages = protectedPages();
+    if (typeof pages === "string") return pages;
+    const unsafe = touchesSchema(fd, Number(stat.size), header, pages);
+    if (!header.equals(readAll(wal, 32))) return "retry";
+    return unsafe ? "large-wal-schema-change" : "v4-wal";
+  } finally {
+    closeSync(fd);
+  }
+}

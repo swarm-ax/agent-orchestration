@@ -9,7 +9,7 @@ import { openExistingStore } from "./existing-store.ts";
 import { guardedPath } from "./handle-guard.ts";
 import { isPrivateExistingDir } from "./path.ts";
 import { STATE_STORE_SCHEMA_VERSION } from "./schema.ts";
-import { stamp, readSnapshotImage } from "./snapshot.ts";
+import { stamp, readSnapshotImage, scanCommittedWalPages } from "./snapshot.ts";
 import * as st from "./store.ts";
 
 export const DEFAULT_LINEAGE_BUSY_TIMEOUT_MS = 750;
@@ -17,6 +17,8 @@ const BACKOFF = [25, 50, 100] as const;
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 const { O_CREAT, O_EXCL, O_NOFOLLOW, O_RDWR } = fs.constants;
 export const LINEAGE_ACTIONS = {
+  checkpoint:
+    "checkpoint lineage.db with the matching engine/SQLite version (PRAGMA wal_checkpoint(TRUNCATE)), or move lineage.db, lineage.db-wal and lineage.db-shm aside so the next write recreates a clean v4 store",
   unreadable:
     "inspect or move lineage.db, lineage.db-wal and lineage.db-shm aside so the next write recreates a clean v4 store",
   outdated: "let the next review-round or land-check writer migrate the store to v4",
@@ -128,7 +130,16 @@ export function classifyLineageOpenError(e: unknown): LineageOpenError {
     return Number.isFinite(e.found) && e.found > e.expected ? E_FUT : E_BAD;
   }, E_BAD);
 }
-type Probe = "v4-wal" | "v4-non-wal" | "legacy" | "empty-wal" | "future" | "foreign" | "busy";
+type Probe =
+  | "large-wal-schema-change"
+  | "retry"
+  | "v4-wal"
+  | "v4-non-wal"
+  | "legacy"
+  | "empty-wal"
+  | "future"
+  | "foreign"
+  | "busy";
 function inspect(db: DatabaseSync, wal: boolean): Probe {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='meta' COLLATE NOCASE").get()) {
     return wal &&
@@ -162,12 +173,30 @@ function header(path: string, main: fs.BigIntStats): boolean | undefined {
     fs.closeSync(fd);
   }
 }
+function immutable(path: string): DatabaseSync {
+  const url = pathToFileURL(path);
+  url.searchParams.set("immutable", "1");
+  return new DatabaseSync(url, { readOnly: true });
+}
+function protectedPages(path: string): Set<number> | "foreign" | "future" {
+  using db = immutable(path);
+  const version = inspect(db, true);
+  if (version === "future") return version;
+  if (version !== "v4-wal") return "foreign";
+  const pages = new Set([1]);
+  for (const row of db
+    .prepare("SELECT DISTINCT pageno FROM dbstat WHERE name IN ('sqlite_schema','meta')")
+    .iterate())
+    pages.add(Number(row.pageno));
+  return pages;
+}
 function probeOnce(path: string, main: fs.BigIntStats, log: bigint, journal: bigint): Probe {
   const wal = header(path, main);
   if (wal === undefined) return "foreign";
   if (log >= 32n) {
     if (!wal) return "foreign";
-    if (main.size + log > 134217728n) return "busy";
+    if (main.size + log > 134217728n)
+      return scanCommittedWalPages(path, () => protectedPages(path));
     const image = readSnapshotImage(path);
     using db = new DatabaseSync(":memory:");
     db.deserialize(image);
@@ -178,9 +207,7 @@ function probeOnce(path: string, main: fs.BigIntStats, log: bigint, journal: big
     using db = new DatabaseSync(path, { readOnly: true });
     return inspect(db, false);
   }
-  const url = pathToFileURL(path);
-  url.searchParams.set("immutable", "1");
-  using db = new DatabaseSync(url, { readOnly: true });
+  using db = immutable(path);
   return inspect(db, wal);
 }
 function probeExistingFile(path: string, rw: "r" | "w", deadline: number): Probe {
@@ -201,6 +228,7 @@ function probeExistingFile(path: string, rw: "r" | "w", deadline: number): Probe
       result = isBusy(error) ? "busy" : "foreign";
     }
     if (
+      result !== "retry" &&
       files().every((file, i) => {
         const old = before[i];
         return file && old ? stamp(file) === stamp(old) : file === old;
@@ -211,6 +239,7 @@ function probeExistingFile(path: string, rw: "r" | "w", deadline: number): Probe
   return "busy";
 }
 function refusal(p: Probe): LineageOpenError {
+  if (p === "large-wal-schema-change") return { ...E_BAD, action: A.checkpoint };
   if (p === "busy") return E_LOCK;
   if (p === "legacy") return E_OUT;
   return p === "future" ? E_FUT : E_BAD;
