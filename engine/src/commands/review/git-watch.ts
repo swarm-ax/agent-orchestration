@@ -9,6 +9,7 @@ import { deferNow } from "../shared/result.ts";
 import { createReadJournal, type ReadJournal } from "./read-journal.ts";
 
 export type PlainGitOptions = {
+  readonly requireFullHistory?: boolean;
   readonly mode?: "identity" | "refs";
   readonly maxEntries?: number;
   readonly exec?: Exec;
@@ -16,7 +17,12 @@ export type PlainGitOptions = {
 };
 type EnvMap = Readonly<Record<string, string | undefined>>;
 const BIG = { bigint: true } as const;
-const GIT_KEEP = ["GIT_CONFIG_NOSYSTEM", "GIT_NO_LAZY_FETCH", "GIT_TERMINAL_PROMPT"];
+const GIT_KEEP = [
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_NOSYSTEM",
+  "GIT_NO_LAZY_FETCH",
+  "GIT_TERMINAL_PROMPT",
+];
 const DARWIN_SYSTEM_CONFIGS = [
   "/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig",
   "/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig",
@@ -125,14 +131,18 @@ function topology(journal: ReadJournal, root: string, env: EnvMap, platform: Nod
   return { rootReal, gitDir, commonDir, head, origins };
 }
 
-function envSignature(env: EnvMap): string {
+function envSignature(env: EnvMap, mode: PlainGitOptions["mode"]): string {
   const pairs: string[] = [];
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) continue;
     if (key === "HOME" || key === "XDG_CONFIG_HOME") {
       if (value !== "" && !isAbsolute(value)) unsupported();
     } else if (key.startsWith("GIT_")) {
-      if (isGitStateEnv(key)) unsupported();
+      if (
+        isGitStateEnv(key) &&
+        !(mode === "refs" && key === "GIT_CONFIG_GLOBAL" && value === "/dev/null")
+      )
+        unsupported();
       if (
         key === "GIT_CONFIG_NOSYSTEM" &&
         !["", "0", "1", "false", "true"].includes(value.toLowerCase())
@@ -260,13 +270,15 @@ export function watchPlainGit(
   try {
     if (!isAbsolute(root) || root.includes("\0")) unsupported();
     const snapshot = { ...env };
-    const signature = envSignature(snapshot);
-    const sameEnv = () => envSignature(env) === signature;
+    const signature = envSignature(snapshot, opts?.mode);
+    const sameEnv = () => envSignature(env, opts?.mode) === signature;
     const platform = opts?.platform ?? process.platform;
     const gate = createReadJournal();
     const sealed = topology(gate, root, snapshot, platform);
     gate.addCheck(sameEnv);
     const { gitDir, commonDir } = sealed;
+    if (opts?.requireFullHistory === true)
+      for (const name of ["shallow", "info/grafts"]) watchAbsent(journal, join(commonDir, name));
     askGit(opts?.exec ?? spawnTextExec, snapshot, sealed);
 
     const watched = topology(journal, root, snapshot, platform);
