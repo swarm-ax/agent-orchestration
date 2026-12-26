@@ -169,7 +169,7 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
       argv: ["claude", "resets in 1h", "--idempotency-key", "abc", "--repo", "demo"],
     },
     {
-      name: "--self selection",
+      name: "selection with unsupported repository state",
       yaml: BASIC,
       argv: [
         "claude",
@@ -180,11 +180,6 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
         "--available",
         "codex:gpt-5",
       ],
-    },
-    {
-      name: "--group model-name fallback (F4)",
-      yaml: BASIC,
-      argv: ["codex", "resets in 1h", "--group", "gpt-5", "--repo", "demo"],
     },
     {
       name: "--model empty (F8)",
@@ -285,6 +280,51 @@ await test("read-only ledger defers before lock K", () => {
     assert.equal(existsSync(assetsLockPath(sb.assets)), false);
   } finally {
     chmodSync(bad, 0o644);
+    sb.cleanup();
+  }
+});
+
+await test("routing deferral under the assets lock returns an explicit retry", () => {
+  const yaml = BASIC.replace("    aliases: [cx]\n", "");
+  const sb = makeSandbox(yaml);
+  try {
+    const base = nodeAssetsFileOps();
+    const ops = {
+      ...base,
+      readFile: (path: string) => {
+        if (path === sb.assets) mkdirSync(join(sb.root, "AGENTS.md"), { recursive: true });
+        return base.readFile(path);
+      },
+    };
+    const { result, guard } = runInWriteScope(() =>
+      runExhaust(
+        [
+          "claude",
+          "resets in 1h",
+          "--complexity",
+          "trivial",
+          "--risk",
+          "low",
+          "--available",
+          "codex:gpt-6-2-sol",
+          "--now",
+          NOW,
+          "--run-id",
+          "test",
+          "--repo",
+          "demo",
+        ],
+        makeEnv(sb),
+        { ops },
+      ),
+    );
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.stdout.startsWith("action: assets changed during write"), true);
+    assert.equal(guard, undefined);
+    assert.equal(readFileSync(sb.assets, "utf8"), yaml);
+    assert.equal(existsSync(sb.ledger), false);
+  } finally {
     sb.cleanup();
   }
 });

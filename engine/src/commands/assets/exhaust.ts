@@ -1,6 +1,7 @@
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import {
   deferralReason,
+  finish,
   deferNow,
   guarded,
   handled,
@@ -8,8 +9,12 @@ import {
 } from "../shared/result.ts";
 import {
   admitAssetsMapping,
-  parseExhaustArgs,
+  capacityRedirect,
+  redirect,
+  selectionFlags,
+  validateSelection,
   prepareExhaustLines,
+  parseExhaustArgs,
   resolvePoolId,
   restoreSamples,
   shellQuote,
@@ -61,7 +66,7 @@ const findGroup = (gs: YamlMap[], ga: string): number => {
       : gs.findIndex(
           (g) => !truthy(g.get("unprobed")) && str(g.get("name")).toLowerCase().includes(low),
         );
-  return j >= 0 ? j : deferNow("group lookup needs Python");
+  return j;
 };
 
 function bestGroup(gs: M.FvMap[], now: R.Now): Map<string, P.YamlFieldValue> | undefined {
@@ -107,10 +112,11 @@ function summarizeGroup(
 
 function selectGroupTarget(ex: YamlMap[], cm: M.FvMap[], g: GroupArgs, cid: string) {
   const { p, ga, ma, cat, indiv } = g;
-  const idx =
-    ga !== undefined ? findGroup(ex, ga) : ma !== undefined ? M.findModelGroup(ex, p, ma, cat) : -1;
-  const matched = idx >= 0 ? cm[idx] : undefined;
-  if (matched !== undefined) return { tgt: matched, orig: ex[idx] };
+  const idx = ga === undefined ? -1 : findGroup(ex, ga);
+  const model = ga ?? ma ?? "";
+  const found = idx >= 0 ? idx : M.findModelGroup(ex, p, model, cat, ga === undefined);
+  const matched = cm[found];
+  if (matched !== undefined) return { tgt: matched, orig: ex[found] };
   if (ma !== undefined && ga === undefined && (indiv || !parts(p))) {
     const tgt: M.FvMap = new Map<string, P.YamlFieldValue>([
       ["name", cid],
@@ -282,6 +288,32 @@ const runMeta = (
   return tid !== "" ? [tid, false] : [L.freshRunId(), true];
 };
 
+function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
+  const args = parseExhaustArgs(argv);
+  const rawNow = args.vals.get("--now");
+  if (rawNow === undefined && env.env.TZ !== process.env.TZ) deferNow("TZ mismatch");
+  const ts = rawNow === undefined ? R.localStamp(env.now?.() ?? new Date()) : R.flagStamp(rawNow);
+  const [now, ap] = [
+    { ts, ms: Date.parse(ts), off: R.offMin(ts.slice(19)) },
+    R.resolve(env.cwd, args.vals.get("--assets") ?? env.assetsPath),
+  ];
+  const invalid = validateSelection(args.vals);
+  if (invalid !== undefined) finish(handled(1, invalid));
+  const original = L.readPre(ap);
+  const preAssets = admitAssetsMapping(prepareExhaustLines(original, now.ts).join("\n"));
+  if (R.badModels(preAssets)) deferNow("model preferences need Python");
+  const selecting = selectionFlags(args.vals);
+  const catalog = args.vals.get("--catalog") ?? "";
+  const cat =
+    selecting || args.vals.has("--group") || args.vals.has("--model")
+      ? M.loadExhaustCatalog(ap, catalog ? R.resolve(env.cwd, catalog) : undefined)
+      : new Map<string, YamlValue>([["models", []]]);
+  const run = runMeta(args.vals.get("--run-id"), env, ap, preAssets);
+  if (args.vals.has("--self") && (args.vals.get("--ref") ?? "") === "")
+    args.vals.set("--ref", `orchestrator-self-${run[0]}`);
+  return { args, now, ap, original, preAssets, cat, selecting, run };
+}
+
 /** Run native `exhaust` with defer-before-lock, under-lock replan, and Check #62 safety. */
 export function runExhaust(
   argv: readonly string[],
@@ -289,51 +321,56 @@ export function runExhaust(
   opts?: ExhaustOptions,
 ): CommandResult {
   return guarded(() => {
-    const args = parseExhaustArgs(argv);
-    const rawNow = args.vals.get("--now");
-    if (rawNow === undefined && env.env.TZ !== process.env.TZ) deferNow("TZ mismatch");
-    const ts = rawNow === undefined ? R.localStamp(env.now?.() ?? new Date()) : R.flagStamp(rawNow);
-    const [now, ap] = [
-      { ts, ms: Date.parse(ts), off: R.offMin(ts.slice(19)) },
-      R.resolve(env.cwd, args.vals.get("--assets") ?? env.assetsPath),
-    ];
-    const preLines = prepareExhaustLines(L.readPre(ap), now.ts);
-    const preAssets = admitAssetsMapping(preLines.join("\n"));
-    if (R.badModels(preAssets)) deferNow("model preferences need Python");
-    const cat: M.Catalog =
-      args.vals.get("--model") !== undefined ? M.loadExhaustCatalog(ap) : new Map([["models", []]]);
-    const run = runMeta(args.vals.get("--run-id"), env, ap, preAssets);
+    const { args, now, ap, original, preAssets, cat, selecting, run } = prepareExhaust(argv, env);
+    const [runId, gen] = run;
     const writer = { ...env, assetsPath: ap };
+    const selection = { vals: args.vals, catalog: cat, now, cwd: env.cwd, path: ap };
     if (R.isCap(preAssets, args.m))
-      return runCapacity(preAssets, cat, args.p, args.vals, now, writer, run);
+      return runCapacity(
+        preAssets,
+        cat,
+        args.p,
+        args.vals,
+        now,
+        writer,
+        run,
+        selecting ? capacityRedirect(selection, args.p, preAssets) : undefined,
+      );
+    const scoped = args.vals.has("--group") || args.vals.has("--model");
     const prePlan = buildPlan(preAssets, args, now, cat);
     if (!prePlan.ok) return handled(1, prePlan.lines);
-    P.editProviderLines(preLines, args.p, prePlan.fields, now.ts, prePlan.clear);
-    const [runId, gen] = run;
     const ledger = L.prepareLedger(writer, args.vals, now.ts, runId);
     const st: { plan: Plan; assets: YamlMap } = { plan: prePlan, assets: preAssets };
+    const result = { next: undefined as ReturnType<typeof redirect> | undefined };
     const tx = (snap: { bytes: Buffer; exists: boolean }): Buffer | undefined => {
-      const ls = prepareExhaustLines(snap.exists ? snap.bytes.toString("utf8") : undefined, now.ts);
+      const source = snap.exists ? snap.bytes.toString("utf8") : undefined;
+      const ls = prepareExhaustLines(source, now.ts);
       const fresh = admitAssetsMapping(ls.join("\n"));
       if (R.badModels(fresh)) deferNow("model preferences need Python");
       const fp = buildPlan(fresh, args, now, cat);
       [st.plan, st.assets] = [fp, fresh];
       if (!fp.ok) return undefined;
-      const body = P.finalizeAssetsText(
-        restoreSamples(ls),
-        restoreSamples(P.editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear)),
+      const edited = P.editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear);
+      const body = P.finalizeAssetsText(restoreSamples(ls), restoreSamples(edited));
+      if (!selecting) return body === undefined ? undefined : Buffer.from(body, "utf8");
+      const manual = providerOf(fresh, args.p)?.get("manual_reset") === true;
+      result.next = redirect(
+        { ...selection, ledger: ledger.real },
+        { provider: args.p, scoped, manual },
+        admitAssetsMapping(edited.join("\n")),
+        body ?? source ?? "",
       );
-      return body === undefined ? undefined : Buffer.from(body, "utf8");
+      return result.next.text === source ? undefined : Buffer.from(result.next.text, "utf8");
     };
+    tx({ bytes: Buffer.from(original ?? "", "utf8"), exists: original !== undefined });
     const rerunArgv = ["orch.py", "exhaust", ...argv];
-    const txOpts = {
-      argv: rerunArgv,
-      create: true,
-      durability: preference(preAssets, "daemon.durability") === "on",
-      ops: { ...nodeAssetsFileOps(), ...opts?.ops },
-    };
     try {
-      editAssetsTransaction(ap, tx, txOpts);
+      editAssetsTransaction(ap, tx, {
+        argv: rerunArgv,
+        create: true,
+        durability: preference(preAssets, "daemon.durability") === "on",
+        ops: { ...nodeAssetsFileOps(), ...opts?.ops },
+      });
     } catch (e) {
       if (e instanceof AssetsContentionError) return handled(1, [e.actionLine]);
       if (deferralReason(e) !== undefined)
@@ -352,7 +389,7 @@ export function runExhaust(
       out,
     );
     if (gen) out.push(`run-id: ${runId}`);
-    const scoped = ["--group", "--model"].some((flag) => args.vals.has(flag));
+    if (result.next !== undefined) return handled(result.next.rc, [...out, ...result.next.lines]);
     return providerOf(st.assets, args.p)?.get("manual_reset") === true
       ? handled(3, [...out, L.manualResetAction(args.p, scoped)])
       : handled(0, [...out, ACT]);

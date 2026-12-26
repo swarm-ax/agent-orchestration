@@ -116,6 +116,7 @@ export function runCapacity(
   now: Now,
   env: LedgerEnvIn,
   [runId, generated]: [string, boolean],
+  select?: (ledger: string, row?: Record<string, unknown>) => { rc: number; lines: string[] },
 ): CommandResult {
   const model = vals.get("--model");
   if (model === undefined)
@@ -134,6 +135,18 @@ export function runCapacity(
   appendPreflight(p.real);
   const run = vals.get("--run-id");
   const sig = `capacity:${sigTok(resolvePoolId(assets, provider))}:${sigTok(info.cid)}`;
+  const candidate = (b: Backoff) => ({
+    event: "capacity",
+    ts: now.ts,
+    provider,
+    model: info.cid,
+    step: b.step,
+    until: b.until,
+    run_id: run,
+  });
+  const preview = (b: Backoff) => select?.(p.real, b.step === null ? undefined : candidate(b));
+  const expected = select && cooldown(p, assets, cat, provider, info.cid, now, run);
+  const next = expected && preview(expected);
   let backoff: Backoff = { until: "", step: 0 };
   const effect = { entered: false };
   try {
@@ -142,7 +155,10 @@ export function runCapacity(
     }
     const prepare = (): void => {
       effect.entered = true;
-      backoff = cooldown(p, assets, cat, provider, info.cid, now, run);
+      const fresh = cooldown(p, assets, cat, provider, info.cid, now, run);
+      if (expected && JSON.stringify([expected, next]) !== JSON.stringify([fresh, preview(fresh)]))
+        throw new Error("capacity selection changed before append");
+      backoff = fresh;
       if (backoff.step === null) throw new Error("capacity replay");
     };
     const line = (): string => {
@@ -150,13 +166,7 @@ export function runCapacity(
         const seal = { host_id, skill_version: p.seal.version };
         return (
           rowLine({
-            event: "capacity",
-            ts: now.ts,
-            provider,
-            model: info.cid,
-            step: backoff.step,
-            until: backoff.until,
-            run_id: run,
+            ...candidate(backoff),
             ...seal,
             idempotency_key: randomUUID().replaceAll("-", ""),
           }) +
@@ -174,5 +184,6 @@ export function runCapacity(
       ]);
   }
   const msg = `${provider} (${info.cid}): capacity backoff until ${backoff.until}`;
-  return handled(0, generated ? [msg, `run-id: ${runId}`, ACTION] : [msg, ACTION]);
+  const out = generated ? [msg, `run-id: ${runId}`] : [msg];
+  return handled(next?.rc ?? 0, [...out, ...(next?.lines ?? [ACTION])]);
 }

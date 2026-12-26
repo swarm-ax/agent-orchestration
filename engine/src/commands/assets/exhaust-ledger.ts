@@ -80,7 +80,8 @@ export function writeLedgerNote(p: LP, sig: string, out: string[]): void {
   }
 }
 
-export function manualResetAction(provider: string, scoped: boolean): string {
+export function manualResetAction(provider: string, scoped: boolean, fallback?: string): string {
   const clear = scoped ? " and clear the reset group's or model's exhaustion in assets.yaml" : "";
-  return `action: ask the user once to apply the manual reset for ${provider}; after confirmation run orch.py status ${provider} ok${clear} and rerun select; if the user declines or does not respond, run select with the exhausted model removed to find a fallback`;
+  const next = fallback ?? "run select with the exhausted model removed to find a fallback";
+  return `action: ask the user once to apply the manual reset for ${provider}; after confirmation run orch.py status ${provider} ok${clear} and rerun select; if the user declines or does not respond, ${next}`;
 }
