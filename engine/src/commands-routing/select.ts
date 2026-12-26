@@ -37,6 +37,8 @@ const SELECT: Spec = {
   command: "select",
   usage: "usage: orch.py select [options] [--repo-dir DIR]",
   valued: {
+    "--base": null,
+    "--head": null,
     "--available": null,
     "--plan": null,
     "--surface-rule": [
@@ -63,7 +65,17 @@ const SELECT: Spec = {
     "--repo-dir": null,
     "--run-id": null,
   },
-  switches: ["--ui"],
+  switches: ["--ui", "--final-review"],
+  prefixes: [
+    "--help",
+    "--full",
+    "--base",
+    "--head",
+    "--final-review",
+    "--fallback",
+    "--below-tier",
+    "--fail-on-low",
+  ],
   required: [],
 };
 
@@ -184,6 +196,16 @@ const offerReader = (inputs: SelectInputs | undefined) =>
         return bytes;
       };
 
+function selectionInputs(flags: Flags, target: boolean): SelectInputs | undefined {
+  return target || ITEM.some((name) => flags.has(name)) ? selectJournal() : undefined;
+}
+
+function hasReviewTarget(flags: Flags): boolean {
+  return (
+    flags.has("--final-review") || text(flags, "--base") !== "" || text(flags, "--head") !== ""
+  );
+}
+
 function resolveSelectOffers(
   flags: Flags,
   argv: readonly string[],
@@ -197,7 +219,8 @@ function resolveSelectOffers(
       offlineNote: string;
       c6?: CrossFamilyC6Context | undefined;
     } {
-  const inputs = ITEM.some((name) => flags.has(name)) ? selectJournal() : undefined;
+  const target = hasReviewTarget(flags);
+  const inputs = selectionInputs(flags, target);
   const explicit = flags.has("--available");
   const admitted = admitDiscovery({
     read: inputs?.bytes,
@@ -221,6 +244,8 @@ function resolveSelectOffers(
       SELECT,
       "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
     );
+  // Python resolves the Git target and saved final-review decisions before ranking or receipts.
+  if (target) deferNow("select review target needs Python");
   const pairs = explicit
     ? offeredPairs(text(flags, "--available"), env, "select", offerReader(inputs))
     : admitted.kind === "admitted" && admitted.pairs !== undefined
