@@ -453,3 +453,33 @@ for (const indexed of [false, true]) {
     });
   });
 }
+
+void test("one-call merge reports the preflight reason and retry together", () => {
+  withTmp((dir) => {
+    const git = join(dir, ".git");
+    mkdirSync(join(git, "refs"), { recursive: true });
+    mkdirSync(join(git, "objects"));
+    writeFileSync(join(git, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(git, "config"), '[remote "origin"]\n url = https://github.com/o/r.git\n');
+    const result = landCheckCmd(
+      [
+        "--ref",
+        "github.com/o/r#12",
+        "--risk",
+        "low",
+        "--entry",
+        "invalid",
+        "--operation",
+        "merge",
+        "--adapter",
+        "github",
+        "--ledger",
+        join(dir, "ledger.jsonl"),
+      ],
+      { cwd: dir, env: { HOME: dir, PATH: process.env.PATH } },
+    );
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 3);
+    assert.match(result.stdout, /^held: use --entry with --clear-followup; action: .*--plan.*\n$/u);
+  });
+});

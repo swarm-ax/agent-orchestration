@@ -545,6 +545,8 @@ void test("invalid policy values defer before landing, including malformed glob 
       writeFileSync(join(dir, "AGENTS.md"), "## Orchestration\n- " + line + "\n");
       return facts.identityPolicy(null);
     };
+    const signal = "status:review/cross-family/<PR>";
+    assert.deepEqual(read("Review-signal: " + signal), { "Review-signal": signal });
     const invalid = [
       "src/[z-a]",
       "~root",
@@ -561,6 +563,10 @@ void test("invalid policy values defer before landing, including malformed glob 
       "source:~x",
     ].map((v) => "High risk: " + v);
     invalid.push(
+      "Skill-version:",
+      "Skill-version: >=0.1.0\n- Skill-version: >=0.2.0",
+      "Review-signal: status:review/cross-family/123",
+      "Review-signal: status:",
       "Owner-language: en-K",
       'Worktrees: {"advise_over":2147483648}',
       'Ledger: {"usage_max_rows":2147483648}',
