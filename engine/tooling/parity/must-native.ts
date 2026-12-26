@@ -175,11 +175,13 @@ function uncachedCalibration(binary: string): string[] {
     const dir = join(root, "box/home/.config/agent-orchestration");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "assets.yaml"), "version: 1\n");
+    // Keep the evidence age stable for both clocks and away from rounding boundaries.
+    const now = Date.now();
     const rows = Array.from({ length: 6 }, (_, i) =>
       ["select", "complete"].map((event, index) =>
         JSON.stringify({
           event,
-          ts: `2026-12-01T1${index}:00:00Z`,
+          ts: new Date(now - (25 - index) * 3_600_000).toISOString(),
           repo: "orchard",
           ref: `item-${i}`,
           role: "implementer",
@@ -194,27 +196,23 @@ function uncachedCalibration(binary: string): string[] {
     );
     writeFileSync(join(dir, "ledger.jsonl"), rows.flat().join("\n") + "\n");
     const problems: string[] = [];
-    for (const withCheck of [false, true]) {
-      const args = [
-        "history",
-        "--calibration",
-        ...(withCheck ? ["--check"] : []),
-        "--now",
-        "2026-12-10T00:00:00Z",
-      ];
-      const done = spawnSync(binary, args, {
-        cwd: root,
-        env: { ...env, AO_LEDGER_CACHE: "0" },
-        encoding: "utf8",
-        timeout: 30_000,
-      });
-      if (
-        done.status !== 0 ||
-        !done.stdout.includes(withCheck ? "6 predictions" : "6 finished attempts")
-      )
-        problems.push(
-          `AO_LEDGER_CACHE=0 ${args.join(" ")}: ${done.signal ?? done.error?.message ?? "unexpected output or exit " + done.status}`,
-        );
+    for (const clock of [[], ["--now", new Date(now).toISOString()]]) {
+      for (const withCheck of [false, true]) {
+        const args = ["history", "--calibration", ...(withCheck ? ["--check"] : []), ...clock];
+        const done = spawnSync(binary, args, {
+          cwd: root,
+          env: { ...env, AO_LEDGER_CACHE: "0" },
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        if (
+          done.status !== 0 ||
+          !done.stdout.includes(withCheck ? "6 predictions" : "6 finished attempts")
+        )
+          problems.push(
+            `AO_LEDGER_CACHE=0 ${args.join(" ")}: ${done.signal ?? done.error?.message ?? "unexpected output or exit " + done.status}`,
+          );
+      }
     }
     return problems;
   } finally {

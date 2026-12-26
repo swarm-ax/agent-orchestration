@@ -29,7 +29,8 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
 const cap = (lines: string[], full: boolean): string[] =>
   full || lines.length <= CAP ? lines : [...lines.slice(0, CAP), more(lines.length - CAP)];
 function checkDecay(fit: ReturnType<typeof calibrationFit>, minItems: number, decay: number): void {
-  if (decay === 1) deferNow("ledger evidence is within the wall clock's current millisecond");
+  // Near unity, rounding the decay factor can hide a tier crossing within the millisecond.
+  if (1 - decay < 1e-12) deferNow("ledger evidence is within the wall clock's current millisecond");
   for (const cells of fit.rungs.values()) {
     const tiers = new Map<string, number>();
     for (const [, { stratum, counts }] of [...cells].sort(([a], [b]) => cmp(a, b))) {

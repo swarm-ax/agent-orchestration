@@ -105,7 +105,34 @@ function decaying(count: number, age: number): Row[] {
   ).flat();
 }
 
+const precisionRows = ["high", "high", "low", "low", "low", "medium"].flatMap((risk, i) =>
+  turn(i, "model-a", risk === "medium" ? "ok" : "failed").map((row) => ({
+    ...row,
+    risk,
+    ts: row.event === "select" ? "2026-12-09T23:59:57.000000Z" : "2026-12-09T23:59:59.999961Z",
+  })),
+);
+
 const cases: Case[] = [
+  ...[30, 1_000_000, 50_000_000, 150_000_000].flatMap((days) =>
+    ["selection", "window"].map((source): Case => ({
+      name: `implicit clock precision for ${days} days via ${source}`,
+      implicit: true,
+      flags: [...report, "--now", "2026-12-10T00:00:00.000999Z"],
+      rows: precisionRows,
+      extra: {
+        "assets.yaml": `preferences:
+  selection:
+    calibration_unreviewed_ok_weight: 0.0000000000000005
+${source === "selection" ? "    calibration_half_life_days: " : "  select:\n    measured_cost:\n      window_days: "}${days}
+`,
+      },
+      ...(days === 50_000_000 ? { match: pythonRegex("effort-evidence coverage: none") } : {}),
+      ...(days === 30
+        ? {}
+        : { defer: "ledger evidence is within the wall clock's current millisecond" }),
+    })),
+  ),
   {
     name: "implicit clock loses decay at a very long half-life",
     implicit: true,
@@ -431,10 +458,25 @@ await test("history calibration defers before opening files for unsupported opti
   });
 });
 
-type WireCase = { name: string; rows?: Row[]; setup?: (cwd: string, assets: string) => void };
+type WireCase = {
+  implicit?: boolean;
+  name: string;
+  rows?: Row[];
+  setup?: (cwd: string, assets: string) => void;
+};
 const unusualRung = "pool-a:módelo@high";
 const huge = "9".repeat(310);
 const wireCases: WireCase[] = [
+  {
+    name: "implicit clock with insufficient decay precision",
+    implicit: true,
+    rows: precisionRows,
+    setup: (_cwd, assets) =>
+      writeFileSync(
+        assets,
+        "preferences:\n  selection:\n    calibration_half_life_days: 50000000\n    calibration_unreviewed_ok_weight: 0.0000000000000005\n",
+      ),
+  },
   { name: "effective rung", rows: turn(0).map((row) => ({ ...row, effective: unusualRung })) },
   {
     name: "receipt rung",
@@ -492,8 +534,8 @@ function wireSnapshot(folder: string): string[] {
     });
 }
 
-for (const { name, rows = [], setup } of wireCases) {
-  await test(`history calibration defers silently through the wire: ${name}`, async () => {
+for (const { name, rows = [], setup, implicit } of wireCases) {
+  await test(`history calibration defers silently through the wire: ${name}`, async (t) => {
     const base = mkdtempSync(join(tmpdir(), "calibration-wire-"));
     try {
       const cwd = write(base, 0, rows);
@@ -507,7 +549,9 @@ for (const { name, rows = [], setup } of wireCases) {
         AO_ENGINE: "ts",
         AO_LEDGER_CACHE: "0",
       };
-      const args = Object.freeze(["history", ...check, "--now", NOW]);
+      const clock = implicit === true ? [] : ["--now", NOW];
+      if (implicit === true) t.mock.method(Date, "now", () => Date.parse(NOW));
+      const args = Object.freeze(["history", ...check, ...clock]);
       const before = wireSnapshot(cwd);
       const streams: string[] = [];
       const collect = (value: string | Buffer): void => {
@@ -517,7 +561,7 @@ for (const { name, rows = [], setup } of wireCases) {
       assert.equal(code, undefined);
       assert.deepEqual(streams, []);
       assert.deepEqual(wireSnapshot(cwd), before);
-      assert.deepEqual(args, ["history", ...check, "--now", NOW]);
+      assert.deepEqual(args, ["history", ...check, ...clock]);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
