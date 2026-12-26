@@ -39,10 +39,21 @@ interface Counts {
   unsteady: Set<Difference["where"]>;
 }
 
+interface Metrics {
+  answeredNative: number;
+  runnableEligible: number;
+  noWorkdir: number;
+  savedS: number;
+  remainingDeferS: number;
+  seenFlags: Map<string, number>;
+  runnableFlags: Map<string, number>;
+}
+
 export interface Form {
   readonly real: Counts;
   readonly generated: Counts;
   readonly skipped: Record<Reason, number>;
+  readonly metrics: Metrics;
 }
 
 /** The form of `argv`: `other` unless `known` (the commands `orch.py` takes) holds its command. */
@@ -62,6 +73,27 @@ const counts = (): Counts => ({
   unsteady: new Set(),
 });
 
+const metrics = (): Metrics => ({
+  answeredNative: 0,
+  runnableEligible: 0,
+  noWorkdir: 0,
+  savedS: 0,
+  remainingDeferS: 0,
+  seenFlags: new Map(),
+  runnableFlags: new Map(),
+});
+
+const addFlags = (map: Map<string, number>, argv: readonly string[], count: number): void => {
+  const seen = new Set<string>();
+  for (const arg of argv.slice(1)) {
+    if (!arg.startsWith("-") || arg === "-") continue;
+    const flag = arg.split("=")[0] ?? arg;
+    if (seen.has(flag)) continue;
+    seen.add(flag);
+    map.set(flag, (map.get(flag) ?? 0) + count);
+  }
+};
+
 /** The forms of the calls, by name. */
 export function tally(
   calls: {
@@ -75,22 +107,74 @@ export function tally(
   const formAt = (argv: readonly string[]): Form => {
     const name = formOf(argv, known);
     const skipped = Object.fromEntries(REASONS.map((reason) => [reason, 0]));
-    const form = forms.get(name) ?? { real: counts(), generated: counts(), skipped };
+    const form = forms.get(name) ?? {
+      real: counts(),
+      generated: counts(),
+      skipped,
+      metrics: metrics(),
+    };
     forms.set(name, form as Form);
     return form as Form;
   };
   for (const source of ["real", "generated"] as const)
     for (const { argv, count, row } of calls[source]) {
-      const side = formAt(argv)[source];
+      const form = formAt(argv);
+      const side = form[source];
       side.distinct++;
       side.total += count;
       side.verdicts[row.verdict]++;
       if (row.verdict === "not reproducible")
         for (const { where } of row.differences) side.unsteady.add(where);
+      if (source !== "real") continue;
+      addFlags(form.metrics.seenFlags, argv, count);
+      if (row.verdict === "no working folder") form.metrics.noWorkdir += count;
+      else {
+        form.metrics.runnableEligible += count;
+        addFlags(form.metrics.runnableFlags, argv, count);
+        if (row.verdict === "answered equal") {
+          form.metrics.answeredNative += count;
+          form.metrics.savedS +=
+            (count * Math.max(0, (row.pythonMs ?? 0) - (row.engineMs ?? 0))) / 1000;
+        } else if (row.verdict === "deferred without writing") {
+          form.metrics.remainingDeferS += (count * (row.pythonMs ?? 0)) / 1000;
+        }
+      }
     }
   for (const { argv, count, skip } of calls.skipped)
-    if (skip !== undefined) formAt(argv).skipped[skip] += count;
+    if (skip !== undefined) {
+      const form = formAt(argv);
+      form.skipped[skip] += count;
+      addFlags(form.metrics.seenFlags, argv, count);
+    }
   return new Map([...forms].sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+function reprOf({ real, skipped, metrics: m }: Form) {
+  const unresolvedVar = skipped.variable;
+  const denom = m.runnableEligible + unresolvedVar;
+  const nativeObserved = m.runnableEligible === 0 ? 0 : m.answeredNative / m.runnableEligible;
+  const nativeLowerBound = denom === 0 ? 0 : m.answeredNative / denom;
+  const r1Failed = denom > 0 && unresolvedVar / denom > 0.15 && nativeLowerBound < 0.8;
+  const totalSeen = real.total + skipped.variable + skipped.pattern + skipped.unparsed;
+  const stratumBias = [...m.seenFlags]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .flatMap(([flag, seenCount]) => {
+      if (totalSeen === 0 || seenCount / totalSeen < 0.1) return [];
+      const seenShare = seenCount / totalSeen;
+      const runnableShare =
+        m.runnableEligible === 0 ? 0 : (m.runnableFlags.get(flag) ?? 0) / m.runnableEligible;
+      return runnableShare < seenShare / 2 ? [flag] : [];
+    });
+  return {
+    nativeObserved,
+    nativeLowerBound,
+    unresolvedVar,
+    noWorkdir: m.noWorkdir,
+    stratumBias,
+    representative: !r1Failed && stratumBias.length === 0,
+    savedS: m.savedS,
+    remainingDeferS: m.remainingDeferS,
+  };
 }
 
 /** One source of a form: it fails on any difference, and passes only with `min` calls answered
@@ -100,12 +184,13 @@ function judged({ verdicts }: Counts, min: number): "pass" | "fail" | "too few c
   return verdicts["answered equal"] < min ? "too few calls" : "pass";
 }
 
-/** 1 when a form fails on its real calls or none but `other`, whose commands orch.py does not take,
- *  passes on them; generated calls never count. */
+/** 1 when a form fails on its real calls, is not representative, or none but `other`, whose
+ *  commands orch.py does not take, passes on them; generated calls never count. */
 export function exitCode(forms: ReadonlyMap<string, Form>, min: number): 0 | 1 {
   const real = [...forms].map(([name, form]) => [name, judged(form.real, min)]);
   const passes = real.some(([name, verdict]) => verdict === "pass" && name !== "other");
-  return real.some(([, verdict]) => verdict === "fail") || !passes ? 1 : 0;
+  const unrepresentative = [...forms.values()].some((form) => !reprOf(form).representative);
+  return real.some(([, verdict]) => verdict === "fail") || !passes || unrepresentative ? 1 : 0;
 }
 
 /** Where each form's calls that are not reproducible differ, one line per form and source. */
@@ -133,17 +218,35 @@ export function report(
   chain = false,
 ): string[] {
   const totals = { real: new Map<string, number>(), generated: new Map<string, number>() };
-  const lines = [...forms].map(([name, { real, generated, skipped }]) => {
+  const pct = (value: number) => `${(value * 100).toFixed(1)}%`;
+  const lines = [...forms].map(([name, form]) => {
+    const { real, generated, skipped } = form;
     const [ours, theirs] = [judged(real, min), judged(generated, min)];
+    const repr = reprOf(form);
     totals.real.set(ours, (totals.real.get(ours) ?? 0) + 1);
     totals.generated.set(theirs, (totals.generated.get(theirs) ?? 0) + 1);
     const verdicts = VERDICTS.map((verdict) => `${real.verdicts[verdict]} ${verdict}`).join(", ");
     const skips = `${skipped.variable} with a variable, ${skipped.pattern} with a pattern, ${skipped.unparsed} unparsed`;
+    const bias = repr.stratumBias.length > 0 ? repr.stratumBias.join(",") : "none";
+    const status = repr.representative ? "" : "; sample not representative";
     return (
       `${name}: real ${real.distinct} distinct of ${real.total} calls (${verdicts}); skipped ${skips}; ` +
-      `generated ${generated.distinct} distinct; real ${ours}, generated ${theirs}`
+      `generated ${generated.distinct} distinct; real ${ours}, generated ${theirs}; ` +
+      `native_observed=${pct(repr.nativeObserved)} native_lower_bound=${pct(repr.nativeLowerBound)} ` +
+      `unresolved_var=${repr.unresolvedVar} no_workdir=${repr.noWorkdir} stratum_bias=${bias} ` +
+      `saved_s=${repr.savedS.toFixed(1)} remaining_defer_s=${repr.remainingDeferS.toFixed(1)}${status}`
     );
   });
+  const defers = [...forms]
+    .map(([name, form]) => ({ name, remaining: reprOf(form).remainingDeferS }))
+    .filter(({ remaining }) => remaining > 0)
+    .sort((a, b) => b.remaining - a.remaining || (a.name < b.name ? -1 : 1));
+  const deferLine =
+    defers.length === 0
+      ? []
+      : [
+          `remaining defers: ${defers.map(({ name, remaining }) => `${name} remaining_defer_s=${remaining.toFixed(1)}`).join(", ")}`,
+        ];
   const sum = (by: Map<string, number>) =>
     ["pass", "fail", "too few calls"].map((verdict) => `${by.get(verdict) ?? 0} ${verdict}`);
   return [
@@ -156,6 +259,7 @@ export function report(
     `excluded calls: ${probes} of --self-check, the native binary's probe, not an orch.py call`,
     "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace, with only the paths the call names under /tmp and an empty runtime folder, so what needs the daemon or a live lock holder is not compared",
     ...lines,
+    ...deferLine,
     ...unsteady(forms),
     `real: ${sum(totals.real).join(", ")}; generated: ${sum(totals.generated).join(", ")}`,
   ];

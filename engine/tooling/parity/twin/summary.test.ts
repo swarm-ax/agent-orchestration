@@ -119,11 +119,11 @@ void test("each source of a form is judged apart, and too few calls answered equ
     "unreadable transcripts: 3",
     "excluded calls: 0 of --self-check, the native binary's probe, not an orch.py call",
     "note: both sides run with AO_NO_DAEMON=1, in their own PID namespace, with only the paths the call names under /tmp and an empty runtime folder, so what needs the daemon or a live lock holder is not compared",
-    "board: real 1 distinct of 4 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-    "classify: real 2 distinct of 4 calls (1 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 1 distinct; real too few calls, generated fail",
-    "item handoff: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 1 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real fail, generated too few calls",
-    "item ready: real 2 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 1 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real fail, generated too few calls",
-    "policy: real 0 distinct of 0 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+    "board: real 1 distinct of 4 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls; native_observed=0.0% native_lower_bound=0.0% unresolved_var=0 no_workdir=4 stratum_bias=none saved_s=0.0 remaining_defer_s=0.0",
+    "classify: real 2 distinct of 4 calls (1 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 1 distinct; real too few calls, generated fail; native_observed=75.0% native_lower_bound=75.0% unresolved_var=0 no_workdir=0 stratum_bias=none saved_s=0.0 remaining_defer_s=0.0",
+    "item handoff: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 1 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real fail, generated too few calls; native_observed=0.0% native_lower_bound=0.0% unresolved_var=0 no_workdir=0 stratum_bias=none saved_s=0.0 remaining_defer_s=0.0",
+    "item ready: real 2 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 1 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real fail, generated too few calls; native_observed=66.7% native_lower_bound=66.7% unresolved_var=0 no_workdir=0 stratum_bias=none saved_s=0.0 remaining_defer_s=0.0",
+    "policy: real 0 distinct of 0 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls; native_observed=0.0% native_lower_bound=0.0% unresolved_var=1 no_workdir=0 stratum_bias=none saved_s=0.0 remaining_defer_s=0.0; sample not representative",
     "real: 0 pass, 2 fail, 3 too few calls; generated: 0 pass, 1 fail, 4 too few calls",
   ]);
   assert.match(
@@ -211,11 +211,98 @@ void test("a call Python does not repeat is neither compared nor failed, and the
     "excluded calls: 2 of --self-check, the native binary's probe, not an orch.py call",
   );
   assert.deepEqual(lines.slice(6), [
-    "operator-turn acquire: real 2 distinct of 2 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 2 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-    "policy: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 1 distinct; real pass, generated too few calls",
+    "operator-turn acquire: real 2 distinct of 2 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 2 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls; native_observed=0.0% native_lower_bound=0.0% unresolved_var=0 no_workdir=0 stratum_bias=none saved_s=0.0 remaining_defer_s=0.0",
+    "policy: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 1 distinct; real pass, generated too few calls; native_observed=100.0% native_lower_bound=100.0% unresolved_var=0 no_workdir=0 stratum_bias=none saved_s=0.0 remaining_defer_s=0.0",
     "operator-turn acquire: 2 real not reproducible, where Python's two runs differ: stdout, tree",
     "policy: 1 generated not reproducible, where Python's two runs differ: exit",
     "real: 1 pass, 0 fail, 1 too few calls; generated: 0 pass, 0 fail, 2 too few calls",
   ]);
   assert.equal(exitCode(forms, 1), 0, "a call that is not reproducible fails no form");
+});
+
+void test("R-1 and R-2 representativeness rules reject biased samples and report metrics", () => {
+  const timed = (argv: string, count: number, verdict: Verdict, pythonMs = 0, engineMs = 0) => ({
+    argv: argv.split(" "),
+    count,
+    row: { ...row(argv.split(" ")[0] ?? "", verdict), pythonMs, engineMs },
+  });
+  // R-1 fail: unresolved_var / (runnable_eligible + unresolved_var) = 3/10 = 30% > 15% and lower bound 7/10 = 70% < 80%
+  const r1Fail = tally(
+    {
+      real: [timed("policy", 7, "answered equal", 1000, 100)],
+      generated: [],
+      skipped: [{ argv: ["policy"], count: 3, skip: "variable" }],
+    },
+    KNOWN,
+  );
+  const r1Lines = report(r1Fail, 1, "node", { unreadable: 0, probes: 0 }).join("\n");
+  assert.match(
+    r1Lines,
+    /native_observed=100\.0% native_lower_bound=70\.0% unresolved_var=3 no_workdir=0/u,
+  );
+  assert.match(r1Lines, /sample not representative/u);
+  assert.equal(exitCode(r1Fail, 1), 1, "R-1 failure exits non-zero");
+
+  // R-1 pass via lower bound: 2/10 = 20% > 15% but lower bound 8/10 = 80% >= 80%
+  const r1Pass = tally(
+    {
+      real: [timed("policy", 8, "answered equal", 1000, 100)],
+      generated: [],
+      skipped: [{ argv: ["policy"], count: 2, skip: "variable" }],
+    },
+    KNOWN,
+  );
+  assert.equal(exitCode(r1Pass, 1), 0, "R-1 passes when native_lower_bound >= 80%");
+
+  // R-2 fail: --observed in 5/10 (50% >= 10%) of total_seen, but 0/5 (0% < 25%) of runnable_eligible
+  const r2Fail = tally(
+    {
+      real: [
+        timed("policy --plain", 5, "answered equal", 500, 50),
+        timed("policy --observed", 5, "no working folder", 0, 0),
+      ],
+      generated: [],
+      skipped: [],
+    },
+    KNOWN,
+  );
+  const r2Lines = report(r2Fail, 1, "node", { unreadable: 0, probes: 0 }).join("\n");
+  assert.match(r2Lines, /no_workdir=5/u);
+  assert.match(r2Lines, /stratum_bias=--observed/u);
+  assert.match(r2Lines, /sample not representative/u);
+  assert.equal(exitCode(r2Fail, 1), 1, "R-2 stratum bias exits non-zero");
+});
+
+void test("per-form saved_s and remaining_defer_s are reported and remaining defers ordered descending", () => {
+  const timed = (
+    argv: string,
+    count: number,
+    verdict: Verdict,
+    pythonMs: number,
+    engineMs = 0,
+  ) => ({
+    argv: argv.split(" "),
+    count,
+    row: { ...row(argv.split(" ")[0] ?? "", verdict), pythonMs, engineMs },
+  });
+  const forms = tally(
+    {
+      real: [
+        timed("classify --size 1", 2, "answered equal", 2000, 200),
+        timed("classify --size 2", 1, "deferred without writing", 500, 50),
+        timed("policy --fast", 1, "answered equal", 1000, 100),
+        timed("policy --slow", 3, "deferred without writing", 5000, 50),
+      ],
+      generated: [],
+      skipped: [],
+    },
+    KNOWN,
+  );
+  const out = report(forms, 1, "node", { unreadable: 0, probes: 0 }).join("\n");
+  assert.match(out, /classify:.*saved_s=3\.6 remaining_defer_s=0\.5/u);
+  assert.match(out, /policy:.*saved_s=0\.9 remaining_defer_s=15\.0/u);
+  assert.match(
+    out,
+    /remaining defers: policy remaining_defer_s=15\.0, classify remaining_defer_s=0\.5/u,
+  );
 });

@@ -252,3 +252,32 @@ await test("a replay compares only write-free calls with Python and keeps names 
   assert.match(later, /^classify +stage 1 +live same=0 .*replay same=2 different=0 /mu);
   assert.deepEqual(readdirSync(folder), ["engine-shadow-replays.jsonl"]);
 });
+
+await test("remaining defers are grouped by (command, sub, defer) with total/p50 ms and ordered by remaining_defer_s", () => {
+  const deferState = join(base, "defer-timings");
+  const folder = join(deferState, "agent-orchestration/engine-calls");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, "engine-calls-2026-12-01.jsonl"),
+    line("item", { sub: "ready", defer: "repeated flag", ms: 20, py_ms: 400 }) +
+      line("item", { sub: "ready", defer: "repeated flag", ms: 40, py_ms: 600 }) +
+      line("dispatch-check", { defer: "pool policy", ms: 50, py_ms: 20_000 }) +
+      line("dispatch-check", { defer: "pool policy", ms: 70, py_ms: 30_000 }) +
+      line("classify", { defer: "other", ms: 100 }),
+  );
+  const out = counts({ HOME: base, XDG_STATE_HOME: deferState });
+  const lines = out.split("\n").filter((row) => row.startsWith("remaining defer "));
+  assert.equal(lines.length, 3, out);
+  assert.match(
+    lines[0] ?? "",
+    /^remaining defer dispatch-check \[pool policy\]: count=2 total_ms=120 p50_ms=70 remaining_defer_s=50\.0$/u,
+  );
+  assert.match(
+    lines[1] ?? "",
+    /^remaining defer item ready \[repeated flag\]: count=2 total_ms=60 p50_ms=40 remaining_defer_s=1\.0$/u,
+  );
+  assert.match(
+    lines[2] ?? "",
+    /^remaining defer classify \[other\]: count=1 total_ms=100 p50_ms=100 remaining_defer_s=0\.1$/u,
+  );
+});

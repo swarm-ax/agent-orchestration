@@ -59,6 +59,8 @@ export interface Row {
   /** Python ran the call a second time, from the same start. */
   readonly reran: boolean;
   readonly differences: readonly Difference[];
+  readonly pythonMs?: number;
+  readonly engineMs?: number;
 }
 
 export interface ReplayOptions {
@@ -256,7 +258,14 @@ function secondRun(state: State, onPython: OnPython, argv: readonly string[], co
 function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const { options, work, ids } = state;
   const command = words[0] ?? "";
-  const gone = { verdict: "no working folder", pinned: false, wrote: 0, reran: false } as const;
+  const gone = {
+    verdict: "no working folder",
+    pinned: false,
+    wrote: 0,
+    reran: false,
+    pythonMs: 0,
+    engineMs: 0,
+  } as const;
   if (!existsSync(cwd)) return { command, ...gone, differences: [] };
   // What every run of the call printed, Python's too, even one cut or with no answer.
   const heard: string[] = [];
@@ -278,11 +287,15 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const argv = pinNow(words, pinned, options.now);
   walk(state, [cwd, ...argv], cwd);
   const start = Date.now();
+  const pyBefore = state.spent.python;
   const ran = timed(state, "python", () => onPython(work.python, argv));
+  const pythonMs = state.spent.python - pyBefore;
   // A box that never started Python (its folder is not in the box) leaves nothing to compare.
   if (!ran.started && ran.exit !== -1) return { command, ...gone, differences: [] };
   const pythonAfter = taken(state, work.python.root, state.python);
+  const engBefore = state.spent.engine;
   const { output, after: engineAfter, unchanged, handed } = engineSide(state, run, onPython, argv);
+  const engineMs = state.spent.engine - engBefore;
   const wrote = touched(state.python, pythonAfter);
   const theirsTouched = touched(state.engine, engineAfter);
   // An entry not read may hold an id this or a later call shows: none of them is compared.
@@ -316,7 +329,7 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
     state.skipped.push(...scanTmp(ids, state.tmps, tmp));
   state.python = pythonAfter;
   state.engine = taken(state, work.engine.root, engineAfter);
-  return { command, ...result, pinned, wrote: wrote.length, reran };
+  return { command, ...result, pinned, wrote: wrote.length, reran, pythonMs, engineMs };
 }
 
 /** Replays `calls` in order; it refuses before copying anything when bwrap cannot run. */

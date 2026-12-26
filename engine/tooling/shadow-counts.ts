@@ -98,6 +98,35 @@ function failures({ records }: Records): string {
   return [...commands].map(([command, count]) => `${String(command)}=${count}`).join(" ") || "none";
 }
 
+/** Per-(command, sub, defer) total/p50 ms and remaining_defer_s, ordered by remaining_defer_s. */
+function deferTimings({ records }: Records): string[] {
+  const groups = new Map<string, { ms: number[]; remainingMs: number }>();
+  for (const row of records) {
+    if (typeof row.defer !== "string" || BY_DESIGN.has(row.defer) || failed(row)) continue;
+    const sub = typeof row.sub === "string" ? ` ${row.sub}` : "";
+    const key = `${row.command}${sub} [${row.defer}]`;
+    const entry = groups.get(key) ?? { ms: [], remainingMs: 0 };
+    const pyMs = (row as { py_ms?: unknown }).py_ms;
+    entry.ms.push(row.ms);
+    entry.remainingMs += typeof pyMs === "number" ? pyMs : row.ms;
+    groups.set(key, entry);
+  }
+  return [...groups]
+    .map(([key, { ms, remainingMs }]) => {
+      const sorted = [...ms].sort((a, b) => a - b);
+      const totalMs = ms.reduce((sum, value) => sum + value, 0);
+      const p50 = sorted[Math.floor(sorted.length / 2)] ?? 0;
+      return { key, count: ms.length, totalMs, p50, remainingMs };
+    })
+    .sort(
+      (a, b) => b.remainingMs - a.remainingMs || b.totalMs - a.totalMs || (a.key < b.key ? -1 : 1),
+    )
+    .map(
+      ({ key, count, totalMs, p50, remainingMs }) =>
+        `remaining defer ${key}: count=${count} total_ms=${Math.round(totalMs)} p50_ms=${Math.round(p50)} remaining_defer_s=${(remainingMs / 1000).toFixed(1)}`,
+    );
+}
+
 function table(now: Records, before: Records): string {
   const live = tally(now);
   const replays = tally(before);
@@ -110,6 +139,7 @@ function table(now: Records, before: Records): string {
       `replay ${columns(again, COUNTED.slice(0, 5))} | ${toward(ran, again)}`
     );
   });
+  lines.push(...deferTimings(now));
   lines.push(`handler failed: live ${failures(now)} | replay ${failures(before)}`);
   lines.push(...NOTES, `skipped record lines: live ${now.skipped}, replay ${before.skipped}`);
   return lines.join("\n") + "\n";
