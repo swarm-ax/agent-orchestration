@@ -18,7 +18,7 @@
     [
       "references/review.md",
       "For `--merge-from`, reuse a full review when a clean or non-blocking delta resolves all its findings with `--resolves` (see **Resolve verified findings** below).",
-      "c8d4330dc410ba954655d55a6238ca98515a3e70d3839d542e35ecb4a01855fc"
+      "f1a02c3fc1aabff39ce3dee3d56e4a4892e9175401aaad558b0d4403b6be67d8"
     ]
   ],
   "replay": [
