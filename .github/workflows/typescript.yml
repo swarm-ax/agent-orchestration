@@ -279,6 +279,8 @@ jobs:
             'tests/test_launch_brief.py' \
             'tests/test_plan_structured.py' \
             'tests/fixtures/' \
+            'tools/cgroup_memory.py' \
+            'tools/scratch_place.py' \
             'tools/test_scratch.py'
           then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"

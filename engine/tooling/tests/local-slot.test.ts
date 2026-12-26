@@ -14,13 +14,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
-import {
-  acquireVerifySlot,
-  cgroupCpus,
-  cgroupMemory,
-  verifySlotCount,
-  withVerifySlot,
-} from "../local-priority.ts";
+import { cgroupCpus, cgroupMemory } from "../cgroup.ts";
+import { acquireVerifySlot, verifySlotCount, withVerifySlot } from "../local-priority.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
 const VARIABLES = [

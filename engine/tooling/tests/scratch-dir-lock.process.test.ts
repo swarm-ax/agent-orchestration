@@ -35,7 +35,7 @@ await test(
       }
     });
     await assert.rejects(
-      withScratchDir("t-", () => assert.fail("the work must not run")),
+      withScratchDir("t-", 0, () => assert.fail("the work must not run")),
       /disk I\/O error/u,
     );
     assert.equal(locks, 2);

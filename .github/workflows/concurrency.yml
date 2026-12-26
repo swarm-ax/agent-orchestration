@@ -56,6 +56,8 @@ jobs:
             'tests/_engine_sandbox.py' \
             'tests/_orch_test_support.py' \
             'tools/test_scratch.py' \
+            'tools/cgroup_memory.py' \
+            'tools/scratch_place.py' \
             'tools/ci_diff_base.py' \
             'tests/test_concurrency*' \
             'tests/_projected_load.py' \

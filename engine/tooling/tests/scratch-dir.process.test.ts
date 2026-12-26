@@ -42,11 +42,11 @@ const workers = {
       for (let i = 0; i < Number(count); i++) pruneScratch([root], force === "true", Number(now) || Date.now());
     if (mode === "churn")
       for (let i = 0; i < Number(count); i++)
-        await withScratchDir("t-", (path) => {
+        await withScratchDir("t-", 0, (path) => {
           if (!existsSync(path + "/${OWNER}")) throw new Error("lost " + path);
         });
     if (mode === "hold")
-      await withScratchDir("t-", (path) => {
+      await withScratchDir("t-", 0, (path) => {
         console.log(path);
         if (readFileSync(0, "utf8") !== "") throw new Error("work failed");
       });`,
@@ -399,7 +399,7 @@ await test(
   async (t) => {
     const { root, folder } = box(t);
     useRoot(t, root);
-    const result = await withScratchDir("t-", (path) => {
+    const result = await withScratchDir("t-", 0, (path) => {
       pruneScratch([root], true);
       // Closing that attempt must not free the lock for other processes.
       run("python", root, "prune", "1", "true");
@@ -419,7 +419,7 @@ await test("a managed folder is reused without another level", limit, (t) => {
   const script = (path: string) => `
     import { readdirSync } from "node:fs";
     import { withScratchDir } from ${JSON.stringify(module)};
-    await withScratchDir("t-", (path) => console.log(path, readdirSync(path).length));
+    await withScratchDir("t-", 0, (path) => console.log(path, readdirSync(path).length));
     console.log(readdirSync(${JSON.stringify(path)}).filter((name) => /^(t-|ao-)/u.test(name)).length);`;
   mkdirSync(join(managed, "inner"), { recursive: true });
   const at = (path: string, AO_SCRATCH_MANAGED_DIR: string) =>
