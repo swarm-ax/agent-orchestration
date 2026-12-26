@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { ref, findings, setup } from "./full-range-fixture.process.test.ts";
@@ -227,4 +227,73 @@ void test("R1 F2: binary paths sort by Unicode code point (Ａ before 𐐀)", (t
   git("add", "𐐀.bin", "Ａ.bin");
   git("commit", "-qm", "add bins");
   parity([first], 3, base, "'Ａ.bin', '𐐀.bin'");
+});
+
+// R2 F1: invalid UTF-8 in Git outputs must defer pre-lock (never false-pass).
+void test("R2 F1: invalid UTF-8 path under text_only_paths defers pre-lock", (t) => {
+  const { repo, git, first, run } = setup(t, opts({ text_only_paths: ["docs/"] }));
+  mkdirSync(repo + "/docs", { recursive: true });
+  writeFileSync(
+    Buffer.concat([Buffer.from(repo + "/docs/"), Buffer.from([0xff]), Buffer.from(".md")]),
+    "note\n",
+  );
+  git("add", "-A");
+  git("commit", "-qm", "invalid utf8 path");
+  const { actual, py, saved, expected } = run([first]);
+  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+  assert.equal(expected, null);
+  assert.equal(saved, null);
+  assert.deepEqual(actual, { status: "defer", reason: "non-utf8 git output" });
+});
+
+void test("R2 F1 control + core.quotePath=true: valid non-ASCII UTF-8 path stays native", (t) => {
+  const { repo, git, base, first, parity } = setup(t, opts({ text_only_paths: ["docs/"] }));
+  git("config", "core.quotePath", "true");
+  mkdirSync(repo + "/docs", { recursive: true });
+  writeFileSync(repo + "/docs/é.md", "hola\n");
+  git("add", "-A");
+  git("commit", "-qm", "valid utf8 path");
+  parity([first], 0, base, "text-only delta");
+});
+
+void test("R2 F1 renames: rename inside docs/ holds identically to Python", (t) => {
+  const { repo, git, base, parity } = setup(t, opts({ text_only_paths: ["docs/"] }));
+  git("config", "diff.renames", "true");
+  mkdirSync(repo + "/docs", { recursive: true });
+  writeFileSync(repo + "/docs/a.md", "same content for rename detection\n");
+  git("add", "-A");
+  git("commit", "-qm", "add docs/a.md");
+  const h1 = git("rev-parse", "HEAD");
+  git("mv", "docs/a.md", "docs/b.md");
+  git("commit", "-qm", "rename inside docs");
+  parity([cleanRow(ref, base, h1, "one")], 3, base, "'docs/a.md' outside the text-only allowance");
+});
+
+void test("R2 F1 renames: rename from outside docs/ into docs/ holds identically to Python", (t) => {
+  const { repo, git, base, first, parity } = setup(t, opts({ text_only_paths: ["docs/"] }));
+  git("config", "diff.renames", "true");
+  mkdirSync(repo + "/docs", { recursive: true });
+  git("mv", "feat.txt", "docs/feat.txt");
+  git("commit", "-qm", "rename into docs");
+  parity([first], 3, base, "'feat.txt' outside the text-only allowance");
+});
+
+void test("R2 F1 class audit: invalid UTF-8 in git show --remerge-diff defers pre-lock", (t) => {
+  const { repo, base, first, git, commit, run } = setup(
+    t,
+    opts({ max_rounds: 5, chain_automatic_merges: false }),
+  );
+  git("checkout", "-q", "--detach", base);
+  const b2 = commit("up.txt");
+  git("checkout", "-q", "feat");
+  git("merge", "--no-ff", "--no-commit", b2);
+  writeFileSync(repo + "/up.txt", Buffer.from([0x61, 0xff, 0x0a]));
+  git("add", "up.txt");
+  git("commit", "-qm", "merge with invalid utf8 content");
+  const m = git("rev-parse", "HEAD");
+  const { actual, py, saved, expected } = run([first, cleanRow(ref, b2, m, "two")], b2);
+  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+  assert.equal(expected, null);
+  assert.equal(saved, null);
+  assert.deepEqual(actual, { status: "defer", reason: "non-utf8 git output" });
 });
