@@ -54,12 +54,12 @@ function offer(
     !Array.isArray(hard) ||
     hard.length !== 6 ||
     !hard.every((value) => typeof value === "number") ||
-    (hard[0] !== 0 && hard[0] !== 1) ||
+    ![0, 1].includes(hard[0] as number) ||
     typeof tail !== "number" ||
     tail < 0 ||
     typeof emergency !== "boolean" ||
     typeof surplus !== "number" ||
-    !(surplus >= 0 && surplus <= 2.5)
+    Math.min(2.5, Math.max(0, surplus)) !== surplus
   )
     return undefined;
   const priority = hard[1] ?? 0;
@@ -70,7 +70,7 @@ function offer(
     id,
     pool: provider,
     effort,
-    key: [hard[0] * 3_000_000 + priority, ...hard.slice(2), -surplus, tail],
+    key: [(hard[0] as number) * 3_000_000 + priority, ...hard.slice(2), -surplus, tail],
     emergency,
     surplus: model.get("cost") === "emergency" ? 0 : surplus,
     rung: raw,
