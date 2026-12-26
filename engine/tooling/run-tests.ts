@@ -65,8 +65,9 @@ export const EXCLUSIVE_TESTS = new Set([
   "tooling/no-python-bundle-smoke.process.test.ts",
 ]);
 
-// Hosted CI duration estimates in seconds, keyed by engine-relative test path.
 export const DEFAULT_PROCESS_WEIGHT = 4;
+// Hosted CI duration estimates in seconds, keyed by engine-relative test path.
+// Durations that round to zero use 0.1 s so these files contribute to shard balance.
 const processWeightSeconds = JSON.parse(
   readFileSync(new URL("./test-timing/process-weights.json", import.meta.url), "utf8"),
 ) as Record<string, number>;

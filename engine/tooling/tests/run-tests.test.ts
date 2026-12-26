@@ -22,6 +22,11 @@ void test("the four process shards cover every eligible test once with measured 
   assert.deepEqual(missing, [], `Add CI duration weights for: ${missing.join(", ")}`);
   const shards = ["1/4", "2/4", "3/4", "4/4"].map((shard) => processShard(eligible, shard));
   assert.deepEqual(shards.flat().sort(), eligible);
+  const counts = shards.map((shard) => shard.length);
+  assert.ok(
+    Math.max(...counts) - Math.min(...counts) <= 2,
+    `Files per shard: ${counts.join(", ")}`,
+  );
 
   const sums = shards.map((shardFiles) =>
     shardFiles.reduce((sum, file) => sum + (processWeights.get(file) ?? 0), 0),
