@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { globSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { availableParallelism, getPriority, setPriority } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { parseArgs } from "node:util";
 
+import { availableParallelism, localWorkerCap, lowerPriorityLocally } from "./local-priority.ts";
 import { referenceReaders } from "./reference-readers.ts";
 import { scratchRoot } from "./scratch-root.ts";
 
@@ -260,7 +260,10 @@ async function runTests(values: { group?: string; shard?: string; "files-file"?:
   const group = values.group;
   validateGroupArgs(values);
   const concurrency = testConcurrency(override);
-  const processConcurrency = override !== "" ? concurrency : Math.min(concurrency, local ? 2 : 4);
+  const processConcurrency = localWorkerCap(
+    Math.min(concurrency, 4),
+    override !== "" ? concurrency : undefined,
+  );
   const allProcess = parallelProcessTests.filter((file) => !NATIVE_TESTS.has(file));
   const groups: [string, string[], number][] = [
     ["unit", unitTests, concurrency],
@@ -356,13 +359,7 @@ if (import.meta.main) {
       lint: { type: "boolean" },
     },
   });
-  if (local && (values.lint === true || override === "")) {
-    try {
-      setPriority(0, Math.max(10, getPriority()));
-    } catch {
-      // Priority changes may be unavailable in the host environment.
-    }
-  }
+  if (values.lint === true || override === "") lowerPriorityLocally();
   if (values.lint === true) {
     const result = spawnSync(
       "oxlint",

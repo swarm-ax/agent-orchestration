@@ -10,9 +10,9 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import process from "node:process";
 import { parseArgs } from "node:util";
 
+import { lowerPriorityLocally } from "../../local-priority.ts";
 import { REFUSAL } from "./box.ts";
 import { extract } from "./calls.ts";
 import { replay, type ReplayOptions } from "./replay.ts";
@@ -89,6 +89,7 @@ export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORC
     return 2;
   }
   const { hours, min, home, native, chain, scratch } = given;
+  lowerPriorityLocally();
   const known = commands(orch);
   if (known.size === 0) {
     process.stderr.write(`${NO_COMMANDS}\n`);
