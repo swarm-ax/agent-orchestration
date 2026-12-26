@@ -5,13 +5,13 @@ import {
   stampOf,
   type Candidate,
   type Dataset,
-  type Fit,
   type Row,
   type Sample,
 } from "../outcomes/entry.ts";
-import { Evidence, modelsById } from "../outcomes/fit.ts";
+import { modelsById } from "../outcomes/fit.ts";
 import { append } from "../supervision/text.ts";
 import type { calibrationInputs } from "./history-calibration-inputs.ts";
+import { severe, strictFolds } from "./history-fold.ts";
 import { deferNow, handled, type LedgerCommandResult } from "./types.ts";
 
 type Inputs = ReturnType<typeof calibrationInputs>;
@@ -121,25 +121,6 @@ const logLoss = (actual: number, raw: number): number => {
   return -actual * Math.log(p) - (1 - actual) * Math.log(1 - p);
 };
 
-function strictFolds(data: Inputs, dataset: Dataset) {
-  const samples = dataset.samples.toSorted(([a], [b]) => a.observed - b.observed);
-  const evidence = new Evidence(data.catalog, data.settings);
-  let ref: number | undefined;
-  let pos = 0;
-  return (stamp: number): Fit => {
-    ref ??= stamp;
-    const elapsed = (stamp - ref) / 86_400_000_000 / data.settings.halfLife;
-    if (elapsed > 256) deferNow("walk-forward reanchor needs Python");
-    for (; pos < samples.length; pos++) {
-      const sample = samples[pos]?.[0];
-      if (sample === undefined || sample.observed >= stamp) break;
-      evidence.add(sample, stamp, undefined, ref);
-    }
-    evidence.scale = 2 ** -elapsed;
-    return evidence;
-  };
-}
-
 export function checkCalibration(
   data: Inputs,
   dataset: Dataset,
@@ -148,14 +129,13 @@ export function checkCalibration(
   covered: boolean,
   lines: string[],
 ): LedgerCommandResult {
-  if (dataset.samples.length > 2048) deferNow("large walk-forward fold needs Python");
   const preds = new Map<number, Sample[]>();
-  for (const [sample] of dataset.samples)
+  for (const [sample, revert] of dataset.samples)
     if (
-      sample.state !== null &&
+      (sample.state !== null || revert !== null) &&
       [sample.model, sample.effort, sample.complexity, sample.risk].every(Boolean)
     )
-      append(preds, sample.started, [sample]);
+      append(preds, sample.started, [revert === null ? sample : severe(sample)]);
   const { byStamp, skipped } = receipts(data, rows, now);
   const advance = strictFolds(data, dataset);
   const times = [...new Set([...preds.keys(), ...byStamp.keys()])].sort((a, b) => a - b);

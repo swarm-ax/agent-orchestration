@@ -41,6 +41,7 @@ export type ReadRequest = {
   refs?: readonly string[];
   /** Also fail when the active file or the archive list changed before the last line. */
   stable?: boolean;
+  readArchives?: (listed: readonly string[]) => number | undefined;
   /** Throws the caller's error for a failed read; by default every failure defers. */
   fail?: (kind: ReadFailure, reason: string) => never;
   /** Runs after the last line, before the layout is checked again (tests rotate there). */
@@ -303,8 +304,9 @@ export function* ledgerLines(path: string, request: ReadRequest = {}): Generator
       return now?.ino === active?.stat.ino && now?.dev === active?.stat.dev;
     };
     if (!current()) fail("defer", "ledger rotated while reading");
-    const seen = { pos: 0 };
-    for (const archive of listed) {
+    const reduced = request.readArchives?.(listed);
+    const seen = { pos: reduced ?? 0 };
+    for (const archive of reduced === undefined ? listed : []) {
       const segment = openSegment(archive, fail) ?? fail("access", "ledger archive is gone");
       try {
         for (const line of linesOf(segment.fd, archive, request, seen)) yield line;

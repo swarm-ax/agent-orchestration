@@ -39,6 +39,8 @@ export type Difference =
       readonly line?: number;
     };
 
+const DERIVED =
+  /\.(?:(?:archives|calibration)\.)?(?:selection|compare|backlog|model-rows|model-views|identity)-cache\.json$/u;
 const LOCK = /\.(?:lock(?:\.sqlite)?|catalog\.sqlite)(?:-wal|-shm|-journal)?$/u;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -128,8 +130,11 @@ function differences(sides: Sides, loose = false): Difference[] {
     const parts = [pyText.parts(python[where]), tsText.parts(engine[where]), kept] as const;
     found.push({ parts, at: (line) => ({ where, line }) });
   }
-  const ours = new Set(touched(python.before, python.after));
-  const theirs = new Set(touched(engine.before, engine.after));
+  const keep = (path: string) => !path.startsWith("config/") || !DERIVED.test(path);
+  const ours = new Set(touched(python.before, python.after).filter(keep));
+  const theirs = new Set(
+    touched(engine.before, engine.after).filter((path) => !loose || keep(path)),
+  );
   for (const path of [...new Set([...ours, ...theirs])].sort()) {
     const left = python.after.get(path);
     const right = engine.after.get(path);
