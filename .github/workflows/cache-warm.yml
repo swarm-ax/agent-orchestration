@@ -1,0 +1,98 @@
+name: Main cache warm
+# Keeps pnpm-with-metadata-* and native-apt-ubuntu-22.04-* populated on refs/heads/main
+# for pull_request and merge_group runs without re-running the TypeScript suite on push
+# to main. GitHub scopes caches by ref, so writes from gh-readonly-queue/* cannot feed
+# PRs or later merge groups. native-engine.yml retains push: main for its own
+# native-toolchain-* and native-compiler-* caches.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: cache-warm-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: engine/package.json
+      - name: Locate pnpm store and metadata cache
+        id: pnpm-paths
+        working-directory: engine
+        run: |
+          store=$(pnpm store path)
+          metadata=$(pnpm config get cache-dir)
+          if [ -z "$metadata" ] || [ "$metadata" = undefined ]; then
+            metadata="${XDG_CACHE_HOME:-$HOME/.cache}/pnpm"
+          fi
+          printf 'store=%s\nmetadata=%s\n' "$store" "$metadata" >> "$GITHUB_OUTPUT"
+      - name: Identify apt packages
+        id: apt-packages
+        run: |
+          manifest="$RUNNER_TEMP/native-apt.sha256"
+          for package in bubblewrap strace; do
+            digest=$(apt-cache show --no-all-versions "$package" | awk '$1 == "SHA256:" { print $2 }')
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  %s.deb\n' "$digest" "$package"
+          done > "$manifest"
+          echo "digest=$(sha256sum "$manifest" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Check pnpm cache
+        id: pnpm-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ steps.pnpm-paths.outputs.store }}
+            ${{ steps.pnpm-paths.outputs.metadata }}
+          key: pnpm-with-metadata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
+          lookup-only: true
+      - name: Check sandbox tool packages cache
+        id: apt-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/native-apt
+          key: native-apt-ubuntu-22.04-${{ runner.arch }}-${{ steps.apt-packages.outputs.digest }}
+          lookup-only: true
+      - name: Populate pnpm store
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        run: bash scripts/worktree-setup.sh
+      - name: Save pnpm cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true' && steps.pnpm-cache.outputs.cache-primary-key != ''
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ steps.pnpm-paths.outputs.store }}
+            ${{ steps.pnpm-paths.outputs.metadata }}
+          key: pnpm-with-metadata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
+      - name: Download sandbox tool packages
+        if: steps.apt-cache.outputs.cache-hit != 'true'
+        run: |
+          apt_dir="$RUNNER_TEMP/native-apt"
+          manifest="$RUNNER_TEMP/native-apt.sha256"
+          rm -rf -- "$apt_dir"
+          mkdir -p "$apt_dir"
+          cd "$apt_dir"
+          apt-get download bubblewrap strace
+          mv bubblewrap_*.deb bubblewrap.deb
+          mv strace_*.deb strace.deb
+          sha256sum --check "$manifest"
+      - name: Save sandbox tool packages cache
+        if: steps.apt-cache.outputs.cache-hit != 'true' && steps.apt-cache.outputs.cache-primary-key != ''
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/native-apt
+          key: native-apt-ubuntu-22.04-${{ runner.arch }}-${{ steps.apt-packages.outputs.digest }}
