@@ -301,8 +301,6 @@ const deferGuards: Case[] = [
     ["github.com-o-r#12", "12-"],
     ["github.com-o-r#12-", "12-"],
     ["github.com/o/r#12-", "12-"],
-    ["github.com/o/r#12-ab1c", "12-ab1c"],
-    [`github.com-o-r#12-${"a".repeat(50)}`, `12-${"a".repeat(50)}`],
     [`o/r/pull/12#12-${"a".repeat(49)}`, `12-${"a".repeat(49)}`],
     [`o/r/pull/12#12-${"a".repeat(50)}`, `12-${"a".repeat(50)}`],
   ].map(([label = "", item = ""]): Case => ({
@@ -449,7 +447,7 @@ const deferGuards: Case[] = [
     env: handedOff,
   },
   {
-    name: "suffixed PR select-receipt with ref of 64+ characters defers",
+    name: "suffixed PR select-receipt labelled with 68 characters is ignored as Python does",
     ledger: lines(
       receipt(),
       entry("select-receipt", {
@@ -457,7 +455,6 @@ const deferGuards: Case[] = [
         ref_identity: prId("o/r", `12-${"a".repeat(50)}`),
       }),
     ),
-    defers: true,
     env: handedOff,
   },
   (() => {

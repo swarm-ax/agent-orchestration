@@ -316,37 +316,46 @@ function nonNumericPrId(held: PlainObject, path: string): string | undefined {
     return undefined;
   if (!isRecord(proof) || Object.keys(proof).length !== 1 || proof.fetch !== `github.com/${path}`)
     return undefined;
-  // Python strips a final "-", so "12-" spells item 12.
-  if (typeof itemId !== "string" || itemId.endsWith("-")) return undefined;
-  return SUFFIXED_ITEM_ID.test(itemId) && !ALL_DIGITS.test(itemId) ? itemId : undefined;
-}
-
-function isNonNumericPrRow(
-  row: PlainObject,
-  label: string,
-  held: PlainObject,
-  ctx: OtherContext,
-): boolean {
-  if (row.repo !== ctx.repo || !PICK_HISTORY.has(row.event)) return false;
-  if (CONTROLS.some((f) => Boolean(row[f]))) return false;
-  const itemId = nonNumericPrId(held, ctx.path);
-  if (itemId === undefined) return false;
-  // Python reads a forge route before "#" as a witness, so accept only the cleaned written shape.
-  return label === cleanRef(`github.com/${ctx.path}#${itemId}`);
+  return typeof itemId === "string" && SUFFIXED_ITEM_ID.test(itemId) && !ALL_DIGITS.test(itemId)
+    ? itemId
+    : undefined;
 }
 
 // Python takes no item witness from a label cut at 64 characters, only its own spelling.
-function isCutSliceRow(
+function isCutSpelling(label: string, itemId: string, ctx: OtherContext): boolean {
+  const written = `github.com/${ctx.path}#${itemId}`;
+  const sources = [written, `${ctx.path}#${itemId}`, `${ctx.repo}#${itemId}`];
+  return label === written || sources.some((source) => label === cleanRef(source));
+}
+
+// Python reads a forge route before "#" as a witness and strips a final "-" from the item.
+function isWholeSpelling(label: string, itemId: string, ctx: OtherContext): boolean {
+  const hash = label.indexOf("#");
+  if (hash <= 0 || label.indexOf("#", hash + 1) >= 0) return false;
+  if (label.slice(hash + 1) !== itemId || itemId.endsWith("-")) return false;
+  if (label.trim() !== label || PATH_PREFIX.test(label)) return false;
+  if (ROUTE_SEG.test(label.slice(0, hash))) return false;
+  if (label.includes("://") || label.includes("@") || label.includes("?")) return false;
+  const cleaned = cleanRef(label);
+  return cleaned !== cleanRef(ctx.ref) && cleaned !== ctx.ref;
+}
+
+// `select` and `complete` store uncleaned labels, so this rule has no length limit of its own.
+function isNonNumericPrRow(
   row: PlainObject,
   label: unknown,
   held: unknown,
   ctx: OtherContext,
 ): boolean {
-  if (typeof label !== "string" || label.length !== 64 || !isRecord(held)) return false;
-  if (!label.slice(label.indexOf("#") + 1).includes("-") || !label.includes("#")) return false;
-  return (
-    !hasParentLink(row) && row.event !== "review-cap" && isNonNumericPrRow(row, label, held, ctx)
-  );
+  if (typeof label !== "string" || label === "" || label.includes("%")) return false;
+  if (!isAscii(label) || !isPrintable(label) || !isRecord(held)) return false;
+  if (row.repo !== ctx.repo || !PICK_HISTORY.has(row.event) || hasParentLink(row)) return false;
+  if (CONTROLS.some((f) => Boolean(row[f]))) return false;
+  const itemId = nonNumericPrId(held, ctx.path);
+  if (itemId === undefined) return false;
+  return label.length === 64
+    ? isCutSpelling(label, itemId, ctx)
+    : isWholeSpelling(label, itemId, ctx);
 }
 
 export function classifyOtherItem(row: PlainObject, ctx: OtherContext): boolean | undefined {
@@ -354,15 +363,14 @@ export function classifyOtherItem(row: PlainObject, ctx: OtherContext): boolean 
   const label = row.ref;
   const held = row.ref_identity;
   if (ctx.ref.length >= 64) return undefined;
-  if (isCutSliceRow(row, label, held, ctx)) return false;
+  if (isNonNumericPrRow(row, label, held, ctx)) return false;
   if (!safeShortLabel(label)) return undefined;
   if (held === undefined) return classifyForeignLegacy(row, label, ctx);
   if (!isRecord(held)) return undefined;
   if (held.kind === "local") return classifyLocal(row, label, held, ctx, !ctx.isForeign(row));
   if (held.kind === "unverified") return classifyUnverified(row, label, held, ctx);
   const forge = parseGithubForge(held);
-  if (forge !== undefined) return classifyForge(row, label, forge, ctx);
-  return isNonNumericPrRow(row, label, held, ctx) ? false : undefined;
+  return forge === undefined ? undefined : classifyForge(row, label, forge, ctx);
 }
 
 // Python can read a path component as the start of a forge route, or strip a Git suffix.
