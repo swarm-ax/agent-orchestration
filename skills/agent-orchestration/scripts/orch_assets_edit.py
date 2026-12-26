@@ -9,7 +9,8 @@ def _assets_edit(core, path, now):
     """Serialize read-modify-write operations on the user assets file."""
     path = os.path.realpath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with core._file_lock(path + ".lock"):
+    sqlite_lock_path = core._landing_base.sqlite_lock_path
+    with core._sqlite_lock(sqlite_lock_path(path, "assets")):
         try:
             with open(path, encoding="utf-8") as fh:
                 contents = fh.read()

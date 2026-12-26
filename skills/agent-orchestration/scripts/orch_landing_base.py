@@ -343,6 +343,15 @@ def lock_file_path(directory, name):
     return path
 
 
+def sqlite_lock_path(target, prefix):
+    """SQLite sidecar for a canonical target, with a prefixed digest when the journal path would be too long."""
+    lock = target + ".lock.sqlite"
+    if len(os.fsencode(lock)) <= 504 and len(os.fsencode(os.path.basename(lock))) <= 255 - len("-journal"):
+        return lock
+    return lock_file_path(
+        os.path.dirname(target), f"{prefix}.{sha256(os.fsencode(target)).hexdigest()}.lock.sqlite")
+
+
 def target_lock_path(ledger_path, target):
     """Per-target execution lock (`land.<sha256(target)>.lock.sqlite`, shared with the engine) beside the ledger."""
     directory = os.path.dirname(os.path.realpath(ledger_path))

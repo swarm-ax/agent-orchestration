@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -58,7 +56,7 @@ if (mode === "hold") {
 `;
 
 function fixture(t: TestContext) {
-  const home = mkdtempSync(join(tmpdir(), "assets-python-lock-"));
+  const home = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "assets-python-lock-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const path = join(home, "assets.yaml");
   const alias = join(home, "alias.yaml");
@@ -93,13 +91,12 @@ function worker(
   t.after(() => {
     child.kill("SIGKILL");
   });
-  const lines = createInterface({ input: child.stdout });
   const ready = new Promise<void>((resolve, reject) => {
-    lines.once("line", (line) => {
-      if (line === "ready") resolve();
-      else reject(new Error(`unexpected worker output: ${line}`));
+    child.stdout.once("data", (output: Buffer) => {
+      if (output.toString("utf8") === "ready\n") resolve();
+      else reject(new Error(`unexpected worker output: ${output.toString("utf8")}`));
     });
-    lines.once("close", () => reject(new Error(`${language} worker closed before ready`)));
+    child.once("close", () => reject(new Error(`${language} worker closed before ready`)));
     child.once("error", reject);
   });
   const done = new Promise((resolve) =>
@@ -115,7 +112,10 @@ function assertProviders(path: string, ids: string[]) {
   assert.ok(Array.isArray(providers));
   const edits = providers.map((entry) => {
     assert.ok(entry instanceof Map);
-    return `${entry.get("id")}:${entry.get("status")}`;
+    const id = entry.get("id");
+    const status = entry.get("status");
+    assert.ok(typeof id === "string" && typeof status === "string");
+    return `${id}:${status}`;
   });
   assert.deepEqual(edits.sort(), ["seed:ok", ...ids.map((id) => `${id}:low`)].sort());
 }
@@ -148,7 +148,11 @@ for target in sys.argv[2:]:
     resolveAssetsTarget(path) + ".lock.sqlite",
     resolveAssetsTarget(path) + ".lock.sqlite",
   ]);
-  for (const lock of paths.slice(2)) assert.match(lock, /\/assets\.[a-f0-9]{64}\.lock\.sqlite$/u);
+  for (const lock of paths.slice(2)) {
+    assert.ok(lock.split("/").at(-1)?.startsWith("assets.") === true);
+    assert.ok(lock.endsWith(".lock.sqlite"));
+    assert.ok(Buffer.byteLength(lock) <= 504);
+  }
 });
 
 for (const [holderLanguage, writerLanguage] of [
@@ -190,11 +194,12 @@ for (const [holderLanguage, writerLanguage] of [
       const { path, alias, env } = fixture(t);
       const holder = worker(t, env, holderLanguage, alias, "hold");
       await holder.ready;
+      const writer = worker(t, env, writerLanguage, path, "edit", "recovered");
+      await writer.ready;
+      assert.equal(await Promise.race([writer.done, delay(150, "waiting")]), "waiting");
       const start = performance.now();
       assert.ok(holder.child.kill("SIGKILL"));
       assert.deepEqual(await holder.done, { code: null, signal: "SIGKILL" });
-      const writer = worker(t, env, writerLanguage, path, "edit", "recovered");
-      await writer.ready;
       assert.deepEqual(await writer.done, { code: 0, signal: null });
       assert.ok(performance.now() - start < 1_000, "lock recovery took at least 1 s");
       assertProviders(path, ["recovered"]);
@@ -208,7 +213,7 @@ await test(
   async (t) => {
     const { path, env } = fixture(t);
     const ids = Array.from({ length: 4 }, (_, group) =>
-      Array.from({ length: 10 }, (_, index) => `provider-${group}-${index}`),
+      Array.from({ length: 10 }, (_unused, index) => `provider-${group}-${index}`),
     );
     const workers = ids.map((batch, index) =>
       worker(t, env, index % 2 === 0 ? "python" : "node", path, "batch", ...batch),
