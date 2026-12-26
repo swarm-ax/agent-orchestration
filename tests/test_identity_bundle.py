@@ -72,6 +72,31 @@ class LockedRefresh(ReceiptFixture):
         self.assertIn("round: 3/3", out)
         self.assertEqual([row["finding_classes"]["security"] for row in self.history], [1, 1])
 
+    def capped_range(self):
+        for name in ("second", "third"):
+            head = self.edit(name)
+            self.record(name, head, "--finding-class", "security", result="findings")
+        return ("--repo-dir", str(self.checkout), "--ref", self.ref, "--base", self.base, "--head", head)
+
+    def test_cap_decision_retains_checkout_project(self):
+        args = self.capped_range()
+        with self.changing_refs():
+            self.cli("review-round", "--cap", *args)
+        caps = [row for row in map(json.loads, self.ledger.read_text().splitlines()) if row["event"] == "review-cap"]
+        self.assertEqual([row["decision"] for row in caps], ["final-review"])
+
+    def test_cached_success_rechecks_close_decision(self):
+        args = orch._sibling_module("orch_cli").build_parser(orch).parse_args([
+            "review-round", *self.capped_range(), "--assets", self.env["AGENT_ORCHESTRATION_ASSETS"],
+            "--ledger", str(self.ledger), "--catalog", str(self.catalog)])
+        with self.ledger.open("a") as stream:
+            print(json.dumps(dict(event="review-cap", repo="myrepo", ref=self.ref, cap_v1=True,
+                                  decision="close-and-redesign", base=args.base, head=args.head)), file=stream)
+        with orch._ledger.command_settings(orch, args), self.changing_refs():
+            result = orch._sibling_module("orch_review_cap").revalidate_key(orch, args, self.fail, {"status": 0})
+        self.assertEqual(result["status"], 3, result)
+        self.assertIn("honor the close decision", result["stdout"])
+
     def test_delta(self):
         head = self.edit("second")
         with self.changing_refs():
