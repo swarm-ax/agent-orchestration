@@ -486,14 +486,18 @@ void test("one-call merge reports the preflight reason and retry together", () =
   });
 });
 
-for (const [branch, tip, expected] of [
+for (const [branch, tip, expected, dual = false] of [
   ["bad/name", "myrepo", "defer"],
   ["myrepo", "bad/name", "defer"],
   ["..", "myrepo", "defer"],
   ["myrepo", "myrepo", "handled"],
+  ["myrepo", "myrepo", "handled", true],
   ["myrepo\n- Repo-name: myrepo", "myrepo", "handled"],
 ] as const) {
-  void test(`Repo-name branch ${JSON.stringify(branch)} and tip ${tip} => ${expected}`, () => {
+  const title = dual
+    ? "dual policy target matches Python without discovery warnings"
+    : `Repo-name branch ${JSON.stringify(branch)} and tip ${tip} => ${expected}`;
+  void test(title, () => {
     withTmp((dir) => {
       const cwd = join(dir, "checkout");
       mkdirSync(cwd);
@@ -520,6 +524,11 @@ for (const [branch, tip, expected] of [
         git("commit", "--allow-empty", "-m", "policy");
         return git("rev-parse", "HEAD");
       };
+      if (dual) {
+        mkdirSync(join(cwd, ".agents"));
+        writeFileSync(join(cwd, ".agents/orchestration.md"), "- Repo-name: myrepo\n");
+        git("add", ".agents/orchestration.md");
+      }
       const base = commit(tip);
       git("update-ref", "refs/remotes/origin/main", base);
       git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
@@ -559,7 +568,28 @@ for (const [branch, tip, expected] of [
       if (result.status === "defer") {
         assert.equal(readFileSync(ledger, "utf8"), row);
         assert.equal(existsSync(ledger + ".gates.json"), false);
-      } else assert.equal(result.exitCode, 0, JSON.stringify(result));
+      } else {
+        assert.equal(result.exitCode, 0, JSON.stringify(result));
+        if (!dual) return;
+        const orch = join(
+          import.meta.dirname,
+          "../../../../skills/agent-orchestration/scripts/orch.py",
+        );
+        writeFileSync(ledger, row);
+        const py = spawnExec({
+          file: "python3",
+          args: [orch, "land-check", ...args],
+          cwd,
+          env: { ...env, AO_ENGINE: "python" },
+          timeoutMs: 30000,
+          input: new Uint8Array(),
+        });
+        assert.equal(py.kind, "exit");
+        assert.equal(py.status, 0, Buffer.from(py.stderr).toString());
+        const stdout = Buffer.from(py.stdout).toString();
+        assert.ok(!stdout.includes("warning: "), stdout);
+        assert.equal(result.stdout, stdout);
+      }
     });
   });
 }
