@@ -12,10 +12,24 @@ import tempfile
 ENTRY = Path(__file__).with_name("performance.py")
 WORKER_ROOT_ENV = "AO_SUITE_WORKER_ROOT"
 
+NICE_EXEC = """
+import os
+import sys
+try:
+    os.setpriority(os.PRIO_PROCESS, 0, max(10, os.getpriority(os.PRIO_PROCESS, 0)))
+except (AttributeError, OSError):
+    pass
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+"""
+
+
+def worker_python_args(*args):
+    return args if os.environ.get("CI") else ("-I", "-S", "-c", NICE_EXEC, *args)
+
 
 def run_suite(root, index, count, *, full=False):
     # A distinct interpreter includes discovery, import and shutdown costs for this shard.
-    argv = [sys.executable, "-I", str(ENTRY), str(index), str(count)]
+    argv = [sys.executable, *worker_python_args("-I", str(ENTRY), str(index), str(count))]
     env = dict(os.environ)
     env.pop("AO_SUITE_CI_TIMINGS", None)
     scratch = tempfile.TemporaryDirectory(prefix="ao-suite-")
@@ -33,7 +47,7 @@ def run_suite(root, index, count, *, full=False):
 
 
 def run_profile_workers(batches):
-    argv = [sys.executable, "-I", str(ENTRY), "--suite-worker"]
+    argv = [sys.executable, *worker_python_args("-I", str(ENTRY), "--suite-worker")]
     worker_env = dict(os.environ)
     worker_root = worker_env.pop(WORKER_ROOT_ENV, None)
 

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 from textwrap import dedent
 import unittest
@@ -526,10 +527,43 @@ class UnitShards(unittest.TestCase):
         self.assertIn("shard selection failed", err.getvalue())
 
     def test_run_uses_the_ci_budget_and_reports_failure(self):
-        with (patch.object(unit_shards, "changed_unit_paths"),
-              patch.object(unit_shards, "discover_markers", return_value=dict.fromkeys(self.ids, False)),
-              patch.object(unit_shards, "select_shards", return_value=["2/10"]),
+        calls, output = self.run_paths({"engine/src/pipe/entry.ts", "changes/example.md"}, ci="true")
+        self.assertEqual(output, b'["1/3"]\n')
+        self.assertEqual(calls[0].args[0], self.shard_command("1/3"))
+        self.assertEqual(len(calls), 1)
+
+    def shard_command(self, shard):
+        return [sys.executable, "-I", str(self.root / "tools/repo.py"), "perf", "--suite", "--full",
+                "--suite-seconds", "270", "--shard", shard]
+
+    def run_paths(self, paths, *, ci="", base="origin/main", missing=()):
+        self.policy(target_seconds=1, min_count=3, max_count=3, unweighted_test_seconds=0)
+        markers = dict.fromkeys((set(self.ids) | unit_shards.FRAGMENT_TESTS) - set(missing), False)
+        output = io.StringIO()
+        with (patch.dict(os.environ, {"CI": ci}),
+              patch.object(unit_shards, "changed_unit_paths", return_value=paths),
+              patch.object(unit_shards, "discover_markers", return_value=markers),
               patch.object(unit_shards.subprocess, "call", return_value=1) as run,
-              contextlib.redirect_stdout(io.StringIO())):
-            self.assertEqual(unit_shards.run_selection(self.root, "origin/main", run=True), 1)
-        self.assertEqual(run.call_args.args[0][-6:], ["--suite", "--full", "--suite-seconds", "270", "--shard", "2/10"])
+              contextlib.redirect_stdout(output)):
+            self.assertEqual(unit_shards.run_selection(self.root, base, run=True), 1)
+        return run.call_args_list, output.getvalue().encode()
+
+    def test_local_ts_and_fragment_runs_only_validated_selectors(self):
+        calls, output = self.run_paths({"engine/src/pipe/entry.ts", "changes/example.md"})
+        self.assertEqual(output, b'["1/3"]\n')
+        (call,) = calls
+        argv = call.args[0]
+        self.assertEqual(argv[argv.index("-m"):], ["-m", "unittest", *sorted(unit_shards.FRAGMENT_TESTS)])
+        self.assertEqual(call.kwargs["env"]["PYTHONPATH"], str(self.root / "tests"))
+
+    def test_local_code_changes_and_unresolved_selectors_keep_full_coverage(self):
+        paths = {"engine/src/pipe/entry.ts", "changes/example.md"}
+        for change in ("skills/agent-orchestration/scripts/orch_core.py", "tools/unit_shards.py"):
+            with self.subTest(change=change):
+                calls, output = self.run_paths(paths | {change, "tests/test_unit_shards.py"})
+                self.assertEqual(json.loads(output), self.all_shards)
+                self.assertEqual([call.args[0] for call in calls], list(map(self.shard_command, self.all_shards)))
+        for options in ({"base": None}, {"missing": [min(unit_shards.FRAGMENT_TESTS)]}):
+            with self.subTest(options=options):
+                calls, _ = self.run_paths(paths, **options)
+                self.assertEqual([call.args[0] for call in calls], list(map(self.shard_command, self.all_shards)))
