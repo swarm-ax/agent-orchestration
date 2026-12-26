@@ -115,45 +115,34 @@ export type LockDbHandle = {
   sqliteVersion: number;
   release: () => void;
 };
-function initLockGuard(db: DatabaseSync, attempt: () => void, commit: () => void): void {
+function initLockGuard(db: DatabaseSync): boolean {
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
+  let initialized = false;
   if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
     db.exec(
       "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT OR IGNORE INTO guard VALUES(1); PRAGMA user_version=1",
     );
-    commit();
-    attempt();
+    initialized = true;
   } else if (version !== 1) throw new Error("Invalid permanent lock schema");
   const rows = db.prepare("SELECT id FROM guard").all();
   if (rows.length !== 1 || rows[0]?.id !== 1) throw new Error("Invalid permanent lock");
+  return initialized;
 }
 export function acquireLockDb(path: string, options?: LockDbOptions): LockDbHandle {
   ensurePrivateFile(path);
   const limit = options?.limit;
   const singleAttempt = options?.election === true || limit === undefined;
   const openBusyTimeout = options?.election === true ? 1000 : 0;
-  const openConn = () =>
-    openProjectionWithMode(
-      path,
-      options?.journalMode === undefined
-        ? { openBusyTimeout }
-        : { journalMode: options.journalMode, openBusyTimeout },
-    );
+  const journalMode = options?.journalMode ?? "delete";
+  const openConn = () => openProjectionWithMode(path, { journalMode, openBusyTimeout });
   const conn = singleAttempt ? openConn() : retry(limit, openConn);
   const db = conn.db;
+  let initialized = false;
   try {
     const begin = () => db.exec("BEGIN IMMEDIATE");
-    const runCommit = () => db.exec("COMMIT");
-    const attempt = () => {
-      if (singleAttempt) begin();
-      else retry(limit, begin);
-    };
-    const commit = () => {
-      if (singleAttempt) runCommit();
-      else retry(limit, runCommit);
-    };
-    attempt();
-    initLockGuard(db, attempt, commit);
+    if (singleAttempt) begin();
+    else retry(limit, begin);
+    initialized = initLockGuard(db);
   } catch (error) {
     db.close();
     throw error;
@@ -167,9 +156,17 @@ export function acquireLockDb(path: string, options?: LockDbOptions): LockDbHand
       if (closed) return;
       closed = true;
       try {
-        if (db.isTransaction) db.exec("ROLLBACK");
+        if (db.isTransaction) {
+          if (initialized) {
+            try {
+              db.exec("PRAGMA busy_timeout=100; COMMIT");
+            } catch {
+              db.exec("ROLLBACK");
+            }
+          } else db.exec("ROLLBACK");
+        }
       } catch {
-        // Close releases the kernel lock even if rollback fails.
+        // Close releases the kernel lock even if commit or rollback fails.
       } finally {
         db.close();
       }
