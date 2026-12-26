@@ -30,7 +30,7 @@ export type SelectionReads = (a: Args) => SelectionPorts;
 /** `review_report_contract`: the report headers a reviewer brief asks for. */
 export const reviewReportContract = (): readonly string[] => [
   "REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.",
-  "VERDICT: " + REVIEW_RESULTS.join("|"),
+  "VERDICT: " + REVIEW_RESULTS.join("|") + " (use findings + regression-vs-base on round 1 or vs base; regression only after a prior fix)",
   "FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for " +
     REVIEW_NONBLOCKING_CLASSES.join(" or ") +
     "); when VERDICT is not clean, also include a separate line starting with ITEMS: " +
