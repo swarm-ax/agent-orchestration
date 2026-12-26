@@ -232,12 +232,13 @@ const cases: Case[] = [
   }),
   c("plans present without a plan", backlog("--repo", "r"), {
     home: { "plans/p.md": "x" },
-    ...later,
   }),
-  c("ledger present", backlog("--repo", "r"), { home: { "ledger.jsonl": "" }, ...later }),
+  c("ledger present", backlog("--repo", "r"), {
+    home: { "ledger.jsonl": "" },
+    env: { AO_LEDGER_CACHE: "0" },
+  }),
   c("assets present", backlog("--repo", "r"), {
     home: { "assets.yaml": "providers: []\n" },
-    ...later,
   }),
   c("plan path", backlog("--repo", "r", "--plan", "dir/p.md"), later),
   c("plan with a dot", backlog("--repo", "r", "--plan", "a.b"), later),
@@ -247,7 +248,7 @@ const cases: Case[] = [
   c("ledger flag", backlog("--repo", "r", "--ledger", "l"), later),
   c("plans dir", backlog("--repo", "r", "--plans-dir", "p"), later),
   c("assets flag", backlog("--repo", "r", "--assets", "a"), later),
-  c("full", backlog("--repo", "r", "--full"), later),
+  c("full", backlog("--repo", "r", "--full")),
   c("json", backlog("--repo", "r", "--json"), later),
   c("help", backlog("--help"), later),
   c("abbreviated flag", backlog("--re", "r"), later),
@@ -255,10 +256,10 @@ const cases: Case[] = [
   c("repeated plan", backlog("--repo", "r", "--plan", "a", "--plan", "b"), later),
   c("positional", backlog("--repo", "r", "extra"), later),
   c("empty repo", backlog("--repo", ""), later),
-  c("repo path", backlog("--repo", "owner/name"), later),
+  c("repo path", backlog("--repo", "owner/name")),
   c("non-ASCII repo", backlog("--repo", "é"), later),
   c("non-ASCII plan", backlog("--repo", "r", "--plan", "é"), later),
-  c("git directory", backlog("--repo", "r"), { files: { ".git/HEAD": "x" }, ...later }),
+  c("git directory", backlog("--repo", "r"), { files: { ".git/HEAD": "x" } }),
   c("checkout policy", backlog("--repo", "r"), { files: { "AGENTS.md": "x" }, ...later }),
   c("engine variable", backlog("--repo", "r"), { env: { AO_NATIVE: "0" }, ...later }),
   // other commands
