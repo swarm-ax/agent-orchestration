@@ -62,7 +62,7 @@ const QUOTABLE = pythonRegex(String.raw`^[A-Za-z0-9_-]{1,40}\Z`);
 const REASONS = ["exhausted", "capacity", "capped", "over_pace"];
 const COMPLEXITY = ["trivial", "standard", "hard", "frontier"];
 
-type Scanned = Scan & {
+export type Scanned = Scan & {
   excluded: Map<string, Set<string>>;
   surplus: { pair: string; provider: string; surplus: number }[];
   /** Skipped-grant notes, in the order Python first reads each. */
@@ -71,7 +71,7 @@ type Scanned = Scan & {
 
 type Ranking = {
   context: Context;
-  author: Model;
+  author?: Model;
   highRisk: boolean;
   grants: ReturnType<typeof requireDefaults>;
   shared: View["shared"];
@@ -156,7 +156,7 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   const suffixOnly = found !== undefined && context.resolve(mid, false, true)[0] === undefined;
   const pool = models.providerState(context.assets, account, context.now).pool;
   if (ambiguous || (suffixOnly && pool.size === 0)) deferNow("model route needs Python");
-  if (found !== undefined && stageOf(author, found) === undefined) {
+  if (author !== undefined && found !== undefined && stageOf(author, found) === undefined) {
     // Python's reset preview counts a pool's offers whoever wrote the work.
     if (pool.get("manual_reset") === true) deferNow("a manual reset may be offered");
     return;
@@ -183,11 +183,14 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   return { provider, mid, found, emergency: granting.blocked, ...offer };
 }
 
-function consider(ranking: Ranking, scan: Scanned, pair: string): void {
+export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const { context, highRisk } = ranking;
   const offer = eligible(ranking, scan, pair);
   if (offer === undefined) return;
   const { provider, mid, found, pool, group, state } = offer;
+  if (ranking.author === undefined && state !== "ok") deferNow("implementer quota status");
+  if (ranking.author === undefined && pool.has("id") && pool.get("id") !== provider)
+    deferNow("implementer calibration pool");
   const spare = spendsSpare(context.assets, pool);
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");
@@ -212,7 +215,7 @@ function consider(ranking: Ranking, scan: Scanned, pair: string): void {
 }
 
 /** `quota_pacing.advisory`: the offer with the most spare capacity, when that is a lot. */
-function spareAdvisory(scan: Scanned): string[] {
+export function spareAdvisory(scan: Scanned): string[] {
   let best: Scanned["surplus"][number] | undefined;
   for (const one of scan.surplus) {
     const more = best === undefined || one.surplus > best.surplus;

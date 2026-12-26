@@ -22,6 +22,7 @@ const KEYS = new Set<unknown>([
   "scores", // Python merges no such key, and reads nothing from it.
 ]);
 const NAME = pythonRegex(String.raw`^[!-~](?:[ -~]*[!-~])?\Z`);
+const displayName = pythonRegex(String.raw`^[!-~\p{L}](?:[ -~\p{L}]*[!-~\p{L}])?\Z`);
 const DATE = pythonRegex(String.raw`^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}\Z`);
 const PRICES = ["uncached_input_tokens", "cached_input_tokens", "output_tokens"];
 
@@ -66,11 +67,24 @@ function calendar(value: YamlValue | undefined): number | undefined {
   return !Number.isNaN(at) && new Date(at).toISOString().startsWith(value) ? at : undefined;
 }
 
+function validFields(model: YamlMap): boolean {
+  for (const [key, rule] of Object.entries(FIELDS)) {
+    // An unvouched display name never enters the ASCII vouching comparison.
+    if (
+      key === "name" &&
+      model.get("_review_vouched") !== true &&
+      displayName.test(str(model.get(key)))
+    )
+      continue;
+    if (model.has(key) && !rule(model.get(key) ?? null)) return false;
+  }
+  return true;
+}
+
 /** `_catalog_model_errors` finds nothing, and no hygiene warning names the model. */
 function plainModel(model: YamlMap, versions: YamlValue | undefined, now: number): boolean {
   if (!REQUIRED.every((key) => model.has(key))) return false;
-  for (const [key, rule] of Object.entries(FIELDS))
-    if (model.has(key) && !rule(model.get(key) ?? null)) return false;
+  if (!validFields(model)) return false;
   if (model.get("pay_per_use") === true && !model.has("usage_usd_per_million")) return false;
   const [rating, scores, source] = ["rating", "scores", "source"].map((key) => model.get(key));
   if (rating === "estimated")

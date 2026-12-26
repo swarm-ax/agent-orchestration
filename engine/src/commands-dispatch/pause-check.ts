@@ -81,6 +81,7 @@ export function requireNoPause(
   ref: string,
   number: string | undefined = PULL.exec(ref)?.[2],
   label?: string,
+  checkedPlan?: string,
 ): void {
   const named = number === undefined ? undefined : spells(number);
   const wanted = label?.toLowerCase();
@@ -95,6 +96,13 @@ export function requireNoPause(
       return deferNow("invalid pause record");
     }
     if (keys.length === 0) continue;
+    // The selected plan's Items table has already resolved these item-only pauses by stable ID.
+    if (
+      path === checkedPlan &&
+      !existsSync(`${path.slice(0, -".md".length)}.threads.json`) &&
+      keys.every((key) => key.startsWith("item ") && key !== "item " + ref)
+    )
+      continue;
     // A whole-plan pause also holds a ref that is the plan's own name, whatever its text says.
     const own = ref === name.slice(0, -".md".length);
     if (own || (named ?? wanted) === undefined || mayHold(path, keys, number, spelled))

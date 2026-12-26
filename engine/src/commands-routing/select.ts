@@ -1,7 +1,6 @@
 import { helpText } from "../commands/shared/help.ts";
-import { openPolicy } from "../host/policy.ts";
 import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
-import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
+import { assetsPresent, requirePlainPolicy, requireReadablePolicy } from "./assets-shape.ts";
 import {
   admitDiscovery,
   badPairs,
@@ -14,6 +13,7 @@ import { selectLadder } from "./ladder.ts";
 import { selectRanked } from "./rank.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
+import { selectImplementer } from "./select-implementer.ts";
 import {
   action,
   deferNow,
@@ -32,6 +32,18 @@ const SELECT: Spec = {
   usage: "usage: orch.py select [options] [--repo-dir DIR]",
   valued: {
     "--available": null,
+    "--plan": null,
+    "--surface-rule": [
+      "owner-steers",
+      "other-repo",
+      "stacked",
+      "phases",
+      "children",
+      "hours",
+      "bounded-work",
+      "harness",
+    ],
+    "--prefer-family": null,
     "--role": ROLES,
     "--complexity": ["trivial", "standard", "hard", "frontier"],
     "--risk": ["low", "medium", "high"],
@@ -109,19 +121,6 @@ function reviewerCall(flags: Flags, pairs: readonly string[]): ReviewerCall | un
   const otherRanking = ["--phase", "--current", "--coordination"].some((name) => flags.has(name));
   const offered = pairs.length > 0 && badPairs([...pairs]).length === 0;
   return reviews && levelled && offered && !otherRanking && ref.trim() !== "" ? call : undefined;
-}
-
-/** Python reads the policy of the working directory's checkout even under `--repo-dir`: one it
- * cannot read stops it, and a `Board` block changes what the plans say. */
-function requirePlainPolicy(root: string): void {
-  let board: boolean;
-  try {
-    requireReadablePolicy(root);
-    board = openPolicy(root).fields.has("Board");
-  } catch {
-    return deferNow("repository policy cannot be read");
-  }
-  if (board) deferNow("repository policy overrides Board options");
 }
 
 /** A call that names an item or a receipt. */
@@ -206,6 +205,16 @@ function withOfflineNote(res: RoutingResult, note: string): RoutingResult {
     : res;
 }
 
+const IMPLEMENTER = ["--surface-rule", "--prefer-family", "--plan"];
+function implementerForm(flags: Flags, pairs: readonly string[], env: RoutingEnv): RoutingResult {
+  const excluded = ["--phase", "--current", "--rubric", "--repo", "--repo-dir", "--run-id"];
+  if (excluded.some((key) => flags.has(key)) || flags.has("--ref") !== flags.has("--plan"))
+    deferNow("tracked or phased selection");
+  if (badPairs(pairs).length) deferNow("malformed implementer offers");
+  requirePlainPolicy(env.repoRoot || env.cwd);
+  return selectImplementer(flags, pairs, env);
+}
+
 /**
  * `orch.py select`: argparse and argument-validation outcomes without an assets.yaml, and the
  * implementer, reviewer or orchestrator ranking over one `rankingAssets` accepts, and the reviewer
@@ -219,7 +228,9 @@ export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResu
     const resolved = resolveSelectOffers(flags, argv, env);
     if ("held" in resolved) return resolved.held;
     const { pairs, offlineNote } = resolved;
-    const phased = flags.has("--phase") || flags.has("--current");
+    const phased = ["--phase", "--current"].some((key) => flags.has(key));
+    if (IMPLEMENTER.some((key) => flags.has(key)))
+      return withOfflineNote(implementerForm(flags, pairs, env), offlineNote);
     if (flags.has("--ui")) deferNow("--ui needs Python");
     const item = ITEM.find((name) => flags.has(name));
     if (item !== undefined) return selectItem(item, flags, argv, resolved, env);

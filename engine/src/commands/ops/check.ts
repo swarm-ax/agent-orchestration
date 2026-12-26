@@ -28,13 +28,24 @@ type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
  * The assets and merged catalog `check` reads, for an assets file it finds nothing to say about;
  * anything else defers.
  */
-export function checkedAssets(full: string, now: number, every: boolean): Checked {
-  const assets = mapping(full, "catalog and assets checks need Python", MAX_LIST);
+export function checkedAssets(
+  full: string,
+  now: number,
+  every: boolean,
+  project?: (assets: Yaml) => Yaml,
+): Checked {
+  const assets = mapping(
+    full,
+    "catalog and assets checks need Python",
+    MAX_LIST,
+    project !== undefined,
+  );
+  const checked = project?.(assets) ?? assets;
   const shipped = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
   const local = localCatalog(full, now, every, MAX_LIST);
   const catalog = local?.catalog ?? shipped;
   const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
-  if (!plainAssets(assets, example, catalog)) deferNow("the assets file needs the full check");
+  if (!plainAssets(checked, example, catalog)) deferNow("the assets file needs the full check");
   if (local === undefined && now >= FRESH_UNTIL) deferNow("a catalog index is stale");
   return { assets, catalog, local };
 }

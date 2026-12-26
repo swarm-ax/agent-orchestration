@@ -62,6 +62,7 @@ function read(
   early: Early | undefined,
   afterRead: (() => void) | undefined,
   extraFiles: readonly string[],
+  project?: (assets: YamlMap) => YamlMap,
 ): SelectHost {
   const given = env.assetsPath;
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
@@ -81,7 +82,7 @@ function read(
     extraFiles,
   );
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
-  const { assets, local } = checkedAssets(path, 0, false);
+  const { assets, local } = checkedAssets(path, 0, false, project);
   if (!dated(assets.get("followups"))) deferNow("an undated follow-up would be written");
   // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
   const catalog =
@@ -111,10 +112,21 @@ export function loadSelectHost(
   env: RoutingEnv,
   repoDir = "",
   early?: Early,
-  options?: { readonly afterRead?: () => void; readonly extraFiles?: readonly string[] },
+  options?: {
+    project?: (assets: YamlMap) => YamlMap;
+    readonly afterRead?: () => void;
+    readonly extraFiles?: readonly string[];
+  },
 ): SelectHost {
   try {
-    return read(env, repoDir, early, options?.afterRead, options?.extraFiles ?? []);
+    return read(
+      env,
+      repoDir,
+      early,
+      options?.afterRead,
+      options?.extraFiles ?? [],
+      options?.project,
+    );
   } catch (error) {
     // The readers throw their own defers, and a failed read is Python's to report.
     return deferNow(error instanceof Error ? error.message : "state Python cannot read");
