@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import type { Row } from "../outcomes/entry.ts";
 import { of, write } from "../outcomes/synthetic.test.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { runNodePorted } from "../slice-router/wire-node.ts";
 import { runLedgerCommand } from "./entry.ts";
+
+type Row = ReturnType<typeof of>;
 
 const ORCH = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
 const NOW = "2026-12-10T00:00:00Z";
@@ -111,7 +112,7 @@ const cases: Case[] = [
   {
     name: "walk-forward evidence gates pass",
     rows: [
-      ...Array.from({ length: 8 }, (_, batch) =>
+      ...Array.from({ length: 8 }, (_batch, batch) =>
         Array.from({ length: 6 }, (_, i) =>
           turn(
             batch * 6 + i,
