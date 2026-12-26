@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { strip } from "../../core/yaml.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathArg, pathFlag } from "./args.ts";
@@ -16,14 +17,19 @@ import {
   type Fault,
   type Json,
 } from "./listing.ts";
-import { requireRealHost } from "./refusals.ts";
-import { absent, requireQuietHost, type BoardEnv } from "./sandbox.ts";
+import {
+  nonAscii,
+  requireSnapshotHost,
+  requireUnicodeStdout,
+  type BoardEnv,
+} from "./snapshot-host.ts";
 
 const VALUED = ["--from", "--out"];
 const PATHS = ["--out"];
 const USAGE = "usage: orch.py snapshot [options]";
 const UNWRITABLE = "provide readable harness input and a writable --out file";
-const nonAscii = (text: string) => Buffer.byteLength(text) !== text.length;
+const failed = (decision: string): SelectionResult =>
+  handled(1, ["error: 1 problem(s); action: " + decision]);
 
 /**
  * `core._atomic_text`: a private temp file beside the target, then a rename over it. The temp file
@@ -52,23 +58,26 @@ export function writeAtomic(path: string, text: string): boolean {
   }
 }
 
-function snapshotListing(
-  harness: string,
-  paths: string[],
-): { rows: Json[]; notes: string[]; reach: string | undefined } | Fault {
+type Listing = { rows: Json[]; notes: string[]; reach: string | undefined };
+
+function snapshotListing(harness: string, paths: string[]): Listing | Fault {
   if (harness === "codex") return codexListing(paths);
   const pages = readPages(paths);
   if ("fault" in pages) return pages;
-  return { rows: t3Rows(pages), notes: [], reach: coverage(pages) };
+  return { rows: t3Rows(pages, true), notes: [], reach: coverage(pages) };
 }
 
 export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = parseArgs(argv, VALUED, [], PATHS);
-  if (absent(resolve(env.cwd, env.assetsPath))) requireQuietHost(env);
-  else requireRealHost(env, parsed);
   const listings = parsed.positionals;
   const harness = parsed.flags.get("--from");
+  const t3 = harness === "t3" && listings.length > 0;
+  requireSnapshotHost(env, parsed, t3);
   const out = pathFlag(parsed, "--out");
+  if (t3 && out !== undefined) {
+    if (nonAscii(out)) return deferNow("path form needs Python");
+    if (strip(out) === "") return deferNow("empty path is an argparse error");
+  }
   if (typeof harness === "string" && !["t3", "codex"].includes(harness))
     return deferNow("harness choice needs argparse");
   if (listings.length === 0)
@@ -79,23 +88,35 @@ export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): Sele
     );
   if (typeof harness !== "string")
     return handled(1, [action("pass --from for a supported snapshot adapter")]);
-  const failed = (decision: string) => handled(1, ["error: 1 problem(s); action: " + decision]);
   // `resolve` folds `..` before a link is followed; Python does not.
-  if (listings.some((file) => lexical.test(pathArg(file))))
+  if (listings.some((file) => lexical.test(pathArg(file)) || (t3 && nonAscii(file))))
     return deferNow("path form needs Python");
   const listing = snapshotListing(
     harness,
     listings.map((file) => resolve(env.cwd, pathArg(file))),
   );
   if ("fault" in listing) return failed(listing.fault === UNREADABLE ? UNWRITABLE : listing.fault);
-  const { threads, notes: validationNotes } = conversation(listing.rows);
+  return emitSnapshot(env, harness, out, listing);
+}
+
+function emitSnapshot(
+  env: BoardEnv,
+  harness: string,
+  out: string | undefined,
+  listing: Listing,
+): SelectionResult {
+  const t3 = harness === "t3";
+  const { threads, notes: validationNotes } = conversation(listing.rows, t3);
   const notes = [...listing.notes, ...validationNotes];
   const data: Json = { threads };
   const { reach } = listing;
   if (reach !== undefined && (reach !== "open" || notes.length === 0))
     data.listing = { harness, coverage: reach };
   const payload = dump(data) + "\n";
-  if (nonAscii(payload)) return deferNow("non-ASCII text needs Python");
+  if (nonAscii(payload)) {
+    if (!t3) return deferNow("non-ASCII text needs Python");
+    if (out === undefined) requireUnicodeStdout(env.env ?? process.env);
+  }
   if (out === undefined) {
     const lines = [
       ...notes.map((note) => "note: " + note),
