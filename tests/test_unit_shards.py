@@ -104,8 +104,8 @@ class ValidateMatrix(unittest.TestCase):
             values = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertIn("::warning::", result.stdout)
         self.assertIn("python3 -I tools/repo.py unit-shards --all", result.stdout)
-        self.assertEqual(values["count"], "24")
-        self.assertEqual(json.loads(values["shards"]), [f"{i}/24" for i in range(1, 25)])
+        self.assertEqual(values["count"], "10")
+        self.assertEqual(json.loads(values["shards"]), [f"{i}/10" for i in range(1, 11)])
         self.assertEqual(json.loads(values["ruff_free"]), [])
 
 class RuffDependency(unittest.TestCase):
@@ -213,7 +213,7 @@ class UnitShards(unittest.TestCase):
                       contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
                     self.assertEqual(unit_shards.run_selection(self.root, None, with_ruff=True), 0)
                 self.assertEqual(json.loads(out.getvalue()),
-                                 {"count": 24, "shards": unit_shards.matrix(24), "ruff_free": []})
+                                 {"count": 10, "shards": unit_shards.matrix(10), "ruff_free": []})
                 self.assertIn("Unit shard count failed", err.getvalue())
 
     def test_missing_weights_increase_count_and_stale_weights_do_not(self):
@@ -230,7 +230,7 @@ class UnitShards(unittest.TestCase):
         self.policy(target_seconds=0.01, max_count=5)
         matrix, warning = self.full_matrix()
         self.assertEqual(matrix, [f"{i}/5" for i in range(1, 6)])
-        for phrase in ("::warning::", "unit_shards.max_count", "300", "5", "0.60", "90",
+        for phrase in ("::warning::", "unit_shards.max_count", "300", "5", "0.60", "270",
                        "python3 -I tools/repo.py unit-shards --all"):
             self.assertIn(phrase, warning)
 
@@ -243,13 +243,13 @@ class UnitShards(unittest.TestCase):
                 else:
                     self.write("tools/suite-weights.json", weights)
                 shards, warning = self.full_matrix()
-                self.assertEqual(shards, [f"{i}/24" for i in range(1, 25)])
+                self.assertEqual(shards, [f"{i}/10" for i in range(1, 11)])
                 self.assertIn("::warning::", warning)
                 self.assertIn("python3 -I tools/repo.py unit-shards --all", warning)
         self.write("tools/suite-weights.json", json.dumps(self.weights))
         self.policy(target_seconds=0)
         shards, warning = self.full_matrix()
-        self.assertEqual(shards, [f"{i}/24" for i in range(1, 25)])
+        self.assertEqual(shards, [f"{i}/10" for i in range(1, 11)])
         self.assertIn("target_seconds", warning)
 
     def test_every_test_runs_once_under_the_computed_count(self):
@@ -270,8 +270,8 @@ class UnitShards(unittest.TestCase):
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(UnitShards)
         self.write("tools/suite-weights.json", "not JSON")
         with patch.object(performance, "__file__", self.root / "tools/performance.py"):
-            actual = [test.id() for i in range(1, 25)
-                      for test in performance.test_cases(performance.suite_shard(suite, i, 24))]
+            actual = [test.id() for i in range(1, 11)
+                      for test in performance.test_cases(performance.suite_shard(suite, i, 10))]
         self.assertCountEqual(actual, [case.id() for case in performance.test_cases(suite)])
 
     def test_changed_test_uses_its_partition(self):
@@ -468,10 +468,13 @@ class UnitShards(unittest.TestCase):
         self.assertEqual(self.selected(script), self.all_shards)
 
     def test_dynamic_matrix_and_cpu_budget_in_validate_workflow(self):
-        text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("shard: ${{ fromJSON(needs.unit_selection.outputs.shards) }}", text)
-        self.assertNotIn('"1/24"', text)
-        self.assertEqual(re.findall(r"--suite-seconds (\d+)", text), [str(unit_shards.CPU_BUDGET)])
+        for workflow in (WORKFLOW, WORKFLOW.with_name("nightly-unit-suite.yml")):
+            with self.subTest(workflow=workflow.name):
+                text = workflow.read_text(encoding="utf-8")
+                self.assertIn("shard: ${{ fromJSON(needs.unit_selection.outputs.shards) }}", text)
+                self.assertIn("name: unit (${{ matrix.shard }})", text)
+                self.assertNotIn('"1/10"', text)
+                self.assertEqual(re.findall(r"--suite-seconds (\d+)", text), [str(unit_shards.CPU_BUDGET)])
 
     def test_failed_git_diff_runs_all_shards(self):
         out, err = io.StringIO(), io.StringIO()
@@ -485,8 +488,8 @@ class UnitShards(unittest.TestCase):
     def test_run_uses_the_ci_budget_and_reports_failure(self):
         with (patch.object(unit_shards, "changed_unit_paths"),
               patch.object(unit_shards, "discover_markers", return_value=dict.fromkeys(self.ids, False)),
-              patch.object(unit_shards, "select_shards", return_value=["2/24"]),
+              patch.object(unit_shards, "select_shards", return_value=["2/10"]),
               patch.object(unit_shards.subprocess, "call", return_value=1) as run,
               contextlib.redirect_stdout(io.StringIO())):
             self.assertEqual(unit_shards.run_selection(self.root, "origin/main", run=True), 1)
-        self.assertEqual(run.call_args.args[0][-6:], ["--suite", "--full", "--suite-seconds", "90", "--shard", "2/24"])
+        self.assertEqual(run.call_args.args[0][-6:], ["--suite", "--full", "--suite-seconds", "270", "--shard", "2/10"])

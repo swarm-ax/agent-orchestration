@@ -284,9 +284,9 @@ class ReleaseWeightsTest(unittest.TestCase):
 
     def test_release_uses_computed_count_unless_overridden(self):
         from tools.repo_release_weights import release_shards
-        weights = {"a": 250, "b": 0.1}
+        weights = {"a": 800, "b": 0.1}
         self.assertEqual(release_shards({}, weights), 5)
-        self.assertEqual(release_shards({"unit_shards": {"target_seconds": 50}}, weights), 6)
+        self.assertEqual(release_shards({"unit_shards": {"target_seconds": 150}}, weights), 6)
         self.assertEqual(release_shards({"release": {"weight_shards": 3}}, weights), 3)
 
     def test_retry_recovers_source_run_from_release_commit(self):

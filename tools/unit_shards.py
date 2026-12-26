@@ -17,7 +17,7 @@ from . import suite_weights
 from .repo_common import VERSIONS_PATH, engine_marker_inert
 from .suite_weights import CPU_BUDGET, FRAGMENT_TESTS
 
-FALLBACK_COUNT = 24
+FALLBACK_COUNT = 10
 DEFAULT_MIN_COUNT = 4
 DEFAULT_MAX_COUNT = 64
 MATRIX_LIMIT = 256

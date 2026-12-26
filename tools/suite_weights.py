@@ -7,8 +7,8 @@ from pathlib import Path
 import statistics
 
 SUITE_WEIGHTS = "tools/suite-weights.json"
-CPU_BUDGET = 90
-DEFAULT_TARGET_SECONDS = 55
+CPU_BUDGET = 270
+DEFAULT_TARGET_SECONDS = 180
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 FRAGMENT_TESTS = frozenset({
     "test_repo.TestRealRepo.test_check_passes_on_this_tree",
