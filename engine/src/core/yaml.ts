@@ -3,18 +3,27 @@
 // "__proto__" survive exactly as Python dicts keep them.
 import { pythonRegex } from "../parity/regex.ts";
 
-export type YamlValue = null | boolean | number | string | YamlValue[] | YamlMap;
-export type YamlMap = Map<string, YamlValue>;
+export type YamlValue<T extends object = never> =
+  | null
+  | boolean
+  | number
+  | string
+  | T
+  | YamlValue<T>[]
+  | YamlMap<T>;
+export type YamlMap<T extends object = never> = Map<string, YamlValue<T>>;
 /**
  * `pythonNumerals` reads unquoted numbers as Python does: any Unicode decimal digit, and no
  * negative integer zero. Off by default: ported commands defer to Python on such spellings.
  */
-type YamlOptions = {
+type YamlOptions<T extends object = never> = {
   pythonNumerals?: boolean;
   /** Sees each unquoted string key and scalar, which a caller cannot tell apart afterwards. */
   plain?: (text: string) => void;
   /** Sees each unquoted numeric literal before conversion. */
   number?: (raw: string) => void;
+  /** Keeps decimal literals distinct from integer literals for callers that need the type. */
+  decimal?: (value: number) => number | T;
   /** A repeated key overwrites a value, or the root ended before the last line. */
   discarded?: () => void;
 };
@@ -108,7 +117,7 @@ function asciiDigit(char: string): string {
 const unicodeNumber = (text: string): number =>
   Number(Array.from(text, (char) => (anyDigit.test(char) ? asciiDigit(char) : char)).join(""));
 
-function scalar(raw: string, options: YamlOptions): YamlValue {
+function scalar<T extends object>(raw: string, options: YamlOptions<T>): YamlValue<T> {
   const text = strip(raw);
   if (text === "" || text === "null" || text === "~") return null;
   const first = text[0] ?? "";
@@ -121,12 +130,14 @@ function scalar(raw: string, options: YamlOptions): YamlValue {
     }
     if (unicodeDecimal.test(text)) {
       options.number?.(text);
-      return unicodeNumber(text);
+      const decimalValue = unicodeNumber(text);
+      return options.decimal?.(decimalValue) ?? decimalValue;
     }
   }
   if (integer.test(text) || decimal.test(text)) {
     options.number?.(text);
-    return Number(text);
+    const numeric = Number(text);
+    return text.includes(".") ? (options.decimal?.(numeric) ?? numeric) : numeric;
   }
   options.plain?.(text);
   return text;
@@ -154,7 +165,7 @@ export function splitKey(text: string): [string, string] {
   return colon === undefined ? [text, ""] : [text.slice(0, colon), text.slice(colon + 1)];
 }
 
-export function unquoteKey(raw: string, options: YamlOptions = {}): string {
+export function unquoteKey(raw: string, options: YamlOptions<object> = {}): string {
   const key = strip(raw);
   const first = key[0] ?? "";
   if (key.length > 1 && `"'`.includes(first) && key.endsWith(first)) return key.slice(1, -1);
@@ -162,11 +173,11 @@ export function unquoteKey(raw: string, options: YamlOptions = {}): string {
   return key;
 }
 
-const flowKey = (raw: string, options: YamlOptions): string =>
+const flowKey = (raw: string, options: YamlOptions<object>): string =>
   unquoteKey(strip(raw).replace(flowKeyPrefix, ""), options);
 const opensFlow = (text: string): boolean => text.startsWith("[") || text.startsWith("{");
 
-function flowPair(raw: string, options: YamlOptions): [string, string] | undefined {
+function flowPair(raw: string, options: YamlOptions<object>): [string, string] | undefined {
   const text = strip(raw);
   if (opensFlow(text.replace(nodePrefix, ""))) return undefined;
   const [key, rest] = splitKey(text);
@@ -175,10 +186,10 @@ function flowPair(raw: string, options: YamlOptions): [string, string] | undefin
     : undefined;
 }
 
-function value(raw: string, options: YamlOptions): YamlValue {
+function value<T extends object>(raw: string, options: YamlOptions<T>): YamlValue<T> {
   const text = strip(raw).replace(flowNodePrefix, "");
   if (text.startsWith("{") && text.endsWith("}")) {
-    const map: YamlMap = new Map();
+    const map: YamlMap<T> = new Map();
     for (const part of splitFlow(text.slice(1, -1))) {
       const [key, item] = splitKey(part);
       const name = flowKey(key, options);
@@ -295,13 +306,13 @@ function joinFlowLines(lines: Line[]): Line[] {
   return joined;
 }
 
-function blockList(
+function blockList<T extends object>(
   lines: Line[],
   start: number,
   indent: number,
-  options: YamlOptions,
-): [YamlValue, number] {
-  const items: YamlValue[] = [];
+  options: YamlOptions<T>,
+): [YamlValue<T>, number] {
+  const items: YamlValue<T>[] = [];
   let i = start;
   for (let line = lines[i]; line?.[0] === indent && line[1].startsWith("- "); line = lines[i]) {
     const body = line[1].slice(2);
@@ -318,17 +329,17 @@ function blockList(
   return [items, i];
 }
 
-function block(
+function block<T extends object>(
   lines: Line[],
   start: number,
   indent: number,
-  options: YamlOptions,
-): [YamlValue, number] {
+  options: YamlOptions<T>,
+): [YamlValue<T>, number] {
   const content = lines[start]?.[1] ?? "";
   if (ownLineFlow(content, "[") || ownLineFlow(content, "{"))
     return [value(content, options), start + 1];
   if (content.startsWith("- ")) return blockList(lines, start, indent, options);
-  const map: YamlMap = new Map();
+  const map: YamlMap<T> = new Map();
   let i = start;
   for (let line = lines[i]; line?.[0] === indent && !line[1].startsWith("- "); line = lines[i]) {
     const [rawKey, rawValue] = splitKey(line[1]);
@@ -349,7 +360,10 @@ function block(
   return [map, i];
 }
 
-export function parseYaml(text: string, options: YamlOptions = {}): YamlValue {
+export function parseYaml<T extends object = never>(
+  text: string,
+  options: YamlOptions<T> = {},
+): YamlValue<T> {
   const raw: Line[] = [];
   for (const source of splitLines(text.startsWith("\ufeff") ? text.slice(1) : text)) {
     const line = stripComment(source);

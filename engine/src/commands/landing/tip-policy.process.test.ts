@@ -30,7 +30,10 @@ function compare(lines: string, models?: "valid" | "invalid"): void {
     }
     const catalogPath = join(dir, "catalog.yaml");
     const assetsPath = join(dir, "assets.yaml");
-    writeFileSync(catalogPath, "models: [{id: demo, family: anthropic}, {id: second, family: openai}]");
+    writeFileSync(
+      catalogPath,
+      "models: [{id: demo, family: anthropic}, {id: second, family: openai}]",
+    );
     const catalog = models === undefined ? [] : [catalogPath, assetsPath];
     const py = spawnSync("python3", ["-c", script, root, dir, ...catalog], {
       encoding: "utf8",
@@ -40,11 +43,18 @@ function compare(lines: string, models?: "valid" | "invalid"): void {
     const facts = nodePreflightFacts(
       { env: process.env, cwd: dir, out: () => {} },
       {
-        repoDir: dir, assets: new Map(), emit: () => {}, ledgerPath: join(dir, "ledger"),
-        ...Object.assign({}, models === undefined ? {} : { catalog: { catalogPath, assetsPath } }),
+        repoDir: dir,
+        assets: new Map(),
+        emit: () => {},
+        ledgerPath: join(dir, "ledger"),
+        ...(models === undefined ? {} : { catalog: { catalogPath, assetsPath } }),
       },
     );
-    const expected = JSON.parse(py.stdout) as { parsed: unknown; errors: string[]; warnings: string[] };
+    const expected = JSON.parse(py.stdout) as {
+      parsed: unknown;
+      errors: string[];
+      warnings: string[];
+    };
     if (models === "invalid") {
       assert.ok(expected.errors.length + expected.warnings.length > 0, py.stdout);
       assert.throws(() => facts.identityPolicy("HEAD"), Deferral);
@@ -90,12 +100,19 @@ void test("retro lane named __proto__ survives parsing", () => {
   assert.throws(() => compare('- Retro lanes: {"__proto__":"direct"}'), Deferral);
 });
 
-
 void test("typed tip Models matches Python with both arrows and unchecked note links", () => {
-  compare("- Models: interface → family:Anthropic (details (nested; note)); automation -> family:openai ([guide](absent.md))", "valid");
+  compare(
+    "- Models: interface → family:Anthropic (details (nested; note)); automation -> family:openai ([guide](absent.md))",
+    "valid",
+  );
 });
 
-for (const raw of ["→ family:anthropic", "interface → family:anthropic stray", "describe models in prose", "interface → family:unknown"]) {
+for (const raw of [
+  "→ family:anthropic",
+  "interface → family:anthropic stray",
+  "describe models in prose",
+  "interface → family:unknown",
+]) {
   void test(`tip Models defers Python's diagnostic for ${raw}`, () => {
     compare("- Models: " + raw, "invalid");
   });

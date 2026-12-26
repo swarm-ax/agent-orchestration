@@ -3,11 +3,9 @@
 // with an expiry or another condition defers; a standing one Python would drop grants nothing.
 import { preference } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
-import { pythonRegex } from "../parity/regex.ts";
+import { emergencyAccess, emergencyTarget } from "../reviewer-selection/emergency-grants.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { deferNow } from "./types.ts";
-
-const POOL_TARGET = pythonRegex(String.raw`^[A-Za-z0-9._/-]+:\*\Z`);
 
 const CHOICES: Record<string, readonly string[]> = {
   complexity: ["trivial", "standard", "hard", "frontier"],
@@ -53,50 +51,24 @@ function mismatch(when: YamlValue | undefined, call: Call): string | undefined {
   return undefined;
 }
 
-/** The model a target names, when it is a catalog id or `id@emergency-effort`. */
-function targeted(target: string, catalog: models.Catalog): string | undefined {
-  const list = catalog.get("models");
-  const ids = new Set((Array.isArray(list) ? list : []).map((m) => (m as YamlMap).get("id")));
-  if (ids.has(target)) return target;
-  const at = target.lastIndexOf("@");
-  const id = target.slice(0, at);
-  const known = at >= 0 && ids.has(id);
-  return known && models.emergencyEfforts(catalog).has(target.slice(at + 1)) ? id : undefined;
-}
-
 /** The target of a grant without a condition, or `undefined` where Python drops the entry. */
-function standing(entry: YamlValue, catalog: models.Catalog): string | undefined {
+function standing(entry: YamlValue, valid: (target: string) => boolean): string | undefined {
   if (entry instanceof Map && entry.has("until")) deferNow("a pending grant");
   if (entry instanceof Map && [...entry.keys()].some((key) => key !== "target")) return undefined;
   const target = entry instanceof Map ? entry.get("target") : entry;
   if (typeof target !== "string") return undefined;
-  const usable = targeted(target, catalog) !== undefined || POOL_TARGET.test(target);
-  return usable ? target : undefined;
-}
-
-function access(active: readonly string[], catalog: models.Catalog): Grants["access"] {
-  const emergency = models.emergencyEfforts(catalog);
-  return (model, account, pool) => {
-    const id = model.get("id") as string;
-    const wildcard = active.some(
-      (target) => target.endsWith(":*") && pool(target.slice(0, -2)) === pool(account),
-    );
-    if (wildcard || active.includes(id)) return { allowed: true, blocked: new Set() };
-    if (model.get("cost") === "emergency") return { allowed: false, blocked: emergency };
-    const granted = (effort: string | null) =>
-      effort !== null && active.includes(`${id}@${effort}`);
-    return { allowed: true, blocked: new Set([...emergency].filter((one) => !granted(one))) };
-  };
+  return valid(target) ? target : undefined;
 }
 
 export function emergencyGrants(assets: YamlMap, catalog: models.Catalog, call: Call): Grants {
   const entries = preference(assets, "approved_emergency") ?? [];
   if (!Array.isArray(entries)) return deferNow("unreadable approvals");
   const active: string[] = [];
+  const targetOf = emergencyTarget(catalog);
   const off: { model: string; note: string }[] = [];
   for (const entry of entries) {
     if (!(entry instanceof Map) || !entry.has("when")) {
-      const target = standing(entry, catalog);
+      const target = standing(entry, targetOf.valid);
       if (target !== undefined) active.push(target);
       continue;
     }
@@ -104,7 +76,7 @@ export function emergencyGrants(assets: YamlMap, catalog: models.Catalog, call: 
       deferNow("a pending grant");
     const target = entry.get("target");
     if (typeof target !== "string") return deferNow("a conditional grant target");
-    const model = targeted(target, catalog) ?? deferNow("a conditional grant target");
+    const model = targetOf.model(target) ?? deferNow("a conditional grant target");
     const reason = mismatch(entry.get("when"), call);
     if (reason === undefined) active.push(target);
     else off.push({ model, note: `note: grant for ${target} skipped: ${reason}` });
@@ -131,5 +103,5 @@ export function emergencyGrants(assets: YamlMap, catalog: models.Catalog, call: 
     }
     return notes;
   };
-  return { access: access(active, catalog), skipped, resetNotes };
+  return { access: emergencyAccess(active, catalog), skipped, resetNotes };
 }

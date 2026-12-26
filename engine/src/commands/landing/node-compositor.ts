@@ -192,7 +192,9 @@ export function nodeCompositorPorts(
       const closing = opts.closing ?? nr.defaultClosing(env, lp, repoDir, true);
       const onPrepared = (pf: f.LandingPreflight) => void (captured.value = pf);
       const f1 = { repoDir, assets: as.map, emit, ledgerPath: lp, full: a["full"] === true };
-      const ports = { ...f1, decidedAssets: decided, closing, onPrepared };
+      const catalogPath = ld.optStr(a, "catalog") ?? "";
+      const catalog = { catalogPath, assetsPath: ap };
+      const ports = { ...f1, catalog, decidedAssets: decided, closing, onPrepared };
       const facts = nf.nodePreflightFacts(env, ports);
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
       const res = ld.landingInputs(lIn);
@@ -200,7 +202,7 @@ export function nodeCompositorPorts(
       Object.assign(a, res.a);
       const prepared = res.prepared ? { ...res.prepared, saved: res.saved } : null;
       const [clearing, item] = [ld.named(a, "clear_followup"), res.prepared?.item ?? null];
-      const [catalogPath, assets] = [ld.optStr(a, "catalog") ?? "", as.map];
+      const assets = as.map;
       const m1 = { gate, replay: res.replay, clearing, item, prepared, li: res, repoDir };
       const m2 = { assetsPath: ap, catalogPath, ledgerPath: lp, assets, decidedAssets: decided };
       const result: NodePre = {
@@ -245,14 +247,27 @@ export function nodeCompositorPorts(
       nf.p9a.nodeLandingPrecheck(envO)(ctx);
       if (ld.named(a, "clear_followup")) rh.defer("--clear-followup");
       if (pol.lp.signal !== "none") rh.defer("live attestation");
+      ld.checkView(pol.assets);
+      const catalog = nr.loadCat(pre, existsSync);
+      if (ld.given(a, "receipt") && a["operation"] === "merge" && !pol.lp.queue) {
+        const advice = nf.p9a.nodeAdvicePorts(envO);
+        f.advicePlan({ ...advice, assets: () => pol.assets }, a);
+      }
       if (a["risk"] === "high" || (pre.prepared && pol.lp.required)) {
         const { assets, item, prepared, followups } = pre;
-        const catalog = () => nr.loadCat(pre, existsSync);
         const linked = ld.oneCall(a) ? (prepared?.state.linked_issues ?? []) : [];
         const policy = pol.lp,
           now = nr.nowOf(policy.now);
         if (followups)
-          followups.plan = nr.planFollowups({ a, assets, catalog, policy, now, linked, item });
+          followups.plan = nr.planFollowups({
+            a,
+            assets,
+            catalog: () => catalog,
+            policy,
+            now,
+            linked,
+            item,
+          });
       }
       writer(pol.ledgerPath, pre).check();
       const git = nf.nodeCheckoutGit(envO, pre.repoDir);

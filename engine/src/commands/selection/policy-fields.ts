@@ -24,7 +24,7 @@ const span = re(String.raw`^(?:${"`"}[^${"`"}]*${"`"}?|[\[\]();]|[^${"`"}\[\]();
 const regexSpan = re(String.raw`^\s*\/(?:\\.|[^\\/])*(?:\/|$)`);
 
 /** `;`-separated items outside `(...)`, `[...]`, backticks and, for regexes, `/.../`. */
-function splitItems(text: string, regexMode = false): string[] {
+export function splitItems(text: string, regexMode = false): string[] {
   const items: string[] = [];
   let item = "";
   let paren = 0;

@@ -150,7 +150,7 @@ function toYaml(v: unknown, d = 0): YamlValue {
 
 function catalogInfo(cat: Cat, assets: YamlMap, av: Strs | null) {
   const isMapCat = cat instanceof Map;
-  const pCat = cat === null ? null : isMapCat ? p7a.yamlToPlain(cat) : cat;
+  const pCat = cat === null ? null : isMapCat ? p7a.yamlToPlain(sel.catalogYaml(cat)) : cat;
   if (!(isMapCat ? cat.size > 0 : truthy(cat)) || av === null)
     return { pCat, fams: [] as string[] };
   const exp = sel.exposedModels(isMapCat ? (cat as YamlMap) : (toYaml(cat) as YamlMap), assets, av);

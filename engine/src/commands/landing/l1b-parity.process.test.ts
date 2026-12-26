@@ -4,13 +4,14 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { fingerprint } from "./args.ts";
 import { PyFloat } from "./forge/py-json.ts";
 import { cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 
 const target = "github.com/org/demo#7";
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, risk = "low") {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
   const { repo, assets, base, head, dir } = fx;
@@ -31,7 +32,7 @@ function fixture(t: TestContext) {
     "--target",
     target,
     "--risk",
-    "low",
+    risk,
     "--repo-dir",
     repo,
     "--assets",
@@ -99,30 +100,30 @@ print(orch._landing_fingerprint({"scores": [57.5, 57.0, 1e-7, -0.0]}))
   });
   assert.equal(py.status, 0, py.stderr);
   assert.equal(
-    fingerprint({ scores: [57.5, new PyFloat(57), 1e-7, new PyFloat(-0)] } as never),
+    fingerprint({ scores: [57.5, new PyFloat(57), 1e-7, new PyFloat(-0)] }),
     py.stdout.trim(),
   );
 });
 
 void test("landing fingerprint still defers on nonfinite floats and unsafe integers", () => {
   for (const value of [NaN, Infinity, -Infinity, new PyFloat(NaN), new PyFloat(Infinity), 2 ** 53])
-    assert.throws(() => fingerprint(value as never), /float JSON/);
+    assert.throws(() => fingerprint(value), pythonRegex("float JSON"));
 });
 
 for (const local of [false, true]) {
   void test(`--write-receipt matches Python's policy hash for catalog floats (local=${local})`, (t) => {
-    const fx = fixture(t);
+    const fx = fixture(t, "high");
     writeFileSync(
       local ? join(fx.dir, "state", "catalog.local.yaml") : fx.catalog,
       "models:\n  - id: reviewer\n    scores: {low: 57.5, medium: 57.0, high: 57, max: -0.0}\n",
     );
-    const args = ["--risk", "high", "--adapter", fx.adapter, "--write-receipt", fx.receipt];
+    const args = ["--adapter", fx.adapter, "--write-receipt", fx.receipt];
     const policy = () =>
       (JSON.parse(readFileSync(fx.receipt, "utf8")) as { policy: string }).policy;
     const py = fx.python(args);
     assert.equal(py.exitCode, 0, py.stdout + py.stderr);
     const expected = policy();
-    assert.match(expected, /^[a-f0-9]{64}$/);
+    assert.match(expected, pythonRegex("^[a-f0-9]{64}$"));
     rmSync(fx.receipt);
     writeFileSync(fx.ledger, fx.row);
     assert.deepEqual(fx.node(args), py);
@@ -131,7 +132,7 @@ for (const local of [false, true]) {
 }
 
 for (const [name, assets, catalog] of [
-  ["provider aliases", "providers: [{id: pool, aliases: [alias]}]"],
+  ["provider aliases", "providers: [{id: pool, aliases: [invalid alias]}]"],
   ["harnesses", "harnesses: {codex: {}}"],
   ["map aliases", "providers: [{id: pool, aliases: {codex: alias}}]"],
   ["invalid catalog", "", "[invalid]"],
@@ -151,7 +152,10 @@ for (const [name, assets, catalog] of [
       writeFileSync(fx.ledger, fx.row);
       rmSync(fx.ledger + ".reviews.lock.sqlite", { force: true });
     }
-    const files = () => readdirSync(fx.dir, { recursive: true }).sort();
+    const files = () =>
+      readdirSync(fx.dir, { recursive: true })
+        .map(String)
+        .sort((a, b) => a.localeCompare(b));
     const before = files();
     const result = fx.node(options);
     assert.deepEqual(files(), before);

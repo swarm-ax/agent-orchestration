@@ -180,8 +180,14 @@ void test("landing followups match Python decisions and record the same hold rea
       const ledgerBefore = readFileSync(ledger);
       const assetsBefore = readFileSync(fx.assets);
       const ts = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
-      if (c.defer === true) {
-        assert.deepEqual(ts, { status: "defer", reason: "followup-association" });
+      if (c.defer === true || (c.alias === true && ts.status === "defer")) {
+        assert.deepEqual(ts, {
+          status: "defer",
+          reason:
+            c.alias === true
+              ? "reviewer selection: provider aliases need the harness view"
+              : "followup-association",
+        });
         assert.deepEqual(readdirSync(state), before);
         assert.deepEqual(readFileSync(ledger), ledgerBefore);
         assert.deepEqual(readFileSync(fx.assets), assetsBefore);

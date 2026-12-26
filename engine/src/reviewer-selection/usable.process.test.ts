@@ -304,7 +304,8 @@ void test("fast-when-approved does not filter reviewer offers", () => {
   const available = ["lab:strong-1"];
   const case_ = { assets: map, available, floor: 50, now: NOW, offset: 0 };
   const expected = python([case_], path, assets);
-  assert.ok("ok" in expected[0]! && Array.isArray(expected[0].ok) && expected[0].ok.length === 1);
+  const first = expected[0];
+  assert.ok(first && "ok" in first && Array.isArray(first.ok) && first.ok.length === 1);
   compare("fast-when-approved", [case_], expected, () =>
     usableModels(catalog, toMap(map) as YamlMap, available, { ms: NOW, offsetMinutes: 0 }, 50),
   );
