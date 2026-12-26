@@ -133,7 +133,10 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
   if (r.event !== "review-round") return;
   if (r.ref !== ref || !rev.truthy(r.base) || r.dirty !== false) defer("alt-unbound-dirty");
   if (UN2.some((k) => Object.hasOwn(r, k)) || rev.truthy(r.adjudication_ids)) defer("row");
-  if ((r.base !== b || r.head !== h) && (!rev.reviewRowShape(r) || typeof r.run_id !== "string"))
+  if (
+    (r.base !== b || r.head !== h) &&
+    (!rev.reviewRowShape(r) || rev.runKey(r.run_id) === undefined)
+  )
     defer("cross-range");
 }
 function skipEntry(r: Row, p: LP): boolean {

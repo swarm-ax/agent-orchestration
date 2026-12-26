@@ -446,6 +446,6 @@ void test("R1 F6 explicit local base resolves to the reviewed merge base", (t) =
   );
   const { actual, py } = run([{ ...first, ref: "local" }], upstream);
   assert.equal(py.exitCode, 3, py.stdout + py.stderr);
-  assert.match(py.stdout, /target moved since the branch base/);
+  assert.ok(py.stdout.includes("target moved since the branch base"), py.stdout);
   assert.equal(actual.status, "defer");
 });

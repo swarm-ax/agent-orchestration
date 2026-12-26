@@ -44,7 +44,7 @@ function automatic(git: Git, old: Range, next: Range) {
 }
 function front(git: Git, oid: string) {
   const out = git(["cat-file", "blob", oid]);
-  if (out.code !== 0) return defer("unreadable front matter");
+  if (out.code !== 0 || out.text.includes("\uFFFD")) return defer("unreadable front matter");
   const text = out.text.startsWith("\uFEFF") ? out.text.slice(1) : out.text;
   if (text !== "---" && !text.startsWith("---\n")) return "";
   const lines = text.split("\n");
@@ -88,26 +88,20 @@ function outside(git: Git, paths: readonly string[], from: string, to: string) {
   }
   return [...bad, ...binary.filter((x) => !bad.includes(x)).sort(), ...metadata];
 }
-function matcher(git: Git, paths: string[]) {
-  const cache = new Map<string, string>();
+function matcher(git: Git, paths: string[], automaticAllowed: boolean) {
   return (old: Range, next: Range) => {
-    const key = label(old) + " " + label(next);
-    const known = cache.get(key);
-    if (known !== undefined) return known;
     const text =
       paths.length > 0 &&
       old.base === next.base &&
       ancestor(git, old.head, next.head) &&
       !outside(git, paths, old.head, next.head).length;
-    const kind = text
+    return text
       ? "text-only delta"
-      : automatic(git, old, next)
+      : automaticAllowed && automatic(git, old, next)
         ? "automatic merge"
         : preserves(git, old, next)
           ? "equivalent patch"
           : "";
-    cache.set(key, kind);
-    return kind;
   };
 }
 function fix(
@@ -133,6 +127,7 @@ function stale(rc: RC, rows: Rows, target: Range, paths: string[], open: Row[]) 
   const prior = heads.find((h) => ancestor(rc.git, h, head)) ?? heads[0];
   if (prior === undefined) return defer("prior reviewed base");
   const pending = open.filter((r) => r.base === base && r.head === prior);
+  if (pending.length !== open.length) defer("intermediate findings");
   const cmd = fix(rc, target, pending, prior);
   const bad = outside(rc.git, paths, prior, head);
   const details = bad.length
@@ -150,7 +145,10 @@ function inherited(git: Git, rows: Rows, target: Range, start: number, open: Row
   };
   const result: Row[] = [];
   for (const r of open) {
-    if (!rows.slice(start).some((x) => x.run_id === r.run_id)) continue;
+    const n = Number(r._position);
+    if (n < start) continue;
+    if (rows.slice(n).some((x) => x.result === "clean" && label(range(x)) !== label(target)))
+      defer("intermediate review");
     const source = commits(range(r));
     const all = new Set(commits(target));
     if (source.length && source.every((c) => all.has(c)))
@@ -165,8 +163,11 @@ export function fullRanges(rc: RC, rows: Rows, base: string, head: string): Matc
     text_only_paths?: string[];
   };
   const paths = options.text_only_paths ?? [];
-  const match = matcher(rc.git, paths);
-  const open = rev.openFindings(rows, options);
+  const match = matcher(rc.git, paths, rc.pol.lp.options["chain_automatic_merges"] === false);
+  const open = rev.openFindings(
+    rows.map((r, i) => ({ ...r, _position: i + 1 })),
+    options,
+  );
   const carried = new Set<Row>();
   let cursor = target;
   for (const row of [...rows].reverse()) {
@@ -179,10 +180,10 @@ export function fullRanges(rc: RC, rows: Rows, base: string, head: string): Matc
     equiv = new Map<string, string>();
   const reviews = rows
     .map((r, i) => [i + 1, r] as const)
-    .filter(([, r]) => {
+    .filter(([n, r]) => {
       const old = range(r);
       if (label(old) === label(target)) return true;
-      if (!carried.has(r) && !open.some((x) => x.run_id === r.run_id)) return false;
+      if (!carried.has(r) && !open.some((x) => x._position === n)) return false;
       const kind = match(old, target);
       if (!kind && !carried.has(r)) return false;
       if (kind === "text-only delta") text.add(label(old));
@@ -191,9 +192,16 @@ export function fullRanges(rc: RC, rows: Rows, base: string, head: string): Matc
     });
   const first = reviews[0];
   if (!first) return stale(rc, rows, target, paths, open);
-  const pending = open.filter((x) => !reviews.some(([, r]) => r.run_id === x.run_id));
+  const pending = open.filter((x) => !reviews.some(([n]) => n === x._position));
   const exactClean = (r: Row) => r.base === base && r.head === head && r.result === "clean";
-  const last = reviews.findLast(([, r]) => exactClean(r) && !rev.truthy(r._implementer_run));
+  if (
+    (rc.pol.lp.required || rc.a.risk === "high") &&
+    pending.some((x) => rows.slice(Number(x._position)).some(exactClean))
+  )
+    defer("review qualification");
+  const last = reviews.findLast(
+    ([, r]) => exactClean(r) && r.role !== "implementer" && !rev.truthy(r._implementer_run),
+  );
   const start = last?.[0] ?? first[0];
   const inheritedFindings = inherited(rc.git, rows, target, start, pending);
   const lines = [
@@ -214,10 +222,21 @@ export function rebased(rc: RC, [base, head]: readonly [string, string], rows: R
 export function checkRanges(context: () => RC, rows: Row[], a: Row): void {
   if (!rows.length || rows.every((r) => r.base === a.base && r.head === a.head)) return;
   const rc = context();
-  if (rows.some((r) => r.ref !== rc.pol.lp.ref || r.base === r.head)) return;
+  if (rows.some((r) => r.ref !== rc.pol.lp.ref || r.base === r.head)) defer("invalid cross-range");
   const base = rev.reviewCommit(rc.git, a.base),
     head = rev.reviewCommit(rc.git, a.head ?? "HEAD");
   if (base === undefined || head === undefined) return defer("unresolvable range");
+  if (
+    (rc.pre.li.localTip !== null || rc.pre.li.localRemote !== null) &&
+    (rows.some((r) => r.base !== base) || rev.uniqueMergeBase(rc.git, base, head) !== base)
+  )
+    defer("local review base");
+  if (rc.pol.lp.options["chain_automatic_merges"] !== false)
+    for (const r of rows) {
+      if (r.head === head) continue;
+      const merges = rc.git(["rev-list", "--merges", "-1", String(r.head) + ".." + head]);
+      if (merges.code !== 0 || merges.text.trim()) defer("merge chain");
+    }
   try {
     fullRanges(rc, rows, base, head);
   } catch (e) {
@@ -237,7 +256,10 @@ export function recoveryCommands(rc: RC, q: { rows: Rows; fix: boolean }): { tex
 function commandFor(rc: RC, rs: Row[], fixing: boolean) {
   if (rs[0] === undefined) return [];
   const r0 = rs[0];
-  const to: unknown = Array.isArray(r0._landing_target) ? r0._landing_target[1] : null;
+  const target = r0._landing_target;
+  if (!fixing && Array.isArray(target) && target[0] !== r0.base)
+    return [{ text: fix(rc, { base: String(target[0]), head: String(target[1]) }, []) }];
+  const to: unknown = Array.isArray(target) ? target[1] : null;
   const current = { base: r0.base, head: fixing ? null : to };
   return [{ text: fix(rc, current, rs, String(r0.head)) }];
 }

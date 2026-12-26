@@ -522,7 +522,8 @@ void test("Python retains redesign advisories and noncanonical target telemetry"
     assert.ok(py.stdout.includes(ref.includes("#") ? "redesign" : "canonical target"), py.stdout);
     writeFileSync(ledger, before);
     const result = landCheckCmd(args, { cwd: repo, env });
-    assert.equal(result.status, "defer", JSON.stringify(result));
+    if (ref.includes("#")) assert.deepEqual(result, { status: "handled", ...py });
+    else assert.equal(result.status, "defer", JSON.stringify(result));
     assert.equal(readFileSync(ledger, "utf8"), before);
     assert.ok(!existsSync(receipt));
   }

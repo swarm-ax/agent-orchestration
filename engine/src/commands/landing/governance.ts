@@ -71,9 +71,7 @@ type Scope = {
 function checkBudget(p: LandingPolicy, rows: guard.TailRow[]): void {
   if (rows.length === 0) return;
   const options = p.options as unknown as ReviewOptions;
-  const { count, capped } = ordinaryBudget(rows, options);
-  if (count > options.max_rounds || (capped && rows.some((r) => r.result !== "clean")))
-    defer("ordinary review cap");
+  if (ordinaryBudget(rows, options).capped) defer("ordinary review cap");
 }
 function ownRound(p: LandingPolicy, row: guard.TailRow) {
   if (row.event !== "review-round" || (row.ref !== p.ref && row.ref !== p.legacyItem?.ref))

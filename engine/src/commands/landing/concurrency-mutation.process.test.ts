@@ -291,7 +291,7 @@ for (const when of ["execution", "beforeMutate"]) {
       const f = fixture(t);
       // Exercise all eight reloads independently of the ordinary review limit.
       if (kind === "continuous") fs.appendFileSync(f.assets, "    max_rounds: 10\n");
-      if (kind === "cap") fs.appendFileSync(f.assets, "    max_rounds: 1\n");
+      if (kind === "cap") fs.appendFileSync(f.assets, "    max_rounds: 2\n");
       let armed = false;
       let changes = 0;
       const scans = observe(t, f, () => {

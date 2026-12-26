@@ -129,8 +129,8 @@ for (const limit of [undefined, 2]) {
     });
   }
 }
-void test("uncharged repeated patches and a clean last allowed round stay native", (t) => {
-  const { round, compare } = fixture(t, 2);
+void test("uncharged repeated patches and a clean round below the cap stay native", (t) => {
+  const { round, compare } = fixture(t, 3);
   const first = { ...round("one"), patch_id: "p" };
   compare(
     [unrelated, first, { ...first, run_id: "two" }, { ...round("three"), patch_id: "q" }],
