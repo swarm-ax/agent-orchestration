@@ -12,11 +12,22 @@ export interface CommandCase {
   xfail?: ReturnType<typeof xf>;
 }
 
-const DISPATCH = {
-  exit: 1,
-  stdout: "",
-  stderr: "Cannot run Python dispatcher: spawn python3 ENOENT\n",
-};
+const DISPATCH_LINE = "Cannot run Python dispatcher: spawn python3 ENOENT";
+const ACTION_PREFIX = "action: Python is unavailable for this command. Install python3, or follow ";
+const DISPATCH = { exit: 1, stdout: "", stderr: `${DISPATCH_LINE}\n` };
+export const KNOWN_ENGINE_VERSIONS = new Set(["0.144.7", "0.145.0", "0.146.0"]);
+
+export function isDispatchEnoent(stderr: string): boolean {
+  const lines = stderr.trimEnd().split(/\r?\n/u);
+  if (lines[0] !== DISPATCH_LINE) return false;
+  if (lines.length === 1) return true;
+  return (
+    lines.length === 2 &&
+    (lines[1] ?? "").startsWith(ACTION_PREFIX) &&
+    (lines[1] ?? "").endsWith("/references/no-python.md")
+  );
+}
+
 const xf = (reason: string, hybridStage: number | null, hybridDefer: string) => ({
   reason,
   ...DISPATCH,
@@ -29,7 +40,11 @@ const ITEM_GIT_XF = xf(
   null,
   "other",
 );
-const DISPATCH_XF = xf("not in released bundle until 0.145.0 (#1976)", null, "stage not approved");
+const DISPATCH_XF = xf(
+  "0.146.0 still defers dispatch-check --ref smoke-1 to Python without python3 (#842, #1976)",
+  null,
+  "stage not approved",
+);
 const TOP_ONLY = new Set(["node_modules", ".git"]);
 const LOG_ARGS =
   "--event friction --ref smoke-1 --category tool-economy --severity P3 --note clean --unlinked --ledger {ledger}".split(

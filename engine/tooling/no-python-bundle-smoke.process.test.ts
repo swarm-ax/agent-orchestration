@@ -487,4 +487,38 @@ void test("F4: self-check kills TERM-ignoring hung find with SIGKILL", () => {
   }
 });
 
+void test("contract: two-line ENOENT fallback stays XFAIL on dispatch-check (never XPASS)", () => {
+  const dir = makeTmp("ao-dc-enoent-");
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "dispatch-check" ]; then printf 'Cannot run Python dispatcher: spawn python3 ENOENT\\naction: Python is unavailable for this command. Install python3, or follow /x/references/no-python.md\\n' >&2; exit 1; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({ launcher });
+  try {
+    assert.equal(ctx.res.status, 0, ctx.out);
+    assert.match(ctx.out, /XFAIL dispatch-check:/u);
+    assert.doesNotMatch(ctx.out, /XPASS dispatch-check:/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
+void test("contract: prints update table hint when engine-node.txt pin is unknown and a row fails", () => {
+  const dir = makeTmp("ao-ver-");
+  fs.writeFileSync(join(dir, "engine-node.txt"), "9.9.9 node deadbeef\n");
+  const launcher = makeFakeLauncher(
+    dir,
+    `if [ "$1" = "select" ]; then echo "wrong" >&2; exit 9; fi\nexec sh "${defaultLauncher}" "$@"`,
+  );
+  const ctx = runSmoke({ launcher });
+  try {
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /update table for engine 9\.9\.9/u);
+  } finally {
+    cleanup(ctx.root);
+    cleanup(dir);
+  }
+});
+
 assert.ok(defaultBundle.endsWith("engine.mjs"));

@@ -9,8 +9,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   COMMANDS,
+  KNOWN_ENGINE_VERSIONS,
   diffMaps,
   firstLine,
+  isDispatchEnoent,
   selfCheck,
   snapshotAll,
   type CommandCase,
@@ -96,6 +98,8 @@ function checkContract(
   homeDir: string,
 ): string[] {
   const issues: string[] = [];
+  if (combined.includes("Cannot run Python dispatcher:"))
+    issues.push("deferred to unavailable Python dispatcher");
   if (run.status !== entry.expectedExit)
     issues.push(`exit ${String(run.status)} (expected ${entry.expectedExit})`);
   if (entry.expectOutput !== "" && !combined.includes(entry.expectOutput))
@@ -129,7 +133,7 @@ function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): stri
     if (r.status === null) return "hybrid process terminated by signal or timeout";
     const outside = fs.readdirSync(probeDir).filter((n) => n !== "home");
     if (outside.length > 0) return `hybrid probe wrote outside HOME: ${outside.join(", ")}`;
-    return r.status !== xf.exit || r.stdout !== xf.stdout || r.stderr !== xf.stderr
+    return r.status !== xf.exit || r.stdout !== xf.stdout || !isDispatchEnoent(r.stderr)
       ? `hybrid mismatch: exit=${String(r.status)}`
       : undefined;
   } finally {
@@ -185,7 +189,7 @@ function runRow(sb: Sb, entry: CommandCase, ledger: string): Verdict {
   const mismatch =
     xf === undefined || contract.length === 0
       ? undefined
-      : run.status === xf.exit && run.stdout === xf.stdout && run.stderr === xf.stderr
+      : run.status === xf.exit && run.stdout === xf.stdout && isDispatchEnoent(run.stderr)
         ? verifyHybrid(sb, entry, args)
         : "xfail signature mismatch";
   const after = snapshotAll(sb.roots, sb.realHome, sb.skip);
@@ -226,6 +230,12 @@ function main(): number {
     console.log(
       `Summary: ${counts.pass} pass, ${counts.xfail} xfail, ${counts.xpass} xpass, ${counts.fail} fail`,
     );
+    const pinFile = join(dirname(args.launcher), "engine-node.txt");
+    const ver = fs.existsSync(pinFile)
+      ? (fs.readFileSync(pinFile, "utf8").trim().split(/\s+/u)[0] ?? "")
+      : "";
+    if ((counts.fail > 0 || counts.xpass > 0) && ver !== "" && !KNOWN_ENGINE_VERSIONS.has(ver))
+      console.error(`update table for engine ${ver}`);
     return counts.fail > 0 || counts.xpass > 0 ? 1 : 0;
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
