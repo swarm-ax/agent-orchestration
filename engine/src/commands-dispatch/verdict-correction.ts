@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { git } from "../commands/ledger/log-repo.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { policyLines, policyVersions } from "../host/other-items.ts";
+import { isAscii, pyStrip } from "./pycompat.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
 // What the target's policy could say that this pass does not model.
@@ -19,8 +20,17 @@ export function requireNoCorrection(assets: YamlMap, env: DispatchEnv): void {
   if (mode !== undefined && mode !== "never") deferNow("the correction cycle needs Python");
   const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
   const remotes = git(where, ["remote"]).stdout.split("\n").filter(Boolean);
-  const unknown = (name: string): boolean =>
-    git(where, ["symbolic-ref", "--quiet", `refs/remotes/${name}/HEAD`]).code !== 0;
+  const unknown = (name: string): boolean => {
+    const prefix = `refs/remotes/${name}/`;
+    const sym = git(where, ["symbolic-ref", "--quiet", `${prefix}HEAD`]);
+    const target = pyStrip(sym.stdout);
+    return (
+      sym.code !== 0 ||
+      !isAscii(target) ||
+      !target.startsWith(prefix) ||
+      target.length === prefix.length
+    );
+  };
   if (remotes.some(unknown)) deferNow("a default branch Python would ask the remote for");
   const { blobs, linked } = policyVersions(where);
   if (linked || policyLines(where, blobs, UNMODELLED).length > 0)
