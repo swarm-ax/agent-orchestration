@@ -138,6 +138,38 @@ def engine_references(tree):
 
 
 class EngineUnitInputs(unittest.TestCase):
+    def test_every_engine_src_and_tooling_entry_is_classified(self):
+        def classified(path):
+            return path in unit_shards.SHARED or unit_shards.engine_tests(path) is not None
+
+        unclassified = []
+        for folder in ("src", "tooling"):
+            for entry in sorted((ROOT / "engine" / folder).iterdir()):
+                if entry.is_dir():
+                    rel = f"engine/{folder}/{entry.name}/"
+                    if classified(rel):
+                        continue
+                    files = sorted(
+                        path for path in unit_shards.git_paths(
+                            ROOT, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", rel,
+                        )
+                        if (ROOT / path).is_file()
+                    )
+                    if files and all(classified(path) for path in files):
+                        continue
+                    unclassified.append(rel)
+                else:
+                    rel = f"engine/{folder}/{entry.name}"
+                    if not classified(rel):
+                        unclassified.append(rel)
+        self.assertFalse(
+            unclassified,
+            "Unclassified engine paths fall through to every Python unit shard. "
+            "Add each to ENGINE_INPUTS, ENGINE_STANDALONE, or SHARED in tools/unit_shards.py, "
+            "keyed without the engine prefix (a new src directory is \"src/<name>/\"): "
+            + ", ".join(unclassified),
+        )
+
     def test_python_engine_paths_are_classified(self):
         # These references are directory existence checks or synthetic diff paths.
         probes = {
