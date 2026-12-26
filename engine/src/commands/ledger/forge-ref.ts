@@ -36,7 +36,7 @@ export const cleanLabel = (ref: string): string =>
   ref.replaceAll(UNCLEAN, "-").replaceAll(EDGES, "").slice(0, 64);
 
 /** `_repository`: the repository a name or a fetch URL identifies, or null. */
-function repository(repo: string): string | null {
+export function repository(repo: string): string | null {
   if (!REPO.test(repo) || DOTS.test(repo)) return null;
   const host = repo.slice(0, repo.indexOf("/"));
   const colon = host.indexOf(":");

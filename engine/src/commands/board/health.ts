@@ -1,7 +1,11 @@
+import { dirname, resolve } from "node:path";
+
 import type { AssetsView } from "../../host/types.ts";
 import { readHealth } from "../../installer/health.ts";
 import { defaultCacheDir } from "../../lifecycle-install-command.ts";
+import { checkoutRoot } from "../selection/io.ts";
 import type { Plan, StatePrefixes } from "./board-plans.ts";
+import type { Children } from "./board-view.ts";
 import { childHealth, checkoutPolicy } from "./child-health.ts";
 import type { BoardEnv } from "./sandbox.ts";
 
@@ -22,14 +26,33 @@ export function healthNote(env: NodeJS.ProcessEnv): string {
   }
 }
 
-/** `board --mine`'s child-health check, bound to the call's assets and repository policy. */
+export function boundChildHealth(
+  env: BoardEnv,
+  assets: AssetsView | undefined,
+  policy: ReturnType<typeof checkoutPolicy>,
+  full: boolean,
+): (
+  records: readonly Plan[],
+  mine: string | undefined,
+  folded: StatePrefixes | undefined,
+  now: string,
+) => ReturnType<typeof childHealth> {
+  const assetsFile = resolve(env.cwd, env.assetsPath);
+  return (records, mine, folded, now) => {
+    const root = () => checkoutRoot(env.cwd, env.env);
+    const evidence = () => ({ now, dir: dirname(assetsFile), assetsFile, root: root(), full });
+    return childHealth(records, mine, { assets, policy, folded, evidence });
+  };
+}
+
 export function boardChildHealth(
   env: BoardEnv,
   assets: AssetsView | undefined,
   mine: string,
-): (planRecords: readonly Plan[], folded: StatePrefixes | undefined) => void {
-  return (planRecords: readonly Plan[], folded: StatePrefixes | undefined) => {
-    const policy = assets === undefined ? undefined : checkoutPolicy(env.cwd, env.env);
-    childHealth(planRecords, mine, { assets, policy, folded });
+  full: boolean,
+): Children {
+  return (records, folded, now) => {
+    const check = boundChildHealth(env, assets, checkoutPolicy(env.cwd, env.env), full);
+    return check(records, mine, folded, now);
   };
 }

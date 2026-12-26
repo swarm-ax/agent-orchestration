@@ -135,7 +135,7 @@ export function planBoard(
   read: () => readonly Plan[],
   advisory?: string,
   owner?: OwnerOpts,
-  children?: (plans: readonly Plan[], folded: StatePrefixes | undefined) => unknown,
+  children?: Children,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -154,10 +154,10 @@ export function planBoard(
   if (views.some((view) => view.plan.hasRepo)) deferNow("issue flow needs Python");
   if (views.some((view) => view.stale && view.plan.owner !== null))
     deferNow("nudge offers need Python");
-  children?.(all, folded);
+  const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
   if (owner?.priorityEnabled === true && views.some((v) => hasQualifiedRef(v.rows)))
     deferNow("backlog ranking needs Python");
-  return report(ctx, pdir, vars, all, views, advisory, owner);
+  return report(ctx, pdir, vars, all, views, advisory, owner, health);
 }
 
 type Counts = {
@@ -166,7 +166,15 @@ type Counts = {
   reuse: boolean;
   acknowledged: boolean;
   acked: boolean;
+  /** The child-health action, after every other part. */
+  advice: string | null;
 };
+type Health = { lines: readonly string[]; action: string | null };
+export type Children = (
+  plans: readonly Plan[],
+  folded: StatePrefixes | undefined,
+  now: string,
+) => Health;
 
 const lacksTable = (view: Status): boolean =>
   view.plan.rows === undefined && view.plan.holds.length === 0;
@@ -191,6 +199,7 @@ function decision(ctx: Ctx, views: readonly Status[], lines: readonly Line[], co
       ? [`review ${due} finished plan(s) and run orch.py plan close <plan> --note TEXT`]
       : []),
     ...(counts.acked ? ["read the skill update and follow the acknowledgement above"] : []),
+    ...(counts.advice === null ? [] : [counts.advice]),
   ];
   if (parts.length > 0) return "action: " + parts.join("; ");
   if (counts.acknowledged)
@@ -234,8 +243,9 @@ function report(
   vars: NodeJS.ProcessEnv,
   all: readonly Plan[],
   views: readonly Status[],
-  advisory?: string,
-  owner?: OwnerOpts,
+  advisory: string | undefined,
+  owner: OwnerOpts | undefined,
+  health: Health,
 ): SelectionResult {
   const rows = views.flatMap((view) =>
     view.rows.map((row): Line => ({ view, row, held: view.plan.held.has(row.id) })),
@@ -286,6 +296,7 @@ function report(
     ...capped(ctx, earlier),
     ...capped(ctx, lines),
     ...capped(ctx, ageLines),
+    ...health.lines,
     ...(advisory === undefined ? [] : ["note: " + advisory]),
     decision(ctx, views, rows, {
       due: ov?.del.due ?? nOwner,
@@ -293,6 +304,7 @@ function report(
       reuse: commands.size > 0,
       acknowledged: owner?.ackVersion !== undefined,
       acked: ov?.ver.ack !== undefined,
+      advice: health.action,
     }),
   ]);
   return ov?.del.error === undefined

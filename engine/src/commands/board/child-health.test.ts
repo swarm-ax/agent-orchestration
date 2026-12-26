@@ -75,7 +75,7 @@ const deferWith =
   (err: unknown): boolean =>
     err instanceof Error && err.message === reason;
 
-void test("childHealth respects off settings and defers on invalid Supervision policy", () => {
+void test("childHealth respects off settings and ignores an invalid Supervision policy", () => {
   const plans = [makePlan("parent", "owner-1"), makePlan("child", "child-1", [], "owner-1")];
   assert.deepEqual(
     childHealth(plans, "owner-1", {
@@ -93,11 +93,12 @@ void test("childHealth respects off settings and defers on invalid Supervision p
         assets: makeAssets("preferences:\n  supervision:\n    child_health: off\n"),
         policy: makePolicy('{"child_health": {"window_hours": 12}}'),
       }),
-    deferWith("child health needs Python"),
+    deferWith("child health needs its ledger"),
   );
+  // Python drops a `Supervision` value that is no object, so health stays on.
   assert.throws(
     () => childHealth(plans, "owner-1", { policy: makePolicy("not-json") }),
-    deferWith("Supervision policy needs Python"),
+    deferWith("child health needs its ledger"),
   );
 });
 
@@ -120,6 +121,6 @@ void test("childHealth discovers header and open delegated children, ignoring do
   ];
   assert.throws(
     () => childHealth(openDelegated, "owner-1"),
-    deferWith("child health needs Python"),
+    deferWith("child health needs its ledger"),
   );
 });
