@@ -154,11 +154,17 @@ export function offeredPairs(
     (e.CODEX_THREAD_ID ?? "").trim() !== ""
   )
     deferNow("capabilities JSON implies harness t3 over CODEX_THREAD_ID");
-  if (source !== undefined) source.capabilities = parsed.capabilities;
-  return checkedDiscoveryPairs(parsed.pairs);
+  return checkedDiscoveryPairs(parsed.pairs, source, parsed.capabilities ? "t3" : undefined);
 }
 
-export function checkedDiscoveryPairs(pairs: string[]): string[] {
+// An explicit capabilities file implies T3. For an omitted offer list the bridge
+// supplies the admitted cache as @file and prefixes non-T3 harnesses explicitly.
+export function checkedDiscoveryPairs(
+  pairs: string[],
+  source: SelectInputs | undefined,
+  harness: string | undefined,
+): string[] {
+  if (source !== undefined) source.discoveryHarness = harness;
   if (pairs.some((pair) => pair.includes(",") || nonAscii.test(pair)))
     deferNow("discovery pair contains control characters or comma");
   return pairs;

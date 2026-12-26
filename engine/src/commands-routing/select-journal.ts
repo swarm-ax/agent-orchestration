@@ -7,7 +7,7 @@ import { loadPolicy } from "../core/policy.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export type SelectInputs = {
-  capabilities?: boolean;
+  discoveryHarness?: string | undefined;
   journal: ReadJournal;
   read: (file: string, max: number) => string | undefined;
   bytes: (file: string, noFollow?: boolean) => Buffer | undefined;

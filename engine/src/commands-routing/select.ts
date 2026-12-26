@@ -234,7 +234,7 @@ function resolveSelectOffers(
   const discovery = explicit
     ? offeredPairs(text(flags, "--available"), env, "select", offerReader(inputs), inputs)
     : admitted.kind === "admitted" && admitted.pairs !== undefined
-      ? checkedDiscoveryPairs(admitted.pairs)
+      ? checkedDiscoveryPairs(admitted.pairs, inputs, admitted.harness)
       : [];
   const pairs = eligiblePairs(discovery, request.excluded);
   const c6 =
