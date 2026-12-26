@@ -20,6 +20,10 @@ export type SelectHold = {
   advisories: string[];
   /** The rows of the pick carry the advisory's mark. */
   shadowed?: true | undefined;
+  /** At least one foreign same-number row was classified via `otherItems` (git history/objects). */
+  usedElsewhere?: true | undefined;
+  roundRuns?: readonly string[];
+  linkedIssues?: readonly string[];
 };
 
 const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
@@ -88,6 +92,14 @@ export function heldItem(
   return { root, repo, item, tip, where, own };
 }
 
+function itemLinkedIssues(rows: readonly SelectHost["rows"][number][], item: Item): string[] {
+  const out = new Set<string>();
+  for (const r of rows)
+    if (Array.isArray(r["linked_issues"]) && typeof r["ref"] === "string" && item.names(r["ref"]))
+      for (const x of r["linked_issues"]) if (typeof x === "string") out.add(x);
+  return [...out];
+}
+
 function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): SelectHold {
   const { ref } = call;
   const inside = (call.repoDir ?? "") !== "";
@@ -95,7 +107,15 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
   deferPlanChain(host.rows, at.tip, at.where);
   // No order matters between the two: only `rows` holds rounds.
   const rows = [...host.rows, ...host.unranked].map((row) => ({ row }));
-  const { rounds, round, other } = scanItem(rows, false, item);
+  const hit = (ev: string) =>
+    host.rows.some((r) => r["event"] === ev && String(r["base"]).trim().toLowerCase() === at.tip);
+  const seen = { elsewhere: at.tip !== undefined && hit("implementation") && hit("review-round") };
+  const elsewhere: Item["elsewhere"] = (row) => {
+    const out = item.elsewhere(row);
+    if (out !== undefined) seen.elsewhere = true;
+    return out;
+  };
+  const { rounds, round, other } = scanItem(rows, false, { ...item, elsewhere });
   const { kind, external } = item.identity;
   requireSayableRounds(rounds.length > 0, kind, other);
   const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
@@ -104,8 +124,18 @@ function held(call: HeldCall, host: SelectHost, env: RoutingEnv, at: HeldItem): 
   const hold = capHold(rounds, host.assets, { ...env, repoRoot: root }, scope);
   // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
   if (hold === undefined && external === "unverified") requireUnmarked(rounds.length);
-  // One literal with every key: natively a spread copies the object.
-  return { hold, advisories, shadowed };
+  const roundRuns = rounds
+    .map((e) => e.get("run_id"))
+    .filter((id): id is string => typeof id === "string" && id !== "");
+  const linkedIssues = itemLinkedIssues([...host.rows, ...host.unranked], item);
+  return {
+    hold,
+    advisories,
+    shadowed,
+    roundRuns,
+    linkedIssues,
+    ...(seen.elsewhere ? { usedElsewhere: true } : {}),
+  };
 }
 
 export function selectHold(

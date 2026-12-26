@@ -1,5 +1,6 @@
 // The reviewer `select` of one item: Python's order of holds, refusals, ranking and record. Every
-// defer comes before the one write.
+// defer comes before the one write. On a relevant tail or host conflict under the reviews lock,
+// performs at most ONE bounded re-read outside `reviews.lock.sqlite` before deferring fail-closed.
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
@@ -9,12 +10,20 @@ import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./revie
 import { loadHeldHost } from "./select-early.ts";
 import { selectHold } from "./select-holds.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
-import { action, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import {
+  action,
+  deferNow,
+  handled,
+  isConflict,
+  type RoutingEnv,
+  type RoutingResult,
+} from "./types.ts";
 
 export type ReviewerCall = {
   /** `--role reviewer` was named; Python then prints the report contract. */
   explicit: boolean;
   available: readonly string[];
+  availableRaw?: string | undefined;
   implementer: string;
   complexity: string;
   risk: string;
@@ -26,9 +35,12 @@ export type ReviewerCall = {
   c6?: CrossFamilyC6Context | undefined;
 };
 
-export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResult {
+function attemptSelect(call: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
   const { host, at } = loadHeldHost(call, env);
   const held = selectHold(call, host, env, at);
+  // A foreign same-number verdict relied on git history/objects read before the lock: fail closed.
+  if (held.usedElsewhere === true && call.runId !== undefined)
+    deferNow("cross-repo shadow depends on git state read before the lock");
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
     saveArchiveCache(host.pending, env.env);
@@ -58,7 +70,14 @@ export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResu
     followup: pick.followup,
     shadowed: held.shadowed === true,
   };
-  const recorded = recordSelection(call, host, chosen, env);
+  const recorded = recordSelection(call, host, chosen, env, {
+    item: at?.item,
+    tip: at?.tip,
+    observedRuns: held.roundRuns,
+    linkedIssues: held.linkedIssues,
+    hasCooldown: pick.hasCooldown,
+    attempt,
+  });
   saveArchiveCache(host.pending, env.env);
   if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
   const contract = call.explicit ? REPORT_CONTRACT : [];
@@ -69,4 +88,21 @@ export function selectReviewer(call: ReviewerCall, env: RoutingEnv): RoutingResu
     ...selection,
     action(recorded.action),
   ]);
+}
+
+export function selectReviewer(
+  call: ReviewerCall,
+  env: RoutingEnv,
+  refresh?: () => { call: ReviewerCall } | { done: RoutingResult },
+): RoutingResult {
+  try {
+    return attemptSelect(call, env, 0);
+  } catch (error) {
+    if (!isConflict(error)) throw error;
+    env.selectHooks?.onReload?.();
+    const next = refresh?.();
+    return next !== undefined && "done" in next
+      ? next.done
+      : attemptSelect(next?.call ?? call, env, 1);
+  }
 }

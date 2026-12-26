@@ -54,6 +54,7 @@ export type Pick = {
   followup?: { needs: string };
   notes: string[];
   action: string;
+  hasCooldown?: boolean;
 };
 
 const QUOTABLE = pythonRegex(String.raw`^[A-Za-z0-9_-]{1,40}\Z`);
@@ -246,6 +247,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
   models.checkView(given);
   const grants = requireDefaults(given, catalog, call);
   const assets = cooled(given, rows, resolve, now);
+  const hasCooldown = assets !== given;
   const author = models.resolveImplementer(catalog, call.implementer);
   if (author === undefined) return deferNow("unknown implementer");
   const bump = call.risk === "high" ? 1 : 0;
@@ -309,6 +311,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
       quotaReasonMask: mask,
       notes: [...spareAdvisory(scan), ...sameFamily(stage, native, rt), ...scan.granted],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
+      ...(hasCooldown ? { hasCooldown } : {}),
     };
   }
   return deferNow("no reviewer meets the tier");

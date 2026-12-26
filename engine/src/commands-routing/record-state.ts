@@ -15,37 +15,11 @@ const SELECTION_EVENTS = ["select", "select-receipt", "dispatch-check"];
 
 export const ledgerOf = (host: SelectHost): string => join(dirname(host.plansDir), "ledger.jsonl");
 
-/**
- * Events that can bring a hold `selectHold` did not see, cool the model the ranking took, or change
- * the identity evidence Python rechecks before it writes (`validate_effect`).
- */
-const HOLDING = [
-  "review-round",
-  "ReviewRoundRecorded",
-  "review-cap",
-  "capacity",
-  "identity-correction",
-  "plan",
-  "implementation",
-  "self-review",
-  "complete",
-  "select",
-  "select-receipt",
-];
-
 /** Whether a selection row already holds the run ID. */
 function used(rows: SelectHost["rows"], run: string): boolean {
   return rows.some(
     (row) => SELECTION_EVENTS.includes(row["event"] as string) && sameRun(row["run_id"], run),
   );
-}
-
-/** Why the rows appended since the host's read keep this pick from being recorded. */
-export function overtaken(rows: SelectHost["rows"], run: string): string | undefined {
-  if (used(rows, run)) return "the run ID was taken meanwhile";
-  if (rows.some((row) => HOLDING.includes(row["event"] as string)))
-    return "a round, cap or cooldown was recorded meanwhile";
-  return undefined;
 }
 
 /** `selection_inputs`: the run ID and rubric. Python words every refusal. */

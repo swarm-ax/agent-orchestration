@@ -8,7 +8,7 @@ import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
-import { inputsOf, markOf, type Mark } from "./ledger-mark.ts";
+import { captureInputs, markOf, type Mark } from "./ledger-mark.ts";
 import { loadSelectLedger, type PendingArchiveWrite, type Row } from "./select-ledger.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
@@ -31,6 +31,7 @@ export type SelectHost = {
   /** The checkouts the call reads and their `inputsOf`, taken before anything is read. */
   roots: readonly string[];
   inputs: string;
+  inputsUnchanged: () => boolean;
 };
 
 /** Python writes a date onto a follow-up that has none. */
@@ -60,6 +61,7 @@ function read(
   repoDir: string,
   early: Early | undefined,
   afterRead: (() => void) | undefined,
+  extraFiles: readonly string[],
 ): SelectHost {
   const given = env.assetsPath;
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
@@ -71,7 +73,13 @@ function read(
     (root) => root !== "",
   );
   requireReadable(roots);
-  const inputs = inputsOf(path, roots, env.env);
+  const { snapshot: inputs, unchanged: inputsUnchanged } = captureInputs(
+    path,
+    roots,
+    env.env,
+    env.cwd,
+    extraFiles,
+  );
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
   const { assets, local } = checkedAssets(path, 0, false);
   if (!dated(assets.get("followups"))) deferNow("an undated follow-up would be written");
@@ -95,6 +103,7 @@ function read(
     mark,
     roots,
     inputs,
+    inputsUnchanged,
   };
 }
 
@@ -102,10 +111,10 @@ export function loadSelectHost(
   env: RoutingEnv,
   repoDir = "",
   early?: Early,
-  options?: { readonly afterRead?: () => void },
+  options?: { readonly afterRead?: () => void; readonly extraFiles?: readonly string[] },
 ): SelectHost {
   try {
-    return read(env, repoDir, early, options?.afterRead);
+    return read(env, repoDir, early, options?.afterRead, options?.extraFiles ?? []);
   } catch (error) {
     // The readers throw their own defers, and a failed read is Python's to report.
     return deferNow(error instanceof Error ? error.message : "state Python cannot read");

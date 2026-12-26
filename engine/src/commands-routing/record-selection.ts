@@ -10,7 +10,8 @@ import type { RecordedCall, RecordedPick } from "./record-rows.ts";
 import { ledgerOf, requireNoPendingGate, runInputs } from "./record-state.ts";
 import { append } from "./record-write.ts";
 import type { SelectHost } from "./select-host.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { selectInvalidates, type SelectTailContext } from "./select-tail.ts";
+import { deferNow, isConflict, type RoutingEnv } from "./types.ts";
 
 /** `failed`: the ledger write broke off; the action is all Python prints, with exit 1. */
 export type Recorded = { action: string; failed?: true };
@@ -20,6 +21,7 @@ function write(
   host: SelectHost,
   pick: RecordedPick,
   env: RoutingEnv,
+  c?: SelectTailContext,
 ): Recorded {
   if (pick.followup !== undefined) deferNow("a follow-up would be written");
   if (call.ref.trim() === "") deferNow("a blank ref");
@@ -40,8 +42,30 @@ function write(
       ? floorRow(call, stamp)
       : receiptRow(call, pick, stamp, { run: runId, rubric });
   const assetsPath = resolve(env.cwd, env.assetsPath);
-  const { assets, mark, roots, inputs } = host;
-  const target = { ledger, assetsPath, assets, env: env.env, mark, roots, inputs, ungated };
+  const { assets, mark, roots, inputs, inputsUnchanged } = host;
+  const runIds = [...(c?.observedRuns ?? []), ...(runId === undefined ? [] : [runId])];
+  const invalidates = selectInvalidates({
+    ...c,
+    repo,
+    rawRepo: call.repo,
+    ref: call.ref,
+    assets,
+    runIds,
+  });
+  const target = {
+    ledger,
+    assetsPath,
+    assets,
+    env: env.env,
+    mark,
+    roots,
+    inputs,
+    inputsUnchanged,
+    ungated,
+    invalidates,
+    hooks: env.selectHooks,
+    attempt: c?.attempt,
+  };
   if (!append(target, row, runId))
     return { action: "restore ledger access and rerun select", failed: true };
   return { action: runId === undefined ? pick.action : boundAction(pick.action, runId) };
@@ -53,10 +77,12 @@ export function recordSelection(
   host: SelectHost,
   pick: RecordedPick,
   env: RoutingEnv,
+  context?: SelectTailContext,
 ): Recorded {
   try {
-    return write(call, host, pick, env);
+    return write(call, host, pick, env, context);
   } catch (error) {
+    if (isConflict(error)) throw error;
     return deferNow(error instanceof Error ? error.message : "the record needs Python");
   }
 }
