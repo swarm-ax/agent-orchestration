@@ -311,7 +311,7 @@ ENGINE_STANDALONE = {
         "check-runtime", "clone-guard", "compiler-compare", "compiler-compare-inputs", "compiler-compare-run",
         "daemon-client-benchmark", "daemon-client-probe", "daemon-fixture", "daemon-perf-bench", "decode-envelope",
         "engine-marker", "engine-source-hash", "expect-rule-cases", "fast-gates", "forge-call-guard",
-        "function-limits", "js-allowlist", "ledger-bench", "line-headroom", "max-lines",
+        "function-limits", "js-allowlist", "ledger-bench", "line-headroom", "local-priority", "max-lines",
         "merge-group-unit-replay", "native-build", "no-python-bundle-smoke", "no-python-bundle-smoke-cases",
         "oracle-pin-guard", "oxlint-config-guard",
         "policy-native-probe", "projection-benchmark", "reference-readers", "regex-rule",

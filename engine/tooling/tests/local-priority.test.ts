@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import { localWorkerCap, lowerPriorityLocally } from "../local-priority.ts";
 
@@ -14,6 +14,14 @@ function priorityAt(current: number) {
   };
 }
 
+function unsetCI(t: TestContext): void {
+  const ci = process.env["CI"];
+  delete process.env["CI"];
+  t.after(() => {
+    if (ci !== undefined) process.env["CI"] = ci;
+  });
+}
+
 void test("CI skips the priority change", () => {
   const priority = priorityAt(0);
   lowerPriorityLocally("false", priority);
@@ -23,6 +31,13 @@ void test("CI skips the priority change", () => {
 void test("local tooling sets nice 10 once", () => {
   const priority = priorityAt(0);
   lowerPriorityLocally("", priority);
+  assert.deepEqual(priority.calls, [[0, 10]]);
+});
+
+void test("an unset CI variable enables nice 10", (t) => {
+  unsetCI(t);
+  const priority = priorityAt(0);
+  lowerPriorityLocally(undefined, priority);
   assert.deepEqual(priority.calls, [[0, 10]]);
 });
 
@@ -49,6 +64,11 @@ void test("CI preserves the default worker count", () => {
 
 void test("local tooling caps default workers at two", () => {
   assert.equal(localWorkerCap(8, undefined, ""), 2);
+});
+
+void test("an unset CI variable caps default workers at two", (t) => {
+  unsetCI(t);
+  assert.equal(localWorkerCap(8, undefined, undefined), 2);
 });
 
 void test("the local cap preserves smaller defaults", () => {
