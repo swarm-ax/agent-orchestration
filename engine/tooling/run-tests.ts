@@ -24,8 +24,8 @@ function quotaConcurrency(available: number): number {
   const membership = readText("/proc/self/cgroup")
     .split("\n")
     .find((line) => line.startsWith("0::"));
-  const relative = membership?.slice(3) ?? "/";
-  let directory = resolve(root, "." + relative);
+  const relativeCgroup = membership?.slice(3) ?? "/";
+  let directory = resolve(root, "." + relativeCgroup);
   if (directory !== root && !directory.startsWith(root + "/")) directory = root;
   for (;;) {
     const [quota = 0, period = 0] = readText(join(directory, "cpu.max")).split(/\s+/u).map(Number);
@@ -274,7 +274,7 @@ try {
     const tests = run({ files: paths, concurrency: limit, signal: controller.signal, env });
     if (label === "process" && group === "process") {
       tests.on("test:summary", (summary) => {
-        if (summary.file) {
+        if (typeof summary.file === "string") {
           console.log(
             `process-file-duration ${relative(process.cwd(), summary.file)} ${Math.round(summary.duration_ms)}ms`,
           );
