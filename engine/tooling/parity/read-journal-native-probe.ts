@@ -47,4 +47,16 @@ if (jRacy.readFile(file).kind !== "file") throw new Error("racy readFile failed"
 if (!jRacy.verify({ onFileRehash: (p) => racyHits.push(p) })) throw new Error("racy verify failed");
 if (racyHits.length !== 1) throw new Error(`expected 1 racy rehash, got ${racyHits.length}`);
 
+// ctime cannot be backdated, so wait out the racy window to reach the skip branch.
+const until = Date.now() + 3000;
+while (Date.now() < until) {
+  // spin
+}
+const stableHits: string[] = [];
+const jStable = createReadJournal();
+if (jStable.readFile(file).kind !== "file") throw new Error("stable readFile failed");
+if (!jStable.verify({ onFileRehash: (p) => stableHits.push(p) }))
+  throw new Error("stable verify failed");
+if (stableHits.length !== 0) throw new Error(`expected no stable rehash, got ${stableHits.length}`);
+
 process.stdout.write("true\n");

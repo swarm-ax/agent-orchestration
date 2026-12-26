@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { isAbsolute } from "node:path";
 
-import { deferNow } from "../shared/result.ts";
+import { deferNow, deferralReason } from "../shared/result.ts";
 import {
   createLedgerRecorder,
   type LedgerRecorder,
@@ -199,6 +199,12 @@ function verifyFile(abs: string, s: FileSnap, maxB: number, onRehash?: (p: strin
   return n.kind === "file" && n.sig === s.sig;
 }
 
+// Syscall errors (EACCES, a mid-read unlink) defer like every other doubt.
+function deferProbe(err: unknown): never {
+  if (deferralReason(err) !== undefined) throw err;
+  return deferNow("path unreadable");
+}
+
 export class ReadJournal {
   readonly #maxFile: number;
   readonly #ledgers: LedgerRecorder;
@@ -213,7 +219,10 @@ export class ReadJournal {
     this.#ledgers = createLedgerRecorder(opts);
   }
   #guardPath(p: string): void {
-    if (this.#closed || p === "" || p.includes("\0") || !isAbsolute(p)) {
+    // lstat follows a symlink before a trailing "/", "." or "..".
+    const leaf = p.slice(p.lastIndexOf("/") + 1);
+    const followed = p !== "/" && (leaf === "" || leaf === "." || leaf === "..");
+    if (this.#closed || p.includes("\0") || !isAbsolute(p) || followed) {
       this.#poisoned = true;
       deferNow("invalid or closed journal");
     }
@@ -226,7 +235,7 @@ export class ReadJournal {
         s = probeFile(abs, this.#maxFile);
       } catch (err) {
         this.#poisoned = true;
-        throw err;
+        deferProbe(err);
       }
       this.#files.set(abs, s);
     }
@@ -242,7 +251,7 @@ export class ReadJournal {
         s = probeDir(abs);
       } catch (err) {
         this.#poisoned = true;
-        throw err;
+        deferProbe(err);
       }
       this.#dirs.set(abs, s);
     }
