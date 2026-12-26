@@ -11,6 +11,7 @@ import {
 } from "./receipt-lookup.ts";
 import {
   action,
+  deferKeepingReason,
   deferNow,
   type DispatchEnv,
   type DispatchHooks,
@@ -18,7 +19,6 @@ import {
   flagValue,
   guarded,
   handled,
-  isDeferral,
   readArgs,
 } from "./result.ts";
 import { shorthandScope } from "./shorthand-scope.ts";
@@ -87,8 +87,7 @@ function selectionRefusal(
       file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
       found = readReceipt(input, prepared, assets, journal, checkout, insideLock, hooks);
     } catch (error) {
-      if (isDeferral(error)) throw error;
-      return deferNow("receipt state needs Python");
+      return deferKeepingReason(error, "receipt state needs Python");
     }
     if (typeof found === "string") return handled(1, [action(found)]);
     if (found.row.role === "orchestrator") deferNow("orchestrator receipt");

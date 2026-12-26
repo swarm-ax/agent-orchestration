@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -317,6 +318,18 @@ void test("E3 --observed allows symlinked parent dir but defers on symlinked lea
     const out = runHooked(obsArgs(link), env);
     assert.equal(out.status, "defer");
     assert.equal(readFileSync(ledger, "utf8"), before);
+  });
+});
+
+void test("E3 a journal defer keeps its own reason", () => {
+  withBox({ name: "journal-reason", ledger: lines(receipt()) }, (box, env) => {
+    const ledger = join(box.home, "ledger.jsonl");
+    const target = join(box.home, "ledger-target.jsonl");
+    renameSync(ledger, target);
+    symlinkSync(target, ledger);
+    const out = runHooked(flags(), env);
+    assert.equal(out.status, "defer");
+    assert.equal(out.reason, "unsupported ledger layout");
   });
 });
 

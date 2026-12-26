@@ -1,3 +1,5 @@
+import { deferralReason } from "../commands/shared/result.ts";
+
 /** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
 export type DispatchHooks = {
   beforeLock?: (attempt: number) => void;
@@ -25,10 +27,14 @@ export type DispatchResult =
 
 class Deferral extends Error {}
 
-export const isDeferral = (error: unknown): boolean => error instanceof Deferral;
-
 export function deferNow(reason: string): never {
   throw new Deferral(reason);
+}
+
+/** Defers with the reason of a deferral thrown here or by a shared module, else `fallback`. */
+export function deferKeepingReason(error: unknown, fallback: string): never {
+  if (error instanceof Deferral) throw error;
+  return deferNow(deferralReason(error) ?? fallback);
 }
 
 export function guarded(run: () => DispatchResult): DispatchResult {
