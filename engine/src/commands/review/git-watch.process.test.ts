@@ -1,4 +1,4 @@
-// Red-to-green tests G1-G14 for closed-world watchPlainGit (PR-J2b, Part of #618).
+// Red-to-green tests G1-G20 for closed-world watchPlainGit (PR-J2b, Part of #618).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -287,5 +287,181 @@ void test("G9, G10, G11, G13, G14: HEAD/refs/packed-refs, reftable, symlinks/cwd
       watchPlainGit(j0, repo2, noPathEnv, { mode });
       assert.equal(j0.verify(), true, mode);
     }
+  });
+});
+
+void test("G15 & G16: worktrees/*/HEAD + commonDir/HEAD (history only) and legacy remotes/branches (all modes)", () => {
+  withTemp((dir, env) => {
+    const repo = initRepo(dir, env);
+    const sha1 = gitOk(repo, env, ["rev-parse", "HEAD"]);
+    writeFileSync(join(repo, "f2.txt"), "2\n");
+    gitOk(repo, env, ["add", "f2.txt"]);
+    gitOk(repo, env, ["commit", "-q", "-m", "c2"]);
+    const sha2 = gitOk(repo, env, ["rev-parse", "HEAD"]);
+
+    // G15(a): detached worktree HEAD update invalidates history mode, NOT refs mode.
+    const wt1 = join(dir, "wt1");
+    gitOk(repo, env, ["worktree", "add", "-q", "--detach", wt1, sha1]);
+    const jHist = createReadJournal();
+    watchPlainGit(jHist, repo, env, { mode: "history" });
+    gitOk(wt1, env, ["update-ref", "--no-deref", "HEAD", sha2]);
+    assert.equal(jHist.verify(), false, "G15a history should fail on other worktree HEAD change");
+
+    const jRefs = createReadJournal();
+    watchPlainGit(jRefs, repo, env, { mode: "refs" });
+    gitOk(wt1, env, ["update-ref", "--no-deref", "HEAD", sha1]);
+    assert.equal(jRefs.verify(), true, "G15a refs must ignore other worktree HEAD change");
+
+    // G15(b): detached main checkout HEAD commit invalidates history watch from linked worktree.
+    const jFromWt = createReadJournal();
+    watchPlainGit(jFromWt, wt1, env, { mode: "history" });
+    gitOk(repo, env, ["checkout", "-q", "--detach", sha1]);
+    writeFileSync(join(repo, "f3.txt"), "3\n");
+    gitOk(repo, env, ["add", "f3.txt"]);
+    gitOk(repo, env, ["commit", "-q", "-m", "c3"]);
+    assert.equal(
+      jFromWt.verify(),
+      false,
+      "G15b history from wt must fail on commonDir/HEAD change",
+    );
+
+    // G15(c) & G15(d): adding/removing worktrees fails verify; > maxWorktrees defers pre-lock.
+    const wt2 = join(dir, "wt2");
+    const jAddWt = createReadJournal();
+    watchPlainGit(jAddWt, repo, env, { mode: "history" });
+    gitOk(repo, env, ["worktree", "add", "-q", "--detach", wt2, sha1]);
+    assert.equal(jAddWt.verify(), false, "G15c adding worktree must fail verify");
+    assertDefers(() =>
+      watchPlainGit(createReadJournal(), repo, env, { mode: "history", maxWorktrees: 1 }),
+    );
+    const jRmWt = createReadJournal();
+    watchPlainGit(jRmWt, repo, env, { mode: "history" });
+    gitOk(repo, env, ["worktree", "remove", "--force", wt2]);
+    assert.equal(jRmWt.verify(), false, "G15c removing worktree must fail verify");
+
+    // G16: legacy remotes/ and branches/ defer pre-lock or fail verify in all modes.
+    for (const legacy of ["remotes", "branches"] as const) {
+      const p = join(repo, ".git", legacy);
+      for (const mode of ["identity", "refs", "history"] as const) {
+        mkdirSync(p);
+        assertDefers(() => watchPlainGit(createReadJournal(), repo, env, { mode }));
+        rmSync(p, { recursive: true, force: true });
+        const j16 = createReadJournal();
+        watchPlainGit(j16, repo, env, { mode });
+        mkdirSync(p);
+        assert.equal(j16.verify(), false, `G16 ${legacy} in ${mode}`);
+        rmSync(p, { recursive: true, force: true });
+      }
+    }
+  });
+});
+
+void test("G17 & G18: followSymrefChain from HEAD and from refs/remotes/* in refs mode", () => {
+  withTemp((dir, env) => {
+    const repo = initRepo(dir, env);
+    const sha1 = gitOk(repo, env, ["rev-parse", "HEAD"]);
+    writeFileSync(join(repo, "f2.txt"), "2\n");
+    gitOk(repo, env, ["add", "f2.txt"]);
+    gitOk(repo, env, ["commit", "-q", "-m", "c2"]);
+    const sha2 = gitOk(repo, env, ["rev-parse", "HEAD"]);
+    const heads = join(repo, ".git", "refs", "heads");
+
+    // G17(a): HEAD -> refs/heads/alias -> refs/heads/real, moving real fails verify.
+    writeFileSync(join(heads, "real"), `${sha1}\n`);
+    writeFileSync(join(heads, "alias"), "ref: refs/heads/real\n");
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/alias\n");
+    const jChain = createReadJournal();
+    watchPlainGit(jChain, repo, env, { mode: "refs" });
+    writeFileSync(join(heads, "real"), `${sha2}\n`);
+    assert.equal(jChain.verify(), false, "G17a chained symref target edit must fail verify");
+
+    // G18: refs/remotes/origin/HEAD -> refs/heads/real, moving real fails verify in refs mode.
+    writeFileSync(join(repo, ".git", "HEAD"), `${sha1}\n`);
+    const originDir = join(repo, ".git", "refs", "remotes", "origin");
+    mkdirSync(originDir, { recursive: true });
+    writeFileSync(join(originDir, "HEAD"), "ref: refs/heads/real\n");
+    const jRemSym = createReadJournal();
+    watchPlainGit(jRemSym, repo, env, { mode: "refs" });
+    writeFileSync(join(heads, "real"), `${sha1}\n`);
+    assert.equal(jRemSym.verify(), false, "G18 refs/remotes symref target edit must fail verify");
+    unlinkSync(join(originDir, "HEAD"));
+
+    // G17(b): cycle and depth > 8 defer pre-lock.
+    writeFileSync(join(heads, "cyc-a"), "ref: refs/heads/cyc-b\n");
+    writeFileSync(join(heads, "cyc-b"), "ref: refs/heads/cyc-a\n");
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/cyc-a\n");
+    assertDefers(() => watchPlainGit(createReadJournal(), repo, env, { mode: "refs" }));
+
+    for (let i = 0; i < 9; i++) {
+      const next = i < 8 ? `ref: refs/heads/d${i + 1}\n` : `${sha1}\n`;
+      writeFileSync(join(heads, `d${i}`), next);
+    }
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/d0\n");
+    assertDefers(() => watchPlainGit(createReadJournal(), repo, env, { mode: "refs" }));
+
+    // G17(c): per-worktree symref target defers pre-lock.
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/worktree/tmp\n");
+    assertDefers(() => watchPlainGit(createReadJournal(), repo, env, { mode: "refs" }));
+  });
+});
+
+void test("G19 & G20: is_git_directory validity in identity mode and bare/worktree/refStorage config defer", () => {
+  withTemp((dir, env) => {
+    // G19: empty or incomplete .git/ inside a parent git repo defers pre-lock in identity mode.
+    const parent = initRepo(dir, env, "parent");
+    for (const bad of ["empty", "no-objects", "no-refs", "bad-head"] as const) {
+      const sub = join(parent, `sub-${bad}`);
+      mkdirSync(join(sub, ".git"), { recursive: true });
+      if (bad !== "empty") {
+        if (bad !== "no-objects") mkdirSync(join(sub, ".git", "objects"));
+        if (bad !== "no-refs") mkdirSync(join(sub, ".git", "refs"));
+        writeFileSync(
+          join(sub, ".git", "HEAD"),
+          bad === "bad-head" ? "garbage\n" : "ref: refs/heads/main\n",
+        );
+      }
+      assertDefers(() => watchPlainGit(createReadJournal(), sub, env, { mode: "identity" }));
+    }
+
+    // G19 post-watch invalidation: deleting objects/ or corrupting HEAD fails verify in identity mode.
+    const subOk = initRepo(parent, env, "sub-ok");
+    const jDelObj = createReadJournal();
+    watchPlainGit(jDelObj, subOk, env, { mode: "identity" });
+    rmSync(join(subOk, ".git", "objects"), { recursive: true, force: true });
+    assert.equal(jDelObj.verify(), false, "G19 deleting objects/ must fail verify");
+    mkdirSync(join(subOk, ".git", "objects"));
+
+    const jBadHead = createReadJournal();
+    watchPlainGit(jBadHead, subOk, env, { mode: "identity" });
+    writeFileSync(join(subOk, ".git", "HEAD"), "garbage\n");
+    assert.equal(jBadHead.verify(), false, "G19 corrupting HEAD must fail verify");
+
+    // G20: bare = true, worktree = ..., refStorage = ... defer pre-lock or fail verify.
+    const repo = initRepo(dir, env, "cfg-repo");
+    const cfgPath = join(repo, ".git", "config");
+    const origCfg = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n";
+    for (const badLine of [
+      "[core]\n\tbare = true\n",
+      "[core]\n\tworktree = /other\n",
+      "[extensions]\n\trefStorage = reftable\n",
+    ] as const) {
+      writeFileSync(cfgPath, origCfg);
+      const j20 = createReadJournal();
+      watchPlainGit(j20, repo, env, { mode: "identity" });
+      appendFileSync(cfgPath, badLine);
+      assert.equal(j20.verify(), false, `G20 adding ${badLine.trim()} must fail verify`);
+      assertDefers(() => watchPlainGit(createReadJournal(), repo, env, { mode: "identity" }));
+    }
+    writeFileSync(cfgPath, origCfg);
+
+    // G20 in config.worktree too.
+    gitOk(repo, env, ["config", "extensions.worktreeConfig", "true"]);
+    const wt = join(dir, "wt-cfg");
+    gitOk(repo, env, ["worktree", "add", "-q", "-b", "wt-cfg-b", wt]);
+    writeFileSync(
+      join(repo, ".git", "worktrees", "wt-cfg", "config.worktree"),
+      "[core]\n\tworktree = /other\n",
+    );
+    assertDefers(() => watchPlainGit(createReadJournal(), wt, env, { mode: "identity" }));
   });
 });
