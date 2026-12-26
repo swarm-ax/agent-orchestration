@@ -460,3 +460,43 @@ void test(
     assert.equal(result.conflictFlag, true);
   },
 );
+
+void test(
+  "T9 creator commits between the missing meta lookup and the schema listing",
+  limit,
+  async (t) => {
+    const d = fixture(t),
+      path = join(d, "db"),
+      a = await api();
+    const seed = new DatabaseSync(path);
+    seed.exec("PRAGMA journal_mode=WAL");
+    seed.close();
+    chmodSync(path, 0o600);
+    const prepare = Reflect.get(DatabaseSync.prototype, "prepare");
+    let queries = 0;
+    // The first statement saw no meta. Commit before the second statement enumerates tables.
+    t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
+      if (sql.includes("FROM sqlite_master") && ++queries === 2) {
+        runChild(
+          `
+ import {openStateStore} from ${JSON.stringify(new URL("./entry.ts", import.meta.url).href)};
+ openStateStore(process.argv[1],{nowMs:777}).close();
+ `,
+          path,
+        );
+      }
+      return prepare.call(this, sql);
+    });
+    const result = a.openOrCreateLineageStore(path, { nowMs: 999, busyTimeoutMs: 10000 });
+    assert.equal(result.kind, "ok");
+    try {
+      assert.ok(queries >= 3);
+      assert.equal(
+        result.store.db.prepare("SELECT created_at_ms FROM meta").get()?.created_at_ms,
+        777,
+      );
+    } finally {
+      result.store.close();
+    }
+  },
+);
