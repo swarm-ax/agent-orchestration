@@ -5,6 +5,7 @@ import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
+import { shorthandIdentity } from "./shorthand-scope.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
 import { buildDispatchInvalidates, checkRetroEntries, underRetroLock } from "./verdict-retro.ts";
@@ -20,7 +21,7 @@ import {
 
 export { contextMismatch } from "./expected-context.ts";
 export { buildDispatchInvalidates, checkRetroEntries, underRetroLock };
-export type WorkerRole = "reviewer" | "implementer";
+export type DispatchRole = "reviewer" | "implementer" | "orchestrator";
 export type BoundGuard = { workerRun: string };
 
 function boundCandidate(
@@ -44,7 +45,7 @@ function boundCandidate(
 }
 
 function requireRange(
-  role: WorkerRole,
+  role: DispatchRole,
   row: Accepted["row"],
   range: ReturnType<typeof finalRange>,
 ): void {
@@ -60,11 +61,11 @@ function requireRange(
 function checkedRun(
   prior: BoundSelect | undefined,
   supplied: string | undefined,
-  range: ReturnType<typeof finalRange>,
+  allowMissing: boolean,
 ): string {
   const run = supplied ?? (typeof prior?.row.worker_run === "string" ? prior.row.worker_run : "");
-  // A final review with no turn is refused after every other check, as Python does.
-  if (!isRunId(run) && (range === undefined || supplied !== undefined)) deferNow("worker run");
+  // These paths report a missing turn after checking the receipt and settings.
+  if (!isRunId(run) && !(allowMissing && supplied === undefined)) deferNow("worker run");
   if (prior !== undefined && prior.row.worker_run !== run)
     deferNow("worker run conflicts with bound receipt");
   return run;
@@ -80,14 +81,34 @@ function unverifiedIdentity(row: Accepted["row"]): boolean {
   );
 }
 
-/** The receipt, ref and run a plain reviewer of a range-less receipt has. */
-export function requireWorker(
+function dispatchRole({ role, exact_shorthand: shorthand }: Accepted["row"]): DispatchRole {
+  if (role !== "reviewer" && role !== "implementer" && role !== "orchestrator")
+    deferNow("receipt role");
+  if ((shorthand === true) !== (role === "orchestrator")) deferNow("receipt role and shorthand");
+  return role;
+}
+
+function workerSubject(
+  ref: string,
+  repo: string,
+  assets: Accepted["assets"],
+  where: DispatchEnv,
+  ancestry: ReturnType<typeof selectAncestors>,
+): Subject {
+  return PULL.exec(ref) !== null
+    ? subjectOf(ref, repo, assets, where, ancestry.evidence)
+    : localSubjectOf(ref, repo, assets, where);
+}
+
+/** The receipt, ref and run of a supported dispatch. */
+export function requireAttempt(
   args: ReturnType<typeof readArgs>,
   accepted: Accepted,
   env: DispatchEnv,
 ): {
-  role: WorkerRole;
-  subject: Subject;
+  role: DispatchRole;
+  subject: Pick<Subject, "repo" | "ref" | "identity">;
+  workerScope: Subject | undefined;
   receipt: PyObject;
   run: string;
   bound?: BoundGuard;
@@ -95,17 +116,17 @@ export function requireWorker(
   ancestryTip: { value?: string };
 } {
   const { row } = accepted;
-  const role = row.role;
-  if (role !== "reviewer" && role !== "implementer") deferNow("only a worker verdict is ported");
-  if (row.exact_shorthand === true) deferNow("a shorthand receipt");
+  const role = dispatchRole(row);
+  const shorthand = role === "orchestrator";
   const range = finalRange(args);
   requireRange(role, row, range);
   const ref = flagValue(args, "--ref") ?? "";
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
-  if (unverifiedIdentity(row)) deferNow("unverified receipt");
+  if (!shorthand && unverifiedIdentity(row)) deferNow("unverified receipt");
+  if (shorthand && accepted.selectCount !== 0) deferNow("bound orchestrator receipt");
   const prior = boundCandidate(accepted, ref, range !== undefined);
-  const run = checkedRun(prior, flagValue(args, "--worker-run"), range);
+  const run = checkedRun(prior, flagValue(args, "--worker-run"), range !== undefined || shorthand);
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
   const ancestryTip: { value?: string } = {};
@@ -114,11 +135,12 @@ export function requireWorker(
     accepted.assets,
     () => ancestryTip.value,
   );
-  const subject =
-    PULL.exec(ref) !== null
-      ? subjectOf(ref, repo, accepted.assets, where, ancestry.evidence)
-      : localSubjectOf(ref, repo, accepted.assets, where);
-  if (prior !== undefined && !sameIdentity(prior.row.ref_identity, subject.identity))
+  const workerScope = shorthand
+    ? undefined
+    : workerSubject(ref, repo, accepted.assets, where, ancestry);
+  const identity = workerScope === undefined ? shorthandIdentity(ref) : workerScope.identity;
+  if (shorthand && run.includes("%")) deferNow("an encoded worker turn");
+  if (prior !== undefined && !sameIdentity(prior.row.ref_identity, identity))
     deferNow("receipt already bound");
   const receipt =
     accepted.line !== undefined
@@ -127,7 +149,8 @@ export function requireWorker(
   const bound = prior === undefined ? undefined : { workerRun: prior.row.worker_run as string };
   return {
     role,
-    subject,
+    subject: { repo, ref, identity },
+    workerScope,
     receipt,
     run,
     ...(bound === undefined ? {} : { bound }),
