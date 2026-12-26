@@ -72,10 +72,12 @@ export function finalSlot(
   run: string,
   assets: YamlMap,
   env: DispatchEnv,
+  ancestryTip?: { value?: string },
 ): Slot | undefined {
   const range = finalRange(args);
   if (range === undefined) return undefined;
-  requireNoCorrection(assets, env);
+  const tip = requireNoCorrection(assets, env, args);
+  if (ancestryTip !== undefined && tip !== undefined) ancestryTip.value = tip;
   return { ...range, run, selection: flagValue(args, "--selection") ?? "" };
 }
 

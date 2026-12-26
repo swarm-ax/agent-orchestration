@@ -39,7 +39,10 @@ function pull({ commit, git }: Checkout, policy?: string): { base: string; head:
 }
 
 /** The commits `pull` makes, which fixed dates and authors make the same in every sandbox. */
-function shasOf(policy?: string): { base: string; head: string } {
+function shasOf(built: (repo: Checkout) => { base: string; head: string } = pull): {
+  base: string;
+  head: string;
+} {
   const folder = mkdtempSync("/tmp/dispatch-final-");
   const env = {
     PATH: process.env.PATH,
@@ -61,15 +64,26 @@ function shasOf(policy?: string): { base: string; head: string } {
     git("commit", "-qm", "policy", "--allow-empty");
   };
   try {
-    return pull({ work: folder, git, commit }, policy);
+    return built({ work: folder, git, commit });
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
 }
 
+const EMPTY_VERSION = "## Orchestration\n\n- Repo-name: r\n- Skill-version:\n";
+const CLEAN = "## Orchestration\n\n- Repo-name: r\n";
+/** `pull`, with a head that commits a clean policy over the one of the base. */
+function cleanHead(repo: Checkout, policy: string): { base: string; head: string } {
+  const { base } = pull(repo, policy);
+  repo.commit("AGENTS.md", CLEAN);
+  return { base, head: repo.git("rev-parse", "HEAD") };
+}
+const emptied = (repo: Checkout) => cleanHead(repo, EMPTY_VERSION);
+
 const range = shasOf();
 const { base, head } = range;
-const onced = shasOf(WITH_ONCE);
+const onced = shasOf((repo) => pull(repo, WITH_ONCE));
+const emptiedShas = shasOf(emptied);
 
 const cap = (over: Fields = {}): Fields => ({
   event: "review-cap",
@@ -86,6 +100,8 @@ const cap = (over: Fields = {}): Fields => ({
   idempotency_key: "1".repeat(32),
   ...over,
 });
+const at = (pinned: { base: string; head: string }): string[] =>
+  final({ "--base": pinned.base, "--head": pinned.head });
 const ledger = (decision: Fields = cap(), receiptOver: Fields = {}): string =>
   lines(receipt({ ...range, review_families: ["claude"], ...receiptOver }), ...rounds(3), decision);
 const final = (over: Record<string, string | null> = {}): string[] => [
@@ -157,6 +173,22 @@ const cases: Case[] = [
       cap(),
     ),
   }),
+  made({
+    name: "a foreign name declared only on an unrelated branch",
+    ledger: lines(
+      receipt(range),
+      ...rounds(3),
+      round({ repo: "s", ref: "PR-12", ref_identity: undefined }),
+      cap(),
+    ),
+    prepare(repo) {
+      fetched(repo);
+      const current = repo.git("branch", "--show-current");
+      repo.git("checkout", "-b", "unrelated");
+      repo.commit("AGENTS.md", "## Orchestration\n\n- Repo-name: s\n");
+      repo.git("checkout", current);
+    },
+  }),
   made({ name: "a never preference", files: { "assets.yaml": preferred("never") } }),
   held("an empty preference", { files: { "assets.yaml": preferred("null") } }),
   held("the once preference", { files: { "assets.yaml": preferred("once") } }),
@@ -166,10 +198,26 @@ const cases: Case[] = [
   held("a once policy of the target", {
     prepare: (repo) => void pull(repo, WITH_ONCE),
     ledger: ledger(cap(onced), onced),
-    args: final(onced),
+    args: at(onced),
     refused: true,
   }),
-  held("a once policy of an old commit", {
+  held("a once target with a clean checkout", {
+    prepare(repo) {
+      pull(repo, WITH_ONCE);
+      writeFileSync(join(repo.work, "AGENTS.md"), "## Orchestration\n\n- Repo-name: r\n");
+    },
+    ledger: ledger(cap(onced), onced),
+    args: at(onced),
+    refused: true,
+  }),
+  held("an empty skill version of the target", {
+    prepare: (repo) => void emptied(repo),
+    ledger: ledger(cap(emptiedShas), emptiedShas),
+    args: at(emptiedShas),
+    refused: true,
+  }),
+  made({
+    name: "a once policy of an old commit",
     prepare: (repo) => {
       repo.commit("AGENTS.md", WITH_ONCE);
       repo.commit("AGENTS.md", "## Orchestration\n\n- Repo-name: r\n");
@@ -218,7 +266,7 @@ for (const target of ["refs/heads/master", "refs/remotes/origin/\u0085"])
     const dir = mkdtempSync("/tmp/dispatch-remote-");
     try {
       const redirect = "## Orchestration\n\n- Repo-name: r\n";
-      const pinned = shasOf(redirect);
+      const pinned = shasOf((repo) => pull(repo, redirect));
       const remote = join(dir, "remote.git");
       const transport = join(dir, "ssh.sh");
       writeFileSync(transport, `#!/bin/sh\nexec git-upload-pack '${remote}'\n`);

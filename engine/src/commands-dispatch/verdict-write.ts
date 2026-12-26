@@ -10,7 +10,12 @@ import type { Accepted } from "./receipt-lookup.ts";
 import { action, type DispatchEnv, type DispatchResult, handled } from "./result.ts";
 import { claimSlot } from "./verdict-final.ts";
 import { boundRow, checkRow, type Plan } from "./verdict-rows.ts";
-import { checkRetro, requireFreshPull, underRetroLock } from "./verdict-state.ts";
+import {
+  checkRetro,
+  requireFreshPull,
+  requireSameAncestry,
+  underRetroLock,
+} from "./verdict-state.ts";
 
 export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): DispatchResult {
   const { ledger, assets, assetsPath, row } = accepted;
@@ -27,8 +32,10 @@ export function record(plan: Plan, accepted: Accepted, env: DispatchEnv): Dispat
   write.check();
   const [bound, checked] = [boundRow(plan), checkRow(plan)];
   const select = { events: ["select"] };
-  const admit = (): undefined =>
-    void requireFreshPull(ledger, row.run_id, plan.subject, undefined, select);
+  const admit = (): undefined => {
+    requireFreshPull(ledger, row.run_id, plan.subject, undefined, select);
+    requireSameAncestry(plan.ancestry);
+  };
   try {
     const real = realpathSync.native(ledger);
     underReviewsLock(real, undefined, () => {
