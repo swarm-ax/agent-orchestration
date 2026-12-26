@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { spawnExec, type Exec, type ExecOutcome } from "../../core/entry.ts";
+import { runGit, spawnExec, type Exec, type ExecOutcome } from "../../core/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { landCheckCmd, nodeCompositorPorts, type NodeLandingEnv } from "./entry-p9b.ts";
 import { nodePreflightFacts, stopHold, type GateLike } from "./entry-p9b1.ts";
@@ -485,3 +485,81 @@ void test("one-call merge reports the preflight reason and retry together", () =
     assert.equal(result.stdout.trimEnd().split("\n").length, 1);
   });
 });
+
+for (const [branch, tip, expected] of [
+  ["bad/name", "myrepo", "defer"],
+  ["myrepo", "bad/name", "defer"],
+  ["..", "myrepo", "defer"],
+  ["myrepo", "myrepo", "handled"],
+  ["myrepo\n- Repo-name: myrepo", "myrepo", "handled"],
+] as const) {
+  void test(`Repo-name branch ${JSON.stringify(branch)} and tip ${tip} => ${expected}`, () => {
+    withTmp((dir) => {
+      const cwd = join(dir, "checkout");
+      mkdirSync(cwd);
+      const env = {
+        HOME: dir,
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        AO_HOST_ID: "test",
+        GIT_CONFIG_NOSYSTEM: "1",
+      };
+      const git = (...args: string[]) => {
+        const r = runGit(
+          spawnExec,
+          ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args],
+          { cwd, env },
+        );
+        assert.equal(r.code, 0);
+        return r.text.trim();
+      };
+      git("init", "-b", "main");
+      git("remote", "add", "origin", "https://github.com/org/myrepo.git");
+      const commit = (name: string) => {
+        writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: " + name + "\n");
+        git("add", "AGENTS.md");
+        git("commit", "--allow-empty", "-m", "policy");
+        return git("rev-parse", "HEAD");
+      };
+      const base = commit(tip);
+      git("update-ref", "refs/remotes/origin/main", base);
+      git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      git("checkout", "-b", "feature");
+      const head = commit(branch);
+      const ledger = join(dir, "ledger.jsonl");
+      const row =
+        JSON.stringify({
+          event: "review-round",
+          repo: "myrepo",
+          ref: "item-1",
+          base,
+          head,
+          result: "clean",
+          dirty: false,
+          run_id: "review",
+          evidence: ["diff-ok"],
+          ts: "2026-12-25T10:00:00Z",
+        }) + "\n";
+      writeFileSync(ledger, row);
+      const args = [
+        "--ref",
+        "item-1",
+        "--risk",
+        "low",
+        "--repo-name",
+        "myrepo",
+        "--base",
+        base,
+        "--head",
+        head,
+        "--ledger",
+        ledger,
+      ];
+      const result = landCheckCmd(args, { cwd, env });
+      assert.equal(result.status, expected, JSON.stringify(result));
+      if (expected === "defer") {
+        assert.equal(readFileSync(ledger, "utf8"), row);
+        assert.equal(existsSync(ledger + ".gates.json"), false);
+      } else assert.equal(result.exitCode, 0, JSON.stringify(result));
+    });
+  });
+}
