@@ -83,7 +83,6 @@ function makeRepoFixture(policyMd?: string): RepoFixture {
     HOME: home,
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     AO_HOST_ID: "host-p9b-diff",
-    GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
   };
   return { dir, repo, assets, base, head, env };

@@ -1,11 +1,8 @@
-// A command-local governance view. Only the bounded tail verifier runs under reviews.lock.
-import { closeSync } from "node:fs";
-
+// A command-local governance view. Only journal verification runs under reviews.lock.
 import { preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
-import { archivesOf, linesOf, located, openSegment } from "../ledger/reader.ts";
 import * as guard from "../review/entry-e1.ts";
-import { defer } from "../review/node-round-helpers.ts";
+import { defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { reviewRow } from "../review/row-types.ts";
 import type { LandingPolicy } from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -14,34 +11,26 @@ export { ledgerRefKey, entryRole } from "../review/ledger-fields.ts";
 type Entry = readonly [number, f.PyObject];
 type Env = Readonly<Record<string, string | undefined>>;
 type Ns = Record<string, unknown>;
-type Rev = guard.LedgerRevision;
 type Batch = { entries: Entry[]; pending: guard.GovernanceArchiveBatch["pending"] };
-type View = Batch & { revision: Rev; invalidates: guard.TailInvalidates };
-const fail = (_kind: string, reason: string): never => defer(reason);
-
-function revision(path: string): Rev {
-  const resolved = located(path, fail);
-  const real = resolved ?? path;
-  const rev = guard.captureLedgerRevision(real);
-  if (rev.some(([, s]) => !guard.sameStamp(s, s))) defer("unreadable ledger revision");
-  if (resolved !== undefined) {
-    const listed = archivesOf(real, fail);
-    if (
-      !f.sameRevision(
-        listed,
-        rev.slice(0, -1).map(([name]) => name),
-      )
-    )
-      defer("ledger rotated while reading");
+type View = Batch & { journal: guard.ReadJournal; invalidates: guard.TailInvalidates };
+function* liveLines(scan: guard.LedgerScan): Generator<string> {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let pending = "";
+  for (const chunk of scan.readActiveChunks()) {
+    if (chunk.includes(13)) defer("ledger has carriage returns");
+    const lines = decoder.decode(chunk, { stream: true }).split("\n");
+    lines[0] = pending + lines[0];
+    pending = lines.pop() ?? "";
+    yield* lines;
   }
-  return rev;
+  pending += decoder.decode();
+  if (pending !== "") yield pending;
 }
 
-function scanLive(path: string, entries: Entry[], seen: { pos: number }): void {
-  const active = openSegment(path, fail);
-  if (!active) return;
+function scanLive(scan: guard.LedgerScan, entries: Entry[], seen: { pos: number }): void {
   try {
-    for (const { pos, text } of linesOf(active.fd, path, { fail }, seen)) {
+    for (const text of liveLines(scan)) {
+      const pos = seen.pos++;
       if (strip(text) === "") continue;
       const row = f.pyJsonLoads(text, true);
       if (!f.isDict(row)) return defer("malformed ledger row");
@@ -53,8 +42,6 @@ function scanLive(path: string, entries: Entry[], seen: { pos: number }): void {
     if (e instanceof f.JsonDecodeError || e instanceof f.DupKeyError)
       return defer("malformed ledger row");
     throw e;
-  } finally {
-    closeSync(active.fd);
   }
 }
 
@@ -70,9 +57,8 @@ function archivedValue(value: unknown): f.PyJson {
   return new Map(Object.entries(obj).map(([k, v]) => [k, archivedValue(v)]));
 }
 
-function readGovernanceLedger(rev: Rev, env: Env): Batch {
-  const archives = rev.slice(0, -1).map(([name]) => name);
-  const batch = guard.loadGovernanceArchives(archives, env, { stopOnInvalid: true });
+function readGovernanceLedger(scan: guard.LedgerScan, env: Env): Batch {
+  const batch = guard.loadGovernanceArchives(scan.archives, env, { stopOnInvalid: true });
   if (batch.firstMalformed !== null) return defer("malformed ledger row");
   const entries: Entry[] = batch.entries.map(([pos, row]) => {
     const value = archivedValue(row);
@@ -80,7 +66,7 @@ function readGovernanceLedger(rev: Rev, env: Env): Batch {
     return [pos, value];
   });
   const seen = { pos: batch.lineCount };
-  scanLive(rev.at(-1)?.[0] ?? defer("missing ledger path"), entries, seen);
+  scanLive(scan, entries, seen);
   return { entries, pending: batch.pending };
 }
 
@@ -143,8 +129,8 @@ type Snapshot = {
   configure: (scope: Scope) => void;
   refreshIfChanged: () => boolean;
   advanceIfUnaffected: (current: unknown) => boolean;
-  reloadUnlocked: () => Rev;
-  revision: () => Rev;
+  reloadUnlocked: () => number;
+  revision: () => number;
   entries: () => Entry[] | undefined;
 };
 export function governanceSnapshot(path: string, env: Env): Snapshot {
@@ -153,13 +139,15 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
   const invalidate = () => {
     view = undefined;
   };
+  // recheckLedger skips verification for equal tokens. Even identical stamps can hide a rewrite.
+  let sequence = 0;
+  const revision = () => ++sequence;
   const reloadUnlocked = () => {
     invalidate();
-    // A concurrent append must remain visible to the next lock-side comparison.
-    const before = revision(path);
+    const journal = guard.createReadJournal();
     let batch: Batch;
     try {
-      batch = readGovernanceLedger(before, env);
+      batch = wrapDefer(() => journal.scanLedger(path, (scan) => readGovernanceLedger(scan, env)));
     } catch (e) {
       if (e instanceof Error && ("code" in e || e.constructor === Error || e instanceof RangeError))
         return defer("unreadable governance ledger");
@@ -169,10 +157,10 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     if (scope) scope.checkNames(entries);
     view = {
       ...batch,
-      revision: before,
+      journal,
       invalidates: scope ? predicate(scope, entries) : () => true,
     };
-    return before;
+    return revision();
   };
   const ensureLoaded = () => {
     if (!view) reloadUnlocked();
@@ -182,18 +170,9 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     if (view) view.invalidates = predicate(target, view.entries);
     else reloadUnlocked();
   };
-  const advanceIfUnaffected = (current: unknown) => {
-    if (!view) return false;
-    const real = view.revision.at(-1)?.[0];
-    if (
-      real === undefined ||
-      !guard.unaffectedTail(view.revision, current as Rev, real, view.invalidates)
-    )
-      return false;
-    view.revision = current as Rev;
-    return true;
-  };
-  const refreshIfChanged = () => !!view && !f.sameRevision(revision(path), view.revision);
+  const advanceIfUnaffected = () =>
+    view !== undefined && view.journal.verify({ invalidates: view.invalidates });
+  const refreshIfChanged = () => view !== undefined && !advanceIfUnaffected();
   return {
     persist: () => {
       if (view && scope) guard.persistGovernanceSummaries(view.pending, env);
@@ -204,7 +183,7 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     refreshIfChanged,
     advanceIfUnaffected,
     reloadUnlocked,
-    revision: () => revision(path),
+    revision,
     entries: () => view?.entries,
   };
 }
@@ -216,18 +195,9 @@ export function watchInputs(root: string, inputs: string[], env: Env): () => voi
     f.pyJoin(root, "AGENTS.md"),
     f.pyJoin(root, ".agents/orchestration.md"),
   ])
-    journal.readFile(path);
+    wrapDefer(() => journal.readFile(path));
   try {
-    // A disabled global config is safe only when Git's default files are also absent.
-    if (env["GIT_CONFIG_GLOBAL"] === "/dev/null") {
-      const home = env["HOME"] ?? defer("missing home");
-      const xdg = env["XDG_CONFIG_HOME"] ?? f.pyJoin(home, ".config");
-      for (const path of [f.pyJoin(home, ".gitconfig"), f.pyJoin(xdg, "git/config")])
-        if (journal.readFile(path).kind !== "absent") defer("global Git configuration");
-      const clean = { ...env };
-      delete clean["GIT_CONFIG_GLOBAL"];
-      guard.watchPlainGit(journal, root, clean);
-    } else guard.watchPlainGit(journal, root, env);
+    guard.watchPlainGit(journal, root, env);
   } catch {
     // Earlier argument and policy errors still take precedence over the lock check.
     return () => defer("unsupported Git checkout");

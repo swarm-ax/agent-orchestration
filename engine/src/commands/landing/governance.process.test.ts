@@ -282,6 +282,7 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
     if (args[0] === archive(path)) unlocked();
     const fd = open(...args);
     if (args[0] === path) active = fd;
+    else if (fd === active) active = -1;
     return fd;
   });
   t.mock.method(fs, "readSync", (fd: number, ...args: unknown[]) => {
@@ -479,5 +480,106 @@ for (const state of ["state.json", "~/state.json"]) {
     const expected = state.startsWith("~") ? "'~/state.json'" : state;
     assert.ok(result.status === "handled" && result.exitCode === 3);
     assert.ok(result.stdout.includes(`--forge-state ${expected} --target `), result.stdout);
+  });
+}
+
+void test("G4: disabled global Git config defers before lock creation", (t) => {
+  const { cwd, args, env, path, row } = repo(t);
+  fs.writeFileSync(path, json(row));
+  const result = landCheckCmd(args, { cwd, env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null" } });
+  assert.equal(result.status, "defer", JSON.stringify(result));
+  assert.equal(fs.existsSync(path + ".reviews.lock.sqlite"), false);
+});
+
+const mutations = [
+  "L1 empty",
+  "L2 partial",
+  "L3 regrow",
+  "L4 large rewrite",
+  "L5 restored mtime",
+  "L5 large restored mtime",
+  "L6 large rewrite and append",
+  "L18d archive",
+  "L16 append",
+  "L16 large append",
+];
+const tails = new Map([
+  ["L15 malformed", "{\n"],
+  ["L15 integer", '{"event":"usage","n":' + "1".repeat(4301) + "}\n"],
+  ["L15 duplicate", '{"event":"usage","n":1,"n":2}\n'],
+  ["L15 deep", '{"event":"usage","n":' + "[".repeat(201) + "0" + "]".repeat(201) + "}\n"],
+  ["L15 unterminated", usage.trim()],
+  ["L15 NUL", json({ event: "usage", text: "\0" })],
+]);
+for (const name of [...mutations, ...tails.keys()]) {
+  void test("governance journal: " + name, (t) => {
+    const { path, row, run } = repo(t);
+    const prefix =
+      json(row) + (name.includes("large") ? json({ event: "usage", pad: "x".repeat(270000) }) : "");
+    fs.writeFileSync(path, prefix);
+    const target = name.startsWith("L18d") ? archive(path) : path;
+    if (target !== path) fs.writeFileSync(target, usage);
+    const time = Math.floor(Date.now() / 1000);
+    fs.utimesSync(target, time, time);
+    // Model a coarse filesystem clock so stamp comparisons alone cannot catch the edit.
+    if (name.startsWith("L5") || target !== path) {
+      const before = fs.statSync(target, { bigint: true });
+      for (const key of ["lstatSync", "fstatSync"] as const) {
+        const original = fs[key];
+        t.mock.method(fs, key, (...args: unknown[]) => {
+          const stat = Reflect.apply(original, fs, args) as fs.BigIntStats | undefined;
+          if (stat?.ino === before.ino && stat.dev === before.dev)
+            Object.defineProperty(stat, "ctimeNs", { value: before.ctimeNs });
+          return stat;
+        });
+      }
+    }
+    const mutate = () => {
+      const tail = tails.get(name);
+      if (tail !== undefined) return fs.appendFileSync(path, tail);
+      if (name.startsWith("L16")) return fs.appendFileSync(path, usage);
+      if (name.startsWith("L1 ")) return fs.truncateSync(path);
+      if (name.startsWith("L2")) return fs.truncateSync(path, 12);
+      if (name.startsWith("L3"))
+        return fs.writeFileSync(path, usage.padStart(prefix.length, " ") + usage);
+      const replacement =
+        target === path ? prefix.replace('"#7"', '"#8"') : usage.replace("usage", "other");
+      fs.writeFileSync(target, replacement, { flag: "r+" });
+      if (name.startsWith("L6")) fs.appendFileSync(path, usage);
+      if (name.startsWith("L5") || target !== path) fs.utimesSync(target, time, time);
+    };
+    const open = fs.openSync;
+    const read = fs.readSync;
+    let active = -1;
+    let injected = false;
+    let scans = 0;
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+    t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+      if (!injected && args[0] === path + ".reviews.lock.sqlite") {
+        injected = true;
+        mutate();
+      }
+      const fd = open(...args);
+      if (args[0] === path) active = fd;
+      else if (fd === active) active = -1;
+      return fd;
+    });
+    t.mock.method(fs, "readSync", (fd: number, ...args: unknown[]) => {
+      if (fd === active && args[3] === null) {
+        scans++;
+        active = -1;
+      }
+      return Reflect.apply(read, fs, [fd, ...args]) as number;
+    });
+    syncBuiltinESMExports();
+    const result = run();
+    assert.ok(injected, JSON.stringify(result));
+    if (name.startsWith("L16")) {
+      assert.ok(result.status === "handled" && result.exitCode === 0, JSON.stringify(result));
+      assert.equal(scans, 1);
+    } else assert.equal(scans, 2, JSON.stringify(result));
   });
 }
