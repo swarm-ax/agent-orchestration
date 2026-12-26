@@ -118,3 +118,23 @@ void test("identity lookup keeps stale closure, resolves a sole cached repo and 
   assert.equal(model.observedRepo(["widget", 7]), null);
   assert.throws(() => model.repository("widgét"), UnsupportedBacklog);
 });
+
+void test("Python-only case matches stop before a forge reference is dropped or treated as generic", () => {
+  const model = new BacklogIdentity("widget", aliases, states);
+  assert.throws(
+    () => model.ledgerIdentity("https://gİthub.com/example/widget/issues/8/", "widget"),
+    UnsupportedBacklog,
+  );
+  assert.throws(
+    () => model.context({ ref: "https:-gıthub.com-example-widget-pull-8", repo: "widget" }),
+    UnsupportedBacklog,
+  );
+});
+
+void test("changing a returned observation does not change the stored forge observation", () => {
+  const model = new BacklogIdentity("widget", aliases, states);
+  const item = model.ledgerIdentity("#8", "widget");
+  assert.ok(item);
+  item.observation[0] = "closed";
+  assert.deepEqual(model.ledgerIdentity("#8", "widget")?.observation, ["open", true]);
+});

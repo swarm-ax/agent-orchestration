@@ -28,6 +28,8 @@ const pathPrefix = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:)`);
 const pathTail = pythonRegex(String.raw`[/\\]+\Z`);
 const separator = pythonRegex(String.raw`[/\\]`);
 const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
+// These characters match ASCII letters under Python's Unicode IGNORECASE.
+const pythonCaseVariants = pythonRegex("[İıſK]");
 const refChars = pythonRegex("[^A-Za-z0-9._#:-]+", "g");
 const refEdges = pythonRegex(String.raw`^-+|-+\Z`, "g");
 
@@ -47,8 +49,9 @@ function forgeRepo(raw: string | null): string | null {
 
 function issueRef(raw: unknown, legacy = false): IssueKey | null {
   if (typeof raw !== "string") return null;
-  const text = strip(raw),
-    explicit = current.exec(text) ?? url.exec(text);
+  const text = strip(raw);
+  if (pythonCaseVariants.test(text)) throw new UnsupportedBacklog("Unicode forge reference");
+  const explicit = current.exec(text) ?? url.exec(text);
   const old = legacy && explicit === null ? historical.exec(text) : null;
   const repo = explicit?.[1] ?? old?.[1] ?? old?.[2] ?? null;
   const n = Number(explicit?.[2] ?? old?.[3]);
@@ -144,7 +147,8 @@ export class BacklogIdentity {
 
   private observation(ref: string | null, key: IssueKey): Observation {
     const name = ref ?? this.observedRepo(key);
-    return this.states.get(JSON.stringify([name, key[1]])) ?? [null, false];
+    const cached = this.states.get(JSON.stringify([name, key[1]]));
+    return [cached?.[0] ?? null, cached?.[1] ?? false];
   }
 
   ledgerIdentity(
@@ -169,6 +173,7 @@ export class BacklogIdentity {
       repo = this.repository(slash === -1 ? ref : ref.slice(0, slash));
       ref = slash === -1 ? "" : ref.slice(slash + 1);
     }
+    if (pythonCaseVariants.test(ref)) throw new UnsupportedBacklog("Unicode forge reference");
     const qualified = qualifiedRef.exec(ref),
       pr = historicalPr.exec(ref),
       n = numberedRef.exec(ref);
