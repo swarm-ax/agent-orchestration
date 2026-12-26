@@ -23,8 +23,18 @@ const SPLIT_LINES = pythonRegex(
   String.raw`[^\n\v\f\x1c-\x1e\x85\u2028\u2029]*[\n\v\f\x1c-\x1e\x85\u2028\u2029]|[^\n\v\f\x1c-\x1e\x85\u2028\u2029]+`,
   "g",
 );
+function byCodePoint(a: string, b: string): number {
+  const [x, y] = [Array.from(a), Array.from(b)];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const diff = (x[i]?.codePointAt(0) ?? 0) - (y[i]?.codePointAt(0) ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return x.length - y.length;
+}
 
 function preserves(git: Git, old: Range, next: Range) {
+  if ([old.base, old.head, next.base, next.head].some((s) => rev.reviewCommit(git, s) !== s))
+    return false;
   const a = rev.uniqueMergeBase(git, old.base, old.head);
   const b = rev.uniqueMergeBase(git, next.base, next.head);
   if (a === undefined || b === undefined) return false;
@@ -96,11 +106,14 @@ function outside(git: Git, paths: readonly string[], from: string, to: string) {
         if (k !== undefined && beforeLines.has(line) !== afterLines.has(line)) keys.add(k);
       }
       metadata.push(
-        path + " (front matter" + (keys.size ? ": " + [...keys].sort().join(", ") : "") + ")",
+        path +
+          " (front matter" +
+          (keys.size ? ": " + [...keys].sort(byCodePoint).join(", ") : "") +
+          ")",
       );
     }
   }
-  return [...bad, ...binary.filter((x) => !bad.includes(x)).sort(), ...metadata];
+  return [...bad, ...binary.filter((x) => !bad.includes(x)).sort(byCodePoint), ...metadata];
 }
 function matcher(git: Git, paths: string[], automaticAllowed: boolean) {
   return (old: Range, next: Range) => {
@@ -119,7 +132,7 @@ type Span = Pick<Row, "base" | "head">;
 function fix(rc: RC, current: Span, rows: Rows, delta: string | null = null): string {
   const { repo, ref } = rc.pol.lp;
   const resolves = [...new Set(rows.map((r) => String(r.run_id)))];
-  if (delta !== null) resolves.sort();
+  if (delta !== null) resolves.sort(byCodePoint);
   const sp = { ...current, repo: repo ?? "", ref, repoDir: rc.pre.repoDir, delta };
   const a = { ...rc.a, cmd: "review-round" };
   return rev.reviewFixCommand(a, { ...sp, rebase: null, resolves });
@@ -293,6 +306,22 @@ function checkRecovery(rc: RC, reviews: Match["reviews"], inheritedRows: Rows, t
   }
 }
 
+function checkRangeObjects(rc: RC, rows: Rows, base: string, head: string): void {
+  for (const r of rows)
+    if (rev.reviewCommit(rc.git, r.base) !== r.base || rev.reviewCommit(rc.git, r.head) !== r.head)
+      defer("non-commit review object");
+  if (
+    (rc.pre.li.localTip !== null || rc.pre.li.localRemote !== null) &&
+    (rows.some((r) => r.base !== base) || rev.uniqueMergeBase(rc.git, base, head) !== base)
+  )
+    defer("local review base");
+  if (rc.pol.lp.options["chain_automatic_merges"] !== false) {
+    const shallow = rc.git(["rev-parse", "--is-shallow-repository"]);
+    if (shallow.code !== 0 || shallow.text.trim() !== "false") defer("shallow history");
+    for (const r of rows) if (r.head !== head) requireLinear(rc.git, String(r.head), head);
+  }
+}
+
 // A stale rebase without a matching review still needs Python. Decide before reviews.lock.
 export function checkRanges(context: () => RC & { catalog: Catalog }, input: Row[], a: Row): void {
   const latest = new Map<string | number, Row>();
@@ -309,16 +338,7 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, input: Row
   const base = rev.reviewCommit(rc.git, a.base),
     head = rev.reviewCommit(rc.git, a.head ?? "HEAD");
   if (base === undefined || head === undefined) return defer("unresolvable range");
-  if (
-    (rc.pre.li.localTip !== null || rc.pre.li.localRemote !== null) &&
-    (rows.some((r) => r.base !== base) || rev.uniqueMergeBase(rc.git, base, head) !== base)
-  )
-    defer("local review base");
-  if (rc.pol.lp.options["chain_automatic_merges"] !== false) {
-    const shallow = rc.git(["rev-parse", "--is-shallow-repository"]);
-    if (shallow.code !== 0 || shallow.text.trim() !== "false") defer("shallow history");
-    for (const r of rows) if (r.head !== head) requireLinear(rc.git, String(r.head), head);
-  }
+  checkRangeObjects(rc, rows, base, head);
   try {
     const { reviews, inheritedFindings } = fullRanges(rc, classify(rc, rows), base, head);
     checkRecovery(rc, reviews, inheritedFindings, { base, head });
