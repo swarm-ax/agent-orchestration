@@ -16,13 +16,30 @@ type Inputs = {
   canonical: Canonical;
 };
 
+function printableName(name: unknown): boolean {
+  return (
+    typeof name === "string" &&
+    name.trim() !== "" &&
+    Array.from(name).every((char) => char >= " " && char <= "~")
+  );
+}
+
+function checkModels(value: unknown): void {
+  if (value === undefined) return;
+  if (value instanceof Map && value.size === Number(value.has("avoid"))) {
+    const avoid: unknown = value.has("avoid") ? value.get("avoid") : [];
+    if (Array.isArray(avoid) && avoid.every(printableName)) return;
+  }
+  deferNow("model preferences need Python");
+}
+
 export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv): Source {
   if (env === undefined) return deferNow("calibration environment needs Python");
   const file = namedLedger(assetsPath, cwd) ?? deferNow("assets path needs Python");
   const { assets, text } = logAssets(cwd, file, env);
   if (assets.has("harnesses") || preference(assets, "history.continuation_hours") !== undefined)
     deferNow("calibration preferences need Python");
-  if (preference(assets, "models") !== undefined) deferNow("model preferences need Python");
+  checkModels(preference(assets, "models"));
   requirePlainProviders(assets, text, false);
   return { file, assets, env };
 }
@@ -51,13 +68,17 @@ export function calibrationInputs(input: LedgerEnv, source: Source): Inputs {
   return { settings, catalog, canonical };
 }
 
-export function calibrationRows(path: string): Row[] {
+export function calibrationRows(path: string, wallClock?: number): Row[] {
   const rows: Row[] = [];
   const retain = retention();
   for (const line of ledgerLines(path, { stable: true })) {
     const row = parseEntryLine(line.text, "skipMalformed");
     if (row === undefined) continue;
-    if (outcomeRow(row) === undefined || compareStamp(row.ts) === undefined) continue;
+    if (outcomeRow(row) === undefined) continue;
+    const stamp = compareStamp(row.ts);
+    if (stamp === undefined) continue;
+    if (wallClock !== undefined && stamp > wallClock && stamp < wallClock + 1000)
+      deferNow("ledger evidence is within the wall clock's current millisecond");
     if (Object.hasOwn(row.finding_classes ?? {}, "\0float")) deferNow("non-mapping findings");
     retain(line.text.length);
     rows.push(row);

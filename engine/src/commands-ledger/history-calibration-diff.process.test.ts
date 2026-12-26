@@ -83,6 +83,7 @@ const report = ["--calibration"];
 const check = [...report, "--check"];
 type Case = {
   name: string;
+  implicit?: boolean;
   rows?: Row[];
   flags?: string[];
   extra?: Record<string, string>;
@@ -91,7 +92,77 @@ type Case = {
   match?: RegExp;
 };
 
+function decaying(count: number, age: number): Row[] {
+  const us = Date.parse(NOW) * 1000 - age;
+  const ts = new Date(Math.floor(us / 1000))
+    .toISOString()
+    .replace("Z", String(us % 1000).padStart(3, "0") + "Z");
+  return Array.from({ length: count }, (_, i) =>
+    turn(i, "model-a", "failed").map((row) => ({
+      ...row,
+      ts: row.event === "select" ? new Date(Math.floor(us / 1000) - 1000).toISOString() : ts,
+    })),
+  ).flat();
+}
+
 const cases: Case[] = [
+  ...[
+    { name: "coverage at the current stamp", rows: decaying(5, 0) },
+    {
+      name: "coverage for older evidence",
+      rows: decaying(6, Math.floor(Math.log2(6 / 5) * 86_400_000_000) - 200),
+    },
+    {
+      name: "rounding for large weights",
+      rows: decaying(2000, Math.floor(Math.log2(2000 / 1999.950011) * 86_400_000_000)),
+    },
+  ].map(({ name, rows }): Case => ({
+    name: "implicit clock guards " + name,
+    rows,
+    implicit: true,
+    flags: [
+      ...report,
+      "--now",
+      rows.length > 100 ? "2026-12-10T00:00:00.000999Z" : "2026-12-10T00:00:00.000500Z",
+    ],
+    match: pythonRegex(rows.length > 100 ? "weight 1999[.]9" : "effort-evidence coverage: none"),
+    extra: { "assets.yaml": "preferences:\n  selection:\n    calibration_half_life_days: 1\n" },
+    defer: "calibration rounding boundary needs Python",
+  })),
+  {
+    name: "implicit clock cannot resolve evidence inside the current millisecond",
+    implicit: true,
+    rows: [of("complete", "10T00:00:00.000500", { role: "implementer", outcome: "ok" })],
+    defer: "ledger evidence is within the wall clock's current millisecond",
+  },
+  {
+    name: "implicit clock admits past evidence and skips future turns",
+    implicit: true,
+    rows: [...turn(1), ...turn(2, "model-b", "failed", "11")],
+    match: pythonRegex("1 predictions; Brier"),
+  },
+  ...["[]", "[model-a, model-b]", "\n      - model-a"].map((list): Case => ({
+    name: `model avoidance does not hide past outcomes: ${list}`,
+    rows: mixed,
+    extra: { "assets.yaml": `preferences:\n  models:\n    avoid: ${list}\n` },
+    match: pythonRegex("4 predictions; Brier"),
+  })),
+  ...["bad", "[false]", "['  ']", "null"].map((list): Case => ({
+    name: `invalid avoid list: ${list}`,
+    extra: { "assets.yaml": `preferences:\n  models:\n    avoid: ${list}\n` },
+    defer: "model preferences need Python",
+    code: 1,
+  })),
+  ...["--help", "--pacing"].map((flag): Case => ({
+    name: flag,
+    flags: [flag],
+    defer: "flag needs argparse",
+  })),
+  {
+    name: "filtered listing",
+    rows: turn(1),
+    flags: ["--ref", "item-1", "--last", "1"],
+  },
   {
     name: "invalid model preferences",
     extra: { "assets.yaml": "preferences:\n  models: bad\n" },
@@ -261,7 +332,7 @@ function snapshot(folder: string): string[] {
 }
 
 for (const item of cases) {
-  await test(`history calibration matches Python: ${item.name}`, () => {
+  await test(`history calibration matches Python: ${item.name}`, (t) => {
     const base = mkdtempSync(join(tmpdir(), "history-calibration-"));
     try {
       const folder = write(base, 0, item.rows ?? []);
@@ -276,7 +347,7 @@ for (const item of cases) {
         AGENT_ORCHESTRATION_ASSETS: assetsPath,
       };
       const args = [...(item.flags ?? check)];
-      if (!args.includes("--now")) args.push("--now", NOW);
+      if (args.includes("--calibration") && !args.includes("--now")) args.push("--now", NOW);
       const before = snapshot(folder);
       const expected = spawnSync("python3", ["-I", ORCH.pathname, "history", ...args], {
         cwd: folder,
@@ -287,6 +358,10 @@ for (const item of cases) {
       assert.equal(expected.status, item.code ?? 0, expected.stdout + expected.stderr);
       if (item.match !== undefined) assert.match(expected.stdout, item.match);
       assert.deepEqual(snapshot(folder), before);
+      if (item.implicit === true) {
+        args.splice(-2);
+        t.mock.method(Date, "now", () => Date.parse(NOW));
+      }
       const actual = runLedgerCommand("history", Object.freeze(args), {
         cwd: folder,
         assetsPath,
@@ -324,9 +399,9 @@ await test("history calibration defers before opening files for unsupported opti
     runLedgerCommand("history", [...check, "--now", NOW], { cwd, assetsPath, env: {} }),
     { status: "defer", reason: "calibration cache needs Python" },
   );
-  assert.deepEqual(runLedgerCommand("history", check, { cwd, assetsPath, env }), {
+  assert.deepEqual(runLedgerCommand("history", check, { cwd, assetsPath, env: {} }), {
     status: "defer",
-    reason: "calibration wall clock needs Python",
+    reason: "calibration cache needs Python",
   });
 });
 

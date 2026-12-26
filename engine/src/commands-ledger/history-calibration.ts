@@ -28,7 +28,12 @@ const SPEC: Spec = {
 const cmp = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
 const cap = (lines: string[], full: boolean): string[] =>
   full || lines.length <= CAP ? lines : [...lines.slice(0, CAP), more(lines.length - CAP)];
-function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: boolean): string[] {
+function report(
+  fit: ReturnType<typeof calibrationFit>,
+  minItems: number,
+  full: boolean,
+  decay: number,
+): string[] {
   const { totalItems, knownItems, coverage } = fit;
   const title = `coverage: complexity ${coverage.complexity}/${totalItems}; risk ${coverage.risk}/${totalItems}; effort ${coverage.effort}/${totalItems}; quality ${coverage.quality}/${totalItems}; joint context ${knownItems}/${totalItems}`;
   const details: string[] = [];
@@ -48,11 +53,14 @@ function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: 
       tiers.set(level, { weight: tier.weight + weight, n: tier.n + escalated });
       const [clean, severe] = estimate.rates;
       details.push(
-        `${label} ${level}/${stratum[1]}: n=${n}, weight ${digits(weight, 1)}; shrunk clean ${digits(clean * 100, 0)}%/severe ${digits(severe * 100, 0)}%; score ${digits(estimate.score * 100, 0)}% vs stratum ${digits(quality(estimate.baseline) * 100, 0)}%`,
+        `${label} ${level}/${stratum[1]}: n=${n}, weight ${digits(weight, 1, decay)}; shrunk clean ${digits(clean * 100, 0)}%/severe ${digits(severe * 100, 0)}%; score ${digits(estimate.score * 100, 0)}% vs stratum ${digits(quality(estimate.baseline) * 100, 0)}%`,
       );
     }
-    for (const [level, { weight, n }] of tiers)
+    for (const [level, { weight, n }] of tiers) {
+      if (weight >= minItems && weight * decay < minItems)
+        deferNow("calibration rounding boundary needs Python");
       if (weight >= minItems) efforts.push(`${label} ${level} (${n} escalated)`);
+    }
   }
   const evidence = cap(efforts, full).join("; ") || "none";
   return [title, ...cap(details, full), `effort-evidence coverage: ${evidence}`];
@@ -61,10 +69,9 @@ function report(fit: ReturnType<typeof calibrationFit>, minItems: number, full: 
 export function calibrationView(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   const flags = parseFlags(SPEC, argv);
   const role = text(flags, "--role") || "implementer";
-  if (!flags.has("--now")) return deferNow("calibration wall clock needs Python");
   if (input.env?.AO_LEDGER_CACHE !== "0" && role === "implementer")
     return deferNow("calibration cache needs Python");
-  const now = compareStamp(text(flags, "--now"), true);
+  const now = flags.has("--now") ? compareStamp(text(flags, "--now"), true) : Date.now() * 1000;
   const source = calibrationAssets(input);
   if (now === undefined) return refuse("pass an ISO timestamp with UTC offset for --now");
   if (role !== "implementer")
@@ -72,7 +79,10 @@ export function calibrationView(argv: readonly string[], input: LedgerEnv): Ledg
       `ok: calibration evidence unavailable for ${role}; pass --role implementer`,
     ]);
   const data = calibrationInputs(input, source);
-  const rows = calibrationRows(join(dirname(source.file), "ledger.jsonl"));
+  const rows = calibrationRows(
+    join(dirname(source.file), "ledger.jsonl"),
+    flags.has("--now") ? undefined : now,
+  );
   const { settings, catalog, canonical } = data;
   const dataset = calibrationDataset(
     rows,
@@ -82,7 +92,9 @@ export function calibrationView(argv: readonly string[], input: LedgerEnv): Ledg
   if (dataset.snapshots.length > 0 || dataset.samples.some(([, stamp]) => stamp !== null))
     deferNow("calibration revisions or snapshots need Python");
   const fit = calibrationFit(dataset, catalog, settings, now);
-  const lines = report(fit, settings.minItems, flags.has("--full"));
+  // Python may sample the clock up to one millisecond later than Date.now().
+  const decay = flags.has("--now") ? 1 : 2 ** (-1000 / 86_400_000_000 / settings.halfLife);
+  const lines = report(fit, settings.minItems, flags.has("--full"), decay);
   if (flags.has("--check")) return checkCalibration(data, dataset, rows, now, fit.covered, lines);
   lines.push(`ok: calibration ${settings.mode}; ${fit.totalItems} finished attempts`);
   return handled(0, lines);
