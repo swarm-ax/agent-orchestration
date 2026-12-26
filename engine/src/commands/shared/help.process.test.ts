@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import test, { after } from "node:test";
 
 import { runDispatchCheck } from "../../commands-dispatch/entry.ts";
@@ -20,7 +19,7 @@ const orch =
     ? { file: oracle, lead: [] as string[] }
     : { file: "python3", lead: [`${root}skills/agent-orchestration/scripts/orch.py`] };
 
-const box = mkdtempSync(`${tmpdir()}/help-`);
+const box = mkdtempSync(`${process.env.TMPDIR ?? "/tmp"}/help-`);
 after(() => rmSync(box, { recursive: true, force: true }));
 // A hostile host: help must not care that assets and ledger are unreadable garbage.
 const assets = `${box}/assets.yaml`;
