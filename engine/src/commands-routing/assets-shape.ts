@@ -18,6 +18,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 const unsupported = pythonRegex(String.raw`[\x00-\x1f\x7f]|[^\x00-\x7f\p{L}\p{M}\p{P}\p{S}]`);
+const printable = pythonRegex(String.raw`^[ -~]*\Z`);
 const poolId = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
 const instant = pythonRegex(String.raw`^20\d\d-[01]\d-[0-3]\dT[0-2]\d:[0-5]\d:[0-5]\d\+00:00\Z`);
 
@@ -29,7 +30,10 @@ const oneOf =
   (...choices: YamlValue[]): Check =>
   (value) =>
     choices.includes(value);
-const text: Check = (value) => typeof value === "string" && strip(value) !== "";
+// Only updated is opaque. Names and model spellings are matched or printed by Python.
+const prose: Check = (value) => typeof value === "string" && strip(value) !== "";
+const text: Check = (value) =>
+  typeof value === "string" && printable.test(value) && strip(value) !== "";
 const stamp: Check = (value) => typeof value === "string" && instant.test(value);
 const listOf =
   (item: Check): Check =>
@@ -38,7 +42,7 @@ const listOf =
 const mapOf =
   (item: Check): Check =>
   (value) =>
-    value instanceof Map && [...value.values()].every(item);
+    value instanceof Map && [...value].every(([key, v]) => printable.test(key) && item(v));
 
 function shaped(spec: ReadonlyMap<string, Check>, required: readonly string[] = []): Check {
   return (value) => {
@@ -65,7 +69,7 @@ const group = shaped(
 const effortList: Check = (v) =>
   listOf(oneOf(...EFFORTS))(v) && (v as YamlValue[]).every((e, i, all) => all.indexOf(e) === i);
 const modelEfforts: Check = (v) =>
-  v instanceof Map && [...v].every(([mid, list]) => strip(mid) !== "" && effortList(list));
+  v instanceof Map && [...v].every(([mid, list]) => text(mid) && effortList(list));
 const provider = shaped(
   new Map([
     ["id", (value: YamlValue) => typeof value === "string" && poolId.test(value)],
@@ -83,7 +87,7 @@ const avoidList: Check = (value) => Array.isArray(value) && value.every(text);
 const ASSETS = shaped(
   new Map([
     ["version", oneOf(1)],
-    ["updated", text],
+    ["updated", prose],
     ["providers", listOf(provider)],
     [
       "preferences",
@@ -108,9 +112,10 @@ function parsePlainAssets(source: string): YamlMap {
   }
   const assets = parseYaml(source, {
     number: (raw) => {
+      // 640 is the smallest configurable Python integer digit limit.
       // Python prints integral floats with .0 and uses exponents below 1e-4.
       if (
-        raw.length > 4300 ||
+        raw.length > 640 ||
         (raw.includes(".") && (Number(raw) < 0.0001 || String(Number(raw)) !== raw))
       )
         deferNow("assets text form");

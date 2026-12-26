@@ -90,7 +90,7 @@ const ranked: Case[] = [
   {
     name: "single quoted model names",
     args: work("standard", "low"),
-    assets: plain + "preferences: {models: {avoid: ['!unused', 'café', '50%']}}\n",
+    assets: plain + "preferences: {models: {avoid: ['!unused', 'other', '50%']}}\n",
   },
   {
     name: "string keys in effort map",
@@ -241,6 +241,48 @@ const ranked: Case[] = [
 ];
 
 const deferred: Case[] = [
+  ...["\u088f", "\u1acf", "\u{1faea}"].map((model) => ({
+    name: `avoid depends on Python Unicode tables U+${model.codePointAt(0)?.toString(16)}`,
+    args: work("standard", "low"),
+    assets: plain + `preferences: {models: {avoid: ["${model}"]}}\n`,
+    reason: "assets shape",
+  })),
+  ...[
+    { LC_ALL: "C", PYTHONUTF8: "0" },
+    { PYTHONIOENCODING: "ascii" },
+    { PYTHONIOENCODING: "latin1" },
+  ].map((env) => ({
+    name: `non-ASCII group output under ${JSON.stringify(env)}`,
+    args: work("standard", "low"),
+    assets: group("status: exhausted").replace("name: big", "name: café"),
+    env,
+    reason: "assets shape",
+  })),
+  {
+    name: "non-ASCII group model",
+    args: work("standard", "low"),
+    assets: group("status: ok").replace("models: [claude-opus-5-5]", "models: [café]"),
+    reason: "assets shape",
+  },
+  {
+    name: "non-ASCII model effort key",
+    args: work("standard", "low"),
+    assets: assets(pool("claude", "model_efforts: {café: [low]}"), pool("codex")),
+    reason: "assets shape",
+  },
+  {
+    name: "non-ASCII exhaustion key",
+    args: work("standard", "low"),
+    assets: group("exhausted_models:", `  café: ${future}`),
+    reason: "assets shape",
+  },
+  {
+    name: "configured Python integer limit",
+    args: work("standard", "low"),
+    assets: plain.replace("version: 1", "version: " + "0".repeat(640) + "1"),
+    env: { PYTHONINTMAXSTRDIGITS: "640" },
+    reason: "assets text form",
+  },
   {
     name: "floor printed with an exponent by Python",
     python: "action: dispatch",
