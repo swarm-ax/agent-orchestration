@@ -336,11 +336,27 @@ function isNonNumericPrRow(
   return label === written || label === cleanRef(written);
 }
 
+// Python takes no item witness from a label cut at 64 characters, only its own spelling.
+function isCutSliceRow(
+  row: PlainObject,
+  label: unknown,
+  held: unknown,
+  ctx: OtherContext,
+): boolean {
+  if (typeof label !== "string" || label.length !== 64 || !isRecord(held)) return false;
+  if (!label.slice(label.indexOf("#") + 1).includes("-") || !label.includes("#")) return false;
+  return (
+    !hasParentLink(row) && row.event !== "review-cap" && isNonNumericPrRow(row, label, held, ctx)
+  );
+}
+
 export function classifyOtherItem(row: PlainObject, ctx: OtherContext): boolean | undefined {
   if (row.event === "review-cap" || hasParentLink(row)) return undefined;
   const label = row.ref;
-  if (!safeShortLabel(label) || ctx.ref.length >= 64) return undefined;
   const held = row.ref_identity;
+  if (ctx.ref.length >= 64) return undefined;
+  if (isCutSliceRow(row, label, held, ctx)) return false;
+  if (!safeShortLabel(label)) return undefined;
   if (held === undefined) return classifyForeignLegacy(row, label, ctx);
   if (!isRecord(held)) return undefined;
   if (held.kind === "local") return classifyLocal(row, label, held, ctx, !ctx.isForeign(row));

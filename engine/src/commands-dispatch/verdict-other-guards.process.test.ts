@@ -308,6 +308,21 @@ const deferGuards: Case[] = [
       env: handedOff,
     }),
   ),
+  ...[
+    `github.com-o-r#12-${"b".repeat(60)}`.slice(0, 64),
+    `o/r/pull/12#12-${"a".repeat(60)}`.slice(0, 64),
+  ].map((label): Case => ({
+    name: `64-character label that is not the written cut ${label.slice(0, 20)} defers`,
+    ledger: lines(
+      receipt(),
+      entry("select-receipt", {
+        ref: label,
+        ref_identity: prId("o/r", `12-${"a".repeat(60)}`),
+      }),
+    ),
+    defers: true,
+    env: handedOff,
+  })),
   {
     name: "suffixed PR select-receipt under other repo defers",
     ledger: lines(
