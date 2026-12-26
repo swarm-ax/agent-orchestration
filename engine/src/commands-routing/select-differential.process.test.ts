@@ -407,6 +407,7 @@ for (const [role, args] of [
 type C6Case = {
   id?: string;
   until?: string;
+  reset?: string;
   other?: "before" | "after";
   same?: boolean;
   disabled?: boolean;
@@ -416,6 +417,11 @@ type C6Case = {
 const decisions: Record<string, C6Case> = {
   ordinary: { outcome: "c6" },
   unicode: { id: "café", outcome: "c6" },
+  "no end": { until: "soon", outcome: "dispatch" },
+  "nonexistent date": { until: "2099-02-30", outcome: "dispatch" },
+  "empty end": { until: "", outcome: "dispatch" },
+  "reset after empty end": { until: "", reset: "2099-01-01T00:00:00+00:00", outcome: "dispatch" },
+  "past reset after empty end": { until: "", reset: "2020-01-01T00:00:00+00:00", outcome: "c6" },
   "compact positive": { until: "2020-01-01T00:00:00+0000", outcome: "c6" },
   "compact negative": { until: "2099-01-01T00:00:00-0430", outcome: "dispatch" },
   "bad timestamp with proof": { until: "2020-01-01T00:00:00+2460", other: "after", outcome: "c6" },
@@ -442,6 +448,8 @@ for (const [name, spec] of Object.entries(decisions))
             'codex\n    status: exhausted\n    exhausted_until: "' + spec.until + '"',
           ),
         );
+      if (spec.reset !== undefined)
+        appendFileSync(b.env.assetsPath, '    resets_at: "' + spec.reset + '"\n');
       const pool = cached.providers.find((p) => p.id === "codex");
       assert.ok(pool);
       const other = { ...pool, id: "other" };
@@ -475,6 +483,8 @@ for (const [name, spec] of Object.entries(decisions))
         assert.ok(
           result.stdout.startsWith("error: cannot verify") && result.stdout.includes(pool.id),
         );
+        const field = spec.until === undefined ? "id" : "exhausted_until";
+        assert.ok(result.stdout.split("\n")[0]?.includes("(" + field + ")") === true);
         assert.ok(result.stdout.includes("\naction: rerun select without --available"));
         silent(b, args, "");
         const fallback = pythonSelect(b, args);
@@ -513,3 +523,37 @@ await test("C6 holds on an unexpected discovery read failure", () =>
     assert.equal(lines[1]?.startsWith("action: rerun select without --available"), true);
     silent(b, [...review, sibling], "");
   }));
+
+for (const first of [true, false])
+  await test("C6 proof in another group, unreadable model first=" + String(first), () =>
+    fixture((b, path) => {
+      const cached = readDiscoveryCache(path);
+      assert.ok(cached);
+      const pool = cached.providers.find((p) => p.id === "codex");
+      assert.ok(pool);
+      pool.models = ["gpt-6-2-sol", "gpt-6-1-terra"];
+      if (!first) pool.models.reverse();
+      appendFileSync(
+        b.env.assetsPath,
+        `    groups:
+      - name: g1
+        models: [gpt-6-2-sol]
+        status: exhausted
+        exhausted_until: "2020-01-01T00:00:00+2460"
+      - name: g2
+        models: [gpt-6-1-terra]
+        status: ok
+`,
+      );
+      writeDiscoveryCache(
+        path,
+        buildDiscoveryCache({
+          harness: "t3",
+          source: "file",
+          providers: cached.providers,
+          assets: tryLoadAssetsMap(b.env.env, b.work, b.env.assetsPath),
+        }),
+      );
+      compare(b, [...review, sibling], "c6", sibling);
+    }),
+  );
