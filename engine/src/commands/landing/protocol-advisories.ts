@@ -5,6 +5,8 @@ import { entryRole, ledgerRefKey, parsePme } from "../review/ledger-fields.ts";
 import * as ld from "./entry.ts";
 import { reviewDiscovery } from "./review-linked-gate.ts";
 
+type Entries = readonly rev.Entry[];
+type Args = ld.LandArgs;
 type Row = rev.Row;
 type Selection = { row: Row; rung: string };
 type Total = { run: string; ref: string; count: number };
@@ -16,17 +18,11 @@ const hints = {
   TASK_RISK: "task risk",
   AVAILABLE_MODELS: "current provider:model discovery",
 };
-function escalation(
-  a: ld.LandArgs,
-  repo: string,
-  ledger: string,
-  total: Total,
-  selection?: Selection,
-) {
+function escalation(a: Args, repo: string, ledger: string, total: Total, pick?: Selection) {
   const { ref, run, count } = total;
-  const selected = selection?.row ?? {};
+  const selected = pick?.row ?? {};
   const args = ["--role", "implementer", "--ref", ref];
-  args.push("--current", selection?.rung ?? "$CURRENT_RUNG");
+  args.push("--current", pick?.rung ?? "$CURRENT_RUNG");
   args.push("--cause", "findings", "--findings", String(count));
   args.push("--complexity", value(selected.complexity) ?? "$TASK_COMPLEXITY");
   args.push("--risk", value(selected.risk) ?? value(a.risk) ?? "$TASK_RISK");
@@ -49,7 +45,7 @@ function remember(map: Map<string, Selection>, row: Row) {
   map.set(parts[1], { row, rung });
   if (typeof model === "string") map.set(model, { row, rung });
 }
-function history(entries: readonly rev.Entry[], p: ld.LandingPolicy, key: string) {
+function history(entries: Entries, p: ld.LandingPolicy, key: string) {
   const rounds = new Map<string | number, { pos: number; row: Row }>();
   const selections = new Map<string, Selection>();
   const notes = new Set<string>();
@@ -64,15 +60,9 @@ function history(entries: readonly rev.Entry[], p: ld.LandingPolicy, key: string
       const id = typeof run === "string" && rev.runKey(run) !== undefined ? run : pos;
       rounds.set(id, { pos: rounds.get(id)?.pos ?? pos, row });
     } else if (event === "review-cap") decision = row;
-    else if (
-      event === "friction" &&
-      typeof run === "string" &&
-      typeof note === "string" &&
-      note.startsWith("redesign: ") &&
-      note.slice(10).trim()
-    )
-      notes.add(run);
-    else if (entryRole(row) === "implementer") {
+    else if (event === "friction" && typeof run === "string" && typeof note === "string") {
+      if (note.startsWith("redesign: ") && note.slice(10).trim()) notes.add(run);
+    } else if (entryRole(row) === "implementer") {
       if (event === "select") remember(selections, row);
       if (event === "escalate") last = pos;
     }
@@ -89,7 +79,7 @@ function blocking(row: Row) {
   }
   return n;
 }
-function reviewActions(a: ld.LandArgs, policy: Policy, entries: readonly rev.Entry[]) {
+function reviewActions(a: Args, policy: Policy, entries: Entries) {
   const { lp: p, ledgerPath: ledger } = policy;
   const key = rev.capRefKey(ledgerRefKey(p.ref));
   const repo = p.repo;
@@ -124,13 +114,8 @@ function reviewActions(a: ld.LandArgs, policy: Policy, entries: readonly rev.Ent
   }
   return ordinaryActions(a, policy, repo, h, numbers);
 }
-function ordinaryActions(
-  a: ld.LandArgs,
-  policy: Policy,
-  repo: string,
-  h: ReturnType<typeof history>,
-  numbers: number[],
-) {
+type History = ReturnType<typeof history>;
+function ordinaryActions(a: Args, policy: Policy, repo: string, h: History, numbers: number[]) {
   const options = policy.lp.options as unknown as rev.ReviewOptions;
   const { rounds, selections, notes, last } = h;
   const { ledgerPath: ledger, assets } = policy;
@@ -141,10 +126,8 @@ function ordinaryActions(
     const number = numbers[i++] ?? 0;
     if (typeof run !== "string") continue;
     const ref = String(row.ref);
-    if (
-      rev.reviewOutcome(row, number, options) === "redesign" &&
-      !notes.has(rev.runKey(run) ?? "")
-    ) {
+    const redesign = rev.reviewOutcome(row, number, options) === "redesign";
+    if (redesign && !notes.has(rev.runKey(run) ?? "")) {
       const args = ["--event", "friction", "--ref", ref, "--run-id", run];
       args.push("--repo", repo, "--ledger", ledger);
       const cmd = ld.orchCommand(a, "log", args, ["assets"]);
@@ -164,11 +147,7 @@ function ordinaryActions(
       actions.push(escalation(a, repo, ledger, total, selections.get(impl)));
   return actions;
 }
-export function protocolReminder(
-  a: ld.LandArgs,
-  policy: Policy,
-  entries: readonly rev.Entry[],
-): () => string[] {
+export function protocolReminder(a: Args, policy: Policy, entries: Entries): () => string[] {
   const lines = reviewActions(a, policy, entries);
   return () =>
     a.full === true || lines.length <= 10

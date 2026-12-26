@@ -8,6 +8,7 @@ import { LandingAdviceError } from "./review-evidence.ts";
 
 type Range = { base: string; head: string };
 type Row = rev.Row;
+type Rows = readonly Row[];
 type Git = rev.Git;
 const range = (r: Row): Range => ({ base: String(r.base), head: String(r.head) });
 const label = (r: Range) => r.base + ".." + r.head;
@@ -109,15 +110,20 @@ function matcher(git: Git, paths: string[]) {
     return kind;
   };
 }
-function fix(rc: RC, current: Range, rows: readonly Row[], delta: string | null = null): string {
+function fix(
+  rc: RC,
+  current: Pick<Row, "base" | "head">,
+  rows: Rows,
+  delta: string | null = null,
+): string {
   const { repo, ref } = rc.pol.lp;
-  const resolves = rows.map((r) => String(r.run_id));
+  const resolves = [...new Set(rows.map((r) => String(r.run_id)))];
   if (delta !== null) resolves.sort();
   const sp = { ...current, repo: repo ?? "", ref, repoDir: rc.pre.repoDir, delta };
   const a = { ...rc.a, cmd: "review-round" };
   return rev.reviewFixCommand(a, { ...sp, rebase: null, resolves });
 }
-function stale(rc: RC, rows: readonly Row[], target: Range, paths: string[], open: Row[]) {
+function stale(rc: RC, rows: Rows, target: Range, paths: string[], open: Row[]) {
   const { base, head } = target;
   const numbered = rows.map((r, i) => [i + 1, r] as const);
   const heads = rows
@@ -136,7 +142,7 @@ function stale(rc: RC, rows: readonly Row[], target: Range, paths: string[], ope
     details + "re-review the delta " + prior + ".." + head + " and record with " + cmd;
   throw new LandingAdviceError(message, [cmd], ["review evidence: stale " + base + ".." + prior]);
 }
-function inherited(git: Git, rows: readonly Row[], target: Range, start: number, open: Row[]) {
+function inherited(git: Git, rows: Rows, target: Range, start: number, open: Row[]) {
   const commits = (r: Range) => {
     const out = git(["rev-list", label(r)]);
     if (out.code !== 0) return defer("missing review history");
@@ -153,7 +159,7 @@ function inherited(git: Git, rows: readonly Row[], target: Range, start: number,
   return result;
 }
 type Match = ReturnType<import("./review-evidence.ts").LandingReviewEvidencePorts["landingReview"]>;
-export function fullRanges(rc: RC, rows: readonly Row[], base: string, head: string): Match {
+export function fullRanges(rc: RC, rows: Rows, base: string, head: string): Match {
   const target = { base, head };
   const options = rc.pol.lp.options as unknown as rev.ReviewOptions & {
     text_only_paths?: string[];
@@ -199,11 +205,7 @@ export function fullRanges(rc: RC, rows: readonly Row[], base: string, head: str
   return { reviews, head, inheritedFindings, lines };
 }
 
-export function rebased(
-  rc: RC,
-  [base, head]: readonly [string, string],
-  rows: readonly Row[],
-): string {
+export function rebased(rc: RC, [base, head]: readonly [string, string], rows: Rows): string {
   const cmd = fix(rc, { base, head }, rows);
   return `review the full range ${base}..${head} and record with ${cmd}`;
 }
@@ -223,25 +225,19 @@ export function checkRanges(context: () => RC, rows: Row[], a: Row): void {
   }
 }
 
-export function recoveryCommands(
-  rc: RC,
-  q: { rows: readonly Row[]; fix: boolean },
-): { text: string }[] {
+export function recoveryCommands(rc: RC, q: { rows: Rows; fix: boolean }): { text: string }[] {
   const isOk = (r: Row) => rev.truthy(r.base) && typeof r.run_id === "string" && r.run_id !== "";
-  const rs = q.rows.filter(isOk);
   const groups = new Map<string, Row[]>();
-  for (const r of rs) {
-    const key = String(r.base) + ".." + String(r.head);
+  for (const r of q.rows.filter(isOk)) {
+    const key = label(range(r));
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
   return [...groups.values()].flatMap((group) => commandFor(rc, group, q.fix));
 }
 function commandFor(rc: RC, rs: Row[], fixing: boolean) {
   if (rs[0] === undefined) return [];
-  const ids = [...new Set(rs.map((r) => String(r.run_id)))].sort();
-  const [a, p, r0] = [{ ...rc.a, cmd: "review-round" }, rc.pol.lp, rs[0]];
+  const r0 = rs[0];
   const to: unknown = Array.isArray(r0._landing_target) ? r0._landing_target[1] : null;
-  const [base, head, delta] = [r0.base, fixing ? null : to, r0.head];
-  const sp = { repoDir: rc.pre.repoDir, repo: p.repo ?? "", ref: p.ref, base, head, delta };
-  return [{ text: rev.reviewFixCommand(a, { ...sp, rebase: null, resolves: ids }) }];
+  const current = { base: r0.base, head: fixing ? null : to };
+  return [{ text: fix(rc, current, rs, String(r0.head)) }];
 }
