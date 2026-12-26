@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { ownDir, recordDir } from "./record.ts";
 import type { Env } from "./router.ts";
 
+export { deferHealthNote } from "./defer-health.ts";
+
 const MARKER_FLAGS =
   constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
 const PREFIX = "engine-failed-";
