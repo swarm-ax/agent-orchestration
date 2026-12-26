@@ -4,8 +4,15 @@
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { correctionEnabled } from "../review/outcome.ts";
-import { given, landCheckCommand, named, optStr, usesLandingForge } from "./command.ts";
-import type { LandArgs } from "./command.ts";
+import {
+  given,
+  landCheckCommand,
+  named,
+  optStr,
+  usesLandingForge,
+  type LandArgs,
+} from "./command.ts";
+import { PendingRequiredChecks } from "./forge/errors.ts";
 import { scopedLegacyRefs } from "./legacy-item-refs.ts";
 import type { JsonObject, PreflightFacts, Prepared, ReadJson, Target } from "./ports.ts";
 import { prepareLanding } from "./preflight-args.ts";
@@ -95,6 +102,7 @@ function admitted(
   try {
     options = capTargetOptions(input.assets, target, (policy) => input.facts.reviewOptions(policy));
   } catch (error) {
+    if (error instanceof PendingRequiredChecks) return hold("checks-pending", HOLD + error.message);
     if (!(error instanceof LandingError)) throw error;
     return hold("review-cap", error.message);
   }

@@ -110,7 +110,7 @@ export function nodeCompositorPorts(
     const [git, exec] = [nf.nodeCheckoutGit(envO, pre.repoDir), o.exec ?? spawnExec];
     const entries = snap.entries();
     return {
-      o: envO,
+      o: { ...envO, assets: pre.assets },
       a,
       pre,
       pol,
@@ -130,7 +130,8 @@ export function nodeCompositorPorts(
     defaultLedgerPath: ledgerOf,
     queueStatus: (a) => {
       const cl = opts.closing ?? nr.defaultClosing(envO, ledgerOf(a), dirOf(a), true);
-      return f.receiptQueueStatus(nf.p9a.nodeStatusPorts(envO, a, cl), a);
+      const assets = rh.readAssetsFile(apOf(a)).map;
+      return f.receiptQueueStatus(nf.p9a.nodeStatusPorts({ ...envO, assets }, a, cl), a);
     },
     reviewFix: (a, h) => nf.p9a.landingReviewFix(a, dirOf(a), a["repo_name"], a["target"], null, h),
     recheck,
@@ -163,7 +164,6 @@ export function nodeCompositorPorts(
     capLandingRecovery: () => ({ stopped: null, recovery: null, final: null }),
     landingInputs(a) {
       const emit = this.out;
-      const env = { ...envO, out: emit };
       if (rh.isSet(a["idempotency_key"])) rh.defer("--idempotency-key");
       if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
       const [ap, lp] = [apOf(a), ledgerOf(a)];
@@ -172,6 +172,7 @@ export function nodeCompositorPorts(
       if (state !== undefined && state !== "") inputs.push(exp(state));
       verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env);
       const [as, lr] = [rh.readAssetsFile(ap), files.realpath(lp)];
+      const env = { ...envO, out: emit, assets: as.map };
       nf.p9a.minimalIdentityRouter(as.map, null);
       let repoDir = exp(ld.optStr(a, "repo") ?? ".");
       const read = (x: ld.LandArgs) => (existsSync(apOf(x)) ? readFileSync(apOf(x), "utf8") : "");

@@ -50,9 +50,10 @@ export class UnknownRequiredChecks extends PyValueError {
 export class PendingRequiredChecks extends LandingRetry {
   readonly head: string;
   readonly names: readonly string[];
-  constructor(head: string, names: readonly string[]) {
+  constructor(head: string, names: readonly string[], message?: string) {
     super(
-      `wait for required checks on ${head}, then rerun this command (pending: ${names.join(", ")})`,
+      message ??
+        `wait for required checks on ${head}, then rerun this command (pending: ${names.join(", ")})`,
     );
     this.head = head;
     this.names = [...names];

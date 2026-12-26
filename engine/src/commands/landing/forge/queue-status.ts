@@ -1,15 +1,12 @@
 // F12, `orch_landing_queue_receipt.queue_status` (`land-check --status`): the queue receipt's
 // status at the forge and the one next step. TS only (D5): a merged receipt also records the PR's
 // lineage, after every read that can defer.
-import { given, optStr } from "../command.ts";
-import type { LandArgs } from "../command.ts";
-import { parseForgeItem } from "../forge-item.ts";
-import type { ForgeItem } from "../forge-item.ts";
+import { given, optStr, type LandArgs } from "../command.ts";
+import { parseForgeItem, type ForgeItem } from "../forge-item.ts";
 import { inside } from "../preflight-args.ts";
 import { PyKeyError, PyOSError, PyValueError } from "./errors.ts";
 import * as markers from "./markers.ts";
-import { isDict } from "./py-json.ts";
-import type { PyJson, PyObject } from "./py-json.ts";
+import { isDict, type PyJson, type PyObject } from "./py-json.ts";
 import { dictGet, pyEq, pyStr, pyTruthy } from "./py-value.ts";
 import type { StatusPorts } from "./queue-ports.ts";
 import * as text from "./queue-text.ts";
@@ -91,8 +88,9 @@ function notAdmitted(seen: Seen, state: PyObject, saved: PyObject, result: PyObj
     github && pyTruthy(pending) ? pending : undefined,
   );
   let next: string;
-  if (github && pyTruthy(result.get("checks_error"))) {
-    const guidance = result.get("checks_guidance");
+  const guidance = result.get("checks_guidance");
+  if (github && result.get("all_required_checks_skipped") === true) next = pyStr(guidance ?? null);
+  else if (github && pyTruthy(result.get("checks_error"))) {
     next = pyTruthy(guidance)
       ? pyStr(guidance)
       : "grant the token read access to check runs and commit statuses, then recheck with " +
