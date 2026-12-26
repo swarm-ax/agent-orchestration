@@ -162,14 +162,17 @@ function topology(journal: ReadJournal, root: string, env: EnvMap, platform: Nod
   return { rootReal, gitDir, commonDir, head, origins };
 }
 
-function envSignature(env: EnvMap): string {
+function envSignature(env: EnvMap, mode: PlainGitOptions["mode"]): string {
   const pairs: string[] = [];
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) continue;
     if (key === "HOME" || key === "XDG_CONFIG_HOME") {
       if (value !== "" && !isAbsolute(value)) unsupported();
     } else if (key.startsWith("GIT_")) {
-      if (isDisallowedGitEnv(key) && !(key === "GIT_CONFIG_GLOBAL" && value === "/dev/null"))
+      if (
+        isDisallowedGitEnv(key) &&
+        !(mode === "refs" && key === "GIT_CONFIG_GLOBAL" && value === "/dev/null")
+      )
         unsupported();
       if (
         key === "GIT_CONFIG_NOSYSTEM" &&
@@ -298,8 +301,8 @@ export function watchPlainGit(
   try {
     if (!isAbsolute(root) || root.includes("\0")) unsupported();
     const snapshot = { ...env };
-    const signature = envSignature(snapshot);
-    const sameEnv = () => envSignature(env) === signature;
+    const signature = envSignature(snapshot, opts?.mode);
+    const sameEnv = () => envSignature(env, opts?.mode) === signature;
     const platform = opts?.platform ?? process.platform;
     const gate = createReadJournal();
     const sealed = topology(gate, root, snapshot, platform);
