@@ -36,6 +36,10 @@ const refEdges = pythonRegex(String.raw`^-+|-+\Z`, "g");
 /** Stops an unsupported input before attribution or ranking can use a partial result. */
 export class UnsupportedBacklog extends Error {}
 
+function requirePortableCase(text: string): void {
+  if (pythonCaseVariants.test(text)) throw new UnsupportedBacklog("Unicode forge reference");
+}
+
 function fold(text: string): string {
   if (nonAscii.test(text)) throw new UnsupportedBacklog("Unicode repository identity");
   return text.toLowerCase();
@@ -50,7 +54,7 @@ function forgeRepo(raw: string | null): string | null {
 function issueRef(raw: unknown, legacy = false): IssueKey | null {
   if (typeof raw !== "string") return null;
   const text = strip(raw);
-  if (pythonCaseVariants.test(text)) throw new UnsupportedBacklog("Unicode forge reference");
+  requirePortableCase(text);
   const explicit = current.exec(text) ?? url.exec(text);
   const old = legacy && explicit === null ? historical.exec(text) : null;
   const repo = explicit?.[1] ?? old?.[1] ?? old?.[2] ?? null;
@@ -173,7 +177,7 @@ export class BacklogIdentity {
       repo = this.repository(slash === -1 ? ref : ref.slice(0, slash));
       ref = slash === -1 ? "" : ref.slice(slash + 1);
     }
-    if (pythonCaseVariants.test(ref)) throw new UnsupportedBacklog("Unicode forge reference");
+    requirePortableCase(ref);
     const qualified = qualifiedRef.exec(ref),
       pr = historicalPr.exec(ref),
       n = numberedRef.exec(ref);
